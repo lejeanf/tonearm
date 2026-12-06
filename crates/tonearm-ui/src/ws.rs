@@ -1,14 +1,18 @@
 //! The single WebSocket to the server: connect, read `Welcome`, answer pings,
 //! reconnect with backoff.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use leptos::prelude::*;
-use tonearm_proto::{ClientMsg, Command, PROTOCOL_VERSION, ServerMsg};
+use tonearm_proto::{ClientMsg, Command, PROTOCOL_VERSION, ServerMsg, Station};
 use wasm_bindgen::{JsCast, closure::Closure};
 use web_sys::{CloseEvent, MessageEvent, WebSocket};
 
 use crate::perf;
+
+/// What to do with a command's `Ack`: `Err` carries the server's reason.
+type Reply = Box<dyn FnOnce(Result<(), String>)>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -35,6 +39,10 @@ pub struct Conn {
     /// False when the server speaks another protocol version than this build.
     pub protocol_ok: RwSignal<bool>,
     pub rtt_ms: RwSignal<Option<f64>>,
+    /// The radio favourites as the server last sent them; `None` until the first snapshot.
+    pub radios: RwSignal<Option<Vec<Station>>>,
+    /// Commands waiting for their `Ack` (by id).
+    replies: StoredValue<HashMap<u32, Reply>, LocalStorage>,
     socket: StoredValue<Option<WebSocket>, LocalStorage>,
     /// `(id, sent_at)` of the ping in flight.
     pending: StoredValue<Option<(u32, f64)>>,
@@ -49,6 +57,8 @@ impl Conn {
             server_version: RwSignal::new(None),
             protocol_ok: RwSignal::new(true),
             rtt_ms: RwSignal::new(None),
+            radios: RwSignal::new(None),
+            replies: StoredValue::new_local(HashMap::new()),
             socket: StoredValue::new_local(None),
             pending: StoredValue::new(None),
             next_id: StoredValue::new(1),
@@ -84,6 +94,40 @@ impl Conn {
         }
     }
 
+    /// Sends a command; `done` runs with the server's answer (or the reason it could not be
+    /// sent: offline, connection lost).
+    pub fn send(self, cmd: Command, done: impl FnOnce(Result<(), String>) + 'static) {
+        let id = self.next_id.get_value();
+        self.next_id.set_value(id.wrapping_add(1));
+        let sent = serde_json::to_string(&ClientMsg::Command { id, cmd })
+            .ok()
+            .is_some_and(|text| {
+                self.socket.with_value(|s| {
+                    s.as_ref().is_some_and(|ws| {
+                        ws.ready_state() == WebSocket::OPEN && ws.send_with_str(&text).is_ok()
+                    })
+                })
+            });
+        if sent {
+            self.replies.update_value(|m| {
+                m.insert(id, Box::new(done));
+            });
+        } else {
+            done(Err("Not connected to Tonearm".to_owned()));
+        }
+    }
+
+    /// Fails every command still waiting (the socket closed).
+    fn fail_replies(self) {
+        let waiting: Vec<Reply> = self
+            .replies
+            .try_update_value(|m| m.drain().map(|(_, r)| r).collect())
+            .unwrap_or_default();
+        for reply in waiting {
+            reply(Err("Connection lost".to_owned()));
+        }
+    }
+
     fn on_message(self, text: &str) {
         match parse_server_msg(text) {
             Some(ServerMsg::Welcome(w)) => {
@@ -92,7 +136,16 @@ impl Conn {
                 self.protocol_ok.set(w.protocol == PROTOCOL_VERSION);
                 self.status.set(Status::Connected);
             }
+            Some(ServerMsg::Radios(list)) => self.radios.set(Some(list.stations)),
             Some(ServerMsg::Ack(ack)) => {
+                if let Some(reply) = self
+                    .replies
+                    .try_update_value(|m| m.remove(&ack.id))
+                    .flatten()
+                {
+                    reply(ack.error.map_or(Ok(()), Err));
+                    return;
+                }
                 if let Some((id, sent)) = self.pending.get_value()
                     && id == ack.id
                 {
@@ -124,6 +177,7 @@ fn connect(conn: Conn) {
     let on_close = Closure::<dyn FnMut(CloseEvent)>::new(move |_| {
         conn.socket.set_value(None);
         conn.pending.set_value(None);
+        conn.fail_replies();
         conn.status.set(Status::Offline);
         schedule_retry(conn);
     });
