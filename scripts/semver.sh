@@ -6,7 +6,7 @@
 #   semver_cmp 1.0.0-rc.1 1.0.0    # prints -1, 0 or 1 (A older than, equal to, newer than B)
 #
 # `sort -V` and "compare without the -pre part" both get pre-releases wrong (1.0.0-rc.1 is
-# *older* than 1.0.0). Used by scripts/bump-version.sh and .github/workflows/release-tag.yml;
+# *older* than 1.0.0). Used by scripts/bump-version.sh and .github/workflows/ci.yml (release-tag job);
 # scripts/test-semver.sh tests it. Needs bash 4+.
 
 semver_valid() {
