@@ -4,6 +4,7 @@
 mod app;
 mod http;
 mod keys;
+mod library;
 mod live;
 mod media;
 mod now_playing;

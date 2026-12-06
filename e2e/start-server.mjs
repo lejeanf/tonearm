@@ -11,10 +11,13 @@
 //                 Activity log have something to talk to. Without it the server runs with no
 //                 MPD (the "reconnecting to player" banner shows) and the tests that need a
 //                 player skip themselves (hasPlayer is false).
+//   TONEARM_LIBRARY  optional: the fake MPD's library, `scale` (default: 3,000 albums and
+//                 40,000 tracks, the size the budgets are set for), `demo` or `ALBUMSxTRACKS`.
 //   E2E_CUEMIX_URL  optional: a running cuemix-web (http://host:port) the server connects to
 //                 (room.spec.ts runs its live tests only when it is set).
-//   startServer({ music: ["Artist/Album/01.flac", ...], env: {...} }): a temporary music root
-//                 (TONEARM_MUSIC_ROOT) with these empty files, and extra TONEARM_* settings.
+//   startServer({ music: ["Artist/Album/01.flac", ...], env: {...}, library }): a temporary
+//                 music root (TONEARM_MUSIC_ROOT) with these empty files, extra TONEARM_*
+//                 settings, and the fake MPD's library (overrides TONEARM_LIBRARY).
 //                 The returned `musicFile(rel)` says whether a file exists under that root.
 //   TONEARM_DIST  used when TONEARM_BIN is not set: serve this built interface
 //                 (crates/tonearm-ui/dist) with static-server.mjs instead. There is no
@@ -70,7 +73,7 @@ function wslTempDir(distro, prefix) {
   return dir;
 }
 
-export async function startServer({ music = [], env = {} } = {}) {
+export async function startServer({ music = [], env = {}, library } = {}) {
   const bin = process.env.TONEARM_BIN;
   if (!bin) {
     const dist = path.resolve(here, process.env.TONEARM_DIST ?? "../crates/tonearm-ui/dist");
@@ -118,7 +121,7 @@ export async function startServer({ music = [], env = {} } = {}) {
   let mpd = null;
   const startMpd = () => {
     if (!fake) return;
-    const args = ["--socket", sock, "--preload", "8"];
+    const args = ["--socket", sock, "--preload", "8", "--library", library ?? process.env.TONEARM_LIBRARY ?? "scale"];
     mpd = wsl ? spawn("wsl", ["-d", wsl, "--", fake, ...args], { stdio: "inherit" }) : spawn(fake, args, { stdio: "inherit" });
   };
   const stopMpd = async () => {

@@ -7,6 +7,7 @@ pub mod config;
 pub mod covers;
 pub mod engine;
 pub mod inline_hashes;
+pub mod library;
 pub mod mpd;
 pub mod net;
 pub mod radio;

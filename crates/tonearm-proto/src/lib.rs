@@ -4,8 +4,9 @@
 //! `Snapshot`, then `Patch`es; the client sends `Command`s answered by `Ack`s.
 //! M0 carried the handshake and health; M1 adds the player (`Snapshot`, `Patch`, the
 //! playback and queue commands) and the Activity log; the room (Monitors and Headphones) and
-//! the settings have their own messages. The library follows.
+//! the settings have their own messages. M2 adds the library ([`library`]).
 
+pub mod library;
 pub mod validate;
 
 use std::collections::BTreeMap;
@@ -48,6 +49,8 @@ pub enum ServerMsg {
     Room(RoomState),
     /// The settings in force (no secrets): sent after `Welcome` and on every change.
     Settings(Settings),
+    /// The music library (M2): sent after `Welcome` and whenever the index or a scan changes.
+    Library(library::LibraryStatus),
     /// Cover finder counts and the bulk job: sent after `Welcome` and on every change.
     CoverStatus(CoverStatus),
     /// Candidates for one album, as they are found.
@@ -164,6 +167,24 @@ pub enum Command {
         key: String,
         value: String,
     },
+    // --- M2: library ---
+    /// Replace the queue with an artist, an album or a track and play it. `from` (a track of
+    /// the album) starts there; `shuffle` plays in random order.
+    LibraryPlay {
+        item: library::LibItem,
+        #[serde(default)]
+        shuffle: bool,
+        #[serde(default)]
+        from: Option<String>,
+    },
+    /// Add to the end of the queue, or right after the current track (`next`).
+    LibraryQueue {
+        item: library::LibItem,
+        #[serde(default)]
+        next: bool,
+    },
+    /// Ask MPD to rescan the music folder (the index follows when it is done).
+    LibraryRescan,
 }
 
 /// Settings keys the server knows (see `SetSetting`).

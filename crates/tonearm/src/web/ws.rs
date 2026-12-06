@@ -5,7 +5,8 @@
 //! the settings are sent again whenever they change. The cover finder's status follows them
 //! and is sent on every change; cover search results are pushed as they arrive. Each `ClientMsg::Command` is answered
 //! with an `Ack` carrying the command's id; playback commands go to the engine, room and
-//! settings commands to the room link. A frame that cannot be parsed gets an `Ack` with an `error` (id
+//! settings commands to the room link, library commands (M2) to the library, which plays through
+//! the engine. The library's status follows the settings and is sent again on every change. A frame that cannot be parsed gets an `Ack` with an `error` (id
 //! 0 when it has none) and the connection stays open, as in cuemix-web. Every write has a
 //! [`SEND_TIMEOUT`]: a client that stops reading is disconnected, so it can never pin memory.
 
@@ -27,6 +28,8 @@ use tonearm_proto::{
 };
 
 use crate::engine::Handle as Player;
+use crate::library::play as lib_play;
+use crate::mpd::MpdError;
 use crate::radio;
 use crate::room::RoomCmd;
 
@@ -168,6 +171,74 @@ fn is_player_command(cmd: &Command) -> bool {
     )
 }
 
+/// A library command (M2): handled by the session with the library and the engine.
+fn is_library_command(cmd: &Command) -> bool {
+    matches!(
+        cmd,
+        Command::LibraryPlay { .. } | Command::LibraryQueue { .. } | Command::LibraryRescan
+    )
+}
+
+/// A seed for the shuffle.
+fn seed() -> u64 {
+    let mut b = [0u8; 8];
+    let _ = getrandom::fill(&mut b);
+    u64::from_le_bytes(b)
+}
+
+/// Runs a library command. Play and queue commands only ever name paths of the index; a
+/// rescan needs a paired device when the admin token is on (it makes MPD read the whole share).
+async fn library_command(
+    app: &AppState,
+    admin: bool,
+    player: Option<&Player>,
+    cmd: Command,
+) -> Result<(), String> {
+    let lib = app
+        .cfg
+        .library
+        .as_ref()
+        .ok_or("The library is not available")?;
+    if let Command::LibraryRescan = cmd {
+        if app.cfg.admin_token.is_some() && !admin {
+            return Err(NOT_PAIRED.to_owned());
+        }
+        return lib.rescan().await;
+    }
+    let player = player.ok_or("The player is not available")?;
+    let index = lib.index();
+    match cmd {
+        Command::LibraryPlay {
+            item,
+            shuffle,
+            from,
+        } => {
+            let lines = lib_play::plan_play(&index, &item, shuffle, from.as_deref(), seed())?;
+            player
+                .run_list(&lines)
+                .await
+                .map_err(|e| crate::engine::user_message(&e))
+        }
+        Command::LibraryQueue { item, next } => {
+            let lines = if next {
+                lib_play::plan_next(&index, &item)?
+            } else {
+                lib_play::plan_append(&index, &item)?
+            };
+            match player.run_list(&lines).await {
+                Ok(()) => Ok(()),
+                // Nothing is playing (or MPD is older than 0.23.3): "next" is the end.
+                Err(MpdError::Ack(_)) if next => player
+                    .run_list(&lib_play::plan_append(&index, &item)?)
+                    .await
+                    .map_err(|e| crate::engine::user_message(&e)),
+                Err(e) => Err(crate::engine::user_message(&e)),
+            }
+        }
+        _ => Err("Not a library command".to_owned()),
+    }
+}
+
 /// The first reply to one text frame (see [`Action`]).
 fn classify(text: &str) -> Action {
     match parse_client_msg(text) {
@@ -291,6 +362,15 @@ async fn next_patch(
     }
 }
 
+async fn next_library(
+    rx: &mut Option<tokio::sync::watch::Receiver<tonearm_proto::library::LibraryStatus>>,
+) -> Result<(), tokio::sync::watch::error::RecvError> {
+    match rx {
+        Some(rx) => rx.changed().await,
+        None => std::future::pending().await,
+    }
+}
+
 /// A fresh snapshot and the patch stream that continues from it.
 async fn resync(
     socket: &mut WebSocket,
@@ -353,6 +433,17 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
             return;
         }
     }
+    let mut library = app
+        .cfg
+        .library
+        .as_ref()
+        .map(crate::library::Handle::subscribe);
+    if let Some(l) = library.as_mut() {
+        let msg = ServerMsg::Library(l.borrow_and_update().clone());
+        if send_server(&mut socket, &msg).await.is_err() {
+            return;
+        }
+    }
     // Commands that take time run on their own tasks and answer through here.
     let (ack_tx, mut acks) = mpsc::channel::<Ack>(MAX_IN_FLIGHT);
     let in_flight = Arc::new(Semaphore::new(MAX_IN_FLIGHT));
@@ -379,6 +470,13 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
                                 Some(p) => p.command(&cmd).await.err(),
                                 None => Some("The player is not available".to_owned()),
                             };
+                            if send_server(&mut socket, &ServerMsg::Ack(Ack { id, error })).await.is_err() {
+                                break;
+                            }
+                        }
+                        Action::Run { id, cmd } if is_library_command(&cmd) => {
+                            // In order, like player commands: "play" then "add next" must not swap.
+                            let error = library_command(&app, admin, player.as_ref(), cmd).await.err();
                             if send_server(&mut socket, &ServerMsg::Ack(Ack { id, error })).await.is_err() {
                                 break;
                             }
@@ -477,6 +575,17 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
                     Err(broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(broadcast::error::RecvError::Closed) => break,
                 };
+                if send_server(&mut socket, &msg).await.is_err() {
+                    break;
+                }
+            }
+            changed = next_library(&mut library) => {
+                if changed.is_err() {
+                    library = None;
+                    continue;
+                }
+                let Some(l) = library.as_mut() else { continue };
+                let msg = ServerMsg::Library(l.borrow_and_update().clone());
                 if send_server(&mut socket, &msg).await.is_err() {
                     break;
                 }

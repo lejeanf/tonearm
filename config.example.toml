@@ -57,9 +57,13 @@ socket = "/run/tonearm-mpd/socket"
 # installer never makes MPD listen on TCP. Also TONEARM_MPD_TCP; TONEARM_MPD_SOCKET sets the socket.
 # tcp = "127.0.0.1:6600"
 
+# The library itself comes from MPD's database. The server reads the music folder only for
+# album pictures next to the files (cover/folder/front .jpg/.png/.webp); if it cannot see this
+# folder, pictures come through MPD (cover.* files and embedded art).
 [library]
-# Root of the music files, as the server sees it (also TONEARM_MUSIC_ROOT). The cover finder
-# writes cover.jpg into album folders under it, and never anywhere else.
+# Root of the music files, as the server sees it (the same folder as MPD's music_directory;
+# also TONEARM_MUSIC_ROOT). The cover finder writes cover.jpg into album folders under it, and
+# never anywhere else.
 music_root = "/srv/music"
 # The cover finder asks MusicBrainz / Cover Art Archive, Deezer and iTunes (and fanart.tv,
 # Discogs, Last.fm when a key is set). false: no online lookups, uploads only. Also
