@@ -25,8 +25,13 @@ internet, and it has no user accounts. What it defends against:
 - a compromised dependency or a malformed input reaching the file system (the server runs
   as an unprivileged user in a systemd sandbox, and writes only where it is told to;
   paths are canonicalised and image uploads are bounded and re-encoded);
-- server-side request forgery through pasted radio or cover URLs (http(s) only, local
-  addresses refused unless allowlisted, redirects checked at every hop);
+- a cover write that escapes the music root (the album folder is canonicalised, opened
+  without following symlinks and checked again once open; `cover.jpg` is replaced by an
+  atomic rename and only ever holds a JPEG the server encoded itself);
+- server-side request forgery through pasted radio or cover URLs and the cover sources
+  (http(s) only, local addresses refused unless allowlisted, redirects checked at every hop);
+- leaking who you are to outside services (cover and logo lookups go out from the server
+  with a generic client name and no personal details; optional API keys are write-only);
 - tampered updates (release files are signed with minisign and checked against a pinned
   public key and a SHA-256 sum before anything is installed, with automatic rollback).
   The unprivileged server downloads and checks a release; a separate root helper

@@ -217,8 +217,31 @@ fn Playback() -> impl IntoView {
 #[component]
 fn LibraryPage() -> impl IntoView {
     let st = store();
-    let lib = preview::library();
-    let tracks: u32 = lib.albums.iter().map(|a| u32::from(a.tracks)).sum();
+    let conn = expect_context::<Conn>();
+    let status = move || conn.library.get().unwrap_or_default();
+    let scanning = move || {
+        conn.library
+            .with(|l| l.as_ref().is_some_and(|l| l.scanning))
+    };
+    let last_scan = move || {
+        let l = status();
+        if l.scanning {
+            "Scanning\u{2026}".to_owned()
+        } else if let Some(e) = l.error {
+            e
+        } else if l.built_ms == 0 {
+            "Not read yet".to_owned()
+        } else {
+            let when: String =
+                js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(l.built_ms as f64))
+                    .to_locale_string("default", &wasm_bindgen::JsValue::UNDEFINED)
+                    .into();
+            format!("{when} \u{b7} {:.1} s", f64::from(l.build_ms) / 1000.0)
+        }
+    };
+    let count = move |f: fn(&tonearm_proto::library::LibraryStatus) -> u32| {
+        Signal::derive(move || f(&status()).to_string())
+    };
     let choosing = RwSignal::new(false);
     view! {
         <RootSheet open=choosing/>
@@ -243,27 +266,31 @@ fn LibraryPage() -> impl IntoView {
             <div class="setrow">
                 <span class="grow">
                     "Last scan"
-                    <small role="status">{move || if st.scanning.get() { "Scanning\u{2026}".to_owned() } else { st.last_scan.get() }}</small>
+                    <small role="status">{last_scan}</small>
                 </span>
                 <button
                     class="btn ghost sm"
                     type="button"
-                    disabled=move || st.scanning.get()
+                    disabled=scanning
                     on:click=move |_| {
-                        st.rescan();
-                        st.say("Rescan started");
+                        conn.send(Command::LibraryRescan, move |r| match r {
+                            Ok(()) => st.flash("Rescan started"),
+                            Err(e) => st.tell(&e),
+                        });
                     }
                 >
-                    <span class="ic-wrap" class:spin=move || st.scanning.get()><Ic n="refresh"/></span>
-                    {move || if st.scanning.get() { "Scanning\u{2026}" } else { "Rescan" }}
+                    <span class="ic-wrap" class:spin=scanning><Ic n="refresh"/></span>
+                    {move || if scanning() { "Scanning\u{2026}" } else { "Rescan" }}
                 </button>
             </div>
             <Choice label="Auto-rescan" options=&["Off", "1 h", "6 h", "24 h"] value=RwSignal::new(2)/>
         </Group>
         <Group title="In the library">
-            <Info label="Artists" value=lib.artists.len().to_string()/>
-            <Info label="Albums" value=lib.albums.len().to_string()/>
-            <Info label="Tracks" value=tracks.to_string()/>
+            <Info label="Artists" value=count(|l| l.artists)/>
+            <Info label="Albums" value=count(|l| l.albums)/>
+            <Info label="Tracks" value=count(|l| l.tracks)/>
+            <Info label="Missing covers" value=count(|l| l.covers.missing)/>
+            <Info label="Low-res covers" value=count(|l| l.covers.low_res)/>
         </Group>
     }
 }
@@ -356,64 +383,16 @@ fn RequestsPage() -> impl IntoView {
     }
 }
 
-const SOURCES: [&str; 3] = ["MusicBrainz / Cover Art Archive", "Deezer", "iTunes"];
-
 #[component]
 fn CoverSources() -> impl IntoView {
-    let order = RwSignal::new(vec![0usize, 1, 2]);
-    let swap = move |i: usize, j: usize| {
-        order.update(|o| {
-            if j < o.len() {
-                o.swap(i, j);
-            }
-        });
-    };
     view! {
-        <Group title="Order of lookup">
-            <ol class="plain">
-                {move || {
-                    let o = order.get();
-                    let n = o.len();
-                    o.iter()
-                        .enumerate()
-                        .map(|(i, &s)| {
-                            view! {
-                                <li class="setrow">
-                                    <span class="no">{i + 1}</span>
-                                    <span class="grow">{SOURCES[s]}</span>
-                                    <button
-                                        class="btn-ic"
-                                        type="button"
-                                        aria-label=format!("Move {} up", SOURCES[s])
-                                        disabled=i == 0
-                                        on:click=move |_| swap(i, i.wrapping_sub(1))
-                                    >
-                                        <Ic n="up"/>
-                                    </button>
-                                    <button
-                                        class="btn-ic"
-                                        type="button"
-                                        aria-label=format!("Move {} down", SOURCES[s])
-                                        disabled=i + 1 == n
-                                        on:click=move |_| swap(i, i + 1)
-                                    >
-                                        <Ic n="down"/>
-                                    </button>
-                                </li>
-                            }
-                        })
-                        .collect_view()
-                }}
-            </ol>
+        <Group title="Sources">
+            <p class="note">
+                "Tried in this order: MusicBrainz and the Cover Art Archive (by the album's release id, then by name), then Deezer and iTunes, then the optional sources below. Tonearm asks them itself, at most one request a second per source, and sends no personal details. Wanted albums are searched again every week."
+            </p>
         </Group>
         <Group title="Optional sources">
-            <Secret label="fanart.tv" set=false/>
-            <Secret label="Discogs" set=false/>
-            <Secret label="Last.fm" set=false/>
-        </Group>
-        <Group title="Quality">
-            <Choice label="Minimum size" options=&["Any", "500 px", "1000 px"] value=RwSignal::new(1)/>
-            <Toggle label="Re-check wanted covers weekly" on=RwSignal::new(true)/>
+            <super::covers::CoverKeys/>
         </Group>
     }
 }
@@ -592,7 +571,6 @@ fn RootSheet(open: RwSignal<bool>) -> impl IntoView {
                                         on:click=move |_| {
                                             st.root.set(p.clone());
                                             open.set(false);
-                                            st.rescan();
                                             st.say("Root folder changed");
                                         }
                                     >

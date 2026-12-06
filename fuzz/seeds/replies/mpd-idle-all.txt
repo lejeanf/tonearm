@@ -1,0 +1,16 @@
+changed: database
+changed: update
+changed: stored_playlist
+changed: playlist
+changed: player
+changed: mixer
+changed: output
+changed: options
+changed: partition
+changed: sticker
+changed: subscription
+changed: message
+changed: neighbor
+changed: mount
+changed: future_subsystem
+OK

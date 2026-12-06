@@ -41,12 +41,8 @@ pub struct Store {
     pub requested: RwSignal<u32>,
     /// Albums requested one by one from the album picker, shown in "In progress".
     pub jobs: RwSignal<Vec<String>>,
-    /// Albums whose cover was chosen in the finder this session (they count as having one).
-    pub fixed: RwSignal<Vec<u32>>,
     /// Music root folder, last scan text and whether a (fake) scan is running.
     pub root: RwSignal<String>,
-    pub last_scan: RwSignal<String>,
-    pub scanning: RwSignal<bool>,
     pub toast: RwSignal<Option<String>>,
     /// When set, the toast offers an Undo button that runs this.
     pub toast_undo: RwSignal<Option<Callback<()>>>,
@@ -72,37 +68,9 @@ impl Store {
             playlists: RwSignal::new(playlists),
             requested: RwSignal::new(0),
             jobs: RwSignal::new(Vec::new()),
-            fixed: RwSignal::new(Vec::new()),
             root: RwSignal::new("/srv/music".to_owned()),
-            last_scan: RwSignal::new("Today 07:12 \u{b7} 14 s".to_owned()),
-            scanning: RwSignal::new(false),
             toast: RwSignal::new(None),
             toast_undo: RwSignal::new(None),
-        }
-    }
-
-    /// Fake scan: about two seconds, then the "last scan" text updates.
-    pub fn rescan(&self) {
-        if self.scanning.get_untracked() {
-            return;
-        }
-        self.scanning.set(true);
-        let (scanning, last) = (self.scanning, self.last_scan);
-        set_timeout(
-            move || {
-                scanning.set(false);
-                last.set("Just now \u{b7} 2 s".to_owned());
-            },
-            Duration::from_secs(2),
-        );
-    }
-
-    /// Cover state of an album, taking covers chosen this session into account.
-    pub fn cover_of(&self, id: u32, base: CoverState) -> CoverState {
-        if self.fixed.with(|f| f.contains(&id)) {
-            CoverState::Ok
-        } else {
-            base
         }
     }
 
@@ -230,8 +198,19 @@ pub fn CoverArt(
     /// loaded, and stay if it never does.
     #[prop(optional, into)]
     logo: String,
+    /// The picture is an album cover: it fills the square (a logo sits on a light card).
+    #[prop(optional)]
+    fill: bool,
+    /// A cover that is missing still shows the initials (library pages), not the dashed placeholder.
+    #[prop(optional)]
+    initials: bool,
 ) -> impl IntoView {
-    let class = if small { "cv sm" } else { "cv" };
+    let class = match (small, fill) {
+        (true, true) => "cv sm fill",
+        (true, false) => "cv sm",
+        (false, true) => "cv fill",
+        (false, false) => "cv",
+    };
     let loaded = RwSignal::new(false);
     let tag = match state {
         CoverState::LowRes => Some("Low-res"),
@@ -240,7 +219,7 @@ pub fn CoverArt(
     }
     .filter(|_| badge);
     let badge = tag.map(|t| view! { <span class="badge">{t}</span> });
-    if state.has_image() {
+    if state.has_image() || initials {
         let h = preview::hue(&title);
         let bg = format!(
             "linear-gradient(135deg,hsl({h} 40% 30%),hsl({} 45% 16%))",
@@ -283,42 +262,13 @@ pub fn Logo(src: String, loaded: RwSignal<bool>) -> impl IntoView {
     }
 }
 
-/// The "Find cover" / "Replace cover" overlay button for a cover placeholder. It shows on hover
-/// and focus (and always on touch screens, see the CSS); `label` adds the text for big covers.
-pub fn cover_fix(
-    id: u32,
-    title: &str,
-    state: CoverState,
-    finder: RwSignal<Option<u32>>,
-    label: bool,
-) -> Option<impl IntoView + use<>> {
-    let verb = match state {
-        CoverState::Missing | CoverState::Wanted => "Find cover",
-        CoverState::LowRes => "Replace cover",
-        _ => return None,
-    };
-    let aria = format!("{verb} for {title}");
-    Some(view! {
-        <button
-            class=if label { "cvfix lab" } else { "cvfix" }
-            type="button"
-            aria-label=aria
-            title=verb
-            on:click=move |_| finder.set(Some(id))
-        >
-            <Ic n="image-plus"/>
-            {label.then(|| view! { <span>{verb}</span> })}
-        </button>
-    })
-}
-
 /// Initials on a colour derived from the name.
 #[component]
-pub fn Avatar(name: &'static str, #[prop(optional)] big: bool) -> impl IntoView {
-    let bg = format!("hsl({} 35% 28%)", preview::hue(name));
+pub fn Avatar(#[prop(into)] name: String, #[prop(optional)] big: bool) -> impl IntoView {
+    let bg = format!("hsl({} 35% 28%)", preview::hue(&name));
     view! {
         <span class=if big { "av big" } else { "av" } style:background=bg aria-hidden="true">
-            {preview::initials(name)}
+            {preview::initials(&name)}
         </span>
     }
 }

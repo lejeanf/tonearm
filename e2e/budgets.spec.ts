@@ -18,7 +18,10 @@
  *   "Skeleton painted" is First Contentful Paint (the skeleton has text); it is also
  *   what the user sees when the WASM is faster than the skeleton's own paint.
  * - axe-core runs on the tabs, the Music and Settings sub-pages (sample-data previews, including the
- *   open cover finder) and fails on serious or critical violations.
+ *   open cover finder; the real artist and album pages with the fake MPD) and fails on serious or
+ *   critical violations.
+ * - The fake MPD serves the scale library (3,000 albums, 40,000 tracks; TONEARM_LIBRARY): the
+ *   app sets ta:library when its copy of the index is in memory.
  */
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
@@ -32,7 +35,11 @@ const P = budgets.profile;
 
 let target: Awaited<ReturnType<typeof startServer>>;
 test.beforeAll(async () => {
-  target = await startServer();
+  // One album without a cover for the Covers page; no online lookups.
+  target = await startServer({
+    music: ["Sample Artist/Sample Album/01 Track.flac"],
+    env: { TONEARM_COVER_SOURCES: "false" },
+  });
 });
 test.afterAll(async () => {
   await target?.stop();
@@ -247,8 +254,6 @@ test.describe("accessibility (axe-core)", () => {
     "queue",
     "player",
     "music",
-    "music/artist/1",
-    "music/album/3",
     "music/playlists",
     "music/playlist/0",
     "music/requests",
@@ -289,12 +294,15 @@ test.describe("accessibility (axe-core)", () => {
     await axe(page);
   });
 
-  test("no serious or critical violations with the finder open from an album page", async ({ page }) => {
-    await page.goto(`${target.url}/#/music/album/3`);
+  test("no serious or critical violations on a real artist and album page", async ({ page }) => {
+    test.skip(!target.hasPlayer, "needs the fake MPD (TONEARM_FAKE_MPD)");
+    await page.goto(`${target.url}/#/music/artists`);
     await ready(page);
-    await page.locator(".hcv").hover();
-    await page.getByRole("button", { name: /^Find cover for/ }).click();
-    await expect(page.getByRole("radiogroup", { name: /Candidates/ })).toBeVisible();
+    await page.locator(".al a.row").first().click({ timeout: 30_000 });
+    await expect(page.locator("#h-art")).toBeVisible();
+    await axe(page);
+    await page.locator("a.tile").first().click();
+    await expect(page.locator("ol.tracks li").first()).toBeVisible();
     await axe(page);
   });
 
@@ -307,10 +315,12 @@ test.describe("accessibility (axe-core)", () => {
   });
 
   test("no serious or critical violations with the cover finder open", async ({ page }) => {
+    test.skip(!target.hasServer, "the Covers page needs the server (TONEARM_BIN)");
     await page.goto(`${target.url}/#/music/covers`);
     await ready(page);
     await page.locator(".cover-tile").first().click();
     await expect(page.locator("dialog[open]")).toBeVisible();
+    await expect(page.getByText("Nothing found.")).toBeVisible();
     await axe(page);
   });
 
@@ -472,7 +482,8 @@ test.describe("music navigation (sample data)", () => {
     await expect(page.getByRole("searchbox")).toHaveValue("blue");
     await page.getByRole("navigation", { name: /sections$/ }).getByRole("link", { name: "Artists" }).click();
     await page.getByRole("searchbox").fill("");
-    await page.locator("a.row").first().click();
+    if (!target.hasPlayer) return; // the artists come from the server's library
+    await page.locator(".al a.row").first().click({ timeout: 30_000 });
     await expect(page).toHaveURL(/#\/music\/artist\/\d+$/);
     await page.locator("a.back").click();
     await expect(page).toHaveURL(/#\/music\/artists$/);
@@ -767,35 +778,9 @@ test.describe("music navigation (sample data)", () => {
     await expect(page.getByText("Paper Orchard · Aster Quill")).toBeVisible();
   });
 
-  test("covers: hover the placeholder, pick a candidate, confirm", async ({ page }) => {
-    await page.goto(`${target.url}/#/music/covers`);
-    await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
-    await expect(page.getByRole("heading", { name: /^12 missing/ })).toBeVisible();
-    await page.evaluate(() => { location.hash = "#/music/album/3"; });
-    await expect(page.locator(".hcv .cv.ph")).toHaveCount(1);
-    await expect(page.getByRole("button", { name: "Find cover", exact: true })).toHaveCount(0);
-    const fix = page.getByRole("button", { name: /^Find cover for/ });
-    await page.locator(".hcv").hover();
-    await expect(fix).toBeVisible();
-    await expect(fix).toHaveCSS("opacity", "1");
-    await fix.click();
-    const radios = page.getByRole("radio");
-    await expect(radios).toHaveCount(6);
-    await expect(page.getByRole("button", { name: "Use this cover" })).toBeDisabled();
-    await radios.first().click();
-    await expect(radios.first()).toHaveAttribute("aria-checked", "true");
-    await radios.first().press("ArrowRight");
-    await expect(radios.nth(1)).toHaveAttribute("aria-checked", "true");
-    await expect(page.getByRole("button", { name: "Not here?" })).toHaveAttribute("aria-expanded", "false");
-    await page.getByRole("button", { name: "Use this cover" }).click();
-    await page.getByRole("button", { name: "Write cover.jpg" }).click();
-    await expect(page.locator(".hcv .cv.ph")).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "Undo" })).toBeVisible();
-    await page.evaluate(() => { location.hash = "#/music/covers"; });
-    await expect(page.getByRole("heading", { name: /^11 missing/ })).toBeVisible();
-  });
+  // The cover finder (search, upload, write, undo) is covered by covers.spec.ts.
 
-  test("library: choose a root folder in the browser, confirm, rescan", async ({ page }) => {
+  test("library: choose a root folder in the browser, confirm", async ({ page }) => {
     await page.goto(`${target.url}/#/settings/library`);
     await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
     await expect(page.getByRole("button", { name: /^Root folder/ })).toContainText("/srv/music");
@@ -816,8 +801,6 @@ test.describe("music navigation (sample data)", () => {
     await page.getByRole("button", { name: "Change root folder" }).click();
     await expect(page.getByRole("button", { name: /^Root folder/ })).toContainText("/srv/music2");
     await expect(page.getByText("Lidarr uses /srv/music")).toBeVisible();
-    await expect(page.getByRole("button", { name: /^Scanning/ })).toBeDisabled();
-    await expect(page.getByRole("button", { name: "Rescan" })).toBeEnabled({ timeout: 6000 });
   });
 
   test("updates: the running version, no sample releases, no Preview pill", async ({ page }) => {
@@ -828,8 +811,10 @@ test.describe("music navigation (sample data)", () => {
     await expect(page.getByText("Not checked yet")).toBeVisible();
     await expect(page.getByText("0.7.0")).toHaveCount(0);
     await expect(page.locator(".pill")).toHaveCount(0);
-    // Sample pages keep the pill.
+    // The library pages are real now; sample pages keep the pill.
     await page.goto(`${target.url}/#/music`);
+    await expect(page.locator(".pill")).toHaveCount(0);
+    await page.goto(`${target.url}/#/music/playlists`);
     await expect(page.locator(".pill")).toBeVisible();
   });
 
@@ -898,5 +883,135 @@ test.describe("music navigation (sample data)", () => {
     await expect(page.getByRole("slider", { name: "Monitors" })).toHaveCount(0);
     await page.getByRole("link", { name: /Connect cuemix-web/ }).click();
     await expect(page).toHaveURL(/#\/settings\/room-audio$/);
+  });
+});
+
+test.describe("library (fake MPD, scale library)", () => {
+  const interactive = (page: Page) =>
+    page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
+  const libraryIn = (page: Page) =>
+    page.waitForFunction(() => performance.getEntriesByName("ta:library").length > 0, null, { timeout: 30_000 });
+
+  test("repeat visit: the index is in memory within budget, the Artists tab shows it within 50 ms", async ({ browser }) => {
+    test.skip(!target.hasPlayer, "needs the fake MPD (TONEARM_FAKE_MPD)");
+    // Warm the HTTP cache and the server's index once.
+    {
+      const context = await browser.newContext();
+      const page = await context.newPage();
+      await page.goto(target.url + "/");
+      await libraryIn(page);
+      await context.close();
+    }
+    const ready: number[] = [];
+    const taps: number[] = [];
+    for (let i = 0; i < P.runs; i++) {
+      await repeatVisit(browser, async (page) => {
+        await libraryIn(page);
+        ready.push(await page.evaluate(() => performance.getEntriesByName("ta:library")[0].startTime));
+        taps.push(
+          await page.evaluate(
+            () =>
+              new Promise<number>((resolve) => {
+                const t0 = performance.now();
+                new MutationObserver((_, mo) => {
+                  if (document.querySelector(".al a.row")) {
+                    mo.disconnect();
+                    requestAnimationFrame(() => resolve(performance.now() - t0));
+                  }
+                }).observe(document.body, { childList: true, subtree: true });
+                (document.querySelector('a[href="#/music"]') as HTMLElement).click();
+              }),
+          ),
+        );
+      });
+    }
+    console.log("library in memory (median):", median(ready).toFixed(0), "ms; tap -> artists:", median(taps).toFixed(1), "ms");
+    expect(median(ready)).toBeLessThan(limit(budgets.libraryReadyMs));
+    expect(median(taps)).toBeLessThan(limit(budgets.tapToViewMs));
+  });
+
+  test("search: artists and albums answer within 50 ms, from memory", async ({ browser }) => {
+    test.skip(!target.hasPlayer, "needs the fake MPD (TONEARM_FAKE_MPD)");
+    const times: number[] = [];
+    for (let i = 0; i < P.runs; i++) {
+      await repeatVisit(browser, async (page) => {
+        await libraryIn(page);
+        await page.evaluate(() => { location.hash = "#/music"; });
+        await page.locator(".al a.row").first().waitFor();
+        times.push(
+          await page.evaluate(
+            () =>
+              new Promise<number>((resolve) => {
+                const input = document.querySelector('input[type="search"]') as HTMLInputElement;
+                const t0 = performance.now();
+                new MutationObserver((_, mo) => {
+                  if (document.querySelector("#h-sb")) {
+                    mo.disconnect();
+                    requestAnimationFrame(() => resolve(performance.now() - t0));
+                  }
+                }).observe(document.body, { childList: true, subtree: true });
+                input.value = "harbour";
+                input.dispatchEvent(new Event("input", { bubbles: true }));
+              }),
+          ),
+        );
+      });
+    }
+    console.log("search -> results (median):", median(times).toFixed(1), "ms");
+    expect(median(times)).toBeLessThan(limit(budgets.tapToViewMs));
+  });
+
+  test("A-Z rail, artist page, album page, play and queue", async ({ page }) => {
+    test.skip(!target.hasPlayer, "needs the fake MPD (TONEARM_FAKE_MPD)");
+    await page.goto(`${target.url}/#/music/artists`);
+    await interactive(page);
+    await libraryIn(page);
+    await expect(page.locator(".pill")).toHaveCount(0);
+    const rail = page.locator(".rail span");
+    await expect(rail).toHaveCount(27);
+    await rail.filter({ hasText: /^M$/ }).click();
+    const marlowe = page.locator(".al a.row").filter({ hasText: "Marlowe" }).first();
+    await expect(marlowe).toBeInViewport();
+    await marlowe.click();
+    await expect(page.locator("#h-art")).toContainText("Marlowe");
+    await expect(page.getByText(/\d+ albums · \d+ tracks/)).toBeVisible();
+    await page.locator("a.tile").first().click();
+    await expect(page).toHaveURL(/#\/music\/album\/\d+$/);
+    const first = page.locator("ol.tracks li").first();
+    await expect(first).toBeVisible();
+    const title = (await first.locator(".rt").innerText()).split("\n")[0].trim();
+    await page.locator(".hbtns").getByRole("button", { name: "Play", exact: true }).click();
+    await page.getByRole("button", { name: "Add album to queue" }).click();
+    await expect(page.getByText("Added to queue")).toBeVisible();
+    await page.goto(`${target.url}/#/queue`);
+    await expect(page.locator("li.split").filter({ hasText: title }).first()).toBeVisible();
+  });
+
+  test("search finds artists, albums and tracks; a track hit plays", async ({ page }) => {
+    test.skip(!target.hasPlayer, "needs the fake MPD (TONEARM_FAKE_MPD)");
+    await page.goto(`${target.url}/#/music`);
+    await interactive(page);
+    await libraryIn(page);
+    await page.getByLabel("Search your library").fill("harbour");
+    await expect(page.locator("#h-sa")).toBeVisible();
+    await expect(page.locator("#h-sb")).toBeVisible();
+    await expect(page.locator("#h-st")).toBeVisible();
+    await page.getByRole("button", { name: /^Play .* next$/ }).first().click();
+    await expect(page.getByText("Plays next")).toBeVisible();
+    await page.getByLabel("Search your library").fill("zzzz qqqq");
+    await expect(page.getByText("Nothing in your library matches.")).toBeVisible();
+  });
+
+  test("Settings > Library shows the real counts and rescans", async ({ page }) => {
+    test.skip(!target.hasPlayer, "needs the fake MPD (TONEARM_FAKE_MPD)");
+    await page.goto(`${target.url}/#/settings/library`);
+    await interactive(page);
+    const value = (label: string) => page.locator(".setrow").filter({ hasText: label }).locator(".val");
+    await expect(value("Albums")).toHaveText("3000", { timeout: 30_000 });
+    await expect(value("Tracks")).toHaveText("40000");
+    await expect(value("Artists")).toHaveText("1000");
+    await page.getByRole("button", { name: "Rescan" }).click();
+    await expect(page.getByText("Rescan started")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Rescan" })).toBeEnabled({ timeout: 30_000 });
   });
 });

@@ -133,18 +133,21 @@ impl Default for Mpd {
     }
 }
 
-/// Not used yet.
+/// The music library. The cover finder writes `cover.jpg` under this root (and nowhere else).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Library {
     /// Root of the music files, as the server sees it.
     pub music_root: PathBuf,
+    /// Whether the cover finder may ask online sources (MusicBrainz, Deezer, ...).
+    pub cover_sources: bool,
 }
 
 impl Default for Library {
     fn default() -> Self {
         Self {
             music_root: PathBuf::from("/srv/music"),
+            cover_sources: true,
         }
     }
 }
@@ -249,7 +252,7 @@ impl Config {
         };
         config.apply_env(env)?;
         config.web.parse_trusted_proxies()?;
-        crate::net::Target::parse(&config.update.api_url)
+        crate::net::http::Target::parse(&config.update.api_url)
             .map_err(|e| anyhow::anyhow!("[update] api_url: {e}"))?;
         config.room.cuemix_url = crate::settings::validate_cuemix_url(&config.room.cuemix_url)
             .map_err(|e| anyhow::anyhow!("[room] cuemix_url: {e}"))?;
@@ -296,6 +299,9 @@ impl Config {
         if let Some(v) = get("TONEARM_STATE_DIR") {
             self.storage.state_dir = PathBuf::from(v.trim());
         }
+        if let Some(v) = get("TONEARM_MUSIC_ROOT") {
+            self.library.music_root = PathBuf::from(v.trim());
+        }
         if let Some(v) = get("TONEARM_MPD_SOCKET") {
             self.mpd.socket = PathBuf::from(v.trim());
         }
@@ -308,6 +314,13 @@ impl Config {
         }
         if let Some(v) = get("TONEARM_LOG_LEVEL") {
             self.log.level = v.trim().to_owned();
+        }
+        if let Some(v) = get("TONEARM_COVER_SOURCES") {
+            self.library.cover_sources = match v.trim().to_ascii_lowercase().as_str() {
+                "1" | "true" | "on" | "yes" => true,
+                "0" | "false" | "off" | "no" => false,
+                _ => bail!("TONEARM_COVER_SOURCES={v}: expected true or false"),
+            };
         }
         if let Some(v) = get("TONEARM_ADMIN_TOKEN") {
             self.web.admin_token = match v.trim().to_ascii_lowercase().as_str() {

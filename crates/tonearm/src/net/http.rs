@@ -1,16 +1,16 @@
-//! The one outbound HTTP(S) client of the server: a GET over a fresh connection, rustls with
-//! the Mozilla roots compiled in (the container has no CA bundle to rely on), no cookies, no
-//! proxies, no compression. Used by the station-logo proxy ([`crate::radio::logo`]) and the
-//! updater ([`crate::update`]); each caller decides where it may connect (the logo proxy only
-//! to public addresses, the updater only to GitHub), follows redirects itself if at all, and
-//! checks what it gets.
+//! The updater's HTTP(S) client: a GET over a fresh connection to an address the caller
+//! chose (rustls with the Mozilla roots, the same configuration as [`super::fetch`]), no
+//! cookies, no proxies, no compression. [`super::fetch::Fetcher`] is the guarded client for
+//! third-party fetches and accepts only a `200`; the updater needs more and checks the rest
+//! itself ([`crate::update::github`]): the status and headers (`304` with the ETag, rate
+//! limits), HTTP/1.1 chunked bodies, large capped downloads with progress, and redirects only
+//! to GitHub's own hosts.
 //!
 //! The caller passes the address to connect to, so a name is resolved and checked once and the
 //! connection goes exactly there. Bodies come as `Content-Length`, chunked (HTTP/1.1) or
 //! until the connection closes, and are capped.
 
 use std::net::SocketAddr;
-use std::sync::{Arc, OnceLock};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -187,14 +187,14 @@ pub async fn get(
     headers: &[(&str, &str)],
 ) -> Result<(Head, Body), String> {
     let mut request = format!(
-        "GET {} {}\r\nHost: {}\r\nUser-Agent: tonearm/{}\r\nAccept-Encoding: identity\r\nConnection: close\r\n",
+        "GET {} {}\r\nHost: {}\r\nUser-Agent: {}\r\nAccept-Encoding: identity\r\nConnection: close\r\n",
         target.path,
         match version {
             Version::Http10 => "HTTP/1.0",
             Version::Http11 => "HTTP/1.1",
         },
         target.host_header(),
-        env!("CARGO_PKG_VERSION"),
+        super::fetch::USER_AGENT,
     );
     for (k, v) in headers {
         if [k, v]
@@ -212,7 +212,7 @@ pub async fn get(
     let stream: Stream = if target.https {
         let name = rustls::pki_types::ServerName::try_from(target.host.clone())
             .map_err(|_| "the host name is not valid".to_owned())?;
-        let mut tls = tokio_rustls::TlsConnector::from(tls_config())
+        let mut tls = tokio_rustls::TlsConnector::from(super::fetch::tls_config())
             .connect(name, tcp)
             .await
             .map_err(|e| format!("TLS failed: {e}"))?;
@@ -367,28 +367,6 @@ impl Body {
             progress(body.len() as u64);
         }
     }
-}
-
-/// The client TLS settings: the Mozilla roots, TLS 1.2 and 1.3, `ring` as the provider.
-pub fn tls_config() -> Arc<rustls::ClientConfig> {
-    static CONFIG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
-    CONFIG
-        .get_or_init(|| {
-            let roots = rustls::RootCertStore {
-                roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-            };
-            // Deprecated for lacking post-quantum key exchange; acceptable for public
-            // pictures and for release files that are signature-checked anyway, and the
-            // alternative (aws-lc-rs) needs a bigger C toolchain.
-            #[allow(deprecated)]
-            let provider = Arc::new(rustls::crypto::ring::default_provider());
-            let config = rustls::ClientConfig::builder_with_provider(provider)
-                .with_safe_default_protocol_versions()
-                .map(|b| b.with_root_certificates(roots).with_no_client_auth());
-            // The default provider supports the default protocol versions; this cannot fail.
-            Arc::new(config.unwrap_or_else(|e| panic!("TLS configuration: {e}")))
-        })
-        .clone()
 }
 
 #[cfg(test)]

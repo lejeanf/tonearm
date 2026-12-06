@@ -1,0 +1,346 @@
+//! The browser copy of the library: every artist and album, fetched once per index hash and
+//! kept in memory, so A-Z browsing and artist and album search need no network.
+//!
+//! - The server names the current hash in its `Library` message; the copy lives at
+//!   `/api/library/index/{hash}` and never changes, so the browser's HTTP cache keeps it.
+//! - The last hash is remembered in `localStorage`: on a later visit the copy is asked for at
+//!   once (straight from the cache), before the WebSocket has even said hello.
+//! - Tracks stay on the server: an album's are fetched when its page opens (also cached by
+//!   hash), and track search asks the server.
+//! - Each copy put in place sets the `ta:library` performance mark (for the budgets).
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use leptos::prelude::*;
+use tonearm_proto::library::{
+    AlbumTracks, IndexAlbum, IndexArtist, LETTERS, LibraryIndex, TrackHits, bucket, fold,
+    letter_rank,
+};
+use wasm_bindgen::JsCast;
+use wasm_bindgen_futures::JsFuture;
+use web_sys::Response;
+
+use crate::ws::Conn;
+
+const HASH_KEY: &str = "ta:lib";
+
+/// The index with its lookups and folded names for search.
+pub struct Catalog {
+    pub idx: LibraryIndex,
+    artist_at: HashMap<u32, usize>,
+    album_at: HashMap<u32, usize>,
+    artist_fold: Vec<String>,
+    album_fold: Vec<String>,
+}
+
+impl Catalog {
+    pub fn new(idx: LibraryIndex) -> Self {
+        Self {
+            artist_at: idx
+                .artists
+                .iter()
+                .enumerate()
+                .map(|(i, a)| (a.id, i))
+                .collect(),
+            album_at: idx
+                .albums
+                .iter()
+                .enumerate()
+                .map(|(i, a)| (a.id, i))
+                .collect(),
+            artist_fold: idx.artists.iter().map(|a| fold(&a.name)).collect(),
+            album_fold: idx.albums.iter().map(|a| fold(&a.title)).collect(),
+            idx,
+        }
+    }
+
+    pub fn artist(&self, id: u32) -> Option<&IndexArtist> {
+        self.artist_at.get(&id).map(|&i| &self.idx.artists[i])
+    }
+
+    pub fn album(&self, id: u32) -> Option<&IndexAlbum> {
+        self.album_at.get(&id).map(|&i| &self.idx.albums[i])
+    }
+
+    pub fn artist_name(&self, id: u32) -> &str {
+        self.artist(id)
+            .map_or("Unknown artist", |a| a.name.as_str())
+    }
+
+    /// An artist's albums, oldest first (the server's order).
+    pub fn albums_of(&self, artist: u32) -> Vec<&IndexAlbum> {
+        self.artist(artist)
+            .map(|a| a.albums.iter().filter_map(|id| self.album(*id)).collect())
+            .unwrap_or_default()
+    }
+
+    /// Which rail letters have an artist.
+    pub fn letters(&self) -> [bool; 27] {
+        let mut out = [false; 27];
+        for a in &self.idx.artists {
+            out[letter_rank(bucket(a.sort_key()))] = true;
+        }
+        out
+    }
+
+    /// First artist at or after a rail letter, so a dimmed letter still jumps somewhere.
+    pub fn first_from(&self, letter_idx: usize) -> Option<u32> {
+        self.idx
+            .artists
+            .iter()
+            .find(|a| letter_rank(bucket(a.sort_key())) >= letter_idx)
+            .map(|a| a.id)
+    }
+
+    /// Artists and albums whose folded name contains the folded query, `limit` of each;
+    /// names that start with it come first.
+    pub fn search(&self, q: &str, limit: usize) -> (Vec<&IndexArtist>, Vec<&IndexAlbum>) {
+        let q = fold(q.trim());
+        if q.is_empty() {
+            return (Vec::new(), Vec::new());
+        }
+        fn pick<'a, T>(items: &'a [T], folded: &[String], q: &str, limit: usize) -> Vec<&'a T> {
+            let mut first: Vec<&T> = Vec::new();
+            let mut rest: Vec<&T> = Vec::new();
+            for (item, f) in items.iter().zip(folded) {
+                if f.starts_with(q) {
+                    first.push(item);
+                    if first.len() == limit {
+                        break;
+                    }
+                } else if rest.len() < limit && f.contains(q) {
+                    rest.push(item);
+                }
+            }
+            first.extend(rest);
+            first.truncate(limit);
+            first
+        }
+        (
+            pick(&self.idx.artists, &self.artist_fold, &q, limit),
+            pick(&self.idx.albums, &self.album_fold, &q, limit),
+        )
+    }
+}
+
+/// The library as the interface holds it.
+#[derive(Clone, Copy)]
+pub struct Lib {
+    pub catalog: RwSignal<Option<Arc<Catalog>>>,
+    /// The hash being fetched (so it is asked for once).
+    loading: StoredValue<String>,
+}
+
+pub fn lib() -> Lib {
+    expect_context::<Lib>()
+}
+
+fn storage() -> Option<web_sys::Storage> {
+    web_sys::window()?.local_storage().ok()?
+}
+
+/// Starts following the server's index and provides [`Lib`] as context.
+pub fn install(conn: Conn) -> Lib {
+    let lib = Lib {
+        catalog: RwSignal::new(None),
+        loading: StoredValue::new(String::new()),
+    };
+    provide_context(lib);
+    // A repeat visit: the last copy, from the HTTP cache, before the server has spoken.
+    if let Some(h) = storage().and_then(|s| s.get_item(HASH_KEY).ok().flatten()) {
+        load(lib, h, true);
+    }
+    Effect::new(move |_| {
+        let Some(hash) = conn.library.with(|l| l.as_ref().map(|l| l.hash.clone())) else {
+            return;
+        };
+        let have = lib
+            .catalog
+            .with_untracked(|c| c.as_ref().map(|c| c.idx.hash.clone()));
+        if !hash.is_empty() && have.as_deref() != Some(hash.as_str()) {
+            load(lib, hash, false);
+        }
+    });
+    lib
+}
+
+fn valid_hash(h: &str) -> bool {
+    !h.is_empty() && h.len() <= 64 && h.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn load(lib: Lib, hash: String, cached_only: bool) {
+    if !valid_hash(&hash) || lib.loading.get_value() == hash {
+        return;
+    }
+    lib.loading.set_value(hash.clone());
+    leptos::task::spawn_local(async move {
+        let result = fetch_text(&format!("/api/library/index/{hash}")).await;
+        if lib.loading.get_value() == hash {
+            lib.loading.set_value(String::new());
+        }
+        let Ok(text) = result else {
+            if cached_only && let Some(s) = storage() {
+                // That copy is gone: wait for the server's hash.
+                let _ = s.remove_item(HASH_KEY);
+            }
+            return;
+        };
+        let Ok(idx) = serde_json::from_str::<LibraryIndex>(&text) else {
+            return;
+        };
+        if idx.hash != hash {
+            return;
+        }
+        if let Some(s) = storage() {
+            let _ = s.set_item(HASH_KEY, &hash);
+        }
+        lib.catalog.set(Some(Arc::new(Catalog::new(idx))));
+        crate::perf::mark("ta:library");
+    });
+}
+
+/// A GET's body, or why it failed.
+pub async fn fetch_text(url: &str) -> Result<String, String> {
+    let window = web_sys::window().ok_or("no window")?;
+    let resp = JsFuture::from(window.fetch_with_str(url))
+        .await
+        .map_err(|_| "Tonearm could not be reached".to_owned())?
+        .dyn_into::<Response>()
+        .map_err(|_| "unexpected answer".to_owned())?;
+    if !resp.ok() {
+        return Err(format!("the server answered {}", resp.status()));
+    }
+    JsFuture::from(resp.text().map_err(|_| "unreadable answer".to_owned())?)
+        .await
+        .ok()
+        .and_then(|v| v.as_string())
+        .ok_or_else(|| "unreadable answer".to_owned())
+}
+
+/// An album's tracks (cached by the browser for this index).
+pub async fn album_tracks(id: u32, hash: &str) -> Result<AlbumTracks, String> {
+    let text = fetch_text(&format!("/api/library/album/{id}?v={hash}")).await?;
+    serde_json::from_str(&text).map_err(|_| "unreadable answer".to_owned())
+}
+
+/// Tracks whose title matches.
+pub async fn search_tracks(q: &str) -> Result<TrackHits, String> {
+    let q: String = js_sys::encode_uri_component(q).into();
+    let text = fetch_text(&format!("/api/library/search?q={q}")).await?;
+    serde_json::from_str(&text).map_err(|_| "unreadable answer".to_owned())
+}
+
+/// The thumbnail URL of an album at one size; empty when it has no picture.
+pub fn cover_url(al: &IndexAlbum, size: u32) -> String {
+    if al.cover_v.is_empty() {
+        String::new()
+    } else {
+        format!("/api/cover/{}/{size}/{}", al.id, al.cover_v)
+    }
+}
+
+/// "3:07".
+pub fn fmt_ms(ms: u32) -> String {
+    let s = ms / 1000;
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+/// "1 h 12 min" / "42 min".
+pub fn fmt_total(secs: u32) -> String {
+    let m = (secs + 30) / 60;
+    if m >= 60 {
+        format!("{} h {:02} min", m / 60, m % 60)
+    } else {
+        format!("{m} min")
+    }
+}
+
+pub const RAIL: [char; 27] = LETTERS;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tonearm_proto::library::CoverFlag;
+
+    fn artist(id: u32, name: &str, sort: &str) -> IndexArtist {
+        IndexArtist {
+            id,
+            name: name.into(),
+            sort: sort.into(),
+            albums: vec![id * 10],
+        }
+    }
+
+    fn album(id: u32, title: &str, artist: u32) -> IndexAlbum {
+        IndexAlbum {
+            id,
+            title: title.into(),
+            artist,
+            year: None,
+            tracks: 1,
+            multi_disc: false,
+            compilation: false,
+            secs: 60,
+            format: String::new(),
+            cover: CoverFlag::Unchecked,
+            cover_v: String::new(),
+        }
+    }
+
+    fn catalog() -> Catalog {
+        Catalog::new(LibraryIndex {
+            hash: "ab".into(),
+            // The server's order: the rail's, `#` last.
+            artists: vec![
+                artist(2, "The Beatles", "beatles"),
+                artist(3, "Björk", ""),
+                artist(4, "Zola", ""),
+                artist(1, "10cc", ""),
+            ],
+            albums: vec![
+                album(10, "Sheet Music", 1),
+                album(20, "Abbey Road", 2),
+                album(30, "Post", 3),
+                album(40, "Road Songs", 4),
+            ],
+        })
+    }
+
+    #[test]
+    fn letters_and_jumps_follow_sort_names() {
+        let c = catalog();
+        let l = c.letters();
+        assert!(l[letter_rank('B')] && l[letter_rank('Z')] && l[letter_rank('#')]);
+        assert!(!l[letter_rank('T')], "The Beatles files under B");
+        assert_eq!(c.first_from(letter_rank('C')), Some(4));
+        assert_eq!(c.first_from(letter_rank('B')), Some(2));
+        assert_eq!(c.first_from(letter_rank('#')), Some(1));
+    }
+
+    #[test]
+    fn search_folds_and_puts_prefixes_first() {
+        let c = catalog();
+        let (ar, al) = c.search("BJORK", 5);
+        assert_eq!(ar.iter().map(|a| a.id).collect::<Vec<_>>(), [3]);
+        assert!(al.is_empty());
+        let (_, al) = c.search("road", 5);
+        assert_eq!(al.iter().map(|a| a.id).collect::<Vec<_>>(), [40, 20]);
+        assert!(c.search("  ", 5).0.is_empty());
+        assert_eq!(c.albums_of(2)[0].title, "Abbey Road");
+        assert_eq!(c.artist_name(99), "Unknown artist");
+    }
+
+    #[test]
+    fn times_and_urls() {
+        assert_eq!(fmt_ms(187_400), "3:07");
+        assert_eq!(fmt_total(4320), "1 h 12 min");
+        assert_eq!(fmt_total(2500), "42 min");
+        let mut a = album(5, "X", 1);
+        assert_eq!(cover_url(&a, 96), "");
+        a.cover_v = "abc".into();
+        assert_eq!(cover_url(&a, 96), "/api/cover/5/96/abc");
+        assert!(valid_hash("0a1b"));
+        assert!(!valid_hash("../x"));
+    }
+}

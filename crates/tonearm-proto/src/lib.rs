@@ -4,8 +4,9 @@
 //! `Snapshot`, then `Patch`es; the client sends `Command`s answered by `Ack`s.
 //! M0 carried the handshake and health; M1 adds the player (`Snapshot`, `Patch`, the
 //! playback and queue commands) and the Activity log; the room (Monitors and Headphones) and
-//! the settings have their own messages. The library follows.
+//! the settings have their own messages. M2 adds the library ([`library`]).
 
+pub mod library;
 pub mod validate;
 
 use std::collections::BTreeMap;
@@ -22,6 +23,9 @@ pub use radio::{
 // The updater: releases, install and rollback progress, SemVer precedence.
 pub mod update;
 pub use update::UpdateState;
+// The cover finder (M7): its own file, so it merges cleanly with the other groups.
+pub mod covers;
+pub use covers::{CoverSearch, CoverStatus};
 
 /// Bumped on any incompatible change to the messages below. The interface
 /// shows a warning when the server reports a different protocol version (from M1 it reloads).
@@ -50,6 +54,12 @@ pub enum ServerMsg {
     Settings(Settings),
     /// The updater (releases, the install in progress): sent after `Welcome` and on change.
     Update(UpdateState),
+    /// The music library (M2): sent after `Welcome` and whenever the index or a scan changes.
+    Library(library::LibraryStatus),
+    /// Cover finder counts and the bulk job: sent after `Welcome` and on every change.
+    CoverStatus(CoverStatus),
+    /// Candidates for one album, as they are found.
+    CoverSearch(CoverSearch),
 }
 
 /// Client → server messages.
@@ -171,6 +181,24 @@ pub enum Command {
     },
     /// Put back the version the installer helper kept.
     UpdateRollback,
+    // --- M2: library ---
+    /// Replace the queue with an artist, an album or a track and play it. `from` (a track of
+    /// the album) starts there; `shuffle` plays in random order.
+    LibraryPlay {
+        item: library::LibItem,
+        #[serde(default)]
+        shuffle: bool,
+        #[serde(default)]
+        from: Option<String>,
+    },
+    /// Add to the end of the queue, or right after the current track (`next`).
+    LibraryQueue {
+        item: library::LibItem,
+        #[serde(default)]
+        next: bool,
+    },
+    /// Ask MPD to rescan the music folder (the index follows when it is done).
+    LibraryRescan,
 }
 
 /// Settings keys the server knows (see `SetSetting`).

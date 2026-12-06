@@ -15,6 +15,7 @@ the public overview; the code is the reference.
    library/    index built from MPD's database, kept in server memory (snapshot on disk
                for a fast start); the browser keeps a cached copy
    covers/     embedded art and folder images -> thumbnails; online finder -> cover.jpg
+   net/        the one guarded outbound HTTP client (logos, cover sources, pasted addresses)
    playlists/  MPD stored playlists
    radio/      favourites, radio-browser directory, logo proxy
    requests/   Lidarr: requests, import gate, approval-based upgrades
@@ -81,6 +82,45 @@ down, why.
   used to probe the network. Level and power writes are coalesced per channel (at most four
   writes in flight), and a power change always follows the level writes of its channel.
 
+## Library
+
+The `library` module reads MPD's database into an index held in server memory; nothing in
+the interface waits for MPD to answer a browsing question.
+
+- **Reading:** on its own connection, in windows of 1,000 songs
+  (`find "(modified-since '0')" window A:B`, MPD 0.21 or later), because one `listallinfo`
+  of a large library overflows MPD's output buffer. `stats` is read before and after; if
+  MPD's database changed in between, the read starts again. The build runs off the player's
+  connections, so playback and the queue never wait for it.
+- **Grouping:** an album is the MusicBrainz album id when there is one, else the album tag in
+  one folder; disc folders (`CD1`, `Disc 2`) count as their parent. The album artist is the
+  most common `AlbumArtist`, else the `Artist` when every track agrees, else
+  "Various Artists" (a compilation). Artist spellings that differ only in case or accents
+  are one artist. Sort names drop a leading "The" and honour `ArtistSort`/`AlbumArtistSort`.
+- **Ids** are 32-bit hashes of the MusicBrainz id or of the folded artist and title, so they
+  stay the same across rebuilds and restarts (deep links keep working).
+- **Rebuilds:** on MPD's `database` idle event and on **Rescan** (`LibraryRescan`, which
+  sends `update` to MPD; it needs a paired device when the admin token is on). A gzip JSON
+  snapshot in the state directory (`library.json.gz`) is used at start when MPD's
+  `db_update` still matches, so a restart does not read the whole database again.
+- **Browser copy:** the artists and albums (no tracks), as gzip JSON, named by a hash of its
+  content. `ServerMsg::Library` announces the hash, the counts, whether a scan is running
+  and the cover counts; the interface fetches `GET /api/library/index/{hash}` once (served
+  immutable, so the HTTP cache keeps it across visits) and does A-Z and artist and album
+  search in memory. An album's tracks (`/api/library/album/{id}`) and track search
+  (`/api/library/search?q=`) come from the server.
+- **Playing:** `LibraryPlay` (an artist, album or track, in order or shuffled, optionally from
+  one track) and `LibraryQueue` (append, or play next) turn into one MPD command list of
+  `clear`/`add`/`play`. Only paths that are in the index are ever sent, at most 5,000.
+- **Covers:** after each build a background pass looks for every album's picture: a
+  `cover`/`folder`/`front` image in the album folder (when the music root is readable), then
+  MPD `albumart`, then the embedded picture (`readpicture`). The server decodes it with size
+  limits and writes square JPEG thumbnails (96 and 360 px) to `<state>/thumbs/`, named by a
+  hash of the source picture; they are served from `/api/cover/{album}/{size}/{v}` (same
+  origin, immutable, `nosniff`), so the page's `img-src 'self' data:` is unchanged. Each
+  album carries a flag: unchecked, ok, low-res (short side under 500 px) or missing; an
+  album with no picture shows its initials.
+
 ### Settings store
 
 `settings.json` in the state directory holds the settings changed from the interface: a flat
@@ -90,6 +130,46 @@ The first key is `room.cuemix_url`. Its default comes from `[room] cuemix_url` i
 saved value switches the room off. A change is validated by the server (the interface runs
 the same check from `tonearm-proto`), saved, applied live (the room link reconnects) and
 broadcast as `ServerMsg::Settings` to every client.
+
+## Cover finder
+
+`covers/` (M7) finds and writes album covers; `web/covers_api.rs` is its HTTP face
+(`/api/covers…`, admin-gated) and the WebSocket pushes `cover_status` (counts, the bulk job,
+a revision the page refetches on) and `cover_search` (candidates as they arrive).
+
+- **Library interface.** The finder does not read the library itself: it asks an
+  `AlbumSource` (`covers/album.rs`) for an album (`album(id)` with its folder relative to the
+  music root, its tags, MusicBrainz ids and current cover size), for the albums that need a
+  cover (`albums_missing_covers()`), and tells it when a cover changed (`cover_changed(id)`,
+  so the library can refresh its thumbnail). `LibrarySource` implements it over the M2 index:
+  album ids, folders, MusicBrainz release ids and the cover flags of `library/art.rs`; a write
+  calls `recheck_cover`, and the finder recounts as soon as the library's status changes.
+  Without a library (tests, no MPD) a small folder scan stands in (`FolderScan`: audio files
+  and `cover|folder|front.jpg/png`, every 10 minutes).
+- **Search.** Step 1, by MusicBrainz release id: the Cover Art Archive's release, then its
+  release group. Step 2, by name: a MusicBrainz release-group search (Lucene-escaped, results
+  filtered by name), Deezer and iTunes. Step 3, only with a key: fanart.tv (needs the release
+  group), Discogs, Last.fm. A step runs only when the previous ones found nothing of at least
+  500 px that beats the current cover. Results are ranked: by id, exact title, size, source.
+- **Fetching.** `net::Fetcher` is the client for every third-party fetch (the updater has
+  its own, see Updater): every hop is checked by the SSRF guard
+  (`radio/ssrf.rs`), the connection goes to the checked address, redirects are re-checked
+  (and https never drops to http), bodies are capped, images are judged by their first bytes.
+  Requests carry a generic `User-Agent` (product, version, project address; nothing about the
+  user) and are paced per host: one a second, three seconds for iTunes; a 503 or 429 is
+  retried once after two seconds.
+- **Images.** Every candidate is decoded and re-encoded by the server (`covers/image.rs`,
+  the `image` crate with JPEG, PNG and WebP only): input at most 15 MB, 50 megapixels and
+  20 000 px a side; EXIF orientation applied; output at most 1500 px and 4 MB of JPEG, and a
+  300 px thumbnail served from `/api/covers/candidate/{id}`. The page only ever shows images
+  of its own origin, so the CSP stays `img-src 'self' data:`.
+- **Writing.** See the security model below and `covers/write.rs`. The previous `cover.jpg` is
+  copied to `<state>/cover-backups/` first, for Undo. Marks (Wanted, No cover) live in
+  `<state>/covers.json`; Wanted albums are searched again weekly and what is found becomes a
+  suggestion, never a write.
+- **Keys** (fanart.tv, Discogs, Last.fm) are secrets: `secrets.json` (0600) or systemd
+  credentials, write-only toward clients (`GET /api/covers/keys` says only whether each is
+  set), sent in headers where the service allows it and redacted from every error text.
 
 ## Deployment
 
@@ -118,7 +198,9 @@ installer creates a separate Proxmox VE container for testing; see
   `/usr/local/bin/tonearm` by rename, restarts the service, waits for `/api/health` to report
   the new version and otherwise restores the previous binary.
 
-`net.rs` is the one HTTP(S) GET client (rustls), shared by the updater and station logos.
+`net/http.rs` is the updater's GET client: it returns the status and headers (`304` with the
+ETag, rate limits), reads chunked bodies and large capped downloads with progress, and uses
+the TLS configuration and `User-Agent` of `net::Fetcher`, which accepts only a `200`.
 
 ## Workspace
 
@@ -160,8 +242,10 @@ The budgets are enforced in CI (`make budgets`): headless Chromium with a 4x CPU
 and a 20 Mbit/s, 20 ms network, on a generated library of 3,000 albums and 40,000 tracks.
 The WASM size budget is a measured baseline plus 15 percent (brotli). The design preview
 builds every screen into one bundle (about 337 KB), so `e2e/budgets.json` holds a
-temporary limit of 410 KB next to the 121.5 KB target; rarely used screens move into lazy
-chunks as their real code lands, and the target comes back in M3.
+temporary limit next to the 121.5 KB target: 460 KB since the M2 library and the M7 cover
+finder landed (446.7 KB measured plus 3 percent). It is temporary until the M3 lazy split:
+rarely used screens (the cover finder among them) move into lazy chunks, and the target
+comes back.
 
 ## Security model
 
@@ -174,24 +258,38 @@ Summary; the policy is in [SECURITY.md](../SECURITY.md).
   comparison).
 - **File system:** the server runs as its own user under `ProtectSystem=strict`. It reads the
   music root and writes only the state directory and, for covers, `cover.jpg` in album
-  folders. The path is canonicalised and must stay under the music root, the image is
-  decoded and re-encoded by the server, is size-capped, and is written by atomic rename.
-  Uploads are limited before decoding and accepted by content type, not file name.
+  folders. The album folder is canonicalised and must stay under the (canonical) music root;
+  it is opened with `O_DIRECTORY|O_NOFOLLOW` and the open folder is checked again through
+  `/proc/self/fd`, so a symlink swapped in between cannot lead out of the root. An existing
+  `cover.jpg` that is a symlink or not a regular file is refused. The image is decoded and
+  re-encoded by the server and size-capped, then written to a new temporary file next to it
+  (`O_EXCL|O_NOFOLLOW`, mode 0644), synced and renamed over `cover.jpg` (the folder is synced
+  too). Uploads are limited before decoding (`Content-Length` and a streaming cap) and must
+  be JPEG, PNG or WebP both by content type and by their first bytes; the file name is never
+  used.
 - **Outbound requests:** only to the services the features need (radio directory, cover
   sources, Lidarr, cuemix-web). Pasted URLs pass an SSRF guard (http(s), no local
   addresses unless allowlisted, redirects checked at each hop) before anything uses them.
-  Station logos are the one image the server fetches for the browser (`radio/logo.rs`): the
+  Cover sources and pasted cover addresses go through the same client (`net/`, see Cover
+  finder), as do station logos. Station logos (`radio/logo.rs`): the
   name is resolved, every answer must be public, the connection goes to that address, there
   are no redirects, a 10 s limit and a 512 KB cap, and only PNG, JPEG, WebP and GIF pass,
   judged by their first bytes. They are cached in `<state>/radio-logos/` and served from
   `/api/radio/logo/{id}` (`nosniff`, long cache keyed by `?v=`), so the page's
-  `img-src 'self' data:` never needs a third party. The updater talks to
-  `api.github.com` and follows downloads only to GitHub's hosts. Both use `net.rs` (rustls
-  with `ring`, root list compiled in).
+  `img-src 'self' data:` never needs a third party. `net::Fetcher` is the guarded HTTPS
+  client for all of these. The updater talks only to `api.github.com` and follows downloads
+  only to GitHub's hosts, through its own small client (`net::http`: status codes, ETags,
+  progress) on the same TLS configuration (rustls with `ring`, root list compiled in).
 - **Updates:** signed with minisign and checked twice: by the server before staging and by
   the root helper before installing, each against the pinned key. The server never gains a
   privilege: it can only ask, through a file, for a signed version to be installed or for
   the kept one to come back.
+- **Library reads over HTTP** (`/api/library/index/{hash}`, `/api/library/album/{id}`,
+  `/api/library/search`, `/api/cover/{album}/{size}/{v}`) sit behind the same host and
+  origin checks. They only read the in-memory index and the thumbnail cache: an unknown
+  hash, id or picture version is a 404, the query is capped at 100 characters and 30 hits,
+  thumbnail names are checked as hex before any file is opened, and nothing from a request
+  reaches MPD. Playing goes through the WebSocket commands, which send only indexed paths.
 - **systemd sandbox:** no capabilities, no devices (MPD owns the sound card), a syscall
   filter, restricted address families, no writable-and-executable memory.
   See `deploy/tonearm.service`.

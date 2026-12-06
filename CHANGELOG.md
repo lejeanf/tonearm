@@ -8,7 +8,74 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
-Milestones M0 (foundation) and M1 (MPD core and player). Nothing here is released.
+Milestones M0 (foundation), M1 (MPD core and player), the library of M2 and the cover
+finder of M7. Nothing here is released.
+
+### Cover finder (M7)
+- The **Covers** page is real: it lists the albums of the music folder that are missing a
+  cover, have only a low-res one (under 500 px), are Wanted, or are marked "No cover exists",
+  with live counts. The finder sheet searches, shows candidates as they arrive (size written,
+  size at the source, source, MusicBrainz match), writes the chosen one as `cover.jpg` (asks
+  before replacing, keeps the old one for **Undo**), and offers other words or a MusicBrainz
+  release id, a pasted image address, an upload with a square crop (sliders, zoom), Wanted
+  and No cover. The bulk job searches every missing (optionally low-res) album with progress
+  over the WebSocket and writes nothing until its suggestions are approved (one by one, all,
+  or only MusicBrainz matches); albums with no result become Wanted, re-checked weekly.
+- Sources: MusicBrainz + Cover Art Archive (by release id, then release group), MusicBrainz
+  name search, Deezer, iTunes; with a key, fanart.tv, Discogs, Last.fm (Settings › Cover
+  sources, write-only). Paced per host (1 s, iTunes 3 s), one retry on 503/429, a generic
+  `User-Agent` with no personal details. `[library] cover_sources = false`
+  (`TONEARM_COVER_SOURCES`) turns online lookups off; `TONEARM_MUSIC_ROOT` overrides the
+  music root.
+- Every outbound fetch goes through one client, `net::Fetcher` (the station-logo fetcher,
+  generalised): SSRF check on every hop, re-checked redirects (never https to http), body
+  caps, images judged by their first bytes, per-host pacing.
+- Images are decoded and re-encoded server-side (new dependency `image` 0.25 with JPEG, PNG
+  and WebP only; `libc` on unix for the `O_NOFOLLOW` checks): input up to 15 MB / 50 MP /
+  20 000 px a side, EXIF orientation applied, written as a JPEG of at most 1500 px and 4 MB.
+  Candidates are served as thumbnails from `/api/covers/candidate/{id}`; the CSP stays
+  `img-src 'self' data:`. Uploads must be JPEG, PNG or WebP by content type and first bytes,
+  and are capped before decoding.
+- `cover.jpg` writes: canonical folder under the music root, opened without following
+  symlinks and checked again through `/proc/self/fd`, temporary file + fsync + atomic rename,
+  mode 0644 regardless of the service's umask; backups in `<state>/cover-backups/`, marks in
+  `<state>/covers.json`.
+- The finder works through an `AlbumSource` trait (album by id, albums missing covers,
+  `cover_changed` to refresh thumbnails), implemented over the M2 library index (album ids,
+  folders, MusicBrainz ids and cover flags; a written cover triggers `recheck_cover`). A
+  folder scan of the music root stands in when there is no library.
+- Protocol (additive): `ServerMsg::CoverStatus` (sent after `Settings` and on change) and
+  `ServerMsg::CoverSearch`; the types are in `tonearm_proto::covers`.
+
+### M2: the library
+- Server index of MPD's database (`library/`): read in windows of 1,000 songs on its own
+  connection (`find "(modified-since '0')" window`, MPD 0.21+), retried when MPD's database
+  changes mid-read; albums grouped by MusicBrainz id or by tag and folder (disc folders join
+  their parent), album artist rules with "Various Artists" for compilations, merged artist
+  spellings, sort names (leading "The", `ArtistSort`), stable 32-bit ids. Rebuilt on MPD's
+  `database` event and on **Rescan**; a gzip snapshot in the state directory gives a fast
+  start when MPD's database has not changed.
+- Browser copy: artists and albums as gzip JSON keyed by a content hash at
+  `GET /api/library/index/{hash}` (immutable), announced by the new `ServerMsg::Library`
+  (counts, scanning, cover counts). The interface keeps it in memory (and the last hash in
+  `localStorage`), so A-Z and artist/album search need no network. Album tracks
+  (`/api/library/album/{id}`) and track search (`/api/library/search`) come from the server.
+- New commands `LibraryPlay` (artist, album or track; in order, shuffled, or from a track),
+  `LibraryQueue` (append or play next) and `LibraryRescan`; only indexed paths reach MPD, in
+  one command list.
+- Covers: folder image, then MPD `albumart`, then `readpicture`; decoded with limits and
+  resized by the server to 96 and 360 px JPEG thumbnails in `<state>/thumbs/`, served
+  same-origin at `/api/cover/{album}/{size}/{v}` (the CSP is unchanged). Each album has a
+  cover flag (unchecked, ok, low-res under 500 px, missing); initials are the fallback. New
+  dependency: `image` (JPEG, PNG and WebP only); `flate2` moves to the server's dependencies.
+- Interface: Artists (A-Z rail), artist, album and search pages and Settings > Library read
+  the real library; the Preview pill is gone from them. Playlists, requests and the cover
+  finder stay sample data.
+- Fake MPD: a library (`--library demo|scale|AxT`), `stats`, `update`, windowed `find`,
+  binary `albumart`/`readpicture`, relative `add` positions. Integration tests cover the
+  index, covers, play and queue, rebuilds, the snapshot and the 3,000-album scale; the
+  browser tests run on the scale library with new budgets (library in memory on a repeat
+  visit, Artists tab and search within 50 ms).
 
 ### Updater
 - **Settings > Updates** is real: the installed version, scheduled checks (6 h, 12 h, daily
@@ -32,8 +99,9 @@ Milestones M0 (foundation) and M1 (MPD core and player). Nothing here is release
   when the admin token is on. New protocol message `ServerMsg::Update` (additive).
 - The installers set up the helper units and the release key, including on an upgrade
   (`linux-setup.sh --binary-only`, `proxmox-setup.sh --ctid N`).
-- One HTTP(S) client (`net.rs`) now serves both station logos and the updater. New
-  dependencies: `minisign-verify` (MIT) and `libc` (MIT/Apache-2.0).
+- The updater's GitHub client (`net/http.rs`: status codes, ETags, chunked bodies, download
+  progress) shares the TLS configuration and `User-Agent` of the guarded `net::Fetcher`. New
+  dependency: `minisign-verify` (MIT).
 
 ### Radio now playing, logos, keyboard
 - Station logos: `GET /api/radio/logo/{id}` fetches the logo of a favourite through the
@@ -73,6 +141,12 @@ Milestones M0 (foundation) and M1 (MPD core and player). Nothing here is release
   sound card (`SOUND=1`), an optional hook script, and `--ctid N --configure` for an
   existing container this script created. Dry runs now say "would ..." instead of claiming
   success.
+- Fuzzing: four `cargo-fuzz` targets on the MPD protocol parser (`fuzz/README.md`) with
+  seeds recorded from the fake MPD and written in the shape of real replies; one minute
+  per target on pull requests that touch the parser, half an hour every night, crash
+  inputs uploaded. Fixed what it found: an `ACK` message from MPD is now shortened in error
+  messages like every other value (a long one was printed whole), and a song's joined
+  `Artist` tags stop at 1 KiB (many `Artist` lines took quadratic time).
 
 ### Room audio and settings (cuemix-web)
 - Room audio: the Monitors and Headphones card in Settings is live. The server keeps one
