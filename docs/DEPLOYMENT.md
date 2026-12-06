@@ -314,7 +314,7 @@ the user, the unit and the container settings are left as they are. If you chang
 `deploy/tonearm.service` in a new checkout, re-run without `--ctid` instead (it recognises
 its own container, keeps the config and reinstalls the unit). `--ctid` also installs or
 refreshes the updater's helper units and the release key (next section), so an upgrade of
-an older container, such as CT 105, gains the updater with the same command.
+an existing container gains the updater with the same command.
 
 ### 11a. The updater (Settings > Updates)
 
