@@ -19,8 +19,8 @@ const browser = await chromium.launch();
 async function open(ctx, hash) {
   const page = await ctx.newPage();
   await page.goto(`${BASE}/#${hash}`);
-  // The app has mounted once the tab bar and the Preview pill exist (not the skeleton).
-  await page.waitForFunction(() => document.body.innerText.includes("Preview"));
+  // The app has mounted (not just the skeleton) once it marks itself interactive.
+  await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
   await page.evaluate(() => document.fonts.ready);
   await page.waitForTimeout(500);
   return page;

@@ -45,8 +45,6 @@ pub struct Store {
     pub fixed: RwSignal<Vec<u32>>,
     /// Music root folder, last scan text and whether a (fake) scan is running.
     pub root: RwSignal<String>,
-    /// Index into `preview::VERSIONS` of the installed (sample) version.
-    pub installed: RwSignal<usize>,
     pub last_scan: RwSignal<String>,
     pub scanning: RwSignal<bool>,
     pub toast: RwSignal<Option<String>>,
@@ -76,7 +74,6 @@ impl Store {
             jobs: RwSignal::new(Vec::new()),
             fixed: RwSignal::new(Vec::new()),
             root: RwSignal::new("/srv/music".to_owned()),
-            installed: RwSignal::new(preview::INSTALLED),
             last_scan: RwSignal::new("Today 07:12 \u{b7} 14 s".to_owned()),
             scanning: RwSignal::new(false),
             toast: RwSignal::new(None),
