@@ -9,6 +9,7 @@ use wasm_bindgen::JsCast;
 use crate::live::{Live, fmt_audio, fmt_ms, fmt_total, live as live_ctx, next_repeat, repeat_mode};
 use crate::preview::CoverState;
 use crate::route::Route;
+use crate::station;
 use crate::ui::{CoverArt, Ic, Sheet, store};
 use crate::ws::Conn;
 
@@ -134,10 +135,13 @@ pub fn Player(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
                     let dur = t.duration_ms;
                     let secs = dur.map_or(0, |d| d / 1000);
                     let fmt = live.player.with(|p| p.audio.as_deref().and_then(fmt_audio));
+                    let shown = station::shown_now(conn).unwrap_or_else(|| station::describe(&t, None));
+                    // A station's tile is named after the station; an album's after the album.
+                    let tile = if shown.logo.is_some() { shown.title.clone() } else { t.album.clone() };
                     view! {
-                        <div class="p-cv"><CoverArt title=t.album.clone() state=CoverState::Ok/></div>
-                        <h2 class="p-title">{t.title.clone()}</h2>
-                        <p class="p-sub">{subtitle(&t)}</p>
+                        <div class="p-cv"><CoverArt title=tile state=CoverState::Ok logo=shown.logo.clone().unwrap_or_default()/></div>
+                        <h2 class="p-title">{shown.title.clone()}</h2>
+                        <p class="p-sub">{shown.sub.clone()}</p>
                         {fmt.map(|f| view! { <p class="p-sub muted">{f}</p> })}
                         <input
                             class="seek"
@@ -184,15 +188,7 @@ pub fn Player(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
     }
 }
 
-/// "Artist · Album", whichever of the two the file has.
-fn subtitle(t: &Track) -> String {
-    match (t.artist.is_empty(), t.album.is_empty()) {
-        (false, false) => format!("{} \u{b7} {}", t.artist, t.album),
-        (false, true) => t.artist.clone(),
-        (true, false) => t.album.clone(),
-        (true, true) => String::new(),
-    }
-}
+use crate::station::artist_album as subtitle;
 
 /// One tappable row: title, "Artist · Album", length.
 fn row(t: Track, on_tap: impl Fn() + 'static) -> impl IntoView {
@@ -272,13 +268,15 @@ pub fn Queue() -> impl IntoView {
         {move || {
             live.current()
                 .map(|t| {
+                    let shown = station::shown_now(conn).unwrap_or_else(|| station::describe(&t, None));
+                    let tile = if shown.logo.is_some() { shown.title.clone() } else { t.album.clone() };
                     view! {
                         <h2 class="gh">"Now playing"</h2>
                         <ul class="list">
                             <li>
                                 <div class="row">
-                                    <CoverArt title=t.album.clone() state=CoverState::Ok small=true/>
-                                    <span class="rt">{t.title.clone()}<small>{subtitle(&t)}</small></span>
+                                    <CoverArt title=tile state=CoverState::Ok small=true logo=shown.logo.clone().unwrap_or_default()/>
+                                    <span class="rt">{shown.title.clone()}<small>{shown.sub.clone()}</small></span>
                                     <span class="val">{t.duration_ms.map(fmt_ms).unwrap_or_default()}</span>
                                 </div>
                             </li>

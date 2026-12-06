@@ -10,6 +10,25 @@ means nothing has been released yet.
 
 Milestones M0 (foundation) and M1 (MPD core and player). Nothing here is released.
 
+### Radio now playing, logos, keyboard
+- Station logos: `GET /api/radio/logo/{id}` fetches the logo of a favourite through the
+  outbound-address guard (no redirects, 10 s limit, 512 KB cap, PNG/JPEG/WebP/GIF checked by
+  their first bytes, SVG refused), keeps it in `<state>/radio-logos/` (atomic write) and
+  serves it with `nosniff` and a year-long cache keyed by `?v=`. The content security policy
+  is unchanged (`img-src 'self' data:`); a logo that cannot be fetched is a 404 and the
+  interface keeps the initials. New dependencies for the HTTPS fetch: `rustls` (with the
+  `ring` provider), `tokio-rustls` and `webpki-roots` (the CA list is compiled in; its
+  licence, CDLA-Permissive-2.0, is allowed in `deny.toml`).
+- The playing favourite is bold in the list (`aria-current`), found by matching the current
+  song's address against each station's streams. Tapping it does not restart it; a paused one
+  resumes.
+- The now-playing bar and the full player show the station's name, the stream's own title
+  (MPD `Title`, e.g. "Artist - Track") or else the genre and country, and the logo. A stream
+  that is not a favourite shows MPD's `Name` tag, then the address. `Track` gains an optional
+  `name` (additive).
+- Space (and the media play/pause key) toggles playback from anywhere instead of pressing
+  the focused button.
+
 ### M1: MPD core and player
 - MPD client: async, over the unix socket (TCP for development only), one idle connection
   plus a small command pool, password, reconnect with backoff, a strict protocol parser with

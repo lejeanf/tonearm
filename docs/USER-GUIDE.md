@@ -33,9 +33,17 @@ below the tabs has a Back button at the top left.
 
 ![Radio favourites](images/radios-favourites.png)
 
-**Favourites** is your list of stations. Tap one to play it. The arrows move a station up or
-down, and the bin removes it (tap twice, so a slip does not delete it). The search box
-filters the list; if nothing matches it offers to search all stations instead.
+**Favourites** is your list of stations. Tap one to play it. The station that is playing (or
+paused) is in bold; tapping it again does not restart it, and tapping a paused one resumes
+it. The arrows move a station up or down, and the bin removes it (tap twice, so a slip does
+not delete it). The search box filters the list; if nothing matches it offers to search all
+stations instead.
+
+Each station shows its logo when it has one. Tonearm fetches the logo itself, once, and
+serves it from its own state directory, so your browser never contacts the logo's host; if
+the logo cannot be fetched you see the station's initials instead. While a favourite plays,
+the now-playing bar and the full player show the station's name, with the track the station
+announces (when it announces one) or its genre and country underneath.
 
 ![Discover stations](images/radios-discover.png)
 
@@ -68,7 +76,7 @@ shows what it found before anything is saved:
    your favourites; importing the same file again adds nothing twice.
 
 A playlist whose entries share a title is one station with several stream addresses (this
-is how SomaFM lists its mirrors). Station logos are kept as addresses but not shown yet.
+is how SomaFM lists its mirrors).
 
 With the admin token on ([deployment guide](DEPLOYMENT.md#8-pairing-and-the-admin-token)),
 only a paired device can import. On a server without a screen use
@@ -135,6 +143,10 @@ playlist** to keep it, or **Clear** to empty it.
 The **full player** has a large cover, the track and artist (tap either to jump to it), a
 progress bar you can drag, and shuffle, previous, play/pause, next and repeat. Tap
 the chevron at the top to close it.
+
+**Keyboard:** **Space** (or the media play/pause key) plays and pauses from anywhere in the
+interface, even when a button has focus. It is left alone while you type in a field, in a
+dialog, on a switch or a slider, and when Ctrl, Alt, Shift or Meta is held.
 
 ## Settings
 

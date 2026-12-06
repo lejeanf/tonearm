@@ -382,6 +382,8 @@ pub struct Song {
     pub title: Option<String>,
     pub artist: Option<String>,
     pub album: Option<String>,
+    /// The `Name` tag (a stream's station name).
+    pub name: Option<String>,
     pub duration_ms: Option<u32>,
     /// Queue position (`Pos`).
     pub pos: Option<u32>,
@@ -401,6 +403,7 @@ impl Song {
                 .unwrap_or_else(|| title_from_uri(&self.uri)),
             artist: self.artist.clone().unwrap_or_default(),
             album: self.album.clone().unwrap_or_default(),
+            name: self.name.clone().unwrap_or_default(),
             duration_ms: self.duration_ms,
         })
     }
@@ -436,6 +439,7 @@ pub fn parse_songs(r: &Response) -> Result<Vec<Song>, ProtoError> {
         match k.to_ascii_lowercase().as_str() {
             "title" => keep_first(&mut song.title, v),
             "album" => keep_first(&mut song.album, v),
+            "name" => keep_first(&mut song.name, v),
             "artist" => match &mut song.artist {
                 // Several Artist tags: show them all, once each.
                 Some(a) if !a.split(", ").any(|x| x == v) => {

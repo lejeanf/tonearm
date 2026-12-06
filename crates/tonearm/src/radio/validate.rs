@@ -85,22 +85,7 @@ pub fn clean(d: StationDraft) -> Result<StationDraft, String> {
     })
 }
 
-/// A key under which two addresses are the same stream: scheme and host are case-insensitive,
-/// a trailing slash and a fragment do not matter. The query does (it often picks the stream).
-pub fn stream_key(url: &str) -> String {
-    let u = url.trim();
-    let u = u.split('#').next().unwrap_or(u);
-    let (scheme_host, rest) = match u.find("://") {
-        Some(i) => {
-            let after = i + 3;
-            let end = u[after..].find(['/', '?']).map_or(u.len(), |e| after + e);
-            (u[..end].to_ascii_lowercase(), &u[end..])
-        }
-        None => (u.to_ascii_lowercase(), ""),
-    };
-    let rest = if rest == "/" { "" } else { rest };
-    format!("{scheme_host}{rest}")
-}
+pub use tonearm_proto::radio::stream_key;
 
 fn same_stream(a: &str, b: &str) -> bool {
     stream_key(a) == stream_key(b)
