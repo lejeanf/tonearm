@@ -3,3 +3,5 @@
 *.ico binary
 *.wasm binary
 *.wav binary
+# Fuzz seeds are raw protocol bytes: never normalise their line endings.
+fuzz/seeds/** -text

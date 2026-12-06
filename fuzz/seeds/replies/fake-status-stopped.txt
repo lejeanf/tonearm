@@ -1,0 +1,8 @@
+repeat: 0
+random: 0
+single: 0
+consume: 0
+playlist: 9
+playlistlength: 8
+state: stop
+OK

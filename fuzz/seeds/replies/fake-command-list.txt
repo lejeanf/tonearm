@@ -1,0 +1,90 @@
+repeat: 0
+random: 0
+single: 0
+consume: 0
+playlist: 9
+playlistlength: 8
+state: play
+song: 2
+songid: 3
+time: 0:234
+elapsed: 0.000
+bitrate: 905
+duration: 234.000
+audio: 44100:16:2
+list_OK
+file: The Example Band/First Light/03 Paper Moon.flac
+Last-Modified: 2020-01-02T03:04:05Z
+Artist: The Example Band
+Title: Paper Moon
+Album: First Light
+duration: 234.000
+Pos: 2
+Id: 3
+list_OK
+file: The Example Band/First Light/01 Opening.flac
+Last-Modified: 2020-01-02T03:04:05Z
+Artist: The Example Band
+Title: Opening
+Album: First Light
+duration: 200.000
+Pos: 0
+Id: 1
+file: The Example Band/First Light/02 Harbour.flac
+Last-Modified: 2020-01-02T03:04:05Z
+Artist: The Example Band
+Title: Harbour
+Album: First Light
+duration: 217.000
+Pos: 1
+Id: 2
+file: The Example Band/First Light/03 Paper Moon.flac
+Last-Modified: 2020-01-02T03:04:05Z
+Artist: The Example Band
+Title: Paper Moon
+Album: First Light
+duration: 234.000
+Pos: 2
+Id: 3
+file: The Example Band/First Light/04 Long Way Round.flac
+Last-Modified: 2020-01-02T03:04:05Z
+Artist: The Example Band
+Title: Long Way Round
+Album: First Light
+duration: 251.000
+Pos: 3
+Id: 4
+file: The Example Band/First Light/05 Closing.flac
+Last-Modified: 2020-01-02T03:04:05Z
+Artist: The Example Band
+Title: Closing
+Album: First Light
+duration: 268.000
+Pos: 4
+Id: 5
+file: Sample Quartet/Night Trains/01 Platform.flac
+Last-Modified: 2020-01-02T03:04:05Z
+Artist: Sample Quartet
+Title: Platform
+Album: Night Trains
+duration: 200.000
+Pos: 5
+Id: 6
+file: Sample Quartet/Night Trains/02 Signal.flac
+Last-Modified: 2020-01-02T03:04:05Z
+Artist: Sample Quartet
+Title: Signal
+Album: Night Trains
+duration: 217.000
+Pos: 6
+Id: 7
+file: Sample Quartet/Night Trains/03 Midnight Express.flac
+Last-Modified: 2020-01-02T03:04:05Z
+Artist: Sample Quartet
+Title: Midnight Express
+Album: Night Trains
+duration: 234.000
+Pos: 7
+Id: 8
+list_OK
+OK

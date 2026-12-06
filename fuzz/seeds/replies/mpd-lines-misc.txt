@@ -1,0 +1,5 @@
+OK MPD 0.23.5
+Title:
+ACK [5@2] {} unknown command "{x}"
+Comment: café ♫
+Last-Modified: 2020-01-02T03:04:05Z
