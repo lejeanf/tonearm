@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
 use leptos::prelude::*;
-use tonearm_proto::{ClientMsg, Command, PROTOCOL_VERSION, RoomState, ServerMsg, Station};
+use tonearm_proto::{
+    ClientMsg, Command, PROTOCOL_VERSION, RoomState, ServerMsg, Station, UpdateState,
+};
 use wasm_bindgen::{JsCast, closure::Closure};
 use web_sys::{CloseEvent, MessageEvent, WebSocket};
 
@@ -47,6 +49,8 @@ pub struct Conn {
     pub radios: RwSignal<Option<Vec<Station>>>,
     /// The settings in force, key to value.
     pub settings: RwSignal<BTreeMap<String, String>>,
+    /// The updater (releases, the install in progress); `None` until the server sends it.
+    pub update: RwSignal<Option<UpdateState>>,
     socket: StoredValue<Option<WebSocket>, LocalStorage>,
     /// `(id, sent_at)` of the ping in flight.
     pending: StoredValue<Option<(u32, f64)>>,
@@ -71,6 +75,7 @@ impl Conn {
             room: RwSignal::new(RoomState::default()),
             radios: RwSignal::new(None),
             settings: RwSignal::new(BTreeMap::new()),
+            update: RwSignal::new(None),
             waiting: StoredValue::new_local(HashMap::new()),
             socket: StoredValue::new_local(None),
             pending: StoredValue::new(None),
@@ -204,6 +209,7 @@ impl Conn {
             Some(ServerMsg::Room(r)) => self.room.set(r),
             Some(ServerMsg::Radios(list)) => self.radios.set(Some(list.stations)),
             Some(ServerMsg::Settings(s)) => self.settings.set(s.values),
+            Some(ServerMsg::Update(u)) => self.update.set(Some(u)),
             Some(ServerMsg::Ack(ack)) => {
                 let waiter = self
                     .waiting

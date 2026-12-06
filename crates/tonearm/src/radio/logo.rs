@@ -15,22 +15,19 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::TcpStream;
 use tokio::sync::Semaphore;
 
 use super::ssrf;
+use crate::net;
 
 /// Largest logo accepted.
 pub const MAX_BYTES: usize = 512 * 1024;
 /// Connecting, the TLS handshake, the request and the whole body together.
 pub const TIMEOUT: Duration = Duration::from_secs(10);
-/// Longest response head read.
-const MAX_HEAD: usize = 16 * 1024;
 /// Fetches running at once (a list of stations asks for all its logos together).
 const PARALLEL: usize = 4;
 /// How long a failed address is not tried again.
@@ -191,34 +188,25 @@ impl Logos {
 
     async fn fetch(&self, url: &str) -> Result<Logo, String> {
         let parsed = ssrf::check_url(url)?;
+        let target = net::Target::parse(url)?;
         let port = parsed.port.unwrap_or(if parsed.https { 443 } else { 80 });
-        let target = self.resolve(&parsed.host, port).await?;
-        let tcp = TcpStream::connect(target)
-            .await
-            .map_err(|e| format!("cannot connect: {e}"))?;
-        let host_header = match parsed.port {
-            Some(p) if parsed.host.contains(':') => format!("[{}]:{p}", parsed.host),
-            None if parsed.host.contains(':') => format!("[{}]", parsed.host),
-            Some(p) => format!("{}:{p}", parsed.host),
-            None => parsed.host.clone(),
+        let addr = self.resolve(&parsed.host, port).await?;
+        // HTTP/1.0: servers answer with a plain body, never chunks.
+        let (head, body) = net::get(
+            addr,
+            &target,
+            net::Version::Http10,
+            &[("Accept", "image/png, image/jpeg, image/webp, image/gif")],
+        )
+        .await?;
+        check_head(&head.raw)?;
+        // One byte over the cap is enough to know it is too big.
+        let bytes = match body.read(MAX_BYTES + 1, |_| {}).await {
+            Ok(b) => b,
+            Err(e) if e.contains("too big") => return Err("the logo is too big".into()),
+            Err(e) => return Err(e),
         };
-        let request = format!(
-            "GET {} HTTP/1.0\r\nHost: {host_header}\r\nAccept: image/png, image/jpeg, image/webp, image/gif\r\n\
-             User-Agent: tonearm\r\nConnection: close\r\n\r\n",
-            path_and_query(url)
-        );
-        if parsed.https {
-            let name = rustls::pki_types::ServerName::try_from(parsed.host.clone())
-                .map_err(|_| "the host name is not valid".to_owned())?;
-            let tls = tls_config();
-            let stream = tokio_rustls::TlsConnector::from(tls)
-                .connect(name, tcp)
-                .await
-                .map_err(|e| format!("TLS failed: {e}"))?;
-            exchange(stream, &request).await
-        } else {
-            exchange(tcp, &request).await
-        }
+        check_body(bytes)
     }
 
     /// The address to connect to: one the name resolves to, after every answer was checked.
@@ -239,89 +227,12 @@ impl Logos {
     }
 }
 
-/// Everything after the authority, without the fragment; `/` when there is nothing.
-fn path_and_query(url: &str) -> String {
-    let url = url.trim();
-    let after_scheme = url.find("://").map_or(0, |i| i + 3);
-    let rest = &url[after_scheme..];
-    let path = rest.find(['/', '?']).map_or("", |i| &rest[i..]);
-    let path = path.split('#').next().unwrap_or_default();
-    match path {
-        "" => "/".to_owned(),
-        p if p.starts_with('?') => format!("/{p}"),
-        p => p.to_owned(),
-    }
-}
-
 /// The file name of a logo address in the cache: SHA-256 of the address, in hex.
 pub fn cache_key(url: &str) -> String {
     Sha256::digest(url.trim().as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
-}
-
-fn tls_config() -> Arc<rustls::ClientConfig> {
-    static CONFIG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
-    CONFIG
-        .get_or_init(|| {
-            let roots = rustls::RootCertStore {
-                roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-            };
-            // Deprecated for lacking post-quantum key exchange; irrelevant for fetching a
-            // public picture, and the alternative (aws-lc-rs) needs a bigger C toolchain.
-            #[allow(deprecated)]
-            let provider = Arc::new(rustls::crypto::ring::default_provider());
-            let config = rustls::ClientConfig::builder_with_provider(provider)
-                .with_safe_default_protocol_versions()
-                .map(|b| b.with_root_certificates(roots).with_no_client_auth());
-            // The default provider supports the default protocol versions; this cannot fail.
-            Arc::new(config.unwrap_or_else(|e| panic!("TLS configuration: {e}")))
-        })
-        .clone()
-}
-
-/// Sends `request`, reads the response and checks it.
-async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
-    mut stream: S,
-    request: &str,
-) -> Result<Logo, String> {
-    stream
-        .write_all(request.as_bytes())
-        .await
-        .map_err(|e| format!("cannot send the request: {e}"))?;
-    let mut raw: Vec<u8> = Vec::new();
-    let mut buf = [0u8; 8192];
-    let head_end = loop {
-        if let Some(i) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-            break i;
-        }
-        if raw.len() > MAX_HEAD {
-            return Err("the response head is too long".into());
-        }
-        let n = stream
-            .read(&mut buf)
-            .await
-            .map_err(|e| format!("cannot read the response: {e}"))?;
-        if n == 0 {
-            return Err("the connection closed before the response head".into());
-        }
-        raw.extend_from_slice(&buf[..n]);
-    };
-    let head = String::from_utf8_lossy(&raw[..head_end]).into_owned();
-    check_head(&head)?;
-    let mut body = raw[head_end + 4..].to_vec();
-    while body.len() <= MAX_BYTES {
-        let n = match stream.read(&mut buf).await {
-            Ok(0) => break,
-            Ok(n) => n,
-            // TLS peers that close without close_notify: what was read is judged by its bytes.
-            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
-            Err(e) => return Err(format!("cannot read the body: {e}")),
-        };
-        body.extend_from_slice(&buf[..n]);
-    }
-    check_body(body)
 }
 
 /// The status line and headers: a plain `200` image, not too big, not encoded.
@@ -442,24 +353,6 @@ mod tests {
         assert!(
             check_head("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nTransfer-Encoding: chunked")
                 .is_err()
-        );
-    }
-
-    #[test]
-    fn the_request_path_keeps_the_query_and_drops_the_fragment() {
-        assert_eq!(path_and_query("https://img.example.com"), "/");
-        assert_eq!(
-            path_and_query("https://img.example.com/a/b.webp"),
-            "/a/b.webp"
-        );
-        assert_eq!(
-            path_and_query("https://img.example.com/a.png?x=1#f"),
-            "/a.png?x=1"
-        );
-        assert_eq!(path_and_query("https://img.example.com?x=1"), "/?x=1");
-        assert_eq!(
-            path_and_query("http://[2606:4700::1111]:80/l.png"),
-            "/l.png"
         );
     }
 
