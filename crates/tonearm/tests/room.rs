@@ -404,7 +404,8 @@ async fn commands_are_forwarded_with_their_real_outcome() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
+// Several worker threads: commands must reach the room in the order they were sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_knob_drag_becomes_a_few_writes_ending_on_the_last_value() -> TestResult {
     let fake = FakeCuemix::start().await;
     let h = harness_with_room(&fake.url()).await?;

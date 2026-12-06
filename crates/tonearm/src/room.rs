@@ -73,7 +73,7 @@ impl Room {
     /// Starts the room link. It follows `settings` (`room.cuemix_url`) live.
     pub fn start(settings: Arc<Settings>) -> Self {
         let (state_tx, state) = watch::channel(RoomState::default());
-        let (requests, rx) = mpsc::channel(64);
+        let (requests, rx) = mpsc::channel(1024);
         tokio::spawn(run(settings, state_tx, rx));
         Self { state, requests }
     }
@@ -86,8 +86,10 @@ impl Room {
         self.state.clone()
     }
 
-    /// Runs one command and returns its real outcome (the text is for the user).
-    pub async fn command(&self, cmd: RoomCmd) -> Result<(), String> {
+    /// Queues one command, in call order (a knob drag depends on it: the last value must be
+    /// the last one queued), and returns where its real outcome will arrive (the text of an
+    /// error is for the user). Nothing is awaited here, so callers can queue from a loop.
+    pub fn submit(&self, cmd: RoomCmd) -> Result<Outcome, String> {
         {
             let s = self.state.borrow();
             if !s.configured {
@@ -99,10 +101,23 @@ impl Room {
         }
         let (reply, answer) = oneshot::channel();
         self.requests
-            .send(Request { cmd, reply })
-            .await
-            .map_err(|_| "The room link has stopped".to_owned())?;
-        answer
+            .try_send(Request { cmd, reply })
+            .map_err(|_| "The room is busy, try again".to_owned())?;
+        Ok(Outcome(answer))
+    }
+
+    /// [`Self::submit`] and wait for the outcome.
+    pub async fn command(&self, cmd: RoomCmd) -> Result<(), String> {
+        self.submit(cmd)?.wait().await
+    }
+}
+
+/// The pending outcome of a queued command.
+pub struct Outcome(oneshot::Receiver<Result<(), String>>);
+
+impl Outcome {
+    pub async fn wait(self) -> Result<(), String> {
+        self.0
             .await
             .unwrap_or_else(|_| Err("The room link was interrupted".to_owned()))
     }
