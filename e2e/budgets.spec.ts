@@ -418,7 +418,10 @@ async function setFavourites(url: string, names: string[]): Promise<void> {
   ws.onmessage = (ev) => {
     const m = JSON.parse(String(ev.data));
     if (m.type === "radios") list = m.stations;
-    if (m.type === "ack") waiting.get(m.id)?.();
+    if (m.type === "ack") {
+      const done = waiting.get(Number(m.id));
+      if (typeof done === "function") done();
+    }
   };
   await new Promise<void>((res, rej) => ((ws.onopen = () => res()), (ws.onerror = () => rej(new Error("ws"))))) ;
   for (let i = 0; i < 100 && list === null; i++) await new Promise((r) => setTimeout(r, 50));
