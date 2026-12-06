@@ -1,7 +1,7 @@
 /**
  * Settings > Updates against a fake GitHub (fake-github.mjs): the schedule settings are saved
  * on the server, "Check now" fills the list, the channel filter shows or hides pre-releases,
- * and Install asks first, then shows its progress until the signature check refuses the
+ * and Install asks for a second tap, then shows its progress until the signature check refuses the
  * (unsigned) release. The installer helper is faked by its status file (set up, keeping 0.0.1
  * for a rollback); installing for real needs the root helper and a signed release, which the
  * Rust tests cover (crates/tonearm/tests/update.rs).
@@ -115,27 +115,25 @@ test("check now lists the releases, and the filter shows pre-releases", async ({
   // The version the helper keeps is the rollback target.
   const kept = page.locator("li.ver", { hasText: "0.0.1" });
   await expect(kept.locator(".tag")).toHaveText("Previous");
+  // The first tap only arms the button; nothing starts.
   await kept.getByRole("button", { name: "Roll back to 0.0.1" }).click();
-  const sheet = page.getByRole("dialog", { name: "Roll back to 0.0.1" });
-  await expect(sheet.getByText(/Tonearm restarts/)).toBeVisible();
-  await sheet.getByRole("button", { name: "Cancel" }).click();
-  await expect(sheet).toBeHidden();
+  await expect(kept.getByRole("button", { name: "Tap again to roll back to 0.0.1" })).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByText(/Installing or rolling back restarts Tonearm/)).toBeVisible();
   await expect(page.getByText(/installer helper is not set up/)).toHaveCount(0);
 });
 
-test("install asks first, then shows its progress and why it stopped", async ({ page }) => {
+test("install asks for a second tap, then shows its progress and why it stopped", async ({ page }) => {
   await open(page);
   // The list from the previous test is cached on the server.
   await expect(versions(page)).toHaveText(["9.0.0", "0.0.1"]);
-  const install = page.getByRole("button", { name: "Install 9.0.0" });
-  await install.click();
+  await page.getByRole("button", { name: "Install 9.0.0" }).click();
+  // Arming another version disarms this one.
+  await page.getByRole("button", { name: "Roll back to 0.0.1" }).click();
+  await expect(page.getByRole("button", { name: "Install 9.0.0" })).toBeVisible();
+  await page.getByRole("button", { name: "Install 9.0.0" }).click();
+  await page.getByRole("button", { name: "Tap again to install 9.0.0" }).click();
   const sheet = page.getByRole("dialog", { name: "Install 9.0.0" });
-  await expect(sheet.getByText(/Tonearm restarts/)).toBeVisible();
-  await sheet.getByRole("button", { name: "Cancel" }).click();
-  await expect(sheet).toBeHidden();
-
-  await install.click();
-  await sheet.getByRole("button", { name: "Install 9.0.0 now" }).click();
   await expect(sheet.getByRole("status")).toContainText("Downloading");
   // Unsigned files (and no release key on a test build): nothing is installed.
   await expect(sheet.getByRole("alert")).toContainText("Not installed", { timeout: 10_000 });

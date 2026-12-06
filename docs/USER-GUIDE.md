@@ -168,8 +168,8 @@ Security and About. A few worth knowing:
   updates automatically** also installs the newest stable one when it appears. **Versions**
   lists the releases with their notes (tap a version to read them): **Latest** is the newest,
   **Previous** the one you can return to. **Show beta versions** adds the pre-releases.
-  **Install** or **Roll back** asks first, then shows each step: download, signature check,
-  install, restart and health check. Playback pauses for a few seconds while Tonearm
+  **Install** or **Roll back** asks for a second tap (**Tap again**), then shows each step:
+  download, signature check, install, restart and health check. Playback pauses for a few seconds while Tonearm
   restarts; if the new version does not start correctly, the previous one is put back by
   itself and the page says why. With the admin token on, only a paired device can install.
 
