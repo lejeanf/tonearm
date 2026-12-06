@@ -223,9 +223,16 @@ async fn main() -> Result<()> {
     };
     let password = secrets.get(MPD_PASSWORD_SECRET).cloned();
     tracing::info!(mpd = %endpoint, password = password.is_some(), "player: connecting to MPD in the background");
+    let client = Client::new(endpoint, password);
     let player = engine::spawn(EngineConfig {
-        client: Client::new(endpoint, password),
+        client: client.clone(),
         state_dir: Some(config.storage.state_dir.clone()),
+    });
+    // The library reads MPD on connections of its own (the pool is shared, the reads are not).
+    let library = tonearm::library::spawn(tonearm::library::LibraryConfig {
+        client,
+        state_dir: Some(config.storage.state_dir.clone()),
+        music_root: Some(config.library.music_root.clone()),
     });
 
     // Saved settings win over config.toml; the room address is the first of them.
@@ -239,6 +246,7 @@ async fn main() -> Result<()> {
     }
     let mut web_cfg = WebConfig::from_config(&config, admin_token, saved_settings)?;
     web_cfg.player = Some(player);
+    web_cfg.library = Some(library);
     server::serve(listener, web_cfg, assets::embedded(), async {
         termination().await;
         tracing::info!("shutdown requested");
