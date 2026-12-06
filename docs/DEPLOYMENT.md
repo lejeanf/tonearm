@@ -173,7 +173,7 @@ returns `{"status":"ok","version":"...","uptime_s":...}`.
 ## 8. Pairing and the admin token
 
 With `ADMIN_TOKEN=false` (the default) there is nothing to pair: every device on the network
-may use admin actions, of which there are none yet in this version.
+may use admin actions. Today those are the radio imports (`/api/radio/import/*`).
 
 With `ADMIN_TOKEN=true` the server creates a 64-character token in
 `/var/lib/tonearm/secrets.json` on first start. The token is **never written to the
@@ -189,6 +189,30 @@ to a server. If `.local` does not resolve, replace the host with the container's
 keep the `#pair=...` part. Treat the link like a password; do not paste it into chats or
 tickets. To turn the token on after the install, edit `/etc/tonearm/config.toml`
 (`admin_token = true`) and `systemctl restart tonearm`.
+
+## 8a. Importing myMPD favourites from the command line
+
+The web interface can import a myMPD favourites file (**Settings → Radios → Import**). On a
+box without a browser at hand, the binary does the same:
+
+```sh
+# copy webradio_favorites.mpack (myMPD: usually /var/lib/mympd/tags/) or an .m3u/.pls file
+pct push <CTID> webradio_favorites.mpack /tmp/webradio_favorites.mpack
+pct exec <CTID> -- chmod 644 /tmp/webradio_favorites.mpack
+# look first: lists what is new, already there, or refused, and writes nothing
+pct exec <CTID> -- runuser -u tonearm -- /usr/local/bin/tonearm --config /etc/tonearm/config.toml import-mympd /tmp/webradio_favorites.mpack --dry-run
+# then for real
+pct exec <CTID> -- runuser -u tonearm -- /usr/local/bin/tonearm --config /etc/tonearm/config.toml import-mympd /tmp/webradio_favorites.mpack
+pct exec <CTID> -- rm /tmp/webradio_favorites.mpack
+```
+
+It runs as the `tonearm` user and writes `radios.json` in the state directory
+(`/var/lib/tonearm/`), adding only stations you do not have yet, so running it twice is
+harmless. It is safe while the service runs: the file is replaced atomically and the server
+re-reads it when it changes (open pages update on their next change or reload). It exits
+with an error, and writes nothing, for a file it cannot read, and refuses to touch a
+`radios.json` it cannot understand (damaged, or from a newer Tonearm); the server does the
+same and says so in the log.
 
 ## 9. Logs, health and hardening
 
