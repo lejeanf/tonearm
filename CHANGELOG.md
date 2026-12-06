@@ -8,7 +8,38 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
-Milestones M0 (foundation) and M1 (MPD core and player). Nothing here is released.
+Milestones M0 (foundation), M1 (MPD core and player) and the library of M2. Nothing here is
+released.
+
+### M2: the library
+- Server index of MPD's database (`library/`): read in windows of 1,000 songs on its own
+  connection (`find "(modified-since '0')" window`, MPD 0.21+), retried when MPD's database
+  changes mid-read; albums grouped by MusicBrainz id or by tag and folder (disc folders join
+  their parent), album artist rules with "Various Artists" for compilations, merged artist
+  spellings, sort names (leading "The", `ArtistSort`), stable 32-bit ids. Rebuilt on MPD's
+  `database` event and on **Rescan**; a gzip snapshot in the state directory gives a fast
+  start when MPD's database has not changed.
+- Browser copy: artists and albums as gzip JSON keyed by a content hash at
+  `GET /api/library/index/{hash}` (immutable), announced by the new `ServerMsg::Library`
+  (counts, scanning, cover counts). The interface keeps it in memory (and the last hash in
+  `localStorage`), so A-Z and artist/album search need no network. Album tracks
+  (`/api/library/album/{id}`) and track search (`/api/library/search`) come from the server.
+- New commands `LibraryPlay` (artist, album or track; in order, shuffled, or from a track),
+  `LibraryQueue` (append or play next) and `LibraryRescan`; only indexed paths reach MPD, in
+  one command list.
+- Covers: folder image, then MPD `albumart`, then `readpicture`; decoded with limits and
+  resized by the server to 96 and 360 px JPEG thumbnails in `<state>/thumbs/`, served
+  same-origin at `/api/cover/{album}/{size}/{v}` (the CSP is unchanged). Each album has a
+  cover flag (unchecked, ok, low-res under 500 px, missing); initials are the fallback. New
+  dependency: `image` (JPEG, PNG and WebP only); `flate2` moves to the server's dependencies.
+- Interface: Artists (A-Z rail), artist, album and search pages and Settings > Library read
+  the real library; the Preview pill is gone from them. Playlists, requests and the cover
+  finder stay sample data.
+- Fake MPD: a library (`--library demo|scale|AxT`), `stats`, `update`, windowed `find`,
+  binary `albumart`/`readpicture`, relative `add` positions. Integration tests cover the
+  index, covers, play and queue, rebuilds, the snapshot and the 3,000-album scale; the
+  browser tests run on the scale library with new budgets (library in memory on a repeat
+  visit, Artists tab and search within 50 ms).
 
 ### Radio now playing, logos, keyboard
 - Station logos: `GET /api/radio/logo/{id}` fetches the logo of a favourite through the
