@@ -15,6 +15,7 @@ the public overview; the code is the reference.
    library/    index built from MPD's database, kept in server memory (snapshot on disk
                for a fast start); the browser keeps a cached copy
    covers/     embedded art and folder images -> thumbnails; online finder -> cover.jpg
+   net/        the one guarded outbound HTTP client (logos, cover sources, pasted addresses)
    playlists/  MPD stored playlists
    radio/      favourites, radio-browser directory, logo proxy
    requests/   Lidarr: requests, import gate, approval-based upgrades
@@ -91,6 +92,43 @@ saved value switches the room off. A change is validated by the server (the inte
 the same check from `tonearm-proto`), saved, applied live (the room link reconnects) and
 broadcast as `ServerMsg::Settings` to every client.
 
+## Cover finder
+
+`covers/` (M7) finds and writes album covers; `web/covers_api.rs` is its HTTP face
+(`/api/covers…`, admin-gated) and the WebSocket pushes `cover_status` (counts, the bulk job,
+a revision the page refetches on) and `cover_search` (candidates as they arrive).
+
+- **Library interface.** The finder does not read the library itself: it asks an
+  `AlbumSource` (`covers/album.rs`) for an album (`album(id)` with its folder relative to the
+  music root, its tags, MusicBrainz ids and current cover size), for the albums that need a
+  cover (`albums_missing_covers()`), and tells it when a cover changed (`cover_changed(id)`,
+  so the library can refresh its thumbnail). Until the M2 library implements it, a small
+  folder scan (`FolderScan`: audio files and `cover|folder|front.jpg/png`, every 10 minutes)
+  stands in; `WebConfig::albums` takes the real one.
+- **Search.** Step 1, by MusicBrainz release id: the Cover Art Archive's release, then its
+  release group. Step 2, by name: a MusicBrainz release-group search (Lucene-escaped, results
+  filtered by name), Deezer and iTunes. Step 3, only with a key: fanart.tv (needs the release
+  group), Discogs, Last.fm. A step runs only when the previous ones found nothing of at least
+  500 px that beats the current cover. Results are ranked: by id, exact title, size, source.
+- **Fetching.** `net::Fetcher` is the only HTTP client: every hop is checked by the SSRF guard
+  (`radio/ssrf.rs`), the connection goes to the checked address, redirects are re-checked
+  (and https never drops to http), bodies are capped, images are judged by their first bytes.
+  Requests carry a generic `User-Agent` (product, version, project address; nothing about the
+  user) and are paced per host: one a second, three seconds for iTunes; a 503 or 429 is
+  retried once after two seconds.
+- **Images.** Every candidate is decoded and re-encoded by the server (`covers/image.rs`,
+  the `image` crate with JPEG, PNG and WebP only): input at most 15 MB, 50 megapixels and
+  20 000 px a side; EXIF orientation applied; output at most 1500 px and 4 MB of JPEG, and a
+  300 px thumbnail served from `/api/covers/candidate/{id}`. The page only ever shows images
+  of its own origin, so the CSP stays `img-src 'self' data:`.
+- **Writing.** See the security model below and `covers/write.rs`. The previous `cover.jpg` is
+  copied to `<state>/cover-backups/` first, for Undo. Marks (Wanted, No cover) live in
+  `<state>/covers.json`; Wanted albums are searched again weekly and what is found becomes a
+  suggestion, never a write.
+- **Keys** (fanart.tv, Discogs, Last.fm) are secrets: `secrets.json` (0600) or systemd
+  credentials, write-only toward clients (`GET /api/covers/keys` says only whether each is
+  set), sent in headers where the service allows it and redacted from every error text.
+
 ## Deployment
 
 One binary, one hardened systemd unit, a config file and a state directory. The first
@@ -151,19 +189,26 @@ Summary; the policy is in [SECURITY.md](../SECURITY.md).
   comparison).
 - **File system:** the server runs as its own user under `ProtectSystem=strict`. It reads the
   music root and writes only the state directory and, for covers, `cover.jpg` in album
-  folders. The path is canonicalised and must stay under the music root, the image is
-  decoded and re-encoded by the server, is size-capped, and is written by atomic rename.
-  Uploads are limited before decoding and accepted by content type, not file name.
+  folders. The album folder is canonicalised and must stay under the (canonical) music root;
+  it is opened with `O_DIRECTORY|O_NOFOLLOW` and the open folder is checked again through
+  `/proc/self/fd`, so a symlink swapped in between cannot lead out of the root. An existing
+  `cover.jpg` that is a symlink or not a regular file is refused. The image is decoded and
+  re-encoded by the server and size-capped, then written to a new temporary file next to it
+  (`O_EXCL|O_NOFOLLOW`, mode 0644), synced and renamed over `cover.jpg` (the folder is synced
+  too). Uploads are limited before decoding (`Content-Length` and a streaming cap) and must
+  be JPEG, PNG or WebP both by content type and by their first bytes; the file name is never
+  used.
 - **Outbound requests:** only to the services the features need (radio directory, cover
   sources, Lidarr, cuemix-web). Pasted URLs pass an SSRF guard (http(s), no local
   addresses unless allowlisted, redirects checked at each hop) before anything uses them.
-  Station logos are the one image the server fetches for the browser (`radio/logo.rs`): the
+  Cover sources and pasted cover addresses go through the same client (`net/`, see Cover
+  finder), as do station logos. Station logos (`radio/logo.rs`): the
   name is resolved, every answer must be public, the connection goes to that address, there
   are no redirects, a 10 s limit and a 512 KB cap, and only PNG, JPEG, WebP and GIF pass,
   judged by their first bytes. They are cached in `<state>/radio-logos/` and served from
   `/api/radio/logo/{id}` (`nosniff`, long cache keyed by `?v=`), so the page's
-  `img-src 'self' data:` never needs a third party. This is the only HTTPS the binary speaks
-  (rustls with `ring`, root list compiled in).
+  `img-src 'self' data:` never needs a third party. `net::Fetcher` is the only HTTPS client
+  the binary has (rustls with `ring`, root list compiled in).
 - **systemd sandbox:** no capabilities, no devices (MPD owns the sound card), a syscall
   filter, restricted address families, no writable-and-executable memory.
   See `deploy/tonearm.service`.

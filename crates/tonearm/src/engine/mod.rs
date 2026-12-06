@@ -128,6 +128,11 @@ impl Handle {
         rx.await.ok()
     }
 
+    /// Adds an entry to the Activity log (from outside the engine: the cover finder).
+    pub async fn log(&self, entry: NewEntry) {
+        let _ = self.tx.send(Req::Log(entry)).await;
+    }
+
     /// Replaces the queue with one stream address and plays it (a radio station).
     pub async fn play_stream(&self, url: &str) -> Result<(), String> {
         if !self.mpd_connected() {

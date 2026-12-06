@@ -126,6 +126,19 @@ impl Secrets {
         self.save()
     }
 
+    /// Remove `name` from `secrets.json` (a provisioned credential of that name stays).
+    pub fn remove(&mut self, name: &str) -> Result<()> {
+        if self.stored.remove(name).is_some() {
+            self.save()?;
+        }
+        Ok(())
+    }
+
+    /// Whether `name` comes from a systemd credential (it cannot be changed from here).
+    pub fn is_provisioned(&self, name: &str) -> bool {
+        self.provisioned.contains_key(name)
+    }
+
     fn save(&self) -> Result<()> {
         let plain: BTreeMap<&str, &str> = self
             .stored
