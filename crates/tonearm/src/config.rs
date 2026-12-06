@@ -28,6 +28,7 @@ pub struct Config {
     pub mpd: Mpd,
     pub library: Library,
     pub room: Room,
+    pub update: Update,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -157,6 +158,24 @@ pub struct Room {
     pub cuemix_url: String,
 }
 
+/// The updater (Settings, Updates). How often to check and whether to install by itself are
+/// settings saved from the interface; this is only where releases come from.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Update {
+    /// The GitHub API address of the release list. Another address (a mirror) must serve the
+    /// same JSON and files; releases are signature-checked whatever their source.
+    pub api_url: String,
+}
+
+impl Default for Update {
+    fn default() -> Self {
+        Self {
+            api_url: crate::update::DEFAULT_API_URL.to_owned(),
+        }
+    }
+}
+
 /// A loaded configuration and where it came from.
 #[derive(Debug)]
 pub struct Loaded {
@@ -230,6 +249,8 @@ impl Config {
         };
         config.apply_env(env)?;
         config.web.parse_trusted_proxies()?;
+        crate::net::Target::parse(&config.update.api_url)
+            .map_err(|e| anyhow::anyhow!("[update] api_url: {e}"))?;
         config.room.cuemix_url = crate::settings::validate_cuemix_url(&config.room.cuemix_url)
             .map_err(|e| anyhow::anyhow!("[room] cuemix_url: {e}"))?;
         if config.web.trust_forwarded_headers && config.web.trusted_proxies.is_empty() {
@@ -281,6 +302,9 @@ impl Config {
         if let Some(v) = get("TONEARM_MPD_TCP") {
             let v = v.trim();
             self.mpd.tcp = (!v.is_empty()).then(|| v.to_owned());
+        }
+        if let Some(v) = get("TONEARM_UPDATE_API_URL") {
+            self.update.api_url = v.trim().to_owned();
         }
         if let Some(v) = get("TONEARM_LOG_LEVEL") {
             self.log.level = v.trim().to_owned();

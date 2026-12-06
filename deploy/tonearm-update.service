@@ -1,0 +1,52 @@
+[Unit]
+Description=Tonearm: install or roll back the version asked for in the interface
+Documentation=https://github.com/lejeanf/tonearm/blob/main/docs/DEPLOYMENT.md
+
+[Service]
+Type=oneshot
+# The installed binary is the helper: `tonearm update-apply` reads the request, checks the
+# staged release's minisign signatures and SHA-256 again with its own key (the server's check
+# does not count), keeps the running binary in /var/lib/tonearm-update, swaps
+# /usr/local/bin/tonearm with a rename, restarts tonearm.service, waits for /api/health to
+# report the new version and puts the previous binary back when it does not. Each step goes to
+# /var/lib/tonearm/update-status.json, which the interface shows. Without a request it only
+# writes that file (the installer runs it once so the interface knows the helper is there).
+ExecStart=/usr/local/bin/tonearm update-apply --config /etc/tonearm/config.toml
+# A switch, a restart and up to two health checks: generous, but never forever.
+TimeoutStartSec=5min
+# Whatever happened, the request is gone so the path unit does not fire again (rm removes a
+# planted link, never what it points to).
+ExecStopPost=-/bin/rm -f /var/lib/tonearm/update-request
+
+# --- Hardening ---------------------------------------------------------------------------
+# Runs as root, but may only write the binary's directory, the service's state directory
+# (request, staged release, status) and its own root-only directory with the kept binary.
+ProtectSystem=strict
+ReadWritePaths=/usr/local/bin /var/lib/tonearm
+StateDirectory=tonearm-update
+StateDirectoryMode=0700
+# Root reads and writes the tonearm user's state directory (0700): only these two
+# capabilities, nothing else.
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH
+AmbientCapabilities=
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+# The health check is a local HTTP request; systemctl talks to systemd over its socket.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0022

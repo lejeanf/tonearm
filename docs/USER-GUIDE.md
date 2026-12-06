@@ -163,8 +163,15 @@ Security and About. A few worth knowing:
 - **Radios**: import your favourites from myMPD (or from `.m3u` / `.pls` playlists) once.
 - **Devices**: your Shelly smart plugs, with a live power reading each.
 
-- **Updates** shows the version that is running. Checking for new versions, installing
-  them and rolling back arrive with the first published release.
+- **Updates** shows the version that is running and keeps Tonearm up to date. **Check for
+  updates automatically** (every 6 h, 12 h, day or week) looks for new releases; **Install
+  updates automatically** also installs the newest stable one when it appears. **Versions**
+  lists the releases with their notes (tap a version to read them): **Latest** is the newest,
+  **Previous** the one you can return to. **Show beta versions** adds the pre-releases.
+  **Install** or **Roll back** asks first, then shows each step: download, signature check,
+  install, restart and health check. Playback pauses for a few seconds while Tonearm
+  restarts; if the new version does not start correctly, the previous one is put back by
+  itself and the page says why. With the admin token on, only a paired device can install.
 
 ![Automations](images/automation-editor.png)
 

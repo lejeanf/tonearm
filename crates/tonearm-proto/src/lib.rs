@@ -19,6 +19,10 @@ pub use radio::{
     StationDraft,
 };
 
+// The updater: releases, install and rollback progress, SemVer precedence.
+pub mod update;
+pub use update::UpdateState;
+
 /// Bumped on any incompatible change to the messages below. The interface
 /// shows a warning when the server reports a different protocol version (from M1 it reloads).
 pub const PROTOCOL_VERSION: u32 = 1;
@@ -44,6 +48,8 @@ pub enum ServerMsg {
     Room(RoomState),
     /// The settings in force (no secrets): sent after `Welcome` and on every change.
     Settings(Settings),
+    /// The updater (releases, the install in progress): sent after `Welcome` and on change.
+    Update(UpdateState),
 }
 
 /// Client → server messages.
@@ -156,12 +162,29 @@ pub enum Command {
         key: String,
         value: String,
     },
+    /// Look for new releases now (at most one check every 30 s; a click inside that window
+    /// gets the last answer).
+    UpdateCheck,
+    /// Download, check and install this release (newer or older than the running one).
+    UpdateInstall {
+        version: String,
+    },
+    /// Put back the version the installer helper kept.
+    UpdateRollback,
 }
 
 /// Settings keys the server knows (see `SetSetting`).
 pub mod setting {
     /// Address of the room controller: `http://host[:port]`, or empty for none.
     pub const ROOM_CUEMIX_URL: &str = "room.cuemix_url";
+    /// Check for new releases on a schedule: `on` (default) or `off`.
+    pub const UPDATE_CHECK: &str = "update.check";
+    /// Hours between checks: `6`, `12`, `24` (default) or `168`.
+    pub const UPDATE_INTERVAL_H: &str = "update.interval_h";
+    /// Install new stable releases by itself: `on` or `off` (default).
+    pub const UPDATE_AUTO_INSTALL: &str = "update.auto_install";
+    /// The values [`UPDATE_INTERVAL_H`] accepts.
+    pub const UPDATE_INTERVALS: [&str; 4] = ["6", "12", "24", "168"];
 }
 
 /// The two room outputs. The JSON names are the room controller's own.

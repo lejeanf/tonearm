@@ -97,6 +97,29 @@ One binary, one hardened systemd unit, a config file and a state directory. The 
 installer creates a separate Proxmox VE container for testing; see
 [DEPLOYMENT.md](DEPLOYMENT.md).
 
+### Updater
+
+`update/` in the server, split by privilege:
+
+- `github.rs` lists the releases (ETag cache in `<state>/update-cache.json`; redirects only to
+  GitHub's hosts, or to the configured `[update] api_url`, which tests use for a fake).
+- `verify.rs` checks a release: minisign signatures (prehashed, trusted comment
+  `tonearm <file name>`) of the binary and `SHA256SUMS`, then the binary's sum. The key is
+  `deploy/minisign.pub`, compiled in; `/etc/tonearm/minisign.pub` only stands in for the
+  placeholder.
+- `service.rs` (the unprivileged server) checks on the schedule in the settings
+  (`update.check`, `update.interval_h`, `update.auto_install`), downloads and verifies, stages
+  the files in `<state>/update-staged/` and writes `<state>/update-request`. It publishes an
+  `UpdateState` to every client (`ServerMsg::Update`) and follows the helper through
+  `<state>/update-status.json`.
+- `apply.rs` is `tonearm update-apply`, run as root by `tonearm-update.service` when
+  `tonearm-update.path` sees the request. It trusts nothing it reads from the state
+  directory (no symlinks, size caps, signatures checked again), swaps
+  `/usr/local/bin/tonearm` by rename, restarts the service, waits for `/api/health` to report
+  the new version and otherwise restores the previous binary.
+
+`net.rs` is the one HTTP(S) GET client (rustls), shared by the updater and station logos.
+
 ## Workspace
 
 | Crate | Role |
@@ -162,8 +185,13 @@ Summary; the policy is in [SECURITY.md](../SECURITY.md).
   are no redirects, a 10 s limit and a 512 KB cap, and only PNG, JPEG, WebP and GIF pass,
   judged by their first bytes. They are cached in `<state>/radio-logos/` and served from
   `/api/radio/logo/{id}` (`nosniff`, long cache keyed by `?v=`), so the page's
-  `img-src 'self' data:` never needs a third party. This is the only HTTPS the binary speaks
-  (rustls with `ring`, root list compiled in).
+  `img-src 'self' data:` never needs a third party. The updater talks to
+  `api.github.com` and follows downloads only to GitHub's hosts. Both use `net.rs` (rustls
+  with `ring`, root list compiled in).
+- **Updates:** signed with minisign and checked twice: by the server before staging and by
+  the root helper before installing, each against the pinned key. The server never gains a
+  privilege: it can only ask, through a file, for a signed version to be installed or for
+  the kept one to come back.
 - **systemd sandbox:** no capabilities, no devices (MPD owns the sound card), a syscall
   filter, restricted address families, no writable-and-executable memory.
   See `deploy/tonearm.service`.

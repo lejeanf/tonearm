@@ -3,3 +3,5 @@
 *.ico binary
 *.wasm binary
 *.wav binary
+# Signed bytes: never touch their line endings.
+crates/tonearm/tests/fixtures/update/** -text

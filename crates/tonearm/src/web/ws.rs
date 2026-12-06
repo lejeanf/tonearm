@@ -221,6 +221,23 @@ fn start_command(app: &AppState, admin: bool, cmd: Command) -> Outcome {
                 app.cfg.settings.set(&key, &value)
             })
         }
+        // Installing and rolling back are admin actions, like settings; so is asking GitHub
+        // (it is rate limited per address).
+        Command::UpdateCheck | Command::UpdateInstall { .. } | Command::UpdateRollback => {
+            Outcome::Now(if app.cfg.admin_token.is_some() && !admin {
+                Err(NOT_PAIRED.to_owned())
+            } else {
+                match (&app.cfg.updater, cmd) {
+                    (None, _) => Err("Updates are not available".to_owned()),
+                    (Some(u), Command::UpdateCheck) => {
+                        u.check_now();
+                        Ok(())
+                    }
+                    (Some(u), Command::UpdateInstall { version }) => u.install(&version),
+                    (Some(u), _) => u.rollback(),
+                }
+            })
+        }
         // Player commands were handled above.
         _ => Outcome::Now(Err("The player is not available".to_owned())),
     }
@@ -309,6 +326,19 @@ async fn resync(
     }
 }
 
+/// The next updater state; never resolves without an updater. `None`: the updater is gone.
+async fn next_update(
+    rx: &mut Option<tokio::sync::watch::Receiver<tonearm_proto::UpdateState>>,
+) -> Option<tonearm_proto::UpdateState> {
+    match rx {
+        Some(rx) => {
+            rx.changed().await.ok()?;
+            Some(rx.borrow_and_update().clone())
+        }
+        None => std::future::pending().await,
+    }
+}
+
 /// One WebSocket client. `admin`: the device is paired.
 async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
     let welcome = ServerMsg::Welcome(Welcome {
@@ -336,6 +366,13 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
     radio_changes.borrow_and_update();
     let mut room = app.room.subscribe();
     let mut settings = app.cfg.settings.subscribe();
+    let mut updates = app.cfg.updater.as_ref().map(|u| u.subscribe());
+    if let Some(rx) = &mut updates {
+        let msg = ServerMsg::Update(rx.borrow_and_update().clone());
+        if send_server(&mut socket, &msg).await.is_err() {
+            return;
+        }
+    }
     // The current room and settings come right after the greeting; marking them seen first
     // means the next change (and only it) wakes the loop.
     let first = [
@@ -465,6 +502,12 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
                     values: settings.borrow_and_update().clone(),
                 });
                 if send_server(&mut socket, &msg).await.is_err() {
+                    break;
+                }
+            }
+            changed = next_update(&mut updates) => {
+                let Some(state) = changed else { break };
+                if send_server(&mut socket, &ServerMsg::Update(state)).await.is_err() {
                     break;
                 }
             }

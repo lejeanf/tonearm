@@ -1,0 +1,17 @@
+[Unit]
+Description=Tonearm: watch for an install or rollback asked for in the interface
+Documentation=https://github.com/lejeanf/tonearm/blob/main/docs/DEPLOYMENT.md
+
+[Path]
+# Written by the unprivileged tonearm service when the user presses Install or Roll back (or
+# automatic installs are on): one line, "install X.Y.Z" or "rollback". The helper reads it as
+# untrusted input and removes it first.
+PathExists=/var/lib/tonearm/update-request
+Unit=tonearm-update.service
+# A request that cannot be removed (a directory planted at the path, say) must not make this
+# unit spin: after a few starts in a minute systemd stops triggering.
+TriggerLimitIntervalSec=1min
+TriggerLimitBurst=5
+
+[Install]
+WantedBy=multi-user.target

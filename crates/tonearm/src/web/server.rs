@@ -87,6 +87,9 @@ pub struct WebConfig {
     pub player: Option<crate::engine::Handle>,
     /// Settings changed from the interface (and the room link that follows them).
     pub settings: Arc<Settings>,
+    /// The updater; `None` in tests that do not need one (the interface then shows the
+    /// running version only).
+    pub updater: Option<Arc<crate::update::Updater>>,
 }
 
 impl Default for WebConfig {
@@ -103,6 +106,7 @@ impl Default for WebConfig {
             logo_connect_to: None,
             player: None,
             settings: Settings::in_memory(Values::new()),
+            updater: None,
         }
     }
 }
@@ -126,6 +130,7 @@ impl WebConfig {
             logo_connect_to: None,
             player: None,
             settings,
+            updater: None,
         })
     }
 
