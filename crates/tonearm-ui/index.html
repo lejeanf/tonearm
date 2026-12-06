@@ -33,7 +33,8 @@ body{margin:0;background:var(--bg);color:var(--text);font:17px/1.4 -apple-system
 .content{max-width:720px;margin:0 auto;padding:0 max(16px,var(--sar)) calc(var(--tab) + var(--np) + var(--safe) + 16px) max(16px,var(--sal))}
 .list-frame{position:relative;min-height:320px;background:var(--surface);border-radius:12px}
 .np{position:fixed;left:var(--rail);right:0;bottom:calc(var(--tab) + var(--safe));height:var(--np);display:flex;align-items:center;gap:8px;padding:0 8px 0 12px;background:var(--surface);border-top:1px solid var(--line)}
-.cover{flex:none;width:48px;height:48px;border-radius:6px;background:var(--bg)}
+.cover{position:relative;overflow:hidden;flex:none;width:48px;height:48px;border-radius:6px;background:var(--bg)}
+.cover .logo{position:absolute;inset:0;width:100%;height:100%;box-sizing:border-box;padding:3px;object-fit:contain;background:#e6e8ec;opacity:0}.cover .logo.on{opacity:1}
 .np-open{flex:1;min-width:0;display:flex;align-items:center;gap:8px;color:inherit;text-decoration:none}
 a.btn-ic{text-decoration:none}
 .np-text{flex:1;min-width:0;margin-left:4px}

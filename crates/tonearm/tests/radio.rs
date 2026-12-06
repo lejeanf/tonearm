@@ -418,3 +418,179 @@ async fn import_needs_a_paired_device_when_the_admin_token_is_on() -> TestResult
     assert_eq!(r.status, 200);
     Ok(())
 }
+
+// ------------------------------------------------------------------ the logo proxy ---
+
+const PNG_BYTES: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01";
+
+/// A fake image server on the loopback address. Paths: `/ok.png` (a PNG), `/lie.png` (HTML
+/// sent as `image/png`), `/vector.svg` (SVG), `/huge.png` (a PNG over the size cap),
+/// `/moved.png` (a redirect). Counts the requests it answers.
+async fn image_server() -> (
+    std::net::SocketAddr,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = std::sync::Arc::new(AtomicUsize::new(0));
+    let counter = hits.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = listener.accept().await else {
+                return;
+            };
+            counter.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let path = req.split_whitespace().nth(1).unwrap_or("/").to_owned();
+                let (status, ctype, body): (&str, &str, Vec<u8>) = match path.as_str() {
+                    "/ok.png" => ("200 OK", "image/png", PNG_BYTES.to_vec()),
+                    "/lie.png" => ("200 OK", "image/png", b"<html>no</html>".to_vec()),
+                    "/vector.svg" => ("200 OK", "image/svg+xml", b"<svg/>".to_vec()),
+                    "/huge.png" => {
+                        let mut b = PNG_BYTES.to_vec();
+                        b.resize(600 * 1024, 0);
+                        ("200 OK", "image/png", b)
+                    }
+                    "/moved.png" => ("302 Found", "image/png", Vec::new()),
+                    _ => ("404 Not Found", "text/plain", b"no".to_vec()),
+                };
+                let head = format!(
+                    "HTTP/1.0 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\n\r\n",
+                    body.len()
+                );
+                let _ = s.write_all(head.as_bytes()).await;
+                let _ = s.write_all(&body).await;
+            });
+        }
+    });
+    (addr, hits)
+}
+
+async fn add_with_logo(ws: &mut Ws, id: u32, name: &str, logo: &str) -> TestResult {
+    let mut st = station(name);
+    st["logo"] = json!(logo);
+    ws.send(cmd(id, json!({"cmd":"radio_add","station":st})))
+        .await?;
+    let (ack, _) = ack_and_radios(ws).await?;
+    assert!(ack.get("error").is_none(), "{ack}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_logo_is_fetched_checked_cached_and_served_from_here() -> TestResult {
+    let (img, hits) = image_server().await;
+    let dir = temp_dir("logo");
+    let d = dir.clone();
+    let h = harness_tuned(None, fixture_assets(), move |c| {
+        c.state_dir = Some(d);
+        c.logo_connect_to = Some(img);
+    })
+    .await?;
+    let (mut ws, _) = client(&h).await?;
+    // The names are public-looking; the test hook sends every connection to the fake server.
+    for (i, p) in [
+        "ok.png",
+        "lie.png",
+        "vector.svg",
+        "huge.png",
+        "moved.png",
+        "gone.png",
+    ]
+    .iter()
+    .enumerate()
+    {
+        add_with_logo(
+            &mut ws,
+            i as u32 + 1,
+            &format!("s{i}"),
+            &format!("http://logos.example.com:{}/{p}", img.port()),
+        )
+        .await?;
+    }
+    // A logo on the local network cannot even be saved.
+    let mut local = station("local");
+    local["logo"] = json!("http://localhost/x.png");
+    ws.send(cmd(7, json!({"cmd":"radio_add","station":local})))
+        .await?;
+    let (ack, _) = ack_and_radios(&mut ws).await?;
+    assert!(ack["error"].is_string(), "{ack}");
+
+    let ok = http_get(h.addr, "/api/radio/logo/1?v=abc").await?;
+    assert_eq!(ok.status, 200);
+    assert_eq!(ok.body, PNG_BYTES);
+    assert_eq!(ok.header("content-type").as_deref(), Some("image/png"));
+    assert_eq!(
+        ok.header("x-content-type-options").as_deref(),
+        Some("nosniff")
+    );
+    assert!(
+        ok.header("cache-control")
+            .unwrap()
+            .contains("max-age=31536000")
+    );
+    assert!(
+        ok.header("content-security-policy")
+            .unwrap()
+            .contains("img-src 'self' data:")
+    );
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    // A second request is served from the state directory.
+    let again = http_get(h.addr, "/api/radio/logo/1").await?;
+    assert_eq!(again.body, PNG_BYTES);
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let files = std::fs::read_dir(dir.join("radio-logos"))?.count();
+    assert_eq!(files, 1, "one file, no temp files left");
+
+    // Bad content, wrong type, too big, a redirect, a missing file, an unknown station: 404.
+    for id in [2, 3, 4, 5, 6, 99] {
+        let r = http_get(h.addr, &format!("/api/radio/logo/{id}")).await?;
+        assert_eq!(r.status, 404, "station {id}");
+        assert!(r.body.len() < 16);
+    }
+    // Not a number, and the host allowlist applies like on every other route.
+    assert_eq!(http_get(h.addr, "/api/radio/logo/x").await?.status, 400);
+    let r = http_request(
+        h.addr,
+        "GET",
+        "/api/radio/logo/1",
+        &[("Host", "evil.example.org")],
+        None,
+    )
+    .await?;
+    assert_eq!(r.status, 421);
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_logo_address_that_does_not_pass_the_guard_is_never_contacted() -> TestResult {
+    let (img, hits) = image_server().await;
+    // No test hook here: the real resolver is used, so the fake server sees nothing.
+    let h = harness().await?;
+    let (mut ws, _) = client(&h).await?;
+    let mut st = station("alpha");
+    st["logo"] = json!(format!("http://localhost:{}/ok.png", img.port()));
+    ws.send(cmd(1, json!({"cmd":"radio_add","station":st})))
+        .await?;
+    let (ack, _) = ack_and_radios(&mut ws).await?;
+    assert!(
+        ack["error"].is_string(),
+        "the store refuses it already: {ack}"
+    );
+    add_with_logo(
+        &mut ws,
+        2,
+        "bravo",
+        &format!("http://logos.invalid:{}/ok.png", img.port()),
+    )
+    .await?;
+    assert_eq!(http_get(h.addr, "/api/radio/logo/1").await?.status, 404);
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+    Ok(())
+}

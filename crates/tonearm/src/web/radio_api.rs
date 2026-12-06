@@ -9,7 +9,7 @@
 use std::net::SocketAddr;
 
 use axum::Json;
-use axum::extract::{ConnectInfo, Request, State};
+use axum::extract::{ConnectInfo, Path, Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use tonearm_proto::ImportCommit;
@@ -154,6 +154,31 @@ pub(super) async fn commit(
         }
         Err(e) => refuse(StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     }
+}
+
+/// `GET /api/radio/logo/{id}`: the station's logo, fetched and kept by the server. Anything
+/// that goes wrong is a plain 404 and the interface shows the initials instead. `?v=` only
+/// keys the browser's cache; the server ignores it.
+pub(super) async fn logo(State(app): State<AppState>, Path(id): Path<u32>) -> Response {
+    let url = match app.radios.get(id) {
+        Some(s) if !s.station.logo.is_empty() => s.station.logo,
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    let Some(logo) = app.logos.get(&url).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    (
+        [
+            (axum::http::header::CONTENT_TYPE, logo.kind.content_type()),
+            (
+                axum::http::header::CACHE_CONTROL,
+                "public, max-age=31536000, immutable",
+            ),
+            (axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        logo.bytes,
+    )
+        .into_response()
 }
 
 fn no_store(mut resp: Response) -> Response {

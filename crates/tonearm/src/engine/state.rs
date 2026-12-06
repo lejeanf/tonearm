@@ -203,6 +203,7 @@ mod tests {
             title: format!("T{id}"),
             artist: "A".into(),
             album: "B".into(),
+            name: String::new(),
             duration_ms: Some(180_000),
         }
     }

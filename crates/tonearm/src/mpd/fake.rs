@@ -261,15 +261,24 @@ impl Model {
         };
         let _ = writeln!(out, "file: {}", s.uri);
         let _ = writeln!(out, "Last-Modified: 2020-01-02T03:04:05Z");
-        let _ = writeln!(out, "Artist: {}", s.artist);
-        let _ = writeln!(out, "Title: {}", s.title);
-        let _ = writeln!(out, "Album: {}", s.album);
-        let _ = writeln!(
-            out,
-            "duration: {}.{:03}",
-            s.duration_ms / 1000,
-            s.duration_ms % 1000
-        );
+        // A stream (added by address) has no tags until the station sends some, and no length.
+        for (tag, value) in [
+            ("Artist", &s.artist),
+            ("Title", &s.title),
+            ("Album", &s.album),
+        ] {
+            if !value.is_empty() {
+                let _ = writeln!(out, "{tag}: {value}");
+            }
+        }
+        if s.duration_ms > 0 {
+            let _ = writeln!(
+                out,
+                "duration: {}.{:03}",
+                s.duration_ms / 1000,
+                s.duration_ms % 1000
+            );
+        }
         let _ = writeln!(out, "Pos: {pos}");
         let _ = writeln!(out, "Id: {}", e.id);
     }
@@ -301,7 +310,9 @@ impl Model {
             let _ = writeln!(o, "time: {}:{}", el / 1000, dur / 1000);
             let _ = writeln!(o, "elapsed: {}.{:03}", el / 1000, el % 1000);
             let _ = writeln!(o, "bitrate: 905");
-            let _ = writeln!(o, "duration: {}.{:03}", dur / 1000, dur % 1000);
+            if dur > 0 {
+                let _ = writeln!(o, "duration: {}.{:03}", dur / 1000, dur % 1000);
+            }
             let _ = writeln!(o, "audio: 44100:16:2");
         }
         if let Some(err) = &self.error {
@@ -785,13 +796,18 @@ impl FakeMpd {
             }
             "add" | "addid" => {
                 let uri = args.first().ok_or((2, "URI expected".to_owned()))?;
-                let matches: Vec<usize> = m
+                let mut matches: Vec<usize> = m
                     .library
                     .iter()
                     .enumerate()
                     .filter(|(_, s)| s.uri == *uri || s.uri.starts_with(&format!("{uri}/")))
                     .map(|(i, _)| i)
                     .collect();
+                if matches.is_empty() && uri.contains("://") {
+                    // A stream address: MPD queues it as is.
+                    m.library.push(FakeSong::new(uri, "", "", "", 0));
+                    matches.push(m.library.len() - 1);
+                }
                 if matches.is_empty() {
                     return Err((50, "No such directory".into()));
                 }

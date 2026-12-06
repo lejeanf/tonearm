@@ -8,12 +8,14 @@ use std::cell::Cell;
 
 use tonearm_proto::Command;
 
+use crate::keys;
 use crate::live::{self, Live};
 use crate::media;
 use crate::now_playing::{NowPlaying, STORAGE_KEY};
 use crate::preview::{self, library};
 use crate::route::{Route, Section, Tab};
-use crate::ui::{Ic, Store, go};
+use crate::station;
+use crate::ui::{Ic, Logo, Store, go};
 use crate::views::automations::{AutomationEditor, DevicePage};
 use crate::views::covers::Covers;
 use crate::views::music::{AlbumPage, ArtistPage, Home, PlaylistPage};
@@ -141,6 +143,7 @@ pub fn App() -> impl IntoView {
         }
     });
     media::install(conn);
+    keys::install(conn);
     Effect::new(move |_| {
         let player = live.player.get();
         media::update(&player, live.mpd_up.get());
@@ -191,14 +194,21 @@ pub fn App() -> impl IntoView {
     Effect::new(move |_| {
         if live.ready.get() {
             np.set(
-                live.current()
-                    .map(|t| NowPlaying {
-                        title: t.title,
-                        artist: t.artist,
+                station::shown_now(conn)
+                    .map(|s| NowPlaying {
+                        title: s.title,
+                        artist: s.sub,
                     })
                     .unwrap_or_else(NowPlaying::idle),
             );
         }
+    });
+    // The station's logo in the bar's tile, while a favourite plays.
+    let logo = Memo::new(move |_| {
+        live.ready
+            .get()
+            .then(|| station::shown_now(conn).and_then(|s| s.logo))
+            .flatten()
     });
     Effect::new(move |_| {
         if let Some(s) = storage() {
@@ -229,8 +239,7 @@ pub fn App() -> impl IntoView {
                 }}
                 <h1 id="page-title">{move || page_title(store, base.get())}</h1>
                 {move || {
-                    let r = base.get();
-                    (r != Route::Section(Section::About) && r != Route::Queue)
+                    shows_sample(base.get())
                         .then(|| {
                             view! {
                                 <span
@@ -295,7 +304,15 @@ pub fn App() -> impl IntoView {
             </div>
             <section class="np" aria-label="Now playing" inert=move || route.get() == Route::Player>
                 <a class="np-open" href=Route::Player.href()>
-                    <div class="cover" aria-hidden="true"></div>
+                    <div class="cover" aria-hidden="true">
+                        {move || {
+                            logo.get()
+                                .map(|src| {
+                                    let loaded = RwSignal::new(false);
+                                    view! { <Logo src loaded/> }
+                                })
+                        }}
+                    </div>
                     <div class="np-text">
                         <div class="np-title" id="np-title">{move || np.get().title}</div>
                         <div class="np-artist" id="np-artist">{move || np.get().artist}</div>
@@ -352,5 +369,18 @@ pub fn App() -> impl IntoView {
                     .collect_view()}
             </nav>
         </div>
+    }
+}
+
+/// Pages that still show sample data, marked by the orange "Preview" pill. The rest talk to
+/// the server: radios, the queue and player, the room, the radio import, updates and about.
+fn shows_sample(r: Route) -> bool {
+    match r {
+        Route::Radios | Route::Player | Route::Queue | Route::Settings => false,
+        Route::Section(s) => !matches!(
+            s,
+            Section::RoomAudio | Section::Radios | Section::Updates | Section::About
+        ),
+        _ => true,
     }
 }

@@ -30,6 +30,8 @@ allow = [
     "CC0-1.0",
     # Boost: permissive; needed by xxhash-rust (via leptos server_fn).
     "BSL-1.0",
+    # Mozilla's root certificate list (webpki-roots, for the HTTPS logo fetch): a permissive data licence.
+    "CDLA-Permissive-2.0",
 ]
 # MPL-2.0 (file-level copyleft) is NOT allowed by default. If a dependency needs it, add it
 # here in the PR that introduces it, say which crate and why, and flag it in the PR text.
