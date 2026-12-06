@@ -92,7 +92,7 @@ jobs:
           set -euo pipefail
           key="$(sed -n '2p' deploy/minisign.pub | tr -d '[:space:]')"
           if [[ ! "${key}" =~ ^RW[A-Za-z0-9+/]{54}$ ]]; then
-            echo "::error file=deploy/minisign.pub::deploy/minisign.pub is still the placeholder: generate the release key (docs/RELEASING.md)"
+            echo "::error file=deploy/minisign.pub::deploy/minisign.pub is not an Ed25519 minisign key (the placeholder, or an SLH-DSA key from minisign 2 without -E): see docs/RELEASING.md"
             exit 1
           fi
       - name: Sign and verify
