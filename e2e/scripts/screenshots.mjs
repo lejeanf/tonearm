@@ -1,4 +1,4 @@
-// Captures the screenshots used by README.md and docs/USER-GUIDE.md.
+﻿// Captures the screenshots used by README.md and docs/USER-GUIDE.md.
 //
 //   cd e2e && node scripts/screenshots.mjs            (uses http://localhost:18080)
 //   BASE_URL=http://127.0.0.1:8080 node scripts/screenshots.mjs
@@ -11,7 +11,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const BASE = process.env.BASE_URL ?? "http://localhost:18080";
-const OUT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "docs", "images");
+const OUT = process.env.OUT_DIR ?? join(dirname(fileURLToPath(import.meta.url)), "..", "..", "docs", "images");
 mkdirSync(OUT, { recursive: true });
 
 const browser = await chromium.launch();
@@ -82,7 +82,7 @@ for (const [name, hash] of simple) {
 // Cover finder sheet.
 {
   const p = await open(phone, "/music/covers");
-  await p.getByRole("button", { name: /^Find cover for/ }).first().click();
+  await p.locator("main button", { hasText: /Find cover for|Night Trains/ }).first().click();
   await shot(p, "cover-finder");
   await p.close();
 }
@@ -104,9 +104,12 @@ for (const [name, hash] of simple) {
 }
 
 // One desktop view.
-for (const [name, hash] of [
-  ["desktop-music", "/music/artists"],
-]) {
+// REVIEW=1 adds the other desktop pages (for design reviews; not used in the docs).
+const desktopShots = [["desktop-music", "/music/artists"]];
+if (process.env.REVIEW) {
+  desktopShots.push(["desktop-radios", "/radios"], ["desktop-settings", "/settings"], ["desktop-queue", "/queue"]);
+}
+for (const [name, hash] of desktopShots) {
   const p = await open(desktop, hash);
   await shot(p, name);
   await p.close();
