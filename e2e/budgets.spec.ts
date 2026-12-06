@@ -522,10 +522,16 @@ test.describe("music navigation (sample data)", () => {
     await expect(page).toHaveURL(/#\/radios\/discover$/);
     await expect(page.getByRole("searchbox")).toHaveValue("zzzz");
     await page.getByRole("searchbox").fill("");
-    // Playing needs the player (M1): the server says so, the toast shows it.
+    // Playing goes through the player (M1). Without an MPD the server says so; with the
+    // fake MPD the play is accepted and no error toast shows.
     await page.goto(`${target.url}/#/radios`);
     await rows.first().getByRole("button").first().click();
-    await expect(page.getByText("The player is not available yet")).toBeVisible();
+    if (target.hasPlayer) {
+      await page.waitForTimeout(500);
+      await expect(page.getByText(/The player is not/)).toHaveCount(0);
+    } else {
+      await expect(page.getByText(/The player is not (available|connected)/)).toBeVisible();
+    }
   });
 
   test("radios: search field takes stream URLs in discover, and the server has the last word", async ({ page }) => {
