@@ -525,14 +525,11 @@ test.describe("music navigation (sample data)", () => {
     await expect(page).toHaveURL(/#\/radios\/discover$/);
     await expect(page.getByRole("searchbox")).toHaveValue("zzzz");
     await page.getByRole("searchbox").fill("");
-    // Playing goes through the player (M1). Without an MPD the server says so; with the
-    // fake MPD the play is accepted and no error toast shows.
-    await page.goto(`${target.url}/#/radios`);
-    await rows.first().getByRole("button").first().click();
-    if (target.hasPlayer) {
-      await page.waitForTimeout(500);
-      await expect(page.getByText(/The player is not/)).toHaveCount(0);
-    } else {
+    // Playing goes through the player (M1). Without an MPD the server says so. With the
+    // fake MPD a play would clear the queue the other tests share, so it is not tapped here.
+    if (!target.hasPlayer) {
+      await page.goto(`${target.url}/#/radios`);
+      await rows.first().getByRole("button").first().click();
       await expect(page.getByText(/The player is not (available|connected)/)).toBeVisible();
     }
   });
