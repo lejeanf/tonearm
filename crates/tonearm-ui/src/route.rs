@@ -92,7 +92,7 @@ impl Section {
         match self {
             Section::Playback => "Playback",
             Section::Library => "Library",
-            Section::RoomAudio => "Room audio",
+            Section::RoomAudio => "cuemix-web",
             Section::Requests => "Requests (Lidarr)",
             Section::CoverSources => "Cover sources",
             Section::Radios => "Radios",
