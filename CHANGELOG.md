@@ -8,6 +8,8 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-06
+
 ### Changed
 - New look: dark neutral greys with a warm yellow accent matching the app icon (replaces the
   blue), used only for the current tab, the main button, progress and the playing state.
