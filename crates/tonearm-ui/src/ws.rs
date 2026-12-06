@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
 use leptos::prelude::*;
-use tonearm_proto::{ClientMsg, Command, PROTOCOL_VERSION, RoomState, ServerMsg};
+use tonearm_proto::{ClientMsg, Command, PROTOCOL_VERSION, RoomState, ServerMsg, Station};
 use wasm_bindgen::{JsCast, closure::Closure};
 use web_sys::{CloseEvent, MessageEvent, WebSocket};
 
@@ -43,6 +43,8 @@ pub struct Conn {
     pub refused: RwSignal<Option<String>>,
     /// The room (Monitors and Headphones) as the server last reported it.
     pub room: RwSignal<RoomState>,
+    /// The radio favourites as the server last sent them; `None` until the first list.
+    pub radios: RwSignal<Option<Vec<Station>>>,
     /// The settings in force, key to value.
     pub settings: RwSignal<BTreeMap<String, String>>,
     socket: StoredValue<Option<WebSocket>, LocalStorage>,
@@ -67,6 +69,7 @@ impl Conn {
             live: Live::new(),
             refused: RwSignal::new(None),
             room: RwSignal::new(RoomState::default()),
+            radios: RwSignal::new(None),
             settings: RwSignal::new(BTreeMap::new()),
             waiting: StoredValue::new_local(HashMap::new()),
             socket: StoredValue::new_local(None),
@@ -199,6 +202,7 @@ impl Conn {
                 }
             }
             Some(ServerMsg::Room(r)) => self.room.set(r),
+            Some(ServerMsg::Radios(list)) => self.radios.set(Some(list.stations)),
             Some(ServerMsg::Settings(s)) => self.settings.set(s.values),
             Some(ServerMsg::Ack(ack)) => {
                 let waiter = self

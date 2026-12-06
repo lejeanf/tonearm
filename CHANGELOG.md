@@ -47,6 +47,18 @@ Milestones M0 (foundation) and M1 (MPD core and player). Nothing here is release
 ### M0: foundation
 
 ### Added
+- Radio favourites are real: an ordered, persisted list (`radios.json` in the state
+  directory, atomic writes, schema version, stable ids), shared by every device over
+  `/ws` (`ServerMsg::Radios`, `Command::RadioAdd/Move/Remove/Play`). Discover's confirm
+  sheet adds to it. `RadioPlay` answers "the player is not available yet" until M1.
+- One-time import of myMPD favourites (`webradio_favorites.mpack`) and of `.m3u` / `.m3u8` /
+  `.pls` playlists: `POST /api/radio/import/mympd` previews (nothing saved), `POST
+  /api/radio/import/commit` saves the ticked stations (admin-protected when the token is
+  on, size-capped, origin-checked); a sheet in Settings → Radios; and
+  `tonearm import-mympd <file> [--dry-run]` for headless installs.
+- Strict station validation (http/https only, no credentials in addresses, no local-network
+  hosts in any spelling) and the outbound-address guard (`radio::ssrf`) for the future
+  logo proxy and stream resolver. New dependency: `rmpv` (MIT) for MessagePack.
 - Cargo workspace: `tonearm` (server), `tonearm-ui` (Leptos interface built by trunk),
   `tonearm-proto` (wire types shared by both).
 - CI: format, clippy (server and wasm), tests, MSRV 1.88, interface build, static musl build,

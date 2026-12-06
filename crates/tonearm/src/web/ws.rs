@@ -21,10 +21,12 @@ use futures_util::{Sink, SinkExt};
 use tokio::sync::{Semaphore, broadcast, mpsc};
 use tokio::time::Instant;
 use tonearm_proto::{
-    Ack, ClientMsg, Command, PROTOCOL_VERSION, ServerMsg, Settings as SettingsMsg, Welcome,
+    Ack, ClientMsg, Command, PROTOCOL_VERSION, RadioList, ServerMsg, Settings as SettingsMsg,
+    Welcome,
 };
 
 use crate::engine::Handle as Player;
+use crate::radio;
 use crate::room::RoomCmd;
 
 use super::server::{AppState, MAX_WS_PER_IP, MAX_WS_TOTAL, client_ip, origin_allowed};
@@ -201,6 +203,10 @@ fn start_command(app: &AppState, admin: bool, cmd: Command) -> Outcome {
     if is_player_command(&cmd) {
         return Outcome::Now(Err("The player is not available".to_owned()));
     }
+    // Radio favourites: the list commands are immediate (playing is handled by the session).
+    if let Some(result) = radio::handle(&cmd, &app.radios) {
+        return Outcome::Now(result);
+    }
     match cmd {
         Command::Ping => Outcome::Now(Ok(())),
         Command::RoomSet { channel, db } => room(RoomCmd::Set { channel, db }),
@@ -256,6 +262,25 @@ async fn send_server(socket: &mut WebSocket, msg: &ServerMsg) -> Result<(), Send
     }
 }
 
+fn radios_msg(stations: Vec<tonearm_proto::Station>) -> ServerMsg {
+    ServerMsg::Radios(RadioList { stations })
+}
+
+/// Plays a favourite: clears the queue, adds its stream and plays it (through the engine).
+async fn play_station(app: &AppState, player: Option<&Player>, id: u32) -> Result<(), String> {
+    let station = app
+        .radios
+        .get(id)
+        .ok_or("That station is not in your favourites any more")?;
+    let player = player.ok_or("The player is not available")?;
+    let url = station
+        .station
+        .streams
+        .first()
+        .ok_or("The station has no stream address")?;
+    player.play_stream(url).await
+}
+
 async fn next_patch(
     rx: &mut Option<broadcast::Receiver<ServerMsg>>,
 ) -> Result<ServerMsg, broadcast::error::RecvError> {
@@ -302,6 +327,13 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
     {
         return;
     }
+    // Subscribed before the first read, so a change in between is not missed.
+    let mut radio_changes = app.radios.subscribe();
+    let first_radios = radios_msg(app.radios.list());
+    if send_server(&mut socket, &first_radios).await.is_err() {
+        return;
+    }
+    radio_changes.borrow_and_update();
     let mut room = app.room.subscribe();
     let mut settings = app.cfg.settings.subscribe();
     // The current room and settings come right after the greeting; marking them seen first
@@ -343,6 +375,12 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
                                 Some(p) => p.command(&cmd).await.err(),
                                 None => Some("The player is not available".to_owned()),
                             };
+                            if send_server(&mut socket, &ServerMsg::Ack(Ack { id, error })).await.is_err() {
+                                break;
+                            }
+                        }
+                        Action::Run { id, cmd: Command::RadioPlay { id: station } } => {
+                            let error = play_station(&app, player.as_ref(), station).await.err();
                             if send_server(&mut socket, &ServerMsg::Ack(Ack { id, error })).await.is_err() {
                                 break;
                             }
@@ -393,6 +431,15 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
                     }
                 };
                 if sent.is_err() {
+                    break;
+                }
+            }
+            changed = radio_changes.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                let stations = radio_changes.borrow_and_update().as_ref().clone();
+                if send_server(&mut socket, &radios_msg(stations)).await.is_err() {
                     break;
                 }
             }

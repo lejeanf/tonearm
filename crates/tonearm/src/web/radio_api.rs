@@ -1,0 +1,184 @@
+//! Radio import over HTTP: `POST /api/radio/import/mympd` reads an uploaded file and answers
+//! with a *preview* (nothing is saved); `POST /api/radio/import/commit` saves the stations the
+//! user ticked. Both are admin actions when the admin token is on (they accept an upload and
+//! write the state), refuse cross-site requests like the other `/api` routes, and cap the body.
+//!
+//! The upload is the raw file as the request body, with its name in `?name=` (the name picks
+//! the format and names an untitled playlist; the content is checked either way).
+
+use std::net::SocketAddr;
+
+use axum::Json;
+use axum::extract::{ConnectInfo, Request, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use tonearm_proto::ImportCommit;
+
+use super::body::{check_json_content_type, parse_json, refuse};
+use super::server::{AppState, origin_allowed};
+use crate::radio::import;
+use crate::radio::store::RadioError;
+
+/// Largest request body of both routes.
+pub(super) const MAX_BODY_BYTES: usize = import::MAX_FILE_BYTES;
+
+/// Origin and admin checks shared by both routes.
+fn gate(app: &AppState, peer: SocketAddr, headers: &HeaderMap) -> Result<(), Response> {
+    let trusted = app.cfg.trusts_forwarded_from(peer.ip());
+    if !origin_allowed(headers, &app.cfg, trusted) {
+        return Err((StatusCode::FORBIDDEN, "origin not allowed").into_response());
+    }
+    if !super::admin::is_admin(headers, &app.cfg) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "importing needs a paired device: open the pairing link on this device first",
+        )
+            .into_response());
+    }
+    Ok(())
+}
+
+/// The `name` query parameter, percent-decoded and cut to a sane length.
+fn file_name(query: Option<&str>) -> String {
+    let raw = query
+        .unwrap_or_default()
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("name="))
+        .unwrap_or_default();
+    let mut bytes = Vec::with_capacity(raw.len());
+    let mut it = raw.bytes();
+    while let Some(b) = it.next() {
+        match b {
+            b'%' => {
+                let hex: Vec<u8> = it.by_ref().take(2).collect();
+                match std::str::from_utf8(&hex)
+                    .ok()
+                    .and_then(|h| u8::from_str_radix(h, 16).ok())
+                {
+                    Some(v) => bytes.push(v),
+                    None => bytes.push(b'?'),
+                }
+            }
+            b'+' => bytes.push(b' '),
+            other => bytes.push(other),
+        }
+    }
+    String::from_utf8_lossy(&bytes)
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(200)
+        .collect()
+}
+
+async fn read_body(
+    req: Request,
+) -> Result<(HeaderMap, Option<String>, axum::body::Bytes), Response> {
+    let (parts, body) = req.into_parts();
+    let bytes = axum::body::to_bytes(body, MAX_BODY_BYTES)
+        .await
+        .map_err(|_| {
+            refuse(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                format!(
+                    "the upload is larger than {} MB",
+                    MAX_BODY_BYTES / (1024 * 1024)
+                ),
+            )
+            .into_response()
+        })?;
+    Ok((parts.headers, parts.uri.query().map(str::to_owned), bytes))
+}
+
+/// `POST /api/radio/import/mympd?name=<file name>`: the preview of an uploaded file.
+pub(super) async fn preview(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+) -> Response {
+    if let Err(r) = gate(&app, peer, req.headers()) {
+        return r;
+    }
+    let (_, query, bytes) = match read_body(req).await {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    let name = file_name(query.as_deref());
+    let radios = app.radios.clone();
+    // Decoding is cheap, but it is untrusted input: keep it off the async workers.
+    let result = tokio::task::spawn_blocking(move || {
+        import::parse(&bytes, &name).map(|parsed| import::preview(parsed, &radios))
+    })
+    .await;
+    match result {
+        Ok(Ok(preview)) => no_store(Json(preview).into_response()),
+        Ok(Err(why)) => refuse(StatusCode::UNPROCESSABLE_ENTITY, why).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// `POST /api/radio/import/commit` with `{"stations":[…]}`: saves what was ticked.
+pub(super) async fn commit(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+) -> Response {
+    if let Err(r) = gate(&app, peer, req.headers()) {
+        return r;
+    }
+    let (headers, _, bytes) = match read_body(req).await {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    if let Err(refused) = check_json_content_type(&headers) {
+        return refused.into_response();
+    }
+    let body: ImportCommit =
+        match parse_json(&bytes, MAX_BODY_BYTES, "expected {\"stations\": […]}") {
+            Ok(b) => b,
+            Err(refused) => return refused.into_response(),
+        };
+    if body.stations.len() > import::MAX_ENTRIES {
+        return refuse(StatusCode::PAYLOAD_TOO_LARGE, "too many stations").into_response();
+    }
+    match app.radios.add_many(body.stations) {
+        Ok(result) => {
+            tracing::info!(
+                added = result.added,
+                skipped = result.skipped,
+                "radio import committed"
+            );
+            no_store(Json(result).into_response())
+        }
+        Err(e @ RadioError::Blocked(_)) => {
+            refuse(StatusCode::CONFLICT, e.to_string()).into_response()
+        }
+        Err(e) => refuse(StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+fn no_store(mut resp: Response) -> Response {
+    resp.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_file_name_is_decoded_and_cleaned() {
+        assert_eq!(file_name(None), "");
+        assert_eq!(file_name(Some("name=a.m3u")), "a.m3u");
+        assert_eq!(file_name(Some("x=1&name=Soma%20FM%2Epls")), "Soma FM.pls");
+        assert_eq!(file_name(Some("name=a%00b%0Ac")), "abc");
+        assert_eq!(file_name(Some("name=%zz")), "?");
+        assert_eq!(file_name(Some("name=%C3%A9t%C3%A9.m3u")), "été.m3u");
+        assert_eq!(
+            file_name(Some(&format!("name={}", "a".repeat(500)))).len(),
+            200
+        );
+    }
+}
