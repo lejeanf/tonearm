@@ -453,6 +453,8 @@ test.describe("music navigation (sample data)", () => {
     // Pasting a stream address on Favourites switches to Discover.
     await page.getByRole("navigation", { name: /sections$/ }).getByRole("link", { name: "Favourites" }).click();
     await expect(page).toHaveURL(/#\/radios$/);
+    // Wait until the app itself has switched (not just the URL), or the paste below races it.
+    await expect(field).toHaveAttribute("placeholder", "Search your favourites");
     await field.fill("");
     await field.fill("https://radio.example.org/live.aac");
     await expect(page).toHaveURL(/#\/radios\/discover$/);
