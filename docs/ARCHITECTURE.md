@@ -130,5 +130,5 @@ Summary; the policy is in [SECURITY.md](../SECURITY.md).
 
 ## Licences
 
-Tonearm is MIT OR Apache-2.0. MPD (GPL) is a separate program reached over a socket.
+Tonearm is MIT licensed. MPD (GPL) is a separate program reached over a socket.
 Dependencies must be compatible with that; `deny.toml` enforces an allowlist of licences.
