@@ -8,6 +8,14 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-06
+
+The first published release: the content of 0.1.0, signed with the real release key.
+
+### Fixed
+- The release public key in `deploy/minisign.pub` is the real one. `v0.1.0` was tagged with
+  the placeholder key, so it was never signed or published; use 0.1.1.
+
 ## [0.1.0] - 2026-12-06
 
 Milestones M0 (foundation), M1 (MPD core and player), the library of M2 and the cover
