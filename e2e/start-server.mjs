@@ -62,6 +62,14 @@ async function waitPlayer(url) {
   throw new Error("the server did not reach the fake MPD in 10 s");
 }
 
+/** A new private directory inside the WSL distro (`mktemp -d`: unpredictable name, mode 0700). */
+function wslTempDir(distro, prefix) {
+  const r = spawnSync("wsl", ["-d", distro, "--", "mktemp", "-d", `/tmp/${prefix}.XXXXXXXXXX`], { encoding: "utf8" });
+  const dir = (r.stdout ?? "").trim();
+  if (r.status !== 0 || !dir.startsWith("/tmp/")) throw new Error(`mktemp -d failed in WSL: ${r.stderr ?? ""}`);
+  return dir;
+}
+
 export async function startServer({ music = [], env = {} } = {}) {
   const bin = process.env.TONEARM_BIN;
   if (!bin) {
@@ -76,7 +84,7 @@ export async function startServer({ music = [], env = {} } = {}) {
 
   const port = await freePort();
   const wsl = process.env.TONEARM_WSL;
-  const stateDir = wsl ? `/tmp/tonearm-e2e-${port}` : mkdtempSync(path.join(os.tmpdir(), "tonearm-e2e-"));
+  const stateDir = wsl ? wslTempDir(wsl, "tonearm-e2e") : mkdtempSync(path.join(os.tmpdir(), "tonearm-e2e-"));
   const cfg = {
     TONEARM_BIND: `127.0.0.1:${port}`,
     TONEARM_STATE_DIR: stateDir,
@@ -86,7 +94,7 @@ export async function startServer({ music = [], env = {} } = {}) {
   };
   let musicRoot = null;
   if (music.length > 0) {
-    musicRoot = wsl ? `/tmp/tonearm-e2e-music-${port}` : mkdtempSync(path.join(os.tmpdir(), "tonearm-e2e-music-"));
+    musicRoot = wsl ? wslTempDir(wsl, "tonearm-e2e-music") : mkdtempSync(path.join(os.tmpdir(), "tonearm-e2e-music-"));
     for (const rel of music) {
       if (wsl) {
         const file = path.posix.join(musicRoot, rel);
@@ -105,7 +113,8 @@ export async function startServer({ music = [], env = {} } = {}) {
       ? spawnSync("wsl", ["-d", wsl, "--", "test", "-f", path.posix.join(musicRoot, rel)]).status === 0
       : existsSync(path.join(musicRoot, rel));
   const fake = process.env.TONEARM_FAKE_MPD;
-  const sock = wsl ? `/tmp/tonearm-e2e-${port}.sock` : path.join(os.tmpdir(), `tonearm-e2e-${port}.sock`);
+  // Inside the private state directory, so no other user can take the name first.
+  const sock = wsl ? path.posix.join(stateDir, "mpd.sock") : path.join(stateDir, "mpd.sock");
   let mpd = null;
   const startMpd = () => {
     if (!fake) return;
@@ -140,11 +149,17 @@ export async function startServer({ music = [], env = {} } = {}) {
       await waitPlayer(url);
     },
     stop: async () => {
+      // Wait for the server to be gone (2 s at most) so it is not writing into its state
+      // directory while that is removed.
+      const exited = child.exitCode !== null ? Promise.resolve() : new Promise((r) => child.once("exit", r));
       child.kill();
+      await Promise.race([exited, new Promise((r) => setTimeout(r, 2000))]);
       await stopMpd();
-      if (!wsl) rmSync(stateDir, { recursive: true, force: true });
-      if (musicRoot && !wsl) rmSync(musicRoot, { recursive: true, force: true });
-      if (musicRoot && wsl) spawnSync("wsl", ["-d", wsl, "--", "rm", "-rf", musicRoot]);
+      for (const dir of [stateDir, musicRoot].filter(Boolean)) {
+        if (wsl) spawnSync("wsl", ["-d", wsl, "--", "rm", "-rf", "--", dir]);
+        // The server may still be closing files: retry instead of failing with ENOTEMPTY.
+        else rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      }
     },
   };
 }
