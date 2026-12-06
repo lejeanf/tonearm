@@ -165,7 +165,8 @@ fn Level(name: &'static str, icon: &'static str, channel: RoomChannel) -> impl I
                 class="onoff"
                 type="button"
                 disabled=move || !connected.get()
-                aria-label=move || format!("{name} {}", if on.get() { "On" } else { "Off" })
+                aria-label=format!("{name} power")
+                aria-pressed=move || if on.get() { "true" } else { "false" }
                 on:click=move |_| {
                     conn.send_toast(Command::RoomPower {
                         channel,

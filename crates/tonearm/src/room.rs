@@ -13,7 +13,7 @@
 //! Knob drags arrive as many [`RoomCmd::Set`]; [`Coalescer`] keeps the last value of a burst
 //! and writes at most [`MIN_WRITE_INTERVAL`] apart, and every caller gets the real outcome.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fmt::Debug;
 use std::hash::Hash;
 use std::sync::Arc;
@@ -28,6 +28,7 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tonearm_proto::validate::is_forbidden_ip;
 use tonearm_proto::{RoomChannel, RoomFade, RoomLevel, RoomState, setting};
 
 use crate::settings::{Settings, Values};
@@ -44,6 +45,11 @@ const PING_EVERY: Duration = Duration::from_secs(15);
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 const MAX_HTTP_BYTES: usize = 256 * 1024;
 const MIN_DB: i32 = -100;
+/// How long a return-level write waits for an `error` event before it counts as accepted.
+const ERROR_WAIT: Duration = Duration::from_millis(300);
+/// What clients are told when the link is down. The detail (which step failed, what the
+/// other end answered) goes to the log only: a saved address must not become a probe.
+const UNREACHABLE: &str = "Can't reach it";
 
 // ------------------------------------------------------------------ commands ---
 
@@ -90,6 +96,11 @@ impl Room {
     /// the last one queued), and returns where its real outcome will arrive (the text of an
     /// error is for the user). Nothing is awaited here, so callers can queue from a loop.
     pub fn submit(&self, cmd: RoomCmd) -> Result<Outcome, String> {
+        if let RoomCmd::Set { db, .. } | RoomCmd::ReturnLevel { db, .. } = cmd
+            && !(MIN_DB..=0).contains(&db)
+        {
+            return Err("The level must be between -100 and 0 dB".into());
+        }
         {
             let s = self.state.borrow();
             if !s.configured {
@@ -128,8 +139,12 @@ impl Outcome {
 /// Keeps the last value per key and releases it at most once per `interval`, one write in
 /// flight per key. Everyone who asked for a value that was overtaken waits for the write of
 /// the value that replaced it ("last value wins") and gets its outcome.
+///
+/// A key may name another that must be idle first (see [`Self::with_after`]): a power change
+/// never overtakes a level write of the same channel.
 pub struct Coalescer<K, W> {
     interval: Duration,
+    after: fn(K) -> Option<K>,
     slots: HashMap<K, Slot<W>>,
 }
 
@@ -143,7 +158,31 @@ impl<K: Copy + Eq + Hash + Debug, W> Coalescer<K, W> {
     pub fn new(interval: Duration) -> Self {
         Self {
             interval,
+            after: |_| None,
             slots: HashMap::new(),
+        }
+    }
+
+    /// `after(k)` is the key whose pending and in-flight writes go before `k`'s.
+    pub fn with_after(mut self, after: fn(K) -> Option<K>) -> Self {
+        self.after = after;
+        self
+    }
+
+    fn busy(&self, key: K) -> bool {
+        self.slots
+            .get(&key)
+            .is_some_and(|s| s.in_flight || s.pending.is_some())
+    }
+
+    fn blocked(&self, key: K) -> bool {
+        (self.after)(key).is_some_and(|k| self.busy(k))
+    }
+
+    /// Forgets that anything is in flight (their tasks are gone).
+    pub fn release_all(&mut self) {
+        for s in self.slots.values_mut() {
+            s.in_flight = false;
         }
     }
 
@@ -164,18 +203,26 @@ impl<K: Copy + Eq + Hash + Debug, W> Coalescer<K, W> {
 
     /// The writes to make now; each is marked in flight until [`Self::finished`].
     pub fn due(&mut self, now: Instant) -> Vec<(K, i32, Vec<W>)> {
+        let keys: Vec<K> = self.slots.keys().copied().collect();
         let mut out = Vec::new();
-        for (key, slot) in &mut self.slots {
-            if slot.in_flight || slot.pending.is_none() {
+        for key in keys {
+            if self.blocked(key) {
+                continue;
+            }
+            let interval = self.interval;
+            let Some(slot) = self.slots.get_mut(&key) else {
+                continue;
+            };
+            if slot.in_flight {
                 continue;
             }
             let ready = slot
                 .last_write
-                .is_none_or(|t| now.duration_since(t) >= self.interval);
+                .is_none_or(|t| now.duration_since(t) >= interval);
             if ready && let Some((v, waiters)) = slot.pending.take() {
                 slot.in_flight = true;
                 slot.last_write = Some(now);
-                out.push((*key, v, waiters));
+                out.push((key, v, waiters));
             }
         }
         out
@@ -188,12 +235,12 @@ impl<K: Copy + Eq + Hash + Debug, W> Coalescer<K, W> {
     }
 
     /// When the next waiting write may go (`None`: nothing waits, or only behind a write in
-    /// flight, whose end is an event of its own).
+    /// flight or an earlier key, whose end is an event of its own).
     pub fn next_due(&self) -> Option<Instant> {
         self.slots
-            .values()
-            .filter(|s| !s.in_flight && s.pending.is_some())
-            .map(|s| {
+            .iter()
+            .filter(|(k, s)| !s.in_flight && s.pending.is_some() && !self.blocked(**k))
+            .map(|(_, s)| {
                 s.last_write
                     .map_or_else(Instant::now, |t| t + self.interval)
             })
@@ -214,6 +261,17 @@ impl<K: Copy + Eq + Hash + Debug, W> Coalescer<K, W> {
 enum Slotted {
     Level(RoomChannel),
     Return(RoomChannel),
+    /// 1 = on, 0 = off.
+    Power(RoomChannel),
+}
+
+/// A power change waits for the level writes of its channel (so On never fades up from a
+/// level that was asked for after it, nor Off from before).
+fn after(key: Slotted) -> Option<Slotted> {
+    match key {
+        Slotted::Power(ch) => Some(Slotted::Level(ch)),
+        _ => None,
+    }
 }
 
 // ------------------------------------------------------------------ wire formats ---
@@ -278,6 +336,20 @@ struct ChannelPower {
 #[derive(Debug, Deserialize)]
 struct Summary {
     version: String,
+}
+
+/// The text of the room controller's `error` event (its answer to a WebSocket command it
+/// refused; it is sent to the requester only).
+fn room_error(text: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    struct E {
+        message: String,
+    }
+    if !text.starts_with(r#"{"event":"error""#) {
+        return None;
+    }
+    let e: E = serde_json::from_str(text).ok()?;
+    Some(e.message.chars().take(200).collect())
 }
 
 /// Whole dB inside the room controller's range; `None` for NaN and infinities.
@@ -350,6 +422,9 @@ impl Mirror {
             Event::Other => return false,
         }
         self.state.connected = self.have_snapshot && self.have_power;
+        if self.state.connected {
+            self.state.error = None;
+        }
         self.state != before
     }
 }
@@ -361,9 +436,11 @@ impl Mirror {
 struct Target {
     connect: String,
     host_header: String,
+    /// May name this machine, link-local or multicast space (the operator's own address).
+    allow_local: bool,
 }
 
-fn target_of(url: &str) -> Option<Target> {
+fn target_of(url: &str, allow_local: bool) -> Option<Target> {
     let authority = url.strip_prefix("http://")?;
     // A bracketed IPv6 literal contains ':' without a port.
     let has_port = if authority.starts_with('[') {
@@ -379,7 +456,24 @@ fn target_of(url: &str) -> Option<Target> {
     Some(Target {
         connect,
         host_header: authority.to_owned(),
+        allow_local,
     })
+}
+
+/// Resolves the host and connects to an address that is allowed (see
+/// [`is_forbidden_ip`]): the check is on what the name resolves to, not only on how it was
+/// written, and we connect to exactly the address that was checked.
+async fn connect_tcp(target: &Target) -> Result<TcpStream, String> {
+    let addrs = tokio::net::lookup_host(&target.connect)
+        .await
+        .map_err(|e| format!("can't resolve: {e}"))?;
+    let addr = addrs
+        .into_iter()
+        .find(|a| target.allow_local || !is_forbidden_ip(a.ip()))
+        .ok_or("the address is not allowed or does not resolve")?;
+    TcpStream::connect(addr)
+        .await
+        .map_err(|e| format!("can't connect: {e}"))
 }
 
 /// One HTTP/1.1 exchange (`Connection: close`), whole, with time-outs and a size limit. No
@@ -391,9 +485,7 @@ async fn http(
     json_body: Option<&str>,
 ) -> Result<(u16, Vec<u8>), String> {
     let exchange = async {
-        let mut stream = TcpStream::connect(&target.connect)
-            .await
-            .map_err(|e| format!("can't connect: {e}"))?;
+        let mut stream = connect_tcp(target).await?;
         let mut req = format!(
             "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nAccept: application/json\r\nUser-Agent: tonearm\r\n",
             target.host_header
@@ -599,7 +691,9 @@ async fn run(
     loop {
         me.settings_rx.borrow_and_update();
         let url = me.url();
-        let Some(target) = target_of(&url).filter(|_| !url.is_empty()) else {
+        let Some(target) =
+            target_of(&url, me.settings.local_allowed(&url)).filter(|_| !url.is_empty())
+        else {
             me.publish(|s| *s = RoomState::default());
             attempt = 0;
             if !me.idle(None).await {
@@ -607,15 +701,16 @@ async fn run(
             }
             continue;
         };
+        // The last error stays until a connection succeeds (no flicker between retries).
         me.publish(|s| {
             s.configured = true;
             s.connected = false;
-            s.error = None;
         });
         match link(&mut me, &target).await {
             End::Settings => {
                 attempt = 0;
                 reported.clear();
+                me.publish(|s| s.error = None);
             }
             End::Lost { was_up, why } => {
                 if was_up {
@@ -627,7 +722,7 @@ async fn run(
                 }
                 me.publish(|s| {
                     s.connected = false;
-                    s.error = Some(why.clone());
+                    s.error = Some(UNREACHABLE.to_owned());
                 });
                 let delay = backoff(attempt, jitter());
                 attempt = attempt.saturating_add(1);
@@ -651,31 +746,34 @@ async fn link(me: &mut Run, target: &Target) -> End {
     let version = match summary {
         Ok((200, body)) => match serde_json::from_slice::<Summary>(&body) {
             Ok(s) => Some(s.version.chars().take(40).collect::<String>()),
-            Err(_) => return lost(false, "That address doesn't answer like the room".into()),
+            Err(_) => return lost(false, "that address doesn't answer like the room".into()),
         },
         Ok((421, _)) => {
             return lost(
                 false,
-                "The room refused this host name; use its IP address".into(),
+                "the room refused this host name (421); use its IP address".into(),
             );
         }
-        Ok((status, _)) => return lost(false, format!("The room answered {status}")),
-        Err(e) => return lost(false, format!("Can't reach it ({e})")),
+        Ok((status, _)) => return lost(false, format!("the room answered {status}")),
+        Err(e) => return lost(false, e),
     };
 
     let config = WebSocketConfig::default()
         .max_message_size(Some(MAX_BYTES))
         .max_frame_size(Some(MAX_BYTES));
     let ws_url = format!("ws://{}/ws", target.host_header);
-    let connect = tokio::time::timeout(
-        IO_TIMEOUT,
-        tokio_tungstenite::connect_async_with_config(ws_url, Some(config), false),
-    );
+    let connect = tokio::time::timeout(IO_TIMEOUT, async {
+        let stream = connect_tcp(target).await?;
+        tokio_tungstenite::client_async_with_config(ws_url, stream, Some(config))
+            .await
+            .map(|(ws, _)| ws)
+            .map_err(|e| format!("can't connect: {e}"))
+    });
     let ws = tokio::select! {
         r = connect => match r {
-            Ok(Ok((ws, _))) => ws,
-            Ok(Err(e)) => return lost(false, format!("Can't connect ({e})")),
-            Err(_) => return lost(false, "Can't connect (timed out)".into()),
+            Ok(Ok(ws)) => ws,
+            Ok(Err(e)) => return lost(false, e),
+            Err(_) => return lost(false, "can't connect: timed out".into()),
         },
         changed = me.settings_rx.changed() => return if changed.is_ok() { End::Settings } else { lost(false, "stopped".into()) },
     };
@@ -689,14 +787,21 @@ async fn link(me: &mut Run, target: &Target) -> End {
         },
         ..Mirror::default()
     };
-    // Keep the levels of the previous link until fresh ones arrive (the card is disabled).
+    // Keep the levels (and the last error) of the previous link until a fresh state arrives:
+    // the card is disabled meanwhile.
     let old = me.state.borrow().clone();
     mirror.state.main = old.main;
     mirror.state.phones = old.phones;
+    mirror.state.error = old.error;
     me.publish(|s| *s = mirror.state.clone());
 
-    let mut coalescer: Coalescer<Slotted, Reply> = Coalescer::new(MIN_WRITE_INTERVAL);
+    // At most four writes are ever in flight (one per key), so no flood of clients can open
+    // more than four connections to the room controller.
+    let mut coalescer: Coalescer<Slotted, Reply> =
+        Coalescer::new(MIN_WRITE_INTERVAL).with_after(after);
     let mut tasks: JoinSet<Completed> = JoinSet::new();
+    // Return-level writes wait briefly for an `error` event before they count as accepted.
+    let mut awaiting: VecDeque<(Instant, Vec<Reply>)> = VecDeque::new();
     let mut ping = tokio::time::interval_at(Instant::now() + PING_EVERY, PING_EVERY);
     let mut last_rx = Instant::now();
     let mut was_up = false;
@@ -709,12 +814,25 @@ async fn link(me: &mut Run, target: &Target) -> End {
                 None => std::future::pending().await,
             }
         };
+        let accepted = async {
+            match awaiting.front() {
+                Some((t, _)) => tokio::time::sleep_until(*t).await,
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
             frame = stream.next() => {
                 last_rx = Instant::now();
                 match frame {
                     Some(Ok(Message::Text(text))) => {
-                        if mirror.apply_text(text.as_str()) {
+                        if let Some(message) = room_error(text.as_str()) {
+                            tracing::warn!(%message, "the room refused a command");
+                            if let Some((_, waiters)) = awaiting.pop_front() {
+                                for w in waiters {
+                                    let _ = w.send(Err(format!("The room said: {message}")));
+                                }
+                            }
+                        } else if mirror.apply_text(text.as_str()) {
                             let s = mirror.state.clone();
                             if s.connected && !was_up {
                                 was_up = true;
@@ -723,9 +841,9 @@ async fn link(me: &mut Run, target: &Target) -> End {
                             me.publish(|cur| *cur = s);
                         }
                     }
-                    Some(Ok(Message::Close(_))) | None => break lost(was_up, "The room closed the link".into()),
+                    Some(Ok(Message::Close(_))) | None => break lost(was_up, "the room closed the link".into()),
                     Some(Ok(_)) => {}
-                    Some(Err(e)) => break lost(was_up, format!("The link broke ({e})")),
+                    Some(Err(e)) => break lost(was_up, format!("the link broke ({e})")),
                 }
             }
             req = me.requests.recv() => {
@@ -737,39 +855,46 @@ async fn link(me: &mut Run, target: &Target) -> End {
                 match cmd {
                     RoomCmd::Set { channel, db } => coalescer.push(Slotted::Level(channel), db, reply),
                     RoomCmd::ReturnLevel { channel, db } => coalescer.push(Slotted::Return(channel), db, reply),
-                    RoomCmd::Power { channel, on } => {
-                        let target = target.clone();
-                        tasks.spawn(async move {
-                            (None, post_command(&target, power_body(channel, on)).await, vec![reply])
-                        });
-                    }
+                    RoomCmd::Power { channel, on } => coalescer.push(Slotted::Power(channel), i32::from(on), reply),
                 }
             }
             () = flush => {
-                for (key, db, waiters) in coalescer.due(Instant::now()) {
+                for (key, value, waiters) in coalescer.due(Instant::now()) {
+                    let mut post = |body: serde_json::Value, waiters: Vec<Reply>| {
+                        let target = target.clone();
+                        tasks.spawn(async move { (Some(key), post_command(&target, body).await, waiters) });
+                    };
                     match key {
-                        Slotted::Level(ch) => {
-                            let target = target.clone();
-                            tasks.spawn(async move {
-                                (Some(key), post_command(&target, level_body(ch, db)).await, waiters)
-                            });
-                        }
+                        Slotted::Level(ch) => post(level_body(ch, value), waiters),
+                        Slotted::Power(ch) => post(power_body(ch, value != 0), waiters),
                         Slotted::Return(ch) => {
-                            let sent = tokio::time::timeout(IO_TIMEOUT, sink.send(Message::text(return_body(ch, db))))
+                            let sent = tokio::time::timeout(IO_TIMEOUT, sink.send(Message::text(return_body(ch, value))))
                                 .await
                                 .map_err(|_| "timed out".to_owned())
                                 .and_then(|r| r.map_err(|e| e.to_string()));
                             coalescer.finished(key);
-                            let result = sent.map_err(|e| format!("The room link failed ({e})"));
-                            for w in waiters {
-                                let _ = w.send(result.clone());
+                            match sent {
+                                Ok(()) => awaiting.push_back((Instant::now() + ERROR_WAIT, waiters)),
+                                Err(e) => {
+                                    tracing::warn!("room link write failed: {e}");
+                                    for w in waiters {
+                                        let _ = w.send(Err("The room link failed".to_owned()));
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
-            Some(done) = tasks.join_next(), if !tasks.is_empty() => {
-                if let Ok((key, result, waiters)) = done {
+            () = accepted => {
+                if let Some((_, waiters)) = awaiting.pop_front() {
+                    for w in waiters {
+                        let _ = w.send(Ok(()));
+                    }
+                }
+            }
+            Some(done) = tasks.join_next(), if !tasks.is_empty() => match done {
+                Ok((key, result, waiters)) => {
                     if let Some(k) = key {
                         coalescer.finished(k);
                     }
@@ -777,13 +902,15 @@ async fn link(me: &mut Run, target: &Target) -> End {
                         let _ = w.send(result.clone());
                     }
                 }
-            }
+                // A task that died (aborted or panicked) must not keep its key busy for ever.
+                Err(_) => coalescer.release_all(),
+            },
             _ = ping.tick() => {
                 if last_rx.elapsed() > IDLE_TIMEOUT {
-                    break lost(was_up, "The room stopped answering".into());
+                    break lost(was_up, "the room stopped answering".into());
                 }
                 if tokio::time::timeout(IO_TIMEOUT, sink.send(Message::Ping(Vec::new().into()))).await.map_or(true, |r| r.is_err()) {
-                    break lost(was_up, "The link broke".into());
+                    break lost(was_up, "the link broke".into());
                 }
             }
             changed = me.settings_rx.changed() => {
@@ -794,6 +921,11 @@ async fn link(me: &mut Run, target: &Target) -> End {
 
     for w in coalescer.drain() {
         let _ = w.send(Err("The room link was interrupted".into()));
+    }
+    for (_, waiters) in awaiting {
+        for w in waiters {
+            let _ = w.send(Ok(()));
+        }
     }
     tasks.abort_all();
     let _ = tokio::time::timeout(Duration::from_secs(1), sink.close()).await;
@@ -883,7 +1015,7 @@ mod tests {
 
     #[test]
     fn addresses_become_connect_targets() {
-        let t = |u: &str| target_of(u).map(|t| (t.connect, t.host_header));
+        let t = |u: &str| target_of(u, false).map(|t| (t.connect, t.host_header));
         assert_eq!(
             t("http://192.0.2.9:8080"),
             Some(("192.0.2.9:8080".into(), "192.0.2.9:8080".into()))
@@ -974,5 +1106,61 @@ mod tests {
         c.push(0, -1, ());
         c.push(0, -2, ());
         assert_eq!(c.drain().len(), 2);
+    }
+
+    #[test]
+    fn a_power_change_waits_for_the_level_writes_of_its_channel() {
+        let t0 = Instant::now();
+        let ch = RoomChannel::Main;
+        let mut c: Coalescer<Slotted, u32> = Coalescer::new(MIN_WRITE_INTERVAL).with_after(after);
+        c.push(Slotted::Level(ch), -20, 1);
+        c.push(Slotted::Power(ch), 0, 2);
+        c.push(Slotted::Power(ch), 1, 3); // last wins
+        c.push(Slotted::Power(RoomChannel::Phones), 0, 4); // another channel is free
+        let mut first = c.due(t0);
+        first.sort_by_key(|(_, _, w)| w[0]);
+        assert_eq!(
+            first,
+            vec![
+                (Slotted::Level(ch), -20, vec![1]),
+                (Slotted::Power(RoomChannel::Phones), 0, vec![4])
+            ]
+        );
+        // Still in flight: the power change waits, and nothing spins waiting for it.
+        assert!(c.due(t0 + Duration::from_secs(1)).is_empty());
+        assert_eq!(c.next_due(), None);
+        c.finished(Slotted::Level(ch));
+        assert_eq!(
+            c.due(t0 + Duration::from_secs(1)),
+            vec![(Slotted::Power(ch), 1, vec![2, 3])]
+        );
+    }
+
+    #[test]
+    fn a_dead_task_releases_its_keys() {
+        let t0 = Instant::now();
+        let mut c: Coalescer<u8, u32> = Coalescer::new(Duration::from_millis(1));
+        c.push(1, 5, 1);
+        assert_eq!(c.due(t0).len(), 1);
+        c.push(1, 6, 2);
+        assert!(c.due(t0 + Duration::from_secs(1)).is_empty());
+        c.release_all();
+        assert_eq!(c.due(t0 + Duration::from_secs(1)), vec![(1, 6, vec![2])]);
+    }
+
+    #[test]
+    fn the_room_error_event_is_recognised() {
+        assert_eq!(
+            room_error(
+                r#"{"event":"error","message":"return level must be between -100 and 0 dB"}"#
+            )
+            .as_deref(),
+            Some("return level must be between -100 and 0 dB")
+        );
+        assert_eq!(
+            room_error(r#"{"event":"notice","level":"info","message":"x"}"#),
+            None
+        );
+        assert_eq!(room_error("{}"), None);
     }
 }

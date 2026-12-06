@@ -187,7 +187,9 @@ server. There is nothing to install or pair on its side: Tonearm only needs its 
   wins over the file.
 
 Use the server's **IP address** (or a name it answers to): cuemix-web refuses host names it
-does not know (HTTP 421). Only plain `http://` addresses are supported. If the status stays
+does not know (HTTP 421). Only plain `http://` addresses are supported, and an address typed in the interface cannot
+be this machine itself (`localhost`, `127.x`), link-local or multicast; a cuemix-web on the same
+machine can be set in `config.toml` (`[room] cuemix_url`) or `CUEMIX_URL` instead. If the status stays
 red, check from the Tonearm container that `curl http://<address>/api/v1/summary` answers.
 
 ## 8. Pairing and the admin token

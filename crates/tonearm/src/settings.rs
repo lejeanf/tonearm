@@ -20,7 +20,9 @@ pub const FILE_NAME: &str = "settings.json";
 /// The settings in force, key to value.
 pub type Values = BTreeMap<String, String>;
 
-pub use tonearm_proto::validate::cuemix_url as validate_cuemix_url;
+/// The address from the operator (`config.toml`, environment, installer): well formed is
+/// enough, it may name this machine. What users save from the interface is held to more.
+pub use tonearm_proto::validate::cuemix_url_syntax as validate_cuemix_url;
 
 /// Every key the server knows, so a snapshot always lists them all (empty when unset).
 const KNOWN: [&str; 1] = [setting::ROOM_CUEMIX_URL];
@@ -33,9 +35,14 @@ fn with_known(mut defaults: Values) -> Values {
 }
 
 /// Checks and normalises one setting. Unknown keys are refused.
-pub fn validate(key: &str, value: &str) -> Result<String, String> {
+pub fn validate(key: &str, value: &str, allow_local: bool) -> Result<String, String> {
     match key {
-        setting::ROOM_CUEMIX_URL => validate_cuemix_url(value).map_err(str::to_owned),
+        setting::ROOM_CUEMIX_URL if allow_local => {
+            validate_cuemix_url(value).map_err(str::to_owned)
+        }
+        setting::ROOM_CUEMIX_URL => {
+            tonearm_proto::validate::cuemix_url(value).map_err(str::to_owned)
+        }
         _ => Err(format!("Unknown setting {key:?}")),
     }
 }
@@ -46,6 +53,8 @@ pub struct Settings {
     path: PathBuf,
     defaults: Values,
     saved: Mutex<Values>,
+    /// Addresses on this machine are fine (tests only; see [`Settings::in_memory`]).
+    allow_local: bool,
     tx: watch::Sender<Values>,
 }
 
@@ -64,7 +73,7 @@ impl Settings {
         };
         let mut saved = Values::new();
         for (k, v) in raw {
-            match validate(&k, &v) {
+            match validate(&k, &v, false) {
                 Ok(v) => {
                     saved.insert(k, v);
                 }
@@ -78,13 +87,14 @@ impl Settings {
                 path,
                 defaults,
                 saved: Mutex::new(saved),
+                allow_local: false,
                 tx,
             }),
             warnings,
         ))
     }
 
-    /// A store that is never written (tests and tools).
+    /// A store that is never written and takes any well-formed address (tests and tools).
     pub fn in_memory(defaults: Values) -> Arc<Self> {
         let defaults = with_known(defaults);
         let (tx, _) = watch::channel(defaults.clone());
@@ -92,6 +102,7 @@ impl Settings {
             path: PathBuf::new(),
             defaults,
             saved: Mutex::new(Values::new()),
+            allow_local: true,
             tx,
         })
     }
@@ -105,6 +116,16 @@ impl Settings {
         self.tx.borrow().get(key).cloned().unwrap_or_default()
     }
 
+    /// Whether the room may connect to `url` although it names this machine, a link-local or
+    /// a multicast address: only the operator default may (a saved one never can).
+    pub fn local_allowed(&self, url: &str) -> bool {
+        self.allow_local
+            || self
+                .defaults
+                .get(setting::ROOM_CUEMIX_URL)
+                .is_some_and(|d| d == url)
+    }
+
     /// A receiver that fires on every change.
     pub fn subscribe(&self) -> watch::Receiver<Values> {
         self.tx.subscribe()
@@ -112,7 +133,7 @@ impl Settings {
 
     /// Validate, save and publish one setting. The error is meant for the user.
     pub fn set(&self, key: &str, value: &str) -> Result<(), String> {
-        let value = validate(key, value)?;
+        let value = validate(key, value, self.allow_local)?;
         let mut saved = self.saved.lock().unwrap_or_else(|p| p.into_inner());
         let mut next = saved.clone();
         next.insert(key.to_owned(), value);
@@ -188,6 +209,30 @@ mod tests {
         s.set(setting::ROOM_CUEMIX_URL, "").unwrap();
         let (cleared, _) = Settings::load(&d, defaults).unwrap();
         assert_eq!(cleared.get(setting::ROOM_CUEMIX_URL), "");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_saved_address_may_not_name_this_machine_but_the_operator_default_may() {
+        let d = dir("local");
+        let own = "http://127.0.0.1:8080";
+        let (s, _) = Settings::load(
+            &d,
+            Values::from([(setting::ROOM_CUEMIX_URL.to_owned(), own.to_owned())]),
+        )
+        .unwrap();
+        assert_eq!(s.get(setting::ROOM_CUEMIX_URL), own);
+        assert!(s.local_allowed(own));
+        assert!(!s.local_allowed("http://127.0.0.2"));
+        for bad in [
+            "http://localhost",
+            "http://[::1]",
+            "http://169.254.169.254",
+            "http://224.0.0.1",
+        ] {
+            assert!(s.set(setting::ROOM_CUEMIX_URL, bad).is_err(), "{bad}");
+        }
+        assert!(s.set(setting::ROOM_CUEMIX_URL, "http://192.0.2.9").is_ok());
         let _ = std::fs::remove_dir_all(&d);
     }
 
