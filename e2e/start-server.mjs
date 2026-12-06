@@ -88,7 +88,8 @@ export async function startServer({ env = {}, files = {} } = {}) {
         p.stdin.end(text);
       });
     } else {
-      writeFileSync(path.join(stateDir, name), text);
+      // A new file only (never through an existing one), readable by this user alone.
+      writeFileSync(path.join(stateDir, name), text, { flag: "wx", mode: 0o600 });
     }
   }
   const cfg = {
