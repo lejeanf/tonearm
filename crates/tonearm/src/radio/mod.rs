@@ -1,11 +1,12 @@
 //! Radio favourites: the stored list, the strict checks on what goes into it, the outbound
 //! address rules, and the importers (myMPD favourites, `.m3u`, `.pls`).
 //!
-//! Tonearm does not fetch anything here yet: stations are only stored. The HTTP side is in
-//! [`crate::web::radio_api`], the commands in [`handle`].
+//! The only thing fetched is a station's logo, by the proxy in [`logo`]; streams are fetched by
+//! MPD. The HTTP side is in [`crate::web::radio_api`], the commands in [`handle`].
 
 pub mod cli;
 pub mod import;
+pub mod logo;
 pub mod ssrf;
 pub mod store;
 pub mod validate;

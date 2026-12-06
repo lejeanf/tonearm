@@ -437,6 +437,26 @@ async function setFavourites(url: string, names: string[]): Promise<void> {
   ws.close();
 }
 
+/** The fake MPD back to its starting queue (playing a station replaces the queue). */
+async function freshMpd(): Promise<void> {
+  await target.stopMpd();
+  await target.startMpd();
+}
+
+/** The player's state and current song id as the server sees them (one snapshot over /ws). */
+async function playerNow(url: string): Promise<{ state: string; id: number | null }> {
+  const ws = new WebSocket(url.replace(/^http/, "ws") + "/ws");
+  const snap = await new Promise<any>((res, rej) => {
+    ws.onmessage = (ev) => {
+      const m = JSON.parse(String(ev.data));
+      if (m.type === "snapshot") res(m);
+    };
+    ws.onerror = () => rej(new Error("ws"));
+  });
+  ws.close();
+  return { state: snap.player.state, id: snap.player.current?.id ?? null };
+}
+
 test.describe("music navigation (sample data)", () => {
   test("segments, search to request, and back", async ({ page }) => {
     await page.goto(`${target.url}/#/music`);
@@ -525,13 +545,74 @@ test.describe("music navigation (sample data)", () => {
     await expect(page).toHaveURL(/#\/radios\/discover$/);
     await expect(page.getByRole("searchbox")).toHaveValue("zzzz");
     await page.getByRole("searchbox").fill("");
-    // Playing goes through the player (M1). Without an MPD the server says so. With the
-    // fake MPD a play would clear the queue the other tests share, so it is not tapped here.
-    if (!target.hasPlayer) {
-      await page.goto(`${target.url}/#/radios`);
-      await rows.first().getByRole("button").first().click();
+    // Playing goes through the player (M1). Without an MPD the server says so; with the
+    // fake MPD the play is accepted and no error toast shows.
+    await page.goto(`${target.url}/#/radios`);
+    await rows.first().getByRole("button").first().click();
+    if (target.hasPlayer) {
+      await page.waitForTimeout(500);
+      await expect(page.getByText(/The player is not/)).toHaveCount(0);
+      await freshMpd();
+    } else {
       await expect(page.getByText(/The player is not (available|connected)/)).toBeVisible();
     }
+  });
+
+  test("radios: the playing station is bold, Space pauses it without restarting, a tap on it does not restart", async ({ page }) => {
+    test.skip(!target.hasPlayer, "needs the fake MPD (TONEARM_FAKE_MPD)");
+    await setFavourites(target.url, ["Zeta", "Alpha"]);
+    await page.goto(`${target.url}/#/radios`);
+    await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
+    const zeta = page.locator("li.split").nth(0).locator("button.row");
+    const alpha = page.locator("li.split").nth(1).locator("button.row");
+    const bar = page.locator(".np");
+    await expect(zeta).not.toHaveAttribute("aria-current", "true");
+    await zeta.click();
+    await expect(zeta).toHaveAttribute("aria-current", "true");
+    await expect(alpha).not.toHaveAttribute("aria-current", "true");
+    expect(await zeta.locator(".rt").evaluate((e) => getComputedStyle(e).fontWeight)).toBe("700");
+    expect(await alpha.locator(".rt").evaluate((e) => getComputedStyle(e).fontWeight)).not.toBe("700");
+    // The bar names the station, not its stream address.
+    await expect(bar.locator("#np-title")).toHaveText("Zeta");
+    await expect(bar.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
+    const started = await playerNow(target.url);
+    expect(started.state).toBe("play");
+
+    // Space pauses (the focused row is not pressed, so nothing is started over).
+    await expect(zeta).toBeFocused();
+    await page.keyboard.press("Space");
+    await expect(bar.getByRole("button", { name: "Play", exact: true })).toBeVisible();
+    await page.waitForTimeout(400);
+    await expect(bar.getByRole("button", { name: "Play", exact: true })).toBeVisible();
+    let now = await playerNow(target.url);
+    expect(now).toEqual({ state: "pause", id: started.id });
+    // A held key and a key typed in a field do nothing extra.
+    await page.getByRole("searchbox").focus();
+    await page.keyboard.type("a b");
+    await expect(page.getByRole("searchbox")).toHaveValue("a b");
+    await page.getByRole("searchbox").fill("");
+    expect((await playerNow(target.url)).state).toBe("pause");
+    // Space again resumes.
+    await zeta.focus();
+    await page.keyboard.press("Space");
+    await expect(bar.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
+
+    // Tapping the playing station changes nothing; tapping it while paused resumes the same song.
+    await zeta.click();
+    await page.waitForTimeout(400);
+    expect(await playerNow(target.url)).toEqual({ state: "play", id: started.id });
+    await page.keyboard.press("Space");
+    await expect(bar.getByRole("button", { name: "Play", exact: true })).toBeVisible();
+    await zeta.click();
+    await expect(bar.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
+    now = await playerNow(target.url);
+    expect(now).toEqual({ state: "play", id: started.id });
+    // Another station takes over, and the bold follows.
+    await alpha.click();
+    await expect(alpha).toHaveAttribute("aria-current", "true");
+    await expect(zeta).not.toHaveAttribute("aria-current", "true");
+    await expect(bar.locator("#np-title")).toHaveText("Alpha");
+    await freshMpd();
   });
 
   test("radios: search field takes stream URLs in discover, and the server has the last word", async ({ page }) => {
@@ -739,26 +820,16 @@ test.describe("music navigation (sample data)", () => {
     await expect(page.getByRole("button", { name: "Rescan" })).toBeEnabled({ timeout: 6000 });
   });
 
-  test("updates: filter, installed row, install a newer version", async ({ page }) => {
+  test("updates: the running version, no sample releases, no Preview pill", async ({ page }) => {
     await page.goto(`${target.url}/#/settings/updates`);
     await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
-    await expect(page.getByText("0.0.0")).toHaveCount(0);
-    await expect(page.locator(".vers").getByText("0.8.0-beta.2")).toHaveCount(0);
-    await page.getByRole("button", { name: "Beta", exact: true }).click();
-    await expect(page.locator(".vers").getByText("0.8.0-beta.2")).toBeVisible();
-    await page.getByRole("button", { name: "Stable", exact: true }).click();
-    await expect(page.locator(".vers").getByText("0.8.0-beta.2")).toHaveCount(0);
-    const cur = page.locator("li.ver.cur");
-    await expect(cur).toContainText("0.6.0");
-    await expect(cur).toContainText("Installed");
-    await expect(cur.getByRole("button", { name: /Install|Roll back/ })).toHaveCount(0);
-    await page.getByRole("button", { name: "Install 0.7.0" }).click();
-    await expect(page.getByText(/Tonearm restarts/)).toBeVisible();
-    await page.getByRole("button", { name: "Install 0.7.0 now" }).click();
-    await expect(page.getByRole("button", { name: "Close" })).toBeVisible({ timeout: 6000 });
-    await page.getByRole("button", { name: "Close" }).click();
-    await expect(page.locator("li.ver.cur")).toContainText("0.7.0");
-    await expect(page.getByRole("button", { name: "Roll back to 0.6.0" })).toBeVisible();
+    await expect(page.getByText("Installed")).toBeVisible();
+    await expect(page.getByText(/No releases are published yet/)).toBeVisible();
+    await expect(page.getByText("0.7.0")).toHaveCount(0);
+    await expect(page.locator(".pill")).toHaveCount(0);
+    // Sample pages keep the pill.
+    await page.goto(`${target.url}/#/music`);
+    await expect(page.locator(".pill")).toBeVisible();
   });
 
   test("queue: play from here moves tracks to the history", async ({ page }) => {

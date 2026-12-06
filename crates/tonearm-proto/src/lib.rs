@@ -267,6 +267,9 @@ pub struct Track {
     pub title: String,
     pub artist: String,
     pub album: String,
+    /// The `Name` tag: for a stream, the station's own name. Empty when absent.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u32>,
 }
@@ -620,6 +623,7 @@ mod tests {
             title: format!("T{id}"),
             artist: "A".into(),
             album: "B".into(),
+            name: String::new(),
             duration_ms: None,
         }
     }
