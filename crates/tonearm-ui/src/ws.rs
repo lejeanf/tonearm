@@ -1,7 +1,13 @@
 //! The single WebSocket to the server: connect, read `Welcome`, feed the live player state
 //! (`Snapshot`, `Patch`), send commands, reconnect with backoff.
+//!
+//! A phone that was locked may hand the page back with its socket closed, or open but dead
+//! (the network went away under it). Commands from the lock screen and headset buttons go
+//! through [`Conn::deliver`], which reconnects at once in both cases and sends them again.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
 use std::time::Duration;
 
 use leptos::prelude::*;
@@ -15,6 +21,15 @@ use web_sys::{CloseEvent, MessageEvent, WebSocket};
 
 use crate::live::Live;
 use crate::perf;
+
+/// What a waiting command hears when the socket closes under it.
+const LOST: &str = "The connection was lost";
+/// A command [`Conn::deliver`] sent without an `Ack` after this long: the socket is taken
+/// for dead and replaced.
+const ACK_TIMEOUT: Duration = Duration::from_millis(2_500);
+/// Commands queued for the next connection are dropped when they are older than this: a
+/// "pause" pressed a minute ago is no longer what anyone wants.
+const OUTBOX_MAX_AGE_MS: f64 = 20_000.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -66,6 +81,10 @@ pub struct Conn {
     waiting: StoredValue<HashMap<u32, AckFn>, LocalStorage>,
     next_id: StoredValue<u32>,
     attempt: StoredValue<u32>,
+    /// Commands for the next connection, with the time they were asked for ([`Conn::deliver`]).
+    outbox: StoredValue<Vec<(Command, f64)>, LocalStorage>,
+    /// Bumped by an immediate reconnect, so the backoff timer it replaces does nothing.
+    retry_gen: StoredValue<u32>,
 }
 
 /// What to do with a command's outcome: `Err` carries the text for the user.
@@ -92,6 +111,8 @@ impl Conn {
             pending: StoredValue::new(None),
             next_id: StoredValue::new(1),
             attempt: StoredValue::new(0),
+            outbox: StoredValue::new_local(Vec::new()),
+            retry_gen: StoredValue::new(0),
         }
     }
 
@@ -101,6 +122,23 @@ impl Conn {
         provide_context(conn);
         provide_context(conn.live);
         connect(conn);
+        // Back from a locked phone or another app: reconnect now rather than at the end of
+        // the backoff.
+        let wake = Closure::<dyn FnMut()>::new(move || {
+            let visible = web_sys::window()
+                .and_then(|w| w.document())
+                .is_some_and(|d| !d.hidden());
+            if visible && conn.socket.with_value(Option::is_none) {
+                conn.reconnect_now();
+            }
+        });
+        if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
+            let _ = doc.add_event_listener_with_callback(
+                "visibilitychange",
+                wake.as_ref().unchecked_ref(),
+            );
+        }
+        wake.forget();
         conn
     }
 
@@ -171,6 +209,99 @@ impl Conn {
         });
     }
 
+    /// Send a command that must arrive although the page may have just woken up (the lock
+    /// screen, headset buttons). Sent now when the socket is open; when it is not, or when no
+    /// `Ack` comes back within [`ACK_TIMEOUT`], the socket is replaced at once and the command
+    /// is sent again after the next `Welcome`. A refusal shows in the toast.
+    pub fn deliver(self, cmd: Command) {
+        let id = self.take_id();
+        let msg = ClientMsg::Command {
+            id,
+            cmd: cmd.clone(),
+        };
+        let sent = serde_json::to_string(&msg).is_ok_and(|t| self.send_text(&t));
+        if !sent {
+            self.queue(cmd);
+            self.reconnect_now();
+            return;
+        }
+        self.live.optimistic(&cmd);
+        let answered = Rc::new(Cell::new(false));
+        let heard = answered.clone();
+        let again = cmd.clone();
+        self.waiting.update_value(|w| {
+            w.insert(
+                id,
+                Box::new(move |result: Result<(), String>| {
+                    heard.set(true);
+                    match result {
+                        Ok(()) => {}
+                        // The socket closed before the answer: try again on the next one.
+                        Err(e) if e == LOST => self.queue(again),
+                        Err(e) => {
+                            self.hello();
+                            self.refused.set(Some(e));
+                        }
+                    }
+                }),
+            );
+        });
+        set_timeout(
+            move || {
+                if answered.get() {
+                    return;
+                }
+                // Open but dead: forget the waiter, send again on a fresh socket.
+                let _ = self.waiting.try_update_value(|w| w.remove(&id));
+                self.queue(cmd);
+                self.reconnect_now();
+            },
+            ACK_TIMEOUT,
+        );
+    }
+
+    fn queue(self, cmd: Command) {
+        let now = perf::now();
+        self.outbox.update_value(|o| o.push((cmd, now)));
+    }
+
+    /// Replace the socket now: drop one that is open (it is taken for dead) and connect,
+    /// without waiting for the backoff. A socket still connecting is left to finish.
+    fn reconnect_now(self) {
+        let current = self
+            .socket
+            .with_value(|s| s.as_ref().map(WebSocket::ready_state));
+        match current {
+            Some(WebSocket::CONNECTING) => return,
+            Some(_) => {
+                if let Some(ws) = self.socket.try_update_value(Option::take).flatten() {
+                    ws.set_onclose(None);
+                    ws.set_onmessage(None);
+                    let _ = ws.close();
+                }
+                lost(self);
+            }
+            None => {}
+        }
+        self.retry_gen.update_value(|g| *g = g.wrapping_add(1));
+        self.status.set(Status::Connecting);
+        connect(self);
+    }
+
+    /// After a `Welcome`: send what [`Conn::deliver`] could not, unless it is stale.
+    fn flush_outbox(self) {
+        let queued = self
+            .outbox
+            .try_update_value(std::mem::take)
+            .unwrap_or_default();
+        let now = perf::now();
+        for (cmd, at) in queued {
+            if now - at <= OUTBOX_MAX_AGE_MS {
+                self.command(cmd, None);
+            }
+        }
+    }
+
     /// Ask for a fresh snapshot (after a refusal or a patch that did not fit).
     fn hello(self) {
         if let Ok(text) = serde_json::to_string(&ClientMsg::Hello) {
@@ -210,6 +341,7 @@ impl Conn {
                 self.server_version.set(Some(w.version));
                 self.protocol_ok.set(w.protocol == PROTOCOL_VERSION);
                 self.status.set(Status::Connected);
+                self.flush_outbox();
             }
             Some(ServerMsg::Snapshot(s)) => self.live.set_snapshot(s),
             Some(ServerMsg::Patch(p)) => {
@@ -263,21 +395,7 @@ fn connect(conn: Conn) {
 
     let on_close = Closure::<dyn FnMut(CloseEvent)>::new(move |_| {
         conn.socket.set_value(None);
-        conn.pending.set_value(None);
-        conn.live.mark_stale();
-        let waiting = conn
-            .waiting
-            .try_update_value(std::mem::take)
-            .unwrap_or_default();
-        for (_, done) in waiting {
-            done(Err("The connection was lost".to_owned()));
-        }
-        // Tonearm's own link is down, so the room cannot be driven either: disable its card
-        // (the server sends the real state again after the reconnect).
-        conn.room.update(|r| {
-            r.connected = false;
-            r.error = Some("Not connected to Tonearm".to_owned());
-        });
+        lost(conn);
         conn.status.set(Status::Offline);
         schedule_retry(conn);
     });
@@ -290,12 +408,36 @@ fn connect(conn: Conn) {
     conn.socket.set_value(Some(ws));
 }
 
+/// The socket is gone: what waited on it hears so, and the shown state is marked stale.
+fn lost(conn: Conn) {
+    conn.pending.set_value(None);
+    conn.live.mark_stale();
+    let waiting = conn
+        .waiting
+        .try_update_value(std::mem::take)
+        .unwrap_or_default();
+    for (_, done) in waiting {
+        done(Err(LOST.to_owned()));
+    }
+    // Tonearm's own link is down, so the room cannot be driven either: disable its card
+    // (the server sends the real state again after the reconnect).
+    conn.room.update(|r| {
+        r.connected = false;
+        r.error = Some("Not connected to Tonearm".to_owned());
+    });
+}
+
 fn schedule_retry(conn: Conn) {
     let attempt = conn.attempt.get_value();
     conn.attempt.set_value(attempt.saturating_add(1));
     let delay = backoff_ms(attempt, js_sys::Math::random());
+    let generation = conn.retry_gen.get_value();
     set_timeout(
         move || {
+            // An immediate reconnect happened meanwhile.
+            if conn.retry_gen.get_value() != generation || conn.socket.with_value(Option::is_some) {
+                return;
+            }
             conn.status.set(Status::Connecting);
             connect(conn);
         },

@@ -20,6 +20,25 @@ means nothing has been released yet.
 - The bin on the Radios list is grey; the first tap turns it red, the second removes the
   station.
 
+## [0.1.2] - 2026-12-06
+
+### Changed
+- **New icon**: the tonearm is redrawn (thin arm, square headshell at the usual offset angle,
+  counterweight, grooved record) on a warm yellow ground. Every PNG is now an opaque,
+  full-bleed square, so iOS and Android round the corners themselves: no more white corners
+  on the home screen and the lock screen. The maskable icon keeps the glyph in the safe zone,
+  and the favicon is a simplified variant for 16-32 px.
+
+### Fixed
+- **Lock screen controls**: next/previous replace the ±10 s buttons on iOS (a radio steps
+  through the favourites, anything else through the queue), the lock screen shows the
+  station logo or the app icon and follows the radio's song title, and a press after the
+  phone was locked reconnects at once and is sent again instead of being lost. Volume and
+  room power cannot be on the lock screen; the user guide says why.
+- **Release key**: `deploy/minisign.pub` is an Ed25519 key. The key pinned in 0.1.1 was a
+  minisign 2 SLH-DSA key, which signing and the updater refuse, so `v0.1.1` was never
+  published. `scripts/check-version.sh` now refuses a non-Ed25519 key on the PR.
+
 ## [0.1.1] - 2026-12-06
 
 The first published release: the content of 0.1.0, signed with the real release key.
