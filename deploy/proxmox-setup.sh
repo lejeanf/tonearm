@@ -6,8 +6,10 @@
 # root on the Proxmox host, from a checkout of this repository, with the settings in
 # deploy/proxmox.env (copy deploy/proxmox.env.example).
 #
-# It only ever creates a container: it never destroys, resizes or reconfigures one, and it
-# refuses to touch a container it did not create unless you name it with --ctid.
+# It never destroys or resizes a container. It creates new ones; with --ctid N it upgrades the
+# binary of an existing one, and with --ctid N --configure it adds the music share, the sound
+# card and the hook script to a container THIS script created (marked in its description).
+# Any other container is refused.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -25,6 +27,7 @@ WORKDIR=""
 BINARY_PATH=""
 RELEASE_VERSION=""
 CTID_ARG=""
+CONFIGURE=0
 
 # shellcheck source-path=SCRIPTDIR source=lib/common.sh
 source "${SCRIPT_DIR}/lib/common.sh"
@@ -39,6 +42,7 @@ Usage:
   deploy/proxmox-setup.sh --binary PATH         [--dry-run]
   deploy/proxmox-setup.sh --version vX.Y.Z      [--dry-run]
   deploy/proxmox-setup.sh --ctid N (--binary PATH | --version vX.Y.Z) [--dry-run]
+  deploy/proxmox-setup.sh --ctid N --configure [--binary PATH | --version vX.Y.Z] [--dry-run]
 
 The binary (exactly one of):
   --binary PATH     A tonearm binary built for x86_64-unknown-linux-musl, copied to this
@@ -52,6 +56,13 @@ Other options:
                     and restarts the service. Nothing else about the container or its
                     config changes. Without --ctid the script only works on a container it
                     created itself.
+  --configure       With --ctid N: bring a container this script created in line with
+                    deploy/proxmox.env: the music share (MUSIC_*), the sound card (SOUND=1)
+                    and the hook script (HOOKSCRIPT), then install or update MPD and Tonearm
+                    inside it. Every change to the container's config is printed first; the
+                    container is stopped for the change and started again. The binary is
+                    optional: without one the installed binary is kept. Containers this
+                    script did not create are refused. Check it first with --dry-run.
   -n, --dry-run     Print every action without changing anything. Works on a machine that
                     is not a Proxmox host too (the host checks are skipped).
   -h, --help        Show this help and exit.
@@ -77,6 +88,7 @@ parse_args() {
       --ctid)
         [[ $# -ge 2 ]] || die "--ctid requires a container ID"
         CTID_ARG="$2"; shift ;;
+      --configure) CONFIGURE=1 ;;
       *) log_err "unknown option: $1"; usage >&2; exit 2 ;;
     esac
     shift
@@ -84,7 +96,10 @@ parse_args() {
   if [[ -n "${BINARY_PATH}" && -n "${RELEASE_VERSION}" ]]; then
     die "give either --binary or --version, not both"
   fi
-  if [[ -z "${BINARY_PATH}" && -z "${RELEASE_VERSION}" ]]; then
+  if [[ "${CONFIGURE}" -eq 1 && -z "${CTID_ARG}" ]]; then
+    die "--configure needs --ctid N: it only reconfigures a container you name"
+  fi
+  if [[ -z "${BINARY_PATH}" && -z "${RELEASE_VERSION}" && "${CONFIGURE}" -eq 0 ]]; then
     log_err "give the binary to install: --binary PATH or --version vX.Y.Z"
     usage >&2
     exit 2
@@ -167,9 +182,10 @@ load_settings() {
   TRUSTED_PROXIES="${TRUSTED_PROXIES:-}"
   ADMIN_TOKEN="${ADMIN_TOKEN:-false}"
 
-  # --ctid wins over CTID in the file and switches to the upgrade-only mode.
+  # --ctid wins over CTID in the file and switches to the upgrade-only mode (or --configure).
   if [[ -n "${CTID_ARG}" ]]; then
     CTID="${CTID_ARG}"
+    if [[ "${CONFIGURE}" -eq 1 ]]; then load_extras; fi
     return 0
   fi
 
@@ -202,6 +218,8 @@ load_settings() {
   while IFS= read -r item; do
     is_proxy_entry "${item}" || die "TRUSTED_PROXIES: invalid address or network: ${item}"
   done < <(split_list "${TRUSTED_PROXIES}")
+
+  load_extras
 
   if [[ "${ON_PVE}" -eq 1 ]]; then
     [[ -d "/sys/class/net/${BRIDGE}/bridge" ]] || die "bridge ${BRIDGE} does not exist on this host (see: ip -br link show type bridge)"
@@ -279,6 +297,289 @@ prepare_binary() {
 }
 
 # ---------------------------------------------------------------------------
+# Music share, sound card, hook script (M1)
+#
+# Everything here edits the container's Proxmox config. It is shown first, in full, and only
+# applied to a container that is stopped. Nothing is edited silently.
+# ---------------------------------------------------------------------------
+
+# The container ids Proxmox hands out start at 100000 on the host (the default subuid and
+# subgid range of root: root:100000:65536).
+ID_BASE=100000
+ID_RANGE=65536
+# Where Proxmox keeps the container configs (overridable only for the tests of this script).
+PVE_LXC_DIR="${PVE_LXC_DIR:-/etc/pve/lxc}"
+
+# A container id that is mapped 1:1 onto the same host id has to be allowed in /etc/subuid
+# and /etc/subgid, and the host is the one place that can allow it.
+# subid_covers FILE START COUNT : root may use host ids START .. START+COUNT-1 by FILE.
+subid_covers() {
+  local file="$1" start="$2" count="$3"
+  [[ -r "${file}" ]] || return 1
+  awk -F: -v s="${start}" -v c="${count}" \
+    '$1 == "root" && $2 + 0 <= s + 0 && $2 + $3 >= s + c { found = 1 } END { exit !found }' "${file}"
+}
+
+# idmap_lines TYPE ID... : the lxc.idmap lines for a container whose ids 0..65535 map to
+# 100000.. except the given ids (ascending), which map to the same id on the host.
+idmap_lines() {
+  local kind="$1" cursor=0 id
+  shift
+  for id in "$@"; do
+    if [[ "${id}" -gt "${cursor}" ]]; then
+      printf 'lxc.idmap: %s %d %d %d\n' "${kind}" "${cursor}" "$((ID_BASE + cursor))" "$((id - cursor))"
+    fi
+    printf 'lxc.idmap: %s %d %d 1\n' "${kind}" "${id}" "${id}"
+    cursor=$((id + 1))
+  done
+  if [[ "${cursor}" -lt "${ID_RANGE}" ]]; then
+    printf 'lxc.idmap: %s %d %d %d\n' "${kind}" "${cursor}" "$((ID_BASE + cursor))" "$((ID_RANGE - cursor))"
+  fi
+}
+
+# Reads and checks MUSIC_*, SOUND, HOST_AUDIO_GID, HOOKSCRIPT and the MPD settings.
+load_extras() {
+  MUSIC_HOST_DIR="${MUSIC_HOST_DIR:-}"
+  MUSIC_CT_DIR="${MUSIC_CT_DIR:-/mnt/music}"
+  MUSIC_UID="${MUSIC_UID:-}"
+  MUSIC_GID="${MUSIC_GID:-}"
+  SOUND="${SOUND:-0}"
+  HOST_AUDIO_GID="${HOST_AUDIO_GID:-29}"
+  HOOKSCRIPT="${HOOKSCRIPT:-}"
+  MPD_ALSA_DEVICE="${MPD_ALSA_DEVICE:-hw:0,0}"
+  MPD_RELEASE_CARD="${MPD_RELEASE_CARD:-1}"
+
+  is_abs_path "${MUSIC_CT_DIR}" || die "MUSIC_CT_DIR must be an absolute path of plain characters (got: ${MUSIC_CT_DIR})"
+  if [[ -n "${MUSIC_HOST_DIR}" ]]; then
+    is_abs_path "${MUSIC_HOST_DIR}" || die "MUSIC_HOST_DIR must be an absolute path of plain characters: letters, digits, . _ - and / (got: ${MUSIC_HOST_DIR})"
+    is_id "${MUSIC_UID}" || die "MUSIC_UID is required with MUSIC_HOST_DIR: the numeric user id that owns the music files on the host, 1 to 65534 (see: stat -c %u ${MUSIC_HOST_DIR})"
+    is_id "${MUSIC_GID}" || die "MUSIC_GID is required with MUSIC_HOST_DIR: the numeric group id that owns the music files on the host, 1 to 65534 (see: stat -c %g ${MUSIC_HOST_DIR})"
+    if [[ "${ON_PVE}" -eq 1 ]]; then
+      [[ -d "${MUSIC_HOST_DIR}" ]] || die "MUSIC_HOST_DIR does not exist on this host: ${MUSIC_HOST_DIR}"
+      local owner
+      owner="$(stat -c '%u:%g' -- "${MUSIC_HOST_DIR}" 2>/dev/null || true)"
+      [[ "${owner}" == "${MUSIC_UID}:${MUSIC_GID}" ]] \
+        || log_warn "${MUSIC_HOST_DIR} is owned by ${owner}, not ${MUSIC_UID}:${MUSIC_GID}: the container's tonearm user will write as ${MUSIC_UID}:${MUSIC_GID}"
+    fi
+  elif [[ -n "${MUSIC_UID}${MUSIC_GID}" ]]; then
+    log_warn "MUSIC_UID/MUSIC_GID are ignored without MUSIC_HOST_DIR"
+  fi
+  [[ "${SOUND}" == "0" || "${SOUND}" == "1" ]] || die "SOUND must be 0 or 1 (got: ${SOUND})"
+  is_id "${HOST_AUDIO_GID}" || die "HOST_AUDIO_GID must be a group id from 1 to 65534 (got: ${HOST_AUDIO_GID})"
+  [[ "${MPD_ALSA_DEVICE}" =~ ^[A-Za-z0-9_:,.=-]{1,64}$ ]] || die "MPD_ALSA_DEVICE is not a plain ALSA device name, e.g. hw:0,0 (got: ${MPD_ALSA_DEVICE})"
+  [[ "${MPD_RELEASE_CARD}" == "0" || "${MPD_RELEASE_CARD}" == "1" ]] || die "MPD_RELEASE_CARD must be 0 or 1 (got: ${MPD_RELEASE_CARD})"
+  if [[ "${SOUND}" == "1" && "${ON_PVE}" -eq 1 ]]; then
+    [[ -d /dev/snd ]] || die "SOUND=1 but this host has no /dev/snd: no sound card is visible to Proxmox (see: aplay -l)"
+    local audio_gid
+    audio_gid="$(getent group audio | cut -d: -f3 || true)"
+    [[ "${audio_gid}" == "${HOST_AUDIO_GID}" ]] \
+      || log_warn "the host's audio group has gid '${audio_gid:-none}', HOST_AUDIO_GID is ${HOST_AUDIO_GID}: set HOST_AUDIO_GID to the gid shown by: getent group audio"
+  fi
+  if [[ -n "${HOOKSCRIPT}" ]]; then
+    [[ "${HOOKSCRIPT}" =~ ^[A-Za-z0-9_.-]+:snippets/[A-Za-z0-9_.-]+$ ]] \
+      || die "HOOKSCRIPT must look like local:snippets/name.sh (got: ${HOOKSCRIPT})"
+    if [[ "${ON_PVE}" -eq 1 ]]; then
+      local path
+      path="$(pvesm path "${HOOKSCRIPT}" 2>/dev/null || true)"
+      [[ -n "${path}" && -f "${path}" ]] || die "HOOKSCRIPT ${HOOKSCRIPT} does not exist (expected the file in the snippets directory of that storage)"
+      [[ -x "${path}" ]] || die "HOOKSCRIPT ${path} is not executable: chmod +x it (Proxmox refuses a hook script that is not)"
+    fi
+  fi
+}
+
+# --- the plan: what the container's config should contain ---------------------------------
+PLAN_MP_HOST=""          # bind mount source on the host ("" = no music share)
+PLAN_MP_CT=""            # ... and where it appears in the container
+declare -a PLAN_LINES=() # lines for /etc/pve/lxc/<id>.conf that pct cannot set
+PLAN_HOOK=""
+declare -a PLAN_UIDS=() PLAN_GIDS=()
+
+build_plan() {
+  PLAN_MP_HOST="" PLAN_MP_CT="" PLAN_HOOK="" PLAN_LINES=() PLAN_UIDS=() PLAN_GIDS=()
+  local -a uids=() gids=()
+  if [[ -n "${MUSIC_HOST_DIR}" ]]; then
+    PLAN_MP_HOST="${MUSIC_HOST_DIR}"
+    PLAN_MP_CT="${MUSIC_CT_DIR}"
+    uids+=("${MUSIC_UID}")
+    gids+=("${MUSIC_GID}")
+  fi
+  if [[ "${SOUND}" == "1" ]]; then
+    gids+=("${HOST_AUDIO_GID}")
+  fi
+  # Ascending and unique, as idmap_lines wants them.
+  if [[ "${#uids[@]}" -gt 0 ]]; then mapfile -t PLAN_UIDS < <(printf '%s\n' "${uids[@]}" | sort -n -u); fi
+  if [[ "${#gids[@]}" -gt 0 ]]; then mapfile -t PLAN_GIDS < <(printf '%s\n' "${gids[@]}" | sort -n -u); fi
+  if [[ "${#PLAN_UIDS[@]}" -gt 0 || "${#PLAN_GIDS[@]}" -gt 0 ]]; then
+    # Both kinds, always: a container with only a gid map would have no uid map at all.
+    local line
+    while IFS= read -r line; do PLAN_LINES+=("${line}"); done < <(idmap_lines u "${PLAN_UIDS[@]}")
+    while IFS= read -r line; do PLAN_LINES+=("${line}"); done < <(idmap_lines g "${PLAN_GIDS[@]}")
+  fi
+  if [[ "${SOUND}" == "1" ]]; then
+    # 116 is the ALSA character device major number.
+    PLAN_LINES+=("lxc.cgroup2.devices.allow: c 116:* rwm")
+    PLAN_LINES+=("lxc.mount.entry: /dev/snd dev/snd none bind,optional,create=dir")
+  fi
+  PLAN_HOOK="${HOOKSCRIPT}"
+}
+
+# The host must allow root to hand out the ids that are mapped 1:1. When it does not: say
+# exactly which lines to add, and stop. This script never edits /etc/subuid or /etc/subgid.
+check_subids() {
+  [[ "${#PLAN_UIDS[@]}" -gt 0 || "${#PLAN_GIDS[@]}" -gt 0 ]] || return 0
+  log_step "Host id ranges (/etc/subuid, /etc/subgid)"
+  if [[ "${ON_PVE}" -eq 0 ]]; then
+    log_info "(not a Proxmox host) would check that root may use: uids ${PLAN_UIDS[*]:-none}, gids ${PLAN_GIDS[*]:-none}"
+    return 0
+  fi
+  local -a missing_u=() missing_g=()
+  local id
+  subid_covers /etc/subuid "${ID_BASE}" "${ID_RANGE}" || missing_u+=("${ID_BASE}:${ID_RANGE}")
+  subid_covers /etc/subgid "${ID_BASE}" "${ID_RANGE}" || missing_g+=("${ID_BASE}:${ID_RANGE}")
+  for id in "${PLAN_UIDS[@]}"; do subid_covers /etc/subuid "${id}" 1 || missing_u+=("${id}:1"); done
+  for id in "${PLAN_GIDS[@]}"; do subid_covers /etc/subgid "${id}" 1 || missing_g+=("${id}:1"); done
+  if [[ "${#missing_u[@]}" -eq 0 && "${#missing_g[@]}" -eq 0 ]]; then
+    log_info "root may use the ids this plan maps 1:1"
+    return 0
+  fi
+  log_err "the host does not yet allow root to map these ids into the container."
+  log_err "This script does not edit /etc/subuid or /etc/subgid. Add exactly these lines yourself, then run it again:"
+  local m
+  for m in "${missing_u[@]}"; do printf '    echo "root:%s" >> /etc/subuid\n' "${m}" >&2; done
+  for m in "${missing_g[@]}"; do printf '    echo "root:%s" >> /etc/subgid\n' "${m}" >&2; done
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    log_warn "dry run: a real run would stop here until those lines exist; the rest is shown as if they did"
+    return 0
+  fi
+  exit 1
+}
+
+# conf_head ID : the container's own settings, without the snapshot sections that follow.
+conf_head() {
+  [[ "${ON_PVE}" -eq 1 && -r "${PVE_LXC_DIR}/$1.conf" ]] || return 0
+  awk '/^\[/ { exit } { print }' "${PVE_LXC_DIR}/$1.conf"
+}
+
+# Decides what has to change in container ID (printed, nothing applied): fills TODO_MP,
+# TODO_LINES and TODO_HOOK, and dies where the container already says something different.
+declare -a TODO_LINES=()
+TODO_MP="" TODO_HOOK=""
+diff_plan() {
+  local id="$1" head line n
+  TODO_MP="" TODO_HOOK="" TODO_LINES=()
+  head="$(conf_head "${id}")"
+
+  if [[ -n "${PLAN_MP_HOST}" ]]; then
+    # Existing mount points: mpN: <source>,mp=<target>,...
+    local same="" clash="" used=""
+    while IFS= read -r line; do
+      [[ -n "${line}" ]] || continue
+      n="${line%%:*}"; n="${n#mp}"
+      used+=" ${n}"
+      if [[ "${line}" == *": ${PLAN_MP_HOST},"* && ",${line}," == *",mp=${PLAN_MP_CT},"* ]]; then
+        same="${line}"
+      elif [[ ",${line}," == *",mp=${PLAN_MP_CT},"* ]]; then
+        clash="${line}"
+      fi
+    done < <(grep -E '^mp[0-9]+: ' <<<"${head}" || true)
+    [[ -z "${clash}" ]] || die "container ${id} already has a different mount at ${PLAN_MP_CT} (${clash}); remove or change it yourself first."
+    if [[ -n "${same}" ]]; then
+      log_info "already there: ${same}"
+    else
+      local free=0
+      while [[ " ${used} " == *" ${free} "* ]]; do free=$((free + 1)); done
+      TODO_MP="${free}"
+    fi
+  fi
+
+  if [[ "${#PLAN_LINES[@]}" -gt 0 ]]; then
+    local -a want_idmap=() have_idmap=()
+    for line in "${PLAN_LINES[@]}"; do
+      if [[ "${line}" == lxc.idmap:* ]]; then want_idmap+=("${line}"); fi
+    done
+    mapfile -t have_idmap < <(grep -E '^lxc\.idmap:' <<<"${head}" || true)
+    if [[ "${#have_idmap[@]}" -gt 0 ]]; then
+      # Compare as sets. A different map is somebody's decision: never rewrite it.
+      if [[ "$(printf '%s\n' "${have_idmap[@]}" | sort)" != "$(printf '%s\n' "${want_idmap[@]}" | sort)" ]]; then
+        log_err "container ${id} already has an id map that differs from the one this plan needs."
+        log_err "It has:"; printf '    %s\n' "${have_idmap[@]}" >&2
+        log_err "It needs:"; printf '    %s\n' "${want_idmap[@]}" >&2
+        die "I will not rewrite an existing id map: fix it by hand (pct stop ${id}; edit /etc/pve/lxc/${id}.conf) and run again."
+      fi
+    fi
+    for line in "${PLAN_LINES[@]}"; do
+      if ! grep -qxF -- "${line}" <<<"${head}"; then TODO_LINES+=("${line}"); fi
+    done
+  fi
+
+  if [[ -n "${PLAN_HOOK}" ]]; then
+    local cur
+    cur="$(sed -n 's/^hookscript: //p' <<<"${head}")"
+    if [[ "${cur}" == "${PLAN_HOOK}" ]]; then
+      log_info "already there: hookscript: ${cur}"
+    elif [[ -n "${cur}" ]]; then
+      die "container ${id} already has the hook script ${cur}; remove it yourself (pct set ${id} --delete hookscript) or leave HOOKSCRIPT empty."
+    else
+      TODO_HOOK="${PLAN_HOOK}"
+    fi
+  fi
+}
+
+extras_wanted() {
+  [[ -n "${MUSIC_HOST_DIR}" || "${SOUND}" == "1" || -n "${HOOKSCRIPT}" ]]
+}
+
+# Prints the changes. Returns 1 when there is nothing to change.
+show_changes() {
+  local id="$1" line
+  if [[ -z "${TODO_MP}" && "${#TODO_LINES[@]}" -eq 0 && -z "${TODO_HOOK}" ]]; then
+    log_info "container ${id} already has everything this plan needs: nothing to change in its config"
+    return 1
+  fi
+  log_info "Changes to the config of container ${id} (/etc/pve/lxc/${id}.conf):"
+  [[ -z "${TODO_MP}" ]] || printf '    + mp%s: %s,mp=%s      (pct set %s -mp%s ...)\n' "${TODO_MP}" "${PLAN_MP_HOST}" "${PLAN_MP_CT}" "${id}" "${TODO_MP}"
+  [[ -z "${TODO_HOOK}" ]] || printf '    + hookscript: %s      (pct set %s --hookscript ...)\n' "${TODO_HOOK}" "${id}"
+  for line in "${TODO_LINES[@]}"; do printf '    + %s\n' "${line}"; done
+  return 0
+}
+
+# Inserts LINES into the container's own section (before any [snapshot] section). pmxcfs
+# takes a plain write, so the file is rewritten in place, from a copy.
+conf_add_lines() {
+  local id="$1"; shift
+  local conf="${PVE_LXC_DIR}/${id}.conf" add tmp
+  add="$(mktemp)"; tmp="$(mktemp)"
+  printf '%s\n' "$@" >"${add}"
+  awk -v addfile="${add}" '
+    function flush(   l) { while ((getline l < addfile) > 0) print l; close(addfile); done = 1 }
+    /^\[/ && !done { flush() }
+    { print }
+    END { if (!done) flush() }
+  ' "${conf}" >"${tmp}"
+  cat -- "${tmp}" >"${conf}"
+  rm -f -- "${add}" "${tmp}"
+}
+
+# Applies what diff_plan found, on a container that is not running.
+apply_changes() {
+  local id="$1"
+  if [[ -n "${TODO_MP}" ]]; then
+    run pct set "${id}" "-mp${TODO_MP}" "${PLAN_MP_HOST},mp=${PLAN_MP_CT}"
+  fi
+  if [[ -n "${TODO_HOOK}" ]]; then
+    run pct set "${id}" --hookscript "${TODO_HOOK}"
+  fi
+  if [[ "${#TODO_LINES[@]}" -gt 0 ]]; then
+    if [[ "${DRY_RUN}" -eq 1 ]]; then
+      printf '%s[dry-run]%s append to /etc/pve/lxc/%s.conf (before any snapshot section): %s\n' "${C_YELLOW}" "${C_RESET}" "${id}" "${#TODO_LINES[@]} lines"
+    else
+      conf_add_lines "${id}" "${TODO_LINES[@]}"
+    fi
+  fi
+  did "container ${id} configured" "configure container ${id}"
+}
+
+# ---------------------------------------------------------------------------
 # Template and container
 # ---------------------------------------------------------------------------
 TEMPLATE_VOLID=""
@@ -340,6 +641,9 @@ create_container() {
   if ct_exists "${CTID}"; then
     if pct config "${CTID}" >/dev/null 2>&1 && ct_is_ours "${CTID}"; then
       log_info "container ${CTID} was created by this script: reusing it (its settings are not changed)"
+      if extras_wanted; then
+        log_warn "the music share, sound card and hook script are NOT applied to an existing container here. To add them: deploy/proxmox-setup.sh --ctid ${CTID} --configure (try --dry-run first)."
+      fi
       return 0
     fi
     die "ID ${CTID} is already used by a guest this script did not create. Pick a free CTID in ${ENV_FILE}, or, to upgrade the binary inside an existing container, pass --ctid ${CTID} explicitly."
@@ -370,7 +674,20 @@ create_container() {
   [[ -z "${DNS}" ]] || args+=(--nameserver "${DNS}")
   [[ -z "${SSH_KEY_FILE}" ]] || args+=(--ssh-public-keys "${SSH_KEY_FILE}")
   run pct create "${CTID}" "${TEMPLATE_VOLID}" "${args[@]}"
-  log_info "container ${CTID} created"
+  did "container ${CTID} created" "create container ${CTID}"
+  configure_extras "${CTID}"
+}
+
+# Music share, sound card and hook script for a container that is not running.
+configure_extras() {
+  local id="$1"
+  if ! extras_wanted; then
+    log_info "no music share, sound card or hook script asked for (MUSIC_HOST_DIR, SOUND, HOOKSCRIPT)"
+    return 0
+  fi
+  diff_plan "${id}"
+  show_changes "${id}" || return 0
+  apply_changes "${id}"
 }
 
 start_container() {
@@ -398,21 +715,34 @@ start_container() {
 # ---------------------------------------------------------------------------
 # Install inside the container
 # ---------------------------------------------------------------------------
+# push_and_install MODE : 0 = new container, 1 = replace the binary only, 2 = --configure
+# (a full, repeatable install; without a binary of ours the installed one stays).
 push_and_install() {
-  local upgrade_only="$1"
+  local mode="$1" upgrade_only=0 keep_binary=0
+  if [[ "${mode}" -eq 1 ]]; then upgrade_only=1; fi
+  if [[ "${mode}" -eq 2 && -z "${BINARY_FILE}" ]]; then keep_binary=1; fi
   log_step "Install into container ${CTID}"
   run pct exec "${CTID}" -- install -d -m 0700 "${CT_SETUP_DIR}" "${CT_SETUP_DIR}/deploy" "${CT_SETUP_DIR}/deploy/lib"
   run pct push "${CTID}" "${SCRIPT_DIR}/linux-setup.sh" "${CT_SETUP_DIR}/deploy/linux-setup.sh" --perms 0755
   run pct push "${CTID}" "${SCRIPT_DIR}/lib/common.sh" "${CT_SETUP_DIR}/deploy/lib/common.sh" --perms 0644
   run pct push "${CTID}" "${SCRIPT_DIR}/tonearm.service" "${CT_SETUP_DIR}/deploy/tonearm.service" --perms 0644
   run pct push "${CTID}" "${REPO_DIR}/config.example.toml" "${CT_SETUP_DIR}/config.example.toml" --perms 0644
-  run pct push "${CTID}" "${BINARY_FILE}" "${CT_SETUP_DIR}/tonearm" --perms 0755
 
-  local -a setup=("${CT_SETUP_DIR}/deploy/linux-setup.sh" --binary "${CT_SETUP_DIR}/tonearm")
+  local -a setup
+  if [[ "${keep_binary}" -eq 1 ]]; then
+    # The installed file is its own source: the installer sees no change and keeps it.
+    setup=("${CT_SETUP_DIR}/deploy/linux-setup.sh" --binary /usr/local/bin/tonearm)
+  else
+    run pct push "${CTID}" "${BINARY_FILE}" "${CT_SETUP_DIR}/tonearm" --perms 0755
+    setup=("${CT_SETUP_DIR}/deploy/linux-setup.sh" --binary "${CT_SETUP_DIR}/tonearm")
+  fi
   [[ "${upgrade_only}" -eq 0 ]] || setup+=(--binary-only)
   if [[ "${upgrade_only}" -eq 1 ]]; then
     run pct exec "${CTID}" -- "${setup[@]}"
   else
+    # No sound card passed through: MPD gets a null output, so the player runs (silently).
+    local mpd_output="null"
+    [[ "${SOUND}" != "1" ]] || mpd_output="alsa"
     # `env` hands the validated settings to the installer without any shell parsing them.
     run pct exec "${CTID}" -- env \
       "HTTP_BIND=${HTTP_BIND}" \
@@ -420,6 +750,11 @@ push_and_install() {
       "EXTRA_ALLOWED_HOSTS=${EXTRA_ALLOWED_HOSTS}" \
       "TRUSTED_PROXIES=${TRUSTED_PROXIES}" \
       "ADMIN_TOKEN=${ADMIN_TOKEN}" \
+      "MUSIC_CT_DIR=${MUSIC_CT_DIR}" \
+      "MUSIC_GID=${MUSIC_GID}" \
+      "MPD_OUTPUT=${mpd_output}" \
+      "MPD_ALSA_DEVICE=${MPD_ALSA_DEVICE}" \
+      "MPD_RELEASE_CARD=${MPD_RELEASE_CARD}" \
       "${setup[@]}"
   fi
   run pct exec "${CTID}" -- rm -rf -- "${CT_SETUP_DIR}"
@@ -437,21 +772,82 @@ upgrade_existing() {
   log_info "only the binary is replaced and the service restarted; the config and the container settings stay as they are"
   prepare_binary
   push_and_install 1
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    log_step "Dry run finished: nothing was changed"
+    log_info "would have upgraded container ${CTID}"
+    return 0
+  fi
   log_step "Done"
   log_info "upgraded container ${CTID}; check: pct exec ${CTID} -- journalctl -u tonearm -n 20 --no-pager"
 }
 
+# --ctid N --configure: the container's config (music share, sound card, hook script), then
+# MPD and Tonearm inside it. Only for a container this script created.
+configure_existing() {
+  log_step "Existing container ${CTID} (--configure)"
+  local was_running=0
+  if [[ "${ON_PVE}" -eq 1 ]]; then
+    pct config "${CTID}" >/dev/null 2>&1 || die "no container ${CTID} on this host (see: pct list)"
+    ct_is_ours "${CTID}" \
+      || die "container ${CTID} was not created by this script (its description lacks '${MARKER}'): --configure changes only containers this script created. Nothing was touched."
+    [[ "$(pct status "${CTID}")" != "status: running" ]] || was_running=1
+    log_info "container ${CTID} was created by this script; it is $([[ "${was_running}" -eq 1 ]] && echo running || echo stopped)"
+  else
+    log_info "(not a Proxmox host) would check that container ${CTID} exists and was created by this script"
+  fi
+
+  BINARY_FILE=""
+  if [[ -n "${BINARY_PATH}" || -n "${RELEASE_VERSION}" ]]; then
+    prepare_binary
+  else
+    log_info "no --binary or --version: the Tonearm binary inside the container stays as it is"
+  fi
+
+  extras_wanted || log_warn "nothing to add to the container's config: MUSIC_HOST_DIR, SOUND and HOOKSCRIPT are all unset in ${ENV_FILE}"
+  build_plan
+  check_subids
+  log_step "Container config"
+  diff_plan "${CTID}"
+  if show_changes "${CTID}"; then
+    if [[ "${was_running}" -eq 1 ]]; then
+      log_info "container ${CTID} will be stopped for this change and started again afterwards"
+      run pct shutdown "${CTID}" --timeout 60 --forceStop 1
+    fi
+    apply_changes "${CTID}"
+  fi
+  start_container
+  if [[ "${BINARY_FILE}" == "" && "${ON_PVE}" -eq 1 ]]; then
+    pct exec "${CTID}" -- test -x /usr/local/bin/tonearm \
+      || die "container ${CTID} has no Tonearm binary yet: give --binary PATH or --version vX.Y.Z"
+  fi
+  push_and_install 2
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    log_step "Dry run finished: nothing was changed"
+    log_info "would have configured container ${CTID}"
+    return 0
+  fi
+  log_step "Done"
+  log_info "container ${CTID} configured. Check: pct exec ${CTID} -- systemctl status mpd tonearm --no-pager"
+}
+
 provision() {
   prepare_binary
+  # Plan the music share and sound card before anything exists, so a missing subuid line
+  # stops the run while there is still nothing to clean up.
+  build_plan
+  check_subids
   ensure_template
   create_container
   start_container
   push_and_install 0
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    log_step "Dry run finished: nothing was changed"
+    log_info "would have created container ${CTID:-<next free ID>} and installed Tonearm in it (it would listen on port ${HTTP_BIND##*:})"
+    return 0
+  fi
   log_step "Done"
   local ip=""
-  if [[ "${DRY_RUN}" -eq 0 ]]; then
-    ip="$(pct exec "${CTID}" -- hostname -I 2>/dev/null | awk '{print $1}' || true)"
-  fi
+  ip="$(pct exec "${CTID}" -- hostname -I 2>/dev/null | awk '{print $1}' || true)"
   log_info "Tonearm is running in container ${CTID}${ip:+: http://${ip}:${HTTP_BIND##*:}/}"
   log_info "The container was created with: unprivileged, nesting on, no swap, tag 'tonearm'."
   log_info "Logs: pct exec ${CTID} -- journalctl -u tonearm -f   (shell: pct enter ${CTID})"
@@ -462,11 +858,13 @@ main() {
   parse_args "$@"
   preflight
   load_settings
-  if [[ -n "${CTID_ARG}" ]]; then
+  if [[ -n "${CTID_ARG}" && "${CONFIGURE}" -eq 1 ]]; then
+    configure_existing
+  elif [[ -n "${CTID_ARG}" ]]; then
     upgrade_existing
   else
     provision
   fi
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then main "$@"; fi
