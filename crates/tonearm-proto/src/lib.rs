@@ -7,6 +7,13 @@
 
 use serde::{Deserialize, Serialize};
 
+// Radio favourites: the station record and the import bodies live in their own file.
+pub mod radio;
+pub use radio::{
+    ImportCommit, ImportItem, ImportPreview, ImportProblem, ImportResult, RadioList, Station,
+    StationDraft,
+};
+
 /// Bumped on any incompatible change to the messages below. The interface
 /// shows a warning when the server reports a different protocol version (from M1 it reloads).
 pub const PROTOCOL_VERSION: u32 = 1;
@@ -19,6 +26,10 @@ pub enum ServerMsg {
     Welcome(Welcome),
     /// Reply to a [`ClientMsg::Command`].
     Ack(Ack),
+    // --- radio favourites (feat/radio-favourites) ---
+    /// The whole favourites list: sent after `Welcome` and after every change.
+    Radios(RadioList),
+    // --- end radio favourites ---
 }
 
 /// Client → server messages.
@@ -42,6 +53,24 @@ pub struct Welcome {
 pub enum Command {
     /// Round-trip check used by the interface and the tests.
     Ping,
+    // --- radio favourites (feat/radio-favourites) ---
+    /// Add the station from the confirmation sheet.
+    RadioAdd {
+        station: StationDraft,
+    },
+    /// Move a favourite up (`delta` < 0) or down (> 0) by that many places.
+    RadioMove {
+        id: u32,
+        delta: i32,
+    },
+    RadioRemove {
+        id: u32,
+    },
+    /// Play a favourite. Needs the player (M1): answered with an error until then.
+    RadioPlay {
+        id: u32,
+    },
+    // --- end radio favourites ---
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -93,6 +122,43 @@ mod tests {
                 cmd: Command::Ping
             }
         );
+    }
+
+    #[test]
+    fn radio_messages_round_trip() {
+        let draft = StationDraft {
+            name: "Glass Wave".into(),
+            streams: vec!["https://stream.example.com/glass".into()],
+            bitrate: 128,
+            tags: vec!["jazz".into()],
+            ..StationDraft::default()
+        };
+        let cmd: ClientMsg = serde_json::from_str(
+            r#"{"type":"command","id":3,"cmd":{"cmd":"radio_add","station":{"name":"Glass Wave","streams":["https://stream.example.com/glass"],"bitrate":128,"tags":["jazz"]}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            cmd,
+            ClientMsg::Command {
+                id: 3,
+                cmd: Command::RadioAdd {
+                    station: draft.clone()
+                }
+            }
+        );
+        let msg = ServerMsg::Radios(RadioList {
+            stations: vec![Station {
+                id: 7,
+                station: draft,
+            }],
+        });
+        let json = serde_json::to_string(&msg).unwrap();
+        // Flattened: the id sits next to the station's own fields; empty ones are left out.
+        assert_eq!(
+            json,
+            r#"{"type":"radios","stations":[{"id":7,"name":"Glass Wave","streams":["https://stream.example.com/glass"],"bitrate":128,"tags":["jazz"]}]}"#
+        );
+        assert_eq!(serde_json::from_str::<ServerMsg>(&json).unwrap(), msg);
     }
 
     #[test]

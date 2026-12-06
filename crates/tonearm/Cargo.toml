@@ -38,6 +38,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 # CSP hashes of the inline scripts and styles (shared with build.rs).
 sha2 = "0.10"
 base64 = "0.22"
+rmpv = { version = "1", default-features = false }
 
 [build-dependencies]
 # Precompression of the embedded interface; both are pure Rust (musl, no C toolchain).

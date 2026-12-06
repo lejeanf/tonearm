@@ -1,0 +1,417 @@
+//! Radio favourites over the wire: the WebSocket commands and snapshots, and the import
+//! endpoints (preview, commit, admin and size rules).
+
+mod support;
+
+use futures_util::SinkExt;
+use serde_json::{Value, json};
+use support::*;
+use tokio_tungstenite::tungstenite::Message;
+use tonearm::web::admin::AdminToken;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn cmd(id: u32, c: Value) -> Message {
+    Message::text(json!({"type":"command","id":id,"cmd":c}).to_string())
+}
+
+fn station(name: &str) -> Value {
+    json!({"name": name, "streams": [format!("https://stream.example.com/{name}")]})
+}
+
+/// A connected client that has consumed `welcome` and the first `radios` frame.
+async fn client(h: &Harness) -> Result<(Ws, Value), Box<dyn std::error::Error>> {
+    let mut ws = connect(h).await?;
+    assert_eq!(next_json(&mut ws).await?["type"], "welcome");
+    let radios = next_json(&mut ws).await?;
+    assert_eq!(radios["type"], "radios");
+    Ok((ws, radios))
+}
+
+fn names(radios: &Value) -> Vec<String> {
+    radios["stations"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|s| s["name"].as_str().unwrap_or_default().to_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The next `ack` and the next `radios` frame, in whatever order they arrive.
+async fn ack_and_radios(ws: &mut Ws) -> Result<(Value, Option<Value>), Box<dyn std::error::Error>> {
+    let (mut ack, mut radios) = (None, None);
+    for _ in 0..2 {
+        let m = next_json(ws).await?;
+        match m["type"].as_str() {
+            Some("ack") => ack = Some(m),
+            Some("radios") => radios = Some(m),
+            other => return Err(format!("unexpected {other:?}").into()),
+        }
+        if ack.is_some() && radios.is_some() {
+            break;
+        }
+        // A refused command sends no list: do not wait for a second frame that never comes.
+        if ack.as_ref().is_some_and(|a| a["error"].is_string()) {
+            break;
+        }
+    }
+    Ok((ack.ok_or("no ack")?, radios))
+}
+
+#[tokio::test]
+async fn commands_change_the_list_and_every_client_hears_about_it() -> TestResult {
+    let h = harness().await?;
+    let (mut a, first) = client(&h).await?;
+    let (mut b, _) = client(&h).await?;
+    assert!(names(&first).is_empty());
+
+    a.send(cmd(
+        1,
+        json!({"cmd":"radio_add","station":station("alpha")}),
+    ))
+    .await?;
+    let (ack, radios) = ack_and_radios(&mut a).await?;
+    assert_eq!(ack["id"], 1);
+    assert!(ack.get("error").is_none(), "{ack}");
+    assert_eq!(names(&radios.ok_or("no list")?), ["alpha"]);
+    // The other client got the new list without asking.
+    assert_eq!(names(&next_json(&mut b).await?), ["alpha"]);
+
+    a.send(cmd(
+        2,
+        json!({"cmd":"radio_add","station":station("bravo")}),
+    ))
+    .await?;
+    ack_and_radios(&mut a).await?;
+    next_json(&mut b).await?;
+    a.send(cmd(3, json!({"cmd":"radio_move","id":2,"delta":-1})))
+        .await?;
+    let (ack, radios) = ack_and_radios(&mut a).await?;
+    assert!(ack.get("error").is_none(), "{ack}");
+    let radios = radios.ok_or("no list")?;
+    assert_eq!(names(&radios), ["bravo", "alpha"]);
+    assert_eq!(radios["stations"][0]["id"], 2);
+    assert_eq!(names(&next_json(&mut b).await?), ["bravo", "alpha"]);
+
+    a.send(cmd(4, json!({"cmd":"radio_remove","id":2}))).await?;
+    let (_, radios) = ack_and_radios(&mut a).await?;
+    assert_eq!(names(&radios.ok_or("no list")?), ["alpha"]);
+    assert_eq!(names(&next_json(&mut b).await?), ["alpha"]);
+
+    // A client that connects later starts from the current list.
+    let (_c, now) = client(&h).await?;
+    assert_eq!(names(&now), ["alpha"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn refused_commands_get_an_error_ack_and_change_nothing() -> TestResult {
+    let h = harness().await?;
+    let (mut ws, _) = client(&h).await?;
+    ws.send(cmd(
+        1,
+        json!({"cmd":"radio_add","station":station("alpha")}),
+    ))
+    .await?;
+    ack_and_radios(&mut ws).await?;
+    let local = json!({"name":"Local","streams":["http://localhost:8000/live"]});
+    let cases = [
+        (10, json!({"cmd":"radio_add","station":local}), "local"),
+        (
+            11,
+            json!({"cmd":"radio_add","station":station("alpha")}),
+            "already",
+        ),
+        (
+            12,
+            json!({"cmd":"radio_add","station":{"name":"","streams":["https://stream.example.com/x"]}}),
+            "no name",
+        ),
+        (
+            13,
+            json!({"cmd":"radio_add","station":{"name":"x","streams":[]}}),
+            "no stream",
+        ),
+        (
+            14,
+            json!({"cmd":"radio_remove","id":99}),
+            "not in your favourites",
+        ),
+        (
+            15,
+            json!({"cmd":"radio_move","id":99,"delta":1}),
+            "not in your favourites",
+        ),
+        (
+            16,
+            json!({"cmd":"radio_play","id":99}),
+            "not in your favourites",
+        ),
+        (
+            17,
+            json!({"cmd":"radio_play","id":1}),
+            "player is not available",
+        ),
+    ];
+    for (id, c, expect) in cases {
+        ws.send(cmd(id, c)).await?;
+        let (ack, radios) = ack_and_radios(&mut ws).await?;
+        assert_eq!(ack["id"], id);
+        assert!(
+            ack["error"].as_str().is_some_and(|e| e.contains(expect)),
+            "{ack}"
+        );
+        assert!(radios.is_none(), "a refused command publishes nothing");
+    }
+    let (_, now) = client(&h).await?;
+    assert_eq!(names(&now), ["alpha"]);
+    Ok(())
+}
+
+fn temp_dir(tag: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("tonearm-it-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+#[tokio::test]
+async fn the_list_survives_a_server_restart() -> TestResult {
+    let dir = temp_dir("restart");
+    for round in 0..2 {
+        let d = dir.clone();
+        let h = harness_tuned(None, fixture_assets(), move |c| c.state_dir = Some(d)).await?;
+        let (mut ws, first) = client(&h).await?;
+        if round == 0 {
+            assert!(names(&first).is_empty());
+            ws.send(cmd(
+                1,
+                json!({"cmd":"radio_add","station":station("alpha")}),
+            ))
+            .await?;
+            ack_and_radios(&mut ws).await?;
+        } else {
+            assert_eq!(names(&first), ["alpha"]);
+        }
+    }
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+fn mpack() -> Vec<u8> {
+    use rmpv::Value as V;
+    let s = |v: &str| V::String(v.into());
+    let entry = |name: &str, uri: &str| {
+        V::Map(vec![
+            (s("Name"), s(name)),
+            (s("Image"), s("https://pics.example.org/a.webp")),
+            (s("Homepage"), s("")),
+            (s("Country"), s("France")),
+            (s("Genres"), V::Array(vec![s("Jazz")])),
+            (
+                s("Streams"),
+                V::Array(vec![V::Map(vec![
+                    (s("Uri"), s(uri)),
+                    (s("Codec"), s("AAC")),
+                    (s("Bitrate"), V::from(192u64)),
+                ])]),
+            ),
+        ])
+    };
+    let list = V::Array(vec![
+        entry("Glass Wave", "http://stream.example.com/glass.aac"),
+        entry("Harbour FM", "https://stream.example.com/harbour"),
+        entry("On The Lan", "http://nas/stream"),
+    ]);
+    let mut out = Vec::new();
+    rmpv::encode::write_value(&mut out, &list).unwrap();
+    out
+}
+
+const PREVIEW: &str = "/api/radio/import/mympd?name=webradio_favorites.mpack";
+const COMMIT: &str = "/api/radio/import/commit";
+
+#[tokio::test]
+async fn import_previews_first_and_saves_only_what_is_committed() -> TestResult {
+    let h = harness().await?;
+    let (mut ws, _) = client(&h).await?;
+    let r = http_request_bytes(h.addr, "POST", PREVIEW, &[], Some(&mpack())).await?;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    assert_eq!(r.header("cache-control").as_deref(), Some("no-store"));
+    let p: Value = serde_json::from_slice(&r.body)?;
+    assert_eq!(p["format"], "mympd");
+    assert_eq!(p["items"].as_array().map(Vec::len), Some(2));
+    assert_eq!(p["items"][0]["station"]["name"], "Glass Wave");
+    assert_eq!(p["items"][0]["station"]["bitrate"], 192);
+    assert_eq!(p["items"][0]["duplicate"], false);
+    assert_eq!(p["problems"][0]["label"], "On The Lan");
+
+    // Nothing was saved by looking.
+    let (_, now) = client(&h).await?;
+    assert!(names(&now).is_empty());
+
+    // Commit one of the two.
+    let body = json!({"stations": [p["items"][1]["station"]]}).to_string();
+    let json_ct = [("Content-Type", "application/json")];
+    let r = http_request(h.addr, "POST", COMMIT, &json_ct, Some(&body)).await?;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let res: Value = serde_json::from_slice(&r.body)?;
+    assert_eq!(
+        (res["added"].clone(), res["skipped"].clone()),
+        (json!(1), json!(0))
+    );
+    // The connected client was told.
+    assert_eq!(names(&next_json(&mut ws).await?), ["Harbour FM"]);
+
+    // The same file again: the saved one is marked, and committing it adds nothing.
+    let r = http_request_bytes(h.addr, "POST", PREVIEW, &[], Some(&mpack())).await?;
+    let p2: Value = serde_json::from_slice(&r.body)?;
+    assert_eq!(p2["items"][0]["duplicate"], false);
+    assert_eq!(p2["items"][1]["duplicate"], true);
+    let r = http_request(h.addr, "POST", COMMIT, &json_ct, Some(&body)).await?;
+    let res: Value = serde_json::from_slice(&r.body)?;
+    assert_eq!(
+        (res["added"].clone(), res["skipped"].clone()),
+        (json!(0), json!(1))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn playlists_import_the_same_way() -> TestResult {
+    let h = harness().await?;
+    let pls = "[playlist]\nFile1=https://ice1.example.com/groove\nTitle1=Groove Salad\n\
+               File2=https://ice2.example.com/groove\nTitle2=Groove Salad\n";
+    let r = http_request(
+        h.addr,
+        "POST",
+        "/api/radio/import/mympd?name=somafm.pls",
+        &[],
+        Some(pls),
+    )
+    .await?;
+    assert_eq!(r.status, 200);
+    let p: Value = serde_json::from_slice(&r.body)?;
+    assert_eq!(p["format"], "pls");
+    assert_eq!(
+        p["items"][0]["station"]["streams"].as_array().map(Vec::len),
+        Some(2)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn import_endpoints_refuse_bad_requests() -> TestResult {
+    let h = harness().await?;
+    let json_ct = [("Content-Type", "application/json")];
+    // Not a recognised file.
+    let r = http_request(
+        h.addr,
+        "POST",
+        "/api/radio/import/mympd?name=x.txt",
+        &[],
+        Some("hello"),
+    )
+    .await?;
+    assert_eq!(r.status, 422);
+    // Broken mpack.
+    let r = http_request_bytes(h.addr, "POST", PREVIEW, &[], Some(&mpack()[..20])).await?;
+    assert_eq!(r.status, 422);
+    // Too big.
+    let big = vec![b'a'; 2 * 1024 * 1024 + 1];
+    let r = http_request_bytes(h.addr, "POST", PREVIEW, &[], Some(&big)).await?;
+    assert_eq!(r.status, 413);
+    // Wrong method.
+    assert_eq!(
+        http_get(h.addr, "/api/radio/import/mympd").await?.status,
+        405
+    );
+    assert_eq!(http_get(h.addr, COMMIT).await?.status, 405);
+    // A cross-site page may not drive the import.
+    let evil = [("Origin", "https://evil.example.net")];
+    let r = http_request_bytes(h.addr, "POST", PREVIEW, &evil, Some(&mpack())).await?;
+    assert_eq!(r.status, 403);
+    let evil_json = [
+        ("Origin", "https://evil.example.net"),
+        ("Content-Type", "application/json"),
+    ];
+    let r = http_request(
+        h.addr,
+        "POST",
+        COMMIT,
+        &evil_json,
+        Some(r#"{"stations":[]}"#),
+    )
+    .await?;
+    assert_eq!(r.status, 403);
+    // Commit: content type, shape, unknown fields.
+    let r = http_request(h.addr, "POST", COMMIT, &[], Some(r#"{"stations":[]}"#)).await?;
+    assert_eq!(r.status, 415);
+    for bad in [
+        "not json",
+        r#"{"stations":"x"}"#,
+        r#"{"stations":[],"extra":1}"#,
+        "{}",
+    ] {
+        let r = http_request(h.addr, "POST", COMMIT, &json_ct, Some(bad)).await?;
+        assert_eq!(r.status, 400, "{bad}");
+    }
+    // Commit re-checks every station: an address on the local network is reported, not saved.
+    let body = json!({"stations": [
+        {"name":"Bad","streams":["http://localhost/x"]},
+        {"name":"Good","streams":["https://stream.example.com/good"]},
+    ]})
+    .to_string();
+    let r = http_request(h.addr, "POST", COMMIT, &json_ct, Some(&body)).await?;
+    assert_eq!(r.status, 200);
+    let res: Value = serde_json::from_slice(&r.body)?;
+    assert_eq!(res["added"], 1);
+    assert_eq!(res["problems"][0]["label"], "Bad");
+    let (_, now) = client(&h).await?;
+    assert_eq!(names(&now), ["Good"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn import_needs_a_paired_device_when_the_admin_token_is_on() -> TestResult {
+    let token = AdminToken::parse(&"ab".repeat(32)).ok_or("token")?;
+    let h = harness_with(Some(token), fixture_assets()).await?;
+    let json_ct = [("Content-Type", "application/json")];
+    let r = http_request_bytes(h.addr, "POST", PREVIEW, &[], Some(&mpack())).await?;
+    assert_eq!(r.status, 403);
+    assert!(String::from_utf8_lossy(&r.body).contains("pair"));
+    let r = http_request(h.addr, "POST", COMMIT, &json_ct, Some(r#"{"stations":[]}"#)).await?;
+    assert_eq!(r.status, 403);
+    // A wrong token is no better.
+    let wrong = format!("Bearer {}", "cd".repeat(32));
+    let r = http_request_bytes(
+        h.addr,
+        "POST",
+        PREVIEW,
+        &[("Authorization", &wrong)],
+        Some(&mpack()),
+    )
+    .await?;
+    assert_eq!(r.status, 403);
+    // The paired device (cookie or bearer) can.
+    let bearer = format!("Bearer {}", "ab".repeat(32));
+    let r = http_request_bytes(
+        h.addr,
+        "POST",
+        PREVIEW,
+        &[("Authorization", &bearer)],
+        Some(&mpack()),
+    )
+    .await?;
+    assert_eq!(r.status, 200);
+    let cookie = format!("tonearm_admin={}", "ab".repeat(32));
+    let both = [
+        ("Cookie", cookie.as_str()),
+        ("Content-Type", "application/json"),
+    ];
+    let r = http_request(h.addr, "POST", COMMIT, &both, Some(r#"{"stations":[]}"#)).await?;
+    assert_eq!(r.status, 200);
+    Ok(())
+}
