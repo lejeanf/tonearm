@@ -626,6 +626,84 @@ test.describe("music navigation (sample data)", () => {
     await freshMpd();
   });
 
+  test("lock screen: next/previous change station, pause and play reach the server, also after the socket dropped", async ({ page }) => {
+    test.skip(!target.hasPlayer, "needs the fake MPD (TONEARM_FAKE_MPD)");
+    // Keep the Media Session handlers and the app's sockets where the test can reach them.
+    await page.addInitScript(() => {
+      const w = window as any;
+      w.__ms = {};
+      const ms = navigator.mediaSession as any;
+      const orig = ms.setActionHandler.bind(ms);
+      ms.setActionHandler = (action: string, h: unknown) => {
+        w.__ms[action] = h;
+        return orig(action, h);
+      };
+      w.__sockets = [];
+      const Ws = window.WebSocket;
+      w.WebSocket = class extends Ws {
+        constructor(u: string | URL, p?: string | string[]) {
+          super(u, p);
+          w.__sockets.push(this);
+        }
+      };
+    });
+    await setFavourites(target.url, ["Zeta", "Alpha", "Mike"]);
+    await page.goto(`${target.url}/#/radios`);
+    await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
+    const bar = page.locator(".np");
+    const press = (action: string) => page.evaluate((a) => (window as any).__ms[a]({ action: a }), action);
+    await page.locator("li.split").nth(0).locator("button.row").click();
+    await expect(bar.locator("#np-title")).toHaveText("Zeta");
+
+    // iOS draws ±10 s instead of the track buttons when seek handlers exist: there are none.
+    const handlers = await page.evaluate(() => {
+      const ms = (window as any).__ms;
+      return Object.fromEntries(Object.entries(ms).map(([k, v]) => [k, typeof v]));
+    });
+    expect(handlers).toMatchObject({
+      play: "function",
+      pause: "function",
+      stop: "function",
+      nexttrack: "function",
+      previoustrack: "function",
+      seekforward: "object",
+      seekbackward: "object",
+    });
+    // A radio cannot seek, and its picture is the app icon (no logo here), hashed by the build.
+    expect(await page.evaluate(() => typeof (window as any).__ms.seekto)).not.toBe("function");
+    const meta = await page.evaluate(() => {
+      const m = navigator.mediaSession.metadata!;
+      return { title: m.title, artist: m.artist, art: m.artwork.map((a) => a.src) };
+    });
+    expect(meta.art).toHaveLength(1);
+    expect(meta.art[0]).toMatch(/\/icon-512\.png\?v=[0-9a-f]{10}$/);
+    expect((await page.request.get(meta.art[0])).headers()["content-type"]).toBe("image/png");
+
+    // Next and previous go through the favourites, around the end.
+    await press("nexttrack");
+    await expect(bar.locator("#np-title")).toHaveText("Alpha");
+    await press("previoustrack");
+    await expect(bar.locator("#np-title")).toHaveText("Zeta");
+    await press("previoustrack");
+    await expect(bar.locator("#np-title")).toHaveText("Mike");
+    // No stream title from the fake MPD: the station name is the title.
+    await expect.poll(() => page.evaluate(() => navigator.mediaSession.metadata?.title)).toBe("Mike");
+
+    await press("pause");
+    await expect.poll(async () => (await playerNow(target.url)).state).toBe("pause");
+    expect(await page.evaluate(() => navigator.mediaSession.playbackState)).toBe("paused");
+    await press("play");
+    await expect.poll(async () => (await playerNow(target.url)).state).toBe("play");
+
+    // A phone back from the lock screen: the socket is gone. The press reconnects at once
+    // and still reaches the server.
+    await page.evaluate(() => (window as any).__sockets.forEach((s: WebSocket) => s.close()));
+    await page.waitForFunction(() => (window as any).__sockets.every((s: WebSocket) => s.readyState === WebSocket.CLOSED));
+    await press("pause");
+    await expect.poll(async () => (await playerNow(target.url)).state, { timeout: 5_000 }).toBe("pause");
+    await freshMpd();
+  });
+
   test("radios: search field takes stream URLs in discover, and the server has the last word", async ({ page }) => {
     test.skip(!target.hasServer, "needs the server's /ws");
     await setFavourites(target.url, []);
