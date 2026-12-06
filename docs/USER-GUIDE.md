@@ -180,6 +180,29 @@ The **full player** has a large cover, the track and artist (tap either to jump 
 progress bar you can drag, and shuffle, previous, play/pause, next and repeat. Tap
 the chevron at the top to close it.
 
+### Lock screen and headset
+
+While something plays, the phone's lock screen (and Control Center, the notification shade,
+headset buttons) shows it: the song and the station's name for a radio, with the station's
+logo when it has one; title, artist and album for a library track, with the Tonearm icon.
+
+- **Play / pause** play and pause the server's player.
+- **Next / previous** go to the next or previous **favourite** while a favourite radio plays
+  (round the end of the list), and through the queue otherwise.
+- For a library track, drag the lock screen's progress bar to seek. There are no ±10 s
+  buttons: when a page offers them, iOS shows them instead of next/previous.
+- A phone that was locked for a while has often lost Tonearm's connection. A press then
+  reconnects at once and is carried out when the connection is back (within 20 s).
+
+**What the lock screen cannot do.** The room's volume and its power button cannot be put
+there. A web page can only answer the fixed list of media actions (play, pause, stop, seek,
+previous/next track and a few for calls and slides); there is none for volume and no custom
+button ([Media Session spec, `MediaSessionAction`](https://w3c.github.io/mediasession/#enumdef-mediasessionaction)).
+The volume slider on the iPhone lock screen is the phone's own output volume: Safari does not
+let a page set or follow it ([Apple, "Volume control in JavaScript"](https://developer.apple.com/library/archive/documentation/AudioVideo/Conceptual/Using_HTML5_Audio_Video/Device-SpecificConsiderations/Device-SpecificConsiderations.html)),
+and the page plays only silence to keep the controls up, so it changes nothing you hear.
+Use the room dials at the top of **Settings** instead.
+
 **Keyboard:** **Space** (or the media play/pause key) plays and pauses from anywhere in the
 interface, even when a button has focus. It is left alone while you type in a field, in a
 dialog, on a switch or a slider, and when Ctrl, Alt, Shift or Meta is held.
