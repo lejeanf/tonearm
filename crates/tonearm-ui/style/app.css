@@ -103,6 +103,7 @@ a.chip{margin:4px 0 12px}
 .logo{position:absolute;inset:0;width:100%;height:100%;box-sizing:border-box;padding:3px;object-fit:contain;background:#e6e8ec;opacity:0}
 .logo.on{opacity:1}
 .cv .gone{visibility:hidden}
+.cv.fill .logo{padding:0;object-fit:cover;background:none}
 .row.now .rt{font-weight:700}
 .row.now .rt small{font-weight:400}
 .cv.sm{width:44px;height:44px;aspect-ratio:auto;border-radius:6px;font-size:.9rem}

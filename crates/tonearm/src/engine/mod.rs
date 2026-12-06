@@ -145,6 +145,24 @@ impl Handle {
         result.map_err(|e| user_message(&e))
     }
 
+    /// Run MPD command lines (already quoted) as one atomic command list, for the library's
+    /// play and queue commands. An empty list does nothing.
+    pub async fn run_list(&self, lines: &[String]) -> Result<(), MpdError> {
+        if lines.is_empty() {
+            return Ok(());
+        }
+        if !self.mpd_connected() {
+            return Err(MpdError::Closed);
+        }
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        self.client
+            .lease()
+            .await
+            .command_list(&refs)
+            .await
+            .map(|_| ())
+    }
+
     /// Run a client's command. The error text is for the user (it goes into the `Ack`).
     pub async fn command(&self, cmd: &Command) -> Result<(), String> {
         if !self.mpd_connected() {
@@ -197,7 +215,7 @@ impl Handle {
 }
 
 /// The text of an `Ack` error: MPD's own words for a refused command, a general one otherwise.
-fn user_message(e: &MpdError) -> String {
+pub fn user_message(e: &MpdError) -> String {
     match e {
         MpdError::Ack(a) => {
             let m = a.message.trim();

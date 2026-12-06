@@ -3,11 +3,13 @@
 //! versions (`plchanges`) and `idle` events.
 //!
 //! It is not a second implementation of MPD: only the commands Tonearm uses exist, and the
-//! playback clock simply counts. It exists so the engine, the WebSocket and the browser tests
+//! playback clock simply counts. Its database (`find ... window`, `listallinfo`, `stats`,
+//! `update`) serves the library it was given, and `albumart` / `readpicture` serve generated
+//! pictures for songs that have one. It exists so the engine, the WebSocket and the browser tests
 //! run against something that behaves like MPD without a sound card (the live check against
 //! a real MPD is described in `docs/DEPLOYMENT.md`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -17,14 +19,28 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, oneshot};
 
+/// A picture the fake serves for a song: a square of one colour, `side` pixels wide, as a
+/// folder image (`albumart`) or embedded in the file (`readpicture`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FakeArt {
+    pub side: u32,
+    pub embedded: bool,
+}
+
 /// One file of the fake library.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct FakeSong {
     pub uri: String,
     pub title: String,
     pub artist: String,
     pub album: String,
     pub duration_ms: u32,
+    pub album_artist: String,
+    pub track: u16,
+    pub disc: u16,
+    pub date: String,
+    pub mb_album: String,
+    pub art: Option<FakeArt>,
 }
 
 impl FakeSong {
@@ -35,11 +51,79 @@ impl FakeSong {
             artist: artist.to_owned(),
             album: album.to_owned(),
             duration_ms: secs * 1000,
+            ..Self::default()
+        }
+    }
+
+    pub fn album_artist(mut self, a: &str) -> Self {
+        a.clone_into(&mut self.album_artist);
+        self
+    }
+
+    pub fn track(mut self, no: u16) -> Self {
+        self.track = no;
+        self
+    }
+
+    pub fn disc(mut self, no: u16) -> Self {
+        self.disc = no;
+        self
+    }
+
+    pub fn date(mut self, d: &str) -> Self {
+        d.clone_into(&mut self.date);
+        self
+    }
+
+    pub fn mb_album(mut self, id: &str) -> Self {
+        id.clone_into(&mut self.mb_album);
+        self
+    }
+
+    pub fn art(mut self, side: u32, embedded: bool) -> Self {
+        self.art = Some(FakeArt { side, embedded });
+        self
+    }
+
+    /// The song as MPD's database lists it.
+    fn db_lines(&self, out: &mut String) {
+        let _ = writeln!(out, "file: {}", self.uri);
+        let _ = writeln!(out, "Last-Modified: 2020-01-02T03:04:05Z");
+        if self.uri.ends_with(".flac") {
+            let _ = writeln!(out, "Format: 44100:16:2");
+        }
+        for (tag, value) in [
+            ("Artist", &self.artist),
+            ("AlbumArtist", &self.album_artist),
+            ("Title", &self.title),
+            ("Album", &self.album),
+            ("Date", &self.date),
+            ("MUSICBRAINZ_ALBUMID", &self.mb_album),
+        ] {
+            if !value.is_empty() {
+                let _ = writeln!(out, "{tag}: {value}");
+            }
+        }
+        if self.track > 0 {
+            let _ = writeln!(out, "Track: {}", self.track);
+        }
+        if self.disc > 0 {
+            let _ = writeln!(out, "Disc: {}", self.disc);
+        }
+        if self.duration_ms > 0 {
+            let _ = writeln!(
+                out,
+                "duration: {}.{:03}",
+                self.duration_ms / 1000,
+                self.duration_ms % 1000
+            );
         }
     }
 }
 
-/// A made-up library for demos and browser tests: two albums of five tracks.
+/// A made-up library for demos and browser tests: two albums of five tracks (the first with
+/// a folder picture, the second with none), then a two-disc compilation whose picture is
+/// small and embedded.
 pub fn demo_library() -> Vec<FakeSong> {
     let mut out = Vec::new();
     for (album, artist, titles) in [
@@ -67,13 +151,101 @@ pub fn demo_library() -> Vec<FakeSong> {
         ),
     ] {
         for (i, title) in titles.iter().enumerate() {
-            out.push(FakeSong::new(
+            let mut song = FakeSong::new(
                 &format!("{artist}/{album}/{:02} {title}.flac", i + 1),
                 title,
                 artist,
                 album,
                 200 + (i as u32) * 17,
-            ));
+            )
+            .track(i as u16 + 1)
+            .date(if album == "First Light" {
+                "2001"
+            } else {
+                "1998-03-01"
+            });
+            if album == "First Light" {
+                song = song.art(600, false);
+            }
+            out.push(song);
+        }
+    }
+    for (disc, no, title, artist) in [
+        (1, 1, "Arrivals", "Glass Wave"),
+        (1, 2, "Overpass", "Lumen Park"),
+        (2, 1, "Departures", "Orla Keene"),
+    ] {
+        out.push(
+            FakeSong::new(
+                &format!("Compilations/Station Mix/CD{disc}/{no:02} {title}.flac"),
+                title,
+                artist,
+                "Station Mix",
+                180,
+            )
+            .track(no)
+            .disc(disc)
+            .date("2010")
+            .art(300, true),
+        );
+    }
+    out
+}
+
+/// A generated library of `albums` albums and `tracks` tracks, for the scale tests (3,000 and
+/// 40,000 in the budgets). Names are made up from word lists; every 25th album has a folder
+/// picture, the rest have none (so the cover pass stays cheap).
+pub fn generated_library(albums: usize, tracks: usize) -> Vec<FakeSong> {
+    const A: [&str; 16] = [
+        "Amber", "Blue", "Cedar", "Distant", "Ember", "Fable", "Glass", "Hollow", "Ivory",
+        "Juniper", "Kestrel", "Lumen", "Marlowe", "Northern", "Orchard", "Pale",
+    ];
+    const B: [&str; 16] = [
+        "Atlas",
+        "Choir",
+        "Drift",
+        "Fields",
+        "Harbour",
+        "Lanterns",
+        "Meadow",
+        "Orchestra",
+        "Quartet",
+        "Rooms",
+        "Signals",
+        "Station",
+        "Tides",
+        "Trio",
+        "Wells",
+        "Weather",
+    ];
+    let artists = (albums / 3).max(1);
+    let mut out = Vec::with_capacity(tracks);
+    for al in 0..albums {
+        let ar = al % artists;
+        let artist = format!("{} {} {}", A[ar % 16], B[(ar / 16) % 16], ar / 256 + 1);
+        let album = format!("{} {} {al}", B[(al * 7) % 16], A[(al * 3) % 16]);
+        // Spread the tracks evenly: the first albums get one more.
+        let n = tracks / albums + usize::from(al < tracks % albums);
+        for t in 0..n {
+            let title = format!(
+                "{} {} {}",
+                A[(al + t * 5) % 16],
+                B[(al * 3 + t) % 16],
+                t + 1
+            );
+            let mut s = FakeSong::new(
+                &format!("{artist}/{album}/{:02} {title}.flac", t + 1),
+                &title,
+                &artist,
+                &album,
+                150 + ((al * 37 + t * 53) % 210) as u32,
+            )
+            .track(t as u16 + 1)
+            .date(&(1960 + (al % 60)).to_string());
+            if al % 25 == 0 {
+                s = s.art(600, false);
+            }
+            out.push(s);
         }
     }
     out
@@ -115,6 +287,10 @@ struct Model {
     error: Option<String>,
     /// Every command line received, for assertions.
     seen: Vec<String>,
+    /// `stats` `db_update`: bumped by `update` and by a new library.
+    db_update: u64,
+    /// Pictures made so far, by (folder, embedded).
+    pictures: HashMap<(String, bool), std::sync::Arc<Vec<u8>>>,
 }
 
 impl Model {
@@ -353,6 +529,8 @@ impl FakeMpd {
                 playlists: Vec::new(),
                 error: None,
                 seen: Vec::new(),
+                db_update: 1_600_000_000,
+                pictures: HashMap::new(),
             })),
             events,
         }
@@ -411,6 +589,95 @@ impl FakeMpd {
     pub fn set_error(&self, err: Option<&str>) {
         self.lock().error = err.map(str::to_owned);
         self.emit(&["player"]);
+    }
+
+    /// Replace the database (as a rescan that found changes would): `database` changes.
+    pub fn set_library(&self, library: Vec<FakeSong>) {
+        {
+            let mut m = self.lock();
+            // Queue entries point into the library: keep the songs they use reachable.
+            let queued: Vec<FakeSong> = m
+                .queue
+                .iter()
+                .filter_map(|e| m.library.get(e.song).cloned())
+                .collect();
+            let mut lib = library;
+            let base = lib.len();
+            lib.extend(queued);
+            for (i, e) in m.queue.iter_mut().enumerate() {
+                e.song = base + i;
+            }
+            m.library = lib;
+            m.db_update += 1;
+            m.pictures.clear();
+        }
+        self.emit(&["database"]);
+    }
+
+    /// Songs in the database (streams added to the queue excluded).
+    pub fn library_len(&self) -> usize {
+        self.lock()
+            .library
+            .iter()
+            .filter(|s| !s.uri.contains("://"))
+            .count()
+    }
+
+    /// The picture of a song as `albumart` (`embedded` false) or `readpicture` serves it.
+    fn picture(&self, uri: &str, embedded: bool) -> Option<std::sync::Arc<Vec<u8>>> {
+        let mut m = self.lock();
+        let song = m.library.iter().find(|s| s.uri == uri)?;
+        let art = song.art.filter(|a| a.embedded == embedded)?;
+        let dir = uri.rsplit_once('/').map_or("", |(d, _)| d).to_owned();
+        let key = (
+            if embedded {
+                uri.to_owned()
+            } else {
+                dir.clone()
+            },
+            embedded,
+        );
+        if let Some(p) = m.pictures.get(&key) {
+            return Some(p.clone());
+        }
+        let h = crate::library::model::fnv(&dir);
+        let rgb = [
+            (h & 0xff) as u8,
+            ((h >> 8) & 0xff) as u8,
+            ((h >> 16) & 0xff) as u8,
+        ];
+        let png = std::sync::Arc::new(crate::library::art::test_png(art.side, rgb));
+        m.pictures.insert(key, png.clone());
+        Some(png)
+    }
+
+    /// `albumart` / `readpicture` as MPD answers them: 8 KiB chunks of binary data.
+    fn binary_reply(&self, name: &str, args: &[String]) -> Vec<u8> {
+        const CHUNK: usize = 8192;
+        let (Some(uri), Some(offset)) = (
+            args.first(),
+            args.get(1).and_then(|o| o.parse::<usize>().ok()),
+        ) else {
+            return format!("ACK [2@0] {{{name}}} too few arguments\n").into_bytes();
+        };
+        let embedded = name == "readpicture";
+        match self.picture(uri, embedded) {
+            None if embedded => b"OK\n".to_vec(),
+            None => format!("ACK [50@0] {{{name}}} No file exists\n").into_bytes(),
+            Some(p) => {
+                let start = offset.min(p.len());
+                let end = (start + CHUNK).min(p.len());
+                let mut out = Vec::with_capacity(end - start + 64);
+                out.extend_from_slice(format!("size: {}\n", p.len()).as_bytes());
+                if embedded {
+                    out.extend_from_slice(b"type: image/png\n");
+                }
+                out.extend_from_slice(format!("binary: {}\n", end - start).as_bytes());
+                out.extend_from_slice(&p[start..end]);
+                out.extend_from_slice(b"\nOK\n");
+                out
+            }
+        }
     }
 
     /// Add a song to the queue from outside, as another MPD client would.
@@ -609,6 +876,14 @@ impl FakeMpd {
                 }
                 continue;
             }
+            if (name == "albumart" || name == "readpicture") && authed {
+                let args = split_args(&cmd).unwrap_or_default();
+                let reply = self.binary_reply(&name, &args[1.min(args.len())..]);
+                if w.write_all(&reply).await.is_err() {
+                    return;
+                }
+                continue;
+            }
             let out = match self.execute(&cmd, &mut authed) {
                 Ok(text) => format!("{text}OK\n"),
                 Err((code, msg)) => format!("ACK [{code}@0] {{{name}}} {msg}\n"),
@@ -675,6 +950,31 @@ impl FakeMpd {
         match name {
             "ping" => {}
             "status" => out = m.status(),
+            "stats" => {
+                let songs = m.library.iter().filter(|s| !s.uri.contains("://")).count();
+                let _ = writeln!(out, "songs: {songs}");
+                let _ = writeln!(out, "db_update: {}", m.db_update);
+            }
+            "update" | "rescan" => {
+                // A scan that finds nothing new: it starts and ends at once.
+                let _ = writeln!(out, "updating_db: 1");
+                events.push("update");
+            }
+            "find" | "search" | "listallinfo" => {
+                let (from, to) = match args.iter().position(|a| a == "window") {
+                    Some(i) => parse_range(args.get(i + 1).map_or("", String::as_str), usize::MAX)?,
+                    None => (0, usize::MAX),
+                };
+                for s in m
+                    .library
+                    .iter()
+                    .filter(|s| !s.uri.contains("://"))
+                    .skip(from)
+                    .take(to.saturating_sub(from))
+                {
+                    s.db_lines(&mut out);
+                }
+            }
             "currentsong" => {
                 if let Some(c) = m.current {
                     m.song_lines(c, &mut out);
@@ -811,14 +1111,25 @@ impl FakeMpd {
                 if matches.is_empty() {
                     return Err((50, "No such directory".into()));
                 }
-                let at = if name == "addid" {
-                    args.get(1).and_then(|p| p.parse().ok())
-                } else {
-                    None
+                // A position, or one relative to the current song (`+0` = right after it).
+                let at: Option<usize> = match args.get(1).map(String::as_str) {
+                    Some(p) if p.starts_with('+') || p.starts_with('-') => {
+                        let cur = m.current.ok_or((2, "No current song".to_owned()))?;
+                        let n: usize = p[1..]
+                            .parse()
+                            .map_err(|_| (2, "Integer expected".to_owned()))?;
+                        Some(if p.starts_with('+') {
+                            cur + 1 + n
+                        } else {
+                            cur.saturating_sub(n)
+                        })
+                    }
+                    Some(p) => Some(p.parse().map_err(|_| (2, "Integer expected".to_owned()))?),
+                    None => None,
                 };
                 let mut last = 0;
-                for i in matches {
-                    last = m.add(i, at);
+                for (k, i) in matches.into_iter().enumerate() {
+                    last = m.add(i, at.map(|a| a + k));
                 }
                 if name == "addid" {
                     let _ = writeln!(out, "Id: {last}");
