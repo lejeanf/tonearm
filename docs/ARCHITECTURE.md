@@ -18,7 +18,7 @@ the public overview; the code is the reference.
    playlists/  MPD stored playlists
    radio/      favourites, radio-browser directory, logo proxy
    requests/   Lidarr: requests, import gate, approval-based upgrades
-   room/       cuemix-web API client (scoped service token)
+   room/       cuemix-web link: one WebSocket mirror plus short HTTP commands (no token)
    automation/ triggers -> conditions -> actions
    activity/   persisted, structured log, pushed to clients
    web/        server, hardening, admin token, health and update endpoints
@@ -44,6 +44,45 @@ by an orange "Preview" pill. The rest of the server arrives milestone by milesto
   field applies on Enter or blur when valid. Only secrets, destructive confirmations and
   forms that create something keep a button.
 - **Screens:** see the [user guide](USER-GUIDE.md).
+
+## Room audio
+
+The room card (Monitors and Headphones) drives your **cuemix-web** server; Tonearm does not talk
+to the sound card itself. The `room` module keeps **one long-lived WebSocket** to cuemix-web
+(`/ws`) and mirrors the two things it needs from its JSON events: the level of each output
+(`snapshot`, `changed`) and its on/off and fade state (`power`: on, fading in or out, the
+level a next *On* returns to). Meters and everything else are ignored without being parsed.
+The mirror is sent to every Tonearm client as `ServerMsg::Room` (right after `Welcome` and on
+every change), together with whether the link is up, the cuemix-web version and, when it is
+down, why.
+
+- **Commands:** `RoomSet` (level), `RoomPower` (on/off, a fade run by cuemix-web, with the
+  speaker-plug sequence for the monitors) and `RoomReturnLevel` (a drag on a channel that is
+  off). Level and power go out as short `POST /api/v1/command` requests, so the `Ack` carries
+  cuemix-web's **real outcome**, in its own words when it refuses; the return level only
+  exists on the WebSocket. A knob drag is **coalesced**: the last value wins, at most about 20
+  writes a second per knob, and every command of the burst is acknowledged by that write.
+- **Link:** reconnects with backoff (0.5 s doubling to 15 s, plus jitter), drops a silent link
+  after 45 s, and after a reconnect takes the fresh snapshot. While it is down the card shows
+  a status line with disabled controls and commands are refused with a readable reason.
+- **No token:** cuemix-web 0.10.0 accepts requests that carry no `Origin` header (server-side
+  clients) from an allowed `Host` (an IP address always is), so no service token is needed.
+  Room commands are open to every Tonearm client, like cuemix-web's own; changing the
+  address is a setting and needs a paired device when the admin token is on.
+- **Outbound traffic** goes to the configured address only: no redirects are followed, every
+  step has a time-out, responses are size-capped, and the address is validated before it is
+  saved (`http://host[:port]`, no path, query or credentials; plain http only, there is no
+  TLS stack in the binary).
+
+### Settings store
+
+`settings.json` in the state directory holds the settings changed from the interface: a flat
+object written atomically with mode 0600 (it holds no secrets; those stay in `secrets.json`).
+The first key is `room.cuemix_url`. Its default comes from `[room] cuemix_url` in
+`config.toml` or `TONEARM_CUEMIX_URL`; a value saved from the interface wins, and an empty
+saved value switches the room off. A change is validated by the server (the interface runs
+the same check from `tonearm-proto`), saved, applied live (the room link reconnects) and
+broadcast as `ServerMsg::Settings` to every client.
 
 ## Deployment
 

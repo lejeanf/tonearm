@@ -3,7 +3,7 @@
 # Copy to /etc/tonearm/config.toml (or pass --config <path>, or set TONEARM_CONFIG).
 # Every key is optional: the values below are the defaults. Environment variables override
 # the file: TONEARM_BIND, TONEARM_ALLOWED_HOSTS (comma separated), TONEARM_STATE_DIR,
-# TONEARM_TRUSTED_PROXIES, TONEARM_LOG_LEVEL, TONEARM_ADMIN_TOKEN (true/false). RUST_LOG overrides the log level.
+# TONEARM_TRUSTED_PROXIES, TONEARM_LOG_LEVEL, TONEARM_ADMIN_TOKEN (true/false), TONEARM_CUEMIX_URL. RUST_LOG overrides the log level.
 # Secrets (API keys, passwords) do not belong here: they live in <state_dir>/secrets.json or
 # in systemd credentials (LoadCredential=).
 
@@ -40,6 +40,12 @@ state_dir = "/var/lib/tonearm"
 [log]
 # A tracing filter: "info", "debug", "tonearm=debug,warn". RUST_LOG wins when set.
 level = "info"
+
+# The room (Monitors and Headphones) is controlled through your cuemix-web server. Set its
+# address here, or later in Settings > Advanced > cuemix-web (an address saved there wins over
+# this one). Only plain http:// is supported: host or IP, optional port, no path.
+# [room]
+# cuemix_url = ""
 
 # Not used yet; reserved for the player and the library.
 [mpd]
