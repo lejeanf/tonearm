@@ -117,6 +117,7 @@ pub async fn harness_tuned(
         allowed_hosts: vec!["player.example.net".to_owned()],
         hostname: "tonearm".to_owned(),
         admin_token,
+        state_dir: None,
         ..WebConfig::default()
     };
     tune(&mut cfg);
@@ -192,6 +193,17 @@ pub async fn http_request(
     headers: &[(&str, &str)],
     body: Option<&str>,
 ) -> Result<HttpResp, Box<dyn std::error::Error>> {
+    http_request_bytes(addr, method, path, headers, body.map(str::as_bytes)).await
+}
+
+/// [`http_request`] with a binary body.
+pub async fn http_request_bytes(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<&[u8]>,
+) -> Result<HttpResp, Box<dyn std::error::Error>> {
     let mut s = TcpStream::connect(addr).await?;
     let mut req = format!("{method} {path} HTTP/1.1\r\nConnection: close\r\n");
     // `Host: localhost` unless the test names its own.
@@ -205,8 +217,8 @@ pub async fn http_request(
         req.push_str(&format!("Content-Length: {}\r\n", b.len()));
     }
     req.push_str("\r\n");
-    req.push_str(body.unwrap_or_default());
     s.write_all(req.as_bytes()).await?;
+    s.write_all(body.unwrap_or_default()).await?;
     let mut raw = Vec::new();
     tokio::time::timeout(T, s.read_to_end(&mut raw)).await??;
     let split = raw

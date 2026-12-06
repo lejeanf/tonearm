@@ -4,6 +4,7 @@ pub mod automations;
 pub mod covers;
 pub mod music;
 pub mod player;
+pub mod radio_import;
 pub mod radios;
 pub mod requests;
 pub mod settings;

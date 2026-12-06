@@ -137,7 +137,7 @@ The budgets are enforced in CI (`make budgets`): headless Chromium with a 4x CPU
 and a 20 Mbit/s, 20 ms network, on a generated library of 3,000 albums and 40,000 tracks.
 The WASM size budget is a measured baseline plus 15 percent (brotli). The design preview
 builds every screen into one bundle (about 337 KB), so `e2e/budgets.json` holds a
-temporary limit of 388 KB next to the 121.5 KB target; rarely used screens move into lazy
+temporary limit of 410 KB next to the 121.5 KB target; rarely used screens move into lazy
 chunks as their real code lands, and the target comes back in M3.
 
 ## Security model

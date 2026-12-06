@@ -128,6 +128,23 @@ impl Handle {
         rx.await.ok()
     }
 
+    /// Replaces the queue with one stream address and plays it (a radio station).
+    pub async fn play_stream(&self, url: &str) -> Result<(), String> {
+        if !self.mpd_connected() {
+            return Err("The player is not connected".into());
+        }
+        let add = format!("add {}", quote(url).map_err(|_| "Invalid stream address")?);
+        let result = async {
+            let mut lease = self.client.lease().await;
+            lease.command("clear").await?;
+            lease.command(&add).await?;
+            lease.command("play").await?;
+            Ok::<(), MpdError>(())
+        }
+        .await;
+        result.map_err(|e| user_message(&e))
+    }
+
     /// Run a client's command. The error text is for the user (it goes into the `Ack`).
     pub async fn command(&self, cmd: &Command) -> Result<(), String> {
         if !self.mpd_connected() {
