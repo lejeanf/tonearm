@@ -229,8 +229,13 @@ pub fn CoverArt(
     state: CoverState,
     #[prop(optional)] badge: bool,
     #[prop(optional)] small: bool,
+    /// A picture served by this server (a station logo); empty for none. The initials show until it has
+    /// loaded, and stay if it never does.
+    #[prop(optional, into)]
+    logo: String,
 ) -> impl IntoView {
     let class = if small { "cv sm" } else { "cv" };
+    let loaded = RwSignal::new(false);
     let tag = match state {
         CoverState::LowRes => Some("Low-res"),
         s if !s.has_image() => Some("No cover"),
@@ -246,7 +251,8 @@ pub fn CoverArt(
         );
         view! {
             <div class=class style:background=bg aria-hidden="true">
-                <span>{preview::initials(&title)}</span>
+                <span class:gone=move || loaded.get()>{preview::initials(&title)}</span>
+                {(!logo.is_empty()).then(|| view! { <Logo src=logo loaded/> })}
                 {badge}
             </div>
         }
@@ -259,6 +265,24 @@ pub fn CoverArt(
             </div>
         }
         .into_any()
+    }
+}
+
+/// A picture over its tile: invisible until it has loaded, so a missing one leaves what is
+/// underneath (the initials) as it was. Not announced: the name next to it says it all.
+#[component]
+pub fn Logo(src: String, loaded: RwSignal<bool>) -> impl IntoView {
+    view! {
+        <img
+            class="logo"
+            class:on=move || loaded.get()
+            src=src
+            alt=""
+            loading="lazy"
+            decoding="async"
+            on:load=move |_| loaded.set(true)
+            on:error=move |_| loaded.set(false)
+        />
     }
 }
 

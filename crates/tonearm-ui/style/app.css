@@ -98,6 +98,12 @@ a.chip{margin:4px 0 12px}
 
 /* ---- covers, grids, artist and album pages ---- */
 .cv{position:relative;display:grid;place-items:center;flex:none;width:100%;aspect-ratio:1;overflow:hidden;border-radius:8px;color:#e6e8ec;font-size:1.75rem;font-weight:700}
+/* A station logo over the initials: invisible until loaded, same fixed tile, no jump. */
+.logo{position:absolute;inset:0;width:100%;height:100%;box-sizing:border-box;padding:3px;object-fit:contain;background:#e6e8ec;opacity:0}
+.logo.on{opacity:1}
+.cv .gone{visibility:hidden}
+.row.now .rt{font-weight:700}
+.row.now .rt small{font-weight:400}
 .cv.sm{width:44px;height:44px;aspect-ratio:auto;border-radius:6px;font-size:.9rem}
 .cv.ph{border:2px dashed #4a5060;background:none;color:var(--dim)}
 .cv.sm.ph{border-width:1px}

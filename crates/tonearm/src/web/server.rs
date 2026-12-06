@@ -78,6 +78,11 @@ pub struct WebConfig {
     pub admin_token: Option<super::admin::AdminToken>,
     /// Where `radios.json` lives; `None` keeps the favourites in memory only (tests).
     pub state_dir: Option<std::path::PathBuf>,
+    /// Tests only: the logo proxy connects here whatever the logo's host name resolves to (the
+    /// fake image server is on the loopback address, which the SSRF guard refuses). The
+    /// address text is still checked.
+    #[doc(hidden)]
+    pub logo_connect_to: Option<SocketAddr>,
     /// The player engine (M1); `None` in tests that do not need one.
     pub player: Option<crate::engine::Handle>,
     /// Settings changed from the interface (and the room link that follows them).
@@ -95,6 +100,7 @@ impl Default for WebConfig {
             hostname: String::new(),
             admin_token: None,
             state_dir: None,
+            logo_connect_to: None,
             player: None,
             settings: Settings::in_memory(Values::new()),
         }
@@ -117,6 +123,7 @@ impl WebConfig {
             hostname: cfg.web.hostname.clone(),
             admin_token,
             state_dir: Some(cfg.storage.state_dir.clone()),
+            logo_connect_to: None,
             player: None,
             settings,
         })
@@ -138,12 +145,14 @@ pub(super) struct AppState {
     pub(super) ws_slots: Arc<WsSlots>,
     pub(super) pair_failures: Arc<super::admin::FailureLog>,
     pub(super) radios: Arc<crate::radio::RadioStore>,
+    pub(super) logos: Arc<crate::radio::logo::Logos>,
     pub(super) room: Room,
 }
 
 /// Build the router (HTTP + WebSocket). Starts the room link, so it needs a Tokio runtime.
 pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
     let radios = crate::radio::RadioStore::open(cfg.state_dir.as_deref());
+    let logos = crate::radio::logo::Logos::new(cfg.state_dir.as_deref(), cfg.logo_connect_to);
     let room = Room::start(cfg.settings.clone());
     let state = AppState {
         room,
@@ -153,6 +162,7 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         ws_slots: Arc::default(),
         pair_failures: Arc::default(),
         radios,
+        logos,
     };
     Router::new()
         .route("/ws", get(super::ws::handler))
@@ -173,6 +183,7 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
             post(super::radio_api::commit)
                 .layer(DefaultBodyLimit::max(super::radio_api::MAX_BODY_BYTES)),
         )
+        .route("/api/radio/logo/{id}", get(super::radio_api::logo))
         .fallback(get(static_handler))
         // Inside the host guard, so a 408 carries the security headers too.
         .layer(axum::middleware::from_fn_with_state(

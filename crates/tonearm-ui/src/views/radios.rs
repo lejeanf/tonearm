@@ -4,6 +4,7 @@ use leptos::prelude::*;
 
 use crate::preview::{self, CoverState, STATIONS};
 use crate::route::{Route, Section};
+use crate::station;
 use std::time::Duration;
 use tonearm_proto::{Command, Station, StationDraft};
 
@@ -66,6 +67,11 @@ fn tile(name: &str) -> impl IntoView + use<> {
     view! { <CoverArt title=name.to_owned() state=CoverState::Ok small=true/> }
 }
 
+/// A favourite's tile: its logo from this server over the initials.
+fn tile_of(s: &Station) -> impl IntoView + use<> {
+    view! { <CoverArt title=s.station.name.clone() state=CoverState::Ok small=true logo=s.logo_src().unwrap_or_default()/> }
+}
+
 /// The line under a favourite's name: tags, country and the stream's codec and bitrate.
 fn meta_of(s: &Station) -> String {
     let st = &s.station;
@@ -103,6 +109,9 @@ fn Favourites() -> impl IntoView {
     let st = store();
     let conn = expect_context::<Conn>();
     let sure = RwSignal::new(None::<u32>);
+    // The favourite the player is on (playing or paused): bold, and a tap on it must not
+    // restart the stream.
+    let on_air = Memo::new(move |_| station::playing_id(conn));
     // The server answers with the new list; only a refusal needs a word.
     let run = move |cmd: Command| {
         conn.send(cmd, move |r| {
@@ -160,8 +169,21 @@ fn Favourites() -> impl IntoView {
                                 let last = i + 1 == n;
                                 view! {
                                     <li class="split">
-                                        <button class="row" type="button" on:click=move |_| run(Command::RadioPlay { id })>
-                                            {tile(&name)}
+                                        <button
+                                            class="row"
+                                            class:now=move || on_air.get() == Some(id)
+                                            aria-current=move || (on_air.get() == Some(id)).then_some("true")
+                                            type="button"
+                                            on:click=move |_| {
+                                                if on_air.get_untracked() != Some(id) {
+                                                    run(Command::RadioPlay { id });
+                                                } else if !conn.live.is_playing() {
+                                                    // Paused on this station: carry on, do not start over.
+                                                    conn.command(Command::Play, None);
+                                                }
+                                            }
+                                        >
+                                            {tile_of(&f)}
                                             <span class="rt">{name.clone()}<small>{meta_of(&f)}</small></span>
                                         </button>
                                         <div class="tact">

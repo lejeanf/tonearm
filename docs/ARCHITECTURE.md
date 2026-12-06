@@ -71,8 +71,8 @@ down, why.
   address is a setting and needs a paired device when the admin token is on.
 - **Outbound traffic** goes to the configured address only: no redirects are followed, every
   step has a time-out, responses are size-capped, and the address is validated before it is
-  saved (`http://host[:port]`, no path, query or credentials; plain http only, there is no
-  TLS stack in the binary). An address saved from the interface may not name this machine
+  saved (`http://host[:port]`, no path, query or credentials; plain http only; the only TLS
+  in the binary is the logo fetch). An address saved from the interface may not name this machine
   (loopback, `localhost`), the unspecified address, link-local (169.254/16, fe80::/10) or
   multicast space, checked on the literal and again on what a name resolves to, and the
   server connects to the address it checked; private LAN ranges are allowed. Only the
@@ -157,6 +157,13 @@ Summary; the policy is in [SECURITY.md](../SECURITY.md).
 - **Outbound requests:** only to the services the features need (radio directory, cover
   sources, Lidarr, cuemix-web). Pasted URLs pass an SSRF guard (http(s), no local
   addresses unless allowlisted, redirects checked at each hop) before anything uses them.
+  Station logos are the one image the server fetches for the browser (`radio/logo.rs`): the
+  name is resolved, every answer must be public, the connection goes to that address, there
+  are no redirects, a 10 s limit and a 512 KB cap, and only PNG, JPEG, WebP and GIF pass,
+  judged by their first bytes. They are cached in `<state>/radio-logos/` and served from
+  `/api/radio/logo/{id}` (`nosniff`, long cache keyed by `?v=`), so the page's
+  `img-src 'self' data:` never needs a third party. This is the only HTTPS the binary speaks
+  (rustls with `ring`, root list compiled in).
 - **systemd sandbox:** no capabilities, no devices (MPD owns the sound card), a syscall
   filter, restricted address families, no writable-and-executable memory.
   See `deploy/tonearm.service`.
