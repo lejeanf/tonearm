@@ -1,0 +1,1 @@
+ACK [4@0] {play} you don't have permission for "play"

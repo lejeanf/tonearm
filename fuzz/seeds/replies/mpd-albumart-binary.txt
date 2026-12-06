@@ -1,0 +1,7 @@
+size: 4096
+type: image/png
+binary: 8
+‰PNG
+
+
+OK

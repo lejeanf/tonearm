@@ -1,0 +1,86 @@
+name: Fuzz
+
+# cargo-fuzz on the MPD protocol parser (fuzz/README.md). One minute per target on pull
+# requests that touch the parser or the fuzz targets; half an hour per target every night,
+# with the corpus kept between runs. A crash fails the job and its input is uploaded.
+on:
+  pull_request:
+    paths:
+      - "crates/tonearm/src/mpd/**"
+      - "fuzz/**"
+      - ".github/workflows/fuzz.yml"
+  schedule:
+    - cron: "43 2 * * *" # every night, 02:43 UTC
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Seconds per target
+        default: "600"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_FUZZ_VERSION: 0.13.2
+
+jobs:
+  fuzz:
+    name: Fuzz ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [mpd_line, mpd_reply, mpd_views, mpd_quote]
+    env:
+      TARGET: ${{ matrix.target }}
+      SECONDS_PER_TARGET: ${{ github.event_name == 'pull_request' && '60' || github.event_name == 'schedule' && '1800' || inputs.seconds }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # libFuzzer needs nightly (-Z sanitizer); the rest of CI stays on stable.
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: nightly
+      # fuzz/ is outside the workspace and keeps no lock file of its own: build it with the
+      # exact versions of the workspace's Cargo.lock (cargo only adds libfuzzer-sys).
+      - name: Use the workspace lock file
+        run: cp Cargo.lock fuzz/Cargo.lock
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: fuzz
+          key: ${{ matrix.target }}
+      - name: Install cargo-fuzz
+        run: |
+          if [[ "$(cargo fuzz --version 2>/dev/null)" != "cargo-fuzz ${CARGO_FUZZ_VERSION}" ]]; then
+            cargo install cargo-fuzz --locked --version "${CARGO_FUZZ_VERSION}"
+          fi
+      # The corpus grows run after run: restore the newest one, save this run's under a new key.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
+      - name: Fuzz for ${{ env.SECONDS_PER_TARGET }} s
+        run: |
+          case "${TARGET}" in
+            mpd_quote) seeds=fuzz/seeds/args ;;
+            *) seeds=fuzz/seeds/replies ;;
+          esac
+          mkdir -p "fuzz/corpus/${TARGET}"
+          cargo fuzz run -O "${TARGET}" "fuzz/corpus/${TARGET}" "${seeds}" -- \
+            -max_total_time="${SECONDS_PER_TARGET}" -timeout=10 -rss_limit_mb=2048 \
+            -print_final_stats=1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: fuzz-crash-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}
+          if-no-files-found: ignore
+          retention-days: 30

@@ -1,0 +1,35 @@
+file: Composer/Symphony No. 5/01 I. Allegro con brio.flac
+Last-Modified: 2021-06-01T10:00:00Z
+Added: 2021-06-01T10:05:00Z
+Format: 96000:24:2
+Artist: Example Orchestra
+Artist: A. Conductor
+ArtistSort: Orchestra, Example
+AlbumArtist: Example Orchestra
+Title: I. Allegro con brio
+Album: Symphony No. 5
+Track: 1
+Disc: 1
+Date: 1999
+OriginalDate: 1808
+Genre: Classical
+Composer: A. Composer
+Performer: Example Orchestra
+MUSICBRAINZ_TRACKID: 00000000-0000-4000-8000-000000000001
+MUSICBRAINZ_ALBUMID: 00000000-0000-4000-8000-000000000002
+Comment: Example: comment with a colon
+Time: 452
+duration: 451.867
+Pos: 0
+Id: 101
+Prio: 0
+file: http://radio.example.com:8000/stream.mp3
+Name: Example Radio
+Title: Live: Morning Show
+Pos: 1
+Id: 102
+file: Various/Compilation/02 Untitled.ogg
+Time: 180
+Pos: 2
+Id: 103
+OK
