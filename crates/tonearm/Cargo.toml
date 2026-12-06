@@ -48,6 +48,10 @@ rmpv = { version = "1", default-features = false }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 webpki-roots = "1"
+# The library: the index snapshot and its browser copy are gzipped (pure Rust, miniz_oxide).
+flate2 = "1"
+# Album thumbnails: decode JPEG, PNG and WebP covers, re-encode as JPEG (pure Rust).
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 
 [build-dependencies]
 # Precompression of the embedded interface; both are pure Rust (musl, no C toolchain).
@@ -59,4 +63,3 @@ base64 = "0.23"
 [dev-dependencies]
 tokio = { version = "1.38", features = ["test-util"] }
 brotli = "8"
-flate2 = "1"
