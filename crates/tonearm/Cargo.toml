@@ -48,6 +48,14 @@ rmpv = { version = "1", default-features = false }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 webpki-roots = "1"
+# The cover finder decodes candidate images and uploads and re-encodes them itself (pure Rust
+# decoders; JPEG, PNG and WebP only, no rayon).
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+
+# The cover writer opens album folders without following a last-component symlink and checks
+# where the open folder really is (O_NOFOLLOW, O_DIRECTORY): already in the tree through tokio.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [build-dependencies]
 # Precompression of the embedded interface; both are pure Rust (musl, no C toolchain).

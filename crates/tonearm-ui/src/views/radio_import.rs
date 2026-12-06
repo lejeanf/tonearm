@@ -7,9 +7,11 @@
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use tonearm_proto::{ImportCommit, ImportPreview, ImportProblem, ImportResult, StationDraft};
-use wasm_bindgen::{JsCast, JsValue};
-use wasm_bindgen_futures::JsFuture;
-use web_sys::{File, HtmlInputElement, RequestInit, Response};
+use wasm_bindgen::JsValue;
+
+use web_sys::{File, HtmlInputElement, RequestInit};
+
+use crate::http::fetch_text;
 
 use crate::route::Route;
 use crate::ui::{Ic, Sheet, store};
@@ -48,31 +50,6 @@ impl Found {
                 .collect(),
             problems: p.problems,
         }
-    }
-}
-
-/// The server's answer as text, or a plain description of what went wrong.
-async fn fetch_text(url: &str, init: &RequestInit) -> Result<String, String> {
-    let window = web_sys::window().ok_or("no window")?;
-    let resp = JsFuture::from(window.fetch_with_str_and_init(url, init))
-        .await
-        .map_err(|_| "Tonearm could not be reached".to_owned())?
-        .dyn_into::<Response>()
-        .map_err(|_| "unexpected answer".to_owned())?;
-    let text = JsFuture::from(resp.text().map_err(|_| "unreadable answer".to_owned())?)
-        .await
-        .ok()
-        .and_then(|v| v.as_string())
-        .unwrap_or_default();
-    if resp.ok() {
-        Ok(text)
-    } else {
-        let text = text.trim();
-        Err(if text.is_empty() {
-            format!("the server answered {}", resp.status())
-        } else {
-            text.chars().take(300).collect()
-        })
     }
 }
 

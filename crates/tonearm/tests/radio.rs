@@ -28,6 +28,7 @@ async fn client(h: &Harness) -> Result<(Ws, Value), Box<dyn std::error::Error>> 
     // The room and the settings follow; they are not what these tests are about.
     assert_eq!(next_json(&mut ws).await?["type"], "room");
     assert_eq!(next_json(&mut ws).await?["type"], "settings");
+    assert_eq!(next_json(&mut ws).await?["type"], "cover_status");
     Ok((ws, radios))
 }
 

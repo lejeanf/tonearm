@@ -1,0 +1,1302 @@
+//! The cover finder (M7): find, review and save album covers.
+//!
+//! - [`album`]: what it needs from the library ([`AlbumSource`]), and an interim folder scan.
+//! - [`sources`]: the online sources, by MusicBrainz id, by name, and with optional keys.
+//! - [`image`]: every picture is decoded and re-encoded here, with size and pixel caps.
+//! - [`write`]: the only code that writes into the music library (`cover.jpg`).
+//! - [`store`]: the Wanted list and "No cover exists".
+//!
+//! A search runs in the background and pushes its candidates as they arrive
+//! ([`Covers::subscribe_searches`]); counts and the bulk job are a watched [`CoverStatus`].
+//! Candidates are kept already re-encoded (in `<state>/cover-candidates`, or in memory without
+//! a state directory), so saving one writes bytes Tonearm made itself.
+
+pub mod album;
+pub mod image;
+pub mod sources;
+pub mod store;
+pub mod write;
+
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use futures_util::StreamExt as _;
+use futures_util::stream::FuturesUnordered;
+use sha2::{Digest, Sha256};
+use tokio::sync::{Semaphore, broadcast, watch};
+use tonearm_proto::covers::{
+    BulkJob, BulkRequest, Candidate, CoverAlbum, CoverCounts, CoverOverview, CoverSearch,
+    CoverState, CoverStatus, KeysRequest, KeysStatus, LOW_RES_PX, Mark, SaveResult, SearchRequest,
+    Suggestion,
+};
+use tonearm_proto::{Severity, Source};
+
+pub use album::{AlbumInfo, AlbumSource, CoverFlag, FolderScan, Library, ScanSource};
+use sources::{Found, Keys, Query, SourceUrls, Sources};
+
+use crate::engine::activity::NewEntry;
+use crate::net::Fetcher;
+use crate::secrets::{Secret, Secrets};
+
+/// Candidates kept on disk (the bulk job keeps one per album).
+const MAX_CANDIDATES_DISK: usize = 4000;
+/// Candidates kept in memory when there is no state directory.
+const MAX_CANDIDATES_MEMORY: usize = 64;
+/// Latest search results kept (one per album).
+const MAX_SEARCHES: usize = 64;
+/// Searches running at once (each is paced per host anyway).
+const MAX_RUNNING_SEARCHES: usize = 4;
+/// A pasted address gets this long, so the answer fits in the request time limit.
+const URL_TIMEOUT: Duration = Duration::from_secs(12);
+/// How often the counts are compared with the library once it is read (new albums, rescans).
+const COUNTS_EVERY: Duration = Duration::from_secs(60);
+/// Wanted albums are searched again after this long.
+const RECHECK_AFTER: Duration = Duration::from_secs(7 * 24 * 3600);
+/// How often the re-check looks for due albums, and how many it takes each time.
+const RECHECK_EVERY: Duration = Duration::from_secs(6 * 3600);
+const RECHECK_BATCH: usize = 50;
+/// The names of the optional keys in the secrets.
+const KEY_FANART: &str = "covers_fanart_tv";
+const KEY_DISCOGS: &str = "covers_discogs";
+const KEY_LASTFM: &str = "covers_lastfm";
+/// Longest key accepted.
+const MAX_KEY_LEN: usize = 200;
+pub const CANDIDATE_DIR: &str = "cover-candidates";
+pub const BACKUP_DIR: &str = "cover-backups";
+
+/// What can go wrong, for the HTTP layer to turn into a status code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CoverError {
+    NotFound(String),
+    Invalid(String),
+    /// A `cover.jpg` exists and replacing it was not confirmed.
+    Exists,
+    Busy(String),
+    Failed(String),
+}
+
+impl std::fmt::Display for CoverError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotFound(s) | Self::Invalid(s) | Self::Busy(s) | Self::Failed(s) => {
+                f.write_str(s)
+            }
+            Self::Exists => f.write_str(&write::WriteError::Exists.to_string()),
+        }
+    }
+}
+
+impl std::error::Error for CoverError {}
+
+impl From<write::WriteError> for CoverError {
+    fn from(e: write::WriteError) -> Self {
+        match e {
+            write::WriteError::Exists => Self::Exists,
+            write::WriteError::Changed => Self::Busy(e.to_string()),
+            write::WriteError::Outside | write::WriteError::NotAFile => {
+                Self::Invalid(e.to_string())
+            }
+            other => Self::Failed(other.to_string()),
+        }
+    }
+}
+
+/// A library album id as the API accepts it.
+pub fn valid_album_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+}
+
+/// A candidate id (16 hex characters).
+pub fn valid_candidate_id(id: &str) -> bool {
+    id.len() == 16 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+fn hex16(parts: &[&[u8]]) -> String {
+    let mut h = Sha256::new();
+    for p in parts {
+        h.update(p);
+        h.update([0]);
+    }
+    h.finalize()[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Everything the finder needs.
+pub struct CoversConfig {
+    pub music_root: PathBuf,
+    /// Candidates, backups and `covers.json`; `None` keeps everything in memory (tests).
+    pub state_dir: Option<PathBuf>,
+    pub library: Arc<dyn AlbumSource>,
+    pub http: Arc<Fetcher>,
+    pub urls: SourceUrls,
+    /// False: no source is asked (`[library] cover_sources = false`); uploads and pasted
+    /// addresses still work.
+    pub online: bool,
+    /// Where the optional keys are kept; `None` keeps them in memory.
+    pub secrets: Option<Arc<Mutex<Secrets>>>,
+    /// For Activity log entries.
+    pub activity: Option<crate::engine::Handle>,
+}
+
+/// A candidate's picture held in memory: the cover and its thumbnail.
+type InMemory = (Arc<Vec<u8>>, Arc<Vec<u8>>);
+
+/// One kept candidate.
+struct Kept {
+    album: String,
+    cand: Candidate,
+    /// In memory when there is no state directory.
+    bytes: Option<InMemory>,
+}
+
+/// Candidates, already re-encoded.
+struct Candidates {
+    dir: Option<PathBuf>,
+    kept: Mutex<(HashMap<String, Kept>, VecDeque<String>)>,
+}
+
+impl Candidates {
+    fn new(state_dir: Option<&Path>) -> Self {
+        let dir = state_dir.map(|d| d.join(CANDIDATE_DIR));
+        if let Some(d) = &dir {
+            // Nothing refers to the files of a previous run.
+            let _ = std::fs::remove_dir_all(d);
+            if let Err(e) = std::fs::create_dir_all(d) {
+                tracing::warn!(error = %e, "cannot create the cover candidate folder");
+            }
+        }
+        Self {
+            dir,
+            kept: Mutex::new((HashMap::new(), VecDeque::new())),
+        }
+    }
+
+    fn file(&self, id: &str, thumb: bool) -> Option<PathBuf> {
+        let ext = if thumb { "thumb.jpg" } else { "jpg" };
+        self.dir.as_ref().map(|d| d.join(format!("{id}.{ext}")))
+    }
+
+    /// Blocking (writes files).
+    fn put(&self, album: &str, cand: Candidate, made: &image::Made) {
+        let bytes = match (self.file(&cand.id, false), self.file(&cand.id, true)) {
+            (Some(c), Some(t)) => {
+                if std::fs::write(&c, &made.cover)
+                    .and_then(|()| std::fs::write(&t, &made.thumb))
+                    .is_err()
+                {
+                    tracing::warn!("cannot keep a cover candidate");
+                    return;
+                }
+                None
+            }
+            _ => Some((Arc::new(made.cover.clone()), Arc::new(made.thumb.clone()))),
+        };
+        let cap = if self.dir.is_some() {
+            MAX_CANDIDATES_DISK
+        } else {
+            MAX_CANDIDATES_MEMORY
+        };
+        let mut guard = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        let (map, order) = &mut *guard;
+        let id = cand.id.clone();
+        if map
+            .insert(
+                id.clone(),
+                Kept {
+                    album: album.to_owned(),
+                    cand,
+                    bytes,
+                },
+            )
+            .is_none()
+        {
+            order.push_back(id);
+        }
+        while order.len() > cap {
+            if let Some(old) = order.pop_front() {
+                map.remove(&old);
+                for thumb in [false, true] {
+                    if let Some(f) = self.file(&old, thumb) {
+                        let _ = std::fs::remove_file(f);
+                    }
+                }
+            }
+        }
+    }
+
+    fn meta(&self, id: &str) -> Option<(String, Candidate)> {
+        let guard = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        guard.0.get(id).map(|k| (k.album.clone(), k.cand.clone()))
+    }
+
+    /// Blocking (reads a file).
+    fn bytes(&self, id: &str, thumb: bool) -> Option<Vec<u8>> {
+        {
+            let guard = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+            let kept = guard.0.get(id)?;
+            if let Some((c, t)) = &kept.bytes {
+                return Some(if thumb { t.to_vec() } else { c.to_vec() });
+            }
+        }
+        std::fs::read(self.file(id, thumb)?).ok()
+    }
+}
+
+/// The last write of an album, for undo.
+struct UndoEntry {
+    written: Vec<u8>,
+    previous: Option<Vec<u8>>,
+}
+
+/// The cover finder.
+pub struct Covers {
+    root: PathBuf,
+    state_dir: Option<PathBuf>,
+    library: Arc<dyn AlbumSource>,
+    sources: Sources,
+    online: bool,
+    secrets: Option<Arc<Mutex<Secrets>>>,
+    memory_keys: Mutex<Keys>,
+    marks: store::MarkStore,
+    candidates: Arc<Candidates>,
+    undo: Mutex<HashMap<String, UndoEntry>>,
+    activity: Option<crate::engine::Handle>,
+    status: watch::Sender<CoverStatus>,
+    searches: broadcast::Sender<CoverSearch>,
+    latest: Mutex<(HashMap<String, CoverSearch>, VecDeque<String>)>,
+    search_seq: AtomicU32,
+    running_searches: Arc<Semaphore>,
+    /// Decoding is CPU and memory heavy: one picture at a time.
+    decoding: Semaphore,
+    bulk_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    /// Serialises writes into the library.
+    writing: tokio::sync::Mutex<()>,
+}
+
+impl Covers {
+    /// Builds the finder and starts the weekly re-check of the Wanted list, and a watch on
+    /// the library that publishes the counts once it is read and whenever they change.
+    pub fn start(cfg: CoversConfig) -> Arc<Self> {
+        let me = Self::new(cfg);
+        let weak = Arc::downgrade(&me);
+        tokio::spawn(async move {
+            let mut tick = Duration::from_millis(200);
+            loop {
+                tokio::time::sleep(tick).await;
+                let Some(me) = weak.upgrade() else { return };
+                let counts = me.overview_blocking().await.counts;
+                if counts != me.status.borrow().counts {
+                    me.publish(|_| {});
+                }
+                if me.library.ready() {
+                    tick = COUNTS_EVERY;
+                }
+            }
+        });
+        let weak = Arc::downgrade(&me);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(10 * 60)).await;
+            loop {
+                let Some(me) = weak.upgrade() else { return };
+                me.recheck_wanted().await;
+                drop(me);
+                tokio::time::sleep(RECHECK_EVERY).await;
+            }
+        });
+        me
+    }
+
+    /// Builds the finder without background work (tests).
+    pub fn new(cfg: CoversConfig) -> Arc<Self> {
+        let (status, _) = watch::channel(CoverStatus::default());
+        let (searches, _) = broadcast::channel(64);
+        let me = Arc::new(Self {
+            root: cfg.music_root,
+            candidates: Arc::new(Candidates::new(cfg.state_dir.as_deref())),
+            marks: store::MarkStore::open(cfg.state_dir.as_deref()),
+            state_dir: cfg.state_dir,
+            library: cfg.library,
+            sources: Sources::new(cfg.http, cfg.urls),
+            online: cfg.online,
+            secrets: cfg.secrets,
+            memory_keys: Mutex::new(Keys::default()),
+            undo: Mutex::new(HashMap::new()),
+            activity: cfg.activity,
+            status,
+            searches,
+            latest: Mutex::new((HashMap::new(), VecDeque::new())),
+            search_seq: AtomicU32::new(0),
+            running_searches: Arc::new(Semaphore::new(MAX_RUNNING_SEARCHES)),
+            decoding: Semaphore::new(1),
+            bulk_cancel: Mutex::new(None),
+            writing: tokio::sync::Mutex::new(()),
+        });
+        me.publish(|_| {});
+        me
+    }
+
+    pub fn subscribe_status(&self) -> watch::Receiver<CoverStatus> {
+        self.status.subscribe()
+    }
+
+    pub fn subscribe_searches(&self) -> broadcast::Receiver<CoverSearch> {
+        self.searches.subscribe()
+    }
+
+    // ------------------------------------------------------------------ lists ---
+
+    fn state_of(&self, a: &AlbumInfo, marks: &store::Marks) -> CoverState {
+        if marks.no_cover.contains(&a.id) {
+            CoverState::NoCover
+        } else if marks.wanted.contains_key(&a.id) {
+            CoverState::Wanted
+        } else {
+            match a.cover {
+                CoverFlag::Missing => CoverState::Missing,
+                CoverFlag::Present { px } if px < LOW_RES_PX => CoverState::LowRes,
+                CoverFlag::Present { .. } => CoverState::Ok,
+            }
+        }
+    }
+
+    fn view(&self, a: &AlbumInfo, marks: &store::Marks) -> CoverAlbum {
+        CoverAlbum {
+            id: a.id.clone(),
+            artist: a.artist.clone(),
+            title: a.title.clone(),
+            state: self.state_of(a, marks),
+            px: match a.cover {
+                CoverFlag::Present { px } => Some(px),
+                CoverFlag::Missing => None,
+            },
+            has_mbid: a.mb_release_id.as_deref().is_some_and(sources::is_mbid),
+        }
+    }
+
+    /// Every album that needs attention, and the counts.
+    pub fn overview(&self) -> CoverOverview {
+        let marks = self.marks.get();
+        let albums: Vec<CoverAlbum> = self
+            .library
+            .albums_missing_covers()
+            .iter()
+            .map(|a| self.view(a, &marks))
+            .filter(|a| a.state != CoverState::Ok)
+            .collect();
+        CoverOverview {
+            counts: count(&albums),
+            albums,
+            ready: self.library.ready(),
+        }
+    }
+
+    /// [`Self::overview`] off the async workers (the library may read files).
+    pub async fn overview_blocking(self: &Arc<Self>) -> CoverOverview {
+        let me = self.clone();
+        tokio::task::spawn_blocking(move || me.overview())
+            .await
+            .unwrap_or_default()
+    }
+
+    pub fn album(&self, id: &str) -> Option<CoverAlbum> {
+        let a = self.library.album(id)?;
+        Some(self.view(&a, &self.marks.get()))
+    }
+
+    /// Recomputes the counts, applies `f` to the status, and tells the subscribers.
+    fn publish(&self, f: impl FnOnce(&mut CoverStatus)) {
+        let counts = self.overview().counts;
+        self.status.send_modify(|s| {
+            s.counts = counts;
+            f(s);
+            s.revision = s.revision.wrapping_add(1);
+        });
+    }
+
+    async fn log(&self, severity: Severity, code: &'static str, message: &str) {
+        if let Some(a) = &self.activity {
+            a.log(NewEntry::new(severity, Source::Cover, code, message))
+                .await;
+        }
+    }
+
+    // ------------------------------------------------------------------- keys ---
+
+    fn keys(&self) -> Keys {
+        match &self.secrets {
+            Some(s) => {
+                let s = s.lock().unwrap_or_else(|e| e.into_inner());
+                let get = |n: &str| {
+                    s.get(n)
+                        .map(|v| v.expose().to_owned())
+                        .filter(|v| !v.is_empty())
+                };
+                Keys {
+                    fanart_tv: get(KEY_FANART),
+                    discogs: get(KEY_DISCOGS),
+                    lastfm: get(KEY_LASTFM),
+                }
+            }
+            None => self
+                .memory_keys
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+        }
+    }
+
+    /// Which keys are set; the keys themselves never leave the server.
+    pub fn keys_status(&self) -> KeysStatus {
+        let k = self.keys();
+        KeysStatus {
+            fanart_tv: k.fanart_tv.is_some(),
+            discogs: k.discogs.is_some(),
+            lastfm: k.lastfm.is_some(),
+        }
+    }
+
+    pub fn set_keys(&self, req: KeysRequest) -> Result<KeysStatus, CoverError> {
+        let fields = [
+            (KEY_FANART, req.fanart_tv),
+            (KEY_DISCOGS, req.discogs),
+            (KEY_LASTFM, req.lastfm),
+        ];
+        for (_, v) in &fields {
+            if let Some(v) = v {
+                let v = v.trim();
+                if v.len() > MAX_KEY_LEN || !v.bytes().all(|b| b.is_ascii_graphic()) {
+                    return Err(CoverError::Invalid(
+                        "a key may only contain letters, digits and punctuation".into(),
+                    ));
+                }
+            }
+        }
+        for (name, value) in fields {
+            let Some(value) = value else { continue };
+            let value = value.trim().to_owned();
+            match &self.secrets {
+                Some(s) => {
+                    let mut s = s.lock().unwrap_or_else(|e| e.into_inner());
+                    if s.is_provisioned(name) {
+                        return Err(CoverError::Invalid(format!(
+                            "{name} is set as a systemd credential: change it there"
+                        )));
+                    }
+                    let result = if value.is_empty() {
+                        s.remove(name)
+                    } else {
+                        s.set(name, Secret::new(value))
+                    };
+                    result.map_err(|_| CoverError::Failed("the key could not be saved".into()))?;
+                }
+                None => {
+                    let mut k = self.memory_keys.lock().unwrap_or_else(|e| e.into_inner());
+                    let v = (!value.is_empty()).then_some(value);
+                    match name {
+                        KEY_FANART => k.fanart_tv = v,
+                        KEY_DISCOGS => k.discogs = v,
+                        _ => k.lastfm = v,
+                    }
+                }
+            }
+        }
+        Ok(self.keys_status())
+    }
+
+    // ----------------------------------------------------------------- search ---
+
+    fn query_of(a: &AlbumInfo, req: &SearchRequest) -> Query {
+        let pick = |given: &Option<String>, default: &str| {
+            given
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(default)
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(200)
+                .collect::<String>()
+        };
+        let mbid = req
+            .mbid
+            .as_deref()
+            .map(|m| m.trim().to_ascii_lowercase())
+            .filter(|m| sources::is_mbid(m));
+        Query {
+            artist: pick(&req.artist, &a.artist),
+            album: pick(&req.album, &a.title),
+            // A release id typed in wins; edited words drop the tags' ids (the user is
+            // searching for something else).
+            mb_release_id: mbid.clone().or_else(|| {
+                (req.artist.is_none() && req.album.is_none())
+                    .then(|| a.mb_release_id.clone())
+                    .flatten()
+            }),
+            mb_release_group_id: if mbid.is_some() || req.artist.is_some() || req.album.is_some() {
+                None
+            } else {
+                a.mb_release_group_id.clone()
+            },
+        }
+    }
+
+    /// Starts a search for album `id`; the results are pushed as they come. Returns the
+    /// search number.
+    pub fn start_search(self: &Arc<Self>, id: &str, req: SearchRequest) -> Result<u32, CoverError> {
+        let album = self
+            .library
+            .album(id)
+            .ok_or_else(|| CoverError::NotFound("that album is not in the library".into()))?;
+        if req.mbid.as_deref().is_some_and(|m| {
+            !m.trim().is_empty() && !sources::is_mbid(&m.trim().to_ascii_lowercase())
+        }) {
+            return Err(CoverError::Invalid(
+                "a MusicBrainz release id looks like 0f5a2f3c-1b2a-4c3d-9e8f-0123456789ab".into(),
+            ));
+        }
+        let permit = self
+            .running_searches
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| CoverError::Busy("too many searches at once: try again shortly".into()))?;
+        let search = self.search_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let query = Self::query_of(&album, &req);
+        let me = self.clone();
+        let current = CoverSearch {
+            album: album.id.clone(),
+            search,
+            running: true,
+            candidates: Vec::new(),
+            notes: Vec::new(),
+        };
+        self.remember(current.clone());
+        tokio::spawn(async move {
+            let floor = match album.cover {
+                CoverFlag::Present { px } => px,
+                CoverFlag::Missing => 0,
+            };
+            let mut state = current;
+            let (cands, notes) = me
+                .find(&album.id, &query, floor, |cands, notes| {
+                    state.candidates = cands.to_vec();
+                    state.notes = notes.to_vec();
+                    me.remember(state.clone());
+                })
+                .await;
+            state.candidates = cands;
+            state.notes = notes;
+            state.running = false;
+            me.remember(state);
+            drop(permit);
+        });
+        Ok(search)
+    }
+
+    /// Keeps the latest result of an album and pushes it to the subscribers.
+    fn remember(&self, s: CoverSearch) {
+        {
+            let mut guard = self.latest.lock().unwrap_or_else(|e| e.into_inner());
+            let (map, order) = &mut *guard;
+            let newer = map.get(&s.album).is_none_or(|old| old.search <= s.search);
+            if !newer {
+                return;
+            }
+            if map.insert(s.album.clone(), s.clone()).is_none() {
+                order.push_back(s.album.clone());
+            }
+            while order.len() > MAX_SEARCHES {
+                if let Some(old) = order.pop_front() {
+                    map.remove(&old);
+                }
+            }
+        }
+        let _ = self.searches.send(s);
+    }
+
+    pub fn latest_search(&self, id: &str) -> Option<CoverSearch> {
+        self.latest
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .0
+            .get(id)
+            .cloned()
+    }
+
+    /// The finder's steps for one album: by id, then by name, then the keyed sources, each
+    /// only when the steps before found nothing usable. `progress` sees the candidates so far.
+    async fn find(
+        &self,
+        album: &str,
+        q: &Query,
+        floor_px: u32,
+        mut progress: impl FnMut(&[Candidate], &[String]),
+    ) -> (Vec<Candidate>, Vec<String>) {
+        let mut cands: Vec<Candidate> = Vec::new();
+        let mut notes: Vec<String> = Vec::new();
+        if !self.online {
+            notes.push(
+                "Online sources are turned off on this server: upload a photo instead.".to_owned(),
+            );
+            return (cands, notes);
+        }
+        let usable = |cands: &[Candidate]| {
+            cands.iter().any(|c| {
+                let px = c.source_width.min(c.source_height);
+                px >= LOW_RES_PX && px > floor_px
+            })
+        };
+        let step1 = self.sources.by_id(q).await;
+        notes.extend(step1.notes);
+        let mut group = step1.release_group;
+        self.collect(
+            album,
+            &q.album,
+            step1.found,
+            &mut cands,
+            &mut notes,
+            &mut progress,
+        )
+        .await;
+        if !usable(&cands) {
+            let step2 = self.sources.by_name(q).await;
+            notes.extend(step2.notes);
+            group = group.or(step2.release_group);
+            self.collect(
+                album,
+                &q.album,
+                step2.found,
+                &mut cands,
+                &mut notes,
+                &mut progress,
+            )
+            .await;
+        }
+        let keys = self.keys();
+        let any_key = keys.fanart_tv.is_some() || keys.discogs.is_some() || keys.lastfm.is_some();
+        if !usable(&cands) && any_key {
+            let step3 = self.sources.keyed(q, &keys, group.as_deref()).await;
+            notes.extend(step3.notes);
+            self.collect(
+                album,
+                &q.album,
+                step3.found,
+                &mut cands,
+                &mut notes,
+                &mut progress,
+            )
+            .await;
+        }
+        if cands.is_empty() && notes.is_empty() {
+            notes.push("No source knows this album".into());
+        }
+        (cands, notes)
+    }
+
+    /// Fetches and re-encodes every found image (in parallel; each host is paced), adding
+    /// the good ones to `cands` best first.
+    async fn collect(
+        &self,
+        album: &str,
+        title: &str,
+        found: Vec<Found>,
+        cands: &mut Vec<Candidate>,
+        notes: &mut Vec<String>,
+        progress: &mut impl FnMut(&[Candidate], &[String]),
+    ) {
+        let mut pending: FuturesUnordered<_> = found
+            .into_iter()
+            .filter(|f| {
+                let id = hex16(&[album.as_bytes(), f.url.as_bytes()]);
+                !cands.iter().any(|c| c.id == id)
+            })
+            .map(|f| async move {
+                let result = self.materialize(album, &f).await;
+                (f, result)
+            })
+            .collect();
+        while let Some((f, result)) = pending.next().await {
+            match result {
+                Ok(mut c) => {
+                    c.exact = f.by_id || label_names(&f.label, title);
+                    if !cands.iter().any(|x| x.id == c.id) {
+                        cands.push(c);
+                        sort(cands);
+                    }
+                }
+                // A release without a front image is the common case: not worth a note.
+                Err(e) if f.by_id || f.source == sources::CAA => {
+                    tracing::debug!(error = %e, "no Cover Art Archive image");
+                }
+                Err(e) => {
+                    let note = format!("{}: {e}", f.source);
+                    if !notes.contains(&note) {
+                        notes.push(note);
+                    }
+                }
+            }
+            progress(cands, notes);
+        }
+    }
+
+    /// One found address → a kept candidate.
+    async fn materialize(&self, album: &str, f: &Found) -> Result<Candidate, String> {
+        let fetched = self.sources.fetch_image(&f.url).await?;
+        let id = hex16(&[album.as_bytes(), f.url.as_bytes()]);
+        self.keep(album, id, f.source, f.by_id, &f.label, fetched.body, None)
+            .await
+    }
+
+    /// Decodes, re-encodes and keeps an image as a candidate of `album`.
+    #[allow(clippy::too_many_arguments)]
+    async fn keep(
+        &self,
+        album: &str,
+        id: String,
+        source: &str,
+        by_id: bool,
+        label: &str,
+        bytes: Vec<u8>,
+        crop: Option<image::Crop>,
+    ) -> Result<Candidate, String> {
+        let _turn = self
+            .decoding
+            .acquire()
+            .await
+            .map_err(|_| "shutting down".to_owned())?;
+        let made = tokio::task::spawn_blocking(move || image::make(&bytes, crop))
+            .await
+            .map_err(|_| "the image could not be processed".to_owned())??;
+        let cand = Candidate {
+            id,
+            source: source.to_owned(),
+            width: made.width,
+            height: made.height,
+            source_width: made.source_width,
+            source_height: made.source_height,
+            by_id,
+            exact: by_id,
+            label: label.chars().take(120).collect(),
+        };
+        let album_owned = album.to_owned();
+        let kept = cand.clone();
+        let store = self.candidates.clone();
+        tokio::task::spawn_blocking(move || store.put(&album_owned, kept, &made))
+            .await
+            .map_err(|_| "the image could not be kept".to_owned())?;
+        Ok(cand)
+    }
+
+    /// Adds a candidate (from a URL or an upload) to the album's latest search.
+    fn add_to_search(&self, album: &str, cand: &Candidate) {
+        let mut s = self.latest_search(album).unwrap_or(CoverSearch {
+            album: album.to_owned(),
+            search: self.search_seq.fetch_add(1, Ordering::Relaxed) + 1,
+            running: false,
+            candidates: Vec::new(),
+            notes: Vec::new(),
+        });
+        s.candidates.retain(|c| c.id != cand.id);
+        s.candidates.insert(0, cand.clone());
+        self.remember(s);
+    }
+
+    /// Fetches a pasted image address (through the same guard as every other fetch).
+    pub async fn add_url(&self, album: &str, url: &str) -> Result<Candidate, CoverError> {
+        self.library
+            .album(album)
+            .ok_or_else(|| CoverError::NotFound("that album is not in the library".into()))?;
+        crate::radio::ssrf::check_url(url).map_err(CoverError::Invalid)?;
+        let url = url.trim();
+        let fetched = tokio::time::timeout(URL_TIMEOUT, self.sources.fetch_image(url))
+            .await
+            .map_err(|_| CoverError::Failed("the image took too long to download".into()))?
+            .map_err(|e| CoverError::Failed(format!("the image could not be used: {e}")))?;
+        let id = hex16(&[album.as_bytes(), url.as_bytes()]);
+        let cand = self
+            .keep(album, id, "Your link", false, "", fetched.body, None)
+            .await
+            .map_err(|e| CoverError::Invalid(format!("the image could not be used: {e}")))?;
+        self.add_to_search(album, &cand);
+        Ok(cand)
+    }
+
+    /// An uploaded picture, cropped to a square.
+    pub async fn add_upload(
+        &self,
+        album: &str,
+        bytes: Vec<u8>,
+        crop: Option<image::Crop>,
+    ) -> Result<Candidate, CoverError> {
+        self.library
+            .album(album)
+            .ok_or_else(|| CoverError::NotFound("that album is not in the library".into()))?;
+        let crop_text = crop
+            .map(|c| format!("{}:{}:{}", c.x, c.y, c.zoom))
+            .unwrap_or_default();
+        let id = hex16(&[album.as_bytes(), b"upload", &bytes, crop_text.as_bytes()]);
+        let cand = self
+            .keep(album, id, "Your upload", false, "", bytes, crop)
+            .await
+            .map_err(CoverError::Invalid)?;
+        self.add_to_search(album, &cand);
+        Ok(cand)
+    }
+
+    /// The review thumbnail of a candidate.
+    pub async fn thumb(&self, id: &str) -> Option<Vec<u8>> {
+        if !valid_candidate_id(id) {
+            return None;
+        }
+        let store = self.candidates.clone();
+        let id = id.to_owned();
+        tokio::task::spawn_blocking(move || store.bytes(&id, true))
+            .await
+            .ok()
+            .flatten()
+    }
+
+    // ------------------------------------------------------------------- save ---
+
+    /// Writes candidate `cand` as the album's `cover.jpg`.
+    pub async fn save(
+        &self,
+        album_id: &str,
+        cand_id: &str,
+        replace: bool,
+    ) -> Result<SaveResult, CoverError> {
+        let album = self
+            .library
+            .album(album_id)
+            .ok_or_else(|| CoverError::NotFound("that album is not in the library".into()))?;
+        let missing = || CoverError::NotFound("that candidate has expired: search again".into());
+        if !valid_candidate_id(cand_id) {
+            return Err(missing());
+        }
+        let (owner, cand) = self.candidates.meta(cand_id).ok_or_else(missing)?;
+        if owner != album.id {
+            return Err(CoverError::Invalid(
+                "that candidate belongs to another album".into(),
+            ));
+        }
+        let store = self.candidates.clone();
+        let id = cand_id.to_owned();
+        let jpeg = tokio::task::spawn_blocking(move || store.bytes(&id, false))
+            .await
+            .ok()
+            .flatten()
+            .ok_or_else(missing)?;
+        let _one_at_a_time = self.writing.lock().await;
+        let root = self.root.clone();
+        let dir = album.dir.clone();
+        let bytes = jpeg.clone();
+        let written =
+            tokio::task::spawn_blocking(move || write::write_cover(&root, &dir, &bytes, replace))
+                .await
+                .map_err(|_| CoverError::Failed("the cover could not be written".into()))??;
+        if let Some(prev) = &written.previous {
+            self.backup(&album.id, prev);
+        }
+        let undo = true;
+        self.undo.lock().unwrap_or_else(|e| e.into_inner()).insert(
+            album.id.clone(),
+            UndoEntry {
+                written: jpeg,
+                previous: written.previous,
+            },
+        );
+        self.marks.clear(&album.id);
+        self.library.cover_changed(&album.id);
+        self.publish(|s| {
+            s.bulk.suggestions.retain(|x| x.album.id != album.id);
+        });
+        tracing::info!(album = %album.id, source = %cand.source, "cover.jpg written");
+        self.log(
+            Severity::Info,
+            "cover.written",
+            &format!(
+                "Cover written for {} – {} ({}, {} × {})",
+                album.artist, album.title, cand.source, cand.width, cand.height
+            ),
+        )
+        .await;
+        Ok(SaveResult {
+            width: cand.width,
+            height: cand.height,
+            undo,
+        })
+    }
+
+    /// A replaced cover is kept outside the library, whatever happens to the undo.
+    fn backup(&self, album: &str, previous: &[u8]) {
+        let Some(dir) = self.state_dir.as_ref().map(|d| d.join(BACKUP_DIR)) else {
+            return;
+        };
+        let name = format!("{}-{}.jpg", hex16(&[album.as_bytes()]), now_ms());
+        let result =
+            std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(dir.join(name), previous));
+        if let Err(e) = result {
+            tracing::warn!(error = %e, "cannot keep a copy of the replaced cover");
+        }
+    }
+
+    /// Puts back what was there before the last write of this album.
+    pub async fn undo(&self, album_id: &str) -> Result<(), CoverError> {
+        let album = self
+            .library
+            .album(album_id)
+            .ok_or_else(|| CoverError::NotFound("that album is not in the library".into()))?;
+        let entry = self
+            .undo
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&album.id)
+            .ok_or_else(|| CoverError::NotFound("there is nothing to undo".into()))?;
+        let _one_at_a_time = self.writing.lock().await;
+        let root = self.root.clone();
+        let dir = album.dir.clone();
+        tokio::task::spawn_blocking(move || {
+            write::undo(&root, &dir, &entry.written, entry.previous.as_deref())
+        })
+        .await
+        .map_err(|_| CoverError::Failed("the cover could not be put back".into()))??;
+        self.library.cover_changed(&album.id);
+        self.publish(|_| {});
+        Ok(())
+    }
+
+    pub fn mark(&self, album_id: &str, mark: Mark) -> Result<(), CoverError> {
+        let album = self
+            .library
+            .album(album_id)
+            .ok_or_else(|| CoverError::NotFound("that album is not in the library".into()))?;
+        match mark {
+            Mark::Wanted => self.marks.set_wanted(&album.id, now_ms()),
+            Mark::NoCover => self.marks.set_no_cover(&album.id),
+            Mark::Clear => self.marks.clear(&album.id),
+        }
+        self.publish(|_| {});
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------- bulk ---
+
+    pub async fn bulk(self: &Arc<Self>, req: BulkRequest) -> Result<(), CoverError> {
+        match req {
+            BulkRequest::Start { low_res } => {
+                let cancel = Arc::new(AtomicBool::new(false));
+                {
+                    let mut slot = self.bulk_cancel.lock().unwrap_or_else(|e| e.into_inner());
+                    if slot.is_some() {
+                        return Err(CoverError::Busy("the bulk job is already running".into()));
+                    }
+                    *slot = Some(cancel.clone());
+                }
+                let me = self.clone();
+                tokio::spawn(async move { me.run_bulk(low_res, cancel).await });
+                Ok(())
+            }
+            BulkRequest::Cancel => {
+                if let Some(c) = &*self.bulk_cancel.lock().unwrap_or_else(|e| e.into_inner()) {
+                    c.store(true, Ordering::Relaxed);
+                }
+                Ok(())
+            }
+            BulkRequest::Dismiss { albums } => {
+                self.publish(|s| s.bulk.suggestions.retain(|x| !albums.contains(&x.album.id)));
+                Ok(())
+            }
+            BulkRequest::Approve { albums } => self.approve(|s| albums.contains(&s.album.id)).await,
+            BulkRequest::ApproveById => self.approve(|s| s.candidate.by_id).await,
+        }
+    }
+
+    async fn approve(&self, pick: impl Fn(&Suggestion) -> bool) -> Result<(), CoverError> {
+        let chosen: Vec<Suggestion> = self
+            .status
+            .borrow()
+            .bulk
+            .suggestions
+            .iter()
+            .filter(|s| pick(s))
+            .cloned()
+            .collect();
+        let mut written = 0u32;
+        let mut failed: Vec<String> = Vec::new();
+        for s in chosen {
+            // Approving a low-res album's suggestion is the confirmation to replace it.
+            let replace = s.album.state == CoverState::LowRes;
+            match self.save(&s.album.id, &s.candidate.id, replace).await {
+                Ok(_) => written += 1,
+                Err(e) => failed.push(format!("{} – {}: {e}", s.album.artist, s.album.title)),
+            }
+        }
+        self.publish(|st| st.bulk.written += written);
+        match failed.first() {
+            None => Ok(()),
+            Some(first) => Err(CoverError::Failed(format!(
+                "{} cover(s) written, {} not: {first}",
+                written,
+                failed.len()
+            ))),
+        }
+    }
+
+    async fn run_bulk(self: Arc<Self>, low_res: bool, cancel: Arc<AtomicBool>) {
+        let marks = self.marks.get();
+        let albums: Vec<AlbumInfo> = self
+            .library
+            .albums_missing_covers()
+            .into_iter()
+            .filter(|a| match self.state_of(a, &marks) {
+                CoverState::Missing | CoverState::Wanted => true,
+                CoverState::LowRes => low_res,
+                CoverState::NoCover | CoverState::Ok => false,
+            })
+            .collect();
+        let total = u32::try_from(albums.len()).unwrap_or(u32::MAX);
+        self.publish(|s| {
+            s.bulk = BulkJob {
+                running: true,
+                total,
+                suggestions: std::mem::take(&mut s.bulk.suggestions),
+                ..BulkJob::default()
+            };
+        });
+        self.log(
+            Severity::Info,
+            "cover.bulk_started",
+            &format!("Cover search started for {total} albums"),
+        )
+        .await;
+        for a in albums {
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            let title = format!("{} – {}", a.artist, a.title);
+            self.publish(|s| s.bulk.current = Some(title));
+            let floor = match a.cover {
+                CoverFlag::Present { px } => px,
+                CoverFlag::Missing => 0,
+            };
+            let q = Self::query_of(&a, &SearchRequest::default());
+            let (cands, _) = self.find(&a.id, &q, floor, |_, _| {}).await;
+            let best = cands
+                .into_iter()
+                .find(|c| c.source_width.min(c.source_height) >= LOW_RES_PX.max(floor + 1));
+            let view = self.view(&a, &self.marks.get());
+            match best {
+                Some(candidate) => self.publish(|s| {
+                    s.bulk.done += 1;
+                    s.bulk.suggestions.retain(|x| x.album.id != view.id);
+                    s.bulk.suggestions.push(Suggestion {
+                        album: view,
+                        candidate,
+                    });
+                }),
+                None => {
+                    if a.cover == CoverFlag::Missing {
+                        self.marks.set_wanted(&a.id, now_ms());
+                    }
+                    self.publish(|s| {
+                        s.bulk.done += 1;
+                        s.bulk.not_found += 1;
+                    });
+                }
+            }
+        }
+        let cancelled = cancel.load(Ordering::Relaxed);
+        *self.bulk_cancel.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let mut summary = (0, 0, 0);
+        self.publish(|s| {
+            s.bulk.running = false;
+            s.bulk.current = None;
+            summary = (s.bulk.done, s.bulk.suggestions.len(), s.bulk.not_found);
+        });
+        let (done, found, wanted) = summary;
+        self.log(
+            Severity::Info,
+            "cover.bulk_done",
+            &format!(
+                "Cover search {}: {done} albums searched, {found} suggestions to review, {wanted} added to Wanted",
+                if cancelled { "stopped" } else { "finished" }
+            ),
+        )
+        .await;
+    }
+
+    /// The weekly re-check: Wanted albums not searched for a week are searched again; what is
+    /// found becomes a suggestion (nothing is written).
+    async fn recheck_wanted(&self) {
+        if self
+            .bulk_cancel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+        {
+            return;
+        }
+        let now = now_ms();
+        let due: Vec<String> = self
+            .marks
+            .get()
+            .wanted
+            .iter()
+            .filter(|(_, w)| now.saturating_sub(w.checked_ms) >= RECHECK_AFTER.as_millis() as u64)
+            .map(|(id, _)| id.clone())
+            .take(RECHECK_BATCH)
+            .collect();
+        let mut found = 0;
+        for id in &due {
+            let Some(a) = self.library.album(id) else {
+                continue;
+            };
+            if !a.cover.needs_cover() {
+                continue;
+            }
+            let q = Self::query_of(&a, &SearchRequest::default());
+            let (cands, _) = self.find(&a.id, &q, 0, |_, _| {}).await;
+            self.marks.checked(id, now_ms());
+            if let Some(candidate) = cands
+                .into_iter()
+                .find(|c| c.source_width.min(c.source_height) >= LOW_RES_PX)
+            {
+                found += 1;
+                let view = self.view(&a, &self.marks.get());
+                self.publish(|s| {
+                    s.bulk.suggestions.retain(|x| x.album.id != view.id);
+                    s.bulk.suggestions.push(Suggestion {
+                        album: view,
+                        candidate,
+                    });
+                });
+            }
+        }
+        if !due.is_empty() {
+            self.log(
+                Severity::Info,
+                "cover.recheck",
+                &format!(
+                    "Weekly cover re-check: {} wanted albums, {found} found",
+                    due.len()
+                ),
+            )
+            .await;
+        }
+    }
+}
+
+/// Whether a source's label ("Artist – Album (1997)", "Artist - Album", "Album") names
+/// exactly `title`.
+fn label_names(label: &str, title: &str) -> bool {
+    let mut l = label.trim();
+    // A trailing " (1997)".
+    if let Some(open) = l.rfind(" (")
+        && l.ends_with(')')
+        && l[open + 2..l.len() - 1].bytes().all(|b| b.is_ascii_digit())
+    {
+        l = &l[..open];
+    }
+    let album = l
+        .split_once(" – ")
+        .or_else(|| l.split_once(" - "))
+        .map_or(l, |(_, a)| a);
+    let (a, t) = (sources::fold(album), sources::fold(title));
+    !t.is_empty() && a == t
+}
+
+/// The order sources are preferred in when all else is equal.
+fn source_rank(source: &str) -> u8 {
+    match source {
+        sources::CAA => 0,
+        sources::DEEZER => 1,
+        sources::ITUNES => 2,
+        _ => 3,
+    }
+}
+
+/// Best first: matches by MusicBrainz id, then exact titles, then the biggest, then the
+/// preferred source.
+fn sort(cands: &mut [Candidate]) {
+    cands.sort_by_key(|c| {
+        (
+            std::cmp::Reverse(c.by_id),
+            std::cmp::Reverse(c.exact),
+            std::cmp::Reverse(c.source_width.min(c.source_height)),
+            source_rank(&c.source),
+        )
+    });
+}
+
+fn count(albums: &[CoverAlbum]) -> CoverCounts {
+    let n = |s| u32::try_from(albums.iter().filter(|a| a.state == s).count()).unwrap_or(u32::MAX);
+    CoverCounts {
+        missing: n(CoverState::Missing),
+        low_res: n(CoverState::LowRes),
+        wanted: n(CoverState::Wanted),
+        no_cover: n(CoverState::NoCover),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_are_checked() {
+        assert!(valid_album_id("a1b2c3d4e5f60708"));
+        assert!(valid_album_id("mbid:0f5a2f3c-1b2a-4c3d-9e8f-0123456789ab"));
+        assert!(!valid_album_id(""));
+        assert!(!valid_album_id("../etc"));
+        assert!(!valid_album_id("a/b"));
+        assert!(!valid_album_id(&"a".repeat(129)));
+        assert!(valid_candidate_id("0123456789abcdef"));
+        assert!(!valid_candidate_id("0123456789ABCDEF"));
+        assert!(!valid_candidate_id("../../../../etc/"));
+    }
+
+    #[test]
+    fn labels_name_the_exact_album_or_not() {
+        assert!(label_names("Daft Punk – Discovery (2001)", "Discovery"));
+        assert!(label_names("Artist - Album (1999)", "album"));
+        assert!(label_names("Homogenic", "Homogenic"));
+        assert!(!label_names("Björk – Homogenic (Live) (1997)", "Homogenic"));
+        assert!(!label_names(
+            "Daft Punk – Discovery Remixed (2012)",
+            "Discovery"
+        ));
+        assert!(!label_names("", "Discovery"));
+    }
+
+    #[test]
+    fn candidates_sort_by_id_match_then_size() {
+        let c = |id: &str, by_id, px| Candidate {
+            id: id.into(),
+            source: String::new(),
+            width: px,
+            height: px,
+            source_width: px,
+            source_height: px,
+            by_id,
+            exact: false,
+            label: String::new(),
+        };
+        let mut v = vec![c("a", false, 600), c("b", true, 500), c("c", false, 1200)];
+        sort(&mut v);
+        let ids: Vec<&str> = v.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["b", "c", "a"]);
+    }
+}

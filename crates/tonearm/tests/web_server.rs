@@ -63,6 +63,10 @@ async fn ws_sends_welcome_then_acknowledges_pings() -> TestResult {
     let settings = next_json(&mut ws).await?;
     assert_eq!(settings["type"], "settings");
     assert_eq!(settings["values"]["room.cuemix_url"], "");
+    // Then the cover finder's counts (an empty library here).
+    let covers = next_json(&mut ws).await?;
+    assert_eq!(covers["type"], "cover_status");
+    assert_eq!(covers["counts"]["missing"], 0);
 
     ws.send(Message::text(
         r#"{"type":"command","id":7,"cmd":{"cmd":"ping"}}"#,

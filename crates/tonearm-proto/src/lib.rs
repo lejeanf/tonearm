@@ -19,6 +19,10 @@ pub use radio::{
     StationDraft,
 };
 
+// The cover finder (M7): its own file, so it merges cleanly with the other groups.
+pub mod covers;
+pub use covers::{CoverSearch, CoverStatus};
+
 /// Bumped on any incompatible change to the messages below. The interface
 /// shows a warning when the server reports a different protocol version (from M1 it reloads).
 pub const PROTOCOL_VERSION: u32 = 1;
@@ -44,6 +48,10 @@ pub enum ServerMsg {
     Room(RoomState),
     /// The settings in force (no secrets): sent after `Welcome` and on every change.
     Settings(Settings),
+    /// Cover finder counts and the bulk job: sent after `Welcome` and on every change.
+    CoverStatus(CoverStatus),
+    /// Candidates for one album, as they are found.
+    CoverSearch(CoverSearch),
 }
 
 /// Client → server messages.

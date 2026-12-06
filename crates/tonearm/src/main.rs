@@ -239,6 +239,8 @@ async fn main() -> Result<()> {
     }
     let mut web_cfg = WebConfig::from_config(&config, admin_token, saved_settings)?;
     web_cfg.player = Some(player);
+    // The optional cover-source keys are saved from the interface into secrets.json.
+    web_cfg.secrets = Some(std::sync::Arc::new(std::sync::Mutex::new(secrets)));
     server::serve(listener, web_cfg, assets::embedded(), async {
         termination().await;
         tracing::info!("shutdown requested");

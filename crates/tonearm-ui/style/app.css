@@ -126,7 +126,8 @@ a.chip{margin:4px 0 12px}
 .big-cv{flex:none;width:140px}
 .confirm{margin:12px 0;padding:12px;border:1px solid var(--accent);border-radius:12px}
 .confirm p{margin:0 0 8px}
-.crop{display:block;width:160px;height:160px;margin:8px 0;border-radius:8px;object-fit:cover}
+.cropbox{width:160px;height:160px;margin:8px 0;overflow:hidden;border-radius:8px}
+.crop{display:block;width:100%;height:100%;object-fit:cover}
 @media (min-width:560px){.grid{grid-template-columns:repeat(3,1fr)}.big-cv{width:180px}}
 @media (min-width:900px){.grid{grid-template-columns:repeat(5,1fr)}.cand{grid-template-columns:repeat(3,1fr)}.big-cv{width:200px}}
 

@@ -32,7 +32,11 @@ const P = budgets.profile;
 
 let target: Awaited<ReturnType<typeof startServer>>;
 test.beforeAll(async () => {
-  target = await startServer();
+  // One album without a cover for the Covers page; no online lookups.
+  target = await startServer({
+    music: ["Sample Artist/Sample Album/01 Track.flac"],
+    env: { TONEARM_COVER_SOURCES: "false" },
+  });
 });
 test.afterAll(async () => {
   await target?.stop();
@@ -294,7 +298,7 @@ test.describe("accessibility (axe-core)", () => {
     await ready(page);
     await page.locator(".hcv").hover();
     await page.getByRole("button", { name: /^Find cover for/ }).click();
-    await expect(page.getByRole("radiogroup", { name: /Candidates/ })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Open Covers" })).toBeVisible();
     await axe(page);
   });
 
@@ -307,10 +311,12 @@ test.describe("accessibility (axe-core)", () => {
   });
 
   test("no serious or critical violations with the cover finder open", async ({ page }) => {
+    test.skip(!target.hasServer, "the Covers page needs the server (TONEARM_BIN)");
     await page.goto(`${target.url}/#/music/covers`);
     await ready(page);
     await page.locator(".cover-tile").first().click();
     await expect(page.locator("dialog[open]")).toBeVisible();
+    await expect(page.getByText("Nothing found.")).toBeVisible();
     await axe(page);
   });
 
@@ -767,11 +773,10 @@ test.describe("music navigation (sample data)", () => {
     await expect(page.getByText("Paper Orchard · Aster Quill")).toBeVisible();
   });
 
-  test("covers: hover the placeholder, pick a candidate, confirm", async ({ page }) => {
-    await page.goto(`${target.url}/#/music/covers`);
+  // The finder itself (search, upload, write, undo) is covered by covers.spec.ts.
+  test("covers: the sample album's Find cover leads to the Covers page", async ({ page }) => {
+    await page.goto(`${target.url}/#/music/album/3`);
     await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
-    await expect(page.getByRole("heading", { name: /^12 missing/ })).toBeVisible();
-    await page.evaluate(() => { location.hash = "#/music/album/3"; });
     await expect(page.locator(".hcv .cv.ph")).toHaveCount(1);
     await expect(page.getByRole("button", { name: "Find cover", exact: true })).toHaveCount(0);
     const fix = page.getByRole("button", { name: /^Find cover for/ });
@@ -779,20 +784,10 @@ test.describe("music navigation (sample data)", () => {
     await expect(fix).toBeVisible();
     await expect(fix).toHaveCSS("opacity", "1");
     await fix.click();
-    const radios = page.getByRole("radio");
-    await expect(radios).toHaveCount(6);
-    await expect(page.getByRole("button", { name: "Use this cover" })).toBeDisabled();
-    await radios.first().click();
-    await expect(radios.first()).toHaveAttribute("aria-checked", "true");
-    await radios.first().press("ArrowRight");
-    await expect(radios.nth(1)).toHaveAttribute("aria-checked", "true");
-    await expect(page.getByRole("button", { name: "Not here?" })).toHaveAttribute("aria-expanded", "false");
-    await page.getByRole("button", { name: "Use this cover" }).click();
-    await page.getByRole("button", { name: "Write cover.jpg" }).click();
-    await expect(page.locator(".hcv .cv.ph")).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "Undo" })).toBeVisible();
-    await page.evaluate(() => { location.hash = "#/music/covers"; });
-    await expect(page.getByRole("heading", { name: /^11 missing/ })).toBeVisible();
+    await page.getByRole("link", { name: "Open Covers" }).click();
+    await expect(page).toHaveURL(/#\/music\/covers$/);
+    await expect(page.locator("dialog[open]")).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: /missing ·/ })).toBeVisible();
   });
 
   test("library: choose a root folder in the browser, confirm, rescan", async ({ page }) => {

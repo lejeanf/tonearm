@@ -85,6 +85,21 @@ pub struct WebConfig {
     pub logo_connect_to: Option<SocketAddr>,
     /// The player engine (M1); `None` in tests that do not need one.
     pub player: Option<crate::engine::Handle>,
+    /// `[library] music_root`: the only place `cover.jpg` is ever written.
+    pub music_root: std::path::PathBuf,
+    /// `[library] cover_sources`: whether the cover finder may ask online sources.
+    pub cover_sources: bool,
+    /// The library the cover finder works on; `None` scans the folders of `music_root`
+    /// (until the library index of M2 is passed here).
+    pub albums: Option<crate::covers::Library>,
+    /// Where the optional cover-source keys are kept; `None` keeps them in memory (tests).
+    pub secrets: Option<Arc<std::sync::Mutex<crate::secrets::Secrets>>>,
+    /// Tests only: where the cover sources answer, and the address every cover fetch
+    /// connects to (like [`Self::logo_connect_to`]).
+    #[doc(hidden)]
+    pub cover_urls: crate::covers::sources::SourceUrls,
+    #[doc(hidden)]
+    pub covers_connect_to: Option<SocketAddr>,
     /// Settings changed from the interface (and the room link that follows them).
     pub settings: Arc<Settings>,
 }
@@ -102,6 +117,12 @@ impl Default for WebConfig {
             state_dir: None,
             logo_connect_to: None,
             player: None,
+            music_root: std::path::PathBuf::from("/srv/music"),
+            cover_sources: true,
+            albums: None,
+            secrets: None,
+            cover_urls: crate::covers::sources::SourceUrls::default(),
+            covers_connect_to: None,
             settings: Settings::in_memory(Values::new()),
         }
     }
@@ -125,6 +146,12 @@ impl WebConfig {
             state_dir: Some(cfg.storage.state_dir.clone()),
             logo_connect_to: None,
             player: None,
+            music_root: cfg.library.music_root.clone(),
+            cover_sources: cfg.library.cover_sources,
+            albums: None,
+            secrets: None,
+            cover_urls: crate::covers::sources::SourceUrls::default(),
+            covers_connect_to: None,
             settings,
         })
     }
@@ -147,6 +174,7 @@ pub(super) struct AppState {
     pub(super) radios: Arc<crate::radio::RadioStore>,
     pub(super) logos: Arc<crate::radio::logo::Logos>,
     pub(super) room: Room,
+    pub(super) covers: Arc<crate::covers::Covers>,
 }
 
 /// Build the router (HTTP + WebSocket). Starts the room link, so it needs a Tokio runtime.
@@ -154,8 +182,26 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
     let radios = crate::radio::RadioStore::open(cfg.state_dir.as_deref());
     let logos = crate::radio::logo::Logos::new(cfg.state_dir.as_deref(), cfg.logo_connect_to);
     let room = Room::start(cfg.settings.clone());
+    let library = cfg.albums.clone().map_or_else(
+        || {
+            let scan = crate::covers::FolderScan::start(cfg.music_root.clone());
+            Arc::new(crate::covers::ScanSource(scan)) as Arc<dyn crate::covers::AlbumSource>
+        },
+        |l| l.0,
+    );
+    let covers = crate::covers::Covers::start(crate::covers::CoversConfig {
+        music_root: cfg.music_root.clone(),
+        state_dir: cfg.state_dir.clone(),
+        library,
+        http: crate::net::Fetcher::new(cfg.covers_connect_to),
+        urls: cfg.cover_urls.clone(),
+        online: cfg.cover_sources,
+        secrets: cfg.secrets.clone(),
+        activity: cfg.player.clone(),
+    });
     let state = AppState {
         room,
+        covers,
         cfg: Arc::new(cfg),
         assets,
         started: tokio::time::Instant::now(),
@@ -184,6 +230,7 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
                 .layer(DefaultBodyLimit::max(super::radio_api::MAX_BODY_BYTES)),
         )
         .route("/api/radio/logo/{id}", get(super::radio_api::logo))
+        .merge(super::covers_api::routes())
         .fallback(get(static_handler))
         // Inside the host guard, so a 408 carries the security headers too.
         .layer(axum::middleware::from_fn_with_state(
