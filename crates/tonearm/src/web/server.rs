@@ -85,6 +85,8 @@ pub struct WebConfig {
     pub logo_connect_to: Option<SocketAddr>,
     /// The player engine (M1); `None` in tests that do not need one.
     pub player: Option<crate::engine::Handle>,
+    /// The music library (M2); `None` in tests that do not need one.
+    pub library: Option<crate::library::Handle>,
     /// Settings changed from the interface (and the room link that follows them).
     pub settings: Arc<Settings>,
 }
@@ -102,6 +104,7 @@ impl Default for WebConfig {
             state_dir: None,
             logo_connect_to: None,
             player: None,
+            library: None,
             settings: Settings::in_memory(Values::new()),
         }
     }
@@ -125,6 +128,7 @@ impl WebConfig {
             state_dir: Some(cfg.storage.state_dir.clone()),
             logo_connect_to: None,
             player: None,
+            library: None,
             settings,
         })
     }
@@ -184,6 +188,13 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
                 .layer(DefaultBodyLimit::max(super::radio_api::MAX_BODY_BYTES)),
         )
         .route("/api/radio/logo/{id}", get(super::radio_api::logo))
+        .route("/api/library/index/{hash}", get(super::library_api::index))
+        .route("/api/library/album/{id}", get(super::library_api::album))
+        .route("/api/library/search", get(super::library_api::search))
+        .route(
+            "/api/cover/{album}/{size}/{v}",
+            get(super::library_api::cover),
+        )
         .fallback(get(static_handler))
         // Inside the host guard, so a 408 carries the security headers too.
         .layer(axum::middleware::from_fn_with_state(
