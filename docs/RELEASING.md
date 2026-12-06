@@ -24,16 +24,16 @@ PR. Merging it into `main` tags the release and builds it. The maintainer then a
 
 2. **Merge the PR** once CI is green. CI's *One version everywhere* job
    (`scripts/check-version.sh`) fails a bump that misses a file or the CHANGELOG section.
-   The *Release dry run* workflow also runs on this PR (it touches `Cargo.toml`).
+   CI's *Release dry run* job also runs on this PR (it touches `Cargo.toml`).
 
-3. **Approve the release.** On the merge, `release-tag.yml` waits (up to 45 minutes) for the
-   *CI passed* check of CI's run on that commit, refuses to tag it when CI failed, then tags
+3. **Approve the release.** On the merge, CI's *Tag and start the release* job runs only once
+   every CI job on that commit passed (it needs *CI passed*), then tags
    the merge commit `vX.Y.Z` and starts `release.yml` on that tag. It builds, then stops at **Sign release files** and
    waits for the `release` environment approval. Open the run under **Actions, Release**,
    check the tag and the build, and click **Review deployments, Approve**. The files are
    then signed, checked against `deploy/minisign.pub`, and published.
 
-`release-tag.yml` tags *any* push to `main` that changes `Cargo.toml` to a new version, so
+CI's release-tag job tags *any* push to `main` that changes `Cargo.toml` to a new version, so
 the gate against an unreviewed or broken commit is the PR review, the CI check above, and your
 approval of the `release` environment. Before approving, confirm that the tag points at the
 commit you meant and that CI is green on it (the build in the same run is not a substitute for
@@ -57,7 +57,7 @@ sha256sum -c SHA256SUMS
 
 ## The dry run
 
-`release-dry-run.yml` runs on pull requests that touch the release files and on demand
+`release-dry-run.yml` runs as a job of CI on pull requests that touch the release files, and on demand
 (**Actions, Release dry run, Run workflow**). It needs no secrets and publishes nothing:
 
 1. builds exactly what `release.yml` builds (both call `build-release.yml`);
@@ -97,7 +97,7 @@ Locally (needs `minisign`): `make release-dry-run`.
   only. Only the `sign` job reads them; it runs no third-party build code and has a read-only
   token. Merging a PR is not enough to sign anything.
 - **Tag, then dispatch.** A tag created with `GITHUB_TOKEN` does not start other workflows,
-  but `workflow_dispatch` does, so `release-tag.yml` starts `release.yml` on the new tag.
+  but `workflow_dispatch` does, so CI's release-tag job starts `release.yml` on the new tag.
 - **Least privilege.** Build jobs have a read-only token and no cache; only `publish` can
   write the release. Every action is pinned by commit SHA; no workflow uses
   `pull_request_target`.

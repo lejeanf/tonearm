@@ -1,6 +1,6 @@
 name: Release
 
-# Normally started by release-tag.yml (workflow_dispatch on the tag it just created, after a
+# Normally started by the release-tag job of ci.yml (workflow_dispatch on the tag it just created, after a
 # version bump is merged into main); a tag pushed by hand still works. A manual run on a
 # branch builds and checks, but signs and publishes nothing. See docs/RELEASING.md.
 on:
