@@ -5,6 +5,8 @@
 //! M0 only carries the handshake and health; the room (Monitors and Headphones) and the
 //! settings come next, then the player and the library.
 
+pub mod validate;
+
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};

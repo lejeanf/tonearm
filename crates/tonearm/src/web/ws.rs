@@ -153,27 +153,40 @@ fn classify(text: &str) -> Action {
     }
 }
 
-/// Runs a room or settings command to its real outcome.
-async fn run_command(app: &AppState, admin: bool, id: u32, cmd: Command) -> Ack {
-    let result = match cmd {
-        Command::Ping => Ok(()),
-        Command::RoomSet { channel, db } => app.room.command(RoomCmd::Set { channel, db }).await,
-        Command::RoomPower { channel, on } => {
-            app.room.command(RoomCmd::Power { channel, on }).await
-        }
-        Command::RoomReturnLevel { channel, db } => {
-            app.room.command(RoomCmd::ReturnLevel { channel, db }).await
-        }
+/// Where a command's outcome comes from.
+enum Outcome {
+    /// Already known (settings, and anything refused up front).
+    Now(Result<(), String>),
+    /// Will arrive from the room link.
+    Later(crate::room::Outcome),
+}
+
+/// Starts a room or settings command. This must not await: commands are queued in the order
+/// they arrived (a knob drag ends on its last value), and only the wait for the outcome runs
+/// on its own task.
+fn start_command(app: &AppState, admin: bool, cmd: Command) -> Outcome {
+    let room = |cmd| match app.room.submit(cmd) {
+        Ok(pending) => Outcome::Later(pending),
+        Err(e) => Outcome::Now(Err(e)),
+    };
+    match cmd {
+        Command::Ping => Outcome::Now(Ok(())),
+        Command::RoomSet { channel, db } => room(RoomCmd::Set { channel, db }),
+        Command::RoomPower { channel, on } => room(RoomCmd::Power { channel, on }),
+        Command::RoomReturnLevel { channel, db } => room(RoomCmd::ReturnLevel { channel, db }),
         Command::SetSetting { key, value } => {
             // Room commands stay open, like the room controller's own; settings need a paired
             // device whenever the admin token is on.
-            if app.cfg.admin_token.is_some() && !admin {
+            Outcome::Now(if app.cfg.admin_token.is_some() && !admin {
                 Err(NOT_PAIRED.to_owned())
             } else {
                 app.cfg.settings.set(&key, &value)
-            }
+            })
         }
-    };
+    }
+}
+
+fn ack_of(id: u32, result: Result<(), String>) -> Ack {
     Ack {
         id,
         error: result.err(),
@@ -257,12 +270,23 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
                                 }
                                 continue;
                             };
-                            let (app, ack_tx) = (app.clone(), ack_tx.clone());
-                            tokio::spawn(async move {
-                                let ack = run_command(&app, admin, id, cmd).await;
-                                let _ = ack_tx.send(ack).await;
-                                drop(permit);
-                            });
+                            match start_command(&app, admin, cmd) {
+                                Outcome::Now(result) => {
+                                    drop(permit);
+                                    let ack = ServerMsg::Ack(ack_of(id, result));
+                                    if send_server(&mut socket, &ack).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                Outcome::Later(pending) => {
+                                    let ack_tx = ack_tx.clone();
+                                    tokio::spawn(async move {
+                                        let ack = ack_of(id, pending.wait().await);
+                                        let _ = ack_tx.send(ack).await;
+                                        drop(permit);
+                                    });
+                                }
+                            }
                         }
                     },
                     Message::Close(_) => break,
