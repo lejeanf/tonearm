@@ -2,7 +2,8 @@
 //!
 //! On connect the server sends `Welcome`, then a `Snapshot` of the player and the patches that
 //! follow (a `Hello` asks for a fresh snapshot), then the room and the settings; the room and
-//! the settings are sent again whenever they change. Each `ClientMsg::Command` is answered
+//! the settings are sent again whenever they change. The cover finder's status follows them
+//! and is sent on every change; cover search results are pushed as they arrive. Each `ClientMsg::Command` is answered
 //! with an `Ack` carrying the command's id; playback commands go to the engine, room and
 //! settings commands to the room link, library commands (M2) to the library, which plays through
 //! the engine. The library's status follows the settings and is sent again on every change. A frame that cannot be parsed gets an `Ack` with an `error` (id
@@ -416,6 +417,8 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
     radio_changes.borrow_and_update();
     let mut room = app.room.subscribe();
     let mut settings = app.cfg.settings.subscribe();
+    let mut cover_status = app.covers.subscribe_status();
+    let mut cover_searches = app.covers.subscribe_searches();
     // The current room and settings come right after the greeting; marking them seen first
     // means the next change (and only it) wakes the loop.
     let first = [
@@ -423,6 +426,7 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
         ServerMsg::Settings(SettingsMsg {
             values: settings.borrow_and_update().clone(),
         }),
+        ServerMsg::CoverStatus(cover_status.borrow_and_update().clone()),
     ];
     for msg in &first {
         if send_server(&mut socket, msg).await.is_err() {
@@ -551,6 +555,26 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
                     break;
                 }
                 let msg = ServerMsg::Room(room.borrow_and_update().clone());
+                if send_server(&mut socket, &msg).await.is_err() {
+                    break;
+                }
+            }
+            changed = cover_status.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                let msg = ServerMsg::CoverStatus(cover_status.borrow_and_update().clone());
+                if send_server(&mut socket, &msg).await.is_err() {
+                    break;
+                }
+            }
+            found = cover_searches.recv() => {
+                let msg = match found {
+                    Ok(search) => ServerMsg::CoverSearch(search),
+                    // Missed results are in the next update of the same search.
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                };
                 if send_server(&mut socket, &msg).await.is_err() {
                     break;
                 }

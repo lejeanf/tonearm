@@ -3,7 +3,8 @@
 # Copy to /etc/tonearm/config.toml (or pass --config <path>, or set TONEARM_CONFIG).
 # Every key is optional: the values below are the defaults. Environment variables override
 # the file: TONEARM_BIND, TONEARM_ALLOWED_HOSTS (comma separated), TONEARM_STATE_DIR,
-# TONEARM_TRUSTED_PROXIES, TONEARM_LOG_LEVEL, TONEARM_ADMIN_TOKEN (true/false), TONEARM_CUEMIX_URL. RUST_LOG overrides the log level.
+# TONEARM_TRUSTED_PROXIES, TONEARM_LOG_LEVEL, TONEARM_ADMIN_TOKEN (true/false), TONEARM_CUEMIX_URL, TONEARM_MUSIC_ROOT,
+# TONEARM_COVER_SOURCES (true/false). RUST_LOG overrides the log level.
 # Secrets (API keys, passwords) do not belong here: they live in <state_dir>/secrets.json or
 # in systemd credentials (LoadCredential=).
 
@@ -60,5 +61,11 @@ socket = "/run/tonearm-mpd/socket"
 # album pictures next to the files (cover/folder/front .jpg/.png/.webp); if it cannot see this
 # folder, pictures come through MPD (cover.* files and embedded art).
 [library]
-# Root of the music files, as the server sees it (the same folder as MPD's music_directory).
+# Root of the music files, as the server sees it (the same folder as MPD's music_directory;
+# also TONEARM_MUSIC_ROOT). The cover finder writes cover.jpg into album folders under it, and
+# never anywhere else.
 music_root = "/srv/music"
+# The cover finder asks MusicBrainz / Cover Art Archive, Deezer and iTunes (and fanart.tv,
+# Discogs, Last.fm when a key is set). false: no online lookups, uploads only. Also
+# TONEARM_COVER_SOURCES.
+cover_sources = true

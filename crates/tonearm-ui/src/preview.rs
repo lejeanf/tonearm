@@ -30,7 +30,6 @@ pub struct Album {
     pub id: u32,
     pub artist: u32,
     pub title: String,
-    pub cover: CoverState,
 }
 
 pub struct Library {
@@ -103,19 +102,10 @@ pub fn library() -> &'static Library {
         for (i, _) in ARTISTS.iter().enumerate() {
             for j in 0..1 + (i * 7) % 5 {
                 let k = albums.len();
-                // Exactly 12 missing, 4 low-res, 2 wanted and 2 "no cover exists" out of 120.
-                let cover = match (k % 10, k % 30, k % 60) {
-                    (3, _, _) => CoverState::Missing,
-                    (_, 7, _) => CoverState::LowRes,
-                    (_, _, 11) => CoverState::Wanted,
-                    (_, _, 25) => CoverState::NoCover,
-                    _ => CoverState::Ok,
-                };
                 albums.push(Album {
                     id: k as u32,
                     artist: i as u32,
                     title: format!("{} {}", ADJ[(k * 7 + j * 3) % 12], NOUN[(k * 5 + i) % 12]),
-                    cover,
                 });
             }
         }
@@ -1203,11 +1193,6 @@ mod tests {
         let lib = library();
         assert_eq!(lib.artists.len(), 40);
         assert_eq!(lib.albums.len(), 120);
-        let count = |s| lib.albums.iter().filter(|a| a.cover == s).count();
-        assert_eq!(count(CoverState::Missing), 12);
-        assert_eq!(count(CoverState::LowRes), 4);
-        assert_eq!(count(CoverState::Wanted), 2);
-        assert_eq!(count(CoverState::NoCover), 2);
         // Ids are indices, which `artist()` / `album()` rely on.
         assert!(
             lib.albums

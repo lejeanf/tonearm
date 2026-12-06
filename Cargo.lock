@@ -2278,6 +2278,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "image",
+ "libc",
  "rmpv",
  "rustls",
  "serde",
@@ -2308,6 +2309,7 @@ version = "0.0.0"
 dependencies = [
  "js-sys",
  "leptos",
+ "serde",
  "serde_json",
  "tonearm-proto",
  "wasm-bindgen",

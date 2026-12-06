@@ -7,6 +7,7 @@
   "engines": { "node": ">=22" },
   "scripts": {
     "budgets": "playwright test budgets.spec.ts",
+    "covers": "playwright test covers.spec.ts",
     "icons": "node scripts/gen-icons.mjs"
   },
   "devDependencies": {

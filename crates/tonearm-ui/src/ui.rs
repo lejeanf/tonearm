@@ -41,8 +41,6 @@ pub struct Store {
     pub requested: RwSignal<u32>,
     /// Albums requested one by one from the album picker, shown in "In progress".
     pub jobs: RwSignal<Vec<String>>,
-    /// Albums whose cover was chosen in the finder this session (they count as having one).
-    pub fixed: RwSignal<Vec<u32>>,
     /// Music root folder, last scan text and whether a (fake) scan is running.
     pub root: RwSignal<String>,
     pub toast: RwSignal<Option<String>>,
@@ -70,19 +68,9 @@ impl Store {
             playlists: RwSignal::new(playlists),
             requested: RwSignal::new(0),
             jobs: RwSignal::new(Vec::new()),
-            fixed: RwSignal::new(Vec::new()),
             root: RwSignal::new("/srv/music".to_owned()),
             toast: RwSignal::new(None),
             toast_undo: RwSignal::new(None),
-        }
-    }
-
-    /// Cover state of an album, taking covers chosen this session into account.
-    pub fn cover_of(&self, id: u32, base: CoverState) -> CoverState {
-        if self.fixed.with(|f| f.contains(&id)) {
-            CoverState::Ok
-        } else {
-            base
         }
     }
 
@@ -272,35 +260,6 @@ pub fn Logo(src: String, loaded: RwSignal<bool>) -> impl IntoView {
             on:error=move |_| loaded.set(false)
         />
     }
-}
-
-/// The "Find cover" / "Replace cover" overlay button for a cover placeholder. It shows on hover
-/// and focus (and always on touch screens, see the CSS); `label` adds the text for big covers.
-pub fn cover_fix(
-    id: u32,
-    title: &str,
-    state: CoverState,
-    finder: RwSignal<Option<u32>>,
-    label: bool,
-) -> Option<impl IntoView + use<>> {
-    let verb = match state {
-        CoverState::Missing | CoverState::Wanted => "Find cover",
-        CoverState::LowRes => "Replace cover",
-        _ => return None,
-    };
-    let aria = format!("{verb} for {title}");
-    Some(view! {
-        <button
-            class=if label { "cvfix lab" } else { "cvfix" }
-            type="button"
-            aria-label=aria
-            title=verb
-            on:click=move |_| finder.set(Some(id))
-        >
-            <Ic n="image-plus"/>
-            {label.then(|| view! { <span>{verb}</span> })}
-        </button>
-    })
 }
 
 /// Initials on a colour derived from the name.

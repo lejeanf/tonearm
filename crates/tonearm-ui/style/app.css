@@ -127,7 +127,8 @@ a.chip{margin:4px 0 12px}
 .big-cv{flex:none;width:140px}
 .confirm{margin:12px 0;padding:12px;border:1px solid var(--accent);border-radius:12px}
 .confirm p{margin:0 0 8px}
-.crop{display:block;width:160px;height:160px;margin:8px 0;border-radius:8px;object-fit:cover}
+.cropbox{width:160px;height:160px;margin:8px 0;overflow:hidden;border-radius:8px}
+.crop{display:block;width:100%;height:100%;object-fit:cover}
 @media (min-width:560px){.grid{grid-template-columns:repeat(3,1fr)}.big-cv{width:180px}}
 @media (min-width:900px){.grid{grid-template-columns:repeat(5,1fr)}.cand{grid-template-columns:repeat(3,1fr)}.big-cv{width:200px}}
 
@@ -364,12 +365,6 @@ button.sw{padding:0;border:0;flex:none;cursor:pointer}
 
 /* find / replace cover overlay on cover placeholders */
 .hcv,.tilebox{position:relative}
-.cvfix{position:absolute;top:6px;right:6px;display:grid;place-items:center;width:40px;height:40px;padding:0;border:0;border-radius:50%;background:#000c;color:#fff;cursor:pointer;opacity:0;transition:opacity .15s}
-.cvfix .ic{width:20px;height:20px}
-.cvfix.lab{top:50%;right:auto;left:50%;display:flex;align-items:center;gap:6px;width:auto;height:40px;padding:0 10px;border-radius:20px;transform:translate(-50%,-50%);font:inherit;font-size:.8125rem;font-weight:600;white-space:nowrap}
-.cvfix:focus-visible{opacity:1}
-@media (hover:hover){.hcv:hover .cvfix,.tilebox:hover .cvfix,.hcv:focus-within .cvfix,.tilebox:focus-within .cvfix{opacity:1}}
-@media (hover:none){.cvfix{opacity:1}.cvfix.lab{top:auto;left:auto;right:6px;bottom:6px;width:40px;padding:0;border-radius:50%;transform:none}.cvfix.lab span{display:none}}
 .cand .tile{position:relative}
 .cand .chk{position:absolute;top:6px;right:6px;background:#0008}
 .cand .chk.on{background:var(--accent)}

@@ -35,7 +35,11 @@ const P = budgets.profile;
 
 let target: Awaited<ReturnType<typeof startServer>>;
 test.beforeAll(async () => {
-  target = await startServer();
+  // One album without a cover for the Covers page; no online lookups.
+  target = await startServer({
+    music: ["Sample Artist/Sample Album/01 Track.flac"],
+    env: { TONEARM_COVER_SOURCES: "false" },
+  });
 });
 test.afterAll(async () => {
   await target?.stop();
@@ -311,10 +315,12 @@ test.describe("accessibility (axe-core)", () => {
   });
 
   test("no serious or critical violations with the cover finder open", async ({ page }) => {
+    test.skip(!target.hasServer, "the Covers page needs the server (TONEARM_BIN)");
     await page.goto(`${target.url}/#/music/covers`);
     await ready(page);
     await page.locator(".cover-tile").first().click();
     await expect(page.locator("dialog[open]")).toBeVisible();
+    await expect(page.getByText("Nothing found.")).toBeVisible();
     await axe(page);
   });
 
@@ -772,27 +778,7 @@ test.describe("music navigation (sample data)", () => {
     await expect(page.getByText("Paper Orchard · Aster Quill")).toBeVisible();
   });
 
-  test("covers: hover a missing cover, pick a candidate, confirm", async ({ page }) => {
-    await page.goto(`${target.url}/#/music/covers`);
-    await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
-    await expect(page.getByRole("heading", { name: /^12 missing/ })).toBeVisible();
-    const fix = page.getByRole("button", { name: /^Find cover for/ }).first();
-    await page.locator(".tilebox").first().hover();
-    await expect(fix).toBeVisible();
-    await fix.click();
-    const radios = page.getByRole("radio");
-    await expect(radios).toHaveCount(6);
-    await expect(page.getByRole("button", { name: "Use this cover" })).toBeDisabled();
-    await radios.first().click();
-    await expect(radios.first()).toHaveAttribute("aria-checked", "true");
-    await radios.first().press("ArrowRight");
-    await expect(radios.nth(1)).toHaveAttribute("aria-checked", "true");
-    await expect(page.getByRole("button", { name: "Not here?" })).toHaveAttribute("aria-expanded", "false");
-    await page.getByRole("button", { name: "Use this cover" }).click();
-    await page.getByRole("button", { name: "Write cover.jpg" }).click();
-    await expect(page.getByRole("button", { name: "Undo" })).toBeVisible();
-    await expect(page.getByRole("heading", { name: /^11 missing/ })).toBeVisible();
-  });
+  // The cover finder (search, upload, write, undo) is covered by covers.spec.ts.
 
   test("library: choose a root folder in the browser, confirm", async ({ page }) => {
     await page.goto(`${target.url}/#/settings/library`);

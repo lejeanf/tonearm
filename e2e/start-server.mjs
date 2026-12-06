@@ -15,11 +15,15 @@
 //                 40,000 tracks, the size the budgets are set for), `demo` or `ALBUMSxTRACKS`.
 //   E2E_CUEMIX_URL  optional: a running cuemix-web (http://host:port) the server connects to
 //                 (room.spec.ts runs its live tests only when it is set).
+//   startServer({ music: ["Artist/Album/01.flac", ...], env: {...}, library }): a temporary
+//                 music root (TONEARM_MUSIC_ROOT) with these empty files, extra TONEARM_*
+//                 settings, and the fake MPD's library (overrides TONEARM_LIBRARY).
+//                 The returned `musicFile(rel)` says whether a file exists under that root.
 //   TONEARM_DIST  used when TONEARM_BIN is not set: serve this built interface
 //                 (crates/tonearm-ui/dist) with static-server.mjs instead. There is no
 //                 /ws in that mode, so the connection tests are skipped.
-import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -61,7 +65,15 @@ async function waitPlayer(url) {
   throw new Error("the server did not reach the fake MPD in 10 s");
 }
 
-export async function startServer() {
+/** A new private directory inside the WSL distro (`mktemp -d`: unpredictable name, mode 0700). */
+function wslTempDir(distro, prefix) {
+  const r = spawnSync("wsl", ["-d", distro, "--", "mktemp", "-d", `/tmp/${prefix}.XXXXXXXXXX`], { encoding: "utf8" });
+  const dir = (r.stdout ?? "").trim();
+  if (r.status !== 0 || !dir.startsWith("/tmp/")) throw new Error(`mktemp -d failed in WSL: ${r.stderr ?? ""}`);
+  return dir;
+}
+
+export async function startServer({ music = [], env = {}, library } = {}) {
   const bin = process.env.TONEARM_BIN;
   if (!bin) {
     const dist = path.resolve(here, process.env.TONEARM_DIST ?? "../crates/tonearm-ui/dist");
@@ -75,19 +87,41 @@ export async function startServer() {
 
   const port = await freePort();
   const wsl = process.env.TONEARM_WSL;
-  const stateDir = wsl ? `/tmp/tonearm-e2e-${port}` : mkdtempSync(path.join(os.tmpdir(), "tonearm-e2e-"));
+  const stateDir = wsl ? wslTempDir(wsl, "tonearm-e2e") : mkdtempSync(path.join(os.tmpdir(), "tonearm-e2e-"));
   const cfg = {
     TONEARM_BIND: `127.0.0.1:${port}`,
     TONEARM_STATE_DIR: stateDir,
     TONEARM_LOG_LEVEL: "warn",
     ...(process.env.E2E_CUEMIX_URL ? { TONEARM_CUEMIX_URL: process.env.E2E_CUEMIX_URL } : {}),
+    ...env,
   };
+  let musicRoot = null;
+  if (music.length > 0) {
+    musicRoot = wsl ? wslTempDir(wsl, "tonearm-e2e-music") : mkdtempSync(path.join(os.tmpdir(), "tonearm-e2e-music-"));
+    for (const rel of music) {
+      if (wsl) {
+        const file = path.posix.join(musicRoot, rel);
+        spawnSync("wsl", ["-d", wsl, "--", "mkdir", "-p", path.posix.dirname(file)]);
+        spawnSync("wsl", ["-d", wsl, "--", "touch", file]);
+      } else {
+        const file = path.join(musicRoot, rel);
+        mkdirSync(path.dirname(file), { recursive: true });
+        writeFileSync(file, "");
+      }
+    }
+    cfg.TONEARM_MUSIC_ROOT = musicRoot;
+  }
+  const musicFile = (rel) =>
+    wsl
+      ? spawnSync("wsl", ["-d", wsl, "--", "test", "-f", path.posix.join(musicRoot, rel)]).status === 0
+      : existsSync(path.join(musicRoot, rel));
   const fake = process.env.TONEARM_FAKE_MPD;
-  const sock = wsl ? `/tmp/tonearm-e2e-${port}.sock` : path.join(os.tmpdir(), `tonearm-e2e-${port}.sock`);
+  // Inside the private state directory, so no other user can take the name first.
+  const sock = wsl ? path.posix.join(stateDir, "mpd.sock") : path.join(stateDir, "mpd.sock");
   let mpd = null;
   const startMpd = () => {
     if (!fake) return;
-    const args = ["--socket", sock, "--preload", "8", "--library", process.env.TONEARM_LIBRARY ?? "scale"];
+    const args = ["--socket", sock, "--preload", "8", "--library", library ?? process.env.TONEARM_LIBRARY ?? "scale"];
     mpd = wsl ? spawn("wsl", ["-d", wsl, "--", fake, ...args], { stdio: "inherit" }) : spawn(fake, args, { stdio: "inherit" });
   };
   const stopMpd = async () => {
@@ -110,6 +144,7 @@ export async function startServer() {
     url,
     hasServer: true,
     hasPlayer: Boolean(fake),
+    musicFile,
     // Take the fake MPD away and bring a fresh one back (a restart of mpd).
     stopMpd,
     startMpd: async () => {
@@ -117,9 +152,17 @@ export async function startServer() {
       await waitPlayer(url);
     },
     stop: async () => {
+      // Wait for the server to be gone (2 s at most) so it is not writing into its state
+      // directory while that is removed.
+      const exited = child.exitCode !== null ? Promise.resolve() : new Promise((r) => child.once("exit", r));
       child.kill();
+      await Promise.race([exited, new Promise((r) => setTimeout(r, 2000))]);
       await stopMpd();
-      if (!wsl) rmSync(stateDir, { recursive: true, force: true });
+      for (const dir of [stateDir, musicRoot].filter(Boolean)) {
+        if (wsl) spawnSync("wsl", ["-d", wsl, "--", "rm", "-rf", "--", dir]);
+        // The server may still be closing files: retry instead of failing with ENOTEMPTY.
+        else rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      }
     },
   };
 }

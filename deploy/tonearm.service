@@ -35,8 +35,9 @@ RemoveIPC=yes
 UMask=0077
 
 # The file system is read-only except the state directory. The music root is the one extra
-# place Tonearm writes (cover.jpg, enforced in code as well): uncomment and adjust it when
-# the cover finder lands (M7). Reading the music share needs nothing here.
+# place Tonearm writes (cover.jpg, enforced in code as well): the installer's drop-in adds
+# ReadWritePaths for the share; without an installer, uncomment and adjust the line below.
+# Reading the music share needs nothing here.
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
