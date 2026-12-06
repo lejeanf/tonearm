@@ -209,6 +209,7 @@ fn Favourites() -> impl IntoView {
                                             </button>
                                             <button
                                                 class="ib del"
+                                                class:armed=move || sure.get() == Some(id)
                                                 type="button"
                                                 aria-label=format!("Remove {name} from favourites")
                                                 title="Remove"
