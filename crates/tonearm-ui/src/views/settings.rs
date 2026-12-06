@@ -18,7 +18,7 @@ fn summary(s: Section) -> &'static str {
         Section::RoomAudio => "Token set",
         Section::Requests => "Connected",
         Section::CoverSources => "3 sources",
-        Section::Radios => "Logos proxied",
+        Section::Radios => "myMPD import",
         Section::Devices => "3 devices",
         Section::Automations => "3 rules",
         Section::Activity => "",
@@ -305,7 +305,6 @@ fn CoverSources() -> impl IntoView {
 
 #[component]
 fn RadiosPage() -> impl IntoView {
-    let imported = RwSignal::new(false);
     view! {
         <Group title="Privacy">
             <Toggle
@@ -315,24 +314,7 @@ fn RadiosPage() -> impl IntoView {
             />
         </Group>
         <Group title="Import">
-            <div class="setrow">
-                <span class="grow">"Stations from myMPD"</span>
-                <button
-                    class="btn ghost"
-                    type="button"
-                    disabled=move || imported.get()
-                    on:click=move |_| imported.set(true)
-                >
-                    {move || {
-                        if imported.get() {
-                            view! { <Ic n="check"/>"Done" }.into_any()
-                        } else {
-                            "Import".into_any()
-                        }
-                    }}
-                </button>
-            </div>
-            {move || imported.get().then(|| view! { <p class="setrow muted" role="status">"14 stations imported."</p> })}
+            <super::radio_import::RadioImport/>
         </Group>
     }
 }
