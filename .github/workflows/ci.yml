@@ -187,6 +187,8 @@ jobs:
           shellcheck -x "${files[@]}"
       - name: SemVer comparison tests
         run: scripts/test-semver.sh
+      - name: Room address check of the installer
+        run: scripts/test-cuemix-url.sh
 
   version-check:
     name: One version everywhere

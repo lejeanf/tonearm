@@ -5,6 +5,8 @@
 //                 passed through TONEARM_* environment variables with a temp state dir.
 //   TONEARM_WSL   optional distro name: run the (Linux) binary through `wsl -d <distro>`,
 //                 for a Windows host that built the server in WSL.
+//   E2E_CUEMIX_URL  optional: a running cuemix-web (http://host:port) the server connects to
+//                 (room.spec.ts runs its live tests only when it is set).
 //   TONEARM_DIST  used when TONEARM_BIN is not set: serve this built interface
 //                 (crates/tonearm-ui/dist) with static-server.mjs instead. There is no
 //                 /ws in that mode, so the connection tests are skipped.
@@ -59,6 +61,7 @@ export async function startServer() {
     TONEARM_BIND: `127.0.0.1:${port}`,
     TONEARM_STATE_DIR: stateDir,
     TONEARM_LOG_LEVEL: "warn",
+    ...(process.env.E2E_CUEMIX_URL ? { TONEARM_CUEMIX_URL: process.env.E2E_CUEMIX_URL } : {}),
   };
   const child = wsl
     ? spawn("wsl", ["-d", wsl, "--", "env", ...Object.entries(cfg).map(([k, v]) => `${k}=${v}`), bin], { stdio: "inherit" })

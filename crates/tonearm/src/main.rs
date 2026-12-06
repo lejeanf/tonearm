@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail};
 use tonearm::assets;
 use tonearm::config::{self, Config};
 use tonearm::secrets::Secrets;
+use tonearm::settings::{self, Settings};
 use tonearm::web::admin::{self, AdminToken};
 use tonearm::web::server::{self, WebConfig};
 use tracing_subscriber::EnvFilter;
@@ -39,7 +40,7 @@ fn parse_args() -> Result<Args> {
                      --config: configuration file (default: $TONEARM_CONFIG, else {})\n\
                      --pair-link: print the admin pairing link ([web] admin_token = true) and exit\n\
                      Env: TONEARM_CONFIG, TONEARM_BIND, TONEARM_ALLOWED_HOSTS, TONEARM_TRUSTED_PROXIES,\n\
-                     TONEARM_STATE_DIR,\n\
+                     TONEARM_STATE_DIR, TONEARM_CUEMIX_URL,\n\
                      TONEARM_LOG_LEVEL, TONEARM_ADMIN_TOKEN, RUST_LOG",
                     config::DEFAULT_CONFIG_PATH
                 );
@@ -176,7 +177,16 @@ async fn main() -> Result<()> {
         .with_context(|| format!("cannot bind HTTP on {}", config.web.bind))?;
     tracing::info!(http = %config.web.bind, "tonearm {} running", env!("CARGO_PKG_VERSION"));
 
-    let web_cfg = WebConfig::from_config(&config, admin_token)?;
+    // Saved settings win over config.toml; the room address is the first of them.
+    let defaults = settings::Values::from([(
+        tonearm_proto::setting::ROOM_CUEMIX_URL.to_owned(),
+        config.room.cuemix_url.clone(),
+    )]);
+    let (saved_settings, warnings) = Settings::load(&config.storage.state_dir, defaults)?;
+    for w in warnings {
+        tracing::warn!("{w}");
+    }
+    let web_cfg = WebConfig::from_config(&config, admin_token, saved_settings)?;
     server::serve(listener, web_cfg, assets::embedded(), async {
         termination().await;
         tracing::info!("shutdown requested");
