@@ -5,6 +5,7 @@ mod app;
 mod now_playing;
 mod perf;
 mod preview;
+mod room;
 mod route;
 mod ui;
 mod views;
