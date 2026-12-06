@@ -54,16 +54,23 @@ test.describe("without a room", () => {
     await expect(page.getByRole("alert")).toContainText("http://");
     await expect(field).toHaveValue("");
 
+    // This machine itself is not a place to connect to.
+    await field.fill("http://127.0.0.1:8080");
+    await field.press("Enter");
+    await expect(page.getByRole("alert")).toContainText("isn't allowed");
+    await expect(field).toHaveValue("");
+
     // Valid but nobody answers: saved, and the status says why it is not connected.
-    await field.fill("http://127.0.0.1:1");
+    // A documentation address: nothing answers there.
+    await field.fill("http://192.0.2.1:9");
     await field.press("Enter");
     await expect(page.locator(".saved.show")).toBeVisible();
-    await expect(page.getByText(/Can't reach it/)).toBeVisible();
+    await expect(page.getByText(/Can't reach it/)).toBeVisible({ timeout: 15_000 });
     // The card is now there but disabled, with a status line.
     await page.goBack();
     await expect(page.getByRole("slider", { name: "Monitors" })).toHaveAttribute("aria-disabled", "true");
     await expect(page.getByText(/The room isn't reachable/)).toBeVisible();
-    await expect(page.getByRole("button", { name: /^Monitors (On|Off)$/ })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Monitors power" })).toBeDisabled();
 
     // Cleared again: back to the invitation.
     await page.getByRole("button", { name: "Advanced settings" }).click();
@@ -96,9 +103,9 @@ test.describe("with a live cuemix-web", () => {
     await expect(dial).toHaveAttribute("aria-valuenow", "-30");
 
     // Off fades out, On fades back to the level it had.
-    const onoff = page.getByRole("button", { name: /^Monitors (On|Off)$/ });
+    const onoff = page.getByRole("button", { name: "Monitors power" });
     await onoff.click();
-    await expect(onoff).toHaveAccessibleName("Monitors Off");
+    await expect(onoff).toHaveAttribute("aria-pressed", "false");
     await expect.poll(async () => (await summary()).main.on, { timeout: 10_000 }).toBe(false);
     // An off channel's dial sets the return level, not the live one.
     await dial.focus();
@@ -106,7 +113,7 @@ test.describe("with a live cuemix-web", () => {
     await expect.poll(async () => (await summary()).main.return_db).not.toBeNull();
     expect((await summary()).main.db).toBe(-100);
     await onoff.click();
-    await expect(onoff).toHaveAccessibleName("Monitors On");
+    await expect(onoff).toHaveAttribute("aria-pressed", "true");
     await expect.poll(async () => (await summary()).main.on, { timeout: 10_000 }).toBe(true);
     await expect.poll(async () => (await summary()).main.fading, { timeout: 10_000 }).toBeNull();
     await expect(dial).toHaveAttribute("aria-valuenow", /^-\d+$/);

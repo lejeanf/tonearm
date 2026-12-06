@@ -186,6 +186,12 @@ fn connect(conn: Conn) {
         for (_, done) in waiting {
             done(Err("The connection was lost".to_owned()));
         }
+        // Tonearm's own link is down, so the room cannot be driven either: disable its card
+        // (the server sends the real state again after the reconnect).
+        conn.room.update(|r| {
+            r.connected = false;
+            r.error = Some("Not connected to Tonearm".to_owned());
+        });
         conn.status.set(Status::Offline);
         schedule_retry(conn);
     });

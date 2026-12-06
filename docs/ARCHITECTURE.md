@@ -72,7 +72,14 @@ down, why.
 - **Outbound traffic** goes to the configured address only: no redirects are followed, every
   step has a time-out, responses are size-capped, and the address is validated before it is
   saved (`http://host[:port]`, no path, query or credentials; plain http only, there is no
-  TLS stack in the binary).
+  TLS stack in the binary). An address saved from the interface may not name this machine
+  (loopback, `localhost`), the unspecified address, link-local (169.254/16, fe80::/10) or
+  multicast space, checked on the literal and again on what a name resolves to, and the
+  server connects to the address it checked; private LAN ranges are allowed. Only the
+  operator's own address (`config.toml`, `TONEARM_CUEMIX_URL`) may be local. Clients are
+  only told "Can't reach it"; the detail goes to the journal, so a saved address cannot be
+  used to probe the network. Level and power writes are coalesced per channel (at most four
+  writes in flight), and a power change always follows the level writes of its channel.
 
 ### Settings store
 

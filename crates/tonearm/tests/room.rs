@@ -34,6 +34,8 @@ struct Fake {
     summary_requests: usize,
     /// Answer every command with this 400 error text instead of accepting it.
     refuse: Option<String>,
+    /// Answer every WebSocket command with an `error` event carrying this text.
+    ws_error: Option<String>,
     main_db: i32,
     phones_db: i32,
 }
@@ -143,7 +145,17 @@ async fn handle(
                 frame = ws.next() => match frame {
                     Some(Ok(Message::Text(t))) => {
                         if let Ok(v) = serde_json::from_str::<Value>(t.as_ref()) {
-                            state.lock().unwrap().ws_in.push(v);
+                            let err = {
+                                let mut s = state.lock().unwrap();
+                                s.ws_in.push(v);
+                                s.ws_error.clone()
+                            };
+                            if let Some(message) = err {
+                                let ev = json!({"event":"error","message":message}).to_string();
+                                if ws.send(Message::text(ev)).await.is_err() {
+                                    return;
+                                }
+                            }
                         }
                     }
                     Some(Ok(_)) => {}
@@ -575,5 +587,87 @@ async fn settings_need_a_paired_device_when_the_admin_token_is_on_but_the_room_s
         .call(json!({"cmd":"room_set","channel":"main","db":-3}))
         .await?;
     assert!(ack.get("error").is_none(), "{ack}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn levels_outside_the_range_are_refused_not_clamped() -> TestResult {
+    let fake = FakeCuemix::start().await;
+    let h = harness_with_room(&fake.url()).await?;
+    let mut c = Client::connect(&h).await?;
+    c.until(Client::connected).await?;
+    for cmd in [
+        json!({"cmd":"room_set","channel":"main","db":5}),
+        json!({"cmd":"room_set","channel":"main","db":-101}),
+        json!({"cmd":"room_return_level","channel":"main","db":1}),
+    ] {
+        let ack = c.call(cmd).await?;
+        assert!(
+            ack["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("-100 and 0")),
+            "{ack}"
+        );
+    }
+    assert!(fake.with(|f| f.posts.is_empty() && f.ws_in.is_empty()));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_refusal_of_the_return_level_reaches_the_ack() -> TestResult {
+    let fake = FakeCuemix::start().await;
+    let h = harness_with_room(&fake.url()).await?;
+    let mut c = Client::connect(&h).await?;
+    c.until(Client::connected).await?;
+    fake.with(|f| f.ws_error = Some("return level must be between -100 and 0 dB".into()));
+    let ack = c
+        .call(json!({"cmd":"room_return_level","channel":"main","db":-30}))
+        .await?;
+    assert!(
+        ack["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("return level must be")),
+        "{ack}"
+    );
+    fake.with(|f| f.ws_error = None);
+    let ack = c
+        .call(json!({"cmd":"room_return_level","channel":"main","db":-30}))
+        .await?;
+    assert!(ack.get("error").is_none(), "{ack}");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn power_toggles_are_coalesced_and_follow_the_level_writes() -> TestResult {
+    let fake = FakeCuemix::start().await;
+    let h = harness_with_room(&fake.url()).await?;
+    let mut c = Client::connect(&h).await?;
+    c.until(Client::connected).await?;
+    let mut ids = Vec::new();
+    ids.push(
+        c.send(json!({"cmd":"room_set","channel":"main","db":-40}))
+            .await?,
+    );
+    for i in 0..30 {
+        ids.push(
+            c.send(json!({"cmd":"room_power","channel":"main","on": i % 2 == 1}))
+                .await?,
+        );
+    }
+    c.until(|c| ids.iter().all(|id| c.acks.contains_key(&u64::from(*id))))
+        .await?;
+    assert!(
+        ids.iter()
+            .all(|id| c.acks[&u64::from(*id)].get("error").is_none())
+    );
+    let posts = fake.with(|f| f.posts.clone());
+    let powers: Vec<&Value> = posts.iter().filter(|p| p["cmd"] == "power").collect();
+    assert!(powers.len() <= 4, "{} power writes", powers.len());
+    // The level went out first, the last toggle (on = true) went out last.
+    assert_eq!(posts.first().map(|p| p["cmd"].clone()), Some(json!("set")));
+    assert_eq!(
+        posts.last(),
+        Some(&json!({"cmd":"power","channel":"main","on":true}))
+    );
     Ok(())
 }

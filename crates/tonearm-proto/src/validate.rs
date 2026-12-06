@@ -1,10 +1,58 @@
 //! Checks shared by the server (which enforces them) and the interface (which shows the
 //! reason before anything is sent).
 
-/// A room-controller address that is safe to connect to: `http://host[:port]`, and nothing
+/// The address a user may save from the interface: [`cuemix_url_syntax`], and the host must
+/// not be this machine itself or a link-local or multicast address (a saved address makes the
+/// server connect there, so it must not probe its own services). Private LAN ranges are fine:
+/// that is where the room controller lives.
+pub fn cuemix_url(raw: &str) -> Result<String, &'static str> {
+    let url = cuemix_url_syntax(raw)?;
+    let rest = url.strip_prefix("http://").unwrap_or_default();
+    let host = split_host_port(rest).map(|(h, _)| h).unwrap_or_default();
+    if host_is_forbidden(host) {
+        return Err("That address isn't allowed: use your server's address on the network");
+    }
+    Ok(url)
+}
+
+/// Loopback, unspecified, link-local, multicast and broadcast addresses (an IPv4 address
+/// inside an IPv6 one counts as that IPv4 address).
+pub fn is_forbidden_ip(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(v4) => {
+            v4.is_loopback()
+                || v4.is_unspecified()
+                || v4.is_link_local()
+                || v4.is_multicast()
+                || v4.is_broadcast()
+        }
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => is_forbidden_ip(IpAddr::V4(v4)),
+            None => {
+                v6.is_loopback()
+                    || v6.is_unspecified()
+                    || v6.is_multicast()
+                    || (v6.segments()[0] & 0xffc0) == 0xfe80
+            }
+        },
+    }
+}
+
+/// [`is_forbidden_ip`] for a host as written in an address (`192.0.2.9`, `[::1]`, a name);
+/// `localhost` and `*.localhost` count too. Other names are checked after they resolve.
+pub fn host_is_forbidden(host: &str) -> bool {
+    let h = host.trim_start_matches('[').trim_end_matches(']');
+    if h.eq_ignore_ascii_case("localhost") || h.to_ascii_lowercase().ends_with(".localhost") {
+        return true;
+    }
+    h.parse::<std::net::IpAddr>().is_ok_and(is_forbidden_ip)
+}
+
+/// A room-controller address that is well formed: `http://host[:port]`, and nothing
 /// else (no path, query, fragment or credentials). Returned normalised (lower case, no
 /// trailing slash). The empty string means "none" and is valid.
-pub fn cuemix_url(raw: &str) -> Result<String, &'static str> {
+pub fn cuemix_url_syntax(raw: &str) -> Result<String, &'static str> {
     let v = raw.trim();
     if v.is_empty() {
         return Ok(String::new());
@@ -93,7 +141,7 @@ mod tests {
             ("http://[::1]:8080", "http://[::1]:8080"),
             (" http://192.0.2.9 ", "http://192.0.2.9"),
         ] {
-            assert_eq!(cuemix_url(given).as_deref(), Ok(want), "{given:?}");
+            assert_eq!(cuemix_url_syntax(given).as_deref(), Ok(want), "{given:?}");
         }
         for bad in [
             "192.0.2.9",
@@ -117,7 +165,43 @@ mod tests {
             "http://host\u{0}",
             "http://ho\u{202e}st",
         ] {
-            assert!(cuemix_url(bad).is_err(), "{bad:?}");
+            assert!(cuemix_url_syntax(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn what_users_save_may_not_point_at_this_machine_or_link_local_space() {
+        for ok in [
+            "http://192.0.2.9:8080",
+            "http://10.1.2.3",
+            "http://172.16.0.5:80",
+            "http://192.168.1.9",
+            "http://cuemix.example.lan",
+            "http://[fd00::1]:8080",
+            "",
+        ] {
+            assert!(cuemix_url(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "http://127.0.0.1",
+            "http://127.9.9.9:80",
+            "http://localhost:8080",
+            "http://app.localhost",
+            "http://0.0.0.0",
+            "http://169.254.169.254",
+            "http://224.0.0.1",
+            "http://255.255.255.255",
+            "http://[::1]:80",
+            "http://[::]",
+            "http://[fe80::1]",
+            "http://[febf::1]",
+            "http://[ff02::1]",
+            "http://[::ffff:127.0.0.1]",
+            "http://[::ffff:169.254.1.1]",
+        ] {
+            assert!(cuemix_url(bad).is_err(), "{bad}");
+            // The syntax alone is fine: the operator's own config may name this machine.
+            assert!(cuemix_url_syntax(bad).is_ok(), "{bad}");
         }
     }
 }
