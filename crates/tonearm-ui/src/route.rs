@@ -1,0 +1,399 @@
+//! Hash routing. A hash signal instead of `leptos_router`: the routes are few and flat,
+//! and hash URLs work without the server having to fall back to `index.html`.
+//! Ids in the Music routes are plain numbers (library ids; sample data until M2).
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tab {
+    Radios,
+    Music,
+    Settings,
+}
+
+impl Tab {
+    pub const ALL: [Tab; 3] = [Tab::Radios, Tab::Music, Tab::Settings];
+
+    pub fn href(self) -> &'static str {
+        match self {
+            Tab::Radios => "#/radios",
+            Tab::Music => "#/music",
+            Tab::Settings => "#/settings",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Tab::Radios => "Radios",
+            Tab::Music => "Music",
+            Tab::Settings => "Settings",
+        }
+    }
+
+    /// Id of the `<symbol>` in the `index.html` sprite.
+    pub fn icon(self) -> &'static str {
+        match self {
+            Tab::Radios => "#i-radio",
+            Tab::Music => "#i-disc",
+            Tab::Settings => "#i-settings",
+        }
+    }
+}
+
+/// The Advanced pages under Settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Section {
+    Playback,
+    Library,
+    RoomAudio,
+    Requests,
+    CoverSources,
+    Radios,
+    Devices,
+    Automations,
+    Activity,
+    Updates,
+    Security,
+    About,
+}
+
+impl Section {
+    pub const ALL: [Section; 12] = [
+        Section::Playback,
+        Section::Library,
+        Section::RoomAudio,
+        Section::Requests,
+        Section::CoverSources,
+        Section::Radios,
+        Section::Devices,
+        Section::Automations,
+        Section::Activity,
+        Section::Updates,
+        Section::Security,
+        Section::About,
+    ];
+
+    pub fn slug(self) -> &'static str {
+        match self {
+            Section::Playback => "playback",
+            Section::Library => "library",
+            Section::RoomAudio => "room-audio",
+            Section::Requests => "requests",
+            Section::CoverSources => "cover-sources",
+            Section::Radios => "radios",
+            Section::Devices => "devices",
+            Section::Automations => "automations",
+            Section::Activity => "activity",
+            Section::Updates => "updates",
+            Section::Security => "security",
+            Section::About => "about",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Section::Playback => "Playback",
+            Section::Library => "Library",
+            Section::RoomAudio => "Room audio",
+            Section::Requests => "Requests (Lidarr)",
+            Section::CoverSources => "Cover sources",
+            Section::Radios => "Radios",
+            Section::Devices => "Devices",
+            Section::Automations => "Automations",
+            Section::Activity => "Activity log",
+            Section::Updates => "Updates",
+            Section::Security => "Security",
+            Section::About => "About",
+        }
+    }
+
+    /// Sprite symbol (without the `#i-` prefix).
+    pub fn icon(self) -> &'static str {
+        match self {
+            Section::Playback => "play",
+            Section::Library => "disc",
+            Section::RoomAudio => "volume",
+            Section::Requests => "download",
+            Section::CoverSources => "image",
+            Section::Radios => "radio",
+            Section::Devices => "plug",
+            Section::Automations => "zap",
+            Section::Activity => "list",
+            Section::Updates => "refresh",
+            Section::Security => "shield",
+            Section::About => "info",
+        }
+    }
+
+    fn from_slug(s: &str) -> Option<Section> {
+        Section::ALL.into_iter().find(|x| x.slug() == s)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Route {
+    Radios,
+    RadiosDiscover,
+    Player,
+    Queue,
+    Artists,
+    Artist(u32),
+    Album(u32),
+    Playlists,
+    Playlist(u32),
+    Requests,
+    /// Choose albums to request from catalogue entry `n`.
+    RequestArtist(u32),
+    Covers,
+    Settings,
+    Section(Section),
+    Device(u32),
+    Automation(u32),
+}
+
+impl Route {
+    /// Unknown or malformed hashes fall back to the nearest sensible page (the first tab
+    /// for gibberish, the section list for a bad id).
+    pub fn from_hash(hash: &str) -> Route {
+        let path = hash.trim_start_matches('#').trim_start_matches('/');
+        let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+        let id = |s: &str| s.parse::<u32>().ok();
+        match parts.as_slice() {
+            ["music"] | ["music", "artists"] => Route::Artists,
+            ["music", "artist", n] => id(n).map_or(Route::Artists, Route::Artist),
+            ["music", "album", n] => id(n).map_or(Route::Artists, Route::Album),
+            ["music", "playlists"] => Route::Playlists,
+            ["music", "playlist", n] => id(n).map_or(Route::Playlists, Route::Playlist),
+            ["music", "requests"] => Route::Requests,
+            ["music", "requests", "artist", n] => {
+                id(n).map_or(Route::Requests, Route::RequestArtist)
+            }
+            ["music", "covers"] => Route::Covers,
+            ["settings"] => Route::Settings,
+            ["settings", "devices", n] => id(n).map_or(Route::Settings, Route::Device),
+            ["settings", "automations", n] => id(n).map_or(Route::Settings, Route::Automation),
+            ["settings", s] => Section::from_slug(s).map_or(Route::Settings, Route::Section),
+            ["radios", "discover"] => Route::RadiosDiscover,
+            ["player"] => Route::Player,
+            ["queue"] => Route::Queue,
+            _ => Route::Radios,
+        }
+    }
+
+    pub fn href(self) -> String {
+        match self {
+            Route::Radios => "#/radios".into(),
+            Route::RadiosDiscover => "#/radios/discover".into(),
+            Route::Player => "#/player".into(),
+            Route::Queue => "#/queue".into(),
+            Route::Artists => "#/music/artists".into(),
+            Route::Artist(n) => format!("#/music/artist/{n}"),
+            Route::Album(n) => format!("#/music/album/{n}"),
+            Route::Playlists => "#/music/playlists".into(),
+            Route::Playlist(n) => format!("#/music/playlist/{n}"),
+            Route::Requests => "#/music/requests".into(),
+            Route::RequestArtist(n) => format!("#/music/requests/artist/{n}"),
+            Route::Covers => "#/music/covers".into(),
+            Route::Settings => "#/settings".into(),
+            Route::Section(s) => format!("#/settings/{}", s.slug()),
+            Route::Device(n) => format!("#/settings/devices/{n}"),
+            Route::Automation(n) => format!("#/settings/automations/{n}"),
+        }
+    }
+
+    pub fn tab(self) -> Tab {
+        match self {
+            Route::Radios | Route::RadiosDiscover => Tab::Radios,
+            Route::Settings | Route::Section(_) | Route::Device(_) | Route::Automation(_) => {
+                Tab::Settings
+            }
+            _ => Tab::Music,
+        }
+    }
+
+    /// Where Back goes when there is no in-app history (a deep link or a reload).
+    pub fn parent(self) -> Option<Route> {
+        match self {
+            Route::Artist(_) | Route::Album(_) | Route::Covers | Route::Queue => {
+                Some(Route::Artists)
+            }
+            Route::Playlist(_) => Some(Route::Playlists),
+            Route::RequestArtist(_) => Some(Route::Requests),
+            Route::Section(_) => Some(Route::Settings),
+            Route::Device(_) => Some(Route::Section(Section::Devices)),
+            Route::Automation(_) => Some(Route::Section(Section::Automations)),
+            _ => None,
+        }
+    }
+
+    /// Fixed titles; pages named after data (artist, album, playlist) are titled by the app.
+    pub fn label(self) -> &'static str {
+        match self {
+            Route::Radios | Route::RadiosDiscover => "Radios",
+            Route::Artists | Route::Playlists | Route::Requests => "Music",
+            Route::Artist(_) => "Artist",
+            Route::Album(_) => "Album",
+            Route::Playlist(_) => "Playlist",
+            Route::Player => "Now playing",
+            Route::Queue => "Queue",
+            Route::Covers => "Covers",
+            Route::RequestArtist(_) => "Choose albums",
+            Route::Settings => "Settings",
+            Route::Section(s) => s.label(),
+            Route::Device(_) => "Device",
+            Route::Automation(_) => "Automation",
+        }
+    }
+
+    /// Name of the page Back leads to, for the button text.
+    pub fn parent_label(self) -> &'static str {
+        match self {
+            Route::Artist(_) | Route::Album(_) | Route::Covers => "Artists",
+            Route::Queue => "Music",
+            Route::RequestArtist(_) => "Requests",
+            Route::Playlist(_) => "Playlists",
+            Route::Section(_) => "Settings",
+            Route::Device(_) => "Devices",
+            Route::Automation(_) => "Automations",
+            _ => "",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn all_routes() -> Vec<Route> {
+        let mut v = vec![
+            Route::Radios,
+            Route::Artists,
+            Route::Artist(7),
+            Route::Album(123),
+            Route::Playlists,
+            Route::Playlist(2),
+            Route::Requests,
+            Route::RequestArtist(2),
+            Route::Covers,
+            Route::Settings,
+            Route::Device(4),
+            Route::Automation(9),
+            Route::RadiosDiscover,
+            Route::Player,
+            Route::Queue,
+        ];
+        v.extend(Section::ALL.into_iter().map(Route::Section));
+        v
+    }
+
+    #[test]
+    fn tab_hashes_map_to_routes() {
+        assert_eq!(Route::from_hash(""), Route::Radios);
+        assert_eq!(Route::from_hash("#/radios"), Route::Radios);
+        assert_eq!(Route::from_hash("#/music"), Route::Artists);
+        assert_eq!(Route::from_hash("#/settings"), Route::Settings);
+        assert_eq!(Route::from_hash("#/nope"), Route::Radios);
+        assert_eq!(Route::from_hash("#/music/unknown"), Route::Radios);
+    }
+
+    #[test]
+    fn every_tab_round_trips_through_its_href() {
+        for tab in Tab::ALL {
+            assert_eq!(Route::from_hash(tab.href()).tab(), tab);
+        }
+    }
+
+    #[test]
+    fn every_route_round_trips_through_its_href() {
+        for r in all_routes() {
+            assert_eq!(Route::from_hash(&r.href()), r, "{r:?}");
+        }
+    }
+
+    #[test]
+    fn music_routes_parse() {
+        assert_eq!(Route::from_hash("#/music/artist/12"), Route::Artist(12));
+        assert_eq!(Route::from_hash("#/music/album/3"), Route::Album(3));
+        assert_eq!(Route::from_hash("#/music/playlist/0"), Route::Playlist(0));
+        assert_eq!(Route::from_hash("#/music/requests"), Route::Requests);
+        assert_eq!(
+            Route::from_hash("#/music/requests/artist/2"),
+            Route::RequestArtist(2)
+        );
+        assert_eq!(
+            Route::from_hash("#/music/requests/artist/x"),
+            Route::Requests
+        );
+        assert_eq!(Route::from_hash("#/music/covers/"), Route::Covers);
+    }
+
+    #[test]
+    fn bad_ids_fall_back_to_the_list() {
+        assert_eq!(Route::from_hash("#/music/artist/x"), Route::Artists);
+        assert_eq!(Route::from_hash("#/music/album/-1"), Route::Artists);
+        assert_eq!(Route::from_hash("#/music/playlist/zz"), Route::Playlists);
+    }
+
+    #[test]
+    fn unknown_settings_section_shows_the_settings_page() {
+        assert_eq!(Route::from_hash("#/settings/nope"), Route::Settings);
+        assert_eq!(
+            Route::from_hash("#/settings/room-audio"),
+            Route::Section(Section::RoomAudio)
+        );
+    }
+
+    #[test]
+    fn sub_pages_stay_on_their_tab_and_have_a_parent() {
+        assert_eq!(Route::Album(1).tab(), Tab::Music);
+        assert_eq!(Route::Section(Section::About).tab(), Tab::Settings);
+        assert_eq!(
+            Route::Section(Section::About).parent(),
+            Some(Route::Settings)
+        );
+        assert_eq!(Route::Playlist(1).parent(), Some(Route::Playlists));
+        assert_eq!(Route::Artists.parent(), None);
+        assert_eq!(Route::Settings.parent(), None);
+        for r in all_routes() {
+            assert_eq!(r.parent().is_some(), !r.parent_label().is_empty(), "{r:?}");
+        }
+    }
+
+    #[test]
+    fn device_and_automation_pages_belong_to_their_lists() {
+        assert_eq!(Route::from_hash("#/settings/devices/3"), Route::Device(3));
+        assert_eq!(
+            Route::Device(3).parent(),
+            Some(Route::Section(Section::Devices))
+        );
+        assert_eq!(
+            Route::from_hash("#/settings/automations/x"),
+            Route::Settings
+        );
+        assert_eq!(Route::Automation(1).tab(), Tab::Settings);
+    }
+
+    #[test]
+    fn radio_routes_parse() {
+        assert_eq!(Route::from_hash("#/radios"), Route::Radios);
+        assert_eq!(Route::from_hash("#/radios/discover"), Route::RadiosDiscover);
+        assert_eq!(Route::RadiosDiscover.tab(), Tab::Radios);
+        assert_eq!(Route::RadiosDiscover.parent(), None);
+    }
+
+    #[test]
+    fn player_and_queue_routes() {
+        assert_eq!(Route::from_hash("#/queue"), Route::Queue);
+        assert_eq!(Route::from_hash("#/player"), Route::Player);
+        assert_eq!(Route::Queue.parent(), Some(Route::Artists));
+        assert_eq!(Route::Player.parent(), None);
+        assert_eq!(Route::Queue.tab(), Tab::Music);
+    }
+
+    #[test]
+    fn section_slugs_are_unique() {
+        for (i, a) in Section::ALL.iter().enumerate() {
+            for b in &Section::ALL[i + 1..] {
+                assert_ne!(a.slug(), b.slug());
+            }
+        }
+    }
+}

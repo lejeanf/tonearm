@@ -1,0 +1,158 @@
+name: Release
+
+# Normally started by release-tag.yml (workflow_dispatch on the tag it just created, after a
+# version bump is merged into main); a tag pushed by hand still works. A manual run on a
+# branch builds and checks, but signs and publishes nothing. See docs/RELEASING.md.
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+# No token rights by default: each job gets only what it needs. The jobs that run third-party
+# build code (crate build scripts) can only read; writing the release happens in a job that
+# runs no such code.
+permissions: {}
+
+# One run per tag: a second run waits instead of racing the first to publish.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # Runs no third-party code: version checks with the repository's own script, and a refusal
+  # to publish a tag that already has a release.
+  preflight:
+    name: Check version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tag = Cargo.toml = Cargo.lock = CHANGELOG
+        id: version
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            version="$(scripts/check-version.sh "${GITHUB_REF_NAME}")"
+          else
+            version="$(scripts/check-version.sh)"
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+      - name: Refuse to release an existing tag twice
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            echo "::error::release ${GITHUB_REF_NAME} already exists: a published release is never rebuilt or re-signed."
+            exit 1
+          fi
+
+  build:
+    name: Build
+    needs: preflight
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-release.yml
+    with:
+      version: ${{ needs.preflight.outputs.version }}
+
+  # Signs every published file with the release key (minisign). The key and its password
+  # are secrets of the protected "release" environment (required reviewer): only this job,
+  # which runs no third-party build code and has a read-only token, can read them. Each
+  # signature's trusted comment names its file, and the result is checked against
+  # deploy/minisign.pub, the key the updater pins.
+  sign:
+    name: Sign release files
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            deploy/minisign.pub
+            scripts/sign-release.sh
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: release
+      - name: Install minisign
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq minisign
+      - name: The pinned public key is a real key
+        run: |
+          set -euo pipefail
+          key="$(sed -n '2p' deploy/minisign.pub | tr -d '[:space:]')"
+          if [[ ! "${key}" =~ ^RW[A-Za-z0-9+/]{54}$ ]]; then
+            echo "::error file=deploy/minisign.pub::deploy/minisign.pub is still the placeholder: generate the release key (docs/RELEASING.md)"
+            exit 1
+          fi
+      - name: Sign and verify
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${MINISIGN_SECRET_KEY}" || -z "${MINISIGN_PASSWORD}" ]]; then
+            echo "::error::the 'release' environment needs the MINISIGN_SECRET_KEY and MINISIGN_PASSWORD secrets (docs/RELEASING.md)"
+            exit 1
+          fi
+          umask 077
+          key="${RUNNER_TEMP}/minisign.key"
+          printf '%s\n' "${MINISIGN_SECRET_KEY}" > "${key}"
+          trap 'rm -f -- "${key}"' EXIT
+          scripts/sign-release.sh "${key}" deploy/minisign.pub release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signatures
+          path: release/*.minisig
+          if-no-files-found: error
+
+  publish:
+    name: GitHub Release
+    needs: [build, sign]
+    # A manual run (workflow_dispatch) builds and checks, but publishes nothing.
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signatures
+          path: release
+      - name: List files
+        run: ls -l release
+      # Checked again here: the approval can come hours after the preflight.
+      - name: Refuse to overwrite an existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            echo "::error::release ${GITHUB_REF_NAME} already exists: not overwriting it."
+            exit 1
+          fi
+      - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3
+        with:
+          # Explicit and non-overlapping (a glob like tonearm-v* would also match the .minisig);
+          # fail_on_unmatched_files makes a missing one an error. Names: scripts/package-release.sh.
+          files: |
+            release/tonearm-${{ github.ref_name }}-x86_64-unknown-linux-musl
+            release/tonearm-${{ github.ref_name }}-x86_64-unknown-linux-musl.minisig
+            release/SHA256SUMS
+            release/SHA256SUMS.minisig
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          prerelease: ${{ contains(github.ref_name, '-') }}

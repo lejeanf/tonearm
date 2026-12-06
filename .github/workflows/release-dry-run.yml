@@ -1,0 +1,79 @@
+name: Release dry run
+
+# Rehearses the whole release without secrets and without publishing: builds exactly what
+# release.yml builds (same reusable workflow), signs it with an ephemeral minisign key pair
+# generated in the job, verifies the signatures and checksums with the ephemeral public key
+# (and checks that a tampered file is rejected), and uploads the files as an artifact.
+# Runs on pull requests that touch the release machinery, and on demand.
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/release*.yml"
+      - ".github/workflows/build-release.yml"
+      - "scripts/*release*.sh"
+      - "scripts/check-version.sh"
+      - "deploy/minisign.pub"
+      - "Cargo.toml"
+      - "Cargo.lock"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-dry-run-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: version
+        run: echo "version=$(scripts/check-version.sh)" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build
+    needs: version
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-release.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+
+  sign:
+    name: Sign and verify with an ephemeral key
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: built
+      - name: Install minisign
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq minisign
+      - name: Re-package, sign, verify, tamper
+        run: |
+          set -euo pipefail
+          bin="$(ls built/tonearm-v*)"
+          # The binary goes through the same packaging and signing scripts as a release.
+          scripts/release-dry-run.sh "${bin}" dry-run
+          # The checksums of the build job's files and of the re-packaged ones must agree.
+          diff built/SHA256SUMS dry-run/SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-dry-run
+          path: dry-run
+          if-no-files-found: error
+          retention-days: 7

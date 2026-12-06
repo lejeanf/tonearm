@@ -1,0 +1,36 @@
+[workspace]
+resolver = "3"
+members = ["crates/tonearm", "crates/tonearm-proto", "crates/tonearm-ui"]
+default-members = ["crates/tonearm", "crates/tonearm-proto"]
+# Throw-away M0 measurement apps; never shipped.
+exclude = ["spikes"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/lejeanf/tonearm"
+
+[workspace.dependencies]
+tonearm-proto = { path = "crates/tonearm-proto" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+opt-level = 3
+panic = "abort"
+
+# The interface is built by trunk with `--release`; optimise WASM for size.
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = true
+
+# build.rs brotli-compresses the embedded interface; an unoptimised build
+# script makes that slow in debug builds.
+[profile.dev.build-override]
+opt-level = 3

@@ -1,0 +1,43 @@
+# Security policy
+
+## Reporting a vulnerability
+
+Please report it **privately** through GitHub: *Security* tab, *Report a vulnerability*
+(a private security advisory on this repository). Do not open a public issue for a
+vulnerability. Expect an acknowledgement within a few days; this is a small project
+maintained in spare time.
+
+Include the version (`/api/health` reports it), what you did and what happened.
+
+## Supported versions
+
+Tonearm has not been released yet. Once it has, the latest release is the supported one:
+fixes land there and are delivered through the signed updater.
+
+## Threat model
+
+Tonearm is built for a **trusted home network**. It is not meant to be exposed to the
+internet, and it has no user accounts. What it defends against:
+
+- other devices on the same network or web pages in a browser on that network
+  (host and origin checks, strict content security policy, request limits, an optional
+  admin token with a pairing link);
+- a compromised dependency or a malformed input reaching the file system (the server runs
+  as an unprivileged user in a systemd sandbox, and writes only where it is told to;
+  paths are canonicalised and image uploads are bounded and re-encoded);
+- server-side request forgery through pasted radio or cover URLs (http(s) only, local
+  addresses refused unless allowlisted, redirects checked at every hop);
+- tampered updates (release files are signed with minisign and checked against a pinned
+  public key and a SHA-256 sum before anything is installed, with automatic rollback).
+
+What it does not defend against: an attacker with access to the host, or anyone you give
+the admin token to. MPD is reached over a local unix socket only and is never exposed.
+
+## Releases and supply chain
+
+- Release binaries are built in GitHub Actions from a tagged commit and signed in a
+  protected environment that needs the maintainer's approval. The public key is
+  `deploy/minisign.pub`; verify with `minisign -V -p deploy/minisign.pub -m <file>`.
+- Every workflow action is pinned to a commit SHA. CI runs `cargo audit`, `cargo deny`
+  (advisories, licences, sources), CodeQL, dependency review and gitleaks, weekly as well.
+- `Cargo.lock` is committed and builds use `--locked`.

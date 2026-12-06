@@ -1,0 +1,4 @@
+# False positives of scripts/check-private-ips.sh: "<path-glob>|<exact match>", one per line.
+# Keep this list short and say why next to each entry.
+# A test that proves the server refuses an IPv6 link-local Host header.
+crates/tonearm/src/web/server.rs|FE80::1

@@ -1,0 +1,327 @@
+//! Shell: header, content, now-playing bar and tab bar. The markup and class
+//! names mirror the static skeleton in `index.html` exactly.
+
+use leptos::prelude::*;
+use web_sys::Storage;
+
+use std::cell::Cell;
+
+use crate::now_playing::{NowPlaying, STORAGE_KEY};
+use crate::preview::{self, library};
+use crate::route::{Route, Section, Tab};
+use crate::ui::{Ic, Store, go};
+use crate::views::automations::{AutomationEditor, DevicePage};
+use crate::views::covers::Covers;
+use crate::views::music::{AlbumPage, ArtistPage, Home, PlaylistPage};
+use crate::views::player::{Player, Queue};
+use crate::views::radios::Radios;
+use crate::views::requests::RequestArtist;
+use crate::views::settings::{SectionPage, Settings};
+use crate::ws::{Conn, Status};
+
+// Not string literals on purpose: `view!` bakes literal-only elements into an HTML
+// template, where the SVG `<use_>` would be parsed as an unknown HTML element.
+const ICON_PLAY: &str = "#i-play";
+const ICON_PREV: &str = "#i-prev";
+const ICON_NEXT: &str = "#i-next";
+const ICON_PAUSE: &str = "#i-pause";
+const ICON_QUEUE: &str = "#i-list-music";
+
+/// Progress of the sample track, for the bar's thin line.
+fn progress(store: Store) -> String {
+    let secs = store
+        .now
+        .get()
+        .and_then(|(al, no)| Some(preview::track(library().album(al)?, no).secs))
+        .unwrap_or(0);
+    let pct = if secs == 0 {
+        0
+    } else {
+        u32::from(store.pos.get()) * 100 / u32::from(secs)
+    };
+    format!("{pct}%")
+}
+
+fn storage() -> Option<Storage> {
+    web_sys::window()?.local_storage().ok()?
+}
+
+fn current_route() -> Route {
+    let hash = web_sys::window()
+        .and_then(|w| w.location().hash().ok())
+        .unwrap_or_default();
+    Route::from_hash(&hash)
+}
+
+thread_local! {
+    /// In-app navigations since the page loaded: Back may use the browser history only
+    /// when there is some, otherwise (deep link, reload) it goes to the parent page.
+    static DEPTH: Cell<u32> = const { Cell::new(0) };
+    static GOING_BACK: Cell<bool> = const { Cell::new(false) };
+}
+
+fn note_navigation() {
+    if GOING_BACK.replace(false) {
+        DEPTH.set(DEPTH.get().saturating_sub(1));
+    } else {
+        DEPTH.set(DEPTH.get() + 1);
+    }
+}
+
+fn go_back(parent: Route) {
+    let history = web_sys::window().and_then(|w| w.history().ok());
+    match history {
+        Some(h) if DEPTH.get() > 0 => {
+            GOING_BACK.set(true);
+            let _ = h.back();
+        }
+        _ => go(parent),
+    }
+}
+
+/// Header text: data pages are named after what they show.
+fn page_title(store: Store, r: Route) -> String {
+    let lib = library();
+    match r {
+        Route::Artist(id) => lib.artist_name(id).to_owned(),
+        Route::RequestArtist(id) => preview::CATALOGUE
+            .get(id as usize)
+            .map_or("Choose albums", |c| c.0)
+            .to_owned(),
+        Route::Album(id) => lib.album(id).map_or("Album", |a| &a.title).to_owned(),
+        Route::Playlist(id) => store.playlist(id).map_or("Playlist".to_owned(), |p| p.name),
+        Route::Device(id) => store
+            .devices
+            .with(|v| v.iter().find(|d| d.id == id).map(|d| d.name.clone()))
+            .unwrap_or_else(|| "Device".to_owned()),
+        Route::Automation(id) => store
+            .automations
+            .with(|v| v.iter().find(|a| a.id == id).map(|a| a.name.clone()))
+            .unwrap_or_else(|| "Automation".to_owned()),
+        r => r.label().to_owned(),
+    }
+}
+
+/// Where Back goes and what the button says. An album returns to its artist.
+fn back_of(r: Route) -> Option<(Route, String)> {
+    let parent = r.parent()?;
+    if let Route::Album(id) = r
+        && let Some(a) = library().album(id)
+    {
+        return Some((
+            Route::Artist(a.artist),
+            library().artist_name(a.artist).to_owned(),
+        ));
+    }
+    Some((parent, r.parent_label().to_owned()))
+}
+
+#[component]
+pub fn App() -> impl IntoView {
+    let conn = Conn::start();
+
+    let store = Store::new();
+    provide_context(store);
+
+    let route = RwSignal::new(current_route());
+    // The returned handle is dropped on purpose: the listener lives as long as the page.
+    // The page under the player: the player is an overlay, not a page.
+    let start = route.get_untracked();
+    let base = RwSignal::new(if start == Route::Player {
+        Route::Artists
+    } else {
+        start
+    });
+    let _ = window_event_listener(leptos::ev::hashchange, move |_| {
+        note_navigation();
+        let r = current_route();
+        route.set(r);
+        if r != Route::Player {
+            base.set(r);
+        }
+    });
+    Effect::new(move |_| {
+        document().set_title(&format!("{} · Tonearm", page_title(store, base.get())));
+    });
+    // Same view for the three Music segments and the two Radios ones: they stay mounted.
+    let key = Memo::new(move |_| match base.get() {
+        Route::Playlists | Route::Requests => Route::Artists,
+        Route::RadiosDiscover => Route::Radios,
+        r => r,
+    });
+    // A new page starts at the top.
+    Effect::new(move |_| {
+        key.track();
+        if let Some(w) = web_sys::window() {
+            w.scroll_to_with_x_and_y(0.0, 0.0);
+        }
+    });
+
+    let np = RwSignal::new(
+        storage()
+            .and_then(|s| s.get_item(STORAGE_KEY).ok().flatten())
+            .and_then(|raw| NowPlaying::from_json(&raw))
+            .unwrap_or_else(NowPlaying::idle),
+    );
+    // Preview: the bar shows the sample current track.
+    Effect::new(move |_| {
+        if let Some((title, artist)) = store.now.get().and_then(|(al, no)| {
+            let a = library().album(al)?;
+            Some((
+                preview::track(a, no).title,
+                library().artist_name(a.artist).to_owned(),
+            ))
+        }) {
+            np.set(NowPlaying { title, artist });
+        }
+    });
+    Effect::new(move |_| {
+        if let Some(s) = storage() {
+            let _ = s.set_item(STORAGE_KEY, &np.get().to_json());
+        }
+    });
+
+    view! {
+        <div class="shell">
+            <header class="top" inert=move || route.get() == Route::Player class:sub=move || back_of(base.get()).is_some()>
+                {move || {
+                    back_of(base.get())
+                        .map(|(parent, name)| {
+                            view! {
+                                <a
+                                    class="back"
+                                    href=parent.href()
+                                    on:click=move |e| {
+                                        e.prevent_default();
+                                        go_back(parent);
+                                    }
+                                >
+                                    <Ic n="chevron-left"/>
+                                    <span>{name}</span>
+                                </a>
+                            }
+                        })
+                }}
+                <h1 id="page-title">{move || page_title(store, base.get())}</h1>
+                {move || {
+                    let r = base.get();
+                    (r != Route::Section(Section::About))
+                        .then(|| {
+                            view! {
+                                <span
+                                    class="pill"
+                                    role="note"
+                                    aria-label="Preview: this page shows sample data, not your library or settings"
+                                >
+                                    <i></i>
+                                    "Preview"
+                                </span>
+                            }
+                        })
+                }}
+                <span
+                    class="dot"
+                    role="img"
+                    class:ok=move || conn.status.get() == Status::Connected
+                    class:off=move || conn.status.get() == Status::Offline
+                    aria-label=move || conn.status.get().label()
+                    title=move || conn.status.get().label()
+                ></span>
+            </header>
+            <main id="main" class="content" inert=move || route.get() == Route::Player>
+                {move || match key.get() {
+                    Route::Radios | Route::RadiosDiscover => view! { <Radios route=base/> }.into_any(),
+                    Route::Artists | Route::Playlists | Route::Requests => view! { <Home route=base/> }.into_any(),
+                    Route::Artist(id) => view! { <ArtistPage id=id/> }.into_any(),
+                    Route::Album(id) => view! { <AlbumPage id=id/> }.into_any(),
+                    Route::Playlist(id) => view! { <PlaylistPage id=id/> }.into_any(),
+                    Route::Covers => view! { <Covers/> }.into_any(),
+                    Route::RequestArtist(id) => view! { <RequestArtist id=id/> }.into_any(),
+                    Route::Queue => view! { <Queue/> }.into_any(),
+                    Route::Settings => view! { <Settings/> }.into_any(),
+                    Route::Section(s) => view! { <SectionPage section=s/> }.into_any(),
+                    Route::Device(id) => view! { <DevicePage id=id/> }.into_any(),
+                    Route::Automation(id) => view! { <AutomationEditor id=id/> }.into_any(),
+                    Route::Player => ().into_any(),
+                }}
+            </main>
+            <div class="toast" class:show=move || store.toast.get().is_some() role="status">
+                {move || store.toast.get()}
+                {move || {
+                    store
+                        .toast_undo
+                        .get()
+                        .map(|cb| {
+                            view! {
+                                <button
+                                    class="toast-undo"
+                                    type="button"
+                                    on:click=move |_| {
+                                        cb.run(());
+                                        store.toast.set(None);
+                                        store.toast_undo.set(None);
+                                    }
+                                >
+                                    "Undo"
+                                </button>
+                            }
+                        })
+                }}
+            </div>
+            <section class="np" aria-label="Now playing" inert=move || route.get() == Route::Player>
+                <a class="np-open" href=Route::Player.href()>
+                    <div class="cover" aria-hidden="true"></div>
+                    <div class="np-text">
+                        <div class="np-title" id="np-title">{move || np.get().title}</div>
+                        <div class="np-artist" id="np-artist">{move || np.get().artist}</div>
+                    </div>
+                </a>
+                <button class="btn-ic" type="button" aria-label="Previous track" on:click=move |_| store.previous()>
+                    <svg class="ic" aria-hidden="true"><use_ href=ICON_PREV></use_></svg>
+                </button>
+                <button
+                    class="btn-ic"
+                    type="button"
+                    aria-label=move || if store.playing.get() { "Pause" } else { "Play" }
+                    on:click=move |_| store.playing.update(|v| *v = !*v)
+                >
+                    {move || {
+                        if store.playing.get() {
+                            view! { <svg class="ic" aria-hidden="true"><use_ href=ICON_PAUSE></use_></svg> }.into_any()
+                        } else {
+                            view! { <svg class="ic" aria-hidden="true"><use_ href=ICON_PLAY></use_></svg> }.into_any()
+                        }
+                    }}
+                </button>
+                <button class="btn-ic" type="button" aria-label="Next track" on:click=move |_| store.advance()>
+                    <svg class="ic" aria-hidden="true"><use_ href=ICON_NEXT></use_></svg>
+                </button>
+                <a class="btn-ic" href=Route::Queue.href() aria-label="Queue">
+                    <svg class="ic" aria-hidden="true"><use_ href=ICON_QUEUE></use_></svg>
+                </a>
+                <div class="np-progress" aria-hidden="true"><i style:--p=move || progress(store)></i></div>
+            </section>
+            {move || {
+                (route.get() == Route::Player)
+                    .then(|| view! { <Player on_close=move |_| go_back(base.get_untracked())/> })
+            }}
+            <nav class="tabs" aria-label="Main" inert=move || route.get() == Route::Player>
+                {Tab::ALL
+                    .into_iter()
+                    .map(|t| {
+                        view! {
+                            <a
+                                class="tab"
+                                href=t.href()
+                                aria-current=move || (base.get().tab() == t).then_some("page")
+                            >
+                                <svg class="ic" aria-hidden="true"><use_ href=t.icon()></use_></svg>
+                                <span>{t.label()}</span>
+                            </a>
+                        }
+                    })
+                    .collect_view()}
+            </nav>
+        </div>
+    }
+}

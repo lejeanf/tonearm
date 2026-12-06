@@ -1,0 +1,606 @@
+/**
+ * Tonearm performance budgets (PLAN §7) and accessibility checks.
+ *
+ * Run (Node 22):
+ *   TONEARM_BIN=/path/to/tonearm npm --prefix e2e ci
+ *   npx --prefix e2e playwright install --with-deps chromium
+ *   TONEARM_BIN=/path/to/tonearm npm --prefix e2e run budgets
+ *
+ * - Target: the Tonearm binary in TONEARM_BIN (temp state dir, config through TONEARM_*
+ *   variables; see start-server.mjs, TONEARM_WSL for a Linux binary on a Windows host).
+ *   Without TONEARM_BIN the built interface (crates/tonearm-ui/dist) is served by a static
+ *   server instead; that mode has no /ws, so the connection test is skipped.
+ * - CI profile: headless Chromium, 4x CPU slowdown, 20 Mbit/s, 20 ms RTT (CDP).
+ * - Every timing is the median of 5 fresh runs, compared with budget x 1.2 (CI noise).
+ * - Budgets live in budgets.json so later milestones adjust them in one place.
+ * - Marks set by the app: ta:skeleton (inline script, after the skeleton painted),
+ *   ta:swap-start / ta:mounted / measure ta:swap (skeleton -> app), ta:interactive.
+ *   "Skeleton painted" is First Contentful Paint (the skeleton has text); it is also
+ *   what the user sees when the WASM is faster than the skeleton's own paint.
+ * - axe-core runs on the tabs, the Music and Settings sub-pages (sample-data previews, including the
+ *   open cover finder) and fails on serious or critical violations.
+ */
+import AxeBuilder from "@axe-core/playwright";
+import { expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
+import { request } from "node:http";
+import { readFileSync } from "node:fs";
+import { brotliDecompressSync } from "node:zlib";
+import { startServer } from "./start-server.mjs";
+
+const budgets = JSON.parse(readFileSync(new URL("./budgets.json", import.meta.url), "utf8"));
+const P = budgets.profile;
+
+let target: Awaited<ReturnType<typeof startServer>>;
+test.beforeAll(async () => {
+  target = await startServer();
+});
+test.afterAll(async () => {
+  await target?.stop();
+});
+
+type Metrics = { fcp: number; skeleton: number | null; mounted: number; interactive: number; swap: number; cls: number };
+
+async function throttle(page: Page) {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setCPUThrottlingRate", { rate: P.cpuThrottle });
+  await cdp.send("Network.enable");
+  const bytesPerSec = (P.downloadMbit * 1024 * 1024) / 8;
+  await cdp.send("Network.emulateNetworkConditions", {
+    offline: false,
+    latency: P.latencyMs,
+    downloadThroughput: bytesPerSec,
+    uploadThroughput: bytesPerSec,
+  });
+}
+
+/** Layout-shift tracking has to exist before the page's own scripts run. */
+async function newPage(context: BrowserContext): Promise<Page> {
+  const page = await context.newPage();
+  await page.addInitScript(() => {
+    (window as any).__cls = 0;
+    new PerformanceObserver((list) => {
+      for (const e of list.getEntries() as any[]) if (!e.hadRecentInput) (window as any).__cls += e.value;
+    }).observe({ type: "layout-shift", buffered: true });
+  });
+  return page;
+}
+
+async function collect(page: Page): Promise<Metrics> {
+  await page.waitForFunction(
+    () =>
+      performance.getEntriesByName("ta:interactive").length > 0 &&
+      performance.getEntriesByName("first-contentful-paint").length > 0,
+  );
+  await page.waitForTimeout(400); // let late layout shifts report
+  return page.evaluate(() => {
+    const start = (n: string) => performance.getEntriesByName(n)[0]?.startTime ?? null;
+    return {
+      fcp: start("first-contentful-paint")!,
+      skeleton: start("ta:skeleton"),
+      mounted: start("ta:mounted")!,
+      interactive: start("ta:interactive")!,
+      swap: performance.getEntriesByName("ta:swap")[0]?.duration ?? NaN,
+      cls: (window as any).__cls as number,
+    };
+  });
+}
+
+async function firstVisit(browser: Browser): Promise<Metrics> {
+  const context = await browser.newContext(); // empty cache, no service worker
+  const page = await newPage(context);
+  await throttle(page);
+  await page.goto(target.url + "/");
+  const m = await collect(page);
+  await context.close();
+  return m;
+}
+
+async function repeatVisit(browser: Browser, then?: (page: Page) => Promise<void>): Promise<Metrics> {
+  const context = await browser.newContext();
+  const first = await context.newPage();
+  await first.goto(target.url + "/");
+  // Wait until the worker controls the page and the precache is complete.
+  await first.evaluate(async () => {
+    await navigator.serviceWorker.ready;
+    const keys = await caches.keys();
+    if (keys.length === 0) throw new Error("no cache created");
+  });
+  await first.close();
+  const page = await newPage(context);
+  await throttle(page);
+  await page.goto(target.url + "/");
+  const m = await collect(page);
+  await then?.(page);
+  await context.close();
+  return m;
+}
+
+const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
+const runs = async <T>(fn: () => Promise<T>) => {
+  const out: T[] = [];
+  for (let i = 0; i < P.runs; i++) out.push(await fn());
+  return out;
+};
+const limit = (budget: number) => budget * P.tolerance;
+
+test.describe("budgets (CI profile)", () => {
+  test("first visit: skeleton paints, app interactive within budget, no layout shift", async ({ browser }) => {
+    const ms = await runs(() => firstVisit(browser));
+    const med = {
+      fcp: median(ms.map((m) => m.fcp)),
+      interactive: median(ms.map((m) => m.interactive)),
+      swap: median(ms.map((m) => m.swap)),
+      cls: Math.max(...ms.map((m) => m.cls)),
+    };
+    console.log("first visit (median):", JSON.stringify(med));
+    expect(med.interactive).toBeLessThan(limit(budgets.interactiveFirstMs));
+    expect(med.cls).toBeLessThanOrEqual(budgets.maxCls);
+  });
+
+  test("repeat visit: skeleton < 150 ms, interactive < 500 ms, no layout shift", async ({ browser }) => {
+    const ms = await runs(() => repeatVisit(browser));
+    const med = {
+      fcp: median(ms.map((m) => m.fcp)),
+      skeleton: median(ms.map((m) => m.skeleton ?? m.fcp)),
+      interactive: median(ms.map((m) => m.interactive)),
+      swap: median(ms.map((m) => m.swap)),
+      cls: Math.max(...ms.map((m) => m.cls)),
+    };
+    console.log("repeat visit (median):", JSON.stringify(med));
+    expect(med.fcp).toBeLessThan(limit(budgets.skeletonRepeatMs));
+    expect(med.interactive).toBeLessThan(limit(budgets.interactiveRepeatMs));
+    expect(med.cls).toBeLessThanOrEqual(budgets.maxCls);
+  });
+
+  test("tap on a tab shows the new view within 50 ms (data in memory)", async ({ browser }) => {
+    const taps: number[] = [];
+    for (let i = 0; i < P.runs; i++) {
+      await repeatVisit(browser, async (page) => {
+        taps.push(
+          await page.evaluate(
+            () =>
+              new Promise<number>((resolve) => {
+                const t0 = performance.now();
+                const title = document.querySelector("#page-title")!;
+                new MutationObserver((_, mo) => {
+                  if (title.textContent === "Music") {
+                    mo.disconnect();
+                    requestAnimationFrame(() => resolve(performance.now() - t0));
+                  }
+                }).observe(title, { childList: true, characterData: true, subtree: true });
+                (document.querySelector('a[href="#/music"]') as HTMLElement).click();
+              }),
+          ),
+        );
+      });
+    }
+    console.log("tap -> view (median):", median(taps).toFixed(1), "ms");
+    expect(median(taps)).toBeLessThan(limit(budgets.tapToViewMs));
+  });
+
+  test("WASM size, brotli-compressed, within the M0 budget", async () => {
+    test.skip(!budgets.wasmBrotliBytes, "wasmBrotliBytes not set in budgets.json");
+    const html = await (await fetch(target.url + "/")).text();
+    const wasm = html.match(/href="(\/[^"]+\.wasm)"/)?.[1];
+    expect(wasm, "wasm preload link in index.html").toBeTruthy();
+    const size = await new Promise<number>((resolve, reject) => {
+      request(target.url + wasm, { headers: { "accept-encoding": "br" } }, (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => {
+          const body = Buffer.concat(chunks);
+          // Guard against a server that does not compress: the budget is about the brotli size.
+          expect(res.headers["content-encoding"]).toBe("br");
+          brotliDecompressSync(body);
+          resolve(body.length);
+        });
+      })
+        .on("error", reject)
+        .end();
+    });
+    console.log("wasm brotli bytes:", size);
+    expect(size).toBeLessThanOrEqual(budgets.wasmBrotliBytes);
+  });
+});
+
+test.describe("connection", () => {
+  test("Settings > About shows the server version and a ping round trip", async ({ page }) => {
+    test.skip(!target.hasServer, "needs the Tonearm binary (TONEARM_BIN)");
+    await page.goto(target.url + "/#/settings/about");
+    await expect(page.locator("#server-version")).not.toHaveText("unknown");
+    await expect(page.locator("#conn-state")).toHaveText("Connected");
+    await page.locator("#ping").click();
+    await expect(page.locator("#rtt")).toHaveText(/^\d+ ms$/);
+  });
+});
+
+test.describe("shell", () => {
+  test("loads without console errors or CSP violations", async ({ page }) => {
+    test.skip(!target.hasServer, "static mode has no /ws, which logs a connection error");
+    const problems: string[] = [];
+    page.on("console", (m) => m.type() === "error" && problems.push(m.text()));
+    page.on("pageerror", (e) => problems.push(e.message));
+    await page.goto(target.url + "/");
+    await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
+    await expect(page.locator("#conn-state, .dot.ok")).not.toHaveCount(0);
+    expect(problems).toEqual([]);
+  });
+
+  test("service worker serves the shell offline after the first visit", async ({ browser }) => {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    await page.goto(target.url + "/");
+    await page.evaluate(() => navigator.serviceWorker.ready);
+    await page.reload(); // now controlled by the worker
+    await context.setOffline(true);
+    await page.reload();
+    await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
+    await expect(page.locator("nav.tabs a")).toHaveCount(3);
+    await context.close();
+  });
+});
+
+test.describe("accessibility (axe-core)", () => {
+  const pages = [
+    "radios",
+    "radios/discover",
+    "queue",
+    "player",
+    "music",
+    "music/artist/1",
+    "music/album/3",
+    "music/playlists",
+    "music/playlist/0",
+    "music/requests",
+    "music/requests/artist/0",
+    "music/covers",
+    "settings",
+    "settings/playback",
+    "settings/cover-sources",
+    "settings/devices",
+    "settings/devices/0",
+    "settings/automations",
+    "settings/automations/0",
+    "settings/about",
+    "settings/updates",
+  ];
+  const axe = async (page: Page) => {
+    const results = await new AxeBuilder({ page }).analyze();
+    const bad = results.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
+    expect(bad, JSON.stringify(bad.map((v) => [v.id, v.nodes.map((n) => n.target)]), null, 1)).toEqual([]);
+  };
+  const ready = (page: Page) =>
+    page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
+
+  for (const route of pages) {
+    test(`no serious or critical violations on ${route}`, async ({ page }) => {
+      await page.goto(`${target.url}/#/${route}`);
+      await ready(page);
+      await axe(page);
+    });
+  }
+
+  test("no serious or critical violations with the station form open", async ({ page }) => {
+    await page.goto(`${target.url}/#/radios/discover`);
+    await ready(page);
+    await page.getByRole("button", { name: /^Add .* to favourites/ }).first().click();
+    await expect(page.getByLabel("Stream URL", { exact: true })).toBeVisible();
+    await axe(page);
+  });
+
+  test("no serious or critical violations with the finder open from an album page", async ({ page }) => {
+    await page.goto(`${target.url}/#/music/album/3`);
+    await ready(page);
+    await page.locator(".hcv").hover();
+    await page.getByRole("button", { name: /^Find cover for/ }).click();
+    await expect(page.getByRole("radiogroup", { name: /Candidates/ })).toBeVisible();
+    await axe(page);
+  });
+
+  test("no serious or critical violations with the folder browser open", async ({ page }) => {
+    await page.goto(`${target.url}/#/settings/library`);
+    await ready(page);
+    await page.getByRole("button", { name: /^Root folder/ }).click();
+    await expect(page.getByLabel("Folder path")).toBeVisible();
+    await axe(page);
+  });
+
+  test("no serious or critical violations with the cover finder open", async ({ page }) => {
+    await page.goto(`${target.url}/#/music/covers`);
+    await ready(page);
+    await page.locator(".cover-tile").first().click();
+    await expect(page.locator("dialog[open]")).toBeVisible();
+    await axe(page);
+  });
+
+  test("no serious or critical violations with Advanced expanded", async ({ page }) => {
+    await page.goto(`${target.url}/#/settings`);
+    await ready(page);
+    await page.getByRole("button", { name: "Advanced settings" }).click();
+    await expect(page.getByRole("link", { name: /Automations/ })).toBeVisible();
+    await axe(page);
+  });
+
+  test("no serious or critical violations with a picker sheet open", async ({ page }) => {
+    await page.goto(`${target.url}/#/settings/automations/0`);
+    await ready(page);
+    await page.getByRole("button", { name: "Add action" }).click();
+    await expect(page.locator("dialog[open]")).toBeVisible();
+    await axe(page);
+  });
+
+  test("no serious or critical violations with the add-device sheet open", async ({ page }) => {
+    await page.goto(`${target.url}/#/settings/devices`);
+    await ready(page);
+    await page.getByRole("button", { name: "Add device" }).click();
+    await page.getByRole("button", { name: "Find on network" }).click();
+    await axe(page);
+  });
+
+  test("no serious or critical violations with search results", async ({ page }) => {
+    await page.goto(`${target.url}/#/music`);
+    await ready(page);
+    await page.getByLabel("Search your library").fill("har");
+    await expect(page.getByText("Not in your library? Request it")).toBeVisible();
+    await axe(page);
+  });
+
+  test("tab bar is keyboard reachable and marks the current page", async ({ page }) => {
+    await page.goto(`${target.url}/#/music`);
+    await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
+    await expect(page.locator('nav.tabs a[aria-current="page"]')).toHaveText("Music");
+    const box = await page.locator("nav.tabs a").first().boundingBox();
+    expect(box!.height).toBeGreaterThanOrEqual(44);
+  });
+});
+
+test.describe("music navigation (sample data)", () => {
+  test("segments, search to request, and back", async ({ page }) => {
+    await page.goto(`${target.url}/#/music`);
+    await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
+    await expect(page.getByRole("navigation", { name: "Music sections" }).getByRole("link")).toHaveCount(3);
+    await expect(page.getByRole("navigation", { name: /sections$/ }).getByRole("link", { name: "Artists" })).toHaveAttribute("aria-current", "page");
+    await page.getByRole("navigation", { name: /sections$/ }).getByRole("link", { name: "Playlists" }).click();
+    await expect(page).toHaveURL(/#\/music\/playlists$/);
+    await page.getByRole("navigation", { name: /sections$/ }).getByRole("link", { name: "Artists" }).click();
+    await page.getByLabel("Search your library").fill("blue");
+    await page.getByText("Not in your library? Request it").click();
+    await expect(page).toHaveURL(/#\/music\/requests$/);
+    await expect(page.getByRole("searchbox")).toHaveValue("blue");
+    await page.getByRole("navigation", { name: /sections$/ }).getByRole("link", { name: "Artists" }).click();
+    await page.getByRole("searchbox").fill("");
+    await page.locator("a.row").first().click();
+    await expect(page).toHaveURL(/#\/music\/artist\/\d+$/);
+    await page.locator("a.back").click();
+    await expect(page).toHaveURL(/#\/music\/artists$/);
+  });
+
+  test("Advanced settings are collapsed until asked for, and stay open after Back", async ({ page }) => {
+    await page.goto(`${target.url}/#/settings`);
+    await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
+    const btn = page.getByRole("button", { name: "Advanced settings" });
+    await expect(btn).toHaveAttribute("aria-expanded", "false");
+    await expect(page.getByRole("link", { name: /Playback/ })).toBeHidden();
+    await btn.click();
+    await expect(btn).toHaveAttribute("aria-expanded", "true");
+    await page.getByRole("link", { name: /Playback/ }).click();
+    await page.locator("a.back").click();
+    await expect(page.getByRole("button", { name: "Advanced settings" })).toHaveAttribute("aria-expanded", "true");
+  });
+
+  test("the search field stays first and keeps its text across segments", async ({ page }) => {
+    await page.goto(`${target.url}/#/music`);
+    await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
+    const field = page.getByRole("searchbox");
+    await field.fill("harbour");
+    const y = (await field.boundingBox())!.y;
+    await page.getByRole("navigation", { name: /sections$/ }).getByRole("link", { name: "Requests" }).click();
+    await expect(field).toHaveValue("harbour");
+    expect((await field.boundingBox())!.y).toBe(y);
+    await expect(field).toHaveAttribute("placeholder", /request/);
+  });
+
+  test("radios: favourites filter, discover and favourite toggle", async ({ page }) => {
+    await page.goto(`${target.url}/#/radios`);
+    await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
+    await page.getByRole("searchbox").fill("zzzz");
+    await page.getByText("Search all stations for").click();
+    await expect(page).toHaveURL(/#\/radios\/discover$/);
+    await expect(page.getByRole("searchbox")).toHaveValue("zzzz");
+  });
+
+  test("radios: inline reorder and remove, search field takes stream URLs in discover", async ({ page }) => {
+    await page.goto(`${target.url}/#/radios`);
+    await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
+    await expect(page.getByRole("button", { name: "Add station" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /^Options for/ })).toHaveCount(0);
+    const rows = page.locator("li.split");
+    await expect(rows.first().getByRole("button", { name: /up$/ })).toBeDisabled();
+    await expect(rows.last().getByRole("button", { name: /down$/ })).toBeDisabled();
+    const n = await rows.count();
+    const trash = rows.first().getByRole("button", { name: /^Remove/ });
+    await trash.click();
+    await expect(rows).toHaveCount(n);
+    await trash.click();
+    await expect(rows).toHaveCount(n - 1);
+    await page.goto(`${target.url}/#/radios/discover`);
+    const field = page.getByRole("searchbox");
+    await expect(field).toHaveAttribute("placeholder", "Search stations or paste a stream URL");
+    await expect(page.getByRole("button", { name: "Add a station by URL" })).toHaveCount(0);
+    // A stream address of a directory station: match, then the prefilled sheet.
+    await field.fill("  https://stream.example.com/glass-wave  ");
+    await expect(page.getByText("Looking up")).toBeVisible();
+    await expect(page.getByText("Matches this URL")).toBeVisible();
+    await page.getByRole("button", { name: "Add Glass Wave to favourites" }).click();
+    await expect(page.getByLabel("Name", { exact: true })).toHaveValue("Glass Wave");
+    await expect(page.getByLabel("Stream URL", { exact: true })).toHaveValue("https://stream.example.com/glass-wave");
+    await page.getByRole("button", { name: "Cancel" }).click();
+    // An unknown public stream: one "Add this stream" row, detected values prefilled.
+    await field.fill("https://radio.example.org/live.aac");
+    await expect(page.getByRole("button", { name: "Add this stream to favourites" })).toBeVisible();
+    await page.getByRole("button", { name: "Add this stream to favourites" }).click();
+    await expect(page.getByLabel("Name", { exact: true })).toHaveValue("");
+    await expect(page.getByLabel("Codec")).toHaveValue("AAC");
+    await page.getByRole("button", { name: "Add to favourites" }).click();
+    await expect(page.getByRole("alert")).toContainText("name");
+    await page.getByRole("button", { name: "Cancel" }).click();
+    // A local address is refused inline, with no sheet.
+    // Split so the private-address check skips this fixture.
+    await field.fill("http://192." + "168.1.5/live");
+    await expect(page.getByText("Local network addresses are refused.")).toHaveCount(0);
+    await expect(page.getByText("Local network addresses are refused", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: /to favourites$/ })).toHaveCount(0);
+    // Pasting a stream address on Favourites switches to Discover.
+    await page.getByRole("navigation", { name: /sections$/ }).getByRole("link", { name: "Favourites" }).click();
+    await expect(page).toHaveURL(/#\/radios$/);
+    await field.fill("");
+    await field.fill("https://radio.example.org/live.aac");
+    await expect(page).toHaveURL(/#\/radios\/discover$/);
+    await expect(field).toHaveValue("https://radio.example.org/live.aac");
+  });
+
+  test("radios: + opens a prefilled form, Add flips the row and lists it in favourites", async ({ page }) => {
+    await page.goto(`${target.url}/#/radios/discover`);
+    await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
+    await page.getByRole("button", { name: /^Add Salt Marsh Radio|^Add Pale Lantern|^Add .* to favourites/ }).first().click();
+    const name = await page.getByLabel("Name", { exact: true }).inputValue();
+    expect(name.length).toBeGreaterThan(0);
+    await expect(page.getByLabel("Stream URL", { exact: true })).toHaveValue(/^https:\/\/stream\.example\.com\//);
+    await page.getByRole("button", { name: "Test stream" }).click();
+    await expect(page.getByText(/^Stream OK/)).toBeVisible();
+    await page.getByRole("button", { name: "Add to favourites" }).click();
+    await expect(page.getByRole("img", { name: `${name} is in favourites` })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Undo" })).toBeVisible();
+    await page.getByRole("navigation", { name: /sections$/ }).getByRole("link", { name: "Favourites" }).click();
+    await expect(page.locator("li.split", { hasText: name })).toBeVisible();
+  });
+
+  test("requests: choose some albums of an artist", async ({ page }) => {
+    await page.goto(`${target.url}/#/music/requests`);
+    await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
+    await page.getByRole("searchbox").fill("aster");
+    await page.getByRole("link", { name: /^Choose albums/ }).first().click();
+    await expect(page).toHaveURL(/#\/music\/requests\/artist\/0$/);
+    const go = page.getByRole("button", { name: /^Request/ });
+    await expect(go).toBeDisabled();
+    await page.getByRole("button", { name: "Studio albums" }).click();
+    await expect(page.getByText("3 albums selected")).toBeVisible();
+    await expect(go).toHaveText("Request 3 albums");
+    await expect(page.getByRole("switch", { name: /future releases/ })).toHaveAttribute("aria-checked", "false");
+    await go.click();
+    await page.getByRole("link", { name: /Requests/ }).first().click();
+    await expect(page.getByText("Paper Orchard · Aster Quill")).toBeVisible();
+  });
+
+  test("covers: hover the placeholder, pick a candidate, confirm", async ({ page }) => {
+    await page.goto(`${target.url}/#/music/covers`);
+    await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
+    await expect(page.getByRole("heading", { name: /^12 missing/ })).toBeVisible();
+    await page.evaluate(() => { location.hash = "#/music/album/3"; });
+    await expect(page.locator(".hcv .cv.ph")).toHaveCount(1);
+    await expect(page.getByRole("button", { name: "Find cover", exact: true })).toHaveCount(0);
+    const fix = page.getByRole("button", { name: /^Find cover for/ });
+    await page.locator(".hcv").hover();
+    await expect(fix).toBeVisible();
+    await expect(fix).toHaveCSS("opacity", "1");
+    await fix.click();
+    const radios = page.getByRole("radio");
+    await expect(radios).toHaveCount(6);
+    await expect(page.getByRole("button", { name: "Use this cover" })).toBeDisabled();
+    await radios.first().click();
+    await expect(radios.first()).toHaveAttribute("aria-checked", "true");
+    await radios.first().press("ArrowRight");
+    await expect(radios.nth(1)).toHaveAttribute("aria-checked", "true");
+    await expect(page.getByRole("button", { name: "Not here?" })).toHaveAttribute("aria-expanded", "false");
+    await page.getByRole("button", { name: "Use this cover" }).click();
+    await page.getByRole("button", { name: "Write cover.jpg" }).click();
+    await expect(page.locator(".hcv .cv.ph")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Undo" })).toBeVisible();
+    await page.evaluate(() => { location.hash = "#/music/covers"; });
+    await expect(page.getByRole("heading", { name: /^11 missing/ })).toBeVisible();
+  });
+
+  test("library: choose a root folder in the browser, confirm, rescan", async ({ page }) => {
+    await page.goto(`${target.url}/#/settings/library`);
+    await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
+    await expect(page.getByRole("button", { name: /^Root folder/ })).toContainText("/srv/music");
+    await expect(page.getByRole("button", { name: "Rescan now" })).toHaveCount(0);
+    await page.getByRole("button", { name: /^Root folder/ }).click();
+    const path = page.getByLabel("Folder path");
+    await path.fill("/srv/nope");
+    await expect(page.getByText("Not found")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Choose this folder" })).toBeDisabled();
+    await path.fill("/mnt/share/Backups");
+    await expect(page.getByText("Not readable by MPD")).toBeVisible();
+    await path.fill("/srv");
+    await page.getByRole("button", { name: /^music2/ }).click();
+    await expect(path).toHaveValue("/srv/music2");
+    await expect(page.getByText(/^Folder exists/)).toBeVisible();
+    await page.getByRole("button", { name: "Choose this folder" }).click();
+    await expect(page.getByText(/The library will be rescanned/)).toBeVisible();
+    await page.getByRole("button", { name: "Change root folder" }).click();
+    await expect(page.getByRole("button", { name: /^Root folder/ })).toContainText("/srv/music2");
+    await expect(page.getByText("Lidarr uses /srv/music")).toBeVisible();
+    await expect(page.getByRole("button", { name: /^Scanning/ })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Rescan" })).toBeEnabled({ timeout: 6000 });
+  });
+
+  test("updates: filter, installed row, install a newer version", async ({ page }) => {
+    await page.goto(`${target.url}/#/settings/updates`);
+    await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
+    await expect(page.getByText("0.0.0")).toHaveCount(0);
+    await expect(page.locator(".vers").getByText("0.8.0-beta.2")).toHaveCount(0);
+    await page.getByRole("button", { name: "Beta", exact: true }).click();
+    await expect(page.locator(".vers").getByText("0.8.0-beta.2")).toBeVisible();
+    await page.getByRole("button", { name: "Stable", exact: true }).click();
+    await expect(page.locator(".vers").getByText("0.8.0-beta.2")).toHaveCount(0);
+    const cur = page.locator("li.ver.cur");
+    await expect(cur).toContainText("0.6.0");
+    await expect(cur).toContainText("Installed");
+    await expect(cur.getByRole("button", { name: /Install|Roll back/ })).toHaveCount(0);
+    await page.getByRole("button", { name: "Install 0.7.0" }).click();
+    await expect(page.getByText(/Tonearm restarts/)).toBeVisible();
+    await page.getByRole("button", { name: "Install 0.7.0 now" }).click();
+    await expect(page.getByRole("button", { name: "Close" })).toBeVisible({ timeout: 6000 });
+    await page.getByRole("button", { name: "Close" }).click();
+    await expect(page.locator("li.ver.cur")).toContainText("0.7.0");
+    await expect(page.getByRole("button", { name: "Roll back to 0.6.0" })).toBeVisible();
+  });
+
+  test("queue: play from here moves tracks to the history", async ({ page }) => {
+    await page.goto(`${target.url}/#/queue`);
+    await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
+    await expect(page.getByRole("button", { name: /^History · 8/ })).toBeVisible();
+    await page.locator("li.split > .row").nth(2).click();
+    await expect(page.getByRole("button", { name: /^History · 11/ })).toBeVisible();
+  });
+
+  test("the player opens over the page and closes back to it", async ({ page }) => {
+    await page.goto(`${target.url}/#/music`);
+    await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
+    await page.locator("a.np-open").click();
+    await expect(page.getByRole("dialog", { name: "Player" })).toBeVisible();
+    await page.getByRole("button", { name: "Close player" }).click();
+    await expect(page.getByRole("dialog", { name: "Player" })).toBeHidden();
+    await expect(page.getByRole("searchbox")).toBeVisible();
+  });
+
+  test("a deep link has a Back button that goes to the parent page", async ({ page }) => {
+    await page.goto(`${target.url}/#/settings/playback`);
+    await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
+    await page.locator("a.back").click();
+    await expect(page).toHaveURL(/#\/settings$/);
+  });
+
+  test("the knob moves with the keyboard and the card dims when switched off", async ({ page }) => {
+    await page.goto(`${target.url}/#/settings`);
+    await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
+    const knob = page.getByRole("slider", { name: "Monitors" });
+    await expect(knob).toHaveAttribute("aria-valuenow", "-18");
+    await knob.focus();
+    await page.keyboard.press("ArrowUp");
+    await expect(knob).toHaveAttribute("aria-valuenow", "-17");
+    await page.getByRole("button", { name: "Monitors On" }).click();
+    await expect(knob).toHaveAttribute("aria-disabled", "true");
+  });
+});

@@ -1,0 +1,17 @@
+{
+  "profile": {
+    "cpuThrottle": 4,
+    "downloadMbit": 20,
+    "latencyMs": 20,
+    "runs": 5,
+    "tolerance": 1.2
+  },
+  "skeletonRepeatMs": 150,
+  "interactiveRepeatMs": 500,
+  "interactiveFirstMs": 1200,
+  "tapToViewMs": 50,
+  "maxCls": 0.01,
+  "wasmBrotliBytes": 388000,
+  "wasmBrotliBytesNote": "Temporary: the design preview bundles every screen (337 KB measured + 15%). The M0 target 121532 (wasmBrotliBytesTarget) comes back once rarely used screens are lazy chunks (M3).",
+  "wasmBrotliBytesTarget": 121532
+}
