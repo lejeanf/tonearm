@@ -26,20 +26,12 @@ pub struct Playlist {
     pub items: Vec<(u32, u8)>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct RadioFav {
-    pub id: u32,
-    pub name: String,
-    pub meta: String,
-}
-
 /// State that outlives a page: search text, local playlists, request flags, the toast.
 #[derive(Clone, Copy)]
 pub struct Store {
     /// The one Music search field; its meaning follows the segment.
     pub search: RwSignal<String>,
     pub radio_q: RwSignal<String>,
-    pub radios: RwSignal<Vec<RadioFav>>,
     /// Settings > Advanced expanded. Not persisted: collapsed at every start.
     pub adv_open: RwSignal<bool>,
     pub devices: RwSignal<Vec<Device>>,
@@ -76,15 +68,6 @@ impl Store {
         Store {
             search: RwSignal::new(String::new()),
             radio_q: RwSignal::new(String::new()),
-            radios: RwSignal::new(
-                (0..8)
-                    .map(|i| RadioFav {
-                        id: i as u32,
-                        name: preview::STATIONS[i].0.to_owned(),
-                        meta: preview::station_meta(i),
-                    })
-                    .collect(),
-            ),
             adv_open: RwSignal::new(false),
             devices: RwSignal::new(preview::sample_devices()),
             automations: RwSignal::new(preview::sample_automations()),
@@ -140,6 +123,16 @@ impl Store {
         self.toast.set(Some(msg.to_owned()));
         let toast = self.toast;
         set_timeout(move || toast.set(None), Duration::from_secs(4));
+    }
+
+    /// [`Self::flash`] with the first letter capitalised, so server texts read like the rest.
+    pub fn tell(&self, msg: &str) {
+        let mut c = msg.chars();
+        let text = c
+            .next()
+            .map(|f| f.to_uppercase().chain(c).collect::<String>())
+            .unwrap_or_default();
+        self.flash(&text);
     }
 
     /// Toast with an Undo button, kept a little longer.
