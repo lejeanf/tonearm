@@ -2,9 +2,12 @@
 //! `index.html` paints before any WASM has loaded.
 
 mod app;
+mod live;
+mod media;
 mod now_playing;
 mod perf;
 mod preview;
+mod room;
 mod route;
 mod ui;
 mod views;

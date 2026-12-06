@@ -21,6 +21,12 @@ log_err()  { printf '%s[error]%s %s\n' "${C_RED}" "${C_RESET}" "$*" >&2; }
 log_step() { printf '\n%s==> %s%s\n' "${C_BOLD}" "$*" "${C_RESET}"; }
 die()      { log_err "$*"; exit 1; }
 
+# did PAST WOULD : report a finished action; under --dry-run say what would happen instead,
+# so a rehearsal never claims something was changed.
+did() {
+  if [[ "${DRY_RUN}" -eq 1 ]]; then log_info "would ${2}"; else log_info "${1}"; fi
+}
+
 # run CMD... : execute, or only print the command under --dry-run.
 run() {
   if [[ "${DRY_RUN}" -eq 1 ]]; then
@@ -50,7 +56,7 @@ install_if_changed() {
     return 1
   fi
   run install -m "${mode}" -- "${src}" "${dst}"
-  log_info "installed: ${dst}"
+  did "installed: ${dst}" "install ${dst}"
   return 0
 }
 
@@ -72,7 +78,51 @@ is_bind() {
   is_port "${port}" || return 1
   is_ipv4 "${host}" || [[ "${host}" =~ ^\[[0-9A-Fa-f:.]+\]$ ]]
 }
+# One DNS label, as the server checks it: 1 to 63 letters, digits or inner hyphens.
+is_dns_label() { [[ "$1" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]]; }
+# A bracket-less IPv6 literal: hex groups of at most 4 digits, "::" at most once, at most 8
+# groups. (Embedded IPv4 forms are not accepted here; the installer errs on the strict side.)
+is_ipv6() {
+  local v="$1" rest group n=0
+  [[ "${v}" =~ ^[0-9A-Fa-f:]+$ && "${v}" == *:* && "${v}" != *:::* ]] || return 1
+  [[ "${v}" != *::*::* ]] || return 1
+  rest="${v//::/:}"
+  rest="${rest#:}"; rest="${rest%:}"
+  while IFS= read -r group; do
+    [[ "${group}" =~ ^[0-9A-Fa-f]{1,4}$ ]] || return 1
+    n=$((n + 1))
+  done < <(tr ':' '
+' <<<"${rest}")
+  if [[ "${v}" == *::* ]]; then (( n <= 7 )); else (( n == 8 )); fi
+}
+# The cuemix-web address: http://host[:port], nothing else (matches the server's own check:
+# every host label valid, or a bracketed IPv6 address).
+is_cuemix_url() {
+  local rest host port label
+  [[ "$1" =~ ^[Hh][Tt][Tt][Pp]://(.+)$ ]] || return 1
+  rest="${BASH_REMATCH[1]}"
+  rest="${rest%/}"
+  if [[ "${rest}" =~ ^\[([^]]*)\](:([0-9]{1,5}))?$ ]]; then
+    is_ipv6 "${BASH_REMATCH[1]}" || return 1
+    port="${BASH_REMATCH[3]:-}"
+  elif [[ "${rest}" =~ ^([^]:/?#@[]+)(:([0-9]{1,5}))?$ ]]; then
+    host="${BASH_REMATCH[1]}"; port="${BASH_REMATCH[3]:-}"
+    [[ ${#host} -le 253 ]] || return 1
+    while IFS= read -r label; do
+      is_dns_label "${label}" || return 1
+    done < <(tr '.' '
+' <<<"${host}")
+    [[ "${host}" != *. && "${host}" != .* ]] || return 1
+  else
+    return 1
+  fi
+  [[ -z "${port}" ]] || is_port "${port}"
+}
 is_proxy_entry() { [[ "$1" =~ ^[0-9A-Fa-f.:]+(/[0-9]{1,3})?$ ]]; }
+# A whole number from 1 to 65534: an id that exists inside a container (65535 is "nobody").
+is_id() { [[ "$1" =~ ^[1-9][0-9]{0,4}$ ]] && (( 10#$1 <= 65534 )); }
+# An absolute path of plain characters (it goes into lxc.mount.entry and systemd files).
+is_abs_path() { [[ "$1" =~ ^/[A-Za-z0-9._/-]*$ && "$1" != *..* && "$1" != "/" ]]; }
 is_release_tag() { [[ "$1" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; }
 
 # split_list "a, b,c" : print the non-empty trimmed items, one per line.

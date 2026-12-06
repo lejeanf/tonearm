@@ -15,3 +15,16 @@ crates/tonearm/src/radio/ssrf.rs|100.127.255.255
 crates/tonearm/src/radio/ssrf.rs|nas.lan
 crates/tonearm/src/radio/ssrf.rs|box.home.arpa
 crates/tonearm/src/radio/ssrf.rs|svc.internal
+# Tests and docs of the rule that refuses private-network-adjacent and link-local addresses as
+# a room address (the ranges themselves are the subject, not anyone's network).
+crates/tonearm-proto/src/validate.rs|10.1.2.3
+crates/tonearm-proto/src/validate.rs|172.16.0.5
+crates/tonearm-proto/src/validate.rs|192.168.1.9
+crates/tonearm-proto/src/validate.rs|fd00::1
+crates/tonearm-proto/src/validate.rs|169.254.169.254
+crates/tonearm-proto/src/validate.rs|169.254.1.1
+crates/tonearm-proto/src/validate.rs|fe80::1
+crates/tonearm-proto/src/validate.rs|febf::1
+crates/tonearm/src/settings.rs|169.254.169.254
+docs/ARCHITECTURE.md|fe80::
+scripts/test-cuemix-url.sh|fd00::1

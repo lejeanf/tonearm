@@ -3,11 +3,13 @@
 This guide installs Tonearm in a **new, separate, unprivileged Debian 13 container** on a
 Proxmox VE 8 or 9 host. It does not touch any existing container.
 
-> **What you get in this version.** The server and the web interface, serving **sample data**.
-> There is no music player yet: MPD, the sound card and the music share are set up in
-> milestone M1 (see [ROADMAP.md](ROADMAP.md)). This install proves the container, the
-> hardened systemd unit, the network access and the install and upgrade path. Nothing here
-> needs a sound card or a music share.
+> **What you get in this version (M1).** The server and the web interface, with MPD installed
+> in the same container: the **player, the queue and the Activity log are live**. The
+> Library, Radios and Settings pages still show **sample data** (orange "Preview" pill) until
+> M2 and later ([ROADMAP.md](ROADMAP.md)). A music share and a sound card are optional:
+> without them MPD runs with a silent output, which is enough to prove the container, the
+> hardened units, the network access and the install and upgrade path. Section 12 adds the
+> share and the sound card.
 
 The scripts are `deploy/proxmox-setup.sh` (on the host) and `deploy/linux-setup.sh` (inside
 the container; the first script pushes and runs it for you). Addresses below
@@ -115,6 +117,15 @@ default. The example file explains every variable too; this is the same list:
 | `EXTRA_ALLOWED_HOSTS` | More names you will type in the browser, comma separated (section 10, "421"). The host name, IP addresses, `localhost` and `*.local` need no entry. | empty | `tonearm.example.lan` |
 | `TRUSTED_PROXIES` | Reverse proxies in front of Tonearm; their `X-Forwarded-*` headers are then trusted. Empty when you connect directly. | empty | `192.0.2.10,192.0.2.0/28` |
 | `ADMIN_TOKEN` | `true`: only paired devices may use admin actions (section 8). `false`: everyone on the network. | `false` | `false` |
+| `MUSIC_HOST_DIR` | Directory on the host with the music, bind-mounted into the container (section 12). Empty: no share. | empty | `/srv/media/music` |
+| `MUSIC_CT_DIR` | Where the share appears in the container. Keep the old player's path so stickers carry over. | `/mnt/music` | `/mnt/music` |
+| `MUSIC_UID`, `MUSIC_GID` | Numeric owner of the music files on the host (`stat -c '%u %g' DIR`), mapped 1:1 into the container. Required with `MUSIC_HOST_DIR`; `/etc/subuid` and `/etc/subgid` need `root:<id>:1`. | empty | `1000`, `1000` |
+| `SOUND` | `1`: pass the host's sound card through. `0`: MPD gets a silent null output. | `0` | `1` |
+| `MPD_ALSA_DEVICE` | The ALSA device MPD plays on (`aplay -L`). | `hw:0,0` | `hw:0,0` |
+| `MPD_RELEASE_CARD` | `1`: MPD gives the card back when playback stops. | `1` | `1` |
+| `HOST_AUDIO_GID` | Group id of the host's `audio` group (`getent group audio`), mapped 1:1 with `SOUND=1`. | `29` | `29` |
+| `HOOKSCRIPT` | Proxmox hook script `storage:snippets/name.sh` (must exist and be executable), set with `pct set --hookscript`. | empty | `local:snippets/amp.sh` |
+| `CUEMIX_URL` | Optional. Address of your cuemix-web server, so the room card works from the first start (section 7a). `http://host[:port]`, plain http, no path. | empty | `http://192.0.2.20:8080` |
 
 A minimal file for a fixed address:
 
@@ -123,6 +134,15 @@ CTID=210
 IP=192.0.2.50/24
 GATEWAY=192.0.2.1
 EXTRA_ALLOWED_HOSTS=tonearm.example.lan
+```
+
+The same with the music share and the sound card (section 12):
+
+```sh
+MUSIC_HOST_DIR=/srv/media/music
+MUSIC_UID=1000
+MUSIC_GID=1000
+SOUND=1
 ```
 
 ## 5. Dry run
@@ -148,8 +168,10 @@ creates the container (unprivileged, nesting on, no swap, tag `tonearm`, descrip
 so a later run recognises it); starts it and waits for its network; pushes the binary, the
 unit, the example config and the installer; runs the installer, which creates the `tonearm`
 user, installs `/usr/local/bin/tonearm` and the unit, writes `/etc/tonearm/config.toml`,
-starts the service and waits for `/api/health`; removes the pushed files. Running it again
-is safe: it recognises its own container and reinstalls without touching the config.
+installs and starts MPD, starts the service and waits for `/api/health`; removes the pushed
+files. Running it again is safe: it recognises its own container and reinstalls without
+touching the config. (An existing container's music share, sound card and hook script are
+**not** applied by a plain re-run: section 12 explains `--configure`.)
 
 It ends with the URL. The script never destroys anything and never modifies a container it
 did not create.
@@ -157,8 +179,10 @@ did not create.
 ## 7. Open the interface
 
 Open `http://<container address>:8080/` (for example `http://192.0.2.50:8080/`) in a
-browser on the same network. You should see the Tonearm interface with **sample data**:
-nothing plays, because there is no MPD yet. `http://tonearm.local:8080/` works too when
+browser on the same network. You should see the Tonearm interface. The now-playing bar, the
+player and the Queue page show MPD's real state (an empty queue at first); the other pages
+still show sample data. A thin strip "Reconnecting to player" means the server cannot reach
+MPD (section 10). `http://tonearm.local:8080/` works too when
 mDNS (Bonjour, Avahi) is available on your devices; the container does not run an mDNS
 responder itself, so use the address if it does not resolve.
 
@@ -168,7 +192,29 @@ Quick check from the host:
 pct exec <CTID> -- curl -fsS http://127.0.0.1:8080/api/health
 ```
 
-returns `{"status":"ok","version":"...","uptime_s":...}`.
+returns `{"status":"ok","version":"...","uptime_s":...,"mpd_connected":true}`; the status is
+`degraded` while MPD cannot be reached.
+
+### 7a. Connect the room (cuemix-web)
+
+The room card at the top of Settings (Monitors and Headphones) controls your **cuemix-web**
+server. There is nothing to install or pair on its side: Tonearm only needs its address.
+
+- **In the interface:** Settings, **Connect cuemix-web** (or Advanced settings, then
+  **cuemix-web**), type the address (for example `http://192.0.2.20:8080`) and press Enter or
+  leave the field. A check says it was saved; the status line under it reads **Connected**
+  with the cuemix-web version once the link is up. It applies at once and survives restarts
+  (it is saved in `/var/lib/tonearm/settings.json`). An empty address turns the room off.
+- **At install time:** set `CUEMIX_URL` in `deploy/proxmox.env` (or `deploy/linux-setup.env`);
+  it is written to `[room] cuemix_url` in `/etc/tonearm/config.toml`. The same key can be
+  edited by hand, or overridden with `TONEARM_CUEMIX_URL`. An address saved in the interface
+  wins over the file.
+
+Use the server's **IP address** (or a name it answers to): cuemix-web refuses host names it
+does not know (HTTP 421). Only plain `http://` addresses are supported, and an address typed in the interface cannot
+be this machine itself (`localhost`, `127.x`), link-local or multicast; a cuemix-web on the same
+machine can be set in `config.toml` (`[room] cuemix_url`) or `CUEMIX_URL` instead. If the status stays
+red, check from the Tonearm container that `curl http://<address>/api/v1/summary` answers.
 
 ## 8. Pairing and the admin token
 
@@ -243,6 +289,9 @@ and `tonearm X.Y.Z running`.
 | `... has no default route after 120 s` | The container has no network: check `BRIDGE`, `GATEWAY`, the DHCP server and, with a fixed address, the prefix length. |
 | `pveam` cannot find or download the template | `pveam update`, then `pveam available --section system \| grep debian-13`. The host needs internet and `TEMPLATE_STORAGE` must allow templates. |
 | Service fails with `status=226/NAMESPACE` or `status=218/CAPABILITIES` | The unit's sandbox needs namespaces inside the container. The script creates it with `nesting=1`; check `pct config <CTID>` shows `features: nesting=1`. For an existing container, `pct set <CTID> --features nesting=1` and restart it. |
+| The strip "Reconnecting to player" stays, or health says `degraded` | The server cannot reach MPD. In the container: `systemctl status mpd`, `journalctl -u mpd -n 50`, `ls -l /run/tonearm-mpd/` (the socket, directory `mpd:tonearm` 0750). A wrong password shows as an authentication error in `journalctl -u tonearm`; `/etc/tonearm/mpd_password` and `/etc/mpd.conf` must carry the same password (re-running the installer rewrites `mpd.conf` from the password file). |
+| The setup stops and prints `echo "root:1000:1" >> /etc/subuid` lines | The host does not yet allow root to map those ids (section 12). Run exactly the printed lines, then re-run. The script never edits those files. |
+| A play command does nothing, or MPD logs `Failed to open ALSA device` | Another player holds the sound card (stop it, section 12), the device name is wrong (`aplay -L`, `MPD_ALSA_DEVICE`), or the card is not passed through (`SOUND=1` and `ls -l /dev/snd` in the container). |
 | `cannot bind HTTP on ...` in the journal | Port in use, or below 1024 (the service has no capabilities). Use a port of 1024 or higher and a reverse proxy for 80 or 443. |
 | `Address already in use` after changing the port | Another process holds it: `ss -ltnp` in the container. |
 | `/api/health` does not answer within 30 s | `journalctl -u tonearm -n 50`. A config error is printed at the start. Typos in `config.toml` keys are warnings, bad values are errors. |
@@ -259,7 +308,7 @@ deploy/proxmox-setup.sh --ctid <CTID> --binary /root/tonearm.bin
 # or: deploy/proxmox-setup.sh --ctid <CTID> --version vX.Y.Z
 ```
 
-`--ctid` is the only way the script touches an existing container: it pushes the binary
+`--ctid` (alone) is the lightest way to touch an existing container: it pushes the binary
 (replacing it atomically), restarts the service and waits for `/api/health`. The config,
 the user, the unit and the container settings are left as they are. If you changed
 `deploy/tonearm.service` in a new checkout, re-run without `--ctid` instead (it recognises
@@ -267,7 +316,130 @@ its own container, keeps the config and reinstalls the unit). The automatic upda
 (signed releases, rollback) arrives in M2; the marked hook is `install_updater` in
 `deploy/linux-setup.sh`.
 
-## 12. Uninstall
+## 12. The music share, the sound card and MPD (M1)
+
+Tonearm plays through **MPD**, which the installer sets up inside the same container: the
+unix socket is the only way in (no TCP port), the password is generated and handed to
+Tonearm as a systemd credential, and MPD sees the music **read-only**. This section adds the
+music share and the sound card to a new or an existing container.
+
+### What the installer does
+
+Inside the container (`deploy/linux-setup.sh`, run for you):
+
+- installs the Debian `mpd` package and writes `/etc/mpd.conf`: unix socket
+  `/run/tonearm-mpd/socket`, database, playlists, state and sticker files in `/var/lib/mpd`,
+  `auto_update "no"`, the ffmpeg decoder, an ALSA output on `MPD_ALSA_DEVICE` with
+  `mixer_type "none"` (the volume is your amplifier's), and `always_on "no"` so that MPD
+  releases the card when playback stops. Without a sound card (`SOUND=0`) the output is a
+  null output: the player runs, silently.
+- masks Debian's own `mpd.socket`, and hardens `mpd.service` with a drop-in: the socket
+  directory is owned by the group `tonearm` (0750), the whole file system is read-only for
+  MPD except `/var/lib/mpd`, and the **music share is read-only for MPD** (`ReadOnlyPaths`).
+- creates a group with the share's group id (`MUSIC_GID`) that `tonearm` (read and write)
+  and `mpd` (read) both join, and lets `mpd` join `audio`.
+- generates `/etc/tonearm/mpd_password` (root only, 0600) once and keeps it on re-runs; a
+  drop-in gives it to the Tonearm service as the credential `mpd_password`.
+
+### The music share: bind mount and id mapping
+
+On the host (`deploy/proxmox-setup.sh`, from `deploy/proxmox.env`): `MUSIC_HOST_DIR` is
+bind-mounted at `MUSIC_CT_DIR` (default `/mnt/music`, the same path as the old player so
+that play counts and ratings keep their key). The script uses a **Proxmox mount point**
+(`pct set <CTID> -mpN <dir>,mp=<path>`) rather than a raw `lxc.mount.entry` because it is
+visible in the web UI and in `pct config`, Proxmox excludes it from backups, and `pct`
+reports mistakes. The sound card is the exception: `/dev/snd` is a set of device nodes that
+a mount point cannot express, so it uses `lxc.mount.entry`.
+
+An unprivileged container shifts every id by 100000. To let the container's `tonearm` user
+write to files that belong to a real user on the host, the script maps exactly
+`MUSIC_UID` and `MUSIC_GID` **1:1** (and the host's `audio` group, id 29, when `SOUND=1`),
+and everything else to `100000+`. It writes the `lxc.idmap` lines for you and prints them
+before it does. Find the two ids with `stat -c '%u %g' <MUSIC_HOST_DIR>`.
+
+**The host must allow it.** Proxmox lets `root` use only the ids listed in `/etc/subuid` and
+`/etc/subgid`. For `MUSIC_UID=1000` and `MUSIC_GID=1000` that is one line in each:
+
+```sh
+echo "root:1000:1" >> /etc/subuid
+echo "root:1000:1" >> /etc/subgid
+echo "root:29:1"   >> /etc/subgid     # only with SOUND=1
+```
+
+The script checks both files first. If a line is missing it **stops and prints exactly the
+lines to add**; it never edits those host files itself. Adding the line only gives `root`
+the right to map that one id; it opens nothing by itself.
+
+### The sound card
+
+`SOUND=1` adds `lxc.cgroup2.devices.allow: c 116:* rwm` (the ALSA device major) and
+`lxc.mount.entry: /dev/snd dev/snd none bind,optional,create=dir`, so `/dev/snd` is visible
+in the container, plus the 1:1 map of the host's `audio` group so that MPD may open it. Check
+the device name on the host with `aplay -l` and `aplay -L` (the default `hw:0,0` is the first
+card's first device), and set `MPD_ALSA_DEVICE` if yours differs.
+
+**One player at a time.** A sound card that is opened in exclusive `hw:` mode serves only
+one player. If the old player container (myMPD or another MPD) shares the card, stop it
+(`pct stop <OLD>`) before you play from Tonearm, and the other way round. Tonearm's MPD is
+configured to release the card when playback stops (`always_on "no"`); a paused MPD may keep
+it open, so press stop (or let the queue end) before you switch players. This release
+behaviour has not been verified on real hardware yet. The old container stays untouched.
+
+### An existing container: the exact steps
+
+`--ctid N --configure` brings a container **this script created** (its description carries
+the marker) in line with `deploy/proxmox.env`. It refuses any other container. On the host,
+in the checkout:
+
+1. Copy the new binary to the host (section 2) and set the variables in `deploy/proxmox.env`:
+   `MUSIC_HOST_DIR`, `MUSIC_UID`, `MUSIC_GID`, and for sound `SOUND=1` (plus
+   `MPD_ALSA_DEVICE` and `HOST_AUDIO_GID` when yours differ). `HOOKSCRIPT=local:snippets/x.sh`
+   is optional (the file must exist and be executable).
+2. Rehearse. Nothing is changed; the container's config changes are listed:
+
+   ```sh
+   deploy/proxmox-setup.sh --dry-run --ctid <CTID> --configure --binary /root/tonearm.bin
+   ```
+
+3. If it stops with lines for `/etc/subuid` or `/etc/subgid`, run exactly those, then repeat
+   step 2.
+4. If the old player container uses the sound card, stop it: `pct stop <OLD>`.
+5. Apply. The container is **stopped for the change and started again** (its network is down
+   for about a minute), the config is edited, and MPD and the new Tonearm are installed:
+
+   ```sh
+   deploy/proxmox-setup.sh --ctid <CTID> --configure --binary /root/tonearm.bin
+   ```
+
+   Without `--binary` the installed binary stays as it is (it must already be a build with
+   the player, version 0.9.0 or newer).
+6. Check: `pct config <CTID>` shows the `mp0`, the `lxc.idmap` lines and the sound lines;
+   `pct exec <CTID> -- systemctl status mpd tonearm --no-pager`; the interface shows no
+   "Reconnecting to player" strip.
+7. MPD builds its database the first time it starts. After that the interface does not scan
+   the library (M2), so use any MPD client (`mpc update`) when you add music: `auto_update`
+   is off by design. To keep the old play counts and ratings, copy the old sticker file
+   (play counts and ratings) to `/var/lib/mpd/sticker.sql` **while MPD is stopped**
+   (`systemctl stop mpd`; `chown mpd:audio`), then start MPD again.
+8. To undo: `pct stop <CTID>`, delete the `mp0`, `hookscript` and `lxc.*` lines that step 2
+   listed from `/etc/pve/lxc/<CTID>.conf` (or `pct set <CTID> --delete mp0`), and start it.
+   The script never removes anything itself.
+
+A second run is harmless: lines already present are left alone and a different id map
+already in the container's config is **never rewritten** (the script tells you and stops).
+
+### Verify the card and the share
+
+```sh
+pct exec <CTID> -- ls -ln /dev/snd                 # audio group (29), crw-rw----
+pct exec <CTID> -- runuser -u mpd -- test -r /mnt/music && echo "mpd reads the share"
+pct exec <CTID> -- runuser -u tonearm -- sh -c 'echo ok > /mnt/music/.tonearm-write-test && rm /mnt/music/.tonearm-write-test' && echo "tonearm writes"
+# MPD's write protection is the service sandbox, so test inside MPD's own mount namespace:
+pct exec <CTID> -- sh -c 'nsenter -t "$(systemctl show -p MainPID --value mpd)" -m -- runuser -u mpd -- touch /mnt/music/.mpd-write-test; echo "exit $? (must not be 0: read-only for mpd)"'
+pct exec <CTID> -- systemctl restart mpd           # the interface reconnects within a few seconds, queue intact
+```
+
+## 13. Uninstall
 
 The scripts never delete anything. To remove the test install, run these yourself on the
 host. **They permanently destroy the container and everything in it**, so check the ID
@@ -282,7 +454,7 @@ The Debian template stays on the template storage; remove it from the web UI (st
 CT Templates) if you want the space back. `deploy/proxmox.env` is a local file; delete it
 with the checkout when you are done.
 
-## 13. Install on another machine (no Proxmox)
+## 14. Install on another machine (no Proxmox)
 
 On any Debian or Ubuntu machine with systemd, as root, from a checkout:
 
@@ -292,8 +464,10 @@ HTTP_BIND=0.0.0.0:8080 EXTRA_ALLOWED_HOSTS=tonearm.example.lan deploy/linux-setu
 ```
 
 The settings are the same names as in section 4 (`HTTP_BIND`, `EXTRA_ALLOWED_HOSTS`,
-`TRUSTED_PROXIES`, `ADMIN_TOKEN`, plus `SERVER_HOSTNAME`). `deploy/linux-setup.sh --help`
-lists the flags.
+`TRUSTED_PROXIES`, `ADMIN_TOKEN`, `CUEMIX_URL`, plus `SERVER_HOSTNAME`), and for the player `MPD=0` (do not
+install MPD: use your own), `MUSIC_CT_DIR`, `MUSIC_GID`, `MPD_OUTPUT` (`alsa` or `null`),
+`MPD_ALSA_DEVICE` and `MPD_RELEASE_CARD`. The music directory is wherever you mounted it;
+set `MUSIC_CT_DIR` to that path. `deploy/linux-setup.sh --help` lists the flags.
 
 ## What is where in the container
 
@@ -302,7 +476,14 @@ lists the flags.
 | `/usr/local/bin/tonearm` | The binary | root, 0755 |
 | `/etc/systemd/system/tonearm.service` | The hardened unit | root, 0644 |
 | `/etc/tonearm/config.toml` | Configuration, generated from `config.example.toml` | root:tonearm, 0640 (the service can read it, not rewrite it) |
-| `/var/lib/tonearm/` | State: secrets (`secrets.json`, 0600), later favourites and caches | tonearm, 0700 (created by systemd) |
+| `/var/lib/tonearm/` | State: secrets (`secrets.json`, 0600), the Activity log (`activity.json`), later favourites and caches | tonearm, 0700 (created by systemd) |
+| `/etc/mpd.conf` | MPD's configuration, written by the installer (the original is kept as `mpd.conf.dpkg-orig-tonearm`) | root:tonearm, 0640 |
+| `/etc/tonearm/mpd_password` | The MPD password, given to the service as the credential `mpd_password` | root, 0600 |
+| `/etc/systemd/system/mpd.service.d/tonearm.conf` | MPD's hardening and socket directory | root, 0644 |
+| `/etc/systemd/system/tonearm.service.d/10-mpd.conf` | The credential and the music share for the Tonearm service | root, 0644 |
+| `/run/tonearm-mpd/socket` | MPD's control socket (directory `mpd:tonearm`, 0750) | created by systemd |
+| `/var/lib/mpd/` | MPD's database, playlists, state and sticker file | mpd:audio, 0750 |
+| `/mnt/music` (`MUSIC_CT_DIR`) | The music share: read-write for `tonearm`, read-only for MPD | the host's owner, mapped 1:1 |
 
 The service runs as the `tonearm` system user with no capabilities, a read-only file system
 except its state directory, no devices and a system-call filter; the unit's comments explain

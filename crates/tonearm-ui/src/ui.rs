@@ -35,16 +35,6 @@ pub struct Store {
     /// Settings > Advanced expanded. Not persisted: collapsed at every start.
     pub adv_open: RwSignal<bool>,
     pub devices: RwSignal<Vec<Device>>,
-    /// Sample player state: (album, track no) pairs.
-    pub now: RwSignal<Option<(u32, u8)>>,
-    pub queue: RwSignal<Vec<(u32, u8)>>,
-    pub history: RwSignal<Vec<(u32, u8)>>,
-    pub playing: RwSignal<bool>,
-    pub shuffle: RwSignal<bool>,
-    /// 0 off, 1 all, 2 one.
-    pub repeat: RwSignal<u8>,
-    /// Seconds into the current track.
-    pub pos: RwSignal<u16>,
     pub automations: RwSignal<Vec<Automation>>,
     pub playlists: RwSignal<Vec<Playlist>>,
     /// Bit `i` set = catalogue entry `i` was requested.
@@ -79,27 +69,6 @@ impl Store {
             search: RwSignal::new(String::new()),
             radio_q: RwSignal::new(String::new()),
             adv_open: RwSignal::new(false),
-            now: RwSignal::new(Some((5, 1))),
-            queue: RwSignal::new(
-                preview::playlist_seeds()
-                    .remove(1)
-                    .1
-                    .into_iter()
-                    .take(12)
-                    .collect(),
-            ),
-            history: RwSignal::new(
-                preview::playlist_seeds()
-                    .remove(2)
-                    .1
-                    .into_iter()
-                    .take(8)
-                    .collect(),
-            ),
-            playing: RwSignal::new(true),
-            shuffle: RwSignal::new(false),
-            repeat: RwSignal::new(0),
-            pos: RwSignal::new(83),
             devices: RwSignal::new(preview::sample_devices()),
             automations: RwSignal::new(preview::sample_automations()),
             playlists: RwSignal::new(playlists),
@@ -148,18 +117,22 @@ impl Store {
         set_timeout(move || toast.set(None), Duration::from_secs(3));
     }
 
-    /// A real (not preview) message: a server error, or a confirmation of a change that
-    /// happened. The first letter is capitalised, so server texts read like the rest.
+    /// A short message that is not about sample data (real results and errors).
+    pub fn flash(&self, msg: &str) {
+        self.toast_undo.set(None);
+        self.toast.set(Some(msg.to_owned()));
+        let toast = self.toast;
+        set_timeout(move || toast.set(None), Duration::from_secs(4));
+    }
+
+    /// [`Self::flash`] with the first letter capitalised, so server texts read like the rest.
     pub fn tell(&self, msg: &str) {
         let mut c = msg.chars();
         let text = c
             .next()
             .map(|f| f.to_uppercase().chain(c).collect::<String>())
             .unwrap_or_default();
-        self.toast_undo.set(None);
-        self.toast.set(Some(text));
-        let toast = self.toast;
-        set_timeout(move || toast.set(None), Duration::from_secs(4));
+        self.flash(&text);
     }
 
     /// Toast with an Undo button, kept a little longer.
@@ -174,50 +147,6 @@ impl Store {
             },
             Duration::from_secs(6),
         );
-    }
-
-    /// Move on to the next queued track (the current one goes to the history).
-    pub fn advance(&self) {
-        if let Some(n) = self.now.get_untracked() {
-            self.history.update(|h| h.insert(0, n));
-        }
-        let next = self
-            .queue
-            .try_update(|q| {
-                if q.is_empty() {
-                    None
-                } else {
-                    Some(q.remove(0))
-                }
-            })
-            .flatten();
-        self.now.set(next);
-        self.pos.set(0);
-    }
-
-    /// Play `queue[i]` now; everything before it moves to the history.
-    pub fn play_from(&self, i: usize) {
-        for _ in 0..=i {
-            self.advance();
-        }
-        self.playing.set(true);
-    }
-
-    /// Restart the track, or step back to the last played one.
-    pub fn previous(&self) {
-        let last = self.history.with_untracked(|h| h.first().copied());
-        if self.pos.get_untracked() > 3 || last.is_none() {
-            self.pos.set(0);
-        } else if let Some(l) = last {
-            self.history.update(|h| {
-                h.remove(0);
-            });
-            if let Some(n) = self.now.get_untracked() {
-                self.queue.update(|q| q.insert(0, n));
-            }
-            self.now.set(Some(l));
-            self.pos.set(0);
-        }
     }
 
     pub fn playlist(&self, id: u32) -> Option<Playlist> {
@@ -417,9 +346,21 @@ pub fn Knob(
     value: RwSignal<i32>,
     label: &'static str,
     #[prop(into)] disabled: Signal<bool>,
+    /// Called with the new level on every change the user makes (not when `value` is set from
+    /// outside, so a server update does not echo back).
+    #[prop(optional)]
+    on_input: Option<Callback<i32>>,
 ) -> impl IntoView {
     let drag = StoredValue::new(None::<(f64, f64, i32)>);
-    let set = move |v: i32| value.set(clamp_db(v));
+    let set = move |v: i32| {
+        let v = clamp_db(v);
+        if v != value.get_untracked() {
+            value.set(v);
+            if let Some(f) = on_input {
+                f.run(v);
+            }
+        }
+    };
     view! {
         <div
             class="dial"
@@ -622,8 +563,14 @@ fn default_check(kind: &str, v: &str) -> Option<&'static str> {
     }
 }
 
+/// What a [`Field`] does with a valid new value when the value lives on the server: send it,
+/// then call the given callback with the outcome (`Err` is the text to show).
+pub type Submit = Callback<(String, Callback<Result<(), String>>)>;
+
 /// A labelled text field. Like iOS settings it has no Save button: it applies on Enter or
 /// when it loses focus, only if valid; otherwise it shows why and keeps the previous value.
+/// With `submit`, "applies" means the server accepted it: the check shows then, and a refusal
+/// is shown under the field.
 #[component]
 pub fn Field(
     label: &'static str,
@@ -631,22 +578,43 @@ pub fn Field(
     #[prop(default = "text")] kind: &'static str,
     #[prop(optional)] placeholder: &'static str,
     #[prop(optional)] check: Option<fn(&str) -> Option<&'static str>>,
+    #[prop(optional)] submit: Option<Submit>,
 ) -> impl IntoView {
     let draft = RwSignal::new(value.get_untracked());
-    let err = RwSignal::new(None::<&'static str>);
+    let err = RwSignal::new(None::<String>);
     let saved = RwSignal::new(false);
+    // A value that changes elsewhere (another device, the server) shows here too.
+    Effect::new(move |_| draft.set(value.get()));
     let commit = move || {
         let d = draft.get_untracked().trim().to_owned();
         let bad = check.map_or_else(|| default_check(kind, &d), |f| f(&d));
         if let Some(m) = bad {
-            err.set(Some(m));
+            err.set(Some(m.to_owned()));
             draft.set(value.get_untracked());
+        } else if d == value.get_untracked() {
+            err.set(None);
+            draft.set(d);
+        } else if let Some(submit) = submit {
+            err.set(None);
+            let sent = d.clone();
+            submit.run((
+                d,
+                Callback::new(move |r: Result<(), String>| match r {
+                    Ok(()) => {
+                        value.set(sent.clone());
+                        draft.set(sent.clone());
+                        pulse(saved);
+                    }
+                    Err(m) => {
+                        err.set(Some(m));
+                        draft.set(value.get_untracked());
+                    }
+                }),
+            ));
         } else {
             err.set(None);
-            if d != value.get_untracked() {
-                value.set(d.clone());
-                pulse(saved);
-            }
+            value.set(d.clone());
+            pulse(saved);
             draft.set(d);
         }
     };

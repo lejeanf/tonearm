@@ -1,21 +1,32 @@
-//! Settings tab: the simple room-audio view first, then the Advanced pages. All forms are
-//! previews: the controls work locally and nothing is saved until the settings API exists.
+//! Settings tab: the simple room-audio view first (live: it follows the room and sends its
+//! commands), then the Advanced pages. Only the room card and Advanced > cuemix-web are
+//! connected to the server; every other form is still a preview: the controls work locally
+//! and nothing is saved until the settings API exists.
 
 use leptos::prelude::*;
+use tonearm_proto::{Command, RoomChannel, setting};
 
 use super::automations::{Automations, Devices};
 use std::time::Duration;
 
 use crate::preview;
+use crate::room;
 use crate::route::{Route, Section};
-use crate::ui::{Choice, Field, Ic, Info, Knob, Secret, Sheet, Toggle, fmt_db, store};
+use crate::ui::{Choice, Field, Ic, Info, Knob, Secret, Sheet, Submit, Toggle, fmt_db, store};
 use crate::ws::{Conn, Status};
 
-fn summary(s: Section) -> &'static str {
+fn summary(s: Section, conn: Conn) -> String {
+    if s == Section::RoomAudio {
+        return conn.room.with(|r| room::status_short(r).to_owned());
+    }
+    static_summary(s).to_owned()
+}
+
+fn static_summary(s: Section) -> &'static str {
     match s {
         Section::Playback => "Gapless",
         Section::Library => "120 albums",
-        Section::RoomAudio => "Token set",
+        Section::RoomAudio => "",
         Section::Requests => "Connected",
         Section::CoverSources => "3 sources",
         Section::Radios => "myMPD import",
@@ -31,11 +42,40 @@ fn summary(s: Section) -> &'static str {
 #[component]
 pub fn Settings() -> impl IntoView {
     let st = store();
+    let conn = expect_context::<Conn>();
+    let configured = Memo::new(move |_| conn.room.with(|r| r.configured));
+    let connected = Memo::new(move |_| conn.room.with(|r| r.connected));
     view! {
-        <section class="levels" aria-label="Room audio">
-            <Level name="Monitors" icon="volume" db=-18/>
-            <Level name="Headphones" icon="headphones" db=-24/>
-        </section>
+        {move || {
+            if configured.get() {
+                view! {
+                    <p class="muted pad" role="status" hidden=move || connected.get()>
+                        {move || conn.room.with(|r| format!("The room isn't reachable: {}", room::status(r)))}
+                    </p>
+                    <section class="levels" aria-label="Room audio">
+                        <Level name="Monitors" icon="volume" channel=RoomChannel::Main/>
+                        <Level name="Headphones" icon="headphones" channel=RoomChannel::Phones/>
+                    </section>
+                }
+                    .into_any()
+            } else {
+                view! {
+                    <ul class="list" aria-label="Room audio">
+                        <li>
+                            <a class="row" href=Route::Section(Section::RoomAudio).href()>
+                                <span class="ico"><Ic n="volume"/></span>
+                                <span class="rt">
+                                    "Connect cuemix-web"
+                                    <small>"Monitors and headphones, here"</small>
+                                </span>
+                                <Ic n="chevron-right"/>
+                            </a>
+                        </li>
+                    </ul>
+                }
+                    .into_any()
+            }
+        }}
         <button
             class="disclose"
             type="button"
@@ -56,7 +96,7 @@ pub fn Settings() -> impl IntoView {
                                 <a class="row" href=Route::Section(s).href()>
                                     <span class="ico"><Ic n=s.icon()/></span>
                                     <span class="rt">{s.label()}</span>
-                                    <span class="val">{summary(s)}</span>
+                                    <span class="val">{move || summary(s, conn)}</span>
                                     <Ic n="chevron-right"/>
                                 </a>
                             </li>
@@ -68,21 +108,71 @@ pub fn Settings() -> impl IntoView {
     }
 }
 
-/// One cuemix-style card: knob, value, name and an outlined On/Off button.
+/// One cuemix-style card: knob, value, name and an outlined On/Off button. It shows the room's
+/// real level and state; moving the knob or pressing the button sends the command and the
+/// card then follows what the room reports.
 #[component]
-fn Level(name: &'static str, icon: &'static str, db: i32) -> impl IntoView {
-    let value = RwSignal::new(db);
-    let on = RwSignal::new(true);
+fn Level(name: &'static str, icon: &'static str, channel: RoomChannel) -> impl IntoView {
+    let conn = expect_context::<Conn>();
+    let level = Memo::new(move |_| {
+        conn.room.with(|r| match channel {
+            RoomChannel::Main => r.main,
+            RoomChannel::Phones => r.phones,
+        })
+    });
+    let connected = Memo::new(move |_| conn.room.with(|r| r.connected));
+    let value = RwSignal::new(room::shown_db(&level.get_untracked()));
+    // While the user is turning the knob the room's older echoes must not pull it back.
+    let held = RwSignal::new(false);
+    let grip = StoredValue::new(0u32);
+    Effect::new(move |_| {
+        let l = level.get();
+        if !held.get() {
+            value.set(room::shown_db(&l));
+        }
+    });
+    let throttle = room::Throttle::new();
+    let send = move |db: i32| {
+        let cmd = if room::drag_sets_return_level(&level.get_untracked()) {
+            Command::RoomReturnLevel { channel, db }
+        } else {
+            Command::RoomSet { channel, db }
+        };
+        conn.send_toast(cmd);
+    };
+    let on_input = Callback::new(move |db: i32| {
+        held.set(true);
+        let n = grip.get_value().wrapping_add(1);
+        grip.set_value(n);
+        set_timeout(
+            move || {
+                if grip.try_get_value() == Some(n) {
+                    held.try_set(false);
+                }
+            },
+            Duration::from_millis(800),
+        );
+        throttle.push(db, send);
+    });
+    let on = Memo::new(move |_| room::intent(&level.get()));
+    let dim = Memo::new(move |_| !on.get() && level.with(|l| l.fading.is_none()));
     view! {
-        <div class="lvl" class:off=move || !on.get()>
-            <Knob value=value label=name disabled=Signal::derive(move || !on.get())/>
+        <div class="lvl" class:off=move || dim.get()>
+            <Knob value=value label=name disabled=Signal::derive(move || !connected.get()) on_input=on_input/>
             <div class="dbv">{move || fmt_db(value.get())}</div>
             <div class="lbl">{name}</div>
             <button
                 class="onoff"
                 type="button"
-                aria-label=move || format!("{name} {}", if on.get() { "On" } else { "Off" })
-                on:click=move |_| on.update(|v| *v = !*v)
+                disabled=move || !connected.get()
+                aria-label=format!("{name} power")
+                aria-pressed=move || if on.get() { "true" } else { "false" }
+                on:click=move |_| {
+                    conn.send_toast(Command::RoomPower {
+                        channel,
+                        on: !on.get_untracked(),
+                    })
+                }
             >
                 <Ic n=icon/>
                 {move || if on.get() { "On" } else { "Off" }}
@@ -187,24 +277,58 @@ fn LibraryPage() -> impl IntoView {
     }
 }
 
+fn url_check(v: &str) -> Option<&'static str> {
+    tonearm_proto::validate::cuemix_url(v).err()
+}
+
+/// Advanced > cuemix-web: where the room is, and whether it answers.
 #[component]
 fn RoomAudio() -> impl IntoView {
-    let st = store();
+    let conn = expect_context::<Conn>();
+    let address = RwSignal::new(String::new());
+    // The address in force follows the server (another device may change it).
+    Effect::new(move |_| {
+        let v = conn
+            .settings
+            .with(|s| s.get(setting::ROOM_CUEMIX_URL).cloned())
+            .unwrap_or_default();
+        if address.get_untracked() != v {
+            address.set(v);
+        }
+    });
+    let submit: Submit = Callback::new(
+        move |(value, done): (String, Callback<Result<(), String>>)| {
+            conn.send(
+                Command::SetSetting {
+                    key: setting::ROOM_CUEMIX_URL.to_owned(),
+                    value,
+                },
+                move |r| done.run(r),
+            );
+        },
+    );
+    let version = Signal::derive(move || {
+        conn.room.with(|r| match (&r.cuemix_version, r.connected) {
+            (Some(v), true) => v.clone(),
+            _ => "\u{2014}".to_owned(),
+        })
+    });
     view! {
         <Group title="cuemix-web">
             <Field
                 label="Address"
                 kind="url"
-                value=RwSignal::new("https://cuemix.example.lan".to_owned())
-                placeholder="https://cuemix.example.lan"
+                value=address
+                placeholder="http://192.0.2.10:8080"
+                check=url_check
+                submit=submit
             />
-            <Secret label="Access token" note="rotated 3 days ago"/>
-            <div class="setrow">
-                <button class="btn ghost" type="button" on:click=move |_| st.say("Connection works")>
-                    "Test connection"
-                </button>
-            </div>
+            <Info label="Status" value=Signal::derive(move || conn.room.with(room::status))/>
+            <Info label="Version" value=version/>
         </Group>
+        <p class="muted pad">
+            "The address of your cuemix-web server, such as http://192.0.2.10:8080. Leave it empty to turn the room off."
+        </p>
         <Group title="Behaviour">
             <Choice
                 label="When headphones turn off"

@@ -35,13 +35,16 @@ deny: ## Licences, advisories, bans and sources (cargo-deny)
 checks: ## Version and private-address checks, and the tests of the scripts
 	scripts/check-version.sh
 	scripts/test-semver.sh
+	scripts/test-proxmox-plan.sh
+	scripts/test-cuemix-url.sh
 	scripts/test-check-private-ips.sh
 	scripts/check-private-ips.sh
 
 budgets: musl ## Performance budgets against the musl binary (Playwright, needs e2e/)
 	npm --prefix e2e ci --ignore-scripts
 	npx --prefix e2e playwright install chromium
-	TONEARM_BIN=$(CURDIR)/target/$(MUSL)/release/tonearm npm --prefix e2e run budgets
+	cargo build --release --locked --target $(MUSL) -p tonearm --example fake_mpd
+	TONEARM_BIN=$(CURDIR)/target/$(MUSL)/release/tonearm TONEARM_FAKE_MPD=$(CURDIR)/target/$(MUSL)/release/examples/fake_mpd npm --prefix e2e run budgets
 
 release-dry-run: musl ## Package, sign with an ephemeral key, verify, tamper-test (needs minisign)
 	scripts/release-dry-run.sh target/$(MUSL)/release/tonearm target/release-dry-run

@@ -3,7 +3,7 @@
 # Copy to /etc/tonearm/config.toml (or pass --config <path>, or set TONEARM_CONFIG).
 # Every key is optional: the values below are the defaults. Environment variables override
 # the file: TONEARM_BIND, TONEARM_ALLOWED_HOSTS (comma separated), TONEARM_STATE_DIR,
-# TONEARM_TRUSTED_PROXIES, TONEARM_LOG_LEVEL, TONEARM_ADMIN_TOKEN (true/false). RUST_LOG overrides the log level.
+# TONEARM_TRUSTED_PROXIES, TONEARM_LOG_LEVEL, TONEARM_ADMIN_TOKEN (true/false), TONEARM_CUEMIX_URL. RUST_LOG overrides the log level.
 # Secrets (API keys, passwords) do not belong here: they live in <state_dir>/secrets.json or
 # in systemd credentials (LoadCredential=).
 
@@ -41,11 +41,22 @@ state_dir = "/var/lib/tonearm"
 # A tracing filter: "info", "debug", "tonearm=debug,warn". RUST_LOG wins when set.
 level = "info"
 
-# Not used yet; reserved for the player and the library.
-[mpd]
-# Unix socket of the private MPD daemon.
-socket = "/run/tonearm-mpd/socket"
+# The room (Monitors and Headphones) is controlled through your cuemix-web server. Set its
+# address here, or later in Settings > Advanced > cuemix-web (an address saved there wins over
+# this one). Only plain http:// is supported: host or IP, optional port, no path.
+# [room]
+# cuemix_url = ""
 
+[mpd]
+# Unix socket of the private MPD daemon (the installer sets it up). The MPD password is a
+# secret: the installer provisions it as the systemd credential `mpd_password`; it can also be
+# stored under that name in <state_dir>/secrets.json.
+socket = "/run/tonearm-mpd/socket"
+# For development only: reach an MPD over TCP instead of the socket, as "host:port". The
+# installer never makes MPD listen on TCP. Also TONEARM_MPD_TCP; TONEARM_MPD_SOCKET sets the socket.
+# tcp = "127.0.0.1:6600"
+
+# Not used yet; reserved for the library.
 [library]
 # Root of the music files, as the server sees it.
 music_root = "/srv/music"
