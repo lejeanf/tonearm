@@ -14,8 +14,8 @@ Milestones M0 (foundation) and M1 (MPD core and player). Nothing here is release
 - **Settings > Updates** is real: the installed version, scheduled checks (6 h, 12 h, daily
   or weekly; settings `update.check`, `update.interval_h`, `update.auto_install`, saved on
   the server), **Check now**, the versions list with release notes, Latest/Previous tags
-  and a beta filter, and **Install** / **Roll back**, each confirmed first and followed by a
-  progress sheet (download, signature, install, restart, health check). Automatic installs
+  and a beta filter, and **Install** / **Roll back**, each confirmed by a second tap and
+  followed by a progress sheet (download, signature, install, restart, health check). Automatic installs
   are off by default and only take the newest stable release.
 - The server lists the releases of `lejeanf/tonearm` (ETag cache, rate limits reported),
   downloads the musl binary, `SHA256SUMS` and their `.minisig` files, and verifies the
