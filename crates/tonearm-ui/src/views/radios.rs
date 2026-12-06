@@ -531,7 +531,7 @@ fn StationSheet(open: RwSignal<bool>, target: RwSignal<Form>) -> impl IntoView {
                             description: desc.get_untracked().trim().to_owned(),
                             ..StationDraft::default()
                         };
-                        conn.send(Command::RadioAdd { station: draft }, move |r| match r {
+                        conn.send(Command::RadioAdd { station: Box::new(draft) }, move |r| match r {
                             Err(why) => {
                                 let mut c = why.chars();
                                 error.set(Some(c.next().map(|f| f.to_uppercase().chain(c).collect::<String>() + ".").unwrap_or_default()));

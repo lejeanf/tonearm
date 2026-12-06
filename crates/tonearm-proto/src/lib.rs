@@ -56,7 +56,7 @@ pub enum Command {
     // --- radio favourites (feat/radio-favourites) ---
     /// Add the station from the confirmation sheet.
     RadioAdd {
-        station: StationDraft,
+        station: Box<StationDraft>,
     },
     /// Move a favourite up (`delta` < 0) or down (> 0) by that many places.
     RadioMove {
@@ -142,7 +142,7 @@ mod tests {
             ClientMsg::Command {
                 id: 3,
                 cmd: Command::RadioAdd {
-                    station: draft.clone()
+                    station: Box::new(draft.clone())
                 }
             }
         );

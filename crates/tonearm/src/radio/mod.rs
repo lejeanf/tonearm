@@ -18,7 +18,7 @@ use tonearm_proto::Command;
 /// client's `Ack` carries.
 pub fn handle(cmd: &Command, store: &RadioStore) -> Option<Result<(), String>> {
     let result = match cmd {
-        Command::RadioAdd { station } => store.add(station.clone()).map(|_| ()),
+        Command::RadioAdd { station } => store.add((**station).clone()).map(|_| ()),
         Command::RadioMove { id, delta } => store.move_by(*id, *delta),
         Command::RadioRemove { id } => store.remove(*id),
         Command::RadioPlay { id } => match store.get(*id) {
@@ -39,11 +39,11 @@ mod tests {
 
     fn add(name: &str) -> Command {
         Command::RadioAdd {
-            station: StationDraft {
+            station: Box::new(StationDraft {
                 name: name.into(),
                 streams: vec![format!("https://stream.example.com/{name}")],
                 ..StationDraft::default()
-            },
+            }),
         }
     }
 

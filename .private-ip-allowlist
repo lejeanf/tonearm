@@ -2,3 +2,16 @@
 # Keep this list short and say why next to each entry.
 # A test that proves the server refuses an IPv6 link-local Host header.
 crates/tonearm/src/web/server.rs|FE80::1
+# Test vectors of the SSRF guard: well-known reserved ranges and made-up local names that the
+# guard must refuse (no real network).
+crates/tonearm/src/radio/ssrf.rs|fc00::
+crates/tonearm/src/radio/ssrf.rs|fc00::1
+crates/tonearm/src/radio/ssrf.rs|fd00::1
+crates/tonearm/src/radio/ssrf.rs|fd12:3456::1
+crates/tonearm/src/radio/ssrf.rs|fe80::
+crates/tonearm/src/radio/ssrf.rs|fe80::1
+crates/tonearm/src/radio/ssrf.rs|100.64.0.1
+crates/tonearm/src/radio/ssrf.rs|100.127.255.255
+crates/tonearm/src/radio/ssrf.rs|nas.lan
+crates/tonearm/src/radio/ssrf.rs|box.home.arpa
+crates/tonearm/src/radio/ssrf.rs|svc.internal
