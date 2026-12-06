@@ -8,8 +8,10 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
-Milestones M0 (foundation), M1 (MPD core and player), the library of M2 and the cover
-finder of M7. Nothing here is released.
+## [0.1.0] - 2026-12-06
+
+The first release: milestones M0 (foundation), M1 (MPD core and player), the library of M2,
+the cover finder of M7 and the updater.
 
 ### Cover finder (M7)
 - The **Covers** page is real: it lists the albums of the music folder that are missing a
