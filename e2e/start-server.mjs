@@ -19,6 +19,10 @@
 //                 music root (TONEARM_MUSIC_ROOT) with these empty files, extra TONEARM_*
 //                 settings, and the fake MPD's library (overrides TONEARM_LIBRARY).
 //                 The returned `musicFile(rel)` says whether a file exists under that root.
+//   startServer({ files })  also writes `files` ({ name: text }) into the state directory
+//                 before the start (updates.spec.ts points TONEARM_UPDATE_API_URL at a fake
+//                 GitHub and fakes the installer helper's status file). By default the update
+//                 check goes to a closed local port, so no test ever asks the real GitHub.
 //   TONEARM_DIST  used when TONEARM_BIN is not set: serve this built interface
 //                 (crates/tonearm-ui/dist) with static-server.mjs instead. There is no
 //                 /ws in that mode, so the connection tests are skipped.
@@ -73,7 +77,7 @@ function wslTempDir(distro, prefix) {
   return dir;
 }
 
-export async function startServer({ music = [], env = {}, library } = {}) {
+export async function startServer({ music = [], env = {}, library, files = {} } = {}) {
   const bin = process.env.TONEARM_BIN;
   if (!bin) {
     const dist = path.resolve(here, process.env.TONEARM_DIST ?? "../crates/tonearm-ui/dist");
@@ -88,10 +92,24 @@ export async function startServer({ music = [], env = {}, library } = {}) {
   const port = await freePort();
   const wsl = process.env.TONEARM_WSL;
   const stateDir = wsl ? wslTempDir(wsl, "tonearm-e2e") : mkdtempSync(path.join(os.tmpdir(), "tonearm-e2e-"));
+  for (const [name, text] of Object.entries(files)) {
+    if (wsl) {
+      // Through stdin: the text never goes through a shell.
+      await new Promise((resolve, reject) => {
+        const p = spawn("wsl", ["-d", wsl, "--exec", "sh", "-c", 'mkdir -p "$0" && cat > "$0/$1"', stateDir, name], { stdio: ["pipe", "inherit", "inherit"] });
+        p.on("exit", (code) => (code === 0 ? resolve() : reject(new Error(`cannot write ${name}`))));
+        p.stdin.end(text);
+      });
+    } else {
+      // A new file only (never through an existing one), readable by this user alone.
+      writeFileSync(path.join(stateDir, name), text, { flag: "wx", mode: 0o600 });
+    }
+  }
   const cfg = {
     TONEARM_BIND: `127.0.0.1:${port}`,
     TONEARM_STATE_DIR: stateDir,
     TONEARM_LOG_LEVEL: "warn",
+    TONEARM_UPDATE_API_URL: "http://127.0.0.1:9/repos/lejeanf/tonearm/releases",
     ...(process.env.E2E_CUEMIX_URL ? { TONEARM_CUEMIX_URL: process.env.E2E_CUEMIX_URL } : {}),
     ...env,
   };

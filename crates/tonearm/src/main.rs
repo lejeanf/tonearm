@@ -24,6 +24,8 @@ struct Args {
     pair_link: bool,
     /// `tonearm import-mympd <file> [--dry-run]`: the file and the dry-run flag.
     import: Option<(PathBuf, bool)>,
+    /// `tonearm update-apply`: the root installer helper (tonearm-update.service).
+    update_apply: bool,
 }
 
 fn parse_args() -> Result<Args> {
@@ -33,6 +35,7 @@ fn parse_args() -> Result<Args> {
     let mut importing = false;
     let mut import_file: Option<PathBuf> = None;
     let mut dry_run = false;
+    let mut update_apply = false;
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--config" | "-c") => match args.next() {
@@ -41,6 +44,7 @@ fn parse_args() -> Result<Args> {
             },
             Some("--pair-link") => pair_link = true,
             Some("import-mympd") if !importing => importing = true,
+            Some("update-apply") if !importing => update_apply = true,
             Some("--dry-run") if importing => dry_run = true,
             Some(path) if importing && import_file.is_none() && !path.starts_with('-') => {
                 import_file = Some(PathBuf::from(path));
@@ -53,13 +57,16 @@ fn parse_args() -> Result<Args> {
                 println!(
                     "Usage: tonearm [--config <path>] [--pair-link]\n\
                      \x20      tonearm import-mympd <file> [--config <path>] [--dry-run]\n\
+                     \x20      tonearm update-apply [--config <path>]\n\
                      --config: configuration file (default: $TONEARM_CONFIG, else {})\n\
                      --pair-link: print the admin pairing link ([web] admin_token = true) and exit\n\
                      import-mympd: add the stations of a myMPD favourites file (webradio_favorites.mpack)\n\
                      \x20 or of an .m3u/.m3u8/.pls playlist to the radio favourites; --dry-run only lists them\n\
+                     update-apply: the root installer helper, started by tonearm-update.service: runs the\n\
+                     \x20 install or rollback asked for in the interface, then reports in update-status.json\n\
                      Env: TONEARM_CONFIG, TONEARM_BIND, TONEARM_ALLOWED_HOSTS, TONEARM_TRUSTED_PROXIES,\n\
                      TONEARM_STATE_DIR, TONEARM_MPD_SOCKET, TONEARM_MPD_TCP,\n\
-                     TONEARM_STATE_DIR, TONEARM_CUEMIX_URL,\n\
+                     TONEARM_STATE_DIR, TONEARM_CUEMIX_URL, TONEARM_UPDATE_API_URL,\n\
                      TONEARM_LOG_LEVEL, TONEARM_ADMIN_TOKEN, RUST_LOG",
                     config::DEFAULT_CONFIG_PATH
                 );
@@ -77,6 +84,7 @@ fn parse_args() -> Result<Args> {
         config,
         pair_link,
         import,
+        update_apply,
     })
 }
 
@@ -141,6 +149,38 @@ fn load_secrets(config: &Config) -> Result<(Secrets, Vec<String>)> {
     Secrets::load(&config.storage.state_dir, credentials.as_deref())
 }
 
+/// `tonearm update-apply`: the root helper (see `tonearm::update::apply`).
+async fn update_apply(config: &Config) -> Result<()> {
+    use tonearm::update::apply::{self, Helper};
+    use tonearm::update::verify::{INSTALLED_KEY, TrustedKey};
+    #[cfg(unix)]
+    {
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        if unsafe { libc::geteuid() } != 0 {
+            bail!("update-apply must run as root (it is started by tonearm-update.service)");
+        }
+    }
+    apply::ensure_keep_dir(Path::new(apply::KEEP_DIR))
+        .with_context(|| format!("cannot create {}", apply::KEEP_DIR))?;
+    let helper = Helper {
+        bin: PathBuf::from(apply::BIN),
+        keep_dir: PathBuf::from(apply::KEEP_DIR),
+        state_dir: config.storage.state_dir.clone(),
+        current: env!("CARGO_PKG_VERSION").to_owned(),
+        key: TrustedKey::trusted(Path::new(INSTALLED_KEY)),
+        health: apply::health_addr(config.web.bind),
+        health_timeout: apply::HEALTH_TIMEOUT,
+        restart: Box::new(apply::systemctl_restart),
+    };
+    match helper.run().await {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            tracing::error!("update not applied: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = parse_args()?;
@@ -156,6 +196,11 @@ async fn main() -> Result<()> {
             tonearm::radio::cli::run_import(file, &config.storage.state_dir, *dry_run)?
         );
         return Ok(());
+    }
+
+    if args.update_apply {
+        init_logging(&config.log.level)?;
+        return update_apply(&config).await;
     }
 
     if args.pair_link {
@@ -244,8 +289,19 @@ async fn main() -> Result<()> {
     for w in warnings {
         tracing::warn!("{w}");
     }
+    let updater = tonearm::update::Updater::start(
+        tonearm::update::UpdaterConfig::new(
+            Some(config.storage.state_dir.clone()),
+            config.update.api_url.clone(),
+            tonearm::update::verify::TrustedKey::trusted(Path::new(
+                tonearm::update::verify::INSTALLED_KEY,
+            )),
+        ),
+        saved_settings.clone(),
+    );
     let mut web_cfg = WebConfig::from_config(&config, admin_token, saved_settings)?;
     web_cfg.player = Some(player);
+    web_cfg.updater = Some(updater);
     web_cfg.library = Some(library);
     // The optional cover-source keys are saved from the interface into secrets.json.
     web_cfg.secrets = Some(std::sync::Arc::new(std::sync::Mutex::new(secrets)));

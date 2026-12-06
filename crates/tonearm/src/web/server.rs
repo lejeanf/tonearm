@@ -104,6 +104,9 @@ pub struct WebConfig {
     pub covers_connect_to: Option<SocketAddr>,
     /// Settings changed from the interface (and the room link that follows them).
     pub settings: Arc<Settings>,
+    /// The updater; `None` in tests that do not need one (the interface then shows the
+    /// running version only).
+    pub updater: Option<Arc<crate::update::Updater>>,
 }
 
 impl Default for WebConfig {
@@ -127,6 +130,7 @@ impl Default for WebConfig {
             cover_urls: crate::covers::sources::SourceUrls::default(),
             covers_connect_to: None,
             settings: Settings::in_memory(Values::new()),
+            updater: None,
         }
     }
 }
@@ -157,6 +161,7 @@ impl WebConfig {
             cover_urls: crate::covers::sources::SourceUrls::default(),
             covers_connect_to: None,
             settings,
+            updater: None,
         })
     }
 

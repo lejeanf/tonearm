@@ -48,6 +48,8 @@ rmpv = { version = "1", default-features = false }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 webpki-roots = "1"
+# The updater: minisign signature checks (pure Rust, no dependencies of its own).
+minisign-verify = "0.2"
 # The library: the index snapshot and its browser copy are gzipped (pure Rust, miniz_oxide).
 flate2 = "1"
 # Album thumbnails, and the cover finder's candidates and uploads: decode JPEG, PNG and WebP,
@@ -56,6 +58,7 @@ image = { version = "0.25.10", default-features = false, features = ["jpeg", "pn
 
 # The cover writer opens album folders without following a last-component symlink and checks
 # where the open folder really is (O_NOFOLLOW, O_DIRECTORY): already in the tree through tokio.
+# The updater's root helper reads its request and staged files with O_NOFOLLOW / O_NONBLOCK.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

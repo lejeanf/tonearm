@@ -195,7 +195,7 @@ pub fn SectionPage(section: Section) -> impl IntoView {
         Section::Devices => view! { <Devices/> }.into_any(),
         Section::Automations => view! { <Automations/> }.into_any(),
         Section::Activity => view! { <Activity/> }.into_any(),
-        Section::Updates => view! { <Updates/> }.into_any(),
+        Section::Updates => view! { <super::updates::Updates/> }.into_any(),
         Section::Security => view! { <Security/> }.into_any(),
         Section::About => view! { <About/> }.into_any(),
     }
@@ -454,33 +454,6 @@ fn Activity() -> impl IntoView {
                     .collect_view()
             }}
         </ul>
-    }
-}
-
-/// Updates: the version that is running. Checking, installing and rolling back arrive with
-/// the first published release; until then nothing here is sample data.
-#[component]
-fn Updates() -> impl IntoView {
-    let conn = expect_context::<Conn>();
-    let version = Signal::derive(move || {
-        conn.server_version
-            .get()
-            .map(|v| {
-                if v == "0.0.0" {
-                    "Development build".to_owned()
-                } else {
-                    v
-                }
-            })
-            .unwrap_or_else(|| "\u{2014}".to_owned())
-    });
-    view! {
-        <Group title="Version">
-            <Info label="Installed" value=version/>
-        </Group>
-        <p class="note">
-            "No releases are published yet. Once they are, Tonearm checks for them here and can install or roll back a version."
-        </p>
     }
 }
 

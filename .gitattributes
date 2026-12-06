@@ -3,5 +3,7 @@
 *.ico binary
 *.wasm binary
 *.wav binary
+# Signed bytes: never touch their line endings.
+crates/tonearm/tests/fixtures/update/** -text
 # Fuzz seeds are raw protocol bytes: never normalise their line endings.
 fuzz/seeds/** -text

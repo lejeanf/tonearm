@@ -34,6 +34,12 @@ internet, and it has no user accounts. What it defends against:
   with a generic client name and no personal details; optional API keys are write-only);
 - tampered updates (release files are signed with minisign and checked against a pinned
   public key and a SHA-256 sum before anything is installed, with automatic rollback).
+  The unprivileged server downloads and checks a release; a separate root helper
+  (`tonearm-update.service`) checks it again before swapping the binary, so a compromised
+  server can at most ask for another **signed** release or for the kept previous one.
+  Downgrades are possible on purpose (Roll back, or installing an older listed release),
+  but only to versions signed with the same key; with the admin token on, only a paired
+  device can ask for either.
 
 What it does not defend against: an attacker with access to the host, or anyone you give
 the admin token to. MPD is reached over a local unix socket only and is never exposed.

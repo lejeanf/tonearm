@@ -151,7 +151,8 @@ a revision the page refetches on) and `cover_search` (candidates as they arrive)
   filtered by name), Deezer and iTunes. Step 3, only with a key: fanart.tv (needs the release
   group), Discogs, Last.fm. A step runs only when the previous ones found nothing of at least
   500 px that beats the current cover. Results are ranked: by id, exact title, size, source.
-- **Fetching.** `net::Fetcher` is the only HTTP client: every hop is checked by the SSRF guard
+- **Fetching.** `net::Fetcher` is the client for every third-party fetch (the updater has
+  its own, see Updater): every hop is checked by the SSRF guard
   (`radio/ssrf.rs`), the connection goes to the checked address, redirects are re-checked
   (and https never drops to http), bodies are capped, images are judged by their first bytes.
   Requests carry a generic `User-Agent` (product, version, project address; nothing about the
@@ -175,6 +176,31 @@ a revision the page refetches on) and `cover_search` (candidates as they arrive)
 One binary, one hardened systemd unit, a config file and a state directory. The first
 installer creates a separate Proxmox VE container for testing; see
 [DEPLOYMENT.md](DEPLOYMENT.md).
+
+### Updater
+
+`update/` in the server, split by privilege:
+
+- `github.rs` lists the releases (ETag cache in `<state>/update-cache.json`; redirects only to
+  GitHub's hosts, or to the configured `[update] api_url`, which tests use for a fake).
+- `verify.rs` checks a release: minisign signatures (prehashed, trusted comment
+  `tonearm <file name>`) of the binary and `SHA256SUMS`, then the binary's sum. The key is
+  `deploy/minisign.pub`, compiled in; `/etc/tonearm/minisign.pub` only stands in for the
+  placeholder.
+- `service.rs` (the unprivileged server) checks on the schedule in the settings
+  (`update.check`, `update.interval_h`, `update.auto_install`), downloads and verifies, stages
+  the files in `<state>/update-staged/` and writes `<state>/update-request`. It publishes an
+  `UpdateState` to every client (`ServerMsg::Update`) and follows the helper through
+  `<state>/update-status.json`.
+- `apply.rs` is `tonearm update-apply`, run as root by `tonearm-update.service` when
+  `tonearm-update.path` sees the request. It trusts nothing it reads from the state
+  directory (no symlinks, size caps, signatures checked again), swaps
+  `/usr/local/bin/tonearm` by rename, restarts the service, waits for `/api/health` to report
+  the new version and otherwise restores the previous binary.
+
+`net/http.rs` is the updater's GET client: it returns the status and headers (`304` with the
+ETag, rate limits), reads chunked bodies and large capped downloads with progress, and uses
+the TLS configuration and `User-Agent` of `net::Fetcher`, which accepts only a `200`.
 
 ## Workspace
 
@@ -250,8 +276,14 @@ Summary; the policy is in [SECURITY.md](../SECURITY.md).
   are no redirects, a 10 s limit and a 512 KB cap, and only PNG, JPEG, WebP and GIF pass,
   judged by their first bytes. They are cached in `<state>/radio-logos/` and served from
   `/api/radio/logo/{id}` (`nosniff`, long cache keyed by `?v=`), so the page's
-  `img-src 'self' data:` never needs a third party. `net::Fetcher` is the only HTTPS client
-  the binary has (rustls with `ring`, root list compiled in).
+  `img-src 'self' data:` never needs a third party. `net::Fetcher` is the guarded HTTPS
+  client for all of these. The updater talks only to `api.github.com` and follows downloads
+  only to GitHub's hosts, through its own small client (`net::http`: status codes, ETags,
+  progress) on the same TLS configuration (rustls with `ring`, root list compiled in).
+- **Updates:** signed with minisign and checked twice: by the server before staging and by
+  the root helper before installing, each against the pinned key. The server never gains a
+  privilege: it can only ask, through a file, for a signed version to be installed or for
+  the kept one to come back.
 - **Library reads over HTTP** (`/api/library/index/{hash}`, `/api/library/album/{id}`,
   `/api/library/search`, `/api/cover/{album}/{size}/{v}`) sit behind the same host and
   origin checks. They only read the in-memory index and the thumbnail cache: an unknown

@@ -729,6 +729,10 @@ push_and_install() {
   run pct push "${CTID}" "${SCRIPT_DIR}/linux-setup.sh" "${CT_SETUP_DIR}/deploy/linux-setup.sh" --perms 0755
   run pct push "${CTID}" "${SCRIPT_DIR}/lib/common.sh" "${CT_SETUP_DIR}/deploy/lib/common.sh" --perms 0644
   run pct push "${CTID}" "${SCRIPT_DIR}/tonearm.service" "${CT_SETUP_DIR}/deploy/tonearm.service" --perms 0644
+  # The updater's root helper units and the release key (installed even by an upgrade).
+  run pct push "${CTID}" "${SCRIPT_DIR}/tonearm-update.service" "${CT_SETUP_DIR}/deploy/tonearm-update.service" --perms 0644
+  run pct push "${CTID}" "${SCRIPT_DIR}/tonearm-update.path" "${CT_SETUP_DIR}/deploy/tonearm-update.path" --perms 0644
+  run pct push "${CTID}" "${PUBKEY_FILE}" "${CT_SETUP_DIR}/deploy/minisign.pub" --perms 0644
   run pct push "${CTID}" "${REPO_DIR}/config.example.toml" "${CT_SETUP_DIR}/config.example.toml" --perms 0644
 
   local -a setup
@@ -773,7 +777,7 @@ upgrade_existing() {
     pct exec "${CTID}" -- test -f /etc/systemd/system/tonearm.service \
       || die "container ${CTID} has no Tonearm installed (no /etc/systemd/system/tonearm.service); this mode only upgrades"
   fi
-  log_info "only the binary is replaced and the service restarted; the config and the container settings stay as they are"
+  log_info "only the binary (and the updater's helper units) are replaced and the service restarted; the config and the container settings stay as they are"
   prepare_binary
   push_and_install 1
   if [[ "${DRY_RUN}" -eq 1 ]]; then

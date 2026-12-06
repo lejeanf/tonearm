@@ -8,6 +8,7 @@ use leptos::prelude::*;
 use tonearm_proto::library::LibraryStatus;
 use tonearm_proto::{
     ClientMsg, Command, CoverSearch, CoverStatus, PROTOCOL_VERSION, RoomState, ServerMsg, Station,
+    UpdateState,
 };
 use wasm_bindgen::{JsCast, closure::Closure};
 use web_sys::{CloseEvent, MessageEvent, WebSocket};
@@ -50,6 +51,8 @@ pub struct Conn {
     pub radios: RwSignal<Option<Vec<Station>>>,
     /// The settings in force, key to value.
     pub settings: RwSignal<BTreeMap<String, String>>,
+    /// The updater (releases, the install in progress); `None` until the server sends it.
+    pub update: RwSignal<Option<UpdateState>>,
     /// The library as the server last reported it (the index itself is in [`crate::library`]).
     pub library: RwSignal<Option<LibraryStatus>>,
     /// The cover finder: counts and the bulk job.
@@ -80,6 +83,7 @@ impl Conn {
             room: RwSignal::new(RoomState::default()),
             radios: RwSignal::new(None),
             settings: RwSignal::new(BTreeMap::new()),
+            update: RwSignal::new(None),
             library: RwSignal::new(None),
             covers: RwSignal::new(CoverStatus::default()),
             cover_search: RwSignal::new(None),
@@ -216,6 +220,7 @@ impl Conn {
             Some(ServerMsg::Room(r)) => self.room.set(r),
             Some(ServerMsg::Radios(list)) => self.radios.set(Some(list.stations)),
             Some(ServerMsg::Settings(s)) => self.settings.set(s.values),
+            Some(ServerMsg::Update(u)) => self.update.set(Some(u)),
             Some(ServerMsg::Library(l)) => self.library.set(Some(l)),
             Some(ServerMsg::CoverStatus(c)) => self.covers.set(c),
             Some(ServerMsg::CoverSearch(s)) => self.cover_search.set(Some(s)),

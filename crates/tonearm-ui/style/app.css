@@ -398,11 +398,21 @@ button.sw{padding:0;border:0;flex:none;cursor:pointer}
 .vbtn:active{opacity:.55}
 .vbtn:disabled{opacity:.6;cursor:default}
 .vbtn .ic,.vcur .ic{width:14px;height:14px}
-.vcur{color:var(--accent);font-weight:700}
+.vcur{color:var(--accent);font-weight:700;background:none}
+.vcur:disabled{opacity:1}
 .tag{display:inline-block;margin-left:8px;padding:1px 8px;border-radius:999px;background:#30d15826;color:#30d158;font-size:.6875rem;font-weight:600;vertical-align:middle}
 .tag.beta{background:#f5c54226;color:#f5c542}
 .vnotes{margin:0;padding:0 16px 10px 32px;color:var(--dim);font-size:.9375rem}
 .prog .row{height:var(--row-h)}
+ol.prog{list-style:none;margin:0;padding:0}
+ol.prog li{display:flex;align-items:center;gap:10px;min-height:var(--row-h);padding:0 16px}
+ol.prog li::before{content:"";width:18px;flex:none}
+ol.prog li.done::before{content:"\2713";color:var(--accent);font-weight:700}
+details.vrow{flex:1;min-width:0;padding:8px 0 8px 16px}
+details.vrow summary{cursor:pointer;list-style:none;min-height:32px}
+details.vrow summary::-webkit-details-marker{display:none}
+details.vrow summary small{display:block;font-size:.8125rem;color:var(--dim)}
+details.vrow .vnotes{margin:0;padding:6px 0 0;white-space:pre-wrap}
 .saved{display:inline-grid;vertical-align:middle;margin-left:6px;color:#30d158;opacity:0;transition:opacity .4s}
 .saved.show{opacity:1;transition:none}
 .saved .ic{width:16px;height:16px}

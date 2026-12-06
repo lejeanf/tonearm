@@ -12,6 +12,9 @@ set -euo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 UNIT_SRC="${SCRIPT_DIR}/tonearm.service"
+UPDATE_UNITS=(tonearm-update.service tonearm-update.path)
+PUBKEY_SRC="${SCRIPT_DIR}/minisign.pub"
+PUBKEY_DST="/etc/tonearm/minisign.pub"
 CONFIG_EXAMPLE="${REPO_DIR}/config.example.toml"
 
 SERVICE_USER="tonearm"
@@ -49,7 +52,8 @@ Usage:
 Options:
   --binary PATH    The static tonearm binary to install (required).
   --binary-only    Only swap the binary and restart the service: the user, the unit and
-                   the config are left alone (an upgrade).
+                   the config are left alone (an upgrade). The updater's helper units and
+                   the release key are installed or refreshed too.
   --force-config   Overwrite /etc/tonearm/config.toml (the old file is kept as
                    config.toml.bak-<time>). Without it an existing config is never touched.
   -n, --dry-run    Print every action without changing the system.
@@ -531,10 +535,35 @@ start_mpd() {
   fi
 }
 
-# TODO(M2): install tonearm-update here (the root updater script, its systemd timer and path
-# units), as deploy/ will carry them. Not built yet: until then upgrades go through
-# `deploy/proxmox-setup.sh --ctid N --binary PATH` or `linux-setup.sh --binary-only`.
-install_updater() { :; }
+# The updater's root helper: tonearm-update.path watches for the request the service writes
+# (/var/lib/tonearm/update-request) and starts tonearm-update.service, which runs
+# `tonearm update-apply` as root (sandboxed: it may only write /usr/local/bin, the state
+# directory and its own /var/lib/tonearm-update). The release key goes to /etc/tonearm, where
+# the binary looks for it while its own compiled-in key is the placeholder.
+install_updater() {
+  log_step "Updater"
+  local unit changed=0
+  for unit in "${UPDATE_UNITS[@]}"; do
+    [[ -f "${SCRIPT_DIR}/${unit}" ]] || die "missing ${SCRIPT_DIR}/${unit} (run from a repository checkout)"
+    if install_if_changed "${SCRIPT_DIR}/${unit}" "/etc/systemd/system/${unit}" 0644; then changed=1; fi
+  done
+  run install -d -m 0750 -o root -g "${SERVICE_USER}" "${CONF_DIR}"
+  if [[ -f "${PUBKEY_SRC}" ]]; then
+    install_if_changed "${PUBKEY_SRC}" "${PUBKEY_DST}" 0644 || true
+    if grep -q PLACEHOLDER "${PUBKEY_SRC}"; then
+      log_warn "deploy/minisign.pub is the placeholder: the updater cannot verify releases until the real key is installed (docs/RELEASING.md)"
+    fi
+  fi
+  [[ "${changed}" -eq 0 ]] || run systemctl daemon-reload
+  run systemctl enable --now tonearm-update.path
+}
+
+# Runs the helper once without a request: it writes /var/lib/tonearm/update-status.json, so the
+# interface knows the helper is there (and which version it keeps for a rollback). The state
+# directory exists once the service has started.
+init_updater() {
+  run systemctl start tonearm-update.service     || log_warn "the updater helper did not run (journalctl -u tonearm-update); installing from the interface will say so"
+}
 
 start_service() {
   log_step "Service"
@@ -605,8 +634,10 @@ main() {
     [[ -f "${UNIT_DST}" || "${DRY_RUN}" -eq 1 ]] || die "--binary-only needs an installed service; run without it first"
     read_installed_settings
     install_binary
+    install_updater
     run systemctl restart tonearm.service
     wait_for_health
+    init_updater
     return 0
   fi
   ensure_packages
@@ -621,6 +652,7 @@ main() {
   start_mpd
   start_service
   wait_for_health
+  init_updater
   print_summary
 }
 

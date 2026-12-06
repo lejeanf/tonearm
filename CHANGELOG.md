@@ -77,6 +77,32 @@ finder of M7. Nothing here is released.
   browser tests run on the scale library with new budgets (library in memory on a repeat
   visit, Artists tab and search within 50 ms).
 
+### Updater
+- **Settings > Updates** is real: the installed version, scheduled checks (6 h, 12 h, daily
+  or weekly; settings `update.check`, `update.interval_h`, `update.auto_install`, saved on
+  the server), **Check now**, the versions list with release notes, Latest/Previous tags
+  and a beta filter, and **Install** / **Roll back**, each confirmed by a second tap and
+  followed by a progress sheet (download, signature, install, restart, health check). Automatic installs
+  are off by default and only take the newest stable release.
+- The server lists the releases of `lejeanf/tonearm` (ETag cache, rate limits reported),
+  downloads the musl binary, `SHA256SUMS` and their `.minisig` files, and verifies the
+  minisign signatures (key compiled in from `deploy/minisign.pub`, or
+  `/etc/tonearm/minisign.pub` while that is the placeholder) and the SHA-256 sum. Downloads
+  follow redirects only to GitHub's hosts. `[update] api_url` (or `TONEARM_UPDATE_API_URL`)
+  points it at a mirror or a test server.
+- A root helper does the install: `tonearm update-apply`, started by the new
+  `tonearm-update.path` / `tonearm-update.service` when the server writes its request. It
+  verifies the release again, swaps `/usr/local/bin/tonearm` atomically, keeps the previous
+  binary in `/var/lib/tonearm-update/`, restarts Tonearm and rolls back by itself when
+  `/api/health` does not report the new version within 60 s.
+- Update commands (`UpdateCheck`, `UpdateInstall`, `UpdateRollback`) need a paired device
+  when the admin token is on. New protocol message `ServerMsg::Update` (additive).
+- The installers set up the helper units and the release key, including on an upgrade
+  (`linux-setup.sh --binary-only`, `proxmox-setup.sh --ctid N`).
+- The updater's GitHub client (`net/http.rs`: status codes, ETags, chunked bodies, download
+  progress) shares the TLS configuration and `User-Agent` of the guarded `net::Fetcher`. New
+  dependency: `minisign-verify` (MIT).
+
 ### Radio now playing, logos, keyboard
 - Station logos: `GET /api/radio/logo/{id}` fetches the logo of a favourite through the
   outbound-address guard (no redirects, 10 s limit, 512 KB cap, PNG/JPEG/WebP/GIF checked by

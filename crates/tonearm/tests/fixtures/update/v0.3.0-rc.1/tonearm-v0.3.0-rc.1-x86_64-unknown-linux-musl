@@ -1,0 +1,2 @@
+#!/bin/sh
+echo "tonearm 0.3.0-rc.1 (test fixture)"
