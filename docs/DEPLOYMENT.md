@@ -312,9 +312,55 @@ deploy/proxmox-setup.sh --ctid <CTID> --binary /root/tonearm.bin
 (replacing it atomically), restarts the service and waits for `/api/health`. The config,
 the user, the unit and the container settings are left as they are. If you changed
 `deploy/tonearm.service` in a new checkout, re-run without `--ctid` instead (it recognises
-its own container, keeps the config and reinstalls the unit). The automatic updater
-(signed releases, rollback) arrives in M2; the marked hook is `install_updater` in
-`deploy/linux-setup.sh`.
+its own container, keeps the config and reinstalls the unit). `--ctid` also installs or
+refreshes the updater's helper units and the release key (next section), so an upgrade of
+an existing container gains the updater with the same command.
+
+### 11a. The updater (Settings > Updates)
+
+Once a signed release exists, Tonearm updates itself from **Settings > Updates**: it checks
+the releases of `lejeanf/tonearm` on GitHub (daily by default; 6 h, 12 h, daily or weekly),
+lists them with their notes, and installs or rolls back on request. Automatic installs are
+off by default and only ever take the newest **stable** release; betas (pre-releases) are
+shown only when you ask for them and are always installed by hand.
+
+The work is split so the service itself never gains any privilege:
+
+1. **The service** (user `tonearm`, no capabilities) downloads the release binary,
+   `SHA256SUMS` and their two `.minisig` signatures, checks the signatures against the
+   release key and the binary against the signed sum, puts the files in
+   `/var/lib/tonearm/update-staged/` and writes the request `/var/lib/tonearm/update-request`.
+2. **`tonearm-update.path`** notices the request and starts **`tonearm-update.service`**, a
+   short root job (`tonearm update-apply`, sandboxed: it can write only `/usr/local/bin`,
+   `/var/lib/tonearm` and its own `/var/lib/tonearm-update`). It treats the staged files as
+   untrusted and checks both signatures and the sum again with its own copy of the key.
+3. It keeps the running binary in `/var/lib/tonearm-update/`, swaps the new one in by an
+   atomic rename, restarts `tonearm.service` and waits up to 60 s for `/api/health` to report
+   the new version. If it does not, it puts the previous binary back, restarts again, and the
+   page says **Rolled back** with the reason. After a good install the version that was
+   running is kept as **Previous**, the one **Roll back** returns to.
+
+Every step is written to `/var/lib/tonearm/update-status.json`, which the page follows.
+With the admin token on, only a paired device can check, install or roll back.
+
+The release key is compiled into the binary from `deploy/minisign.pub`. While that file is
+still the placeholder (a build from before the real key existed), the updater uses
+`/etc/tonearm/minisign.pub`, which the installer copies from the checkout; with neither, the
+page explains that nothing can be verified and installs nothing. The page also says when
+the helper units are missing: re-run the installer (`--ctid N` on Proxmox, or
+`linux-setup.sh --binary-only` elsewhere).
+
+Check the helper on the host:
+
+```sh
+systemctl status tonearm-update.path     # active (waiting)
+journalctl -u tonearm-update -n 50       # the last install or rollback
+cat /var/lib/tonearm/update-status.json
+```
+
+Rolling back by hand, if the interface itself does not come up: `cp
+/var/lib/tonearm-update/tonearm.previous /usr/local/bin/tonearm && systemctl restart
+tonearm` (as root), or install the older release with `--ctid N --version vX.Y.Z`.
 
 ## 12. The music share, the sound card and MPD (M1)
 
@@ -476,6 +522,9 @@ set `MUSIC_CT_DIR` to that path. `deploy/linux-setup.sh --help` lists the flags.
 | `/usr/local/bin/tonearm` | The binary | root, 0755 |
 | `/etc/systemd/system/tonearm.service` | The hardened unit | root, 0644 |
 | `/etc/tonearm/config.toml` | Configuration, generated from `config.example.toml` | root:tonearm, 0640 (the service can read it, not rewrite it) |
+| `/etc/tonearm/minisign.pub` | The release key, used only while the binary carries the placeholder | root, 0644 |
+| `/etc/systemd/system/tonearm-update.{path,service}` | The updater's root helper and its trigger (section 11a) | root, 0644 |
+| `/var/lib/tonearm-update/` | The kept binaries: `tonearm.previous` and its version | root, 0700 (created by systemd) |
 | `/var/lib/tonearm/` | State: secrets (`secrets.json`, 0600), the Activity log (`activity.json`), later favourites and caches | tonearm, 0700 (created by systemd) |
 | `/etc/mpd.conf` | MPD's configuration, written by the installer (the original is kept as `mpd.conf.dpkg-orig-tonearm`) | root:tonearm, 0640 |
 | `/etc/tonearm/mpd_password` | The MPD password, given to the service as the credential `mpd_password` | root, 0600 |

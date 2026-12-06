@@ -78,7 +78,10 @@ Locally (needs `minisign`): `make release-dry-run`.
    ```
 
    Choose a strong password. Keep `tonearm-release.key` offline as a backup. Commit the new
-   `deploy/minisign.pub` (it replaces the placeholder; the updater in M2 pins this key).
+   `deploy/minisign.pub` (it replaces the placeholder). The updater compiles this key into
+   the binary, so **commit it before the first release (0.1.0)**: a binary built with the
+   placeholder can verify updates only through `/etc/tonearm/minisign.pub`, which the
+   installer copies from the checkout.
    Then replace the `generic-api-key` allowance in `.gitleaks.toml` if gitleaks flags the
    public key.
 2. **Create the `release` environment** (Settings, Environments): required reviewer = the

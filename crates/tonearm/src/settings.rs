@@ -24,14 +24,27 @@ pub type Values = BTreeMap<String, String>;
 /// enough, it may name this machine. What users save from the interface is held to more.
 pub use tonearm_proto::validate::cuemix_url_syntax as validate_cuemix_url;
 
-/// Every key the server knows, so a snapshot always lists them all (empty when unset).
-const KNOWN: [&str; 1] = [setting::ROOM_CUEMIX_URL];
+/// Every key the server knows and its built-in default, so a snapshot always lists them all.
+const KNOWN: [(&str, &str); 4] = [
+    (setting::ROOM_CUEMIX_URL, ""),
+    (setting::UPDATE_CHECK, "on"),
+    (setting::UPDATE_INTERVAL_H, "24"),
+    (setting::UPDATE_AUTO_INSTALL, "off"),
+];
 
 fn with_known(mut defaults: Values) -> Values {
-    for k in KNOWN {
-        defaults.entry(k.to_owned()).or_default();
+    for (k, v) in KNOWN {
+        defaults.entry(k.to_owned()).or_insert_with(|| v.to_owned());
     }
     defaults
+}
+
+/// `on` or `off`.
+fn on_off(value: &str) -> Result<String, String> {
+    match value {
+        "on" | "off" => Ok(value.to_owned()),
+        _ => Err("Expected on or off".to_owned()),
+    }
 }
 
 /// Checks and normalises one setting. Unknown keys are refused.
@@ -43,6 +56,11 @@ pub fn validate(key: &str, value: &str, allow_local: bool) -> Result<String, Str
         setting::ROOM_CUEMIX_URL => {
             tonearm_proto::validate::cuemix_url(value).map_err(str::to_owned)
         }
+        setting::UPDATE_CHECK | setting::UPDATE_AUTO_INSTALL => on_off(value),
+        setting::UPDATE_INTERVAL_H if setting::UPDATE_INTERVALS.contains(&value) => {
+            Ok(value.to_owned())
+        }
+        setting::UPDATE_INTERVAL_H => Err("Expected 6, 12, 24 or 168 hours".to_owned()),
         _ => Err(format!("Unknown setting {key:?}")),
     }
 }
@@ -234,6 +252,25 @@ mod tests {
         }
         assert!(s.set(setting::ROOM_CUEMIX_URL, "http://192.0.2.9").is_ok());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn update_settings_have_defaults_and_only_take_their_values() {
+        let s = Settings::in_memory(Values::new());
+        assert_eq!(s.get(setting::UPDATE_CHECK), "on");
+        assert_eq!(s.get(setting::UPDATE_INTERVAL_H), "24");
+        assert_eq!(s.get(setting::UPDATE_AUTO_INSTALL), "off");
+        s.set(setting::UPDATE_INTERVAL_H, "168").unwrap();
+        s.set(setting::UPDATE_AUTO_INSTALL, "on").unwrap();
+        assert_eq!(s.get(setting::UPDATE_INTERVAL_H), "168");
+        for (k, bad) in [
+            (setting::UPDATE_INTERVAL_H, "1"),
+            (setting::UPDATE_INTERVAL_H, ""),
+            (setting::UPDATE_CHECK, "yes"),
+            (setting::UPDATE_AUTO_INSTALL, "ON"),
+        ] {
+            assert!(s.set(k, bad).is_err(), "{k}={bad}");
+        }
     }
 
     #[test]

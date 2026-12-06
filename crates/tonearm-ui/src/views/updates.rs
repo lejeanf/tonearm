@@ -1,0 +1,442 @@
+//! Settings > Updates: the schedule (saved on the server), the release list with Install and
+//! Roll back, and the progress sheet that follows the server's job until the new version
+//! answers (or was rolled back).
+
+use leptos::prelude::*;
+use tonearm_proto::update::{Job, JobAction, Release, Stage, UpdateState};
+use tonearm_proto::{Command, setting};
+
+use super::settings::Group;
+use crate::ui::{Choice, Ic, Info, Sheet, Toggle, store};
+use crate::ws::Conn;
+
+/// Check intervals as shown, and as saved (hours).
+const EVERY: [&str; 4] = ["6 h", "12 h", "Daily", "Weekly"];
+
+/// A switch bound to an `on`/`off` setting: follows the server, sends changes, and goes back
+/// to the server's value when a change is refused.
+fn bound_switch(conn: Conn, key: &'static str) -> RwSignal<bool> {
+    let on = RwSignal::new(false);
+    let server = move || {
+        conn.settings
+            .with(|s| s.get(key).is_some_and(|v| v == "on"))
+    };
+    Effect::new(move |_| on.set(server()));
+    Effect::new(move |_| {
+        let want = on.get();
+        if want != untrack(server) {
+            let value = if want { "on" } else { "off" }.to_owned();
+            conn.send(
+                Command::SetSetting {
+                    key: key.to_owned(),
+                    value,
+                },
+                move |r| {
+                    if let Err(e) = r {
+                        store().say(&e);
+                        on.try_set(untrack(server));
+                    }
+                },
+            );
+        }
+    });
+    on
+}
+
+/// The check interval, bound like [`bound_switch`].
+fn bound_interval(conn: Conn) -> RwSignal<usize> {
+    let server = move || {
+        conn.settings.with(|s| {
+            let v = s
+                .get(setting::UPDATE_INTERVAL_H)
+                .map_or("24", String::as_str);
+            setting::UPDATE_INTERVALS
+                .iter()
+                .position(|h| *h == v)
+                .unwrap_or(2)
+        })
+    };
+    let i = RwSignal::new(2usize);
+    Effect::new(move |_| i.set(server()));
+    Effect::new(move |_| {
+        let want = i.get();
+        if want != untrack(server) {
+            conn.send(
+                Command::SetSetting {
+                    key: setting::UPDATE_INTERVAL_H.to_owned(),
+                    value: setting::UPDATE_INTERVALS[want].to_owned(),
+                },
+                move |r| {
+                    if let Err(e) = r {
+                        store().say(&e);
+                        i.try_set(untrack(server));
+                    }
+                },
+            );
+        }
+    });
+    i
+}
+
+/// "Just now", "5 min ago", "3 h ago", "2 days ago".
+fn ago(unix_s: u64) -> String {
+    let now = (js_sys::Date::now() / 1000.0) as u64;
+    let s = now.saturating_sub(unix_s);
+    let (n, unit) = match s {
+        0..60 => return "Just now".to_owned(),
+        60..3600 => (s / 60, "min"),
+        3600..86400 => (s / 3600, "h"),
+        _ => (s / 86400, "days"),
+    };
+    format!("{n} {unit} ago")
+}
+
+fn shown_version(v: &str) -> String {
+    if v == "0.0.0" {
+        "Development build".to_owned()
+    } else {
+        v.to_owned()
+    }
+}
+
+#[component]
+pub fn Updates() -> impl IntoView {
+    let conn = expect_context::<Conn>();
+    let check = bound_switch(conn, setting::UPDATE_CHECK);
+    let auto = bound_switch(conn, setting::UPDATE_AUTO_INSTALL);
+    let every = bound_interval(conn);
+    let beta = RwSignal::new(false);
+    // The version whose Install or Roll back was tapped once: a second tap starts it.
+    let armed = RwSignal::new(None::<String>);
+    let sheet = RwSignal::new(false);
+    let state = move || conn.update.get().unwrap_or_default();
+    let installed = Signal::derive(move || {
+        conn.server_version
+            .get()
+            .map(|v| shown_version(&v))
+            .unwrap_or_else(|| "\u{2014}".to_owned())
+    });
+    let running = move || {
+        conn.update.with(|u| {
+            u.as_ref()
+                .and_then(|u| u.job.as_ref())
+                .is_some_and(|j| !j.stage.finished())
+        })
+    };
+    // A job running when the page opens (another device started it, or automatic installs)
+    // shows its progress.
+    Effect::new(move |_| {
+        if running() && !sheet.get_untracked() {
+            sheet.set(true);
+        }
+    });
+    let start = move |version: String, rollback: bool| {
+        armed.set(None);
+        let cmd = if rollback {
+            Command::UpdateRollback
+        } else {
+            Command::UpdateInstall { version }
+        };
+        conn.send(cmd, move |r| match r {
+            // The sheet follows the server's job from here.
+            Ok(()) => {
+                sheet.try_set(true);
+            }
+            Err(e) => store().say(&e),
+        });
+    };
+    let check_now = move |_| {
+        conn.send(Command::UpdateCheck, |r| {
+            if let Err(e) = r {
+                store().say(&e);
+            }
+        })
+    };
+    view! {
+        <Group title="Updates">
+            <Info label="Installed" value=installed/>
+            <Toggle label="Check for updates automatically" on=check/>
+            {move || check.get().then(|| view! { <Choice label="Check every" options=&EVERY value=every/> })}
+            <Toggle
+                label="Install updates automatically"
+                on=auto
+                hint="Only stable releases are installed automatically"
+                disabled=Signal::derive(move || !check.get())
+            />
+            <Toggle label="Show beta versions" on=beta quiet=true/>
+        </Group>
+        {move || {
+            conn.update.with(|u| match u {
+                Some(u) if !u.helper => Some(view! {
+                    <p class="note">
+                        "The installer helper is not set up on this server, so updates cannot be installed from here yet. Re-run the installer to add it."
+                    </p>
+                }),
+                _ => None,
+            })
+        }}
+        <div class="ghbar">
+            <h2 class="gh">"Versions"</h2>
+        </div>
+        <p class="note">
+            "Installing or rolling back restarts Tonearm, so playback pauses for a few seconds. If the new version does not start correctly, the previous one comes back by itself."
+        </p>
+        <ul class="list vers" class:busy=move || state().checking>
+            <li class="vbar">
+                <span class="grow">
+                    "Last checked"
+                    <small role="status">
+                        {move || {
+                            let s = state();
+                            if s.checking {
+                                "Checking\u{2026}".to_owned()
+                            } else if let Some(e) = s.error {
+                                e
+                            } else {
+                                s.checked_at.map_or_else(|| "Never".to_owned(), ago)
+                            }
+                        }}
+                    </small>
+                </span>
+                <button class="vbtn tint" type="button" disabled=move || state().checking on:click=check_now>
+                    <span class="ic-wrap" class:spin=move || state().checking><Ic n="refresh"/></span>
+                    "Check now"
+                </button>
+            </li>
+            {move || {
+                let s = state();
+                let current = conn.server_version.get().unwrap_or_default();
+                // Newest first: what is listed before the running version is newer.
+                let at = s.releases.iter().position(|r| r.version == current).unwrap_or(usize::MAX);
+                let latest = s.releases.iter().find(|r| !r.prerelease).map(|r| r.version.clone());
+                let busy = s.job.as_ref().is_some_and(|j| !j.stage.finished());
+                armed.track();
+                let rows: Vec<_> = s
+                    .releases
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, r)| beta.get() || !r.prerelease || r.version == current)
+                    .map(|(n, r)| (n < at, r.clone()))
+                    .collect();
+                if rows.is_empty() {
+                    let text = if s.checked_at.is_some() { "No releases yet" } else { "Not checked yet" };
+                    return view! { <li class="vbar muted">{text}</li> }.into_any();
+                }
+                rows.into_iter()
+                    .map(|(newer, r)| {
+                        version_row(
+                            r,
+                            newer,
+                            &current,
+                            latest.as_deref(),
+                            s.previous.as_deref(),
+                            busy || !s.helper,
+                            armed,
+                            start,
+                        )
+                    })
+                    .collect_view()
+                    .into_any()
+            }}
+        </ul>
+        {update_sheet(conn, sheet)}
+    }
+}
+
+/// One release: version, tags, date, notes (a native disclosure); Installed, Install or
+/// Roll back.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one row of the list, built in one place"
+)]
+fn version_row<F: Fn(String, bool) + Copy + 'static>(
+    r: Release,
+    newer: bool,
+    current: &str,
+    latest: Option<&str>,
+    previous: Option<&str>,
+    disabled: bool,
+    armed: RwSignal<Option<String>>,
+    start: F,
+) -> impl IntoView + use<F> {
+    let is_cur = r.version == current;
+    let rollback = previous == Some(r.version.as_str());
+    let tag = if latest == Some(r.version.as_str()) {
+        "Latest"
+    } else if rollback {
+        "Previous"
+    } else {
+        ""
+    };
+    let status = if is_cur {
+        Some("Installed")
+    } else if !r.installable && !rollback {
+        Some("Unsigned")
+    } else {
+        None
+    };
+    // First tap: "Tap again to ..."; second tap: go.
+    let is_armed = armed.get_untracked().as_deref() == Some(r.version.as_str());
+    let (verb, label) = match status {
+        Some(text) => ("", text),
+        None if is_armed && rollback => ("Tap again to roll back to ", "Tap again"),
+        None if is_armed => ("Tap again to install ", "Tap again"),
+        None if rollback => ("Roll back to ", "Roll back"),
+        None => ("Install ", "Install"),
+    };
+    let class = match status {
+        Some(_) => "vcur",
+        None if newer => "vbtn fill",
+        None => "vbtn tint",
+    };
+    let version = r.version.clone();
+    let action = view! {
+        <button
+            class=class
+            type="button"
+            disabled=disabled || status.is_some()
+            aria-label=format!("{verb}{}", r.version)
+            on:click=move |_| {
+                if is_armed {
+                    start(version.clone(), rollback);
+                } else {
+                    armed.set(Some(version.clone()));
+                }
+            }
+        >
+            {label}
+        </button>
+    };
+    let notes = if r.notes.is_empty() {
+        "No release notes.".to_owned()
+    } else {
+        r.notes
+    };
+    view! {
+        <li class="ver" class:cur=is_cur class:new=newer>
+            <div class="vline">
+                <details class="vrow">
+                    <summary>
+                        <span class="vn">{r.version}</span>
+                        {r.prerelease.then_some(view! { <span class="tag beta">"Beta"</span> })}
+                        {(!tag.is_empty()).then_some(view! { <span class="tag">{tag}</span> })}
+                        <small>{r.date}</small>
+                    </summary>
+                    <p class="vnotes">{notes}</p>
+                </details>
+                {action}
+            </div>
+        </li>
+    }
+}
+
+/// The steps shown while a job runs, with the stage that marks each one current.
+const STEPS: [(Stage, &str); 6] = [
+    (Stage::Downloading, "Downloading"),
+    (Stage::Verifying, "Verifying signature"),
+    (Stage::Installing, "Installing"),
+    (Stage::Restarting, "Restarting"),
+    (Stage::HealthCheck, "Checking the new version"),
+    (Stage::Done, "Done"),
+];
+
+fn step_index(stage: Stage) -> usize {
+    match stage {
+        Stage::Downloading => 0,
+        Stage::Verifying => 1,
+        Stage::Waiting | Stage::Installing => 2,
+        Stage::Restarting => 3,
+        Stage::HealthCheck => 4,
+        Stage::Done | Stage::RolledBack | Stage::Failed => 5,
+    }
+}
+
+/// Follows the server's job: its steps, then why it stopped and Close.
+fn update_sheet(conn: Conn, open: RwSignal<bool>) -> impl IntoView {
+    let job = Signal::derive(move || {
+        conn.update
+            .with(|u| u.as_ref().and_then(|u: &UpdateState| u.job.clone()))
+    });
+    let title = Signal::derive(move || {
+        job.get().map_or_else(String::new, |j| {
+            let verb = if j.action == JobAction::Rollback {
+                "Roll back to"
+            } else {
+                "Install"
+            };
+            format!("{verb} {}", j.version)
+        })
+    });
+    let close = move |_| {
+        open.set(false);
+        // A new server version comes with a new interface: load it.
+        let fresh = conn
+            .server_version
+            .get_untracked()
+            .is_some_and(|v| v != env!("CARGO_PKG_VERSION"));
+        if fresh && let Some(w) = web_sys::window() {
+            let _ = w.location().reload();
+        }
+    };
+    view! {
+        <Sheet open=open title=title>
+            {progress(job, close)}
+        </Sheet>
+    }
+}
+
+/// The steps of the job and, once it finished, why it stopped (if it failed or was rolled
+/// back) and a Close button.
+fn progress(
+    job: Signal<Option<Job>>,
+    close: impl Fn(leptos::ev::MouseEvent) + Clone + Send + Sync + 'static,
+) -> impl IntoView {
+    view! {
+        <ol class="prog" role="status">
+            {move || {
+                let Some(j) = job.get() else { return Vec::new() };
+                let at = step_index(j.stage);
+                let ok = j.stage == Stage::Done;
+                STEPS
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (s, _))| j.action == JobAction::Install || !matches!(s, Stage::Downloading | Stage::Verifying))
+                    .map(|(n, (_, label))| {
+                        let text = if n == 0 && at == 0 && j.total > 0 {
+                            format!("{label} {}%", j.done * 100 / j.total)
+                        } else if n == 2 && j.stage == Stage::Waiting {
+                            "Waiting for the installer".to_owned()
+                        } else {
+                            (*label).to_owned()
+                        };
+                        let class = if n < at || ok {
+                            "done"
+                        } else if n > at {
+                            "muted"
+                        } else {
+                            ""
+                        };
+                        view! { <li class=class>{text}</li> }
+                    })
+                    .collect::<Vec<_>>()
+            }}
+        </ol>
+        {move || {
+            let j = job.get().filter(|j| j.stage.finished())?;
+            let warn = match j.stage {
+                Stage::RolledBack => "Rolled back. ",
+                Stage::Failed => "Not installed. ",
+                _ => "",
+            };
+            let why = (!warn.is_empty()).then(|| {
+                let text = format!("{warn}{}", j.message.unwrap_or_default());
+                view! { <p class="warn" role="alert">{text}</p> }
+            });
+            let close = close.clone();
+            Some(view! {
+                {why}
+                <button class="btn" type="button" on:click=close>"Close"</button>
+            })
+        }}
+    }
+}
