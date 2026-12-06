@@ -309,7 +309,8 @@ pub fn Queue() -> impl IntoView {
                                         class="ib"
                                         type="button"
                                         aria-label=format!("Move {up} up")
-                                        disabled=abs <= first
+                                        title="Move up"
+                                        disabled={abs <= first}
                                         on:click=move |_| conn.command(Command::QueueMove { id, to: u32::try_from(abs.saturating_sub(1)).unwrap_or(0) }, None)
                                     >
                                         <Ic n="up"/>
@@ -318,7 +319,8 @@ pub fn Queue() -> impl IntoView {
                                         class="ib"
                                         type="button"
                                         aria-label=format!("Move {down} down")
-                                        disabled=abs + 1 >= first + n
+                                        title="Move down"
+                                        disabled={abs + 1 >= first + n}
                                         on:click=move |_| conn.command(Command::QueueMove { id, to: u32::try_from(abs + 1).unwrap_or(u32::MAX) }, None)
                                     >
                                         <Ic n="down"/>
@@ -327,6 +329,7 @@ pub fn Queue() -> impl IntoView {
                                         class="ib"
                                         type="button"
                                         aria-label=format!("Remove {rm} from the queue")
+                                        title="Remove"
                                         on:click=move |_| conn.command(Command::QueueRemove { id }, None)
                                     >
                                         <Ic n="x"/>
