@@ -94,7 +94,6 @@ described in [SECURITY.md](SECURITY.md).
 
 ## Licence
 
-Dual licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
-[MIT license](LICENSE-MIT), at your option. Unless you state otherwise, any contribution
-you submit for inclusion is licensed as above, without additional terms. Icons are from
+[MIT](LICENSE). Unless you state otherwise, any contribution you submit for inclusion is
+licensed the same way, without additional terms. Icons are from
 [Lucide](https://lucide.dev/) (ISC); the notice stays with them.

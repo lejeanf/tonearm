@@ -11,5 +11,5 @@ before a large change.
   internal hostnames (`scripts/check-private-ips.sh`).
 - Add a line to the `[Unreleased]` section of `CHANGELOG.md` for anything a user would notice.
 - Do not copy code from GPL projects (myMPD included). Ideas are free; code is not.
-- Contributions are licensed MIT OR Apache-2.0, like the project.
+- Contributions are licensed under the MIT licence, like the project.
 - Security problems: see [SECURITY.md](SECURITY.md), not a public issue.
