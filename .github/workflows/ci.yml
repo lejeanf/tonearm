@@ -9,9 +9,12 @@ on:
 permissions:
   contents: read
 
+# One run per PR update or merge: the security scans, the release rehearsal and the release
+# tag are jobs of this workflow rather than workflows of their own.
 concurrency:
-  group: ci-${{ github.ref }}
-  # Never cancel a run on main: every merge keeps its own result.
+  # A newer push to a PR cancels its older run. On main every commit gets its own group, so a
+  # merge's run (and its release tag) is never cancelled or replaced by the next merge.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -217,7 +220,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # A merge that changes the version tags and releases it (release-tag.yml): an
+      # A merge that changes the version tags and releases it (the release-tag job below): an
       # incomplete bump must fail here, before the merge.
       - run: scripts/check-version.sh
 
@@ -246,3 +249,126 @@ jobs:
         run: |
           echo "results: ${RESULTS}"
           for r in ${RESULTS}; do [[ "$r" == success ]] || exit 1; done
+
+  # Pull requests only: which areas changed, to run the release rehearsal only when the
+  # release machinery or the version changed.
+  changes:
+    name: Changed areas
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      release: ${{ steps.diff.outputs.release }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: diff
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if git diff --name-only "${BASE}" HEAD | grep -qE '^(\.github/workflows/(release[^/]*|build-release)\.yml|scripts/[^/]*release[^/]*\.sh|scripts/check-version\.sh|deploy/minisign\.pub|Cargo\.(toml|lock))$'; then
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  security:
+    name: Security
+    uses: ./.github/workflows/security.yml
+    permissions:
+      contents: read
+      pull-requests: write # dependency review comment
+      security-events: write # CodeQL results
+
+  release-dry-run:
+    name: Release dry run
+    needs: changes
+    if: needs.changes.outputs.release == 'true'
+    uses: ./.github/workflows/release-dry-run.yml
+    permissions:
+      contents: read
+
+  # A merge into main that changes the version tags that commit vX.Y.Z and starts release.yml
+  # on the tag, only once every CI job passed (needs: ci-ok). The release then waits for the
+  # "release" environment approval before anything is signed or published (docs/RELEASING.md).
+  # A tag pushed with GITHUB_TOKEN does not start other workflows, but a workflow_dispatch
+  # does, so release.yml is started explicitly on the tag.
+  release-tag:
+    name: Tag and start the release
+    needs: ci-ok
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    # Runs no third-party code (no npm, no cargo): only git, awk and the gh CLI.
+    permissions:
+      contents: write # create the tag
+      actions: write # start release.yml on it
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check the version
+        id: version
+        run: |
+          version="$(scripts/check-version.sh)"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+      - name: Tag and start release.yml
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          SHA: ${{ github.sha }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          # Only a merge that changes Cargo.toml can change the version.
+          if git diff --quiet "${BEFORE}" "${SHA}" -- Cargo.toml 2>/dev/null; then
+            echo "::notice::Cargo.toml unchanged: nothing to release."
+            exit 0
+          fi
+          # 0.0.0 means nothing has been released yet; a Cargo.toml edit that leaves it
+          # alone (a new dependency, say) tags nothing.
+          if [[ "${VERSION}" == "0.0.0" ]]; then
+            echo "::notice::version 0.0.0: nothing to release."
+            exit 0
+          fi
+          tag="v${VERSION}"
+          # Any tag or release of that name means this version was already released (or a
+          # release is under way): never move a tag or publish twice. The "release tags"
+          # ruleset also refuses to update or delete v* tags.
+          if gh api "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/${tag}" --jq '.[].ref' | grep -qx "refs/tags/${tag}"; then
+            echo "::notice::${tag} already exists: nothing to release."
+            exit 0
+          fi
+          if gh release view "${tag}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            echo "::error::a release named ${tag} exists without its tag: fix it by hand."
+            exit 1
+          fi
+          # Never release a version older than the newest one (SemVer precedence, so a
+          # 1.0.0-rc.2 after 1.0.0 is refused too).
+          # shellcheck source=scripts/semver.sh
+          source scripts/semver.sh
+          newest=""
+          while read -r other; do
+            semver_valid "${other}" || continue
+            if [[ -z "${newest}" || "$(semver_cmp "${other}" "${newest}")" == "1" ]]; then
+              newest="${other}"
+            fi
+          done < <(gh api --paginate "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/v" --jq '.[].ref' \
+            | sed -n 's#^refs/tags/v##p')
+          if [[ -n "${newest}" && "$(semver_cmp "${VERSION}" "${newest}")" == "-1" ]]; then
+            echo "::error file=Cargo.toml::${VERSION} is older than the newest release v${newest}."
+            exit 1
+          fi
+          object="$(gh api "repos/${GITHUB_REPOSITORY}/git/tags" \
+            -f tag="${tag}" -f message="tonearm ${tag}" -f object="${SHA}" -f type=commit --jq .sha)"
+          gh api "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/tags/${tag}" -f sha="${object}" >/dev/null
+          echo "Tagged ${SHA} as ${tag}."
+          gh workflow run release.yml --repo "${GITHUB_REPOSITORY}" --ref "${tag}"
+          {
+            echo "### ${tag} tagged"
+            echo
+            echo "The **Release** workflow is starting on \`${tag}\`. It builds, then waits at"
+            echo "**Sign release files** for the \`release\` environment approval:"
+            echo "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/workflows/release.yml"
+          } >> "$GITHUB_STEP_SUMMARY"
