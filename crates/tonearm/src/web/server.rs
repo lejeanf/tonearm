@@ -42,6 +42,8 @@ use super::cidr::Cidr;
 use super::ws::WsSlots;
 use crate::assets::{self, AssetSet};
 use crate::config::Config;
+use crate::room::Room;
+use crate::settings::{Settings, Values};
 
 /// Time a client has to send a request's headers (also how long an idle keep-alive connection
 /// stays open).
@@ -76,6 +78,8 @@ pub struct WebConfig {
     pub admin_token: Option<super::admin::AdminToken>,
     /// The player engine (M1); `None` in tests that do not need one.
     pub player: Option<crate::engine::Handle>,
+    /// Settings changed from the interface (and the room link that follows them).
+    pub settings: Arc<Settings>,
 }
 
 impl Default for WebConfig {
@@ -89,6 +93,7 @@ impl Default for WebConfig {
             hostname: String::new(),
             admin_token: None,
             player: None,
+            settings: Settings::in_memory(Values::new()),
         }
     }
 }
@@ -98,6 +103,7 @@ impl WebConfig {
     pub fn from_config(
         cfg: &Config,
         admin_token: Option<super::admin::AdminToken>,
+        settings: Arc<Settings>,
     ) -> anyhow::Result<Self> {
         Ok(Self {
             trust_forwarded_headers: cfg.web.trust_forwarded_headers,
@@ -108,6 +114,7 @@ impl WebConfig {
             hostname: cfg.web.hostname.clone(),
             admin_token,
             player: None,
+            settings,
         })
     }
 
@@ -126,11 +133,14 @@ pub(super) struct AppState {
     pub(super) started: tokio::time::Instant,
     pub(super) ws_slots: Arc<WsSlots>,
     pub(super) pair_failures: Arc<super::admin::FailureLog>,
+    pub(super) room: Room,
 }
 
-/// Build the router (HTTP + WebSocket).
+/// Build the router (HTTP + WebSocket). Starts the room link, so it needs a Tokio runtime.
 pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
+    let room = Room::start(cfg.settings.clone());
     let state = AppState {
+        room,
         cfg: Arc::new(cfg),
         assets,
         started: tokio::time::Instant::now(),

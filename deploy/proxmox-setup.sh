@@ -181,6 +181,7 @@ load_settings() {
   EXTRA_ALLOWED_HOSTS="${EXTRA_ALLOWED_HOSTS:-}"
   TRUSTED_PROXIES="${TRUSTED_PROXIES:-}"
   ADMIN_TOKEN="${ADMIN_TOKEN:-false}"
+  CUEMIX_URL="${CUEMIX_URL:-}"
 
   # --ctid wins over CTID in the file and switches to the upgrade-only mode (or --configure).
   if [[ -n "${CTID_ARG}" ]]; then
@@ -211,6 +212,8 @@ load_settings() {
   # Validate the app settings here too: a typo fails before the container exists.
   is_bind "${HTTP_BIND}" || die "HTTP_BIND must be host:port, e.g. 0.0.0.0:8080 (got: ${HTTP_BIND})"
   [[ "${ADMIN_TOKEN}" == "true" || "${ADMIN_TOKEN}" == "false" ]] || die "ADMIN_TOKEN must be true or false"
+  [[ -z "${CUEMIX_URL}" ]] || is_cuemix_url "${CUEMIX_URL}" \
+    || die "CUEMIX_URL must look like http://192.0.2.10:8080 (http only, no path; got: ${CUEMIX_URL})"
   local item
   while IFS= read -r item; do
     is_host_entry "${item}" || die "EXTRA_ALLOWED_HOSTS: invalid entry: ${item}"
@@ -755,6 +758,7 @@ push_and_install() {
       "MPD_OUTPUT=${mpd_output}" \
       "MPD_ALSA_DEVICE=${MPD_ALSA_DEVICE}" \
       "MPD_RELEASE_CARD=${MPD_RELEASE_CARD}" \
+      "CUEMIX_URL=${CUEMIX_URL}" \
       "${setup[@]}"
   fi
   run pct exec "${CTID}" -- rm -rf -- "${CT_SETUP_DIR}"

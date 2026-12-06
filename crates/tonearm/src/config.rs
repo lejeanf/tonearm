@@ -27,6 +27,7 @@ pub struct Config {
     pub log: Log,
     pub mpd: Mpd,
     pub library: Library,
+    pub room: Room,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -147,6 +148,15 @@ impl Default for Library {
     }
 }
 
+/// The room (Monitors and Headphones), through the user's cuemix-web server.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Room {
+    /// Where cuemix-web answers: `http://host[:port]`. Empty: the room is not connected. An
+    /// address saved from the interface (Settings, Advanced) wins over this one.
+    pub cuemix_url: String,
+}
+
 /// A loaded configuration and where it came from.
 #[derive(Debug)]
 pub struct Loaded {
@@ -220,6 +230,8 @@ impl Config {
         };
         config.apply_env(env)?;
         config.web.parse_trusted_proxies()?;
+        config.room.cuemix_url = crate::settings::validate_cuemix_url(&config.room.cuemix_url)
+            .map_err(|e| anyhow::anyhow!("[room] cuemix_url: {e}"))?;
         if config.web.trust_forwarded_headers && config.web.trusted_proxies.is_empty() {
             warnings.push(
                 "[web] trust_forwarded_headers is on but trusted_proxies is empty: forwarded headers are ignored until you list your proxy's address there"
@@ -256,6 +268,9 @@ impl Config {
                 .filter(|h| !h.is_empty())
                 .map(str::to_owned)
                 .collect();
+        }
+        if let Some(v) = get("TONEARM_CUEMIX_URL") {
+            self.room.cuemix_url = v.trim().to_owned();
         }
         if let Some(v) = get("TONEARM_STATE_DIR") {
             self.storage.state_dir = PathBuf::from(v.trim());
@@ -397,6 +412,27 @@ mod tests {
         assert_eq!(empty.warnings.len(), 1);
         assert!(empty.warnings[0].contains("trusted_proxies is empty"));
         assert!(Config::load(&path, env(&[("TONEARM_TRUSTED_PROXIES", "proxy.example")])).is_err());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn the_room_address_comes_from_the_file_or_the_environment_and_is_validated() {
+        let path = temp_file(
+            "room",
+            "[room]
+cuemix_url = \"HTTP://192.0.2.9:8080/\"
+",
+        );
+        let from_file = Config::load(&path, |_| None).unwrap();
+        assert_eq!(from_file.config.room.cuemix_url, "http://192.0.2.9:8080");
+        let from_env =
+            Config::load(&path, env(&[("TONEARM_CUEMIX_URL", " http://192.0.2.7 ")])).unwrap();
+        assert_eq!(from_env.config.room.cuemix_url, "http://192.0.2.7");
+        // Cleared from the environment: no room.
+        let cleared = Config::load(&path, env(&[("TONEARM_CUEMIX_URL", "")])).unwrap();
+        assert_eq!(cleared.config.room.cuemix_url, "");
+        assert!(Config::load(&path, env(&[("TONEARM_CUEMIX_URL", "http://h/path")])).is_err());
+        assert!(Config::load(&path, env(&[("TONEARM_CUEMIX_URL", "https://h")])).is_err());
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

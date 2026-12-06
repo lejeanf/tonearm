@@ -138,7 +138,7 @@ impl Secrets {
 }
 
 /// Atomically replace `path` with `data`, readable by the owner only.
-fn write_private(path: &Path, data: &[u8]) -> Result<()> {
+pub(crate) fn write_private(path: &Path, data: &[u8]) -> Result<()> {
     use std::io::Write as _;
     let tmp = path.with_extension("json.tmp");
     // A stale temp file from a crash would keep its old mode: start clean.

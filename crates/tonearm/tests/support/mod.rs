@@ -117,7 +117,7 @@ pub async fn harness_tuned(
         allowed_hosts: vec!["player.example.net".to_owned()],
         hostname: "tonearm".to_owned(),
         admin_token,
-        player: None,
+        ..WebConfig::default()
     };
     tune(&mut cfg);
     tokio::spawn(serve(listener, cfg, assets, async {

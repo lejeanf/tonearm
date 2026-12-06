@@ -30,6 +30,20 @@ Milestones M0 (foundation) and M1 (MPD core and player). Nothing here is release
   existing container this script created. Dry runs now say "would ..." instead of claiming
   success.
 
+### Room audio and settings (cuemix-web)
+- Room audio: the Monitors and Headphones card in Settings is live. The server keeps one
+  WebSocket to your cuemix-web server (reconnects with backoff), mirrors the levels and the
+  on/off and fade state, forwards level, on/off and return-level commands with their real
+  outcome, and coalesces knob drags (last value wins, about 20 writes a second at most). No
+  token is needed. Without an address the card shows a "Connect cuemix-web" row; while the
+  server is unreachable the controls are disabled with a status line.
+- Settings store: `settings.json` in the state directory (atomic, mode 0600) and the generic
+  `SetSetting` command, with the "Saved" check in the interface. First key: the cuemix-web
+  address (Settings, Advanced, cuemix-web; or `[room] cuemix_url`, `TONEARM_CUEMIX_URL`,
+  `CUEMIX_URL` in `deploy/proxmox.env`), applied live.
+- Wire protocol (still version 1, additive): `ServerMsg::Room`, `ServerMsg::Settings`,
+  `Command::RoomSet`, `RoomPower`, `RoomReturnLevel` and `SetSetting`.
+
 ### M0: foundation
 
 ### Added

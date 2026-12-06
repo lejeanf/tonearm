@@ -202,6 +202,8 @@ jobs:
         run: scripts/test-semver.sh
       - name: Proxmox plan tests (id maps, subuid check, config diff)
         run: scripts/test-proxmox-plan.sh
+      - name: Room address check of the installer
+        run: scripts/test-cuemix-url.sh
 
   version-check:
     name: One version everywhere
