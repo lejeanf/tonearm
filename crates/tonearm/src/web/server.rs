@@ -76,6 +76,8 @@ pub struct WebConfig {
     pub hostname: String,
     /// The admin token when it is on (see [`super::admin`]); `None` = off.
     pub admin_token: Option<super::admin::AdminToken>,
+    /// The player engine (M1); `None` in tests that do not need one.
+    pub player: Option<crate::engine::Handle>,
     /// Settings changed from the interface (and the room link that follows them).
     pub settings: Arc<Settings>,
 }
@@ -90,6 +92,7 @@ impl Default for WebConfig {
             allowed_hosts: Vec::new(),
             hostname: String::new(),
             admin_token: None,
+            player: None,
             settings: Settings::in_memory(Values::new()),
         }
     }
@@ -110,6 +113,7 @@ impl WebConfig {
             allowed_hosts: cfg.web.allowed_hosts.clone(),
             hostname: cfg.web.hostname.clone(),
             admin_token,
+            player: None,
             settings,
         })
     }
@@ -286,10 +290,18 @@ fn is_websocket_upgrade(method: &Method, path: &str, headers: &HeaderMap) -> boo
 }
 
 async fn health(State(app): State<AppState>) -> Json<Health> {
+    let mpd_connected = app.cfg.player.as_ref().map(|p| p.mpd_connected());
     Json(Health {
-        status: HealthStatus::Ok,
+        // MPD being away is a degraded state, not a failure: the interface still works and
+        // the updater reads this field to decide about a rollback.
+        status: if mpd_connected == Some(false) {
+            HealthStatus::Degraded
+        } else {
+            HealthStatus::Ok
+        },
         version: env!("CARGO_PKG_VERSION").to_owned(),
         uptime_s: app.started.elapsed().as_secs(),
+        mpd_connected,
     })
 }
 

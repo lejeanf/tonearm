@@ -43,16 +43,6 @@ pub struct Store {
     /// Settings > Advanced expanded. Not persisted: collapsed at every start.
     pub adv_open: RwSignal<bool>,
     pub devices: RwSignal<Vec<Device>>,
-    /// Sample player state: (album, track no) pairs.
-    pub now: RwSignal<Option<(u32, u8)>>,
-    pub queue: RwSignal<Vec<(u32, u8)>>,
-    pub history: RwSignal<Vec<(u32, u8)>>,
-    pub playing: RwSignal<bool>,
-    pub shuffle: RwSignal<bool>,
-    /// 0 off, 1 all, 2 one.
-    pub repeat: RwSignal<u8>,
-    /// Seconds into the current track.
-    pub pos: RwSignal<u16>,
     pub automations: RwSignal<Vec<Automation>>,
     pub playlists: RwSignal<Vec<Playlist>>,
     /// Bit `i` set = catalogue entry `i` was requested.
@@ -96,27 +86,6 @@ impl Store {
                     .collect(),
             ),
             adv_open: RwSignal::new(false),
-            now: RwSignal::new(Some((5, 1))),
-            queue: RwSignal::new(
-                preview::playlist_seeds()
-                    .remove(1)
-                    .1
-                    .into_iter()
-                    .take(12)
-                    .collect(),
-            ),
-            history: RwSignal::new(
-                preview::playlist_seeds()
-                    .remove(2)
-                    .1
-                    .into_iter()
-                    .take(8)
-                    .collect(),
-            ),
-            playing: RwSignal::new(true),
-            shuffle: RwSignal::new(false),
-            repeat: RwSignal::new(0),
-            pos: RwSignal::new(83),
             devices: RwSignal::new(preview::sample_devices()),
             automations: RwSignal::new(preview::sample_automations()),
             playlists: RwSignal::new(playlists),
@@ -165,6 +134,14 @@ impl Store {
         set_timeout(move || toast.set(None), Duration::from_secs(3));
     }
 
+    /// A short message that is not about sample data (real results and errors).
+    pub fn flash(&self, msg: &str) {
+        self.toast_undo.set(None);
+        self.toast.set(Some(msg.to_owned()));
+        let toast = self.toast;
+        set_timeout(move || toast.set(None), Duration::from_secs(4));
+    }
+
     /// Toast with an Undo button, kept a little longer.
     pub fn say_undo(&self, msg: &str, undo: Callback<()>) {
         self.toast.set(Some(msg.to_owned()));
@@ -177,50 +154,6 @@ impl Store {
             },
             Duration::from_secs(6),
         );
-    }
-
-    /// Move on to the next queued track (the current one goes to the history).
-    pub fn advance(&self) {
-        if let Some(n) = self.now.get_untracked() {
-            self.history.update(|h| h.insert(0, n));
-        }
-        let next = self
-            .queue
-            .try_update(|q| {
-                if q.is_empty() {
-                    None
-                } else {
-                    Some(q.remove(0))
-                }
-            })
-            .flatten();
-        self.now.set(next);
-        self.pos.set(0);
-    }
-
-    /// Play `queue[i]` now; everything before it moves to the history.
-    pub fn play_from(&self, i: usize) {
-        for _ in 0..=i {
-            self.advance();
-        }
-        self.playing.set(true);
-    }
-
-    /// Restart the track, or step back to the last played one.
-    pub fn previous(&self) {
-        let last = self.history.with_untracked(|h| h.first().copied());
-        if self.pos.get_untracked() > 3 || last.is_none() {
-            self.pos.set(0);
-        } else if let Some(l) = last {
-            self.history.update(|h| {
-                h.remove(0);
-            });
-            if let Some(n) = self.now.get_untracked() {
-                self.queue.update(|q| q.insert(0, n));
-            }
-            self.now.set(Some(l));
-            self.pos.set(0);
-        }
     }
 
     pub fn playlist(&self, id: u32) -> Option<Playlist> {

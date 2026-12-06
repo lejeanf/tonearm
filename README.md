@@ -3,9 +3,9 @@
 A fast, self-hosted web interface for an [MPD](https://www.musicpd.org/)-based home music
 setup, written in Rust.
 
-> **Status: early development (milestone M0, nothing released yet).** The repository holds
-> the foundation (workspace, CI, security checks, release pipeline) and a design preview of
-> every screen with sample data. There is no usable player yet: MPD arrives in M1. See
+> **Status: early development (milestone M1, nothing released yet).** The player and the
+> queue work against a real MPD (the installer sets it up). The Library, Radios and Settings
+> pages are still a design preview with sample data, marked by an orange "Preview" pill. See
 > [docs/ROADMAP.md](docs/ROADMAP.md).
 
 <p>

@@ -1,0 +1,25 @@
+# cargo-fuzz targets. Excluded from the workspace on purpose: they need nightly and
+# libFuzzer, and are run by CI on a schedule and by hand:
+#   cargo install cargo-fuzz
+#   cargo +nightly fuzz run mpd_reply -- -max_total_time=60
+[package]
+name = "tonearm-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+tonearm = { path = "../crates/tonearm" }
+
+[workspace]
+
+[[bin]]
+name = "mpd_reply"
+path = "fuzz_targets/mpd_reply.rs"
+test = false
+doc = false
+bench = false

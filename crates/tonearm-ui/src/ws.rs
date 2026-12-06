@@ -1,5 +1,5 @@
-//! The single WebSocket to the server: connect, read `Welcome`, answer pings,
-//! reconnect with backoff.
+//! The single WebSocket to the server: connect, read `Welcome`, feed the live player state
+//! (`Snapshot`, `Patch`), send commands, reconnect with backoff.
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
@@ -9,6 +9,7 @@ use tonearm_proto::{ClientMsg, Command, PROTOCOL_VERSION, RoomState, ServerMsg};
 use wasm_bindgen::{JsCast, closure::Closure};
 use web_sys::{CloseEvent, MessageEvent, WebSocket};
 
+use crate::live::Live;
 use crate::perf;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +37,10 @@ pub struct Conn {
     /// False when the server speaks another protocol version than this build.
     pub protocol_ok: RwSignal<bool>,
     pub rtt_ms: RwSignal<Option<f64>>,
+    /// The live player state this socket feeds.
+    pub live: Live,
+    /// The text of the latest refused command, for the interface to show (and clear).
+    pub refused: RwSignal<Option<String>>,
     /// The room (Monitors and Headphones) as the server last reported it.
     pub room: RwSignal<RoomState>,
     /// The settings in force, key to value.
@@ -59,6 +64,8 @@ impl Conn {
             server_version: RwSignal::new(None),
             protocol_ok: RwSignal::new(true),
             rtt_ms: RwSignal::new(None),
+            live: Live::new(),
+            refused: RwSignal::new(None),
             room: RwSignal::new(RoomState::default()),
             settings: RwSignal::new(BTreeMap::new()),
             waiting: StoredValue::new_local(HashMap::new()),
@@ -73,6 +80,7 @@ impl Conn {
     pub fn start() -> Self {
         let conn = Self::new();
         provide_context(conn);
+        provide_context(conn.live);
         connect(conn);
         conn
     }
@@ -97,18 +105,65 @@ impl Conn {
         }
     }
 
-    /// Sends a command; `done` gets the server's real outcome (or why it could not be sent).
-    pub fn send(self, cmd: Command, done: impl FnOnce(Result<(), String>) + 'static) {
+    fn send_text(self, text: &str) -> bool {
+        self.socket.with_value(|s| {
+            s.as_ref().is_some_and(|ws| {
+                ws.ready_state() == WebSocket::OPEN && ws.send_with_str(text).is_ok()
+            })
+        })
+    }
+
+    fn take_id(self) -> u32 {
         let id = self.next_id.get_value();
         self.next_id.set_value(id.wrapping_add(1).max(1));
-        let msg = ClientMsg::Command { id, cmd };
-        let sent = serde_json::to_string(&msg).is_ok_and(|text| {
-            self.socket.with_value(|s| {
-                s.as_ref().is_some_and(|ws| {
-                    ws.ready_state() == WebSocket::OPEN && ws.send_with_str(&text).is_ok()
-                })
-            })
+        id
+    }
+
+    /// Send a player command. The effect shows at once (optimistically) and the server's
+    /// events correct it. `done` gets `None` when the server accepted the command, or the
+    /// reason it refused. Without a connection `done` hears of it at once.
+    pub fn command(self, cmd: Command, done: Option<Callback<Option<String>>>) {
+        let id = self.take_id();
+        let msg = ClientMsg::Command {
+            id,
+            cmd: cmd.clone(),
+        };
+        let sent = serde_json::to_string(&msg)
+            .ok()
+            .is_some_and(|t| self.send_text(&t));
+        let outcome = move |result: Result<(), String>| {
+            if result.is_err() {
+                // What a tap guessed may be wrong: take the server's word for it.
+                self.hello();
+            }
+            match (done, result) {
+                (Some(cb), result) => cb.run(result.err()),
+                (None, Err(e)) => self.refused.set(Some(e)),
+                (None, Ok(())) => {}
+            }
+        };
+        if !sent {
+            outcome(Err("Not connected to the server".to_owned()));
+            return;
+        }
+        self.live.optimistic(&cmd);
+        self.waiting.update_value(|w| {
+            w.insert(id, Box::new(outcome));
         });
+    }
+
+    /// Ask for a fresh snapshot (after a refusal or a patch that did not fit).
+    fn hello(self) {
+        if let Ok(text) = serde_json::to_string(&ClientMsg::Hello) {
+            let _ = self.send_text(&text);
+        }
+    }
+
+    /// Sends a room or settings command; `done` gets the server's real outcome (or why it could not be sent).
+    pub fn send(self, cmd: Command, done: impl FnOnce(Result<(), String>) + 'static) {
+        let id = self.take_id();
+        let msg = ClientMsg::Command { id, cmd };
+        let sent = serde_json::to_string(&msg).is_ok_and(|text| self.send_text(&text));
         if sent {
             self.waiting.update_value(|w| {
                 w.insert(id, Box::new(done));
@@ -136,6 +191,12 @@ impl Conn {
                 self.server_version.set(Some(w.version));
                 self.protocol_ok.set(w.protocol == PROTOCOL_VERSION);
                 self.status.set(Status::Connected);
+            }
+            Some(ServerMsg::Snapshot(s)) => self.live.set_snapshot(s),
+            Some(ServerMsg::Patch(p)) => {
+                if !self.live.apply_patch(p) {
+                    self.hello();
+                }
             }
             Some(ServerMsg::Room(r)) => self.room.set(r),
             Some(ServerMsg::Settings(s)) => self.settings.set(s.values),
@@ -179,6 +240,7 @@ fn connect(conn: Conn) {
     let on_close = Closure::<dyn FnMut(CloseEvent)>::new(move |_| {
         conn.socket.set_value(None);
         conn.pending.set_value(None);
+        conn.live.mark_stale();
         let waiting = conn
             .waiting
             .try_update_value(std::mem::take)

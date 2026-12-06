@@ -570,21 +570,54 @@ test.describe("music navigation (sample data)", () => {
   });
 
   test("queue: play from here moves tracks to the history", async ({ page }) => {
+    test.skip(!target.hasPlayer, "needs the fake MPD (TONEARM_FAKE_MPD)");
     await page.goto(`${target.url}/#/queue`);
     await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
-    await expect(page.getByRole("button", { name: /^History · 8/ })).toBeVisible();
+    // The fake MPD starts stopped with 8 queued tracks: all of them are still to come.
+    await expect(page.locator("li.split")).toHaveCount(8);
     await page.locator("li.split > .row").nth(2).click();
-    await expect(page.getByRole("button", { name: /^History · 11/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /^History · 2/ })).toBeVisible();
+    await expect(page.locator("li.split")).toHaveCount(5);
   });
 
-  test("the player opens over the page and closes back to it", async ({ page }) => {
+  test("the player opens over the page, shows the track and closes back to it", async ({ page }) => {
+    test.skip(!target.hasPlayer, "needs the fake MPD (TONEARM_FAKE_MPD)");
+    await page.goto(`${target.url}/#/music`);
+    await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
+    // Start something through the queue page so the player has a track to show.
+    await page.goto(`${target.url}/#/queue`);
+    await page.locator("li.split > .row").first().click();
+    await page.goto(`${target.url}/#/music`);
+    await page.locator("a.np-open").click();
+    const dialog = page.getByRole("dialog", { name: "Player" });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.locator(".p-title")).not.toBeEmpty();
+    await dialog.getByRole("button", { name: "Pause", exact: true }).click();
+    await expect(dialog.getByRole("button", { name: "Play", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Close player" }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByRole("searchbox")).toBeVisible();
+  });
+
+  test("the player opens without a server too", async ({ page }) => {
+    test.skip(target.hasPlayer, "covered by the test above");
     await page.goto(`${target.url}/#/music`);
     await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
     await page.locator("a.np-open").click();
     await expect(page.getByRole("dialog", { name: "Player" })).toBeVisible();
     await page.getByRole("button", { name: "Close player" }).click();
-    await expect(page.getByRole("dialog", { name: "Player" })).toBeHidden();
     await expect(page.getByRole("searchbox")).toBeVisible();
+  });
+
+  test("a thin banner shows while the player is away and goes when it is back", async ({ page }) => {
+    test.skip(!target.hasPlayer, "needs the fake MPD (TONEARM_FAKE_MPD)");
+    await page.goto(`${target.url}/#/music`);
+    await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
+    await expect(page.locator(".np-banner")).toHaveCount(0);
+    await target.stopMpd();
+    await expect(page.locator(".np-banner")).toContainText(/Reconnecting to player/, { timeout: 10000 });
+    await target.startMpd();
+    await expect(page.locator(".np-banner")).toHaveCount(0, { timeout: 15000 });
   });
 
   test("a deep link has a Back button that goes to the parent page", async ({ page }) => {

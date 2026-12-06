@@ -47,11 +47,16 @@ level = "info"
 # [room]
 # cuemix_url = ""
 
-# Not used yet; reserved for the player and the library.
 [mpd]
-# Unix socket of the private MPD daemon.
+# Unix socket of the private MPD daemon (the installer sets it up). The MPD password is a
+# secret: the installer provisions it as the systemd credential `mpd_password`; it can also be
+# stored under that name in <state_dir>/secrets.json.
 socket = "/run/tonearm-mpd/socket"
+# For development only: reach an MPD over TCP instead of the socket, as "host:port". The
+# installer never makes MPD listen on TCP. Also TONEARM_MPD_TCP; TONEARM_MPD_SOCKET sets the socket.
+# tcp = "127.0.0.1:6600"
 
+# Not used yet; reserved for the library.
 [library]
 # Root of the music files, as the server sees it.
 music_root = "/srv/music"
