@@ -21,6 +21,12 @@ log_err()  { printf '%s[error]%s %s\n' "${C_RED}" "${C_RESET}" "$*" >&2; }
 log_step() { printf '\n%s==> %s%s\n' "${C_BOLD}" "$*" "${C_RESET}"; }
 die()      { log_err "$*"; exit 1; }
 
+# did PAST WOULD : report a finished action; under --dry-run say what would happen instead,
+# so a rehearsal never claims something was changed.
+did() {
+  if [[ "${DRY_RUN}" -eq 1 ]]; then log_info "would ${2}"; else log_info "${1}"; fi
+}
+
 # run CMD... : execute, or only print the command under --dry-run.
 run() {
   if [[ "${DRY_RUN}" -eq 1 ]]; then
@@ -50,7 +56,7 @@ install_if_changed() {
     return 1
   fi
   run install -m "${mode}" -- "${src}" "${dst}"
-  log_info "installed: ${dst}"
+  did "installed: ${dst}" "install ${dst}"
   return 0
 }
 
@@ -73,6 +79,10 @@ is_bind() {
   is_ipv4 "${host}" || [[ "${host}" =~ ^\[[0-9A-Fa-f:.]+\]$ ]]
 }
 is_proxy_entry() { [[ "$1" =~ ^[0-9A-Fa-f.:]+(/[0-9]{1,3})?$ ]]; }
+# A whole number from 1 to 65534: an id that exists inside a container (65535 is "nobody").
+is_id() { [[ "$1" =~ ^[1-9][0-9]{0,4}$ ]] && (( 10#$1 <= 65534 )); }
+# An absolute path of plain characters (it goes into lxc.mount.entry and systemd files).
+is_abs_path() { [[ "$1" =~ ^/[A-Za-z0-9._/-]*$ && "$1" != *..* && "$1" != "/" ]]; }
 is_release_tag() { [[ "$1" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; }
 
 # split_list "a, b,c" : print the non-empty trimmed items, one per line.

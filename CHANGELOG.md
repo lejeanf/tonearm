@@ -8,7 +8,29 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
-Milestone M0: foundation. Nothing here is released.
+Milestones M0 (foundation) and M1 (MPD core and player). Nothing here is released.
+
+### M1: MPD core and player
+- MPD client: async, over the unix socket (TCP for development only), one idle connection
+  plus a small command pool, password, reconnect with backoff, a strict protocol parser with
+  many unit tests, a `cargo-fuzz` skeleton (`fuzz/`, outside the workspace) and a stand-in
+  MPD (`fake_mpd` example) used by the integration and browser tests.
+- Engine: mirrors MPD's status, current song, options and queue (versioned `plchanges`
+  patches); a snapshot and patches go to every WebSocket client; play, pause, next,
+  previous, seek, queue move/remove/clear, play from here, save as playlist and options are
+  acknowledged per command; the Activity log keeps the last 1000 entries in memory and in
+  the state directory; `/api/health` reports MPD (`degraded` while it is away).
+- Interface: the now-playing bar, full player and Queue page use the live state with
+  optimistic taps corrected by the next event; Media Session (lock screen, headset buttons);
+  a thin "Reconnecting to player" strip. Library, Radios and Settings stay sample data.
+- Installer: MPD with a hardened drop-in, a generated password handed over as a systemd
+  credential, the music share as a Proxmox mount point (read-only for MPD) with 1:1 id
+  mapping and a check of `/etc/subuid` and `/etc/subgid` that prints the lines to add, the
+  sound card (`SOUND=1`), an optional hook script, and `--ctid N --configure` for an
+  existing container this script created. Dry runs now say "would ..." instead of claiming
+  success.
+
+### M0: foundation
 
 ### Added
 - Cargo workspace: `tonearm` (server), `tonearm-ui` (Leptos interface built by trunk),
