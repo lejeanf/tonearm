@@ -36,6 +36,7 @@ checks: ## Version and private-address checks, and the tests of the scripts
 	scripts/check-version.sh
 	scripts/test-semver.sh
 	scripts/test-proxmox-plan.sh
+	scripts/test-cuemix-url.sh
 	scripts/test-check-private-ips.sh
 	scripts/check-private-ips.sh
 

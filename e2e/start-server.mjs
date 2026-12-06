@@ -11,6 +11,8 @@
 //                 Activity log have something to talk to. Without it the server runs with no
 //                 MPD (the "reconnecting to player" banner shows) and the tests that need a
 //                 player skip themselves (hasPlayer is false).
+//   E2E_CUEMIX_URL  optional: a running cuemix-web (http://host:port) the server connects to
+//                 (room.spec.ts runs its live tests only when it is set).
 //   TONEARM_DIST  used when TONEARM_BIN is not set: serve this built interface
 //                 (crates/tonearm-ui/dist) with static-server.mjs instead. There is no
 //                 /ws in that mode, so the connection tests are skipped.
@@ -76,6 +78,7 @@ export async function startServer() {
     TONEARM_BIND: `127.0.0.1:${port}`,
     TONEARM_STATE_DIR: stateDir,
     TONEARM_LOG_LEVEL: "warn",
+    ...(process.env.E2E_CUEMIX_URL ? { TONEARM_CUEMIX_URL: process.env.E2E_CUEMIX_URL } : {}),
   };
   const fake = process.env.TONEARM_FAKE_MPD;
   const sock = wsl ? `/tmp/tonearm-e2e-${port}.sock` : path.join(os.tmpdir(), `tonearm-e2e-${port}.sock`);

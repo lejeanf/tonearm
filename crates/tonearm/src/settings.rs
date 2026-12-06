@@ -1,0 +1,254 @@
+//! Settings changed from the interface: `settings.json` in the state directory.
+//!
+//! A flat JSON object `{"key": "value"}`, created with mode 0600 and replaced atomically,
+//! like `secrets.json` (but it holds no secrets). The defaults come from `config.toml` and the
+//! environment; a saved value wins over its default, so a value saved from the interface is
+//! the one in force until it is changed again. Every change is validated first and then
+//! published to whoever [`Settings::subscribe`]d (the room link reconnects, the interfaces
+//! are told).
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use anyhow::{Context, Result};
+use tokio::sync::watch;
+use tonearm_proto::setting;
+
+pub const FILE_NAME: &str = "settings.json";
+
+/// The settings in force, key to value.
+pub type Values = BTreeMap<String, String>;
+
+/// The address from the operator (`config.toml`, environment, installer): well formed is
+/// enough, it may name this machine. What users save from the interface is held to more.
+pub use tonearm_proto::validate::cuemix_url_syntax as validate_cuemix_url;
+
+/// Every key the server knows, so a snapshot always lists them all (empty when unset).
+const KNOWN: [&str; 1] = [setting::ROOM_CUEMIX_URL];
+
+fn with_known(mut defaults: Values) -> Values {
+    for k in KNOWN {
+        defaults.entry(k.to_owned()).or_default();
+    }
+    defaults
+}
+
+/// Checks and normalises one setting. Unknown keys are refused.
+pub fn validate(key: &str, value: &str, allow_local: bool) -> Result<String, String> {
+    match key {
+        setting::ROOM_CUEMIX_URL if allow_local => {
+            validate_cuemix_url(value).map_err(str::to_owned)
+        }
+        setting::ROOM_CUEMIX_URL => {
+            tonearm_proto::validate::cuemix_url(value).map_err(str::to_owned)
+        }
+        _ => Err(format!("Unknown setting {key:?}")),
+    }
+}
+
+/// The settings store. Cheap to share (`Arc`).
+#[derive(Debug)]
+pub struct Settings {
+    path: PathBuf,
+    defaults: Values,
+    saved: Mutex<Values>,
+    /// Addresses on this machine are fine (tests only; see [`Settings::in_memory`]).
+    allow_local: bool,
+    tx: watch::Sender<Values>,
+}
+
+impl Settings {
+    /// Loads `<state_dir>/settings.json` (absent = none saved) on top of `defaults`. A saved
+    /// value that no longer validates is ignored with a warning (a file from another version).
+    pub fn load(state_dir: &Path, defaults: Values) -> Result<(Arc<Self>, Vec<String>)> {
+        let defaults = with_known(defaults);
+        let path = state_dir.join(FILE_NAME);
+        let mut warnings = Vec::new();
+        let raw: Values = match std::fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str(&text)
+                .with_context(|| format!("{} is not a JSON object of strings", path.display()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Values::new(),
+            Err(e) => return Err(e).with_context(|| format!("cannot read {}", path.display())),
+        };
+        let mut saved = Values::new();
+        for (k, v) in raw {
+            match validate(&k, &v, false) {
+                Ok(v) => {
+                    saved.insert(k, v);
+                }
+                Err(e) => warnings.push(format!("ignored setting {k} in {}: {e}", path.display())),
+            }
+        }
+        let effective = overlay(&defaults, &saved);
+        let (tx, _) = watch::channel(effective);
+        Ok((
+            Arc::new(Self {
+                path,
+                defaults,
+                saved: Mutex::new(saved),
+                allow_local: false,
+                tx,
+            }),
+            warnings,
+        ))
+    }
+
+    /// A store that is never written and takes any well-formed address (tests and tools).
+    pub fn in_memory(defaults: Values) -> Arc<Self> {
+        let defaults = with_known(defaults);
+        let (tx, _) = watch::channel(defaults.clone());
+        Arc::new(Self {
+            path: PathBuf::new(),
+            defaults,
+            saved: Mutex::new(Values::new()),
+            allow_local: true,
+            tx,
+        })
+    }
+
+    /// The settings in force.
+    pub fn values(&self) -> Values {
+        self.tx.borrow().clone()
+    }
+
+    pub fn get(&self, key: &str) -> String {
+        self.tx.borrow().get(key).cloned().unwrap_or_default()
+    }
+
+    /// Whether the room may connect to `url` although it names this machine, a link-local or
+    /// a multicast address: only the operator default may (a saved one never can).
+    pub fn local_allowed(&self, url: &str) -> bool {
+        self.allow_local
+            || self
+                .defaults
+                .get(setting::ROOM_CUEMIX_URL)
+                .is_some_and(|d| d == url)
+    }
+
+    /// A receiver that fires on every change.
+    pub fn subscribe(&self) -> watch::Receiver<Values> {
+        self.tx.subscribe()
+    }
+
+    /// Validate, save and publish one setting. The error is meant for the user.
+    pub fn set(&self, key: &str, value: &str) -> Result<(), String> {
+        let value = validate(key, value, self.allow_local)?;
+        let mut saved = self.saved.lock().unwrap_or_else(|p| p.into_inner());
+        let mut next = saved.clone();
+        next.insert(key.to_owned(), value);
+        if !self.path.as_os_str().is_empty() {
+            let json = serde_json::to_vec_pretty(&next).map_err(|e| e.to_string())?;
+            crate::secrets::write_private(&self.path, &json).map_err(|e| {
+                tracing::warn!(error = %format!("{e:#}"), "cannot save the settings");
+                "Could not save the setting on the server".to_owned()
+            })?;
+        }
+        *saved = next;
+        let effective = overlay(&self.defaults, &saved);
+        self.tx.send_if_modified(|cur| {
+            if *cur == effective {
+                false
+            } else {
+                *cur = effective;
+                true
+            }
+        });
+        Ok(())
+    }
+}
+
+fn overlay(defaults: &Values, saved: &Values) -> Values {
+    let mut out = defaults.clone();
+    out.extend(saved.iter().map(|(k, v)| (k.clone(), v.clone())));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("tonearm-settings-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn a_saved_setting_is_persisted_privately_and_wins_over_the_default() {
+        let d = dir("persist");
+        let defaults = Values::from([(
+            setting::ROOM_CUEMIX_URL.to_owned(),
+            "http://192.0.2.1".to_owned(),
+        )]);
+        let (s, w) = Settings::load(&d, defaults.clone()).unwrap();
+        assert!(w.is_empty());
+        assert_eq!(s.get(setting::ROOM_CUEMIX_URL), "http://192.0.2.1");
+        let rx = s.subscribe();
+        s.set(setting::ROOM_CUEMIX_URL, "http://192.0.2.9:8080/")
+            .unwrap();
+        assert!(rx.has_changed().unwrap());
+        assert_eq!(s.get(setting::ROOM_CUEMIX_URL), "http://192.0.2.9:8080");
+        // An invalid value is refused and changes nothing.
+        assert!(s.set(setting::ROOM_CUEMIX_URL, "nonsense").is_err());
+        assert_eq!(s.get(setting::ROOM_CUEMIX_URL), "http://192.0.2.9:8080");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(d.join(FILE_NAME))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        // A new process sees it, even when the default changed meanwhile.
+        let (again, _) = Settings::load(&d, Values::new()).unwrap();
+        assert_eq!(again.get(setting::ROOM_CUEMIX_URL), "http://192.0.2.9:8080");
+        // Saving an empty address switches the room off, whatever the default says.
+        s.set(setting::ROOM_CUEMIX_URL, "").unwrap();
+        let (cleared, _) = Settings::load(&d, defaults).unwrap();
+        assert_eq!(cleared.get(setting::ROOM_CUEMIX_URL), "");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_saved_address_may_not_name_this_machine_but_the_operator_default_may() {
+        let d = dir("local");
+        let own = "http://127.0.0.1:8080";
+        let (s, _) = Settings::load(
+            &d,
+            Values::from([(setting::ROOM_CUEMIX_URL.to_owned(), own.to_owned())]),
+        )
+        .unwrap();
+        assert_eq!(s.get(setting::ROOM_CUEMIX_URL), own);
+        assert!(s.local_allowed(own));
+        assert!(!s.local_allowed("http://127.0.0.2"));
+        for bad in [
+            "http://localhost",
+            "http://[::1]",
+            "http://169.254.169.254",
+            "http://224.0.0.1",
+        ] {
+            assert!(s.set(setting::ROOM_CUEMIX_URL, bad).is_err(), "{bad}");
+        }
+        assert!(s.set(setting::ROOM_CUEMIX_URL, "http://192.0.2.9").is_ok());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_bad_file_value_is_ignored_and_a_bad_file_is_an_error() {
+        let d = dir("bad");
+        std::fs::write(
+            d.join(FILE_NAME),
+            r#"{"room.cuemix_url":"https://x","other":"y"}"#,
+        )
+        .unwrap();
+        let (s, w) = Settings::load(&d, Values::new()).unwrap();
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert_eq!(s.get(setting::ROOM_CUEMIX_URL), "");
+        std::fs::write(d.join(FILE_NAME), "not json").unwrap();
+        assert!(Settings::load(&d, Values::new()).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

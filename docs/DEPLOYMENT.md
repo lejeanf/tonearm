@@ -125,6 +125,7 @@ default. The example file explains every variable too; this is the same list:
 | `MPD_RELEASE_CARD` | `1`: MPD gives the card back when playback stops. | `1` | `1` |
 | `HOST_AUDIO_GID` | Group id of the host's `audio` group (`getent group audio`), mapped 1:1 with `SOUND=1`. | `29` | `29` |
 | `HOOKSCRIPT` | Proxmox hook script `storage:snippets/name.sh` (must exist and be executable), set with `pct set --hookscript`. | empty | `local:snippets/amp.sh` |
+| `CUEMIX_URL` | Optional. Address of your cuemix-web server, so the room card works from the first start (section 7a). `http://host[:port]`, plain http, no path. | empty | `http://192.0.2.20:8080` |
 
 A minimal file for a fixed address:
 
@@ -193,6 +194,27 @@ pct exec <CTID> -- curl -fsS http://127.0.0.1:8080/api/health
 
 returns `{"status":"ok","version":"...","uptime_s":...,"mpd_connected":true}`; the status is
 `degraded` while MPD cannot be reached.
+
+### 7a. Connect the room (cuemix-web)
+
+The room card at the top of Settings (Monitors and Headphones) controls your **cuemix-web**
+server. There is nothing to install or pair on its side: Tonearm only needs its address.
+
+- **In the interface:** Settings, **Connect cuemix-web** (or Advanced settings, then
+  **cuemix-web**), type the address (for example `http://192.0.2.20:8080`) and press Enter or
+  leave the field. A check says it was saved; the status line under it reads **Connected**
+  with the cuemix-web version once the link is up. It applies at once and survives restarts
+  (it is saved in `/var/lib/tonearm/settings.json`). An empty address turns the room off.
+- **At install time:** set `CUEMIX_URL` in `deploy/proxmox.env` (or `deploy/linux-setup.env`);
+  it is written to `[room] cuemix_url` in `/etc/tonearm/config.toml`. The same key can be
+  edited by hand, or overridden with `TONEARM_CUEMIX_URL`. An address saved in the interface
+  wins over the file.
+
+Use the server's **IP address** (or a name it answers to): cuemix-web refuses host names it
+does not know (HTTP 421). Only plain `http://` addresses are supported, and an address typed in the interface cannot
+be this machine itself (`localhost`, `127.x`), link-local or multicast; a cuemix-web on the same
+machine can be set in `config.toml` (`[room] cuemix_url`) or `CUEMIX_URL` instead. If the status stays
+red, check from the Tonearm container that `curl http://<address>/api/v1/summary` answers.
 
 ## 8. Pairing and the admin token
 
@@ -418,7 +440,7 @@ HTTP_BIND=0.0.0.0:8080 EXTRA_ALLOWED_HOSTS=tonearm.example.lan deploy/linux-setu
 ```
 
 The settings are the same names as in section 4 (`HTTP_BIND`, `EXTRA_ALLOWED_HOSTS`,
-`TRUSTED_PROXIES`, `ADMIN_TOKEN`, plus `SERVER_HOSTNAME`), and for the player `MPD=0` (do not
+`TRUSTED_PROXIES`, `ADMIN_TOKEN`, `CUEMIX_URL`, plus `SERVER_HOSTNAME`), and for the player `MPD=0` (do not
 install MPD: use your own), `MUSIC_CT_DIR`, `MUSIC_GID`, `MPD_OUTPUT` (`alsa` or `null`),
 `MPD_ALSA_DEVICE` and `MPD_RELEASE_CARD`. The music directory is wherever you mounted it;
 set `MUSIC_CT_DIR` to that path. `deploy/linux-setup.sh --help` lists the flags.

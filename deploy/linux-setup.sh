@@ -71,6 +71,8 @@ Settings (environment variables; deploy/linux-setup.env is read when it exists):
   MPD_OUTPUT           alsa: play on the sound card; null: no sound (a test)  (default alsa)
   MPD_ALSA_DEVICE      the ALSA device                       (default hw:0,0)
   MPD_RELEASE_CARD     1: MPD gives the sound card back when playback stops (default 1)
+  CUEMIX_URL           address of your cuemix-web server, http://host[:port]; the room card
+                       uses it (default: none, set it later in Settings)
   NO_COLOR             disable coloured output
 
 The Host names the server accepts are the hostname, this machine's IP addresses and
@@ -123,11 +125,14 @@ load_settings() {
   [[ "${MPD_OUTPUT}" == "alsa" || "${MPD_OUTPUT}" == "null" ]] || die "MPD_OUTPUT must be alsa or null (got: ${MPD_OUTPUT})"
   [[ "${MPD_ALSA_DEVICE}" =~ ^[A-Za-z0-9_:,.=-]{1,64}$ ]] || die "MPD_ALSA_DEVICE is not a plain ALSA device name, e.g. hw:0,0 (got: ${MPD_ALSA_DEVICE})"
   [[ "${MPD_RELEASE_CARD}" == "0" || "${MPD_RELEASE_CARD}" == "1" ]] || die "MPD_RELEASE_CARD must be 0 or 1 (got: ${MPD_RELEASE_CARD})"
+  CUEMIX_URL="${CUEMIX_URL:-}"
 
   is_bind "${HTTP_BIND}" || die "HTTP_BIND must be host:port, e.g. 0.0.0.0:8080 (got: ${HTTP_BIND})"
   is_hostname "${SERVER_HOSTNAME}" || die "SERVER_HOSTNAME is not a valid host name: ${SERVER_HOSTNAME}"
   [[ "${ADMIN_TOKEN}" == "true" || "${ADMIN_TOKEN}" == "false" ]] \
     || die "ADMIN_TOKEN must be true or false (got: ${ADMIN_TOKEN})"
+  [[ -z "${CUEMIX_URL}" ]] || is_cuemix_url "${CUEMIX_URL}" \
+    || die "CUEMIX_URL must look like http://192.0.2.10:8080 (http only, no path; got: ${CUEMIX_URL})"
   local item
   while IFS= read -r item; do
     is_host_entry "${item}" || die "EXTRA_ALLOWED_HOSTS: invalid entry: ${item}"
@@ -224,6 +229,15 @@ build_allowed_hosts() {
   } | awk '!seen[$0]++'
 }
 
+# enable_room FILE URL : uncomment the example's [room] section and set the address.
+enable_room() {
+  local file="$1" url="$2"
+  [[ "$(grep -c '^# \[room\]$' "${file}")" -eq 1 && "$(grep -c '^# cuemix_url = ' "${file}")" -eq 1 ]] \
+    || die "config.example.toml has no single commented [room] section: the installer needs updating"
+  # The address contains no | & or backslash (validated), so sed needs no escaping.
+  sed -i -e 's|^# \[room\]$|[room]|' -e "s|^# cuemix_url = .*|cuemix_url = \"${url}\"|" "${file}"
+}
+
 # set_key FILE KEY VALUE : replace the single `KEY = ...` line of the example config.
 set_key() {
   local file="$1" key="$2" value="$3"
@@ -253,13 +267,14 @@ install_config() {
   set_key "${tmp}" trusted_proxies "${proxies_toml}"
   set_key "${tmp}" admin_token "${ADMIN_TOKEN}"
   set_key "${tmp}" music_root "\"${MUSIC_CT_DIR}\""
+  [[ -z "${CUEMIX_URL}" ]] || enable_room "${tmp}" "${CUEMIX_URL}"
 
   if [[ -e "${CONF_FILE}" ]]; then
     run cp -p -- "${CONF_FILE}" "${CONF_FILE}.bak-$(date +%Y%m%d%H%M%S)"
   fi
   if [[ "${DRY_RUN}" -eq 1 ]]; then
     log_info "would write ${CONF_FILE}, root:${SERVICE_USER} 0640, with:"
-    grep -E '^(bind|hostname|allowed_hosts|trust_forwarded_headers|trusted_proxies|admin_token|music_root) = ' "${tmp}" | sed 's/^/    /'
+    grep -E '^(bind|hostname|allowed_hosts|trust_forwarded_headers|trusted_proxies|admin_token|music_root|cuemix_url) = ' "${tmp}" | sed 's/^/    /'
   else
     # root owns it, the service group reads it: the service cannot rewrite its own config.
     install -m 0640 -o root -g "${SERVICE_USER}" -- "${tmp}" "${CONF_FILE}"
