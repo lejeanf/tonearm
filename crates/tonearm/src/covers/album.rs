@@ -1,6 +1,6 @@
 //! What the cover finder needs from the library: albums, their folders and whether they have
-//! a cover. The library index (M2, `crate::library`) implements [`AlbumSource`]; until it is
-//! wired in, [`FolderScan`] reads the folders of the music root directly.
+//! a cover. [`LibrarySource`] answers from the library index (M2, `crate::library`); without a
+//! library (tests, a server with no MPD), [`FolderScan`] reads the folders of the music root.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -59,6 +59,82 @@ pub trait AlbumSource: Send + Sync {
     /// False while the library has not been read yet (the overview says "still reading").
     fn ready(&self) -> bool {
         true
+    }
+    /// Changes whenever the albums or their covers may have changed: the finder recounts when it
+    /// does (it looks every second). Sources that cannot tell keep the default; they are
+    /// recounted every minute.
+    fn version(&self) -> u64 {
+        0
+    }
+}
+
+/// The library index (M2) as an album source. Album ids are the library's (`u32`, as text).
+pub struct LibrarySource(pub crate::library::Handle);
+
+impl LibrarySource {
+    fn info(&self, a: &crate::library::model::Album) -> AlbumInfo {
+        use tonearm_proto::library::CoverFlag as Lib;
+        let cover = match self.0.cover(a.id) {
+            Some(c) if matches!(c.flag, Lib::Ok | Lib::LowRes) => CoverFlag::Present {
+                px: c.width.min(c.height),
+            },
+            Some(c) if c.flag == Lib::Missing => CoverFlag::Missing,
+            // Not looked at yet: not listed as missing, but the finder still works on it.
+            _ => CoverFlag::Present { px: LOW_RES_PX },
+        };
+        AlbumInfo {
+            id: a.id.to_string(),
+            artist: a.artist_name.clone(),
+            title: a.title.clone(),
+            dir: PathBuf::from(&a.dir),
+            mb_release_id: (!a.mb_album.is_empty()).then(|| a.mb_album.clone()),
+            mb_release_group_id: None,
+            cover,
+        }
+    }
+}
+
+impl AlbumSource for LibrarySource {
+    fn album(&self, id: &str) -> Option<AlbumInfo> {
+        let n: u32 = id.parse().ok()?;
+        let index = self.0.index();
+        index.album(n).map(|a| self.info(a))
+    }
+
+    fn albums_missing_covers(&self) -> Vec<AlbumInfo> {
+        use tonearm_proto::library::CoverFlag as Lib;
+        let index = self.0.index();
+        let covers = self.0.covers();
+        index
+            .albums
+            .iter()
+            .filter(|a| {
+                covers
+                    .get(&a.id)
+                    .is_some_and(|c| matches!(c.flag, Lib::Missing | Lib::LowRes))
+            })
+            .map(|a| self.info(a))
+            .collect()
+    }
+
+    fn cover_changed(&self, id: &str) {
+        if let Ok(n) = id.parse() {
+            self.0.recheck_cover(n);
+        }
+    }
+
+    fn ready(&self) -> bool {
+        !self.0.status().hash.is_empty()
+    }
+
+    fn version(&self) -> u64 {
+        let s = self.0.status();
+        let mut h = Sha256::new();
+        h.update(s.hash.as_bytes());
+        h.update(s.covers.missing.to_le_bytes());
+        h.update(s.covers.low_res.to_le_bytes());
+        let d = h.finalize();
+        u64::from_le_bytes(d[..8].try_into().unwrap_or_default())
     }
 }
 

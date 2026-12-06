@@ -3,27 +3,31 @@
  * without a cover is listed, a photo is uploaded and framed, the candidate is written as
  * cover.jpg, and Undo takes it away again.
  *
+ * The library is the fake MPD's demo library, whose "Night Trains" has no picture; its folder
+ * exists in the temporary music root, so the finder writes there and the library re-reads it.
  * Online sources are turned off (TONEARM_COVER_SOURCES=false): the test never contacts
- * MusicBrainz or any other site. Needs the Tonearm binary (TONEARM_BIN).
+ * MusicBrainz or any other site. Needs the Tonearm binary (TONEARM_BIN) and the fake MPD
+ * (TONEARM_FAKE_MPD).
  */
 import { expect, test, type Page } from "@playwright/test";
 import { deflateSync } from "node:zlib";
 import { startServer } from "./start-server.mjs";
 
-const ALBUM = "E2E Artist/E2E Album";
+const ALBUM = "Sample Quartet/Night Trains";
 
 let target: Awaited<ReturnType<typeof startServer>>;
 test.beforeAll(async () => {
   target = await startServer({
-    music: [`${ALBUM}/01 First.flac`, `${ALBUM}/02 Second.flac`],
+    music: [`${ALBUM}/01 Platform.flac`, `${ALBUM}/02 Signal.flac`],
     env: { TONEARM_COVER_SOURCES: "false" },
+    library: "demo",
   });
 });
 test.afterAll(async () => {
   await target?.stop();
 });
 test.beforeEach(() => {
-  test.skip(!target.hasServer, "needs the Tonearm server (TONEARM_BIN)");
+  test.skip(!target.hasPlayer, "needs the Tonearm server and the fake MPD (TONEARM_BIN, TONEARM_FAKE_MPD)");
 });
 
 async function open(page: Page, hash: string) {
@@ -78,7 +82,7 @@ test("an uploaded photo is framed, written as cover.jpg and undone", async ({ pa
   const heading = page.locator("#h-cov");
   await expect(heading).toContainText("1 missing");
 
-  await page.getByRole("button", { name: "E2E Album E2E Artist" }).click();
+  await page.getByRole("button", { name: "Night Trains Sample Quartet" }).click();
   const sheet = page.getByRole("dialog");
   await expect(sheet.getByText("Online sources are turned off")).toBeVisible();
   await expect(sheet.getByText("Nothing found.")).toBeVisible();
@@ -98,7 +102,7 @@ test("an uploaded photo is framed, written as cover.jpg and undone", async ({ pa
   await sheet.getByRole("button", { name: "Use this cover" }).click();
   await expect(page.getByText("cover.jpg written, 400 × 400")).toBeVisible();
   expect(target.musicFile(`${ALBUM}/cover.jpg`)).toBe(true);
-  await expect(heading).toContainText("0 missing · 1 low-res");
+  await expect(heading).toContainText("0 missing");
 
   await page.getByRole("button", { name: "Undo" }).click();
   await expect(page.getByText("Cover put back as it was")).toBeVisible();
@@ -108,7 +112,7 @@ test("an uploaded photo is framed, written as cover.jpg and undone", async ({ pa
 
 test("a picture that is not an image is refused before anything is written", async ({ page }) => {
   await open(page, "#/music/covers");
-  await page.getByRole("button", { name: "E2E Album E2E Artist" }).click();
+  await page.getByRole("button", { name: "Night Trains Sample Quartet" }).click();
   const sheet = page.getByRole("dialog");
   await sheet.getByRole("button", { name: "Not here?" }).click();
   await sheet.getByRole("button", { name: "Upload a photo" }).click();

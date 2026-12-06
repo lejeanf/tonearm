@@ -18,7 +18,6 @@ use web_sys::{File, FileReader, HtmlInputElement};
 
 use crate::http;
 use crate::preview::CoverState;
-use crate::route::Route;
 use crate::ui::{CoverArt, Ic, Sheet, Toggle, store};
 use crate::ws::Conn;
 
@@ -310,21 +309,6 @@ pub fn CoverFinder(sel: RwSignal<Option<CoverAlbum>>) -> impl IntoView {
     view! {
         <Sheet open=open title="Find cover">
             {move || sel.get().map(|a| view! { <Finder album=a sel=sel/> })}
-        </Sheet>
-    }
-}
-
-/// The finder for the sample albums of the Music pages, which have no folder yet: it points
-/// to the Covers page, where the albums of the music folder are.
-#[component]
-pub fn FinderSheet(sel: RwSignal<Option<u32>>) -> impl IntoView {
-    let open = sheet_for(sel);
-    view! {
-        <Sheet open=open title="Find cover">
-            <p>"This album page still shows sample albums. The albums of your music folder are on the Covers page."</p>
-            <a class="btn" href=Route::Covers.href() on:click=move |_| sel.set(None)>
-                "Open Covers"
-            </a>
         </Sheet>
     }
 }

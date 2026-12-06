@@ -34,7 +34,9 @@ use tonearm_proto::covers::{
 };
 use tonearm_proto::{Severity, Source};
 
-pub use album::{AlbumInfo, AlbumSource, CoverFlag, FolderScan, Library, ScanSource};
+pub use album::{
+    AlbumInfo, AlbumSource, CoverFlag, FolderScan, Library, LibrarySource, ScanSource,
+};
 use sources::{Found, Keys, Query, SourceUrls, Sources};
 
 use crate::engine::activity::NewEntry;
@@ -295,15 +297,22 @@ impl Covers {
         let weak = Arc::downgrade(&me);
         tokio::spawn(async move {
             let mut tick = Duration::from_millis(200);
+            let mut seen: Option<u64> = None;
+            let mut counted = tokio::time::Instant::now();
             loop {
                 tokio::time::sleep(tick).await;
                 let Some(me) = weak.upgrade() else { return };
-                let counts = me.overview_blocking().await.counts;
-                if counts != me.status.borrow().counts {
-                    me.publish(|_| {});
+                let version = me.library.version();
+                if seen != Some(version) || counted.elapsed() >= COUNTS_EVERY {
+                    seen = Some(version);
+                    counted = tokio::time::Instant::now();
+                    let counts = me.overview_blocking().await.counts;
+                    if counts != me.status.borrow().counts {
+                        me.publish(|_| {});
+                    }
                 }
                 if me.library.ready() {
-                    tick = COUNTS_EVERY;
+                    tick = Duration::from_secs(1);
                 }
             }
         });

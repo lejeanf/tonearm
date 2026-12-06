@@ -85,12 +85,14 @@ pub struct WebConfig {
     pub logo_connect_to: Option<SocketAddr>,
     /// The player engine (M1); `None` in tests that do not need one.
     pub player: Option<crate::engine::Handle>,
+    /// The music library (M2); `None` in tests that do not need one.
+    pub library: Option<crate::library::Handle>,
     /// `[library] music_root`: the only place `cover.jpg` is ever written.
     pub music_root: std::path::PathBuf,
     /// `[library] cover_sources`: whether the cover finder may ask online sources.
     pub cover_sources: bool,
-    /// The library the cover finder works on; `None` scans the folders of `music_root`
-    /// (until the library index of M2 is passed here).
+    /// Tests: the album source the cover finder works on, in place of `library` (with neither,
+    /// it scans the folders of `music_root`).
     pub albums: Option<crate::covers::Library>,
     /// Where the optional cover-source keys are kept; `None` keeps them in memory (tests).
     pub secrets: Option<Arc<std::sync::Mutex<crate::secrets::Secrets>>>,
@@ -117,6 +119,7 @@ impl Default for WebConfig {
             state_dir: None,
             logo_connect_to: None,
             player: None,
+            library: None,
             music_root: std::path::PathBuf::from("/srv/music"),
             cover_sources: true,
             albums: None,
@@ -146,6 +149,7 @@ impl WebConfig {
             state_dir: Some(cfg.storage.state_dir.clone()),
             logo_connect_to: None,
             player: None,
+            library: None,
             music_root: cfg.library.music_root.clone(),
             cover_sources: cfg.library.cover_sources,
             albums: None,
@@ -182,13 +186,15 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
     let radios = crate::radio::RadioStore::open(cfg.state_dir.as_deref());
     let logos = crate::radio::logo::Logos::new(cfg.state_dir.as_deref(), cfg.logo_connect_to);
     let room = Room::start(cfg.settings.clone());
-    let library = cfg.albums.clone().map_or_else(
-        || {
-            let scan = crate::covers::FolderScan::start(cfg.music_root.clone());
-            Arc::new(crate::covers::ScanSource(scan)) as Arc<dyn crate::covers::AlbumSource>
-        },
-        |l| l.0,
-    );
+    // The cover finder works on the library index; without one (tests, no MPD), on a scan of
+    // the music root's folders.
+    let library: Arc<dyn crate::covers::AlbumSource> = match (&cfg.albums, &cfg.library) {
+        (Some(l), _) => l.0.clone(),
+        (None, Some(lib)) => Arc::new(crate::covers::LibrarySource(lib.clone())),
+        (None, None) => Arc::new(crate::covers::ScanSource(crate::covers::FolderScan::start(
+            cfg.music_root.clone(),
+        ))),
+    };
     let covers = crate::covers::Covers::start(crate::covers::CoversConfig {
         music_root: cfg.music_root.clone(),
         state_dir: cfg.state_dir.clone(),
@@ -230,6 +236,13 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
                 .layer(DefaultBodyLimit::max(super::radio_api::MAX_BODY_BYTES)),
         )
         .route("/api/radio/logo/{id}", get(super::radio_api::logo))
+        .route("/api/library/index/{hash}", get(super::library_api::index))
+        .route("/api/library/album/{id}", get(super::library_api::album))
+        .route("/api/library/search", get(super::library_api::search))
+        .route(
+            "/api/cover/{album}/{size}/{v}",
+            get(super::library_api::cover),
+        )
         .merge(super::covers_api::routes())
         .fallback(get(static_handler))
         // Inside the host guard, so a 408 carries the security headers too.

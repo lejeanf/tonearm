@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
 use leptos::prelude::*;
+use tonearm_proto::library::LibraryStatus;
 use tonearm_proto::{
     ClientMsg, Command, CoverSearch, CoverStatus, PROTOCOL_VERSION, RoomState, ServerMsg, Station,
 };
@@ -49,6 +50,8 @@ pub struct Conn {
     pub radios: RwSignal<Option<Vec<Station>>>,
     /// The settings in force, key to value.
     pub settings: RwSignal<BTreeMap<String, String>>,
+    /// The library as the server last reported it (the index itself is in [`crate::library`]).
+    pub library: RwSignal<Option<LibraryStatus>>,
     /// The cover finder: counts and the bulk job.
     pub covers: RwSignal<CoverStatus>,
     /// The latest candidates pushed for some album (the finder keeps those of its own).
@@ -77,6 +80,7 @@ impl Conn {
             room: RwSignal::new(RoomState::default()),
             radios: RwSignal::new(None),
             settings: RwSignal::new(BTreeMap::new()),
+            library: RwSignal::new(None),
             covers: RwSignal::new(CoverStatus::default()),
             cover_search: RwSignal::new(None),
             waiting: StoredValue::new_local(HashMap::new()),
@@ -212,6 +216,7 @@ impl Conn {
             Some(ServerMsg::Room(r)) => self.room.set(r),
             Some(ServerMsg::Radios(list)) => self.radios.set(Some(list.stations)),
             Some(ServerMsg::Settings(s)) => self.settings.set(s.values),
+            Some(ServerMsg::Library(l)) => self.library.set(Some(l)),
             Some(ServerMsg::CoverStatus(c)) => self.covers.set(c),
             Some(ServerMsg::CoverSearch(s)) => self.cover_search.set(Some(s)),
             Some(ServerMsg::Ack(ack)) => {
