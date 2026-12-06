@@ -8,6 +8,8 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-06
+
 ### Changed
 - **New icon**: the tonearm is redrawn (thin arm, square headshell at the usual offset angle,
   counterweight, grooved record) on a warm yellow ground. Every PNG is now an opaque,
@@ -21,6 +23,9 @@ means nothing has been released yet.
   station logo or the app icon and follows the radio's song title, and a press after the
   phone was locked reconnects at once and is sent again instead of being lost. Volume and
   room power cannot be on the lock screen; the user guide says why.
+- **Release key**: `deploy/minisign.pub` is an Ed25519 key. The key pinned in 0.1.1 was a
+  minisign 2 SLH-DSA key, which signing and the updater refuse, so `v0.1.1` was never
+  published. `scripts/check-version.sh` now refuses a non-Ed25519 key on the PR.
 
 ## [0.1.1] - 2026-12-06
 
