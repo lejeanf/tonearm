@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use leptos::prelude::*;
 use tonearm_proto::library::LibraryStatus;
-use tonearm_proto::{ClientMsg, Command, PROTOCOL_VERSION, RoomState, ServerMsg, Station};
+use tonearm_proto::{
+    ClientMsg, Command, CoverSearch, CoverStatus, PROTOCOL_VERSION, RoomState, ServerMsg, Station,
+};
 use wasm_bindgen::{JsCast, closure::Closure};
 use web_sys::{CloseEvent, MessageEvent, WebSocket};
 
@@ -50,6 +52,10 @@ pub struct Conn {
     pub settings: RwSignal<BTreeMap<String, String>>,
     /// The library as the server last reported it (the index itself is in [`crate::library`]).
     pub library: RwSignal<Option<LibraryStatus>>,
+    /// The cover finder: counts and the bulk job.
+    pub covers: RwSignal<CoverStatus>,
+    /// The latest candidates pushed for some album (the finder keeps those of its own).
+    pub cover_search: RwSignal<Option<CoverSearch>>,
     socket: StoredValue<Option<WebSocket>, LocalStorage>,
     /// `(id, sent_at)` of the ping in flight.
     pending: StoredValue<Option<(u32, f64)>>,
@@ -75,6 +81,8 @@ impl Conn {
             radios: RwSignal::new(None),
             settings: RwSignal::new(BTreeMap::new()),
             library: RwSignal::new(None),
+            covers: RwSignal::new(CoverStatus::default()),
+            cover_search: RwSignal::new(None),
             waiting: StoredValue::new_local(HashMap::new()),
             socket: StoredValue::new_local(None),
             pending: StoredValue::new(None),
@@ -209,6 +217,8 @@ impl Conn {
             Some(ServerMsg::Radios(list)) => self.radios.set(Some(list.stations)),
             Some(ServerMsg::Settings(s)) => self.settings.set(s.values),
             Some(ServerMsg::Library(l)) => self.library.set(Some(l)),
+            Some(ServerMsg::CoverStatus(c)) => self.covers.set(c),
+            Some(ServerMsg::CoverSearch(s)) => self.cover_search.set(Some(s)),
             Some(ServerMsg::Ack(ack)) => {
                 let waiter = self
                     .waiting

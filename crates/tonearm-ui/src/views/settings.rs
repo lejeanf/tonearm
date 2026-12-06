@@ -383,64 +383,16 @@ fn RequestsPage() -> impl IntoView {
     }
 }
 
-const SOURCES: [&str; 3] = ["MusicBrainz / Cover Art Archive", "Deezer", "iTunes"];
-
 #[component]
 fn CoverSources() -> impl IntoView {
-    let order = RwSignal::new(vec![0usize, 1, 2]);
-    let swap = move |i: usize, j: usize| {
-        order.update(|o| {
-            if j < o.len() {
-                o.swap(i, j);
-            }
-        });
-    };
     view! {
-        <Group title="Order of lookup">
-            <ol class="plain">
-                {move || {
-                    let o = order.get();
-                    let n = o.len();
-                    o.iter()
-                        .enumerate()
-                        .map(|(i, &s)| {
-                            view! {
-                                <li class="setrow">
-                                    <span class="no">{i + 1}</span>
-                                    <span class="grow">{SOURCES[s]}</span>
-                                    <button
-                                        class="btn-ic"
-                                        type="button"
-                                        aria-label=format!("Move {} up", SOURCES[s])
-                                        disabled=i == 0
-                                        on:click=move |_| swap(i, i.wrapping_sub(1))
-                                    >
-                                        <Ic n="up"/>
-                                    </button>
-                                    <button
-                                        class="btn-ic"
-                                        type="button"
-                                        aria-label=format!("Move {} down", SOURCES[s])
-                                        disabled=i + 1 == n
-                                        on:click=move |_| swap(i, i + 1)
-                                    >
-                                        <Ic n="down"/>
-                                    </button>
-                                </li>
-                            }
-                        })
-                        .collect_view()
-                }}
-            </ol>
+        <Group title="Sources">
+            <p class="note">
+                "Tried in this order: MusicBrainz and the Cover Art Archive (by the album's release id, then by name), then Deezer and iTunes, then the optional sources below. Tonearm asks them itself, at most one request a second per source, and sends no personal details. Wanted albums are searched again every week."
+            </p>
         </Group>
         <Group title="Optional sources">
-            <Secret label="fanart.tv" set=false/>
-            <Secret label="Discogs" set=false/>
-            <Secret label="Last.fm" set=false/>
-        </Group>
-        <Group title="Quality">
-            <Choice label="Minimum size" options=&["Any", "500 px", "1000 px"] value=RwSignal::new(1)/>
-            <Toggle label="Re-check wanted covers weekly" on=RwSignal::new(true)/>
+            <super::covers::CoverKeys/>
         </Group>
     }
 }

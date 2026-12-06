@@ -3,6 +3,7 @@
 pub mod admin;
 mod body;
 pub mod cidr;
+mod covers_api;
 mod library_api;
 mod radio_api;
 pub mod server;

@@ -8,8 +8,44 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
-Milestones M0 (foundation), M1 (MPD core and player) and the library of M2. Nothing here is
-released.
+Milestones M0 (foundation), M1 (MPD core and player), the library of M2 and the cover
+finder of M7. Nothing here is released.
+
+### Cover finder (M7)
+- The **Covers** page is real: it lists the albums of the music folder that are missing a
+  cover, have only a low-res one (under 500 px), are Wanted, or are marked "No cover exists",
+  with live counts. The finder sheet searches, shows candidates as they arrive (size written,
+  size at the source, source, MusicBrainz match), writes the chosen one as `cover.jpg` (asks
+  before replacing, keeps the old one for **Undo**), and offers other words or a MusicBrainz
+  release id, a pasted image address, an upload with a square crop (sliders, zoom), Wanted
+  and No cover. The bulk job searches every missing (optionally low-res) album with progress
+  over the WebSocket and writes nothing until its suggestions are approved (one by one, all,
+  or only MusicBrainz matches); albums with no result become Wanted, re-checked weekly.
+- Sources: MusicBrainz + Cover Art Archive (by release id, then release group), MusicBrainz
+  name search, Deezer, iTunes; with a key, fanart.tv, Discogs, Last.fm (Settings › Cover
+  sources, write-only). Paced per host (1 s, iTunes 3 s), one retry on 503/429, a generic
+  `User-Agent` with no personal details. `[library] cover_sources = false`
+  (`TONEARM_COVER_SOURCES`) turns online lookups off; `TONEARM_MUSIC_ROOT` overrides the
+  music root.
+- Every outbound fetch goes through one client, `net::Fetcher` (the station-logo fetcher,
+  generalised): SSRF check on every hop, re-checked redirects (never https to http), body
+  caps, images judged by their first bytes, per-host pacing.
+- Images are decoded and re-encoded server-side (new dependency `image` 0.25 with JPEG, PNG
+  and WebP only; `libc` on unix for the `O_NOFOLLOW` checks): input up to 15 MB / 50 MP /
+  20 000 px a side, EXIF orientation applied, written as a JPEG of at most 1500 px and 4 MB.
+  Candidates are served as thumbnails from `/api/covers/candidate/{id}`; the CSP stays
+  `img-src 'self' data:`. Uploads must be JPEG, PNG or WebP by content type and first bytes,
+  and are capped before decoding.
+- `cover.jpg` writes: canonical folder under the music root, opened without following
+  symlinks and checked again through `/proc/self/fd`, temporary file + fsync + atomic rename,
+  mode 0644 regardless of the service's umask; backups in `<state>/cover-backups/`, marks in
+  `<state>/covers.json`.
+- The finder works through an `AlbumSource` trait (album by id, albums missing covers,
+  `cover_changed` to refresh thumbnails), implemented over the M2 library index (album ids,
+  folders, MusicBrainz ids and cover flags; a written cover triggers `recheck_cover`). A
+  folder scan of the music root stands in when there is no library.
+- Protocol (additive): `ServerMsg::CoverStatus` (sent after `Settings` and on change) and
+  `ServerMsg::CoverSearch`; the types are in `tonearm_proto::covers`.
 
 ### M2: the library
 - Server index of MPD's database (`library/`): read in windows of 1,000 songs on its own
