@@ -1,6 +1,7 @@
-//! The single WebSocket to the server: connect, read `Welcome`, answer pings,
-//! reconnect with backoff.
+//! The single WebSocket to the server: connect, read `Welcome`, feed the live player state
+//! (`Snapshot`, `Patch`), send commands, reconnect with backoff.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use leptos::prelude::*;
@@ -8,6 +9,7 @@ use tonearm_proto::{ClientMsg, Command, PROTOCOL_VERSION, ServerMsg};
 use wasm_bindgen::{JsCast, closure::Closure};
 use web_sys::{CloseEvent, MessageEvent, WebSocket};
 
+use crate::live::Live;
 use crate::perf;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +37,12 @@ pub struct Conn {
     /// False when the server speaks another protocol version than this build.
     pub protocol_ok: RwSignal<bool>,
     pub rtt_ms: RwSignal<Option<f64>>,
+    /// The live player state this socket feeds.
+    pub live: Live,
+    /// The text of the latest refused command, for the interface to show (and clear).
+    pub refused: RwSignal<Option<String>>,
+    /// Commands waiting for their `Ack`: what to do with the answer.
+    waiting: StoredValue<HashMap<u32, Callback<Option<String>>>>,
     socket: StoredValue<Option<WebSocket>, LocalStorage>,
     /// `(id, sent_at)` of the ping in flight.
     pending: StoredValue<Option<(u32, f64)>>,
@@ -49,6 +57,9 @@ impl Conn {
             server_version: RwSignal::new(None),
             protocol_ok: RwSignal::new(true),
             rtt_ms: RwSignal::new(None),
+            live: Live::new(),
+            refused: RwSignal::new(None),
+            waiting: StoredValue::new(HashMap::new()),
             socket: StoredValue::new_local(None),
             pending: StoredValue::new(None),
             next_id: StoredValue::new(1),
@@ -60,6 +71,7 @@ impl Conn {
     pub fn start() -> Self {
         let conn = Self::new();
         provide_context(conn);
+        provide_context(conn.live);
         connect(conn);
         conn
     }
@@ -84,6 +96,55 @@ impl Conn {
         }
     }
 
+    fn send_text(self, text: &str) -> bool {
+        self.socket.with_value(|s| {
+            s.as_ref().is_some_and(|ws| {
+                ws.ready_state() == WebSocket::OPEN && ws.send_with_str(text).is_ok()
+            })
+        })
+    }
+
+    fn take_id(self) -> u32 {
+        let id = self.next_id.get_value();
+        self.next_id.set_value(id.wrapping_add(1).max(1));
+        id
+    }
+
+    /// Send a player command. The effect shows at once (optimistically) and the server's
+    /// events correct it. `done` gets `None` when the server accepted the command, or the
+    /// reason it refused. Without a connection `done` hears of it at once.
+    pub fn command(self, cmd: Command, done: Option<Callback<Option<String>>>) {
+        let id = self.take_id();
+        let msg = ClientMsg::Command {
+            id,
+            cmd: cmd.clone(),
+        };
+        let sent = serde_json::to_string(&msg)
+            .ok()
+            .is_some_and(|t| self.send_text(&t));
+        if !sent {
+            let why = "Not connected to the server".to_owned();
+            match done {
+                Some(cb) => cb.run(Some(why)),
+                None => self.refused.set(Some(why)),
+            }
+            return;
+        }
+        self.live.optimistic(&cmd);
+        if let Some(cb) = done {
+            self.waiting.update_value(|w| {
+                w.insert(id, cb);
+            });
+        }
+    }
+
+    /// Ask for a fresh snapshot (after a refusal or a patch that did not fit).
+    fn hello(self) {
+        if let Ok(text) = serde_json::to_string(&ClientMsg::Hello) {
+            let _ = self.send_text(&text);
+        }
+    }
+
     fn on_message(self, text: &str) {
         match parse_server_msg(text) {
             Some(ServerMsg::Welcome(w)) => {
@@ -92,6 +153,12 @@ impl Conn {
                 self.protocol_ok.set(w.protocol == PROTOCOL_VERSION);
                 self.status.set(Status::Connected);
             }
+            Some(ServerMsg::Snapshot(s)) => self.live.set_snapshot(s),
+            Some(ServerMsg::Patch(p)) => {
+                if !self.live.apply_patch(p) {
+                    self.hello();
+                }
+            }
             Some(ServerMsg::Ack(ack)) => {
                 if let Some((id, sent)) = self.pending.get_value()
                     && id == ack.id
@@ -99,6 +166,22 @@ impl Conn {
                     self.pending.set_value(None);
                     if ack.error.is_none() {
                         self.rtt_ms.set(Some(perf::now() - sent));
+                    }
+                }
+                let cb = self
+                    .waiting
+                    .try_update_value(|w| w.remove(&ack.id))
+                    .flatten();
+                if ack.error.is_some() {
+                    // What a tap guessed may be wrong: take the server's word for it.
+                    self.hello();
+                }
+                match cb {
+                    Some(cb) => cb.run(ack.error),
+                    None => {
+                        if let Some(e) = ack.error {
+                            self.refused.set(Some(e));
+                        }
                     }
                 }
             }
@@ -124,6 +207,8 @@ fn connect(conn: Conn) {
     let on_close = Closure::<dyn FnMut(CloseEvent)>::new(move |_| {
         conn.socket.set_value(None);
         conn.pending.set_value(None);
+        conn.waiting.set_value(HashMap::new());
+        conn.live.mark_stale();
         conn.status.set(Status::Offline);
         schedule_retry(conn);
     });
