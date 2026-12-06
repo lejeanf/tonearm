@@ -51,6 +51,10 @@ async fn ws_sends_welcome_then_acknowledges_pings() -> TestResult {
     assert_eq!(welcome["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(welcome["protocol"], PROTOCOL_VERSION);
     assert_eq!(welcome["admin"], false);
+    // The favourites follow the welcome (empty on a fresh server).
+    let radios = next_json(&mut ws).await?;
+    assert_eq!(radios["type"], "radios");
+    assert_eq!(radios["stations"], serde_json::json!([]));
     // The room and the settings follow the greeting (no room is configured here).
     let room = next_json(&mut ws).await?;
     assert_eq!(room["type"], "room");

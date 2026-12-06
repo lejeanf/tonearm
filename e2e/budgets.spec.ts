@@ -261,6 +261,7 @@ test.describe("accessibility (axe-core)", () => {
     "settings/devices/0",
     "settings/automations",
     "settings/automations/0",
+    "settings/radios",
     "settings/about",
     "settings/updates",
   ];
@@ -354,6 +355,88 @@ test.describe("accessibility (axe-core)", () => {
   });
 });
 
+/** Wire helpers for the radio tests: a tiny MessagePack writer (enough for a favourites file)
+ * and a WebSocket client that sets the favourites to a known state. */
+type MP = string | number | MP[] | { [k: string]: MP };
+
+function mp(v: MP, out: number[] = []): number[] {
+  if (typeof v === "number") {
+    if (v < 128) out.push(v);
+    else out.push(0xcd, v >> 8, v & 255); // uint16: enough for bitrates
+  } else if (typeof v === "string") {
+    const b = [...new TextEncoder().encode(v)];
+    if (b.length < 32) out.push(0xa0 | b.length);
+    else out.push(0xda, b.length >> 8, b.length & 255);
+    out.push(...b);
+  } else if (Array.isArray(v)) {
+    out.push(0x90 | v.length);
+    v.forEach((x) => mp(x, out));
+  } else {
+    const e = Object.entries(v);
+    out.push(0x80 | e.length);
+    e.forEach(([k, x]) => (mp(k, out), mp(x, out)));
+  }
+  return out;
+}
+
+/** A synthetic favourites file shaped like myMPD 26's export. */
+function mympdFile(): Buffer {
+  const entry = (name: string, uri: string, extra: Record<string, MP> = {}): MP => ({
+    Name: name,
+    Image: "https://pics.example.org/db/x.webp",
+    Homepage: "",
+    Country: "France",
+    Region: "",
+    Description: "",
+    Added: 1700000000 % 65536,
+    Genres: ["Jazz"],
+    Languages: ["French"],
+    Streams: [{ Uri: uri, Codec: "AAC", Bitrate: 192 }],
+    ...extra,
+  });
+  return Buffer.from(
+    mp([
+      entry("Import Alpha", "http://stream.example.com/import-alpha.aac"),
+      entry("Import Bravo", "https://stream.example.com/import-bravo"),
+      entry("Import Local", "http://nas/stream"),
+    ]),
+  );
+}
+
+async function axeSheet(page: Page) {
+  const results = await new AxeBuilder({ page }).analyze();
+  const bad = results.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
+  expect(bad, JSON.stringify(bad.map((v) => [v.id, v.nodes.map((n) => n.target)]), null, 1)).toEqual([]);
+}
+
+/** Replaces the favourites on the server with `names` (one stream each), over /ws. */
+async function setFavourites(url: string, names: string[]): Promise<void> {
+  const ws = new WebSocket(url.replace(/^http/, "ws") + "/ws");
+  let list: { id: number }[] | null = null;
+  const waiting = new Map<number, () => void>();
+  let nextId = 1;
+  ws.onmessage = (ev) => {
+    const m = JSON.parse(String(ev.data));
+    if (m.type === "radios") list = m.stations;
+    if (m.type === "ack") {
+      const done = waiting.get(Number(m.id));
+      if (typeof done === "function") done();
+    }
+  };
+  await new Promise<void>((res, rej) => ((ws.onopen = () => res()), (ws.onerror = () => rej(new Error("ws"))))) ;
+  for (let i = 0; i < 100 && list === null; i++) await new Promise((r) => setTimeout(r, 50));
+  const send = (cmd: object) =>
+    new Promise<void>((res) => {
+      const id = nextId++;
+      waiting.set(id, res);
+      ws.send(JSON.stringify({ type: "command", id, cmd }));
+    });
+  for (const s of list ?? []) await send({ cmd: "radio_remove", id: s.id });
+  for (const n of names)
+    await send({ cmd: "radio_add", station: { name: n, streams: [`https://stream.example.com/e2e-${n.replace(/\W+/g, "-")}`] } });
+  ws.close();
+}
+
 test.describe("music navigation (sample data)", () => {
   test("segments, search to request, and back", async ({ page }) => {
     await page.goto(`${target.url}/#/music`);
@@ -400,30 +483,66 @@ test.describe("music navigation (sample data)", () => {
     await expect(field).toHaveAttribute("placeholder", /request/);
   });
 
-  test("radios: favourites filter, discover and favourite toggle", async ({ page }) => {
+  test("radios: the favourites list is the server's, in order, and survives a reload", async ({ page }) => {
+    test.skip(!target.hasServer, "needs the server's /ws");
+    await setFavourites(target.url, []);
     await page.goto(`${target.url}/#/radios`);
     await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
+    // Empty: the way out is Discover, or the import.
+    await expect(page.getByText("No favourites yet")).toBeVisible();
+    await expect(page.getByText("No favourites yet").getByRole("link", { name: "Discover" })).toBeVisible();
+    await page.getByRole("link", { name: /Settings → Radios/ }).click();
+    await expect(page).toHaveURL(/#\/settings\/radios$/);
+    await expect(page.getByText("Choose files")).toBeVisible();
+
+    await setFavourites(target.url, ["Zeta", "Alpha", "Mike"]);
+    await page.goto(`${target.url}/#/radios`);
+    const rows = page.locator("li.split");
+    await expect(rows).toHaveCount(3);
+    await expect(rows.nth(0)).toContainText("Zeta");
+    await expect(rows.first().getByRole("button", { name: /up$/ })).toBeDisabled();
+    await expect(rows.last().getByRole("button", { name: /down$/ })).toBeDisabled();
+    // Down on the first row: the server reorders and the list follows.
+    await rows.nth(0).getByRole("button", { name: /^Move Zeta down/ }).click();
+    await expect(rows.nth(0)).toContainText("Alpha");
+    await expect(rows.nth(1)).toContainText("Zeta");
+    await page.reload();
+    await expect(rows.nth(0)).toContainText("Alpha");
+    await expect(rows.nth(1)).toContainText("Zeta");
+    await rows.nth(2).getByRole("button", { name: /^Move Mike up/ }).click();
+    await expect(rows.nth(1)).toContainText("Mike");
+    // Remove takes two taps; the second one removes.
+    await rows.nth(1).getByRole("button", { name: /^Remove Mike/ }).click();
+    await expect(rows).toHaveCount(3);
+    await rows.nth(1).getByRole("button", { name: /^Remove Mike/ }).click();
+    await expect(rows).toHaveCount(2);
+    await page.reload();
+    await expect(rows).toHaveCount(2);
+    await expect(page.getByText("Mike")).toHaveCount(0);
+    // Filtering the list, and the way on to Discover.
     await page.getByRole("searchbox").fill("zzzz");
     await page.getByText("Search all stations for").click();
     await expect(page).toHaveURL(/#\/radios\/discover$/);
     await expect(page.getByRole("searchbox")).toHaveValue("zzzz");
+    await page.getByRole("searchbox").fill("");
+    // Playing goes through the player (M1). Without an MPD the server says so; with the
+    // fake MPD the play is accepted and no error toast shows.
+    await page.goto(`${target.url}/#/radios`);
+    await rows.first().getByRole("button").first().click();
+    if (target.hasPlayer) {
+      await page.waitForTimeout(500);
+      await expect(page.getByText(/The player is not/)).toHaveCount(0);
+    } else {
+      await expect(page.getByText(/The player is not (available|connected)/)).toBeVisible();
+    }
   });
 
-  test("radios: inline reorder and remove, search field takes stream URLs in discover", async ({ page }) => {
-    await page.goto(`${target.url}/#/radios`);
+  test("radios: search field takes stream URLs in discover, and the server has the last word", async ({ page }) => {
+    test.skip(!target.hasServer, "needs the server's /ws");
+    await setFavourites(target.url, []);
+    await page.goto(`${target.url}/#/radios/discover`);
     await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
     await expect(page.getByRole("button", { name: "Add station" })).toHaveCount(0);
-    await expect(page.getByRole("button", { name: /^Options for/ })).toHaveCount(0);
-    const rows = page.locator("li.split");
-    await expect(rows.first().getByRole("button", { name: /up$/ })).toBeDisabled();
-    await expect(rows.last().getByRole("button", { name: /down$/ })).toBeDisabled();
-    const n = await rows.count();
-    const trash = rows.first().getByRole("button", { name: /^Remove/ });
-    await trash.click();
-    await expect(rows).toHaveCount(n);
-    await trash.click();
-    await expect(rows).toHaveCount(n - 1);
-    await page.goto(`${target.url}/#/radios/discover`);
     const field = page.getByRole("searchbox");
     await expect(field).toHaveAttribute("placeholder", "Search stations or paste a stream URL");
     await expect(page.getByRole("button", { name: "Add a station by URL" })).toHaveCount(0);
@@ -443,6 +562,18 @@ test.describe("music navigation (sample data)", () => {
     await expect(page.getByLabel("Codec")).toHaveValue("AAC");
     await page.getByRole("button", { name: "Add to favourites" }).click();
     await expect(page.getByRole("alert")).toContainText("name");
+    await page.getByLabel("Name", { exact: true }).fill("Live AAC");
+    await page.getByLabel("Bitrate (kbps)").fill("loud");
+    await page.getByRole("button", { name: "Add to favourites" }).click();
+    await expect(page.getByRole("alert")).toContainText("bitrate must be a number");
+    await page.getByLabel("Bitrate (kbps)").fill("128");
+    await page.getByRole("button", { name: "Add to favourites" }).click();
+    await expect(page.getByRole("button", { name: "Undo" })).toBeVisible();
+    // Adding the same stream again: the server refuses and the sheet says why.
+    await page.getByRole("button", { name: "Add this stream to favourites" }).click();
+    await page.getByLabel("Name", { exact: true }).fill("Live AAC again");
+    await page.getByRole("button", { name: "Add to favourites" }).click();
+    await expect(page.getByRole("alert")).toContainText("Already in your favourites as Live AAC");
     await page.getByRole("button", { name: "Cancel" }).click();
     // A local address is refused inline, with no sheet.
     // Split so the private-address check skips this fixture.
@@ -462,9 +593,11 @@ test.describe("music navigation (sample data)", () => {
   });
 
   test("radios: + opens a prefilled form, Add flips the row and lists it in favourites", async ({ page }) => {
+    test.skip(!target.hasServer, "needs the server's /ws");
+    await setFavourites(target.url, []);
     await page.goto(`${target.url}/#/radios/discover`);
     await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
-    await page.getByRole("button", { name: /^Add Salt Marsh Radio|^Add Pale Lantern|^Add .* to favourites/ }).first().click();
+    await page.getByRole("button", { name: /^Add .* to favourites/ }).first().click();
     const name = await page.getByLabel("Name", { exact: true }).inputValue();
     expect(name.length).toBeGreaterThan(0);
     await expect(page.getByLabel("Stream URL", { exact: true })).toHaveValue(/^https:\/\/stream\.example\.com\//);
@@ -472,9 +605,71 @@ test.describe("music navigation (sample data)", () => {
     await expect(page.getByText(/^Stream OK/)).toBeVisible();
     await page.getByRole("button", { name: "Add to favourites" }).click();
     await expect(page.getByRole("img", { name: `${name} is in favourites` })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Undo" })).toBeVisible();
+    // Undo takes it out again: the row goes back to a +.
+    await page.getByRole("button", { name: "Undo" }).click();
+    await expect(page.getByRole("button", { name: `Add ${name} to favourites` })).toBeVisible();
+    await page.getByRole("button", { name: `Add ${name} to favourites` }).click();
+    await page.getByRole("button", { name: "Add to favourites" }).click();
+    await expect(page.getByRole("img", { name: `${name} is in favourites` })).toBeVisible();
     await page.getByRole("navigation", { name: /sections$/ }).getByRole("link", { name: "Favourites" }).click();
     await expect(page.locator("li.split", { hasText: name })).toBeVisible();
+  });
+
+  test("radio import: choose files, see what was found, tick, import", async ({ page }) => {
+    test.skip(!target.hasServer, "needs the server's /ws");
+    await setFavourites(target.url, []);
+    await page.goto(`${target.url}/#/settings/radios`);
+    await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
+    await expect(page.getByText("webradio_favorites.mpack", { exact: false }).first()).toBeVisible();
+    const pls =
+      "[playlist]\nFile1=https://ice1.example.com/e2e-groove\nTitle1=Groove E2E\nFile2=https://ice2.example.com/e2e-groove\nTitle2=Groove E2E\nVersion=2\n";
+    await page.locator('input[type="file"]').setInputFiles([
+      { name: "webradio_favorites.mpack", mimeType: "application/octet-stream", buffer: mympdFile() },
+      { name: "SomaFM Groove.pls", mimeType: "audio/x-scpls", buffer: Buffer.from(pls) },
+    ]);
+    const sheet = page.getByRole("dialog", { name: "Import stations" });
+    await expect(sheet).toBeVisible();
+    await expect(sheet.getByText(/webradio_favorites\.mpack · myMPD favourites · 2 stations/)).toBeVisible();
+    await expect(sheet.getByText(/SomaFM Groove\.pls · PLS playlist · 1 station/)).toBeVisible();
+    await expect(sheet.getByRole("checkbox")).toHaveCount(3);
+    await expect(sheet.getByRole("checkbox").first()).toBeChecked();
+    // The entry on the local network is listed as a problem, not offered.
+    await expect(sheet.getByText("Import Local: ", { exact: false })).toBeVisible();
+    await expect(sheet.getByText("local network addresses are refused", { exact: false })).toBeVisible();
+    await axeSheet(page);
+    // Untick one, import the rest.
+    await sheet.getByRole("checkbox", { name: /Import Bravo/ }).uncheck();
+    await expect(sheet.getByRole("button", { name: "Import 2 stations" })).toBeEnabled();
+    await sheet.getByRole("button", { name: "Import 2 stations" }).click();
+    await expect(sheet).toBeHidden();
+    await expect(page.locator("p.ok-msg")).toContainText("2 stations imported.");
+    await page.getByRole("link", { name: "Open Favourites" }).click();
+    const rows = page.locator("li.split");
+    await expect(rows).toHaveCount(2);
+    await expect(rows.nth(0)).toContainText("Import Alpha");
+    await expect(rows.nth(0)).toContainText("Jazz");
+    await expect(rows.nth(0)).toContainText("AAC 192 kbps");
+    await expect(rows.nth(1)).toContainText("Groove E2E");
+    // The same file again: what is saved is marked and cannot be ticked.
+    await page.goto(`${target.url}/#/settings/radios`);
+    await page.locator('input[type="file"]').setInputFiles({ name: "webradio_favorites.mpack", mimeType: "application/octet-stream", buffer: mympdFile() });
+    await expect(sheet).toBeVisible();
+    await expect(sheet.getByRole("checkbox", { name: /Import Alpha/ })).toBeDisabled();
+    await expect(sheet.getByText("Already in your favourites")).toHaveCount(1);
+    await expect(sheet.getByRole("checkbox", { name: /Import Bravo/ })).toBeChecked();
+    await sheet.getByRole("button", { name: "Cancel" }).click();
+    await expect(sheet).toBeHidden();
+    // A text file that is no station list: the sheet says why nothing can be imported.
+    await page.locator('input[type="file"]').setInputFiles({ name: "notes.m3u", mimeType: "text/plain", buffer: Buffer.from("just some words\n") });
+    await expect(sheet).toBeVisible();
+    await expect(sheet.getByText("No importable station in this file.")).toBeVisible();
+    await expect(sheet.getByText("stream address: ")).toBeVisible();
+    await expect(sheet.getByRole("button", { name: "Nothing to import" })).toBeDisabled();
+    await sheet.getByRole("button", { name: "Cancel" }).click();
+    // Something that is not a station file at all is refused with the server's reason.
+    await page.locator('input[type="file"]').setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("just some words\n") });
+    await expect(page.getByRole("alert").filter({ hasText: "notes.txt" })).toContainText("not a myMPD favourites file");
+    await expect(sheet).toBeHidden();
   });
 
   test("requests: choose some albums of an artist", async ({ page }) => {
