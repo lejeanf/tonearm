@@ -1,0 +1,10 @@
+volume: -1
+repeat: 0
+random: 0
+single: 1
+consume: 1
+playlist: 7
+playlistlength: 1
+state: stop
+error: Failed to open "Output" (alsa); Failed to open ALSA device "hw:9": No such device
+OK

@@ -1,0 +1,24 @@
+volume: 72
+repeat: 1
+random: 0
+single: 0
+consume: 0
+partition: default
+playlist: 1184
+playlistlength: 42
+mixrampdb: 0
+mixrampdelay: nan
+state: pause
+lastloadedplaylist: Sunday Morning
+song: 17
+songid: 230
+nextsong: 18
+nextsongid: 231
+time: 95:243
+elapsed: 94.886
+bitrate: 320
+duration: 243.122
+audio: 44100:24:2
+updating_db: 3
+xfade: 3
+OK

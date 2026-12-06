@@ -15,12 +15,20 @@ fuzz_target!(|data: &[u8]| {
     for line in data.split(|&b| b == b'\n') {
         match builder.push_line(line) {
             Ok(Step::Done(r)) | Ok(Step::ListOk(r)) => {
+                let _ = r.get("file");
                 let _ = Status::parse(&r);
-                let _ = parse_songs(&r);
+                if let Ok(songs) = parse_songs(&r) {
+                    for s in &songs {
+                        let _ = s.to_track();
+                    }
+                }
                 let _ = parse_idle(&r);
                 builder = ResponseBuilder::new();
             }
-            Ok(Step::Failed(_)) => builder = ResponseBuilder::new(),
+            Ok(Step::Failed(a)) => {
+                let _ = a.to_string();
+                builder = ResponseBuilder::new();
+            }
             Ok(Step::More) => {}
             Err(_) => break,
         }

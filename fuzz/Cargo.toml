@@ -1,7 +1,6 @@
-# cargo-fuzz targets. Excluded from the workspace on purpose: they need nightly and
-# libFuzzer, and are run by CI on a schedule and by hand:
-#   cargo install cargo-fuzz
-#   cargo +nightly fuzz run mpd_reply -- -max_total_time=60
+# cargo-fuzz targets for the MPD protocol parser. Excluded from the workspace on purpose: they
+# need nightly and libFuzzer. CI runs them briefly on pull requests that touch the parser and
+# longer every night (.github/workflows/fuzz.yml); see README.md to run them by hand.
 [package]
 name = "tonearm-fuzz"
 version = "0.0.0"
@@ -18,8 +17,29 @@ tonearm = { path = "../crates/tonearm" }
 [workspace]
 
 [[bin]]
+name = "mpd_line"
+path = "fuzz_targets/mpd_line.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "mpd_reply"
 path = "fuzz_targets/mpd_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mpd_views"
+path = "fuzz_targets/mpd_views.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mpd_quote"
+path = "fuzz_targets/mpd_quote.rs"
 test = false
 doc = false
 bench = false
