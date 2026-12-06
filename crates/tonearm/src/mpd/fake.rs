@@ -1,0 +1,1030 @@
+//! A stand-in MPD for tests and demos: a small but stateful daemon that speaks the real
+//! protocol over a unix socket (or TCP) and keeps a queue, a play clock, options, queue
+//! versions (`plchanges`) and `idle` events.
+//!
+//! It is not a second implementation of MPD: only the commands Tonearm uses exist, and the
+//! playback clock simply counts. It exists so the engine, the WebSocket and the browser tests
+//! run against something that behaves like MPD without a sound card (the live check against
+//! a real MPD is described in `docs/DEPLOYMENT.md`).
+
+use std::collections::HashSet;
+use std::fmt::Write as _;
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::net::TcpListener;
+use tokio::sync::{broadcast, oneshot};
+
+/// One file of the fake library.
+#[derive(Debug, Clone)]
+pub struct FakeSong {
+    pub uri: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub duration_ms: u32,
+}
+
+impl FakeSong {
+    pub fn new(uri: &str, title: &str, artist: &str, album: &str, secs: u32) -> Self {
+        Self {
+            uri: uri.to_owned(),
+            title: title.to_owned(),
+            artist: artist.to_owned(),
+            album: album.to_owned(),
+            duration_ms: secs * 1000,
+        }
+    }
+}
+
+/// A made-up library for demos and browser tests: two albums of five tracks.
+pub fn demo_library() -> Vec<FakeSong> {
+    let mut out = Vec::new();
+    for (album, artist, titles) in [
+        (
+            "First Light",
+            "The Example Band",
+            [
+                "Opening",
+                "Harbour",
+                "Paper Moon",
+                "Long Way Round",
+                "Closing",
+            ],
+        ),
+        (
+            "Night Trains",
+            "Sample Quartet",
+            [
+                "Platform",
+                "Signal",
+                "Midnight Express",
+                "Siding",
+                "Terminus",
+            ],
+        ),
+    ] {
+        for (i, title) in titles.iter().enumerate() {
+            out.push(FakeSong::new(
+                &format!("{artist}/{album}/{:02} {title}.flac", i + 1),
+                title,
+                artist,
+                album,
+                200 + (i as u32) * 17,
+            ));
+        }
+    }
+    out
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum State {
+    Stop,
+    Play,
+    Pause,
+}
+
+#[derive(Debug, Clone)]
+struct Entry {
+    id: u32,
+    song: usize,
+    /// Queue version at which this entry last changed (what `plchanges` compares).
+    version: u32,
+}
+
+#[derive(Debug)]
+struct Model {
+    library: Vec<FakeSong>,
+    queue: Vec<Entry>,
+    version: u32,
+    next_id: u32,
+    state: State,
+    /// Position of the current song.
+    current: Option<usize>,
+    base_ms: u32,
+    started: Option<Instant>,
+    repeat: bool,
+    random: bool,
+    consume: bool,
+    single: &'static str,
+    xfade: u32,
+    password: Option<String>,
+    playlists: Vec<(String, Vec<String>)>,
+    error: Option<String>,
+    /// Every command line received, for assertions.
+    seen: Vec<String>,
+}
+
+impl Model {
+    fn elapsed_ms(&self) -> u32 {
+        match (self.state, self.started) {
+            (State::Play, Some(t)) => self
+                .base_ms
+                .saturating_add(u32::try_from(t.elapsed().as_millis()).unwrap_or(u32::MAX)),
+            _ => self.base_ms,
+        }
+    }
+
+    fn duration_of(&self, pos: usize) -> u32 {
+        self.queue
+            .get(pos)
+            .and_then(|e| self.library.get(e.song))
+            .map_or(0, |s| s.duration_ms)
+    }
+
+    fn bump(&mut self) -> u32 {
+        self.version += 1;
+        self.version
+    }
+
+    fn start_at(&mut self, pos: usize) {
+        self.current = Some(pos);
+        self.state = State::Play;
+        self.base_ms = 0;
+        self.started = Some(Instant::now());
+        self.error = None;
+    }
+
+    fn stop(&mut self) {
+        self.state = State::Stop;
+        self.current = None;
+        self.base_ms = 0;
+        self.started = None;
+    }
+
+    /// The current song ended, or `next` was asked. Returns the subsystems that changed.
+    fn advance(&mut self, ended: bool) -> Vec<&'static str> {
+        let Some(cur) = self.current else {
+            return vec![];
+        };
+        let mut events = vec!["player"];
+        if ended && (self.single == "1" || self.single == "oneshot") {
+            let oneshot = self.single == "oneshot";
+            if oneshot {
+                self.single = "0";
+                events.push("options");
+            }
+            if self.repeat && !oneshot {
+                self.start_at(cur);
+            } else {
+                self.stop();
+            }
+            return events;
+        }
+        let mut next = cur + 1;
+        if ended && self.consume {
+            self.remove_pos(cur);
+            events.push("playlist");
+            next = cur;
+        }
+        if next >= self.queue.len() {
+            if self.repeat && !self.queue.is_empty() {
+                next = 0;
+            } else {
+                self.stop();
+                return events;
+            }
+        }
+        self.start_at(next);
+        events
+    }
+
+    fn remove_pos(&mut self, pos: usize) {
+        if pos >= self.queue.len() {
+            return;
+        }
+        self.queue.remove(pos);
+        let v = self.bump();
+        for e in self.queue.iter_mut().skip(pos) {
+            e.version = v;
+        }
+        match self.current {
+            Some(c) if c == pos => self.stop(),
+            Some(c) if c > pos => self.current = Some(c - 1),
+            _ => {}
+        }
+    }
+
+    fn add(&mut self, song: usize, at: Option<usize>) -> u32 {
+        let id = self.next_id;
+        self.next_id += 1;
+        let v = self.bump();
+        let at = at.map_or(self.queue.len(), |p| p.min(self.queue.len()));
+        self.queue.insert(
+            at,
+            Entry {
+                id,
+                song,
+                version: v,
+            },
+        );
+        for e in self.queue.iter_mut().skip(at) {
+            e.version = v;
+        }
+        if let Some(c) = self.current
+            && at <= c
+        {
+            self.current = Some(c + 1);
+        }
+        id
+    }
+
+    fn move_entry(&mut self, from: usize, to: usize) {
+        if from >= self.queue.len() || to >= self.queue.len() || from == to {
+            return;
+        }
+        let e = self.queue.remove(from);
+        self.queue.insert(to, e);
+        let v = self.bump();
+        for e in &mut self.queue[from.min(to)..=from.max(to)] {
+            e.version = v;
+        }
+        if let Some(c) = self.current {
+            self.current = Some(if c == from {
+                to
+            } else if from < c && c <= to {
+                c - 1
+            } else if to <= c && c < from {
+                c + 1
+            } else {
+                c
+            });
+        }
+    }
+
+    fn song_lines(&self, pos: usize, out: &mut String) {
+        let Some(e) = self.queue.get(pos) else { return };
+        let Some(s) = self.library.get(e.song) else {
+            return;
+        };
+        let _ = writeln!(out, "file: {}", s.uri);
+        let _ = writeln!(out, "Last-Modified: 2020-01-02T03:04:05Z");
+        let _ = writeln!(out, "Artist: {}", s.artist);
+        let _ = writeln!(out, "Title: {}", s.title);
+        let _ = writeln!(out, "Album: {}", s.album);
+        let _ = writeln!(
+            out,
+            "duration: {}.{:03}",
+            s.duration_ms / 1000,
+            s.duration_ms % 1000
+        );
+        let _ = writeln!(out, "Pos: {pos}");
+        let _ = writeln!(out, "Id: {}", e.id);
+    }
+
+    fn status(&self) -> String {
+        let mut o = String::new();
+        let _ = writeln!(o, "repeat: {}", u8::from(self.repeat));
+        let _ = writeln!(o, "random: {}", u8::from(self.random));
+        let _ = writeln!(o, "single: {}", self.single);
+        let _ = writeln!(o, "consume: {}", u8::from(self.consume));
+        let _ = writeln!(o, "playlist: {}", self.version);
+        let _ = writeln!(o, "playlistlength: {}", self.queue.len());
+        if self.xfade > 0 {
+            let _ = writeln!(o, "xfade: {}", self.xfade);
+        }
+        let state = match self.state {
+            State::Stop => "stop",
+            State::Play => "play",
+            State::Pause => "pause",
+        };
+        let _ = writeln!(o, "state: {state}");
+        if let (Some(c), true) = (self.current, self.state != State::Stop)
+            && let Some(e) = self.queue.get(c)
+        {
+            let el = self.elapsed_ms();
+            let dur = self.duration_of(c);
+            let _ = writeln!(o, "song: {c}");
+            let _ = writeln!(o, "songid: {}", e.id);
+            let _ = writeln!(o, "time: {}:{}", el / 1000, dur / 1000);
+            let _ = writeln!(o, "elapsed: {}.{:03}", el / 1000, el % 1000);
+            let _ = writeln!(o, "bitrate: 905");
+            let _ = writeln!(o, "duration: {}.{:03}", dur / 1000, dur % 1000);
+            let _ = writeln!(o, "audio: 44100:16:2");
+        }
+        if let Some(err) = &self.error {
+            let _ = writeln!(o, "error: {err}");
+        }
+        o
+    }
+}
+
+type Failure = (u32, String);
+
+/// The fake daemon: clone it to share the same state between serve runs.
+#[derive(Clone)]
+pub struct FakeMpd {
+    model: Arc<Mutex<Model>>,
+    events: broadcast::Sender<&'static str>,
+}
+
+impl FakeMpd {
+    pub fn new(library: Vec<FakeSong>) -> Self {
+        let (events, _) = broadcast::channel(256);
+        Self {
+            model: Arc::new(Mutex::new(Model {
+                library,
+                queue: Vec::new(),
+                version: 1,
+                next_id: 1,
+                state: State::Stop,
+                current: None,
+                base_ms: 0,
+                started: None,
+                repeat: false,
+                random: false,
+                consume: false,
+                single: "0",
+                xfade: 0,
+                password: None,
+                playlists: Vec::new(),
+                error: None,
+                seen: Vec::new(),
+            })),
+            events,
+        }
+    }
+
+    /// Require this password (once authenticated, every command is allowed).
+    pub fn with_password(self, pw: &str) -> Self {
+        self.lock().password = Some(pw.to_owned());
+        self
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Model> {
+        self.model.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn emit(&self, subsystems: &[&'static str]) {
+        for s in subsystems {
+            let _ = self.events.send(s);
+        }
+    }
+
+    /// Put the first `n` library songs into the queue (no events: a starting state).
+    pub fn preload(&self, n: usize) {
+        let mut m = self.lock();
+        for i in 0..n.min(m.library.len()) {
+            m.add(i, None);
+        }
+    }
+
+    /// Every command line received so far.
+    pub fn commands_seen(&self) -> Vec<String> {
+        self.lock().seen.clone()
+    }
+
+    pub fn queue_uris(&self) -> Vec<String> {
+        let m = self.lock();
+        m.queue
+            .iter()
+            .filter_map(|e| m.library.get(e.song).map(|s| s.uri.clone()))
+            .collect()
+    }
+
+    pub fn queue_version(&self) -> u32 {
+        self.lock().version
+    }
+
+    pub fn is_playing(&self) -> bool {
+        self.lock().state == State::Play
+    }
+
+    pub fn saved_playlists(&self) -> Vec<(String, Vec<String>)> {
+        self.lock().playlists.clone()
+    }
+
+    /// Make playback report an error (as when the sound card cannot be opened).
+    pub fn set_error(&self, err: Option<&str>) {
+        self.lock().error = err.map(str::to_owned);
+        self.emit(&["player"]);
+    }
+
+    /// Add a song to the queue from outside, as another MPD client would.
+    pub fn add_from_outside(&self, uri: &str) -> bool {
+        let added = {
+            let mut m = self.lock();
+            match m.library.iter().position(|s| s.uri == uri) {
+                Some(i) => {
+                    m.add(i, None);
+                    true
+                }
+                None => false,
+            }
+        };
+        if added {
+            self.emit(&["playlist"]);
+        }
+        added
+    }
+
+    /// Listen on a unix socket. Stopping (or dropping) the result closes the socket and every
+    /// connection; the state stays, like a daemon restarted with its state file.
+    #[cfg(unix)]
+    pub fn serve_unix(&self, path: &Path) -> std::io::Result<Server> {
+        let _ = std::fs::remove_file(path);
+        let listener = tokio::net::UnixListener::bind(path)?;
+        let me = self.clone();
+        let sock = path.to_owned();
+        Ok(Server::spawn(move |mut stop_rx, kill| async move {
+            let ticker = tokio::spawn(me.clone().clock(kill.subscribe()));
+            loop {
+                tokio::select! {
+                    _ = &mut stop_rx => break,
+                    accepted = listener.accept() => {
+                        let Ok((stream, _)) = accepted else { continue };
+                        let (r, w) = stream.into_split();
+                        tokio::spawn(me.clone().client(r, w, kill.subscribe()));
+                    }
+                }
+            }
+            let _ = kill.send(());
+            ticker.abort();
+            let _ = std::fs::remove_file(&sock);
+        }))
+    }
+
+    /// Listen on a TCP address (`127.0.0.1:0` for any port); returns the server and the address.
+    pub async fn serve_tcp(&self, addr: &str) -> std::io::Result<(Server, std::net::SocketAddr)> {
+        let listener = TcpListener::bind(addr).await?;
+        let local = listener.local_addr()?;
+        let me = self.clone();
+        let server = Server::spawn(move |mut stop_rx, kill| async move {
+            let ticker = tokio::spawn(me.clone().clock(kill.subscribe()));
+            loop {
+                tokio::select! {
+                    _ = &mut stop_rx => break,
+                    accepted = listener.accept() => {
+                        let Ok((stream, _)) = accepted else { continue };
+                        let (r, w) = stream.into_split();
+                        tokio::spawn(me.clone().client(r, w, kill.subscribe()));
+                    }
+                }
+            }
+            let _ = kill.send(());
+            ticker.abort();
+        });
+        Ok((server, local))
+    }
+
+    /// Ends songs when their time is up.
+    async fn clock(self, mut kill: broadcast::Receiver<()>) {
+        let mut tick = tokio::time::interval(Duration::from_millis(50));
+        loop {
+            tokio::select! {
+                _ = kill.recv() => return,
+                _ = tick.tick() => {}
+            }
+            let events = {
+                let mut m = self.lock();
+                match (m.state, m.current) {
+                    (State::Play, Some(c)) => {
+                        let dur = m.duration_of(c);
+                        if dur > 0 && m.elapsed_ms() >= dur {
+                            m.advance(true)
+                        } else {
+                            vec![]
+                        }
+                    }
+                    _ => vec![],
+                }
+            };
+            self.emit(&events);
+        }
+    }
+
+    async fn client<R, W>(self, r: R, mut w: W, mut kill: broadcast::Receiver<()>)
+    where
+        R: AsyncRead + Unpin,
+        W: AsyncWrite + Unpin,
+    {
+        let mut rd = BufReader::new(r);
+        // Events are collected from the moment the connection exists, as in MPD.
+        let mut sub = self.events.subscribe();
+        let mut pending: HashSet<&'static str> = HashSet::new();
+        let mut authed = self.lock().password.is_none();
+        if w.write_all(b"OK MPD 0.23.5\n").await.is_err() {
+            return;
+        }
+        let mut list: Option<(bool, Vec<String>)> = None;
+        let mut line = String::new();
+        loop {
+            line.clear();
+            tokio::select! {
+                _ = kill.recv() => return,
+                n = rd.read_line(&mut line) => match n {
+                    Ok(0) | Err(_) => return,
+                    Ok(_) => {}
+                },
+            }
+            let cmd = line.trim_end_matches(['\r', '\n']).to_owned();
+            self.lock().seen.push(cmd.clone());
+            while let Ok(e) = sub.try_recv() {
+                pending.insert(e);
+            }
+            let name = split_args(&cmd)
+                .ok()
+                .and_then(|w| w.into_iter().next())
+                .unwrap_or_default();
+            if name.is_empty() {
+                if w.write_all(b"ACK [5@0] {} No command given\n")
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                continue;
+            }
+            match name.as_str() {
+                "command_list_begin" | "command_list_ok_begin" => {
+                    list = Some((name == "command_list_ok_begin", Vec::new()));
+                    continue;
+                }
+                "command_list_end" => {
+                    let out = match list.take() {
+                        Some((ok, cmds)) => self.run_list(&cmds, ok, &mut authed),
+                        None => "ACK [5@0] {command_list_end} not in a list\n".to_owned(),
+                    };
+                    if w.write_all(out.as_bytes()).await.is_err() {
+                        return;
+                    }
+                    continue;
+                }
+                "close" => return,
+                _ => {}
+            }
+            if let Some((_, cmds)) = list.as_mut() {
+                cmds.push(cmd);
+                continue;
+            }
+            if name == "idle" {
+                // Reply at once when something changed since this connection last looked.
+                let reply = loop {
+                    if !pending.is_empty() {
+                        break Some(std::mem::take(&mut pending));
+                    }
+                    let mut next = String::new();
+                    tokio::select! {
+                        _ = kill.recv() => return,
+                        e = sub.recv() => match e {
+                            Ok(e) => { pending.insert(e); }
+                            Err(broadcast::error::RecvError::Lagged(_)) => {
+                                pending.insert("player");
+                            }
+                            Err(_) => return,
+                        },
+                        n = rd.read_line(&mut next) => match n {
+                            Ok(0) | Err(_) => return,
+                            Ok(_) => {
+                                self.lock().seen.push(next.trim_end().to_owned());
+                                if next.trim_end() == "noidle" { break None; }
+                            }
+                        },
+                    }
+                };
+                let mut out = String::new();
+                if let Some(set) = reply {
+                    let mut names: Vec<_> = set.into_iter().collect();
+                    names.sort_unstable();
+                    for n in names {
+                        let _ = writeln!(out, "changed: {n}");
+                    }
+                }
+                out.push_str("OK\n");
+                if w.write_all(out.as_bytes()).await.is_err() {
+                    return;
+                }
+                continue;
+            }
+            let out = match self.execute(&cmd, &mut authed) {
+                Ok(text) => format!("{text}OK\n"),
+                Err((code, msg)) => format!("ACK [{code}@0] {{{name}}} {msg}\n"),
+            };
+            if w.write_all(out.as_bytes()).await.is_err() {
+                return;
+            }
+        }
+    }
+
+    fn run_list(&self, cmds: &[String], with_ok: bool, authed: &mut bool) -> String {
+        let mut out = String::new();
+        for (i, c) in cmds.iter().enumerate() {
+            match self.execute(c, authed) {
+                Ok(text) => {
+                    out.push_str(&text);
+                    if with_ok {
+                        out.push_str("list_OK\n");
+                    }
+                }
+                Err((code, msg)) => {
+                    let first = c.split_whitespace().next().unwrap_or("");
+                    return format!("ACK [{code}@{i}] {{{first}}} {msg}\n");
+                }
+            }
+        }
+        out.push_str("OK\n");
+        out
+    }
+
+    /// Run one command; `Err((code, message))` becomes an `ACK`.
+    fn execute(&self, cmd: &str, authed: &mut bool) -> Result<String, Failure> {
+        let words = split_args(cmd).map_err(|e| (5, e))?;
+        let name = words.first().map_or("", String::as_str);
+        let args = &words[1.min(words.len())..];
+        let mut m = self.lock();
+        if name == "password" {
+            return match (&m.password, args.first()) {
+                (Some(p), Some(given)) if p == given => {
+                    *authed = true;
+                    Ok(String::new())
+                }
+                _ => Err((3, "incorrect password".into())),
+            };
+        }
+        if !*authed {
+            return Err((4, format!("you don't have permission for \"{name}\"")));
+        }
+        let num = |i: usize| -> Result<usize, Failure> {
+            args.get(i)
+                .and_then(|a| a.parse::<usize>().ok())
+                .ok_or((2, "Integer expected".to_owned()))
+        };
+        let flag = |i: usize| -> Result<bool, Failure> {
+            match args.get(i).map(String::as_str) {
+                Some("0") => Ok(false),
+                Some("1") => Ok(true),
+                _ => Err((2, "Boolean (0/1) expected".to_owned())),
+            }
+        };
+        let no_song = || (50, "No such song".to_owned());
+        let mut events: Vec<&'static str> = Vec::new();
+        let mut out = String::new();
+        match name {
+            "ping" => {}
+            "status" => out = m.status(),
+            "currentsong" => {
+                if let Some(c) = m.current {
+                    m.song_lines(c, &mut out);
+                }
+            }
+            "playlistinfo" => {
+                let (from, to) = match args.first() {
+                    None => (0, m.queue.len()),
+                    Some(a) => parse_range(a, m.queue.len())?,
+                };
+                for p in from..to.min(m.queue.len()) {
+                    m.song_lines(p, &mut out);
+                }
+            }
+            "plchanges" => {
+                let since = u32::try_from(num(0)?).map_err(|_| (2, "bad version".to_owned()))?;
+                for p in 0..m.queue.len() {
+                    if m.queue[p].version > since {
+                        m.song_lines(p, &mut out);
+                    }
+                }
+            }
+            "play" | "playid" => {
+                let pos = match (name, args.first()) {
+                    (_, None) => match (m.state, m.current) {
+                        (State::Pause, Some(_)) => {
+                            m.state = State::Play;
+                            m.started = Some(Instant::now());
+                            drop(m);
+                            self.emit(&["player"]);
+                            return Ok(out);
+                        }
+                        (State::Play, _) => return Ok(out),
+                        _ => 0,
+                    },
+                    ("play", Some(_)) => num(0)?,
+                    (_, Some(_)) => {
+                        let id = num(0)?;
+                        m.queue
+                            .iter()
+                            .position(|e| e.id as usize == id)
+                            .ok_or_else(no_song)?
+                    }
+                };
+                if pos >= m.queue.len() {
+                    return Err((50, "Bad song index".into()));
+                }
+                m.start_at(pos);
+                events.push("player");
+            }
+            "pause" => {
+                let want_pause = match args.first() {
+                    Some(_) => flag(0)?,
+                    None => m.state == State::Play,
+                };
+                match (m.state, want_pause) {
+                    (State::Play, true) => {
+                        m.base_ms = m.elapsed_ms();
+                        m.started = None;
+                        m.state = State::Pause;
+                        events.push("player");
+                    }
+                    (State::Pause, false) => {
+                        m.started = Some(Instant::now());
+                        m.state = State::Play;
+                        events.push("player");
+                    }
+                    _ => {}
+                }
+            }
+            "stop" => {
+                m.stop();
+                events.push("player");
+            }
+            "next" => events.extend(m.advance(false)),
+            "previous" => {
+                if let Some(c) = m.current {
+                    let p = if c > 0 {
+                        c - 1
+                    } else if m.repeat {
+                        m.queue.len().saturating_sub(1)
+                    } else {
+                        0
+                    };
+                    m.start_at(p);
+                    events.push("player");
+                }
+            }
+            "seekcur" | "seekid" | "seek" => {
+                let (target, time) = match name {
+                    "seekcur" => (m.current, args.first()),
+                    "seekid" => {
+                        let id = num(0)?;
+                        (
+                            m.queue.iter().position(|e| e.id as usize == id),
+                            args.get(1),
+                        )
+                    }
+                    _ => (Some(num(0)?), args.get(1)),
+                };
+                let target = target.ok_or_else(no_song)?;
+                let secs: f64 = time
+                    .and_then(|t| t.trim_start_matches(['+', '-']).parse().ok())
+                    .ok_or((2, "Float expected".to_owned()))?;
+                let mut ms = (secs * 1000.0) as u32;
+                if time.is_some_and(|t| t.starts_with('+')) {
+                    ms = m.elapsed_ms().saturating_add(ms);
+                } else if time.is_some_and(|t| t.starts_with('-')) {
+                    ms = m.elapsed_ms().saturating_sub(ms);
+                }
+                if m.current != Some(target) {
+                    m.start_at(target);
+                }
+                m.base_ms = ms;
+                if m.state == State::Play {
+                    m.started = Some(Instant::now());
+                }
+                events.push("player");
+            }
+            "add" | "addid" => {
+                let uri = args.first().ok_or((2, "URI expected".to_owned()))?;
+                let matches: Vec<usize> = m
+                    .library
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| s.uri == *uri || s.uri.starts_with(&format!("{uri}/")))
+                    .map(|(i, _)| i)
+                    .collect();
+                if matches.is_empty() {
+                    return Err((50, "No such directory".into()));
+                }
+                let at = if name == "addid" {
+                    args.get(1).and_then(|p| p.parse().ok())
+                } else {
+                    None
+                };
+                let mut last = 0;
+                for i in matches {
+                    last = m.add(i, at);
+                }
+                if name == "addid" {
+                    let _ = writeln!(out, "Id: {last}");
+                }
+                events.push("playlist");
+            }
+            "deleteid" | "delete" => {
+                let pos = if name == "delete" {
+                    num(0)?
+                } else {
+                    let id = num(0)?;
+                    m.queue
+                        .iter()
+                        .position(|e| e.id as usize == id)
+                        .ok_or_else(no_song)?
+                };
+                if pos >= m.queue.len() {
+                    return Err((50, "Bad song index".into()));
+                }
+                let was_current = m.current == Some(pos);
+                m.remove_pos(pos);
+                events.push("playlist");
+                if was_current {
+                    events.push("player");
+                }
+            }
+            "move" | "moveid" => {
+                let from = if name == "move" {
+                    num(0)?
+                } else {
+                    let id = num(0)?;
+                    m.queue
+                        .iter()
+                        .position(|e| e.id as usize == id)
+                        .ok_or_else(no_song)?
+                };
+                let to = num(1)?;
+                if from >= m.queue.len() || to >= m.queue.len() {
+                    return Err((50, "Bad song index".into()));
+                }
+                m.move_entry(from, to);
+                events.push("playlist");
+            }
+            "clear" => {
+                m.queue.clear();
+                m.bump();
+                m.stop();
+                events.extend(["playlist", "player"]);
+            }
+            "repeat" => {
+                m.repeat = flag(0)?;
+                events.push("options");
+            }
+            "random" => {
+                m.random = flag(0)?;
+                events.push("options");
+            }
+            "consume" => {
+                m.consume = flag(0)?;
+                events.push("options");
+            }
+            "single" => {
+                m.single = match args.first().map(String::as_str) {
+                    Some("0") => "0",
+                    Some("1") => "1",
+                    Some("oneshot") => "oneshot",
+                    _ => return Err((2, "Boolean (0/1) or \"oneshot\" expected".into())),
+                };
+                events.push("options");
+            }
+            "crossfade" => {
+                m.xfade = u32::try_from(num(0)?).map_err(|_| (2, "too large".to_owned()))?;
+                events.push("options");
+            }
+            "save" => {
+                let n = args.first().ok_or((2, "Name expected".to_owned()))?.clone();
+                if m.playlists.iter().any(|(p, _)| *p == n) {
+                    return Err((56, "Playlist already exists".into()));
+                }
+                let uris: Vec<String> = m
+                    .queue
+                    .iter()
+                    .filter_map(|e| m.library.get(e.song).map(|s| s.uri.clone()))
+                    .collect();
+                m.playlists.push((n, uris));
+                events.push("stored_playlist");
+            }
+            _ => return Err((5, format!("unknown command \"{name}\""))),
+        }
+        drop(m);
+        self.emit(&events);
+        Ok(out)
+    }
+}
+
+/// `3`, `2:5` (end exclusive) or `2:` to the end.
+fn parse_range(a: &str, len: usize) -> Result<(usize, usize), Failure> {
+    let bad = || (2, "Integer or range expected".to_owned());
+    match a.split_once(':') {
+        None => {
+            let p: usize = a.parse().map_err(|_| bad())?;
+            Ok((p, p + 1))
+        }
+        Some((s, e)) => {
+            let s: usize = s.parse().map_err(|_| bad())?;
+            let e: usize = if e.is_empty() {
+                len
+            } else {
+                e.parse().map_err(|_| bad())?
+            };
+            Ok((s, e))
+        }
+    }
+}
+
+/// Split a command line into words, with MPD's quoting (`"..."`, `\"` and `\\`).
+pub fn split_args(line: &str) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    let mut chars = line.chars().peekable();
+    loop {
+        while chars.next_if(|c| *c == ' ' || *c == '\t').is_some() {}
+        let Some(&c) = chars.peek() else { break };
+        let mut word = String::new();
+        if c == '"' {
+            chars.next();
+            loop {
+                match chars.next() {
+                    None => return Err("missing closing '\"'".into()),
+                    Some('"') => break,
+                    Some('\\') => match chars.next() {
+                        Some(e) => word.push(e),
+                        None => return Err("bad escape".into()),
+                    },
+                    Some(o) => word.push(o),
+                }
+            }
+        } else {
+            while let Some(o) = chars.next_if(|c| *c != ' ' && *c != '\t') {
+                word.push(o);
+            }
+        }
+        out.push(word);
+    }
+    Ok(out)
+}
+
+/// A running fake daemon. Stopping it closes the socket and every connection.
+pub struct Server {
+    stop: Option<oneshot::Sender<()>>,
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Server {
+    fn spawn<F, Fut>(run: F) -> Self
+    where
+        F: FnOnce(oneshot::Receiver<()>, broadcast::Sender<()>) -> Fut,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        let (stop_tx, stop_rx) = oneshot::channel();
+        let (kill_tx, _) = broadcast::channel::<()>(1);
+        let task = tokio::spawn(run(stop_rx, kill_tx));
+        Self {
+            stop: Some(stop_tx),
+            task: Some(task),
+        }
+    }
+
+    /// Close the socket and all connections, and wait until that is done.
+    pub async fn stop(mut self) {
+        if let Some(s) = self.stop.take() {
+            let _ = s.send(());
+        }
+        if let Some(t) = self.task.take() {
+            let _ = t.await;
+        }
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        if let Some(s) = self.stop.take() {
+            let _ = s.send(());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arguments_are_split_like_mpd_does() {
+        assert_eq!(
+            split_args(r#"add "a b/c \"q\" \\ d.flac""#).unwrap(),
+            vec!["add", r#"a b/c "q" \ d.flac"#]
+        );
+        assert_eq!(split_args("seekcur +5").unwrap(), vec!["seekcur", "+5"]);
+        assert!(split_args(r#"add "open"#).is_err());
+        assert_eq!(split_args("   ").unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn plchanges_names_what_changed_since_a_version() {
+        let f = FakeMpd::new(demo_library());
+        f.preload(4);
+        let v = f.queue_version();
+        let mut authed = true;
+        f.execute("deleteid 2", &mut authed).unwrap();
+        // Removing position 1 renumbers everything after it: positions 1 and 2 are reported.
+        let text = f.execute(&format!("plchanges {v}"), &mut authed).unwrap();
+        assert_eq!(text.matches("file: ").count(), 2, "{text}");
+        assert!(text.contains("Pos: 1\n") && text.contains("Pos: 2\n"));
+    }
+
+    #[test]
+    fn songs_end_and_the_queue_moves_on() {
+        let f = FakeMpd::new(vec![FakeSong::new("a.flac", "A", "X", "Y", 1)]);
+        f.preload(1);
+        let mut authed = true;
+        f.execute("play", &mut authed).unwrap();
+        assert!(f.is_playing());
+        f.lock().advance(true);
+        assert!(!f.is_playing());
+    }
+}

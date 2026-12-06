@@ -1,7 +1,8 @@
 //! `GET /ws`: the JSON WebSocket.
 //!
-//! On connect the server sends `Welcome`. Each `ClientMsg::Command` is answered with an `Ack`
-//! carrying the command's id. A frame that cannot be parsed gets an `Ack` with an `error` (id
+//! On connect the server sends `Welcome`, then a `Snapshot` of the player and the patches that
+//! follow (a `Hello` asks for a fresh snapshot). Each `ClientMsg::Command` is answered with an
+//! `Ack` carrying the command's id; playback commands go to the engine. A frame that cannot be parsed gets an `Ack` with an `error` (id
 //! 0 when it has none) and the connection stays open, as in cuemix-web. Every write has a
 //! [`SEND_TIMEOUT`]: a client that stops reading is disconnected, so it can never pin memory.
 
@@ -15,8 +16,11 @@ use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use futures_util::{Sink, SinkExt};
+use tokio::sync::broadcast;
 use tokio::time::Instant;
 use tonearm_proto::{Ack, ClientMsg, Command, PROTOCOL_VERSION, ServerMsg, Welcome};
+
+use crate::engine::Handle as Player;
 
 use super::server::{AppState, MAX_WS_PER_IP, MAX_WS_TOTAL, client_ip, origin_allowed};
 
@@ -84,6 +88,7 @@ pub(super) async fn handler(
         return StatusCode::FORBIDDEN.into_response();
     }
     let ip = client_ip(peer, &headers, trusted);
+    let player = app.cfg.player.clone();
     // Decided once, at the upgrade (the cookie comes with it).
     let admin = app.cfg.admin_token.is_some() && super::admin::is_admin(&headers, &app.cfg);
     let Some(slot) = app.ws_slots.take(ip) else {
@@ -94,7 +99,7 @@ pub(super) async fn handler(
         .max_frame_size(MAX_MESSAGE_BYTES)
         .on_upgrade(move |socket| async move {
             tracing::info!(%ip, admin, "websocket connected");
-            session(socket, admin).await;
+            session(socket, admin, player).await;
             drop(slot);
             tracing::info!(%ip, "websocket disconnected");
         })
@@ -121,17 +126,28 @@ fn salvage_id(text: &str) -> u32 {
         .unwrap_or(0)
 }
 
-/// The reply to one text frame.
-fn reply(text: &str) -> Ack {
+/// What one text frame asks for.
+enum Action {
+    /// Answer at once.
+    Ack(Ack),
+    /// A command for the engine.
+    Command { id: u32, cmd: Command },
+    /// Send a fresh snapshot.
+    Hello,
+}
+
+fn dispatch(text: &str) -> Action {
     match parse_client_msg(text) {
         Ok(ClientMsg::Command {
             id,
             cmd: Command::Ping,
-        }) => Ack { id, error: None },
-        Err(error) => Ack {
+        }) => Action::Ack(Ack { id, error: None }),
+        Ok(ClientMsg::Command { id, cmd }) => Action::Command { id, cmd },
+        Ok(ClientMsg::Hello) => Action::Hello,
+        Err(error) => Action::Ack(Ack {
             id: salvage_id(text),
             error: Some(error),
-        },
+        }),
     }
 }
 
@@ -164,14 +180,50 @@ async fn send_server(socket: &mut WebSocket, msg: &ServerMsg) -> Result<(), Send
     }
 }
 
+/// Wait for the next patch of the engine, or forever when there is none.
+async fn next_patch(
+    rx: &mut Option<broadcast::Receiver<ServerMsg>>,
+) -> Result<ServerMsg, broadcast::error::RecvError> {
+    match rx {
+        Some(rx) => rx.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// A fresh snapshot and the patch stream that continues from it.
+async fn resync(
+    socket: &mut WebSocket,
+    player: Option<&Player>,
+    rx: &mut Option<broadcast::Receiver<ServerMsg>>,
+) -> Result<(), SendFailed> {
+    let Some(player) = player else { return Ok(()) };
+    match player.subscribe().await {
+        Some((snapshot, patches)) => {
+            *rx = Some(patches);
+            send_server(socket, &ServerMsg::Snapshot(snapshot)).await
+        }
+        None => {
+            *rx = None;
+            Ok(())
+        }
+    }
+}
+
 /// One WebSocket client. `admin`: the device is paired.
-async fn session(mut socket: WebSocket, admin: bool) {
+async fn session(mut socket: WebSocket, admin: bool, player: Option<Player>) {
     let welcome = ServerMsg::Welcome(Welcome {
         version: env!("CARGO_PKG_VERSION").to_owned(),
         protocol: PROTOCOL_VERSION,
         admin,
     });
     if send_server(&mut socket, &welcome).await.is_err() {
+        return;
+    }
+    let mut patches: Option<broadcast::Receiver<ServerMsg>> = None;
+    if resync(&mut socket, player.as_ref(), &mut patches)
+        .await
+        .is_err()
+    {
         return;
     }
     let mut ping = tokio::time::interval_at(Instant::now() + PING_EVERY, PING_EVERY);
@@ -181,14 +233,41 @@ async fn session(mut socket: WebSocket, admin: bool) {
                 let Some(Ok(msg)) = incoming else { break };
                 match msg {
                     Message::Text(text) => {
-                        let ack = ServerMsg::Ack(reply(text.as_str()));
-                        if send_server(&mut socket, &ack).await.is_err() {
+                        let sent = match dispatch(text.as_str()) {
+                            Action::Ack(ack) => send_server(&mut socket, &ServerMsg::Ack(ack)).await,
+                            Action::Hello => resync(&mut socket, player.as_ref(), &mut patches).await,
+                            Action::Command { id, cmd } => {
+                                let error = match &player {
+                                    Some(p) => p.command(&cmd).await.err(),
+                                    None => Some("The player is not available".to_owned()),
+                                };
+                                send_server(&mut socket, &ServerMsg::Ack(Ack { id, error })).await
+                            }
+                        };
+                        if sent.is_err() {
                             break;
                         }
                     }
                     Message::Close(_) => break,
                     // Binary ignored; Ping is auto-answered by axum; Pong ignored.
                     Message::Binary(_) | Message::Ping(_) | Message::Pong(_) => {}
+                }
+            }
+            patch = next_patch(&mut patches) => {
+                let sent = match patch {
+                    Ok(msg) => send_server(&mut socket, &msg).await,
+                    // Too slow to keep up: start over from a snapshot.
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        resync(&mut socket, player.as_ref(), &mut patches).await
+                    }
+                    // The engine stopped; the connection stays up without live data.
+                    Err(broadcast::error::RecvError::Closed) => {
+                        patches = None;
+                        Ok(())
+                    }
+                };
+                if sent.is_err() {
+                    break;
                 }
             }
             _ = ping.tick() => {
@@ -208,6 +287,18 @@ async fn session(mut socket: WebSocket, admin: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The immediate answer to a frame (commands for the engine count as rejected here).
+    fn reply(text: &str) -> Ack {
+        match dispatch(text) {
+            Action::Ack(a) => a,
+            Action::Command { id, .. } => Ack {
+                id,
+                error: Some("engine".into()),
+            },
+            Action::Hello => Ack { id: 0, error: None },
+        }
+    }
 
     /// A sink that never accepts anything, like a client that never reads.
     struct Stalled;

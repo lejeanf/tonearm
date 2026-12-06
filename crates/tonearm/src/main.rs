@@ -7,10 +7,15 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use tonearm::assets;
 use tonearm::config::{self, Config};
+use tonearm::engine::{self, EngineConfig};
+use tonearm::mpd::{Client, Endpoint};
 use tonearm::secrets::Secrets;
 use tonearm::web::admin::{self, AdminToken};
 use tonearm::web::server::{self, WebConfig};
 use tracing_subscriber::EnvFilter;
+
+/// The secret that holds MPD's password (`secrets.json` or the systemd credential of that name).
+const MPD_PASSWORD_SECRET: &str = "mpd_password";
 
 /// Command line: the config path, and whether to print the admin pairing link and exit.
 struct Args {
@@ -39,7 +44,7 @@ fn parse_args() -> Result<Args> {
                      --config: configuration file (default: $TONEARM_CONFIG, else {})\n\
                      --pair-link: print the admin pairing link ([web] admin_token = true) and exit\n\
                      Env: TONEARM_CONFIG, TONEARM_BIND, TONEARM_ALLOWED_HOSTS, TONEARM_TRUSTED_PROXIES,\n\
-                     TONEARM_STATE_DIR,\n\
+                     TONEARM_STATE_DIR, TONEARM_MPD_SOCKET, TONEARM_MPD_TCP,\n\
                      TONEARM_LOG_LEVEL, TONEARM_ADMIN_TOKEN, RUST_LOG",
                     config::DEFAULT_CONFIG_PATH
                 );
@@ -176,7 +181,21 @@ async fn main() -> Result<()> {
         .with_context(|| format!("cannot bind HTTP on {}", config.web.bind))?;
     tracing::info!(http = %config.web.bind, "tonearm {} running", env!("CARGO_PKG_VERSION"));
 
-    let web_cfg = WebConfig::from_config(&config, admin_token)?;
+    // The player: MPD over its unix socket (TCP only when a developer asks for it), with the
+    // password from the secrets (a systemd credential or secrets.json) when there is one.
+    let endpoint = match &config.mpd.tcp {
+        Some(addr) => Endpoint::Tcp(addr.clone()),
+        None => Endpoint::Unix(config.mpd.socket.clone()),
+    };
+    let password = secrets.get(MPD_PASSWORD_SECRET).cloned();
+    tracing::info!(mpd = %endpoint, password = password.is_some(), "player: connecting to MPD in the background");
+    let player = engine::spawn(EngineConfig {
+        client: Client::new(endpoint, password),
+        state_dir: Some(config.storage.state_dir.clone()),
+    });
+
+    let mut web_cfg = WebConfig::from_config(&config, admin_token)?;
+    web_cfg.player = Some(player);
     server::serve(listener, web_cfg, assets::embedded(), async {
         termination().await;
         tracing::info!("shutdown requested");
