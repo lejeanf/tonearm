@@ -820,26 +820,16 @@ test.describe("music navigation (sample data)", () => {
     await expect(page.getByRole("button", { name: "Rescan" })).toBeEnabled({ timeout: 6000 });
   });
 
-  test("updates: filter, installed row, install a newer version", async ({ page }) => {
+  test("updates: the running version, no sample releases, no Preview pill", async ({ page }) => {
     await page.goto(`${target.url}/#/settings/updates`);
     await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
-    await expect(page.getByText("0.0.0")).toHaveCount(0);
-    await expect(page.locator(".vers").getByText("0.8.0-beta.2")).toHaveCount(0);
-    await page.getByRole("button", { name: "Beta", exact: true }).click();
-    await expect(page.locator(".vers").getByText("0.8.0-beta.2")).toBeVisible();
-    await page.getByRole("button", { name: "Stable", exact: true }).click();
-    await expect(page.locator(".vers").getByText("0.8.0-beta.2")).toHaveCount(0);
-    const cur = page.locator("li.ver.cur");
-    await expect(cur).toContainText("0.6.0");
-    await expect(cur).toContainText("Installed");
-    await expect(cur.getByRole("button", { name: /Install|Roll back/ })).toHaveCount(0);
-    await page.getByRole("button", { name: "Install 0.7.0" }).click();
-    await expect(page.getByText(/Tonearm restarts/)).toBeVisible();
-    await page.getByRole("button", { name: "Install 0.7.0 now" }).click();
-    await expect(page.getByRole("button", { name: "Close" })).toBeVisible({ timeout: 6000 });
-    await page.getByRole("button", { name: "Close" }).click();
-    await expect(page.locator("li.ver.cur")).toContainText("0.7.0");
-    await expect(page.getByRole("button", { name: "Roll back to 0.6.0" })).toBeVisible();
+    await expect(page.getByText("Installed")).toBeVisible();
+    await expect(page.getByText(/No releases are published yet/)).toBeVisible();
+    await expect(page.getByText("0.7.0")).toHaveCount(0);
+    await expect(page.locator(".pill")).toHaveCount(0);
+    // Sample pages keep the pill.
+    await page.goto(`${target.url}/#/music`);
+    await expect(page.locator(".pill")).toBeVisible();
   });
 
   test("queue: play from here moves tracks to the history", async ({ page }) => {

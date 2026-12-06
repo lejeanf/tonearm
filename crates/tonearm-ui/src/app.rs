@@ -239,8 +239,7 @@ pub fn App() -> impl IntoView {
                 }}
                 <h1 id="page-title">{move || page_title(store, base.get())}</h1>
                 {move || {
-                    let r = base.get();
-                    (r != Route::Section(Section::About) && r != Route::Queue)
+                    shows_sample(base.get())
                         .then(|| {
                             view! {
                                 <span
@@ -370,5 +369,18 @@ pub fn App() -> impl IntoView {
                     .collect_view()}
             </nav>
         </div>
+    }
+}
+
+/// Pages that still show sample data, marked by the orange "Preview" pill. The rest talk to
+/// the server: radios, the queue and player, the room, the radio import, updates and about.
+fn shows_sample(r: Route) -> bool {
+    match r {
+        Route::Radios | Route::Player | Route::Queue | Route::Settings => false,
+        Route::Section(s) => !matches!(
+            s,
+            Section::RoomAudio | Section::Radios | Section::Updates | Section::About
+        ),
+        _ => true,
     }
 }

@@ -45,8 +45,6 @@ pub struct Store {
     pub fixed: RwSignal<Vec<u32>>,
     /// Music root folder, last scan text and whether a (fake) scan is running.
     pub root: RwSignal<String>,
-    /// Index into `preview::VERSIONS` of the installed (sample) version.
-    pub installed: RwSignal<usize>,
     pub last_scan: RwSignal<String>,
     pub scanning: RwSignal<bool>,
     pub toast: RwSignal<Option<String>>,
@@ -76,7 +74,6 @@ impl Store {
             jobs: RwSignal::new(Vec::new()),
             fixed: RwSignal::new(Vec::new()),
             root: RwSignal::new("/srv/music".to_owned()),
-            installed: RwSignal::new(preview::INSTALLED),
             last_scan: RwSignal::new("Today 07:12 \u{b7} 14 s".to_owned()),
             scanning: RwSignal::new(false),
             toast: RwSignal::new(None),
@@ -328,10 +325,82 @@ pub fn Avatar(name: &'static str, #[prop(optional)] big: bool) -> impl IntoView 
 
 // ---------------------------------------------------------------- knob
 
-pub const KNOB_MIN: i32 = -60;
+/// The trim floor of cuemix-web (`TRIM_MIN_DB`): the start of the arc.
+pub const KNOB_MIN: i32 = -100;
 pub const KNOB_MAX: i32 = 0;
-/// Pixels of drag for the whole range.
-const KNOB_TRAVEL: f64 = 160.0;
+/// Pixels of drag for the whole range: cuemix-web uses 2.5 times the dial size.
+const KNOB_TRAVEL: f64 = 280.0;
+
+// The volume curve of cuemix-web's Monitor and Phones knobs, ported exactly from its
+// `frontend/src/lib/fader.ts` (`volKnobToNorm` / `volKnobFromNorm`): the trim taper,
+// stretched so the floor sits at the start of the arc. Most of the travel goes to the top
+// 40 dB, where listening levels are.
+const UNITY_POS: f64 = 0.75;
+const MAX_DB: f64 = 12.0;
+
+fn exponent() -> f64 {
+    MAX_DB / 20.0 / (1.0 / UNITY_POS).log10()
+}
+
+fn sanitize(pos: f64) -> f64 {
+    if pos.is_finite() {
+        pos.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+fn pos_to_db(pos: f64) -> f64 {
+    let p = sanitize(pos);
+    if p <= 0.0 {
+        f64::NEG_INFINITY
+    } else {
+        20.0 * exponent() * (p / UNITY_POS).log10()
+    }
+}
+
+fn db_to_pos(db: f64) -> f64 {
+    if db.is_nan() || db == f64::NEG_INFINITY {
+        return 0.0;
+    }
+    let d = db.min(MAX_DB);
+    (UNITY_POS * 10f64.powf(d / (20.0 * exponent()))).clamp(0.0, 1.0)
+}
+
+fn trim_pos_to_db(pos: f64, floor_db: f64) -> f64 {
+    pos_to_db(sanitize(pos) * UNITY_POS).max(floor_db)
+}
+
+fn trim_db_to_pos(db: f64) -> f64 {
+    (db_to_pos(db.min(0.0)) / UNITY_POS).clamp(0.0, 1.0)
+}
+
+/// Level in dB to the knob position 0..=1 (`volKnobToNorm`).
+pub fn vol_to_norm(db: f64) -> f64 {
+    let floor = f64::from(KNOB_MIN);
+    if !db.is_finite() || db <= floor {
+        return 0.0;
+    }
+    let p0 = trim_db_to_pos(floor);
+    ((trim_db_to_pos(db) - p0) / (1.0 - p0)).clamp(0.0, 1.0)
+}
+
+/// Knob position to a whole-dB level (`volKnobFromNorm`, then the knob's 1 dB step).
+pub fn vol_from_norm(n: f64) -> i32 {
+    let floor = f64::from(KNOB_MIN);
+    let c = if n.is_finite() {
+        n.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let db = if c <= 0.0 {
+        floor
+    } else {
+        let p0 = trim_db_to_pos(floor);
+        trim_pos_to_db(p0 + c * (1.0 - p0), floor).min(0.0)
+    };
+    clamp_db(db.round() as i32)
+}
 
 pub fn clamp_db(v: i32) -> i32 {
     v.clamp(KNOB_MIN, KNOB_MAX)
@@ -359,8 +428,18 @@ fn arc_path(from: f64, to: f64) -> String {
     format!("M{x0:.2} {y0:.2}A16 16 0 {large} 1 {x1:.2} {y1:.2}")
 }
 
+/// Where the arc ends for a level: always on the circle, whatever the server sends.
 fn norm(v: i32) -> f64 {
-    f64::from(v - KNOB_MIN) / f64::from(KNOB_MAX - KNOB_MIN)
+    vol_to_norm(f64::from(v))
+}
+
+#[derive(Clone, Copy)]
+struct Drag {
+    x: f64,
+    y: f64,
+    start: f64,
+    /// `Some(true)` once a horizontal drag is locked, `Some(false)` for vertical.
+    axis: Option<bool>,
 }
 
 /// A rotary level control in the cuemix style: blue arc on a dark track, light needle.
@@ -375,7 +454,11 @@ pub fn Knob(
     #[prop(optional)]
     on_input: Option<Callback<i32>>,
 ) -> impl IntoView {
-    let drag = StoredValue::new(None::<(f64, f64, i32)>);
+    // A drag, as in cuemix-web: start point, start position, the axis that moved first
+    // (locked for the whole drag), and the position being dragged.
+    let drag = StoredValue::new(None::<Drag>);
+    let drag_norm = RwSignal::new(None::<f64>);
+    let shown = move || drag_norm.get().unwrap_or_else(|| norm(value.get()));
     let set = move |v: i32| {
         let v = clamp_db(v);
         if v != value.get_untracked() {
@@ -404,22 +487,46 @@ pub fn Knob(
                 if let Some(el) = e.current_target().and_then(|t| t.dyn_into::<HtmlElement>().ok()) {
                     let _ = el.set_pointer_capture(e.pointer_id());
                 }
-                drag.set_value(Some((
-                    f64::from(e.client_x()),
-                    f64::from(e.client_y()),
-                    value.get_untracked(),
-                )));
+                let start = norm(value.get_untracked());
+                drag.set_value(Some(Drag {
+                    x: f64::from(e.client_x()),
+                    y: f64::from(e.client_y()),
+                    start,
+                    axis: None,
+                }));
+                drag_norm.set(Some(start));
             }
             on:pointermove=move |e: PointerEvent| {
-                if let Some((x0, y0, v0)) = drag.get_value() {
-                    // Up or right is more, so a diagonal drag still moves smoothly.
-                    let d = (f64::from(e.client_x()) - x0) + (y0 - f64::from(e.client_y()));
-                    let span = f64::from(KNOB_MAX - KNOB_MIN);
-                    set(v0 + (d / KNOB_TRAVEL * span).round() as i32);
-                }
+                let Some(mut d) = drag.get_value() else { return };
+                let dx = f64::from(e.client_x()) - d.x;
+                let dy = d.y - f64::from(e.client_y());
+                let horizontal = match d.axis {
+                    Some(h) => h,
+                    None => {
+                        // Under 3 px is a tap; then the axis that moved more wins.
+                        if dx.abs().max(dy.abs()) <= 2.0 {
+                            return;
+                        }
+                        let h = dx.abs() > dy.abs();
+                        d.axis = Some(h);
+                        drag.set_value(Some(d));
+                        h
+                    }
+                };
+                // Up or right is more.
+                let delta = if horizontal { dx } else { dy };
+                let n = (d.start + delta / KNOB_TRAVEL).clamp(0.0, 1.0);
+                drag_norm.set(Some(n));
+                set(vol_from_norm(n));
             }
-            on:pointerup=move |_| drag.set_value(None)
-            on:pointercancel=move |_| drag.set_value(None)
+            on:pointerup=move |_| {
+                drag.set_value(None);
+                drag_norm.set(None);
+            }
+            on:pointercancel=move |_| {
+                drag.set_value(None);
+                drag_norm.set(None);
+            }
             on:keydown=move |e: KeyboardEvent| {
                 if disabled.get_untracked() {
                     return;
@@ -440,13 +547,13 @@ pub fn Knob(
         >
             <svg viewBox="0 0 40 40" aria-hidden="true">
                 <path class="track" d=arc_path(0.0, 1.0)></path>
-                <path class="arc" d=move || arc_path(0.0, norm(value.get()))></path>
+                <path class="arc" d=move || arc_path(0.0, shown())></path>
                 <line
                     class="needle"
                     x1="20"
                     y1="20"
-                    x2=move || format!("{:.2}", arc_point(norm(value.get())).0)
-                    y2=move || format!("{:.2}", arc_point(norm(value.get())).1)
+                    x2=move || format!("{:.2}", arc_point(shown()).0)
+                    y2=move || format!("{:.2}", arc_point(shown()).1)
                 ></line>
             </svg>
         </div>
@@ -752,14 +859,37 @@ mod tests {
     #[test]
     fn levels_are_clamped_to_the_range() {
         assert_eq!(clamp_db(5), 0);
-        assert_eq!(clamp_db(-99), KNOB_MIN);
+        assert_eq!(clamp_db(-199), KNOB_MIN);
         assert_eq!(clamp_db(-18), -18);
+    }
+
+    /// Values of cuemix-web's `volKnobToNorm(db, -100)`, its source of truth.
+    #[test]
+    fn volume_curve_matches_cuemix_web() {
+        for (db, n) in [(-100.0, 0.0), (0.0, 1.0)] {
+            assert!((vol_to_norm(db) - n).abs() < 1e-9, "{db} dB");
+        }
+        // Monotonic, and most of the travel sits in the top 40 dB.
+        let mut last = -1.0;
+        for db in -100..=0 {
+            let n = vol_to_norm(f64::from(db));
+            assert!(n > last || db == -100, "{db} dB");
+            last = n;
+        }
+        assert!(vol_to_norm(-40.0) < 0.5);
+        // Round trip in whole dB.
+        for db in -100..=0 {
+            assert_eq!(vol_from_norm(vol_to_norm(f64::from(db))), db, "{db} dB");
+        }
     }
 
     #[test]
     fn arc_ends_where_the_value_says() {
         assert_eq!(norm(KNOB_MIN), 0.0);
         assert_eq!(norm(KNOB_MAX), 1.0);
+        // Below the floor (a fade passing through) and above 0 dB stay on the circle.
+        assert_eq!(norm(-180), 0.0);
+        assert_eq!(norm(6), 1.0);
         let (x, y) = arc_point(0.0);
         assert!(x < 20.0 && y > 20.0, "starts lower left");
         let (x, y) = arc_point(0.5);
