@@ -5,5 +5,7 @@
 pub mod assets;
 pub mod config;
 pub mod inline_hashes;
+pub mod room;
 pub mod secrets;
+pub mod settings;
 pub mod web;
