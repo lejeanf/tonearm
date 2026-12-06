@@ -1,0 +1,9 @@
+file: Artist/Album/03 Track.mp3
+Title: Track
+artist: lower-case keys
+TIME: 200
+Range: 10.000-
+duration: 0.000
+Pos: 4294967295
+Id: 4294967295
+OK

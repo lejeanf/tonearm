@@ -16,6 +16,10 @@ pub const MAX_LINE: usize = 64 * 1024;
 pub const MAX_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
 /// Most `key: value` pairs in one reply.
 pub const MAX_PAIRS: usize = 1_000_000;
+/// Once a song's joined `Artist` tags reach this many bytes, further tags are dropped. Each new
+/// tag is checked against the joined ones, so without the cap a song with many `Artist` lines
+/// costs quadratic time.
+pub const MAX_ARTISTS_LEN: usize = 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProtoError {
@@ -85,7 +89,8 @@ pub struct AckError {
 
 impl fmt::Display for AckError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} (MPD error {})", self.message, self.code)
+        // The message comes from MPD: bounded like every other value in an error.
+        write!(f, "{} (MPD error {})", shorten(&self.message), self.code)
     }
 }
 
@@ -441,7 +446,8 @@ pub fn parse_songs(r: &Response) -> Result<Vec<Song>, ProtoError> {
             "album" => keep_first(&mut song.album, v),
             "name" => keep_first(&mut song.name, v),
             "artist" => match &mut song.artist {
-                // Several Artist tags: show them all, once each.
+                // Several Artist tags: show them all, once each (up to a bound).
+                Some(a) if a.len() >= MAX_ARTISTS_LEN => {}
                 Some(a) if !a.split(", ").any(|x| x == v) => {
                     a.push_str(", ");
                     a.push_str(v);
@@ -804,6 +810,40 @@ file: http://radio.example.com/stream\nPos: 2\nId: 17\nOK\n";
         let long = "x".repeat(10_000);
         let e = ProtoError::BadLine(long);
         assert!(e.to_string().len() < 200);
+    }
+
+    // Found by the `mpd_line` fuzz target: an `ACK` line with a long message was displayed
+    // whole.
+    #[test]
+    fn ack_messages_are_shortened_when_displayed() {
+        let line = format!("ACK [5@2] {{}} {}", "\u{1e}x".repeat(5_000));
+        let Ok(Line::Ack(a)) = parse_line(line.as_bytes()) else {
+            panic!("not an ack")
+        };
+        assert_eq!(a.message.chars().count(), 10_000);
+        assert!(a.to_string().chars().count() < 200, "{a}");
+    }
+
+    // Found by review while fuzzing: each `Artist` tag was compared with every one joined
+    // before it, so a song with N tags took O(N^2).
+    #[test]
+    fn many_artist_tags_stay_bounded() {
+        let mut text = String::from("file: a.flac\n");
+        for i in 0..200_000 {
+            text.push_str(&format!("Artist: Guest {i}\n"));
+        }
+        text.push_str("OK\n");
+        let songs = parse_songs(&reply(&text)).unwrap();
+        let artist = songs[0].artist.as_deref().unwrap_or_default();
+        assert!(artist.starts_with("Guest 0, Guest 1, "));
+        assert!(artist.len() < MAX_ARTISTS_LEN + 32, "{}", artist.len());
+        // One long tag is kept whole; the next one is dropped.
+        let long = "x".repeat(4 * MAX_ARTISTS_LEN);
+        let songs = parse_songs(&reply(&format!(
+            "file: a\nArtist: {long}\nArtist: Guest\nOK\n"
+        )))
+        .unwrap();
+        assert_eq!(songs[0].artist.as_deref(), Some(long.as_str()));
     }
 
     /// A stand-in for the fuzz target on stable: mangled recordings and pseudo-random bytes go

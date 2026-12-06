@@ -5,6 +5,9 @@ before a large change.
 
 - Rust 1.88 or newer. `make lint test` must pass: `cargo fmt`, `clippy -D warnings`, no
   `unwrap`/`expect` in server code outside tests, tests for anything with logic.
+- Changes to the MPD protocol parser (`crates/tonearm/src/mpd/`) are fuzzed by CI for a
+  minute per target; run the targets locally for longer when you change parsing
+  (`fuzz/README.md`). A crash found by fuzzing gets a unit test with its input.
 - Keep it small and clear. Comments explain why, not what.
 - Examples, docs and tests use only documentation addresses (`192.0.2.x`) and placeholder
   hostnames (`tonearm.example.lan`). CI rejects private addresses and real-looking

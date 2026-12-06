@@ -115,6 +115,12 @@ finder of M7. Nothing here is released.
   sound card (`SOUND=1`), an optional hook script, and `--ctid N --configure` for an
   existing container this script created. Dry runs now say "would ..." instead of claiming
   success.
+- Fuzzing: four `cargo-fuzz` targets on the MPD protocol parser (`fuzz/README.md`) with
+  seeds recorded from the fake MPD and written in the shape of real replies; one minute
+  per target on pull requests that touch the parser, half an hour every night, crash
+  inputs uploaded. Fixed what it found: an `ACK` message from MPD is now shortened in error
+  messages like every other value (a long one was printed whole), and a song's joined
+  `Artist` tags stop at 1 KiB (many `Artist` lines took quadratic time).
 
 ### Room audio and settings (cuemix-web)
 - Room audio: the Monitors and Headphones card in Settings is live. The server keeps one
