@@ -65,8 +65,14 @@ pub fn genre_line(s: &Station) -> String {
         .join(" \u{b7} ")
 }
 
-fn is_stream(t: &Track) -> bool {
+pub fn is_stream(t: &Track) -> bool {
     t.uri.contains("://")
+}
+
+/// A stream's own "now playing" text (MPD's `Title`), when it sends one. Without one the
+/// server puts the address in `title`.
+pub fn stream_title(t: &Track) -> Option<String> {
+    (t.title != t.uri && !t.title.trim().is_empty()).then(|| t.title.clone())
 }
 
 /// "Artist · Album", whichever of the two the file has.
@@ -91,7 +97,7 @@ pub fn describe(t: &Track, station: Option<&Station>) -> Shown {
             logo: None,
         };
     }
-    let now = (t.title != t.uri && !t.title.trim().is_empty()).then(|| t.title.clone());
+    let now = stream_title(t);
     match station {
         Some(s) => Shown {
             title: s.station.name.clone(),
