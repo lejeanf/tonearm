@@ -54,6 +54,12 @@ else
 		fail CHANGELOG.md "top entry '${top}' is not '## [X.Y.Z] - YYYY-MM-DD' (run scripts/bump-version.sh)"
 	[[ "${BASH_REMATCH[1]}" == "${cargo_version}" ]] ||
 		fail CHANGELOG.md "top entry is ${BASH_REMATCH[1]} but Cargo.toml is ${cargo_version} (run scripts/bump-version.sh)"
+	# A releasable version needs the real Ed25519 release key: the updater and the signing job
+	# verify only Ed25519 ("RW..."), so a placeholder or a minisign 2 SLH-DSA key ("U0...",
+	# the default of `minisign -G` since 2.0; use -E) fails here, before the merge tags it.
+	key="$(sed -n '2p' deploy/minisign.pub | tr -d '[:space:]')"
+	[[ "${key}" =~ ^RW[A-Za-z0-9+/]{54}$ ]] ||
+		fail deploy/minisign.pub "not an Ed25519 minisign public key: generate the release key with 'minisign -G -E' (docs/RELEASING.md)"
 fi
 
 echo "${cargo_version}"

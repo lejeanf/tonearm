@@ -74,9 +74,11 @@ Locally (needs `minisign`): `make release-dry-run`.
 1. **Generate the release key** on your own machine (never in CI):
 
    ```sh
-   minisign -G -p deploy/minisign.pub -s tonearm-release.key
+   minisign -G -E -p deploy/minisign.pub -s tonearm-release.key
    ```
 
+   `-E` matters: since minisign 2.0, `-G` alone makes a post-quantum SLH-DSA key, which the
+   updater and the signing job do not accept (`scripts/check-version.sh` refuses it on the PR).
    Choose a strong password. Keep `tonearm-release.key` offline as a backup. Commit the new
    `deploy/minisign.pub` (it replaces the placeholder). The updater compiles this key into
    the binary, so **commit it before the first release (0.1.0)**: a binary built with the
