@@ -25,7 +25,9 @@ async fn main() -> Result<()> {
             "--tcp" => tcp = Some(args.next().context("--tcp needs host:port")?),
             "--preload" => preload = args.next().context("--preload needs a number")?.parse()?,
             "--password" => password = Some(args.next().context("--password needs a value")?),
-            other => bail!("unknown argument {other} (--socket PATH | --tcp ADDR) [--preload N] [--password PW]"),
+            other => bail!(
+                "unknown argument {other} (--socket PATH | --tcp ADDR) [--preload N] [--password PW]"
+            ),
         }
     }
     let mut mpd = FakeMpd::new(demo_library());
