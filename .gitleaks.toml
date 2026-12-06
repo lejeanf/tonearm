@@ -16,3 +16,14 @@ description = "The release signing PUBLIC key is meant to be published"
 regexes = [
     '''^RW[A-Za-z0-9+/]{54}$''',
 ]
+
+# Test fixtures that must use real private-range literals: the address checks refuse (or
+# allow) exactly these ranges. Only the private-address rule is relaxed for them; every
+# secret rule still scans these files. Keep in step with .private-ip-allowlist.
+[rules.allowlist]
+description = "address-range test literals"
+paths = [
+    '''^\.private-ip-allowlist$''',
+    '''^crates/tonearm-proto/src/validate\.rs$''',
+    '''^crates/tonearm/src/settings\.rs$''',
+]
