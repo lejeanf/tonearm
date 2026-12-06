@@ -1,51 +1,58 @@
-//! The full player (a sheet over the current page) and the queue page. Sample state
-//! lives in the `Store`; M3 replaces it with the real player.
+//! The full player (a sheet over the current page) and the queue page, driven by the live
+//! player state the server pushes (`live.rs`). A tap shows its effect at once; the next event
+//! from the server corrects it.
 
 use leptos::prelude::*;
+use tonearm_proto::{Command, Track};
 use wasm_bindgen::JsCast;
 
-use crate::preview::{self, CoverState, library};
+use crate::live::{Live, fmt_audio, fmt_ms, fmt_total, live as live_ctx, next_repeat, repeat_mode};
+use crate::preview::CoverState;
 use crate::route::Route;
-use crate::ui::{CoverArt, Ic, Playlist, Sheet, Store, store};
+use crate::ui::{CoverArt, Ic, Sheet, store};
+use crate::ws::Conn;
 
-/// (album title, artist id, artist name, track) for a queue entry.
-fn describe(item: (u32, u8)) -> Option<(String, u32, &'static str, preview::Track, CoverState)> {
-    let lib = library();
-    let a = lib.album(item.0)?;
-    Some((
-        a.title.clone(),
-        a.artist,
-        lib.artist_name(a.artist),
-        preview::track(a, item.1),
-        a.cover,
-    ))
+/// Rows drawn per list. Real virtual lists arrive in M3; until then a huge queue shows its
+/// first rows and says how many more there are.
+const MAX_ROWS: usize = 300;
+
+fn repeat_label(mode: u8) -> &'static str {
+    ["Repeat: off", "Repeat: all", "Repeat: one"][usize::from(mode % 3)]
 }
 
-fn repeat_label(r: u8) -> &'static str {
-    ["Repeat: off", "Repeat: all", "Repeat: one"][usize::from(r % 3)]
+fn options_cmd(random: Option<bool>) -> Command {
+    Command::SetOptions {
+        repeat: None,
+        random,
+        single: None,
+        consume: None,
+        crossfade_s: None,
+    }
 }
 
-fn play_pause(st: Store) -> impl IntoView {
+fn play_pause(live: Live, conn: Conn) -> impl IntoView {
     view! {
         <button
             class="pp"
             type="button"
-            aria-label=move || if st.playing.get() { "Pause" } else { "Play" }
-            on:click=move |_| st.playing.update(|v| *v = !*v)
+            aria-label=move || if live.is_playing() { "Pause" } else { "Play" }
+            on:click=move |_| conn.command(Command::Toggle, None)
         >
-            {move || if st.playing.get() { view! { <Ic n="pause"/> }.into_any() } else { view! { <Ic n="play"/> }.into_any() }}
+            {move || if live.is_playing() { view! { <Ic n="pause"/> }.into_any() } else { view! { <Ic n="play"/> }.into_any() }}
         </button>
     }
 }
 
-fn shuffle_repeat(st: Store) -> (impl IntoView, impl IntoView) {
+fn shuffle_repeat(live: Live, conn: Conn) -> (impl IntoView, impl IntoView) {
+    let random = move || live.player.with(|p| p.options.random);
+    let mode = move || live.player.with(|p| repeat_mode(&p.options));
     let sh = view! {
         <button
             class="tg"
             type="button"
             aria-label="Shuffle"
-            aria-pressed=move || if st.shuffle.get() { "true" } else { "false" }
-            on:click=move |_| st.shuffle.update(|v| *v = !*v)
+            aria-pressed=move || if random() { "true" } else { "false" }
+            on:click=move |_| conn.command(options_cmd(Some(!random())), None)
         >
             <Ic n="shuffle"/>
         </button>
@@ -54,22 +61,29 @@ fn shuffle_repeat(st: Store) -> (impl IntoView, impl IntoView) {
         <button
             class="tg"
             type="button"
-            aria-label=move || repeat_label(st.repeat.get())
-            aria-pressed=move || if st.repeat.get() != 0 { "true" } else { "false" }
-            on:click=move |_| st.repeat.update(|v| *v = (*v + 1) % 3)
+            aria-label=move || repeat_label(mode())
+            aria-pressed=move || if mode() != 0 { "true" } else { "false" }
+            on:click=move |_| conn.command(live.player.with_untracked(|p| next_repeat(&p.options)), None)
         >
             <Ic n="repeat"/>
-            {move || (st.repeat.get() == 2).then(|| view! { <b class="one" aria-hidden="true">"1"</b> })}
+            {move || (mode() == 2).then(|| view! { <b class="one" aria-hidden="true">"1"</b> })}
         </button>
     };
     (sh, rp)
 }
 
+fn seek_secs(e: &leptos::ev::Event) -> u32 {
+    event_target_value(e).parse().unwrap_or(0)
+}
+
 /// Full-height player. `on_close` goes back to the page underneath.
 #[component]
 pub fn Player(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
-    let st = store();
-    let (sh, rp) = shuffle_repeat(st);
+    let live = live_ctx();
+    let conn = expect_context::<Conn>();
+    let (sh, rp) = shuffle_repeat(live, conn);
+    // While the thumb is dragged the slider shows the finger, not the clock.
+    let dragging = RwSignal::new(None::<u32>);
     // A real modal: focus moves in on open and back to the bar on close, Escape closes, and
     // the page underneath is `inert` meanwhile (app.rs), so Tab cannot leave the player.
     let close = NodeRef::<leptos::html::Button>::new();
@@ -88,6 +102,11 @@ pub fn Player(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
             let _ = el.focus();
         }
     });
+    let elapsed_s = move || {
+        dragging
+            .get()
+            .unwrap_or_else(|| live.elapsed_ms.get() / 1000)
+    };
     view! {
         <div
             class="player"
@@ -109,32 +128,42 @@ pub fn Player(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
                     <Ic n="list-music"/>
                 </a>
             </div>
-            {move || match st.now.get().and_then(describe) {
+            {move || match live.current() {
                 None => view! { <p class="muted pad center">"Nothing playing."</p> }.into_any(),
-                Some((album, artist_id, artist, t, cover)) => {
-                    let al_id = st.now.get().map_or(0, |n| n.0);
-                    let secs = t.secs;
+                Some(t) => {
+                    let dur = t.duration_ms;
+                    let secs = dur.map_or(0, |d| d / 1000);
+                    let fmt = live.player.with(|p| p.audio.as_deref().and_then(fmt_audio));
                     view! {
-                        <div class="p-cv"><CoverArt title=album.clone() state=cover/></div>
+                        <div class="p-cv"><CoverArt title=t.album.clone() state=CoverState::Ok/></div>
                         <h2 class="p-title">{t.title.clone()}</h2>
-                        <p class="p-sub">
-                            <a class="link" href=Route::Artist(artist_id).href()>{artist}</a>
-                            " · "
-                            <a class="link" href=Route::Album(al_id).href()>{album.clone()}</a>
-                        </p>
+                        <p class="p-sub">{subtitle(&t)}</p>
+                        {fmt.map(|f| view! { <p class="p-sub muted">{f}</p> })}
                         <input
                             class="seek"
                             type="range"
                             min="0"
                             max=secs
+                            step="1"
+                            disabled=dur.is_none()
                             aria-label="Seek"
-                            aria-valuetext=move || format!("{} of {}", preview::fmt_secs(st.pos.get()), preview::fmt_secs(secs))
-                            prop:value=move || st.pos.get()
-                            on:input=move |e| st.pos.set(event_target_value(&e).parse().unwrap_or(0))
+                            aria-valuetext=move || format!("{} of {}", fmt_ms(elapsed_s() * 1000), fmt_ms(dur.unwrap_or(0)))
+                            prop:value=elapsed_s
+                            on:input=move |e| dragging.set(Some(seek_secs(&e)))
+                            on:change=move |e| {
+                                let s = seek_secs(&e);
+                                dragging.set(None);
+                                conn.command(Command::Seek { ms: s.saturating_mul(1000) }, None);
+                            }
                         />
                         <div class="p-time">
-                            <span>{move || preview::fmt_secs(st.pos.get())}</span>
-                            <span>{move || format!("\u{2212}{}", preview::fmt_secs(secs.saturating_sub(st.pos.get())))}</span>
+                            <span>{move || fmt_ms(elapsed_s() * 1000)}</span>
+                            <span>
+                                {move || match dur {
+                                    Some(d) => format!("\u{2212}{}", fmt_ms(d.saturating_sub(elapsed_s() * 1000))),
+                                    None => String::new(),
+                                }}
+                            </span>
                         </div>
                     }
                         .into_any()
@@ -142,11 +171,11 @@ pub fn Player(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
             }}
             <div class="p-ctl">
                 {sh}
-                <button class="tg" type="button" aria-label="Previous track" on:click=move |_| st.previous()>
+                <button class="tg" type="button" aria-label="Previous track" on:click=move |_| conn.command(Command::Previous, None)>
                     <Ic n="prev"/>
                 </button>
-                {play_pause(st)}
-                <button class="tg" type="button" aria-label="Next track" on:click=move |_| st.advance()>
+                {play_pause(live, conn)}
+                <button class="tg" type="button" aria-label="Next track" on:click=move |_| conn.command(Command::Next, None)>
                     <Ic n="next"/>
                 </button>
                 {rp}
@@ -155,31 +184,62 @@ pub fn Player(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
     }
 }
 
-fn total_secs(items: &[(u32, u8)]) -> u32 {
-    preview::playlist_secs(items)
+/// "Artist · Album", whichever of the two the file has.
+fn subtitle(t: &Track) -> String {
+    match (t.artist.is_empty(), t.album.is_empty()) {
+        (false, false) => format!("{} \u{b7} {}", t.artist, t.album),
+        (false, true) => t.artist.clone(),
+        (true, false) => t.album.clone(),
+        (true, true) => String::new(),
+    }
+}
+
+/// One tappable row: title, "Artist · Album", length.
+fn row(t: Track, on_tap: impl Fn() + 'static) -> impl IntoView {
+    let dur = t.duration_ms.map(fmt_ms).unwrap_or_default();
+    let sub = subtitle(&t);
+    view! {
+        <button class="row" type="button" on:click=move |_| on_tap()>
+            <span class="rt">{t.title}<small>{sub}</small></span>
+            <span class="val">{dur}</span>
+        </button>
+    }
 }
 
 #[component]
 pub fn Queue() -> impl IntoView {
     let st = store();
+    let live = live_ctx();
+    let conn = expect_context::<Conn>();
     let saving = RwSignal::new(false);
     let name = RwSignal::new(String::new());
     let confirm = RwSignal::new(false);
     let hist_open = RwSignal::new(false);
-    let swap = move |i: usize, j: usize| {
-        st.queue.update(|q| {
-            if j < q.len() {
-                q.swap(i, j);
-            }
-        });
+    let (sh, rp) = shuffle_repeat(live, conn);
+    let play_from = move |id: u32| conn.command(Command::PlayFrom { id }, None);
+
+    // (index of the current track, tracks before it newest first, tracks after it)
+    let split = move || {
+        let cur = live.current_index();
+        live.queue.with(|q| {
+            let first = cur.map_or(0, |c| c + 1);
+            let before: Vec<(usize, Track)> = cur
+                .map(|c| q.tracks[..c].iter().cloned().enumerate().rev().collect())
+                .unwrap_or_default();
+            let after: Vec<(usize, Track)> =
+                q.tracks.iter().cloned().enumerate().skip(first).collect();
+            (cur, first, before, after)
+        })
     };
-    let (sh, rp) = shuffle_repeat(st);
     view! {
         <section class="qhead">
             <p class="muted">
                 {move || {
-                    let q = st.queue.get();
-                    format!("{} tracks · {}", q.len(), preview::fmt_total(total_secs(&q)))
+                    live.queue
+                        .with(|q| {
+                            let total: u64 = q.tracks.iter().filter_map(|t| t.duration_ms).map(u64::from).sum();
+                            format!("{} tracks · {}", q.tracks.len(), fmt_total(total))
+                        })
                 }}
             </p>
             <div class="hbtns">
@@ -193,7 +253,7 @@ pub fn Queue() -> impl IntoView {
                     type="button"
                     on:click=move |_| {
                         if confirm.get_untracked() {
-                            st.queue.set(vec![]);
+                            conn.command(Command::QueueClear, None);
                             confirm.set(false);
                         } else {
                             confirm.set(true);
@@ -205,85 +265,81 @@ pub fn Queue() -> impl IntoView {
             </div>
         </section>
         {move || {
-            let empty = st.now.get().is_none() && st.queue.with(|q| q.is_empty());
-            empty.then(|| view! { <p class="muted pad center">"Nothing queued. Add tracks from an album."</p> })
+            live.queue
+                .with(|q| q.tracks.is_empty())
+                .then(|| view! { <p class="muted pad center">"Nothing queued. Add tracks from an album."</p> })
         }}
-        <h2 class="gh">"Now playing"</h2>
-        <ul class="list">
-            {move || {
-                st.now
-                    .get()
-                    .and_then(describe)
-                    .map(|(album, _, artist, t, cover)| {
-                        view! {
+        {move || {
+            live.current()
+                .map(|t| {
+                    view! {
+                        <h2 class="gh">"Now playing"</h2>
+                        <ul class="list">
                             <li>
                                 <div class="row">
-                                    <CoverArt title=album state=cover small=true/>
-                                    <span class="rt">{t.title.clone()}<small>{artist}</small></span>
-                                    <span class="val">{preview::fmt_secs(t.secs)}</span>
+                                    <CoverArt title=t.album.clone() state=CoverState::Ok small=true/>
+                                    <span class="rt">{t.title.clone()}<small>{subtitle(&t)}</small></span>
+                                    <span class="val">{t.duration_ms.map(fmt_ms).unwrap_or_default()}</span>
+                                </div>
+                            </li>
+                        </ul>
+                    }
+                })
+        }}
+        <h2 class="gh">"Up next"</h2>
+        <ul class="list">
+            {move || {
+                let (_, first, _, after) = split();
+                if after.is_empty() {
+                    return view! { <li class="row muted">"Nothing up next."</li> }.into_any();
+                }
+                let n = after.len();
+                let more = n.saturating_sub(MAX_ROWS);
+                let rows = after
+                    .into_iter()
+                    .take(MAX_ROWS)
+                    .map(|(abs, t)| {
+                        let (id, title) = (t.id, t.title.clone());
+                        let (up, down, rm) = (title.clone(), title.clone(), title.clone());
+                        view! {
+                            <li class="split">
+                                {row(t, move || play_from(id))}
+                                <div class="tact">
+                                    <button
+                                        class="ib"
+                                        type="button"
+                                        aria-label=format!("Move {up} up")
+                                        disabled=abs <= first
+                                        on:click=move |_| conn.command(Command::QueueMove { id, to: u32::try_from(abs.saturating_sub(1)).unwrap_or(0) }, None)
+                                    >
+                                        <Ic n="up"/>
+                                    </button>
+                                    <button
+                                        class="ib"
+                                        type="button"
+                                        aria-label=format!("Move {down} down")
+                                        disabled=abs + 1 >= first + n
+                                        on:click=move |_| conn.command(Command::QueueMove { id, to: u32::try_from(abs + 1).unwrap_or(u32::MAX) }, None)
+                                    >
+                                        <Ic n="down"/>
+                                    </button>
+                                    <button
+                                        class="ib"
+                                        type="button"
+                                        aria-label=format!("Remove {rm} from the queue")
+                                        on:click=move |_| conn.command(Command::QueueRemove { id }, None)
+                                    >
+                                        <Ic n="x"/>
+                                    </button>
                                 </div>
                             </li>
                         }
                     })
-            }}
-        </ul>
-        <h2 class="gh">"Up next"</h2>
-        <ul class="list">
-            {move || {
-                let q = st.queue.get();
-                if q.is_empty() {
-                    return view! { <li class="row muted">"Nothing up next."</li> }.into_any();
+                    .collect_view();
+                view! {
+                    {rows}
+                    {(more > 0).then(|| view! { <li class="row muted">{format!("and {more} more")}</li> })}
                 }
-                let n = q.len();
-                q.into_iter()
-                    .enumerate()
-                    .filter_map(|(i, item)| {
-                        let (album, _, artist, t, _) = describe(item)?;
-                        let title = t.title.clone();
-                        Some(
-                            view! {
-                                <li class="split">
-                                    <button class="row" type="button" on:click=move |_| st.play_from(i)>
-                                        <span class="rt">{t.title.clone()}<small>{artist} " · " {album}</small></span>
-                                        <span class="val">{preview::fmt_secs(t.secs)}</span>
-                                    </button>
-                                    <div class="tact">
-                                        <button
-                                            class="ib"
-                                            type="button"
-                                            aria-label=format!("Move {title} up")
-                                            disabled=i == 0
-                                            on:click=move |_| swap(i, i.wrapping_sub(1))
-                                        >
-                                            <Ic n="up"/>
-                                        </button>
-                                        <button
-                                            class="ib"
-                                            type="button"
-                                            aria-label=format!("Move {title} down")
-                                            disabled=i + 1 == n
-                                            on:click=move |_| swap(i, i + 1)
-                                        >
-                                            <Ic n="down"/>
-                                        </button>
-                                        <button
-                                            class="ib"
-                                            type="button"
-                                            aria-label=format!("Remove {title} from the queue")
-                                            on:click=move |_| st.queue.update(|q| {
-                                                if i < q.len() {
-                                                    q.remove(i);
-                                                }
-                                            })
-                                        >
-                                            <Ic n="x"/>
-                                        </button>
-                                    </div>
-                                </li>
-                            },
-                        )
-                    })
-                    .collect_view()
                     .into_any()
             }}
         </ul>
@@ -294,26 +350,18 @@ pub fn Queue() -> impl IntoView {
             aria-controls="hist-list"
             on:click=move |_| hist_open.update(|v| *v = !*v)
         >
-            <span class="grow">{move || format!("History · {}", st.history.with(Vec::len))}</span>
+            <span class="grow">{move || format!("History · {}", split().2.len())}</span>
             <span class="chev"><Ic n="chevron-right"/></span>
         </button>
         <ul class="list" id="hist-list" hidden=move || !hist_open.get()>
             {move || {
-                st.history
-                    .get()
+                split()
+                    .2
                     .into_iter()
-                    .filter_map(|item| {
-                        let (album, _, artist, t, _) = describe(item)?;
-                        Some(
-                            view! {
-                                <li>
-                                    <button class="row" type="button" on:click=move |_| st.say("Playing again")>
-                                        <span class="rt">{t.title.clone()}<small>{artist} " · " {album}</small></span>
-                                        <span class="val">{preview::fmt_secs(t.secs)}</span>
-                                    </button>
-                                </li>
-                            },
-                        )
+                    .take(MAX_ROWS)
+                    .map(|(_, t)| {
+                        let id = t.id;
+                        view! { <li>{row(t, move || play_from(id))}</li> }
                     })
                     .collect_view()
             }}
@@ -327,15 +375,19 @@ pub fn Queue() -> impl IntoView {
                     if n.is_empty() {
                         return;
                     }
-                    let mut items: Vec<(u32, u8)> = st.now.get_untracked().into_iter().collect();
-                    items.extend(st.queue.get_untracked());
-                    st.playlists.update(|v| {
-                        let id = v.iter().map(|p| p.id + 1).max().unwrap_or(0);
-                        v.push(Playlist { id, name: n, items });
-                    });
-                    name.set(String::new());
-                    saving.set(false);
-                    st.say("Playlist saved");
+                    conn.command(
+                        Command::QueueSave { name: n },
+                        Some(
+                            Callback::new(move |err: Option<String>| match err {
+                                None => {
+                                    name.set(String::new());
+                                    saving.set(false);
+                                    st.flash("Playlist saved");
+                                }
+                                Some(e) => st.flash(&e),
+                            }),
+                        ),
+                    );
                 }
             >
                 <label class="setrow col">

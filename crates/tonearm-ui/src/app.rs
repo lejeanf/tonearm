@@ -6,6 +6,10 @@ use web_sys::Storage;
 
 use std::cell::Cell;
 
+use tonearm_proto::Command;
+
+use crate::live::{self, Live};
+use crate::media;
 use crate::now_playing::{NowPlaying, STORAGE_KEY};
 use crate::preview::{self, library};
 use crate::route::{Route, Section, Tab};
@@ -27,19 +31,12 @@ const ICON_NEXT: &str = "#i-next";
 const ICON_PAUSE: &str = "#i-pause";
 const ICON_QUEUE: &str = "#i-list-music";
 
-/// Progress of the sample track, for the bar's thin line.
-fn progress(store: Store) -> String {
-    let secs = store
-        .now
-        .get()
-        .and_then(|(al, no)| Some(preview::track(library().album(al)?, no).secs))
-        .unwrap_or(0);
-    let pct = if secs == 0 {
-        0
-    } else {
-        u32::from(store.pos.get()) * 100 / u32::from(secs)
-    };
-    format!("{pct}%")
+/// Progress of the current track, for the bar's thin line.
+fn progress(live: Live) -> String {
+    let dur = live
+        .player
+        .with(|p| p.current.as_ref().and_then(|t| t.duration_ms));
+    format!("{}%", live::percent(live.elapsed_ms.get(), dur))
 }
 
 fn storage() -> Option<Storage> {
@@ -116,12 +113,38 @@ fn back_of(r: Route) -> Option<(Route, String)> {
     Some((parent, r.parent_label().to_owned()))
 }
 
+/// The thin strip above the bar when live data is not live: the player is unreachable, or the
+/// server itself is.
+fn banner_text(live: Live, conn: Conn) -> Option<&'static str> {
+    if conn.status.get() != Status::Connected {
+        // Only after the page has been connected once: the first connect is not an outage.
+        return conn
+            .server_version
+            .with(Option::is_some)
+            .then_some("Reconnecting to the server");
+    }
+    (live.ready.get() && !live.mpd_up.get()).then_some("Reconnecting to player")
+}
+
 #[component]
 pub fn App() -> impl IntoView {
     let conn = Conn::start();
+    let live = conn.live;
 
     let store = Store::new();
     provide_context(store);
+    // A refused command is said in words, once.
+    Effect::new(move |_| {
+        if let Some(msg) = conn.refused.get() {
+            store.flash(&msg);
+            conn.refused.set(None);
+        }
+    });
+    media::install(conn);
+    Effect::new(move |_| {
+        let player = live.player.get();
+        media::update(&player, live.mpd_up.get());
+    });
 
     let route = RwSignal::new(current_route());
     // The returned handle is dropped on purpose: the listener lives as long as the page.
@@ -163,16 +186,18 @@ pub fn App() -> impl IntoView {
             .and_then(|raw| NowPlaying::from_json(&raw))
             .unwrap_or_else(NowPlaying::idle),
     );
-    // Preview: the bar shows the sample current track.
+    // The bar shows the real current track. Before the first snapshot it keeps the last
+    // known text (the page painted it from `localStorage`).
     Effect::new(move |_| {
-        if let Some((title, artist)) = store.now.get().and_then(|(al, no)| {
-            let a = library().album(al)?;
-            Some((
-                preview::track(a, no).title,
-                library().artist_name(a.artist).to_owned(),
-            ))
-        }) {
-            np.set(NowPlaying { title, artist });
+        if live.ready.get() {
+            np.set(
+                live.current()
+                    .map(|t| NowPlaying {
+                        title: t.title,
+                        artist: t.artist,
+                    })
+                    .unwrap_or_else(NowPlaying::idle),
+            );
         }
     });
     Effect::new(move |_| {
@@ -205,7 +230,7 @@ pub fn App() -> impl IntoView {
                 <h1 id="page-title">{move || page_title(store, base.get())}</h1>
                 {move || {
                     let r = base.get();
-                    (r != Route::Section(Section::About))
+                    (r != Route::Section(Section::About) && r != Route::Queue)
                         .then(|| {
                             view! {
                                 <span
@@ -276,30 +301,34 @@ pub fn App() -> impl IntoView {
                         <div class="np-artist" id="np-artist">{move || np.get().artist}</div>
                     </div>
                 </a>
-                <button class="btn-ic" type="button" aria-label="Previous track" on:click=move |_| store.previous()>
+                <button class="btn-ic" type="button" aria-label="Previous track" on:click=move |_| conn.command(Command::Previous, None)>
                     <svg class="ic" aria-hidden="true"><use_ href=ICON_PREV></use_></svg>
                 </button>
                 <button
                     class="btn-ic"
                     type="button"
-                    aria-label=move || if store.playing.get() { "Pause" } else { "Play" }
-                    on:click=move |_| store.playing.update(|v| *v = !*v)
+                    aria-label=move || if live.is_playing() { "Pause" } else { "Play" }
+                    on:click=move |_| conn.command(Command::Toggle, None)
                 >
                     {move || {
-                        if store.playing.get() {
+                        if live.is_playing() {
                             view! { <svg class="ic" aria-hidden="true"><use_ href=ICON_PAUSE></use_></svg> }.into_any()
                         } else {
                             view! { <svg class="ic" aria-hidden="true"><use_ href=ICON_PLAY></use_></svg> }.into_any()
                         }
                     }}
                 </button>
-                <button class="btn-ic" type="button" aria-label="Next track" on:click=move |_| store.advance()>
+                <button class="btn-ic" type="button" aria-label="Next track" on:click=move |_| conn.command(Command::Next, None)>
                     <svg class="ic" aria-hidden="true"><use_ href=ICON_NEXT></use_></svg>
                 </button>
                 <a class="btn-ic" href=Route::Queue.href() aria-label="Queue">
                     <svg class="ic" aria-hidden="true"><use_ href=ICON_QUEUE></use_></svg>
                 </a>
-                <div class="np-progress" aria-hidden="true"><i style:--p=move || progress(store)></i></div>
+                <div class="np-progress" aria-hidden="true"><i style:--p=move || progress(live)></i></div>
+                {move || {
+                    banner_text(live, conn)
+                        .map(|text| view! { <div class="np-banner" role="status">{text}</div> })
+                }}
             </section>
             {move || {
                 (route.get() == Route::Player)
