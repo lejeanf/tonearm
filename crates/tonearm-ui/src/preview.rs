@@ -5,7 +5,6 @@
 use std::sync::OnceLock;
 
 pub struct Artist {
-    pub id: u32,
     pub name: &'static str,
 }
 
@@ -31,10 +30,7 @@ pub struct Album {
     pub id: u32,
     pub artist: u32,
     pub title: String,
-    pub year: u16,
     pub cover: CoverState,
-    pub format: &'static str,
-    pub tracks: u8,
 }
 
 pub struct Library {
@@ -100,13 +96,6 @@ const NOUN: [&str; 12] = [
     "Harbour", "Orchard", "Signals", "Weather", "Rooms", "Meadow", "Lantern", "Letters", "Tides",
     "Gardens", "Atlas", "Hours",
 ];
-const FORMATS: [&str; 4] = [
-    "FLAC · 44.1 kHz · 16-bit",
-    "FLAC · 96 kHz · 24-bit",
-    "FLAC · 48 kHz · 24-bit",
-    "MP3 · 320 kbps",
-];
-
 pub fn library() -> &'static Library {
     static LIB: OnceLock<Library> = OnceLock::new();
     LIB.get_or_init(|| {
@@ -126,24 +115,11 @@ pub fn library() -> &'static Library {
                     id: k as u32,
                     artist: i as u32,
                     title: format!("{} {}", ADJ[(k * 7 + j * 3) % 12], NOUN[(k * 5 + i) % 12]),
-                    year: 1970 + ((i * 13 + j * 17) % 50) as u16,
                     cover,
-                    format: FORMATS[if k % 7 == 0 {
-                        1
-                    } else if k % 11 == 0 {
-                        3
-                    } else {
-                        0
-                    }],
-                    tracks: 6 + ((k * 5) % 7) as u8,
                 });
             }
         }
-        let artists = ARTISTS
-            .iter()
-            .enumerate()
-            .map(|(i, name)| Artist { id: i as u32, name })
-            .collect();
+        let artists = ARTISTS.iter().map(|name| Artist { name }).collect();
         Library { artists, albums }
     })
 }
@@ -155,13 +131,6 @@ impl Library {
 
     pub fn album(&self, id: u32) -> Option<&Album> {
         self.albums.get(id as usize)
-    }
-
-    /// Oldest first, which is how the artist page lists them.
-    pub fn albums_of(&self, artist: u32) -> Vec<&Album> {
-        let mut v: Vec<&Album> = self.albums.iter().filter(|a| a.artist == artist).collect();
-        v.sort_by_key(|a| (a.year, a.id));
-        v
     }
 
     pub fn artist_name(&self, id: u32) -> &'static str {
@@ -179,15 +148,6 @@ pub fn track(album: &Album, no: u8) -> Track {
     }
 }
 
-pub fn tracks(album: &Album) -> Vec<Track> {
-    (1..=album.tracks).map(|n| track(album, n)).collect()
-}
-
-/// "3:07".
-pub fn fmt_secs(s: u16) -> String {
-    format!("{}:{:02}", s / 60, s % 60)
-}
-
 /// "1 h 12 min" / "42 min".
 pub fn fmt_total(secs: u32) -> String {
     let m = (secs + 30) / 60;
@@ -196,28 +156,6 @@ pub fn fmt_total(secs: u32) -> String {
     } else {
         format!("{m} min")
     }
-}
-
-pub const LETTERS: [char; 27] = [
-    'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S',
-    'T', 'U', 'V', 'W', 'X', 'Y', 'Z', '#',
-];
-
-/// The rail letter an artist is filed under; everything that is not a letter goes to `#`.
-pub fn letter(name: &str) -> char {
-    match name.chars().next() {
-        Some(c) if c.is_ascii_alphabetic() => c.to_ascii_uppercase(),
-        _ => '#',
-    }
-}
-
-/// First artist at or after `letter` in rail order, so tapping a dimmed letter still jumps.
-pub fn first_artist_from(lib: &Library, letter_idx: usize) -> Option<u32> {
-    let rank = |c: char| LETTERS.iter().position(|&l| l == c).unwrap_or(26);
-    lib.artists
-        .iter()
-        .find(|a| rank(letter(a.name)) >= letter_idx)
-        .map(|a| a.id)
 }
 
 /// Two initials for avatars and cover placeholders.
@@ -235,51 +173,6 @@ pub fn hue(name: &str) -> u32 {
     name.bytes()
         .fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)))
         % 360
-}
-
-pub struct Hits<'a> {
-    pub artists: Vec<&'a Artist>,
-    pub albums: Vec<&'a Album>,
-    pub tracks: Vec<(&'a Album, Track)>,
-}
-
-/// Case-insensitive substring search, at most `LIMIT` per group.
-pub fn search<'a>(lib: &'a Library, q: &str) -> Hits<'a> {
-    const LIMIT: usize = 5;
-    let q = q.trim().to_lowercase();
-    let hit = |s: &str| s.to_lowercase().contains(&q);
-    let artists = lib
-        .artists
-        .iter()
-        .filter(|a| hit(a.name))
-        .take(LIMIT)
-        .collect();
-    let albums = lib
-        .albums
-        .iter()
-        .filter(|a| hit(&a.title))
-        .take(LIMIT)
-        .collect();
-    let mut tracks = Vec::new();
-    // Tracks are only searched from two characters on: one letter matches almost everything.
-    if q.chars().count() >= 2 {
-        'outer: for al in &lib.albums {
-            for n in 1..=al.tracks {
-                let t = track(al, n);
-                if hit(&t.title) {
-                    tracks.push((al, t));
-                    if tracks.len() == LIMIT {
-                        break 'outer;
-                    }
-                }
-            }
-        }
-    }
-    Hits {
-        artists,
-        albums,
-        tracks,
-    }
 }
 
 /// (name, (album, track) pairs) for the starting playlists.
@@ -1322,35 +1215,10 @@ mod tests {
                 .enumerate()
                 .all(|(i, a)| a.id as usize == i)
         );
-        assert!(lib.artists.iter().all(|a| !lib.albums_of(a.id).is_empty()));
     }
 
     #[test]
-    fn artists_are_sorted_and_cover_most_letters() {
-        let lib = library();
-        let letters: Vec<char> = lib.artists.iter().map(|a| letter(a.name)).collect();
-        assert!(letters.contains(&'#'));
-        let missing = LETTERS.iter().filter(|l| !letters.contains(l)).count();
-        assert!(
-            (3..=9).contains(&missing),
-            "some, not all, letters are empty"
-        );
-    }
-
-    #[test]
-    fn albums_are_listed_oldest_first() {
-        let lib = library();
-        for a in &lib.artists {
-            let years: Vec<u16> = lib.albums_of(a.id).iter().map(|x| x.year).collect();
-            assert!(years.windows(2).all(|w| w[0] <= w[1]));
-        }
-    }
-
-    #[test]
-    fn letters_and_initials() {
-        assert_eq!(letter("Blue Cairn"), 'B');
-        assert_eq!(letter("3 Fathoms"), '#');
-        assert_eq!(letter(""), '#');
+    fn initials_and_hues() {
         assert_eq!(initials("Blue Cairn"), "BC");
         assert_eq!(initials("Cedar & Salt"), "CS");
         assert_eq!(initials("Osier"), "O");
@@ -1358,32 +1226,7 @@ mod tests {
     }
 
     #[test]
-    fn a_dimmed_letter_jumps_to_the_next_artist() {
-        let lib = library();
-        // No artist starts with X, Y or Z in the sample set: X jumps on to `#`.
-        let x = LETTERS.iter().position(|&l| l == 'X').unwrap_or(0);
-        assert_eq!(first_artist_from(lib, x), Some(39));
-        assert_eq!(first_artist_from(lib, 0), Some(0));
-    }
-
-    #[test]
-    fn search_is_case_insensitive_and_limited() {
-        let lib = library();
-        let h = search(lib, "BLUE");
-        assert!(h.artists.iter().any(|a| a.name == "Blue Cairn"));
-        let all = search(lib, "a");
-        assert!(all.artists.len() <= 5 && all.albums.len() <= 5);
-        assert!(
-            all.tracks.is_empty(),
-            "one character does not search tracks"
-        );
-        assert!(!search(lib, "harbour").tracks.is_empty());
-        assert!(search(lib, "zzzzqq").artists.is_empty());
-    }
-
-    #[test]
     fn durations_are_formatted() {
-        assert_eq!(fmt_secs(187), "3:07");
         assert_eq!(fmt_total(72 * 60), "1 h 12 min");
         assert_eq!(fmt_total(42 * 60 + 20), "42 min");
     }
@@ -1394,8 +1237,7 @@ mod tests {
         for (_, items) in playlist_seeds() {
             assert!(playlist_secs(&items) > 0);
             for (al, n) in items {
-                let a = lib.album(al).map(|a| a.tracks);
-                assert!(a.is_some_and(|t| n <= t));
+                assert!(lib.album(al).is_some() && (1..=6).contains(&n));
             }
         }
     }

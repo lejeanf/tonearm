@@ -21,7 +21,8 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 use tonearm_proto::library::{
-    AlbumTracks, CoverFlag, IndexAlbum, IndexArtist, LibTrack, LibraryIndex, fold, sort_key,
+    AlbumTracks, CoverFlag, IndexAlbum, IndexArtist, LibTrack, LibraryIndex, bucket, fold,
+    letter_rank, sort_key,
 };
 
 /// Bumped when the snapshot's shape or the grouping rules change: an older snapshot is
@@ -429,8 +430,16 @@ impl Index {
             })
             .collect();
 
-        // 5. Order: artists A-Z, albums by artist then year then title.
-        artists.sort_by(|a, b| (&a.sort, &a.name, a.id).cmp(&(&b.sort, &b.name, b.id)));
+        // 5. Order: artists in rail order (A-Z, then `#` for names that do not start with a
+        // letter), albums by artist then year then title.
+        artists.sort_by_cached_key(|a| {
+            (
+                letter_rank(bucket(&a.sort)),
+                a.sort.clone(),
+                a.name.clone(),
+                a.id,
+            )
+        });
         let rank: HashMap<u32, usize> =
             artists.iter().enumerate().map(|(i, a)| (a.id, i)).collect();
         albums.sort_by_cached_key(|a| {
@@ -743,12 +752,13 @@ mod tests {
             0,
         );
         let names: Vec<&str> = idx.artists.iter().map(|a| a.name.as_str()).collect();
-        assert_eq!(names, ["10cc", "The Beatles", "Björk", "David Bowie"]);
-        assert_eq!(idx.artists[2].albums.len(), 2);
+        // Rail order: names that do not start with a letter come last, under `#`.
+        assert_eq!(names, ["The Beatles", "Björk", "David Bowie", "10cc"]);
+        assert_eq!(idx.artists[1].albums.len(), 2);
         let copy = idx.browser_copy(|_| (CoverFlag::Unchecked, String::new()));
-        assert_eq!(copy.artists[1].sort, "beatles");
+        assert_eq!(copy.artists[0].sort, "beatles");
         assert_eq!(
-            copy.artists[0].sort, "",
+            copy.artists[3].sort, "",
             "same as the folded name: left out"
         );
     }
