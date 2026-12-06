@@ -8,6 +8,18 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Changed
+- New look: dark neutral greys with a warm yellow accent matching the app icon (replaces the
+  blue), used only for the current tab, the main button, progress and the playing state.
+  Status colours stay apart from it: green connected, orange warnings, red errors. Text and
+  button colours meet WCAG AA contrast.
+- Leaner, Apple Music-style layout: flat lists with hairline separators and no avatar
+  circles, large bold section titles, square artwork, a smaller header, 52 px rows (44 px
+  touch targets kept), fewer borders and one radius scale. Album, artist and playlist
+  buttons always sit in one row. The desktop rail marks the current tab with a tint.
+- The bin on the Radios list is grey; the first tap turns it red, the second removes the
+  station.
+
 ## [0.1.2] - 2026-12-06
 
 ### Changed
