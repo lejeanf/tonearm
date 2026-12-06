@@ -8,6 +8,9 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Fixed
+- The app icon and favicon are centred: the record and arm leaned to the left.
+
 ## [0.1.3] - 2026-12-06
 
 ### Changed
