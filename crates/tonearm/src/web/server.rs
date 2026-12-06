@@ -42,6 +42,8 @@ use super::cidr::Cidr;
 use super::ws::WsSlots;
 use crate::assets::{self, AssetSet};
 use crate::config::Config;
+use crate::room::Room;
+use crate::settings::{Settings, Values};
 
 /// Time a client has to send a request's headers (also how long an idle keep-alive connection
 /// stays open).
@@ -76,6 +78,10 @@ pub struct WebConfig {
     pub admin_token: Option<super::admin::AdminToken>,
     /// Where `radios.json` lives; `None` keeps the favourites in memory only (tests).
     pub state_dir: Option<std::path::PathBuf>,
+    /// The player engine (M1); `None` in tests that do not need one.
+    pub player: Option<crate::engine::Handle>,
+    /// Settings changed from the interface (and the room link that follows them).
+    pub settings: Arc<Settings>,
 }
 
 impl Default for WebConfig {
@@ -89,6 +95,8 @@ impl Default for WebConfig {
             hostname: String::new(),
             admin_token: None,
             state_dir: None,
+            player: None,
+            settings: Settings::in_memory(Values::new()),
         }
     }
 }
@@ -98,6 +106,7 @@ impl WebConfig {
     pub fn from_config(
         cfg: &Config,
         admin_token: Option<super::admin::AdminToken>,
+        settings: Arc<Settings>,
     ) -> anyhow::Result<Self> {
         Ok(Self {
             trust_forwarded_headers: cfg.web.trust_forwarded_headers,
@@ -108,6 +117,8 @@ impl WebConfig {
             hostname: cfg.web.hostname.clone(),
             admin_token,
             state_dir: Some(cfg.storage.state_dir.clone()),
+            player: None,
+            settings,
         })
     }
 
@@ -127,12 +138,15 @@ pub(super) struct AppState {
     pub(super) ws_slots: Arc<WsSlots>,
     pub(super) pair_failures: Arc<super::admin::FailureLog>,
     pub(super) radios: Arc<crate::radio::RadioStore>,
+    pub(super) room: Room,
 }
 
-/// Build the router (HTTP + WebSocket).
+/// Build the router (HTTP + WebSocket). Starts the room link, so it needs a Tokio runtime.
 pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
     let radios = crate::radio::RadioStore::open(cfg.state_dir.as_deref());
+    let room = Room::start(cfg.settings.clone());
     let state = AppState {
+        room,
         cfg: Arc::new(cfg),
         assets,
         started: tokio::time::Instant::now(),
@@ -293,10 +307,18 @@ fn is_websocket_upgrade(method: &Method, path: &str, headers: &HeaderMap) -> boo
 }
 
 async fn health(State(app): State<AppState>) -> Json<Health> {
+    let mpd_connected = app.cfg.player.as_ref().map(|p| p.mpd_connected());
     Json(Health {
-        status: HealthStatus::Ok,
+        // MPD being away is a degraded state, not a failure: the interface still works and
+        // the updater reads this field to decide about a rollback.
+        status: if mpd_connected == Some(false) {
+            HealthStatus::Degraded
+        } else {
+            HealthStatus::Ok
+        },
         version: env!("CARGO_PKG_VERSION").to_owned(),
         uptime_s: app.started.elapsed().as_secs(),
+        mpd_connected,
     })
 }
 

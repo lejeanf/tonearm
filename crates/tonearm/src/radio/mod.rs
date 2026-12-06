@@ -23,8 +23,8 @@ pub fn handle(cmd: &Command, store: &RadioStore) -> Option<Result<(), String>> {
         Command::RadioRemove { id } => store.remove(*id),
         Command::RadioPlay { id } => match store.get(*id) {
             None => Err(RadioError::NotFound),
-            // TODO(M1): hand the station's stream URLs to the player (MPD `add` + `play`) once
-            // the MPD client exists. Until then the interface gets this message.
+            // Playing is done by the WebSocket session through the engine (`play_station` in
+            // web/ws.rs); this fallback only answers callers that have no player.
             Some(_) => return Some(Err("the player is not available yet".to_owned())),
         },
         _ => return None,

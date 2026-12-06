@@ -55,6 +55,14 @@ async fn ws_sends_welcome_then_acknowledges_pings() -> TestResult {
     let radios = next_json(&mut ws).await?;
     assert_eq!(radios["type"], "radios");
     assert_eq!(radios["stations"], serde_json::json!([]));
+    // The room and the settings follow the greeting (no room is configured here).
+    let room = next_json(&mut ws).await?;
+    assert_eq!(room["type"], "room");
+    assert_eq!(room["configured"], false);
+    assert_eq!(room["connected"], false);
+    let settings = next_json(&mut ws).await?;
+    assert_eq!(settings["type"], "settings");
+    assert_eq!(settings["values"]["room.cuemix_url"], "");
 
     ws.send(Message::text(
         r#"{"type":"command","id":7,"cmd":{"cmd":"ping"}}"#,

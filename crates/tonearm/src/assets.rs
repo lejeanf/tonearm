@@ -158,6 +158,7 @@ pub fn content_type(path: &str) -> &'static str {
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
         "webp" => "image/webp",
+        "wav" => "audio/wav",
         "ico" => "image/x-icon",
         "woff2" => "font/woff2",
         "txt" => "text/plain; charset=utf-8",
@@ -302,6 +303,7 @@ mod tests {
             content_type("manifest.webmanifest"),
             "application/manifest+json"
         );
+        assert_eq!(content_type("silence.wav"), "audio/wav");
         assert_eq!(content_type("x"), "application/octet-stream");
         assert_eq!(content_type("dir.d/x"), "application/octet-stream");
     }
