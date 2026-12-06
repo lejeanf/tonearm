@@ -11,6 +11,8 @@
 //                 Activity log have something to talk to. Without it the server runs with no
 //                 MPD (the "reconnecting to player" banner shows) and the tests that need a
 //                 player skip themselves (hasPlayer is false).
+//   TONEARM_LIBRARY  optional: the fake MPD's library, `scale` (default: 3,000 albums and
+//                 40,000 tracks, the size the budgets are set for), `demo` or `ALBUMSxTRACKS`.
 //   E2E_CUEMIX_URL  optional: a running cuemix-web (http://host:port) the server connects to
 //                 (room.spec.ts runs its live tests only when it is set).
 //   TONEARM_DIST  used when TONEARM_BIN is not set: serve this built interface
@@ -85,7 +87,7 @@ export async function startServer() {
   let mpd = null;
   const startMpd = () => {
     if (!fake) return;
-    const args = ["--socket", sock, "--preload", "8"];
+    const args = ["--socket", sock, "--preload", "8", "--library", process.env.TONEARM_LIBRARY ?? "scale"];
     mpd = wsl ? spawn("wsl", ["-d", wsl, "--", fake, ...args], { stdio: "inherit" }) : spawn(fake, args, { stdio: "inherit" });
   };
   const stopMpd = async () => {

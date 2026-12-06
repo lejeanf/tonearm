@@ -3,6 +3,7 @@
 
 mod app;
 mod keys;
+mod library;
 mod live;
 mod media;
 mod now_playing;

@@ -81,6 +81,45 @@ down, why.
   used to probe the network. Level and power writes are coalesced per channel (at most four
   writes in flight), and a power change always follows the level writes of its channel.
 
+## Library
+
+The `library` module reads MPD's database into an index held in server memory; nothing in
+the interface waits for MPD to answer a browsing question.
+
+- **Reading:** on its own connection, in windows of 1,000 songs
+  (`find "(modified-since '0')" window A:B`, MPD 0.21 or later), because one `listallinfo`
+  of a large library overflows MPD's output buffer. `stats` is read before and after; if
+  MPD's database changed in between, the read starts again. The build runs off the player's
+  connections, so playback and the queue never wait for it.
+- **Grouping:** an album is the MusicBrainz album id when there is one, else the album tag in
+  one folder; disc folders (`CD1`, `Disc 2`) count as their parent. The album artist is the
+  most common `AlbumArtist`, else the `Artist` when every track agrees, else
+  "Various Artists" (a compilation). Artist spellings that differ only in case or accents
+  are one artist. Sort names drop a leading "The" and honour `ArtistSort`/`AlbumArtistSort`.
+- **Ids** are 32-bit hashes of the MusicBrainz id or of the folded artist and title, so they
+  stay the same across rebuilds and restarts (deep links keep working).
+- **Rebuilds:** on MPD's `database` idle event and on **Rescan** (`LibraryRescan`, which
+  sends `update` to MPD; it needs a paired device when the admin token is on). A gzip JSON
+  snapshot in the state directory (`library.json.gz`) is used at start when MPD's
+  `db_update` still matches, so a restart does not read the whole database again.
+- **Browser copy:** the artists and albums (no tracks), as gzip JSON, named by a hash of its
+  content. `ServerMsg::Library` announces the hash, the counts, whether a scan is running
+  and the cover counts; the interface fetches `GET /api/library/index/{hash}` once (served
+  immutable, so the HTTP cache keeps it across visits) and does A-Z and artist and album
+  search in memory. An album's tracks (`/api/library/album/{id}`) and track search
+  (`/api/library/search?q=`) come from the server.
+- **Playing:** `LibraryPlay` (an artist, album or track, in order or shuffled, optionally from
+  one track) and `LibraryQueue` (append, or play next) turn into one MPD command list of
+  `clear`/`add`/`play`. Only paths that are in the index are ever sent, at most 5,000.
+- **Covers:** after each build a background pass looks for every album's picture: a
+  `cover`/`folder`/`front` image in the album folder (when the music root is readable), then
+  MPD `albumart`, then the embedded picture (`readpicture`). The server decodes it with size
+  limits and writes square JPEG thumbnails (96 and 360 px) to `<state>/thumbs/`, named by a
+  hash of the source picture; they are served from `/api/cover/{album}/{size}/{v}` (same
+  origin, immutable, `nosniff`), so the page's `img-src 'self' data:` is unchanged. Each
+  album carries a flag: unchecked, ok, low-res (short side under 500 px) or missing; an
+  album with no picture shows its initials.
+
 ### Settings store
 
 `settings.json` in the state directory holds the settings changed from the interface: a flat
@@ -164,6 +203,12 @@ Summary; the policy is in [SECURITY.md](../SECURITY.md).
   `/api/radio/logo/{id}` (`nosniff`, long cache keyed by `?v=`), so the page's
   `img-src 'self' data:` never needs a third party. This is the only HTTPS the binary speaks
   (rustls with `ring`, root list compiled in).
+- **Library reads over HTTP** (`/api/library/index/{hash}`, `/api/library/album/{id}`,
+  `/api/library/search`, `/api/cover/{album}/{size}/{v}`) sit behind the same host and
+  origin checks. They only read the in-memory index and the thumbnail cache: an unknown
+  hash, id or picture version is a 404, the query is capped at 100 characters and 30 hits,
+  thumbnail names are checked as hex before any file is opened, and nothing from a request
+  reaches MPD. Playing goes through the WebSocket commands, which send only indexed paths.
 - **systemd sandbox:** no capabilities, no devices (MPD owns the sound card), a syscall
   filter, restricted address families, no writable-and-executable memory.
   See `deploy/tonearm.service`.

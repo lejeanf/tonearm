@@ -45,8 +45,6 @@ pub struct Store {
     pub fixed: RwSignal<Vec<u32>>,
     /// Music root folder, last scan text and whether a (fake) scan is running.
     pub root: RwSignal<String>,
-    pub last_scan: RwSignal<String>,
-    pub scanning: RwSignal<bool>,
     pub toast: RwSignal<Option<String>>,
     /// When set, the toast offers an Undo button that runs this.
     pub toast_undo: RwSignal<Option<Callback<()>>>,
@@ -74,27 +72,9 @@ impl Store {
             jobs: RwSignal::new(Vec::new()),
             fixed: RwSignal::new(Vec::new()),
             root: RwSignal::new("/srv/music".to_owned()),
-            last_scan: RwSignal::new("Today 07:12 \u{b7} 14 s".to_owned()),
-            scanning: RwSignal::new(false),
             toast: RwSignal::new(None),
             toast_undo: RwSignal::new(None),
         }
-    }
-
-    /// Fake scan: about two seconds, then the "last scan" text updates.
-    pub fn rescan(&self) {
-        if self.scanning.get_untracked() {
-            return;
-        }
-        self.scanning.set(true);
-        let (scanning, last) = (self.scanning, self.last_scan);
-        set_timeout(
-            move || {
-                scanning.set(false);
-                last.set("Just now \u{b7} 2 s".to_owned());
-            },
-            Duration::from_secs(2),
-        );
     }
 
     /// Cover state of an album, taking covers chosen this session into account.
@@ -230,8 +210,19 @@ pub fn CoverArt(
     /// loaded, and stay if it never does.
     #[prop(optional, into)]
     logo: String,
+    /// The picture is an album cover: it fills the square (a logo sits on a light card).
+    #[prop(optional)]
+    fill: bool,
+    /// A cover that is missing still shows the initials (library pages), not the dashed placeholder.
+    #[prop(optional)]
+    initials: bool,
 ) -> impl IntoView {
-    let class = if small { "cv sm" } else { "cv" };
+    let class = match (small, fill) {
+        (true, true) => "cv sm fill",
+        (true, false) => "cv sm",
+        (false, true) => "cv fill",
+        (false, false) => "cv",
+    };
     let loaded = RwSignal::new(false);
     let tag = match state {
         CoverState::LowRes => Some("Low-res"),
@@ -240,7 +231,7 @@ pub fn CoverArt(
     }
     .filter(|_| badge);
     let badge = tag.map(|t| view! { <span class="badge">{t}</span> });
-    if state.has_image() {
+    if state.has_image() || initials {
         let h = preview::hue(&title);
         let bg = format!(
             "linear-gradient(135deg,hsl({h} 40% 30%),hsl({} 45% 16%))",
@@ -314,11 +305,11 @@ pub fn cover_fix(
 
 /// Initials on a colour derived from the name.
 #[component]
-pub fn Avatar(name: &'static str, #[prop(optional)] big: bool) -> impl IntoView {
-    let bg = format!("hsl({} 35% 28%)", preview::hue(name));
+pub fn Avatar(#[prop(into)] name: String, #[prop(optional)] big: bool) -> impl IntoView {
+    let bg = format!("hsl({} 35% 28%)", preview::hue(&name));
     view! {
         <span class=if big { "av big" } else { "av" } style:background=bg aria-hidden="true">
-            {preview::initials(name)}
+            {preview::initials(&name)}
         </span>
     }
 }
