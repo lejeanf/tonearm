@@ -10,8 +10,10 @@
   "interactiveRepeatMs": 500,
   "interactiveFirstMs": 1200,
   "tapToViewMs": 50,
+  "libraryReadyMs": 600,
+  "libraryReadyMsNote": "Repeat visit, CI profile: from navigation start until the browser copy of the scale library (3,000 albums) is parsed and in memory (mark ta:library). 360 ms measured at M2.",
   "maxCls": 0.01,
-  "wasmBrotliBytes": 410000,
-  "wasmBrotliBytesNote": "Temporary: the design preview bundles every screen (337 KB measured + 15%), raised to 410 KB when the player, room and radio code landed (396 KB measured). The M0 target 121532 (wasmBrotliBytesTarget) comes back once rarely used screens are lazy chunks (M3).",
+  "wasmBrotliBytes": 477100,
+  "wasmBrotliBytesNote": "Temporary until the M3 lazy split: the design preview bundles every screen (337 KB measured + 15%), raised to 410 KB when the player, room and radio code landed (396 KB measured), and to 460 KB when the M2 library and the M7 cover finder landed together (446.7 KB measured + 3%), and to 477.1 KB with the updater page (463.2 KB measured + 3%). The M0 target 121532 (wasmBrotliBytesTarget) comes back once rarely used screens are lazy chunks (M3).",
   "wasmBrotliBytesTarget": 121532
 }

@@ -50,9 +50,16 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 webpki-roots = "1"
 # The updater: minisign signature checks (pure Rust, no dependencies of its own).
 minisign-verify = "0.2"
+# The library: the index snapshot and its browser copy are gzipped (pure Rust, miniz_oxide).
+flate2 = "1"
+# Album thumbnails, and the cover finder's candidates and uploads: decode JPEG, PNG and WebP,
+# re-encode as JPEG (pure Rust decoders, no rayon).
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 
+# The cover writer opens album folders without following a last-component symlink and checks
+# where the open folder really is (O_NOFOLLOW, O_DIRECTORY): already in the tree through tokio.
+# The updater's root helper reads its request and staged files with O_NOFOLLOW / O_NONBLOCK.
 [target.'cfg(unix)'.dependencies]
-# O_NOFOLLOW / O_NONBLOCK for the root installer helper's reads.
 libc = "0.2"
 
 [build-dependencies]
@@ -65,4 +72,3 @@ base64 = "0.23"
 [dev-dependencies]
 tokio = { version = "1.38", features = ["test-util"] }
 brotli = "9"
-flate2 = "1"

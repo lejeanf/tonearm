@@ -1,0 +1,1 @@
+ACK [2@0] {seekcur} Bad song index

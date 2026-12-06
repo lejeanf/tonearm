@@ -21,7 +21,7 @@ use super::{
     HelperStatus, MAX_BINARY_BYTES, MAX_SUMS_BYTES, REQUEST_FILE, Request, STAGED_DIR, STATUS_FILE,
     now_s, read_limited, staged_names, write_atomic,
 };
-use crate::net;
+use crate::net::http as net;
 
 /// The helper's own directory: the kept binary and its version (root only).
 pub const KEEP_DIR: &str = "/var/lib/tonearm-update";

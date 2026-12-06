@@ -1,15 +1,28 @@
-//! Music tab: search, the Artists / Playlists / Requests segments, and the artist,
-//! album and playlist pages. Everything reads the sample data in `preview`.
+//! Music tab: search, the Artists / Playlists / Requests segments, and the artist, album and
+//! playlist pages. Artists, albums, tracks and search read the real library ([`crate::library`]);
+//! playlists and requests still show sample data (`preview`) until their milestones.
+
+use std::time::Duration;
 
 use leptos::prelude::*;
+use tonearm_proto::Command;
+use tonearm_proto::library::{
+    CoverFlag, IndexAlbum, IndexArtist, LibItem, LibTrack, THUMB_LARGE, THUMB_SMALL, TrackHit,
+};
 use wasm_bindgen::JsCast;
 use web_sys::{HtmlElement, PointerEvent};
 
-use super::covers::FinderSheet;
 use super::requests::Requests;
-use crate::preview::{self, CoverState, library};
+use crate::library::{self, Catalog, RAIL, cover_url, fmt_ms, fmt_total, lib};
+use crate::preview::{self, CoverState};
 use crate::route::Route;
-use crate::ui::{Avatar, CoverArt, Ic, Playlist, Sheet, cover_fix, go, store};
+use crate::ui::{Avatar, CoverArt, Ic, Playlist, Sheet, Store, go, store};
+use crate::ws::Conn;
+
+/// Artist rows drawn at once; the rest follow a moment later, so the tab shows at once.
+const FIRST_ROWS: usize = 40;
+/// Artists and albums shown per group in search results.
+const HITS: usize = 5;
 
 /// The three pages behind the segmented control share this frame: one search field
 /// (first, so it never moves) and the segments. The field's meaning follows the segment.
@@ -60,8 +73,17 @@ pub fn Home(route: RwSignal<Route>) -> impl IntoView {
         {move || match route.get() {
             Route::Playlists => view! { <Playlists/> }.into_any(),
             Route::Requests => view! { <Requests/> }.into_any(),
-            _ if searching.get() => view! { <SearchResults/> }.into_any(),
-            _ => view! { <Artists/> }.into_any(),
+            // The artist list stays mounted (hidden) while searching: tearing down and
+            // redrawing a thousand rows would cost more than the search itself.
+            _ => {
+                view! {
+                    <div hidden=move || searching.get()>
+                        <Artists/>
+                    </div>
+                    {move || searching.get().then(|| view! { <SearchResults/> })}
+                }
+                    .into_any()
+            }
         }}
     }
 }
@@ -74,107 +96,197 @@ fn seg_index(r: Route) -> usize {
     }
 }
 
+// ---------------------------------------------------------------- shared pieces
+
+/// How a cover flag is drawn: an unchecked or missing cover shows the initials.
+fn cover_state(flag: CoverFlag) -> CoverState {
+    match flag {
+        CoverFlag::Missing => CoverState::Missing,
+        CoverFlag::LowRes => CoverState::LowRes,
+        CoverFlag::Ok | CoverFlag::Unchecked => CoverState::Ok,
+    }
+}
+
+/// An album's cover: the server's thumbnail over its initials.
+fn album_cover(al: &IndexAlbum, small: bool, badge: bool) -> impl IntoView + use<> {
+    let size = if small { THUMB_SMALL } else { THUMB_LARGE };
+    view! {
+        <CoverArt
+            title=al.title.clone()
+            state=cover_state(al.cover)
+            logo=cover_url(al, size)
+            small=small
+            badge=badge
+            fill=true
+            initials=true
+        />
+    }
+}
+
+/// Send a library command; `ok` is said when it worked (empty: nothing to say).
+fn run(conn: Conn, st: Store, cmd: Command, ok: &'static str) {
+    conn.send(cmd, move |r| match r {
+        Ok(()) if !ok.is_empty() => st.flash(ok),
+        Ok(()) => {}
+        Err(e) => st.tell(&e),
+    });
+}
+
+fn play(conn: Conn, st: Store, item: LibItem, shuffle: bool, from: Option<String>) {
+    run(
+        conn,
+        st,
+        Command::LibraryPlay {
+            item,
+            shuffle,
+            from,
+        },
+        "",
+    );
+}
+
+fn enqueue(conn: Conn, st: Store, item: LibItem, next: bool) {
+    let ok = if next { "Plays next" } else { "Added to queue" };
+    run(conn, st, Command::LibraryQueue { item, next }, ok);
+}
+
+/// A small icon button: 34 x 44 px hit area, tooltip and accessible name.
+pub fn ib(icon: &'static str, label: String, on: impl Fn() + 'static) -> impl IntoView {
+    view! {
+        <button class="ib" type="button" aria-label=label.clone() title=label on:click=move |_| on()>
+            <Ic n=icon/>
+        </button>
+    }
+}
+
+/// Play next / Add to queue, inline on a track row.
+fn track_actions(conn: Conn, st: Store, t: &LibTrack) -> impl IntoView + use<> {
+    let (u1, u2) = (t.uri.clone(), t.uri.clone());
+    view! {
+        <div class="tact">
+            {ib("next", format!("Play {} next", t.title), move || {
+                enqueue(conn, st, LibItem::Track { uri: u1.clone() }, true)
+            })}
+            {ib("plus", format!("Add {} to queue", t.title), move || {
+                enqueue(conn, st, LibItem::Track { uri: u2.clone() }, false)
+            })}
+        </div>
+    }
+}
+
+/// While the library is not there yet (or is empty, or could not be read).
+fn waiting(conn: Conn) -> impl IntoView {
+    move || {
+        let text = conn.library.with(|l| match l {
+            Some(l) if l.error.is_some() && l.hash.is_empty() => {
+                l.error.clone().unwrap_or_default()
+            }
+            Some(l) if !l.hash.is_empty() && l.albums == 0 => {
+                "Your library is empty. Add music to the music folder, then rescan it in Settings \u{203a} Library.".to_owned()
+            }
+            Some(l) if l.hash.is_empty() && l.scanning => "Reading your library\u{2026}".to_owned(),
+            _ => "Loading your library\u{2026}".to_owned(),
+        });
+        view! { <p class="muted pad" role="status">{text}</p> }
+    }
+}
+
 // ---------------------------------------------------------------- search
 
 #[component]
 fn SearchResults() -> impl IntoView {
     let st = store();
-    let lib = library();
-    let picker = RwSignal::new(false);
-    view! {
-        <PlaylistPicker open=picker/>
-        {move || {
-            let q = st.search.get();
-            let hits = preview::search(lib, &q);
-            let pl: Vec<Playlist> = st
-                .playlists
-                .with(|v| {
-                    v.iter().filter(|p| p.name.to_lowercase().contains(&q.trim().to_lowercase())).cloned().collect()
+    let conn = expect_context::<Conn>();
+    let lib = lib();
+    // Track hits come from the server, a moment after typing stops: (query, hits).
+    let tracks = RwSignal::new((String::new(), Vec::<TrackHit>::new()));
+    Effect::new(move |_| {
+        let q = st.search.get().trim().to_owned();
+        if q.chars().count() < 2 {
+            tracks.set((q, Vec::new()));
+            return;
+        }
+        set_timeout(
+            move || {
+                if st.search.get_untracked().trim() != q {
+                    return;
+                }
+                leptos::task::spawn_local(async move {
+                    let hits = library::search_tracks(&q)
+                        .await
+                        .map(|h| h.hits)
+                        .unwrap_or_default();
+                    if st.search.get_untracked().trim() == q {
+                        tracks.set((q, hits));
+                    }
                 });
-            let none = hits.artists.is_empty() && hits.albums.is_empty() && hits.tracks.is_empty() && pl.is_empty();
+            },
+            Duration::from_millis(150),
+        );
+    });
+    view! {
+        {move || {
+            let Some(c) = lib.catalog.get() else {
+                return waiting(conn).into_any();
+            };
+            let q = st.search.get();
+            let (artists, albums) = c.search(&q, HITS);
+            let artists: Vec<IndexArtist> = artists.into_iter().cloned().collect();
+            let albums: Vec<IndexAlbum> = albums.into_iter().cloned().collect();
+            let c2 = c.clone();
             view! {
-                {(!hits.artists.is_empty())
-                    .then(move || {
+                {(!artists.is_empty())
+                    .then(|| {
                         view! {
                             <section aria-labelledby="h-sa">
                                 <h2 class="gh" id="h-sa">"Artists"</h2>
-                                <ul class="list">
-                                    {hits
-                                        .artists
-                                        .iter()
-                                        .map(|a| artist_row(a.id, a.name))
-                                        .collect_view()}
-                                </ul>
+                                <ul class="list">{artists.iter().map(artist_row).collect_view()}</ul>
                             </section>
                         }
                     })}
-                {(!hits.albums.is_empty())
-                    .then(move || {
+                {(!albums.is_empty())
+                    .then(|| {
                         view! {
                             <section aria-labelledby="h-sb">
                                 <h2 class="gh" id="h-sb">"Albums"</h2>
                                 <ul class="list">
-                                    {hits
-                                        .albums
-                                        .iter()
-                                        .map(|al| album_row(al.id, &al.title, al.artist, al.cover))
-                                        .collect_view()}
+                                    {albums.iter().map(|al| album_row(&c, al)).collect_view()}
                                 </ul>
                             </section>
                         }
                     })}
-                {(!hits.tracks.is_empty())
-                    .then(move || {
-                        view! {
-                            <section aria-labelledby="h-st">
-                                <h2 class="gh" id="h-st">"Tracks"</h2>
-                                <ul class="list">
-                                    {hits
-                                        .tracks
-                                        .iter()
-                                        .map(|(al, t)| {
-                                            view! {
-                                                <li class="split">
-                                                    <a class="row" href=Route::Album(al.id).href()>
-                                                        <CoverArt title=al.title.clone() state=al.cover small=true/>
-                                                        <span class="rt">
-                                                            {t.title.clone()}
-                                                            <small>
-                                                                {lib.artist_name(al.artist)} " · " {al.title.clone()}
-                                                            </small>
-                                                        </span>
-                                                    </a>
-                                                    {track_actions(&t.title, picker, false)}
-                                                </li>
-                                            }
-                                        })
-                                        .collect_view()}
-                                </ul>
-                            </section>
-                        }
-                    })}
-                {(!pl.is_empty())
-                    .then(move || {
-                        view! {
-                            <section aria-labelledby="h-sp">
-                                <h2 class="gh" id="h-sp">"Playlists"</h2>
-                                <ul class="list">
-                                    {pl.iter().map(playlist_row).collect_view()}
-                                </ul>
-                            </section>
-                        }
-                    })}
-                {none.then(|| view! { <p class="muted pad">"Nothing in your library matches."</p> })}
+                {move || {
+                    let (tq, hits) = tracks.get();
+                    let current = tq == st.search.get().trim();
+                    let none = artists.is_empty() && albums.is_empty() && current && hits.is_empty();
+                    let rows = hits
+                        .iter()
+                        .filter_map(|h| {
+                            let al = c2.album(h.album)?;
+                            Some(track_hit_row(conn, st, &c2, al, &h.track))
+                        })
+                        .collect_view();
+                    view! {
+                        {(!hits.is_empty())
+                            .then(|| {
+                                view! {
+                                    <section aria-labelledby="h-st">
+                                        <h2 class="gh" id="h-st">"Tracks"</h2>
+                                        <ul class="list">{rows}</ul>
+                                    </section>
+                                }
+                            })}
+                        {none.then(|| view! { <p class="muted pad">"Nothing in your library matches."</p> })}
+                    }
+                }}
             }
+            .into_any()
         }}
         <ul class="list gap">
             <li>
-                <a
-                    class="row"
-                    href=Route::Requests.href()
-                >
+                <a class="row" href=Route::Requests.href()>
                     <span class="ico"><Ic n="download"/></span>
-                    <span class="rt">"Not in your library? Request it →"</span>
+                    <span class="rt">"Not in your library? Request it \u{2192}"</span>
                     <Ic n="chevron-right"/>
                 </a>
             </li>
@@ -182,15 +294,43 @@ fn SearchResults() -> impl IntoView {
     }
 }
 
-fn artist_row(id: u32, name: &'static str) -> impl IntoView {
-    let albums = library().albums_of(id).len();
+fn track_hit_row(
+    conn: Conn,
+    st: Store,
+    c: &Catalog,
+    al: &IndexAlbum,
+    t: &LibTrack,
+) -> impl IntoView + use<> {
+    let (album, uri) = (al.id, t.uri.clone());
+    let by = if t.artist.is_empty() {
+        c.artist_name(al.artist).to_owned()
+    } else {
+        t.artist.clone()
+    };
+    view! {
+        <li class="split">
+            <button
+                class="row"
+                type="button"
+                on:click=move |_| play(conn, st, LibItem::Album { id: album }, false, Some(uri.clone()))
+            >
+                {album_cover(al, true, false)}
+                <span class="rt">{t.title.clone()}<small>{by} " \u{b7} " {al.title.clone()}</small></span>
+            </button>
+            {track_actions(conn, st, t)}
+        </li>
+    }
+}
+
+fn artist_row(a: &IndexArtist) -> impl IntoView + use<> {
+    let n = a.albums.len();
     view! {
         <li>
-            <a class="row" id=format!("ar-{id}") href=Route::Artist(id).href()>
-                <Avatar name=name/>
+            <a class="row" id=format!("ar-{}", a.id) href=Route::Artist(a.id).href()>
+                <Avatar name=a.name.clone()/>
                 <span class="rt">
-                    {name}
-                    <small>{albums} {if albums == 1 { " album" } else { " albums" }}</small>
+                    {a.name.clone()}
+                    <small>{n} {if n == 1 { " album" } else { " albums" }}</small>
                 </span>
                 <Ic n="chevron-right"/>
             </a>
@@ -198,12 +338,12 @@ fn artist_row(id: u32, name: &'static str) -> impl IntoView {
     }
 }
 
-fn album_row(id: u32, title: &str, artist: u32, cover: CoverState) -> impl IntoView + use<> {
+fn album_row(c: &Catalog, al: &IndexAlbum) -> impl IntoView + use<> {
     view! {
         <li>
-            <a class="row" href=Route::Album(id).href()>
-                <CoverArt title=title.to_owned() state=cover small=true/>
-                <span class="rt">{title.to_owned()}<small>{library().artist_name(artist)}</small></span>
+            <a class="row" href=Route::Album(al.id).href()>
+                {album_cover(al, true, false)}
+                <span class="rt">{al.title.clone()}<small>{c.artist_name(al.artist).to_owned()}</small></span>
                 <Ic n="chevron-right"/>
             </a>
         </li>
@@ -230,16 +370,10 @@ fn playlist_row(p: &Playlist) -> impl IntoView + use<> {
 
 #[component]
 fn Artists() -> impl IntoView {
-    let lib = library();
-    let missing = lib
-        .albums
-        .iter()
-        .filter(|a| a.cover == CoverState::Missing)
-        .count();
-    let present: Vec<bool> = preview::LETTERS
-        .iter()
-        .map(|&l| lib.artists.iter().any(|a| preview::letter(a.name) == l))
-        .collect();
+    let conn = expect_context::<Conn>();
+    let lib = lib();
+    let shown = RwSignal::new(FIRST_ROWS);
+    set_timeout(move || shown.set(usize::MAX), Duration::from_millis(80));
     let bubble = RwSignal::new(None::<char>);
     // Tap or drag on the rail: map the pointer to a letter and scroll its first artist in.
     let jump = move |e: &PointerEvent| {
@@ -251,111 +385,73 @@ fn Artists() -> impl IntoView {
         };
         let r = el.get_bounding_client_rect();
         let f = ((f64::from(e.client_y()) - r.top()) / r.height()).clamp(0.0, 0.999);
-        let idx = (f * preview::LETTERS.len() as f64) as usize;
-        bubble.set(Some(preview::LETTERS[idx]));
-        if let Some(id) = preview::first_artist_from(lib, idx)
+        let idx = (f * RAIL.len() as f64) as usize;
+        bubble.set(Some(RAIL[idx]));
+        shown.set(usize::MAX);
+        if let Some(id) = lib
+            .catalog
+            .with_untracked(|c| c.as_ref().and_then(|c| c.first_from(idx)))
             && let Some(row) = document().get_element_by_id(&format!("ar-{id}"))
         {
             row.scroll_into_view();
         }
     };
+    let missing = move || {
+        conn.library
+            .with(|l| l.as_ref().map_or(0, |l| l.covers.missing))
+    };
     view! {
-        <a class="chip" href=Route::Covers.href()>
-            <Ic n="image"/>
-            {missing} " missing covers"
-        </a>
-        <div class="al">
-            <ul class="list grow">
-                {lib.artists.iter().map(|a| artist_row(a.id, a.name)).collect_view()}
-            </ul>
-            <div
-                class="rail"
-                aria-hidden="true"
-                on:pointerdown=move |e| {
-                    if let Some(el) = e.current_target().and_then(|t| t.dyn_into::<HtmlElement>().ok()) {
-                        let _ = el.set_pointer_capture(e.pointer_id());
+        {move || {
+            (missing() > 0)
+                .then(|| {
+                    view! {
+                        <a class="chip" href=Route::Covers.href()>
+                            <Ic n="image"/>
+                            {missing()} " missing covers"
+                        </a>
                     }
-                    jump(&e);
-                }
-                on:pointermove=move |e| {
-                    if e.buttons() > 0 {
-                        jump(&e);
-                    }
-                }
-                on:pointerup=move |_| bubble.set(None)
-                on:pointercancel=move |_| bubble.set(None)
-            >
-                {preview::LETTERS
-                    .iter()
-                    .zip(present)
-                    .map(|(l, p)| view! { <span class:dim=!p>{l.to_string()}</span> })
-                    .collect_view()}
-            </div>
-            {move || bubble.get().map(|c| view! { <div class="bubble" aria-hidden="true">{c.to_string()}</div> })}
-        </div>
-    }
-}
-
-// ---------------------------------------------------------------- shared pieces
-
-/// Add-to-playlist is a real choice, so it is the one sheet the track rows keep.
-#[component]
-pub fn PlaylistPicker(open: RwSignal<bool>) -> impl IntoView {
-    let st = store();
-    view! {
-        <Sheet open=open title="Add to playlist">
-            <ul class="actions">
-                {move || {
-                    st.playlists
-                        .get()
-                        .into_iter()
-                        .map(|p| {
-                            let name = p.name.clone();
-                            view! {
-                                <li>
-                                    <button
-                                        class="act"
-                                        type="button"
-                                        on:click=move |_| {
-                                            open.set(false);
-                                            st.say(&format!("Added to {name}"));
-                                        }
-                                    >
-                                        <Ic n="list-music"/>
-                                        {p.name.clone()}
-                                    </button>
-                                </li>
+                })
+        }}
+        {move || {
+            let Some(c) = lib.catalog.get().filter(|c| !c.idx.artists.is_empty()) else {
+                return waiting(conn).into_any();
+            };
+            let present = c.letters();
+            view! {
+                <div class="al">
+                    <ul class="list grow">
+                        {move || {
+                            c.idx.artists.iter().take(shown.get()).map(artist_row).collect_view()
+                        }}
+                    </ul>
+                    <div
+                        class="rail"
+                        aria-hidden="true"
+                        on:pointerdown=move |e| {
+                            if let Some(el) = e.current_target().and_then(|t| t.dyn_into::<HtmlElement>().ok()) {
+                                let _ = el.set_pointer_capture(e.pointer_id());
                             }
-                        })
-                        .collect_view()
-                }}
-            </ul>
-        </Sheet>
-    }
-}
-
-/// A small icon button: 34 x 44 px hit area, tooltip and accessible name.
-pub fn ib(icon: &'static str, label: String, on: impl Fn() + 'static) -> impl IntoView {
-    view! {
-        <button class="ib" type="button" aria-label=label.clone() title=label on:click=move |_| on()>
-            <Ic n=icon/>
-        </button>
-    }
-}
-
-/// Play next / Add to queue / Add to playlist, inline on a track row.
-pub fn track_actions(
-    title: &str,
-    picker: RwSignal<bool>,
-    with_next: bool,
-) -> impl IntoView + use<> {
-    let st = store();
-    view! {
-        <div class="tact">
-            {with_next.then(|| ib("next", format!("Play {title} next"), move || st.say("Plays next")))}
-            {ib("plus", format!("Add {title} to queue"), move || st.say("Added to queue"))}
-            {ib("list-music", format!("Add {title} to a playlist"), move || picker.set(true))}
-        </div>
+                            jump(&e);
+                        }
+                        on:pointermove=move |e| {
+                            if e.buttons() > 0 {
+                                jump(&e);
+                            }
+                        }
+                        on:pointerup=move |_| bubble.set(None)
+                        on:pointercancel=move |_| bubble.set(None)
+                    >
+                        {RAIL
+                            .iter()
+                            .zip(present)
+                            .map(|(l, p)| view! { <span class:dim=!p>{l.to_string()}</span> })
+                            .collect_view()}
+                    </div>
+                    {move || bubble.get().map(|c| view! { <div class="bubble" aria-hidden="true">{c.to_string()}</div> })}
+                </div>
+            }
+            .into_any()
+        }}
     }
 }
 
@@ -364,51 +460,64 @@ pub fn track_actions(
 #[component]
 pub fn ArtistPage(id: u32) -> impl IntoView {
     let st = store();
-    let lib = library();
-    let Some(artist) = lib.artist(id) else {
-        return view! { <p class="muted pad">"Artist not found."</p> }.into_any();
-    };
-    let albums = lib.albums_of(id);
-    let finder = RwSignal::new(None::<u32>);
-    let tracks: u32 = albums.iter().map(|a| u32::from(a.tracks)).sum();
-    view! {
-        <section class="head" aria-labelledby="h-art">
-            <Avatar name=artist.name big=true/>
-            <div class="htxt">
-                <h2 id="h-art">{artist.name}</h2>
-                <p class="muted">{albums.len()} " albums · " {tracks} " tracks"</p>
-                <div class="hbtns">
-                    <button class="btn" type="button" on:click=move |_| st.say("Playing all")>
-                        <Ic n="play"/>"Play all"
-                    </button>
-                    <button class="btn ghost" type="button" on:click=move |_| st.say("Shuffling")>
-                        <Ic n="shuffle"/>"Shuffle"
-                    </button>
+    let conn = expect_context::<Conn>();
+    let lib = lib();
+    move || {
+        let Some(c) = lib.catalog.get() else {
+            return waiting(conn).into_any();
+        };
+        let Some(artist) = c.artist(id) else {
+            return view! { <p class="muted pad">"Artist not found."</p> }.into_any();
+        };
+        let albums = c.albums_of(id);
+        let tracks: u32 = albums.iter().map(|a| u32::from(a.tracks)).sum();
+        let n = albums.len();
+        view! {
+            <section class="head" aria-labelledby="h-art">
+                <Avatar name=artist.name.clone() big=true/>
+                <div class="htxt">
+                    <h2 id="h-art">{artist.name.clone()}</h2>
+                    <p class="muted">
+                        {n} {if n == 1 { " album · " } else { " albums · " }} {tracks} " tracks"
+                    </p>
+                    <div class="hbtns">
+                        <button
+                            class="btn"
+                            type="button"
+                            on:click=move |_| play(conn, st, LibItem::Artist { id }, false, None)
+                        >
+                            <Ic n="play"/>"Play all"
+                        </button>
+                        <button
+                            class="btn ghost"
+                            type="button"
+                            on:click=move |_| play(conn, st, LibItem::Artist { id }, true, None)
+                        >
+                            <Ic n="shuffle"/>"Shuffle"
+                        </button>
+                    </div>
                 </div>
-            </div>
-        </section>
-        <h2 class="gh">"Albums"</h2>
-        <ul class="grid">
-            {albums
-                .into_iter()
-                .map(|al| {
-                    let (aid, base) = (al.id, al.cover);
-                    view! {
-                        <li class="tilebox">
-                            <a class="tile" href=Route::Album(al.id).href()>
-                                {move || view! { <CoverArt title=al.title.clone() state=st.cover_of(aid, base) badge=true/> }}
-                                <span class="tt">{al.title.clone()}</span>
-                                <span class="muted">{al.year}</span>
-                            </a>
-                            {move || cover_fix(aid, &al.title, st.cover_of(aid, base), finder, false)}
-                        </li>
-                    }
-                })
-                .collect_view()}
-        </ul>
-        <FinderSheet sel=finder/>
+            </section>
+            <h2 class="gh">"Albums"</h2>
+            <ul class="grid">
+                {albums
+                    .into_iter()
+                    .map(|al| {
+                        view! {
+                            <li class="tilebox">
+                                <a class="tile" href=Route::Album(al.id).href()>
+                                    {album_cover(al, false, true)}
+                                    <span class="tt">{al.title.clone()}</span>
+                                    <span class="muted">{al.year.map(|y| y.to_string()).unwrap_or_default()}</span>
+                                </a>
+                            </li>
+                        }
+                    })
+                    .collect_view()}
+            </ul>
+        }
+        .into_any()
     }
-    .into_any()
 }
 
 // ---------------------------------------------------------------- album page
@@ -416,69 +525,131 @@ pub fn ArtistPage(id: u32) -> impl IntoView {
 #[component]
 pub fn AlbumPage(id: u32) -> impl IntoView {
     let st = store();
-    let lib = library();
-    let Some(album) = lib.album(id) else {
-        return view! { <p class="muted pad">"Album not found."</p> }.into_any();
-    };
-    let tracks = preview::tracks(album);
-    let total: u32 = tracks.iter().map(|t| u32::from(t.secs)).sum();
-    let picker = RwSignal::new(false);
-    let finder = RwSignal::new(None::<u32>);
-    let artist_name = lib.artist_name(album.artist);
-    view! {
-        <section class="head" aria-labelledby="h-alb">
-            <div class="hcv">
-                {move || {
-                    let cs = st.cover_of(id, album.cover);
-                    view! {
-                        <CoverArt title=album.title.clone() state=cs badge=true/>
-                        {cover_fix(id, &album.title, cs, finder, true)}
-                    }
-                }}
-            </div>
-            <div class="htxt">
-                <h2 id="h-alb">{album.title.clone()}</h2>
-                <p>
-                    <a class="link" href=Route::Artist(album.artist).href()>{artist_name}</a>
-                    " · " {album.year}
-                </p>
-                <p class="muted">
-                    {album.format} " · " {album.tracks} " tracks · " {preview::fmt_total(total)}
-                </p>
-                <div class="hbtns">
-                    <button class="btn" type="button" on:click=move |_| st.say("Playing album")>
-                        <Ic n="play"/>"Play"
-                    </button>
-                    <button class="btn ghost" type="button" on:click=move |_| st.say("Shuffling album")>
-                        <Ic n="shuffle"/>"Shuffle"
-                    </button>
-                    {ib("plus", "Add album to queue".into(), move || st.say("Album added to queue"))}
-                    {ib("list-music", "Add album to playlist".into(), move || picker.set(true))}
+    let conn = expect_context::<Conn>();
+    let lib = lib();
+    // The tracks of this album for the index in hand: (hash, result).
+    let tracks = RwSignal::new(None::<(String, Result<Vec<LibTrack>, String>)>);
+    Effect::new(move |_| {
+        let Some(hash) = lib.catalog.with(|c| {
+            c.as_ref()
+                .filter(|c| c.album(id).is_some())
+                .map(|c| c.idx.hash.clone())
+        }) else {
+            return;
+        };
+        if tracks.with_untracked(|t| t.as_ref().is_some_and(|(h, _)| *h == hash)) {
+            return;
+        }
+        leptos::task::spawn_local(async move {
+            let r = library::album_tracks(id, &hash).await.map(|t| t.tracks);
+            tracks.set(Some((hash, r)));
+        });
+    });
+    move || {
+        let Some(c) = lib.catalog.get() else {
+            return waiting(conn).into_any();
+        };
+        let Some(album) = c.album(id) else {
+            return view! { <p class="muted pad">"Album not found."</p> }.into_any();
+        };
+        let artist = album.artist;
+        let year = album
+            .year
+            .map(|y| format!(" \u{b7} {y}"))
+            .unwrap_or_default();
+        let mut facts: Vec<String> = Vec::new();
+        if !album.format.is_empty() {
+            facts.push(album.format.clone());
+        }
+        facts.push(format!(
+            "{} {}",
+            album.tracks,
+            if album.tracks == 1 { "track" } else { "tracks" }
+        ));
+        facts.push(fmt_total(album.secs));
+        view! {
+            <section class="head" aria-labelledby="h-alb">
+                <div class="hcv">{album_cover(album, false, true)}</div>
+                <div class="htxt">
+                    <h2 id="h-alb">{album.title.clone()}</h2>
+                    <p>
+                        <a class="link" href=Route::Artist(artist).href()>{c.artist_name(artist).to_owned()}</a>
+                        {year}
+                    </p>
+                    <p class="muted">{facts.join(" \u{b7} ")}</p>
+                    <div class="hbtns">
+                        <button
+                            class="btn"
+                            type="button"
+                            on:click=move |_| play(conn, st, LibItem::Album { id }, false, None)
+                        >
+                            <Ic n="play"/>"Play"
+                        </button>
+                        <button
+                            class="btn ghost"
+                            type="button"
+                            on:click=move |_| play(conn, st, LibItem::Album { id }, true, None)
+                        >
+                            <Ic n="shuffle"/>"Shuffle"
+                        </button>
+                        {ib("next", "Play album next".into(), move || enqueue(conn, st, LibItem::Album { id }, true))}
+                        {ib("plus", "Add album to queue".into(), move || enqueue(conn, st, LibItem::Album { id }, false))}
+                    </div>
                 </div>
-            </div>
-        </section>
-        <ol class="list tracks">
-            {tracks
-                .iter()
-                .map(|t| {
-                    let title = t.title.clone();
-                    view! {
-                        <li class="split">
-                            <button class="row" type="button" on:click=move |_| st.say("Playing from here")>
-                                <span class="no">{t.no}</span>
-                                <span class="rt">{t.title.clone()}</span>
-                                <span class="val">{preview::fmt_secs(t.secs)}</span>
-                            </button>
-                            {track_actions(&title, picker, true)}
-                        </li>
-                    }
-                })
-                .collect_view()}
-        </ol>
-        <PlaylistPicker open=picker/>
-        <FinderSheet sel=finder/>
+            </section>
+            {move || match tracks.get().map(|(_, r)| r) {
+                None => view! { <p class="muted pad" role="status">"Loading tracks\u{2026}"</p> }.into_any(),
+                Some(Err(e)) => view! { <p class="muted pad" role="status">{format!("Could not load the tracks: {e}")}</p> }.into_any(),
+                Some(Ok(list)) => track_list(conn, st, id, &list).into_any(),
+            }}
+        }
+        .into_any()
     }
-    .into_any()
+}
+
+/// The tracks, one list per disc (with a heading when there are several).
+fn track_list(conn: Conn, st: Store, album: u32, list: &[LibTrack]) -> impl IntoView + use<> {
+    let mut discs: Vec<(u16, Vec<&LibTrack>)> = Vec::new();
+    for t in list {
+        match discs.last_mut() {
+            Some((d, v)) if *d == t.disc => v.push(t),
+            _ => discs.push((t.disc, vec![t])),
+        }
+    }
+    let several = discs.len() > 1;
+    discs
+        .into_iter()
+        .map(|(disc, ts)| {
+            view! {
+                {several.then(|| view! { <h3 class="gh">{format!("Disc {disc}")}</h3> })}
+                <ol class="list tracks">
+                    {ts
+                        .into_iter()
+                        .map(|t| {
+                            let uri = t.uri.clone();
+                            view! {
+                                <li class="split">
+                                    <button
+                                        class="row"
+                                        type="button"
+                                        on:click=move |_| play(conn, st, LibItem::Album { id: album }, false, Some(uri.clone()))
+                                    >
+                                        <span class="no">{if t.no > 0 { t.no.to_string() } else { String::new() }}</span>
+                                        <span class="rt">
+                                            {t.title.clone()}
+                                            {(!t.artist.is_empty()).then(|| view! { <small>{t.artist.clone()}</small> })}
+                                        </span>
+                                        <span class="val">{if t.ms > 0 { fmt_ms(t.ms) } else { String::new() }}</span>
+                                    </button>
+                                    {track_actions(conn, st, t)}
+                                </li>
+                            }
+                        })
+                        .collect_view()}
+                </ol>
+            }
+        })
+        .collect_view()
 }
 
 // ---------------------------------------------------------------- playlists
@@ -549,7 +720,7 @@ fn Playlists() -> impl IntoView {
 #[component]
 pub fn PlaylistPage(id: u32) -> impl IntoView {
     let st = store();
-    let lib = library();
+    let lib = preview::library();
     let menu = RwSignal::new(false);
     let rename = RwSignal::new(String::new());
     let confirm = RwSignal::new(false);

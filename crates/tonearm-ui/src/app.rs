@@ -9,10 +9,11 @@ use std::cell::Cell;
 use tonearm_proto::Command;
 
 use crate::keys;
+use crate::library;
 use crate::live::{self, Live};
 use crate::media;
 use crate::now_playing::{NowPlaying, STORAGE_KEY};
-use crate::preview::{self, library};
+use crate::preview;
 use crate::route::{Route, Section, Tab};
 use crate::station;
 use crate::ui::{Ic, Logo, Store, go};
@@ -80,14 +81,22 @@ fn go_back(parent: Route) {
 
 /// Header text: data pages are named after what they show.
 fn page_title(store: Store, r: Route) -> String {
-    let lib = library();
+    let cat = library::lib().catalog.get();
     match r {
-        Route::Artist(id) => lib.artist_name(id).to_owned(),
+        Route::Artist(id) => cat
+            .as_ref()
+            .and_then(|c| c.artist(id))
+            .map_or("Artist", |a| a.name.as_str())
+            .to_owned(),
         Route::RequestArtist(id) => preview::CATALOGUE
             .get(id as usize)
             .map_or("Choose albums", |c| c.0)
             .to_owned(),
-        Route::Album(id) => lib.album(id).map_or("Album", |a| &a.title).to_owned(),
+        Route::Album(id) => cat
+            .as_ref()
+            .and_then(|c| c.album(id))
+            .map_or("Album", |a| a.title.as_str())
+            .to_owned(),
         Route::Playlist(id) => store.playlist(id).map_or("Playlist".to_owned(), |p| p.name),
         Route::Device(id) => store
             .devices
@@ -105,12 +114,13 @@ fn page_title(store: Store, r: Route) -> String {
 fn back_of(r: Route) -> Option<(Route, String)> {
     let parent = r.parent()?;
     if let Route::Album(id) = r
-        && let Some(a) = library().album(id)
+        && let Some(back) = library::lib().catalog.with(|c| {
+            let c = c.as_ref()?;
+            let a = c.album(id)?;
+            Some((Route::Artist(a.artist), c.artist_name(a.artist).to_owned()))
+        })
     {
-        return Some((
-            Route::Artist(a.artist),
-            library().artist_name(a.artist).to_owned(),
-        ));
+        return Some(back);
     }
     Some((parent, r.parent_label().to_owned()))
 }
@@ -132,6 +142,7 @@ fn banner_text(live: Live, conn: Conn) -> Option<&'static str> {
 pub fn App() -> impl IntoView {
     let conn = Conn::start();
     let live = conn.live;
+    library::install(conn);
 
     let store = Store::new();
     provide_context(store);
@@ -373,10 +384,17 @@ pub fn App() -> impl IntoView {
 }
 
 /// Pages that still show sample data, marked by the orange "Preview" pill. The rest talk to
-/// the server: radios, the queue and player, the room, the radio import, updates and about.
+/// the server: radios, the library (artists, albums, search), the queue and player, the room,
+/// the radio import, updates and about.
 fn shows_sample(r: Route) -> bool {
     match r {
-        Route::Radios | Route::Player | Route::Queue | Route::Settings => false,
+        Route::Radios
+        | Route::Player
+        | Route::Queue
+        | Route::Settings
+        | Route::Artists
+        | Route::Artist(_)
+        | Route::Album(_) => false,
         Route::Section(s) => !matches!(
             s,
             Section::RoomAudio | Section::Radios | Section::Updates | Section::About

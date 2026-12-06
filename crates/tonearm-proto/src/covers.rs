@@ -1,0 +1,254 @@
+//! The cover finder (M7): albums without a good cover, the candidates found for one, the bulk
+//! job and the optional source keys.
+//!
+//! HTTP (`/api/covers…`) carries the lists and the actions; the WebSocket pushes
+//! [`CoverSearch`] results as they arrive and [`CoverStatus`] (counts and the bulk job) on
+//! every change.
+
+use serde::{Deserialize, Serialize};
+
+/// Where an album stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoverState {
+    /// Has a cover of at least [`LOW_RES_PX`].
+    Ok,
+    /// No embedded art and no folder image.
+    Missing,
+    /// Its best image is under [`LOW_RES_PX`].
+    LowRes,
+    /// Nothing usable was found; re-checked weekly.
+    Wanted,
+    /// Marked by the user: no cover exists for this album.
+    NoCover,
+}
+
+/// Below this many pixels on the short side a cover counts as low-res.
+pub const LOW_RES_PX: u32 = 500;
+
+/// An album as the cover finder lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoverAlbum {
+    /// The library's album id.
+    pub id: String,
+    pub artist: String,
+    pub title: String,
+    pub state: CoverState,
+    /// The current cover's short side in pixels, when there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub px: Option<u32>,
+    /// A MusicBrainz release id is known (step 1 of the search can run).
+    #[serde(default)]
+    pub has_mbid: bool,
+}
+
+/// How many albums are in each state that needs attention.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct CoverCounts {
+    pub missing: u32,
+    pub low_res: u32,
+    pub wanted: u32,
+    pub no_cover: u32,
+}
+
+/// `GET /api/covers`: every album that is not `Ok`, and the counts.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct CoverOverview {
+    pub counts: CoverCounts,
+    pub albums: Vec<CoverAlbum>,
+    /// False until the library has been read once.
+    #[serde(default)]
+    pub ready: bool,
+}
+
+/// One image the finder offers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Candidate {
+    /// Opaque id; the thumbnail is `GET /api/covers/candidate/{id}`.
+    pub id: String,
+    /// "Cover Art Archive", "Deezer", "iTunes", "Your upload", ...
+    pub source: String,
+    /// The size the cover will be written at (after the re-encode).
+    pub width: u32,
+    pub height: u32,
+    /// The size of the image as the source sent it.
+    pub source_width: u32,
+    pub source_height: u32,
+    /// Found by the album's MusicBrainz release id (the safest match).
+    #[serde(default)]
+    pub by_id: bool,
+    /// The source's title is exactly the album's (not a deluxe, live or other variant).
+    #[serde(default)]
+    pub exact: bool,
+    /// What the source called it ("Artist – Album (year)"), for telling candidates apart.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
+}
+
+/// The candidates of one album, pushed as they are found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoverSearch {
+    pub album: String,
+    /// Increases with each search of this album; older results are dropped by the client.
+    pub search: u32,
+    pub running: bool,
+    /// Best first.
+    pub candidates: Vec<Candidate>,
+    /// Sources that failed or were skipped, in plain words.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+}
+
+/// `POST /api/covers/album/{id}/search`: words to search with instead of the album's tags.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SearchRequest {
+    #[serde(default)]
+    pub artist: Option<String>,
+    #[serde(default)]
+    pub album: Option<String>,
+    /// A MusicBrainz release id to look up directly.
+    #[serde(default)]
+    pub mbid: Option<String>,
+}
+
+/// `POST /api/covers/album/{id}/url`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UrlRequest {
+    pub url: String,
+}
+
+/// `POST /api/covers/album/{id}/save`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SaveRequest {
+    pub candidate: String,
+    /// Replace an existing `cover.jpg` (the user confirmed).
+    #[serde(default)]
+    pub replace: bool,
+}
+
+/// The answer to a save.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaveResult {
+    /// The cover written, in pixels.
+    pub width: u32,
+    pub height: u32,
+    /// `POST /api/covers/album/{id}/undo` can put back what was there.
+    pub undo: bool,
+}
+
+/// `POST /api/covers/album/{id}/mark`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mark {
+    Wanted,
+    NoCover,
+    /// Back to plain missing (or low-res).
+    Clear,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MarkRequest {
+    pub mark: Mark,
+}
+
+/// The bulk job: a suggestion for every album that is missing or low-res.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct BulkJob {
+    pub running: bool,
+    pub done: u32,
+    pub total: u32,
+    /// The album being searched now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<String>,
+    /// The best candidate of each album that got one, waiting for approval.
+    pub suggestions: Vec<Suggestion>,
+    /// Albums for which nothing was found (they went on the Wanted list).
+    pub not_found: u32,
+    /// Covers written from this job.
+    pub written: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Suggestion {
+    pub album: CoverAlbum,
+    pub candidate: Candidate,
+}
+
+/// `POST /api/covers/bulk`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum BulkRequest {
+    /// Search every missing (and, with `low_res`, low-res) album.
+    Start {
+        #[serde(default)]
+        low_res: bool,
+    },
+    Cancel,
+    /// Write the suggestions of these albums.
+    Approve {
+        albums: Vec<String>,
+    },
+    /// Write every suggestion that matched by MusicBrainz id.
+    ApproveById,
+    /// Drop these suggestions.
+    Dismiss {
+        albums: Vec<String>,
+    },
+}
+
+/// Pushed on the WebSocket after `Welcome` and on every change.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct CoverStatus {
+    pub counts: CoverCounts,
+    pub bulk: BulkJob,
+    /// Increases whenever the album list changes (a cover written, a mark): refetch it.
+    pub revision: u32,
+}
+
+/// The optional sources that need a key.
+pub const KEYED_SOURCES: [(&str, &str); 3] = [
+    ("fanart_tv", "fanart.tv"),
+    ("discogs", "Discogs"),
+    ("lastfm", "Last.fm"),
+];
+
+/// `GET /api/covers/keys`: which keys are set. The keys themselves never leave the server.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct KeysStatus {
+    pub fanart_tv: bool,
+    pub discogs: bool,
+    pub lastfm: bool,
+}
+
+/// `POST /api/covers/keys`: a given field is set (empty clears it); absent fields stay.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeysRequest {
+    #[serde(default)]
+    pub fanart_tv: Option<String>,
+    #[serde(default)]
+    pub discogs: Option<String>,
+    #[serde(default)]
+    pub lastfm: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requests_refuse_unknown_fields() {
+        assert!(serde_json::from_str::<SaveRequest>(r#"{"candidate":"a","x":1}"#).is_err());
+        let s: SaveRequest = serde_json::from_str(r#"{"candidate":"a"}"#).unwrap();
+        assert!(!s.replace);
+        let b: BulkRequest = serde_json::from_str(r#"{"action":"start"}"#).unwrap();
+        assert_eq!(b, BulkRequest::Start { low_res: false });
+        let m: MarkRequest = serde_json::from_str(r#"{"mark":"no_cover"}"#).unwrap();
+        assert_eq!(m.mark, Mark::NoCover);
+        assert!(serde_json::from_str::<KeysRequest>(r#"{"other":"k"}"#).is_err());
+    }
+}

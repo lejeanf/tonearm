@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use tonearm_proto::update::{Release, Version};
 
 use super::{SUMS, asset_name};
-use crate::net::{self, Target};
+use crate::net::http::{self as net, Target};
 
 /// Redirects followed per request.
 pub const MAX_REDIRECTS: usize = 5;
