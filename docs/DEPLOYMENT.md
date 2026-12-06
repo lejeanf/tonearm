@@ -115,6 +115,7 @@ default. The example file explains every variable too; this is the same list:
 | `EXTRA_ALLOWED_HOSTS` | More names you will type in the browser, comma separated (section 10, "421"). The host name, IP addresses, `localhost` and `*.local` need no entry. | empty | `tonearm.example.lan` |
 | `TRUSTED_PROXIES` | Reverse proxies in front of Tonearm; their `X-Forwarded-*` headers are then trusted. Empty when you connect directly. | empty | `192.0.2.10,192.0.2.0/28` |
 | `ADMIN_TOKEN` | `true`: only paired devices may use admin actions (section 8). `false`: everyone on the network. | `false` | `false` |
+| `CUEMIX_URL` | Optional. Address of your cuemix-web server, so the room card works from the first start (section 7a). `http://host[:port]`, plain http, no path. | empty | `http://192.0.2.20:8080` |
 
 A minimal file for a fixed address:
 
@@ -169,6 +170,25 @@ pct exec <CTID> -- curl -fsS http://127.0.0.1:8080/api/health
 ```
 
 returns `{"status":"ok","version":"...","uptime_s":...}`.
+
+### 7a. Connect the room (cuemix-web)
+
+The room card at the top of Settings (Monitors and Headphones) controls your **cuemix-web**
+server. There is nothing to install or pair on its side: Tonearm only needs its address.
+
+- **In the interface:** Settings, **Connect cuemix-web** (or Advanced settings, then
+  **cuemix-web**), type the address (for example `http://192.0.2.20:8080`) and press Enter or
+  leave the field. A check says it was saved; the status line under it reads **Connected**
+  with the cuemix-web version once the link is up. It applies at once and survives restarts
+  (it is saved in `/var/lib/tonearm/settings.json`). An empty address turns the room off.
+- **At install time:** set `CUEMIX_URL` in `deploy/proxmox.env` (or `deploy/linux-setup.env`);
+  it is written to `[room] cuemix_url` in `/etc/tonearm/config.toml`. The same key can be
+  edited by hand, or overridden with `TONEARM_CUEMIX_URL`. An address saved in the interface
+  wins over the file.
+
+Use the server's **IP address** (or a name it answers to): cuemix-web refuses host names it
+does not know (HTTP 421). Only plain `http://` addresses are supported. If the status stays
+red, check from the Tonearm container that `curl http://<address>/api/v1/summary` answers.
 
 ## 8. Pairing and the admin token
 
@@ -268,7 +288,7 @@ HTTP_BIND=0.0.0.0:8080 EXTRA_ALLOWED_HOSTS=tonearm.example.lan deploy/linux-setu
 ```
 
 The settings are the same names as in section 4 (`HTTP_BIND`, `EXTRA_ALLOWED_HOSTS`,
-`TRUSTED_PROXIES`, `ADMIN_TOKEN`, plus `SERVER_HOSTNAME`). `deploy/linux-setup.sh --help`
+`TRUSTED_PROXIES`, `ADMIN_TOKEN`, `CUEMIX_URL`, plus `SERVER_HOSTNAME`). `deploy/linux-setup.sh --help`
 lists the flags.
 
 ## What is where in the container

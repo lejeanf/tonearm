@@ -72,6 +72,14 @@ is_bind() {
   is_port "${port}" || return 1
   is_ipv4 "${host}" || [[ "${host}" =~ ^\[[0-9A-Fa-f:.]+\]$ ]]
 }
+# The cuemix-web address: http://host[:port], nothing else (matches the server's own check).
+is_cuemix_url() {
+  local host port
+  [[ "$1" =~ ^[Hh][Tt][Tt][Pp]://([A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?)(:([0-9]{1,5}))?/?$ ]] || return 1
+  host="${BASH_REMATCH[1]}"; port="${BASH_REMATCH[4]}"
+  [[ "${host}" != *..* ]] || return 1
+  [[ -z "${port}" ]] || is_port "${port}"
+}
 is_proxy_entry() { [[ "$1" =~ ^[0-9A-Fa-f.:]+(/[0-9]{1,3})?$ ]]; }
 is_release_tag() { [[ "$1" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; }
 
