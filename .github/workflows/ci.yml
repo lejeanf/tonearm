@@ -135,6 +135,14 @@ jobs:
           path: target/x86_64-unknown-linux-musl/release/tonearm
           if-no-files-found: error
           retention-days: 7
+      # A stand-in MPD for the browser tests of the player and the queue.
+      - run: cargo build --release --locked --target x86_64-unknown-linux-musl -p tonearm --example fake_mpd
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fake-mpd
+          path: target/x86_64-unknown-linux-musl/release/examples/fake_mpd
+          if-no-files-found: error
+          retention-days: 7
 
   budgets:
     name: Performance budgets
@@ -148,17 +156,22 @@ jobs:
         with:
           name: tonearm-musl
           path: bin
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: fake-mpd
+          path: bin
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: e2e/package-lock.json
-      - run: chmod +x bin/tonearm
+      - run: chmod +x bin/tonearm bin/fake_mpd
       - run: npm --prefix e2e ci --ignore-scripts
       - run: npx --prefix e2e playwright install --with-deps chromium
       - name: Budgets (4x CPU slowdown, 20 Mbit/s, 20 ms RTT)
         env:
           TONEARM_BIN: ${{ github.workspace }}/bin/tonearm
+          TONEARM_FAKE_MPD: ${{ github.workspace }}/bin/fake_mpd
         run: npm --prefix e2e run budgets
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
@@ -187,6 +200,8 @@ jobs:
           shellcheck -x "${files[@]}"
       - name: SemVer comparison tests
         run: scripts/test-semver.sh
+      - name: Proxmox plan tests (id maps, subuid check, config diff)
+        run: scripts/test-proxmox-plan.sh
       - name: Room address check of the installer
         run: scripts/test-cuemix-url.sh
 

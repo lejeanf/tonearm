@@ -1,8 +1,10 @@
 //! `GET /ws`: the JSON WebSocket.
 //!
-//! On connect the server sends `Welcome`, then the room and the settings; both are sent again
-//! whenever they change. Each `ClientMsg::Command` is answered with an `Ack`
-//! carrying the command's id. A frame that cannot be parsed gets an `Ack` with an `error` (id
+//! On connect the server sends `Welcome`, then a `Snapshot` of the player and the patches that
+//! follow (a `Hello` asks for a fresh snapshot), then the room and the settings; the room and
+//! the settings are sent again whenever they change. Each `ClientMsg::Command` is answered
+//! with an `Ack` carrying the command's id; playback commands go to the engine, room and
+//! settings commands to the room link. A frame that cannot be parsed gets an `Ack` with an `error` (id
 //! 0 when it has none) and the connection stays open, as in cuemix-web. Every write has a
 //! [`SEND_TIMEOUT`]: a client that stops reading is disconnected, so it can never pin memory.
 
@@ -16,12 +18,13 @@ use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use futures_util::{Sink, SinkExt};
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::{Semaphore, broadcast, mpsc};
 use tokio::time::Instant;
 use tonearm_proto::{
     Ack, ClientMsg, Command, PROTOCOL_VERSION, ServerMsg, Settings as SettingsMsg, Welcome,
 };
 
+use crate::engine::Handle as Player;
 use crate::room::RoomCmd;
 
 use super::server::{AppState, MAX_WS_PER_IP, MAX_WS_TOTAL, client_ip, origin_allowed};
@@ -135,7 +138,31 @@ fn salvage_id(text: &str) -> u32 {
 /// What a text frame needs: an answer already known, or a command that takes time.
 enum Action {
     Done(Ack),
-    Run { id: u32, cmd: Command },
+    /// Send a fresh player snapshot.
+    Hello,
+    Run {
+        id: u32,
+        cmd: Command,
+    },
+}
+
+/// A command for the player engine (MPD), as opposed to the room and the settings.
+fn is_player_command(cmd: &Command) -> bool {
+    matches!(
+        cmd,
+        Command::Play
+            | Command::Pause
+            | Command::Toggle
+            | Command::Next
+            | Command::Previous
+            | Command::Seek { .. }
+            | Command::PlayFrom { .. }
+            | Command::QueueMove { .. }
+            | Command::QueueRemove { .. }
+            | Command::QueueClear
+            | Command::QueueSave { .. }
+            | Command::SetOptions { .. }
+    )
 }
 
 /// The first reply to one text frame (see [`Action`]).
@@ -146,6 +173,7 @@ fn classify(text: &str) -> Action {
             cmd: Command::Ping,
         }) => Action::Done(Ack { id, error: None }),
         Ok(ClientMsg::Command { id, cmd }) => Action::Run { id, cmd },
+        Ok(ClientMsg::Hello) => Action::Hello,
         Err(error) => Action::Done(Ack {
             id: salvage_id(text),
             error: Some(error),
@@ -169,6 +197,10 @@ fn start_command(app: &AppState, admin: bool, cmd: Command) -> Outcome {
         Ok(pending) => Outcome::Later(pending),
         Err(e) => Outcome::Now(Err(e)),
     };
+    // Player commands never get here: the session sends them to the engine itself.
+    if is_player_command(&cmd) {
+        return Outcome::Now(Err("The player is not available".to_owned()));
+    }
     match cmd {
         Command::Ping => Outcome::Now(Ok(())),
         Command::RoomSet { channel, db } => room(RoomCmd::Set { channel, db }),
@@ -183,6 +215,8 @@ fn start_command(app: &AppState, admin: bool, cmd: Command) -> Outcome {
                 app.cfg.settings.set(&key, &value)
             })
         }
+        // Player commands were handled above.
+        _ => Outcome::Now(Err("The player is not available".to_owned())),
     }
 }
 
@@ -222,6 +256,34 @@ async fn send_server(socket: &mut WebSocket, msg: &ServerMsg) -> Result<(), Send
     }
 }
 
+async fn next_patch(
+    rx: &mut Option<broadcast::Receiver<ServerMsg>>,
+) -> Result<ServerMsg, broadcast::error::RecvError> {
+    match rx {
+        Some(rx) => rx.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// A fresh snapshot and the patch stream that continues from it.
+async fn resync(
+    socket: &mut WebSocket,
+    player: Option<&Player>,
+    rx: &mut Option<broadcast::Receiver<ServerMsg>>,
+) -> Result<(), SendFailed> {
+    let Some(player) = player else { return Ok(()) };
+    match player.subscribe().await {
+        Some((snapshot, patches)) => {
+            *rx = Some(patches);
+            send_server(socket, &ServerMsg::Snapshot(snapshot)).await
+        }
+        None => {
+            *rx = None;
+            Ok(())
+        }
+    }
+}
+
 /// One WebSocket client. `admin`: the device is paired.
 async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
     let welcome = ServerMsg::Welcome(Welcome {
@@ -230,6 +292,14 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
         admin,
     });
     if send_server(&mut socket, &welcome).await.is_err() {
+        return;
+    }
+    let player = app.cfg.player.clone();
+    let mut patches: Option<broadcast::Receiver<ServerMsg>> = None;
+    if resync(&mut socket, player.as_ref(), &mut patches)
+        .await
+        .is_err()
+    {
         return;
     }
     let mut room = app.room.subscribe();
@@ -259,6 +329,21 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
                     Message::Text(text) => match classify(text.as_str()) {
                         Action::Done(ack) => {
                             if send_server(&mut socket, &ServerMsg::Ack(ack)).await.is_err() {
+                                break;
+                            }
+                        }
+                        Action::Hello => {
+                            if resync(&mut socket, player.as_ref(), &mut patches).await.is_err() {
+                                break;
+                            }
+                        }
+                        Action::Run { id, cmd } if is_player_command(&cmd) => {
+                            // In order, one at a time: a seek drag ends on its last value.
+                            let error = match &player {
+                                Some(p) => p.command(&cmd).await.err(),
+                                None => Some("The player is not available".to_owned()),
+                            };
+                            if send_server(&mut socket, &ServerMsg::Ack(Ack { id, error })).await.is_err() {
                                 break;
                             }
                         }
@@ -292,6 +377,23 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
                     Message::Close(_) => break,
                     // Binary ignored; Ping is auto-answered by axum; Pong ignored.
                     Message::Binary(_) | Message::Ping(_) | Message::Pong(_) => {}
+                }
+            }
+            patch = next_patch(&mut patches) => {
+                let sent = match patch {
+                    Ok(msg) => send_server(&mut socket, &msg).await,
+                    // Too slow to keep up: start over from a snapshot.
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        resync(&mut socket, player.as_ref(), &mut patches).await
+                    }
+                    // The engine stopped; the connection stays up without live data.
+                    Err(broadcast::error::RecvError::Closed) => {
+                        patches = None;
+                        Ok(())
+                    }
+                };
+                if sent.is_err() {
+                    break;
                 }
             }
             Some(ack) = acks.recv() => {
@@ -380,7 +482,7 @@ mod tests {
     fn reply(text: &str) -> Ack {
         match classify(text) {
             Action::Done(ack) => ack,
-            Action::Run { .. } => panic!("{text:?} needs the room"),
+            Action::Run { .. } | Action::Hello => panic!("{text:?} needs the room"),
         }
     }
 
