@@ -157,7 +157,8 @@ pub fn App() -> impl IntoView {
     keys::install(conn);
     Effect::new(move |_| {
         let player = live.player.get();
-        media::update(&player, live.mpd_up.get());
+        conn.radios
+            .with(|r| media::update(&player, live.mpd_up.get(), r.as_deref()));
     });
 
     let route = RwSignal::new(current_route());
