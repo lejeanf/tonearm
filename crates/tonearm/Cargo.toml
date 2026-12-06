@@ -51,12 +51,12 @@ webpki-roots = "1"
 
 [build-dependencies]
 # Precompression of the embedded interface; both are pure Rust (musl, no C toolchain).
-brotli = "8"
+brotli = "9"
 flate2 = "1"
 sha2 = "0.11"
 base64 = "0.23"
 
 [dev-dependencies]
 tokio = { version = "1.38", features = ["test-util"] }
-brotli = "8"
+brotli = "9"
 flate2 = "1"
