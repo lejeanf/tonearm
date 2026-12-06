@@ -413,6 +413,9 @@ render_mpd_dropin() {
 [Service]
 # The socket lives in ${MPD_SOCKET%/*} (0750, group tonearm). Debian's own mpd.socket is
 # masked: MPD listens on this one socket and nowhere else.
+# MPD starts as its own user: with no capabilities, a root MPD could not even write
+# its state directory (mpd:audio 0750). Its supplementary groups (audio, music) still apply.
+User=mpd
 Group=${SERVICE_USER}
 RuntimeDirectory=${MPD_RUNDIR}
 RuntimeDirectoryMode=0750
