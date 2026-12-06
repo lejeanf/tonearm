@@ -16,7 +16,11 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use futures_util::{Sink, SinkExt};
 use tokio::time::Instant;
-use tonearm_proto::{Ack, ClientMsg, Command, PROTOCOL_VERSION, ServerMsg, Welcome};
+use tonearm_proto::{
+    Ack, ClientMsg, Command, PROTOCOL_VERSION, RadioList, ServerMsg, Station, Welcome,
+};
+
+use crate::radio::{self, RadioStore};
 
 use super::server::{AppState, MAX_WS_PER_IP, MAX_WS_TOTAL, client_ip, origin_allowed};
 
@@ -84,6 +88,7 @@ pub(super) async fn handler(
         return StatusCode::FORBIDDEN.into_response();
     }
     let ip = client_ip(peer, &headers, trusted);
+    let radios = app.radios.clone();
     // Decided once, at the upgrade (the cookie comes with it).
     let admin = app.cfg.admin_token.is_some() && super::admin::is_admin(&headers, &app.cfg);
     let Some(slot) = app.ws_slots.take(ip) else {
@@ -94,7 +99,7 @@ pub(super) async fn handler(
         .max_frame_size(MAX_MESSAGE_BYTES)
         .on_upgrade(move |socket| async move {
             tracing::info!(%ip, admin, "websocket connected");
-            session(socket, admin).await;
+            session(socket, admin, radios).await;
             drop(slot);
             tracing::info!(%ip, "websocket disconnected");
         })
@@ -122,12 +127,19 @@ fn salvage_id(text: &str) -> u32 {
 }
 
 /// The reply to one text frame.
-fn reply(text: &str) -> Ack {
+fn reply(text: &str, radios: &RadioStore) -> Ack {
     match parse_client_msg(text) {
-        Ok(ClientMsg::Command {
-            id,
-            cmd: Command::Ping,
-        }) => Ack { id, error: None },
+        Ok(ClientMsg::Command { id, cmd }) => {
+            let outcome = match cmd {
+                Command::Ping => Ok(()),
+                other => radio::handle(&other, radios)
+                    .unwrap_or_else(|| Err("this command is not supported".to_owned())),
+            };
+            Ack {
+                id,
+                error: outcome.err(),
+            }
+        }
         Err(error) => Ack {
             id: salvage_id(text),
             error: Some(error),
@@ -164,8 +176,12 @@ async fn send_server(socket: &mut WebSocket, msg: &ServerMsg) -> Result<(), Send
     }
 }
 
+fn radios_msg(stations: Vec<Station>) -> ServerMsg {
+    ServerMsg::Radios(RadioList { stations })
+}
+
 /// One WebSocket client. `admin`: the device is paired.
-async fn session(mut socket: WebSocket, admin: bool) {
+async fn session(mut socket: WebSocket, admin: bool, radios: Arc<RadioStore>) {
     let welcome = ServerMsg::Welcome(Welcome {
         version: env!("CARGO_PKG_VERSION").to_owned(),
         protocol: PROTOCOL_VERSION,
@@ -174,6 +190,15 @@ async fn session(mut socket: WebSocket, admin: bool) {
     if send_server(&mut socket, &welcome).await.is_err() {
         return;
     }
+    // Subscribed before the first read, so a change in between is not missed.
+    let mut radio_changes = radios.subscribe();
+    if send_server(&mut socket, &radios_msg(radios.list()))
+        .await
+        .is_err()
+    {
+        return;
+    }
+    radio_changes.borrow_and_update();
     let mut ping = tokio::time::interval_at(Instant::now() + PING_EVERY, PING_EVERY);
     loop {
         tokio::select! {
@@ -181,7 +206,7 @@ async fn session(mut socket: WebSocket, admin: bool) {
                 let Some(Ok(msg)) = incoming else { break };
                 match msg {
                     Message::Text(text) => {
-                        let ack = ServerMsg::Ack(reply(text.as_str()));
+                        let ack = ServerMsg::Ack(reply(text.as_str(), &radios));
                         if send_server(&mut socket, &ack).await.is_err() {
                             break;
                         }
@@ -189,6 +214,15 @@ async fn session(mut socket: WebSocket, admin: bool) {
                     Message::Close(_) => break,
                     // Binary ignored; Ping is auto-answered by axum; Pong ignored.
                     Message::Binary(_) | Message::Ping(_) | Message::Pong(_) => {}
+                }
+            }
+            changed = radio_changes.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                let stations = radio_changes.borrow_and_update().as_ref().clone();
+                if send_server(&mut socket, &radios_msg(stations)).await.is_err() {
+                    break;
                 }
             }
             _ = ping.tick() => {
@@ -250,7 +284,10 @@ mod tests {
 
     #[test]
     fn a_ping_is_acknowledged_with_its_id() {
-        let ack = reply(r#"{"type":"command","id":42,"cmd":{"cmd":"ping"}}"#);
+        let ack = reply(
+            r#"{"type":"command","id":42,"cmd":{"cmd":"ping"}}"#,
+            &RadioStore::memory(),
+        );
         assert_eq!(
             ack,
             Ack {
@@ -260,7 +297,11 @@ mod tests {
         );
         // JSON whitespace is fine.
         assert_eq!(
-            reply("{\"type\":\"command\",\n\"id\":1,\"cmd\":{\"cmd\":\"ping\"}}").error,
+            reply(
+                "{\"type\":\"command\",\n\"id\":1,\"cmd\":{\"cmd\":\"ping\"}}",
+                &RadioStore::memory()
+            )
+            .error,
             None
         );
     }
@@ -279,16 +320,19 @@ mod tests {
             "{\"type\":\"command\",\"id\":1,\"cmd\":{\"cmd\":\"ping\"}}\0",
             "{\"type\":\"command\",\"id\":1,\"cmd\":{\"cmd\":\"pi\x1bng\"}}",
         ] {
-            let ack = reply(bad);
+            let ack = reply(bad, &RadioStore::memory());
             assert!(ack.error.is_some(), "{bad:?}");
         }
-        let ack = reply(r#"{"type":"command","id":9,"cmd":{"cmd":"explode"}}"#);
+        let ack = reply(
+            r#"{"type":"command","id":9,"cmd":{"cmd":"explode"}}"#,
+            &RadioStore::memory(),
+        );
         assert_eq!(ack.id, 9);
-        assert_eq!(reply("garbage").id, 0);
+        assert_eq!(reply("garbage", &RadioStore::memory()).id, 0);
         let big = format!(
             r#"{{"type":"command","id":1,"cmd":{{"cmd":"ping"}},"pad":"{}"}}"#,
             "a".repeat(MAX_MESSAGE_BYTES)
         );
-        assert!(reply(&big).error.is_some());
+        assert!(reply(&big, &RadioStore::memory()).error.is_some());
     }
 }

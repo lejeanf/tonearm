@@ -12,16 +12,22 @@ use tonearm::web::admin::{self, AdminToken};
 use tonearm::web::server::{self, WebConfig};
 use tracing_subscriber::EnvFilter;
 
-/// Command line: the config path, and whether to print the admin pairing link and exit.
+/// Command line: the config path, whether to print the admin pairing link and exit, or the
+/// `import-mympd` subcommand.
 struct Args {
     config: Option<PathBuf>,
     pair_link: bool,
+    /// `tonearm import-mympd <file> [--dry-run]`: the file and the dry-run flag.
+    import: Option<(PathBuf, bool)>,
 }
 
 fn parse_args() -> Result<Args> {
     let mut args = std::env::args_os().skip(1);
     let mut config = None;
     let mut pair_link = false;
+    let mut importing = false;
+    let mut import_file: Option<PathBuf> = None;
+    let mut dry_run = false;
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--config" | "-c") => match args.next() {
@@ -29,6 +35,11 @@ fn parse_args() -> Result<Args> {
                 None => bail!("--config requires a path"),
             },
             Some("--pair-link") => pair_link = true,
+            Some("import-mympd") if !importing => importing = true,
+            Some("--dry-run") if importing => dry_run = true,
+            Some(path) if importing && import_file.is_none() && !path.starts_with('-') => {
+                import_file = Some(PathBuf::from(path));
+            }
             Some("--version" | "-V") => {
                 println!("tonearm {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
@@ -36,8 +47,11 @@ fn parse_args() -> Result<Args> {
             Some("--help" | "-h") => {
                 println!(
                     "Usage: tonearm [--config <path>] [--pair-link]\n\
+                     \x20      tonearm import-mympd <file> [--config <path>] [--dry-run]\n\
                      --config: configuration file (default: $TONEARM_CONFIG, else {})\n\
                      --pair-link: print the admin pairing link ([web] admin_token = true) and exit\n\
+                     import-mympd: add the stations of a myMPD favourites file (webradio_favorites.mpack)\n\
+                     \x20 or of an .m3u/.m3u8/.pls playlist to the radio favourites; --dry-run only lists them\n\
                      Env: TONEARM_CONFIG, TONEARM_BIND, TONEARM_ALLOWED_HOSTS, TONEARM_TRUSTED_PROXIES,\n\
                      TONEARM_STATE_DIR,\n\
                      TONEARM_LOG_LEVEL, TONEARM_ADMIN_TOKEN, RUST_LOG",
@@ -48,7 +62,16 @@ fn parse_args() -> Result<Args> {
             _ => bail!("unknown argument {arg:?} (try --help)"),
         }
     }
-    Ok(Args { config, pair_link })
+    let import = match (importing, import_file) {
+        (true, Some(file)) => Some((file, dry_run)),
+        (true, None) => bail!("import-mympd needs a file: tonearm import-mympd <file> [--dry-run]"),
+        (false, _) => None,
+    };
+    Ok(Args {
+        config,
+        pair_link,
+        import,
+    })
 }
 
 /// Logging to stdout, which systemd sends to the journal: one line per event. `RUST_LOG` wins
@@ -118,6 +141,16 @@ async fn main() -> Result<()> {
     let path = config::config_path(args.config.as_deref(), std::env::var_os("TONEARM_CONFIG"));
     let loaded = Config::load(&path, |k| std::env::var(k).ok())?;
     let config = loaded.config;
+
+    if let Some((file, dry_run)) = &args.import {
+        // No server and no logging: the report goes to stdout. Safe while the service runs:
+        // the list is replaced atomically and the server re-reads it when it changes.
+        print!(
+            "{}",
+            tonearm::radio::cli::run_import(file, &config.storage.state_dir, *dry_run)?
+        );
+        return Ok(());
+    }
 
     if args.pair_link {
         let (secrets, _) = load_secrets(&config)?;
