@@ -4,12 +4,12 @@ use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::time::timeout;
 
 use super::protocol::{
-    ACK_PASSWORD, ACK_PERMISSION, AckError, MAX_LINE, ProtoError, Response, ResponseBuilder, Step,
-    Subsystem, parse_greeting, parse_idle, quote,
+    ACK_PASSWORD, ACK_PERMISSION, AckError, Line, MAX_LINE, ProtoError, Response, ResponseBuilder,
+    Step, Subsystem, parse_greeting, parse_idle, parse_line, quote,
 };
 use crate::secrets::Secret;
 
@@ -66,6 +66,18 @@ impl From<ProtoError> for MpdError {
     fn from(e: ProtoError) -> Self {
         Self::Proto(e)
     }
+}
+
+/// The largest binary chunk accepted from MPD (its `binarylimit` defaults to 8 KiB; clients may
+/// raise it to at most a few MiB).
+pub const MAX_BINARY_CHUNK: usize = 4 * 1024 * 1024;
+
+/// One chunk of a binary reply (`albumart`, `readpicture`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BinaryChunk {
+    /// Size of the whole file.
+    pub size: u64,
+    pub data: Vec<u8>,
 }
 
 /// Where MPD listens.
@@ -230,6 +242,64 @@ impl Conn {
             Ok(r)
         } else {
             Err(ProtoError::Unexpected("list_OK outside a command list".into()).into())
+        }
+    }
+
+    /// A command whose reply carries binary data (`albumart URI OFFSET`, `readpicture URI
+    /// OFFSET`): `size: N` (and other pairs), `binary: M`, M raw bytes, a newline and `OK`.
+    /// `None` when MPD answers `OK` without data (`readpicture` of a file without a picture).
+    pub async fn binary_command(&mut self, line: &str) -> Result<Option<BinaryChunk>, MpdError> {
+        debug_assert!(!line.contains('\n'));
+        self.send(&format!("{line}\n")).await?;
+        let mut size: Option<u64> = None;
+        loop {
+            let raw = self.read_line(IO_TIMEOUT).await?;
+            if let Some(n) = raw.strip_prefix(b"binary: ") {
+                let n: usize = std::str::from_utf8(n)
+                    .ok()
+                    .and_then(|t| t.parse().ok())
+                    .ok_or_else(|| ProtoError::BadValue {
+                        key: "binary",
+                        value: String::from_utf8_lossy(n).into_owned(),
+                    })?;
+                if n > MAX_BINARY_CHUNK {
+                    return Err(ProtoError::ResponseTooLarge.into());
+                }
+                let mut data = vec![0u8; n];
+                timeout(IO_TIMEOUT, self.reader.read_exact(&mut data))
+                    .await
+                    .map_err(|_| MpdError::Timeout)??;
+                // The data ends with a newline of its own, then `OK`.
+                let end = self.read_line(IO_TIMEOUT).await?;
+                if !end.is_empty() {
+                    return Err(ProtoError::Unexpected("binary data too long".into()).into());
+                }
+                let ok = self.read_line(IO_TIMEOUT).await?;
+                return match parse_line(&ok)? {
+                    Line::Ok => Ok(Some(BinaryChunk {
+                        size: size.unwrap_or(n as u64),
+                        data,
+                    })),
+                    _ => Err(ProtoError::Unexpected("no OK after binary data".into()).into()),
+                };
+            }
+            match parse_line(&raw)? {
+                Line::Ok => return Ok(None),
+                Line::Ack(a) => return Err(MpdError::Ack(a)),
+                Line::ListOk => {
+                    return Err(
+                        ProtoError::Unexpected("list_OK outside a command list".into()).into(),
+                    );
+                }
+                Line::Pair(k, v) => {
+                    if k == "size" {
+                        size = Some(v.parse().map_err(|_| ProtoError::BadValue {
+                            key: "size",
+                            value: v.to_owned(),
+                        })?);
+                    }
+                }
+            }
         }
     }
 
