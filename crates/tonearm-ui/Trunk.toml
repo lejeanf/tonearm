@@ -1,0 +1,10 @@
+# Run from this directory: `trunk build --release`. Output: ./dist (hashed
+# file names, trunk's default), consumed by the server crate's embedding step.
+[build]
+target = "index.html"
+dist = "dist"
+
+[[hooks]]
+stage = "post_build"
+command = "sh"
+command_arguments = ["scripts/gen-sw.sh"]

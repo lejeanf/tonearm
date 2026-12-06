@@ -1,0 +1,83 @@
+name: Build release files
+
+# The one place that builds what a release ships: the interface (trunk), then the static
+# x86_64 musl binary with it embedded, then SHA256SUMS. Called by release.yml (real
+# release) and release-dry-run.yml (rehearsal), so the rehearsal builds exactly what a
+# release builds. No caches: a cache written by another run must never end up in a
+# published binary. Runs no secrets; the token can only read.
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: "Expected version, without the v (the jobs check it against Cargo.toml)"
+        required: true
+        type: string
+
+permissions: {}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  ui:
+    name: Interface build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+          targets: wasm32-unknown-unknown
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+        with:
+          tool: trunk
+      - working-directory: crates/tonearm-ui
+        run: trunk build --release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-ui-dist
+          path: crates/tonearm-ui/dist
+          if-no-files-found: error
+          retention-days: 7
+
+  binary:
+    name: Binary x86_64-unknown-linux-musl
+    needs: ui
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ inputs.version }}
+      TONEARM_UI_DIST: ${{ github.workspace }}/ui-dist
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Version
+        run: |
+          [[ "$(scripts/check-version.sh)" == "${VERSION}" ]] || { echo "::error::Cargo.toml is not ${VERSION}"; exit 1; }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-ui-dist
+          path: ui-dist
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+          targets: x86_64-unknown-linux-musl
+      - name: Install musl tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools
+      - run: cargo build --release --locked --target x86_64-unknown-linux-musl -p tonearm
+      - name: Package and checksum
+        run: scripts/package-release.sh target/x86_64-unknown-linux-musl/release/tonearm release "v${VERSION}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: |
+            release/tonearm-v*
+            release/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7

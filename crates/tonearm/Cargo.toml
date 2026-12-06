@@ -1,0 +1,53 @@
+[package]
+name = "tonearm"
+description = "Tonearm server: web interface and API in front of MPD"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+build = "build.rs"
+
+[lib]
+name = "tonearm"
+path = "src/lib.rs"
+
+[[bin]]
+name = "tonearm"
+path = "src/main.rs"
+
+[dependencies]
+tonearm-proto.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "1.38", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+# HTTP + JSON WebSocket server.
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"] }
+# The accept loop itself (axum::serve has no header-read timeout): already used by axum.
+hyper = { version = "1", default-features = false, features = ["server", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio", "service"] }
+tower = { version = "0.5", default-features = false, features = ["util"] }
+# Random admin token.
+getrandom = "0.4"
+toml = "1.2"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+# CSP hashes of the inline scripts and styles (shared with build.rs).
+sha2 = "0.10"
+base64 = "0.22"
+
+[build-dependencies]
+# Precompression of the embedded interface; both are pure Rust (musl, no C toolchain).
+brotli = "8"
+flate2 = "1"
+sha2 = "0.10"
+base64 = "0.22"
+
+[dev-dependencies]
+tokio = { version = "1.38", features = ["test-util"] }
+tokio-tungstenite = "0.29"
+brotli = "8"
+flate2 = "1"

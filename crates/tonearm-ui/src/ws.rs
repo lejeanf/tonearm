@@ -1,0 +1,209 @@
+//! The single WebSocket to the server: connect, read `Welcome`, answer pings,
+//! reconnect with backoff.
+
+use std::time::Duration;
+
+use leptos::prelude::*;
+use tonearm_proto::{ClientMsg, Command, PROTOCOL_VERSION, ServerMsg};
+use wasm_bindgen::{JsCast, closure::Closure};
+use web_sys::{CloseEvent, MessageEvent, WebSocket};
+
+use crate::perf;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Connecting,
+    Connected,
+    Offline,
+}
+
+impl Status {
+    pub fn label(self) -> &'static str {
+        match self {
+            Status::Connecting => "Connecting",
+            Status::Connected => "Connected",
+            Status::Offline => "Offline, retrying",
+        }
+    }
+}
+
+/// Reactive connection state, shared through Leptos context.
+#[derive(Clone, Copy)]
+pub struct Conn {
+    pub status: RwSignal<Status>,
+    pub server_version: RwSignal<Option<String>>,
+    /// False when the server speaks another protocol version than this build.
+    pub protocol_ok: RwSignal<bool>,
+    pub rtt_ms: RwSignal<Option<f64>>,
+    socket: StoredValue<Option<WebSocket>, LocalStorage>,
+    /// `(id, sent_at)` of the ping in flight.
+    pending: StoredValue<Option<(u32, f64)>>,
+    next_id: StoredValue<u32>,
+    attempt: StoredValue<u32>,
+}
+
+impl Conn {
+    fn new() -> Self {
+        Self {
+            status: RwSignal::new(Status::Connecting),
+            server_version: RwSignal::new(None),
+            protocol_ok: RwSignal::new(true),
+            rtt_ms: RwSignal::new(None),
+            socket: StoredValue::new_local(None),
+            pending: StoredValue::new(None),
+            next_id: StoredValue::new(1),
+            attempt: StoredValue::new(0),
+        }
+    }
+
+    /// Creates the state, opens the socket and provides it as context.
+    pub fn start() -> Self {
+        let conn = Self::new();
+        provide_context(conn);
+        connect(conn);
+        conn
+    }
+
+    pub fn ping(self) {
+        let id = self.next_id.get_value();
+        self.next_id.set_value(id.wrapping_add(1));
+        let msg = ClientMsg::Command {
+            id,
+            cmd: Command::Ping,
+        };
+        let Ok(text) = serde_json::to_string(&msg) else {
+            return;
+        };
+        let sent = self.socket.with_value(|s| {
+            s.as_ref().is_some_and(|ws| {
+                ws.ready_state() == WebSocket::OPEN && ws.send_with_str(&text).is_ok()
+            })
+        });
+        if sent {
+            self.pending.set_value(Some((id, perf::now())));
+        }
+    }
+
+    fn on_message(self, text: &str) {
+        match parse_server_msg(text) {
+            Some(ServerMsg::Welcome(w)) => {
+                self.attempt.set_value(0);
+                self.server_version.set(Some(w.version));
+                self.protocol_ok.set(w.protocol == PROTOCOL_VERSION);
+                self.status.set(Status::Connected);
+            }
+            Some(ServerMsg::Ack(ack)) => {
+                if let Some((id, sent)) = self.pending.get_value()
+                    && id == ack.id
+                {
+                    self.pending.set_value(None);
+                    if ack.error.is_none() {
+                        self.rtt_ms.set(Some(perf::now() - sent));
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+}
+
+fn connect(conn: Conn) {
+    let Some(url) = ws_url() else { return };
+    let Ok(ws) = WebSocket::new(&url) else {
+        schedule_retry(conn);
+        return;
+    };
+
+    let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |ev: MessageEvent| {
+        if let Some(text) = ev.data().as_string() {
+            conn.on_message(&text);
+        }
+    });
+    ws.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
+
+    let on_close = Closure::<dyn FnMut(CloseEvent)>::new(move |_| {
+        conn.socket.set_value(None);
+        conn.pending.set_value(None);
+        conn.status.set(Status::Offline);
+        schedule_retry(conn);
+    });
+    ws.set_onclose(Some(on_close.as_ref().unchecked_ref()));
+
+    // One socket lives for the whole page; leaking its handlers is the
+    // simplest correct ownership. A reconnect creates a fresh set.
+    on_message.forget();
+    on_close.forget();
+    conn.socket.set_value(Some(ws));
+}
+
+fn schedule_retry(conn: Conn) {
+    let attempt = conn.attempt.get_value();
+    conn.attempt.set_value(attempt.saturating_add(1));
+    let delay = backoff_ms(attempt, js_sys::Math::random());
+    set_timeout(
+        move || {
+            conn.status.set(Status::Connecting);
+            connect(conn);
+        },
+        Duration::from_millis(delay),
+    );
+}
+
+fn ws_url() -> Option<String> {
+    let loc = web_sys::window()?.location();
+    ws_url_for(&loc.protocol().ok()?, &loc.host().ok()?)
+}
+
+/// Same origin as the page: `wss` when the page is `https`.
+fn ws_url_for(page_protocol: &str, host: &str) -> Option<String> {
+    let scheme = match page_protocol {
+        "https:" => "wss",
+        "http:" => "ws",
+        _ => return None,
+    };
+    Some(format!("{scheme}://{host}/ws"))
+}
+
+/// Exponential backoff from 0.5 s, capped at 15 s, plus up to 25 % jitter
+/// (`jitter` in `0.0..1.0`) so that many clients do not reconnect in lockstep.
+fn backoff_ms(attempt: u32, jitter: f64) -> u64 {
+    let base = (500u64 << attempt.min(5)).min(15_000);
+    base + (base as f64 * 0.25 * jitter.clamp(0.0, 1.0)) as u64
+}
+
+fn parse_server_msg(text: &str) -> Option<ServerMsg> {
+    serde_json::from_str(text).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn url_follows_the_page_scheme() {
+        assert_eq!(
+            ws_url_for("http:", "h:8080").as_deref(),
+            Some("ws://h:8080/ws")
+        );
+        assert_eq!(ws_url_for("https:", "h").as_deref(), Some("wss://h/ws"));
+        assert_eq!(ws_url_for("file:", "h"), None);
+    }
+
+    #[test]
+    fn backoff_grows_then_caps() {
+        let ms: Vec<u64> = (0..8).map(|a| backoff_ms(a, 0.0)).collect();
+        assert_eq!(ms, [500, 1000, 2000, 4000, 8000, 15_000, 15_000, 15_000]);
+        assert_eq!(backoff_ms(0, 1.0), 625);
+        assert_eq!(backoff_ms(99, 7.0), 18_750); // jitter is clamped too
+    }
+
+    #[test]
+    fn welcome_and_ack_parse_and_garbage_does_not() {
+        let w =
+            parse_server_msg(r#"{"type":"welcome","version":"1.2.3","protocol":1,"admin":false}"#);
+        assert!(matches!(w, Some(ServerMsg::Welcome(w)) if w.version == "1.2.3"));
+        let a = parse_server_msg(r#"{"type":"ack","id":4}"#);
+        assert!(matches!(a, Some(ServerMsg::Ack(a)) if a.id == 4 && a.error.is_none()));
+        assert!(parse_server_msg("{").is_none());
+    }
+}

@@ -1,0 +1,14 @@
+# Private planning notes: never published.
+/PLAN.md
+/.idea/
+/target/
+/dist/
+/crates/tonearm-ui/dist/
+*.local.toml
+/config.toml
+/deploy/*.env
+/data/
+node_modules/
+/e2e/test-results/
+/e2e/playwright-report/
+/test-results/

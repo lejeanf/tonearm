@@ -1,0 +1,80 @@
+[Unit]
+Description=Tonearm music player web interface
+Documentation=https://github.com/lejeanf/tonearm
+# MPD is reached over its unix socket; the unit starts without it and reconnects.
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=tonearm
+Group=tonearm
+ExecStart=/usr/local/bin/tonearm --config /etc/tonearm/config.toml
+Restart=on-failure
+RestartSec=3
+
+# /var/lib/tonearm (state: secrets, favourites, index snapshot, thumbnail cache) is created
+# and owned by systemd. /etc/tonearm is NOT declared here on purpose: the installer
+# (deploy/linux-setup.sh) creates it root:tonearm 0750 with config.toml root:tonearm 0640, so
+# the service can read its config but never rewrite it. Owning the directory in one place
+# keeps those permissions certain: a ConfigurationDirectory= would leave its owner and group
+# to systemd, and a root-only directory would hide the config from the service user.
+StateDirectory=tonearm
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/tonearm
+
+# --- Hardening (docs/ARCHITECTURE.md, "Security model") ---------------------------------
+# No privilege escalation, no capabilities, no other users.
+NoNewPrivileges=yes
+AmbientCapabilities=
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+LockPersonality=yes
+KeyringMode=private
+RemoveIPC=yes
+UMask=0077
+
+# The file system is read-only except the state directory. The music root is the one extra
+# place Tonearm writes (cover.jpg, enforced in code as well): uncomment and adjust it when
+# the cover finder lands (M7). Reading the music share needs nothing here.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+#ReadWritePaths=/srv/music
+
+# No devices (no /dev/snd: MPD owns the sound card), no other processes, no kernel knobs.
+PrivateDevices=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+
+# No namespaces, no realtime scheduling, no writable+executable memory. The WebAssembly
+# interface runs in the browser; the server never JIT-compiles anything.
+RestrictNamespaces=yes
+RestrictRealtime=yes
+MemoryDenyWriteExecute=yes
+
+# The bind port must be 1024 or higher: no capabilities are granted, so port 80 would need
+# a reverse proxy in front.
+# Only the syscalls and address families a network service with a unix-socket client needs.
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+# Resource ceilings: a flood of connections cannot take the whole container down.
+MemoryMax=256M
+TasksMax=256
+LimitNOFILE=4096
+
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

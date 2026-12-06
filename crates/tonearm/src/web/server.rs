@@ -1,0 +1,790 @@
+//! Axum HTTP + JSON WebSocket server.
+//!
+//! - `GET /ws` upgrades to a WebSocket carrying JSON text frames ([`super::ws`]).
+//! - `GET /api/health` returns [`tonearm_proto::Health`].
+//! - `/api/admin*`: the optional admin token ([`super::admin`]).
+//! - every other `GET` serves the embedded interface ([`crate::assets`]); unknown paths that
+//!   ask for HTML fall back to `index.html` (client-side routes), anything else is a 404.
+//!   Only embedded names are ever served, so path traversal is impossible.
+//! - the client IP used in logs and limits is the peer address, or the rightmost
+//!   `X-Forwarded-For` entry (appended by the proxy) when `trust_forwarded_headers` is on *and*
+//!   the TCP peer is in `trusted_proxies` ([`WebConfig::trusts_forwarded_from`]); the same
+//!   condition decides whether `X-Forwarded-Host` / `-Proto` count. A direct client's
+//!   forwarded headers are ignored.
+//! - every request must name a known host (DNS-rebinding guard, [`host_allowed`]): an IP
+//!   literal, `localhost`, a `.local` name, the configured hostname, or an entry of
+//!   `allowed_hosts` / `allowed_origins`. Anything else gets 421 before any route runs.
+//! - `/ws` and `/api/admin*` reject cross-site browser requests (403): an `Origin` header must
+//!   match the request host or an entry of `allowed_origins`.
+//! - every response carries a Content-Security-Policy (no framing, no inline code except the
+//!   hashed loader), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`,
+//!   `Referrer-Policy: no-referrer`, `Cross-Origin-Opener-Policy: same-origin` and
+//!   `Cross-Origin-Resource-Policy: same-origin` ([`security_headers`]).
+//! - a client gets [`HEADER_READ_TIMEOUT`] to send its request headers (slow-header attacks;
+//!   this also bounds an idle keep-alive connection) and [`REQUEST_TIMEOUT`] to deliver the
+//!   rest of a non-WebSocket request (slow-body attacks, answered 408), at most
+//!   [`MAX_CONNECTIONS`] HTTP connections are served at once, and WebSockets are capped at
+//!   [`MAX_WS_TOTAL`], [`MAX_WS_PER_IP`] per client address (503 beyond).
+
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Request, State};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use tonearm_proto::{Health, HealthStatus};
+
+use super::cidr::Cidr;
+use super::ws::WsSlots;
+use crate::assets::{self, AssetSet};
+use crate::config::Config;
+
+/// Time a client has to send a request's headers (also how long an idle keep-alive connection
+/// stays open).
+pub const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
+/// Time a request (body read and handler) may take once its headers are in; WebSocket upgrades
+/// are exempt (the upgraded socket is not a request).
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+/// HTTP connections served at once (WebSockets are counted separately once upgraded).
+pub const MAX_CONNECTIONS: usize = 256;
+/// Open WebSockets, in total and per client address.
+pub const MAX_WS_TOTAL: usize = 64;
+pub const MAX_WS_PER_IP: usize = 16;
+
+/// Web server settings.
+#[derive(Debug, Clone)]
+pub struct WebConfig {
+    /// Trust `X-Forwarded-For` / `X-Forwarded-Host` / `X-Forwarded-Proto` (behind a proxy), from
+    /// peers in [`Self::trusted_proxies`] only.
+    pub trust_forwarded_headers: bool,
+    /// The proxies whose forwarded headers are believed; empty = none, whatever the flag says.
+    pub trusted_proxies: Vec<Cidr>,
+    /// See [`REQUEST_TIMEOUT`] (a field so tests can shorten it).
+    pub request_timeout: Duration,
+    /// Extra origins (`scheme://host[:port]`) allowed to open `/ws`.
+    pub allowed_origins: Vec<String>,
+    /// Extra host names the interface is reached by, on top of IP literals, `localhost`,
+    /// `.local` names and [`Self::hostname`].
+    pub allowed_hosts: Vec<String>,
+    /// `[web] hostname` (accepted bare and as `<name>.local`).
+    pub hostname: String,
+    /// The admin token when it is on (see [`super::admin`]); `None` = off.
+    pub admin_token: Option<super::admin::AdminToken>,
+}
+
+impl Default for WebConfig {
+    fn default() -> Self {
+        Self {
+            trust_forwarded_headers: false,
+            trusted_proxies: Vec::new(),
+            request_timeout: REQUEST_TIMEOUT,
+            allowed_origins: Vec::new(),
+            allowed_hosts: Vec::new(),
+            hostname: String::new(),
+            admin_token: None,
+        }
+    }
+}
+
+impl WebConfig {
+    /// The settings of `cfg`; the token is loaded by `main` (it may have to create it).
+    pub fn from_config(
+        cfg: &Config,
+        admin_token: Option<super::admin::AdminToken>,
+    ) -> anyhow::Result<Self> {
+        Ok(Self {
+            trust_forwarded_headers: cfg.web.trust_forwarded_headers,
+            trusted_proxies: cfg.web.parse_trusted_proxies()?,
+            request_timeout: REQUEST_TIMEOUT,
+            allowed_origins: cfg.web.allowed_origins.clone(),
+            allowed_hosts: cfg.web.allowed_hosts.clone(),
+            hostname: cfg.web.hostname.clone(),
+            admin_token,
+        })
+    }
+
+    /// Whether forwarded headers of a request whose TCP peer is `peer` are believed: the flag is
+    /// on and the peer is one of the configured proxies.
+    pub fn trusts_forwarded_from(&self, peer: IpAddr) -> bool {
+        self.trust_forwarded_headers && self.trusted_proxies.iter().any(|p| p.contains(peer))
+    }
+}
+
+/// Shared by every handler. Later milestones add the player and library handles here.
+#[derive(Clone)]
+pub(super) struct AppState {
+    pub(super) cfg: Arc<WebConfig>,
+    pub(super) assets: &'static AssetSet,
+    pub(super) started: tokio::time::Instant,
+    pub(super) ws_slots: Arc<WsSlots>,
+    pub(super) pair_failures: Arc<super::admin::FailureLog>,
+}
+
+/// Build the router (HTTP + WebSocket).
+pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
+    let state = AppState {
+        cfg: Arc::new(cfg),
+        assets,
+        started: tokio::time::Instant::now(),
+        ws_slots: Arc::default(),
+        pair_failures: Arc::default(),
+    };
+    Router::new()
+        .route("/ws", get(super::ws::handler))
+        .route("/api/health", get(health))
+        .route("/api/admin", get(super::admin::status))
+        .route(
+            "/api/admin/pair",
+            post(super::admin::pair).layer(DefaultBodyLimit::max(super::admin::MAX_BODY_BYTES)),
+        )
+        .route("/api/admin/unpair", post(super::admin::unpair))
+        .fallback(get(static_handler))
+        // Inside the host guard, so a 408 carries the security headers too.
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            request_timeout,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            host_guard,
+        ))
+        .with_state(state)
+}
+
+/// Serve until `shutdown` completes, then let open requests finish (upgraded WebSockets are
+/// not waited for).
+pub async fn serve(
+    listener: tokio::net::TcpListener,
+    cfg: WebConfig,
+    assets: &'static AssetSet,
+    shutdown: impl Future<Output = ()>,
+) -> anyhow::Result<()> {
+    tracing::info!(
+        hosts = %accepted_hosts(&cfg),
+        "answering for these host names (others get 421; add yours to [web] allowed_hosts)"
+    );
+    let app = router(cfg, assets);
+    // Each connection task holds a receiver; closing the sender asks them to finish.
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(());
+    let slots = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
+    let mut shutdown = std::pin::pin!(shutdown);
+    loop {
+        let (stream, peer) = tokio::select! {
+            accepted = listener.accept() => match accepted {
+                Ok(pair) => pair,
+                Err(e) => {
+                    // Out of file descriptors and the like: back off instead of spinning.
+                    tracing::warn!(error = %e, "cannot accept a connection");
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                }
+            },
+            () = &mut shutdown => break,
+        };
+        let Ok(permit) = slots.clone().try_acquire_owned() else {
+            tracing::debug!(peer = %peer.ip(), "too many connections, closing a new one");
+            continue;
+        };
+        let app = app.clone();
+        let mut stop = stop_rx.clone();
+        tokio::spawn(async move {
+            serve_connection(stream, peer, app, &mut stop).await;
+            drop(permit);
+        });
+    }
+    drop(listener);
+    drop(stop_rx);
+    stop_tx.send_replace(());
+    let _ = tokio::time::timeout(Duration::from_secs(5), stop_tx.closed()).await;
+    Ok(())
+}
+
+/// One HTTP/1 connection: headers must arrive within [`HEADER_READ_TIMEOUT`], the peer address
+/// is passed to handlers as `ConnectInfo`, and a change on `stop` starts a graceful close.
+async fn serve_connection(
+    stream: tokio::net::TcpStream,
+    peer: SocketAddr,
+    app: Router,
+    stop: &mut tokio::sync::watch::Receiver<()>,
+) {
+    use hyper_util::rt::{TokioIo, TokioTimer};
+    use hyper_util::service::TowerToHyperService;
+    use tower::ServiceExt;
+
+    let service = app.map_request(move |req: axum::http::Request<hyper::body::Incoming>| {
+        let mut req = req.map(axum::body::Body::new);
+        req.extensions_mut().insert(ConnectInfo(peer));
+        req
+    });
+    let conn = hyper::server::conn::http1::Builder::new()
+        .timer(TokioTimer::new())
+        .header_read_timeout(HEADER_READ_TIMEOUT)
+        .serve_connection(TokioIo::new(stream), TowerToHyperService::new(service))
+        .with_upgrades();
+    let mut conn = std::pin::pin!(conn);
+    let mut stopping = false;
+    loop {
+        tokio::select! {
+            result = conn.as_mut() => {
+                if let Err(e) = result {
+                    tracing::trace!(error = %e, "connection ended with an error");
+                }
+                break;
+            }
+            changed = stop.changed(), if !stopping => {
+                let _ = changed;
+                stopping = true;
+                conn.as_mut().graceful_shutdown();
+            }
+        }
+    }
+}
+
+/// Gives a request [`WebConfig::request_timeout`] (body read included: handlers read the body
+/// inside `next`). On expiry: 408 and a closed connection, so a trickled body frees its slot.
+/// Only a WebSocket upgrade on `GET /ws` is exempt: any other `Upgrade` header must not
+/// switch the timeout off, or a trickled body could hold a connection slot for ever.
+async fn request_timeout(State(app): State<AppState>, req: Request, next: Next) -> Response {
+    if is_websocket_upgrade(req.method(), req.uri().path(), req.headers()) {
+        return next.run(req).await;
+    }
+    match tokio::time::timeout(app.cfg.request_timeout, next.run(req)).await {
+        Ok(resp) => resp,
+        Err(_) => {
+            tracing::debug!("request timed out");
+            let mut resp = (StatusCode::REQUEST_TIMEOUT, "request timed out").into_response();
+            resp.headers_mut()
+                .insert(header::CONNECTION, HeaderValue::from_static("close"));
+            resp
+        }
+    }
+}
+
+/// A WebSocket handshake: `GET /ws` with `Upgrade: websocket`. The WebSocket itself is
+/// bounded by its own limits ([`super::ws`]); nothing else escapes the request timeout.
+fn is_websocket_upgrade(method: &Method, path: &str, headers: &HeaderMap) -> bool {
+    method == Method::GET
+        && path == "/ws"
+        && headers
+            .get(header::UPGRADE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("websocket"))
+}
+
+async fn health(State(app): State<AppState>) -> Json<Health> {
+    Json(Health {
+        status: HealthStatus::Ok,
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        uptime_s: app.started.elapsed().as_secs(),
+    })
+}
+
+// ------------------------------------------------------------ host guard ---
+
+/// The host part of a `Host` / `X-Forwarded-Host` value (`name`, `name:port`, `[v6]:port`),
+/// lowercase, without a trailing dot. IPv6 literals keep their brackets. `None` when the value
+/// is not a plain authority.
+pub(super) fn host_part(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty()
+        || raw.len() > 300
+        || raw
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || "/?#@\\,\"<>".contains(c))
+    {
+        return None;
+    }
+    let valid_port = |p: &str| {
+        !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok()
+    };
+    if let Some(v6) = raw.strip_prefix('[') {
+        let (addr, tail) = v6.split_once(']')?;
+        if !(tail.is_empty() || tail.strip_prefix(':').is_some_and(valid_port)) {
+            return None;
+        }
+        addr.parse::<Ipv6Addr>().ok()?;
+        return Some(format!("[{}]", addr.to_ascii_lowercase()));
+    }
+    let host = match raw.split_once(':') {
+        Some((h, p)) if valid_port(p) => h,
+        Some(_) => return None,
+        None => raw,
+    };
+    let host = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();
+    (!host.is_empty()).then_some(host)
+}
+
+/// Whether a request for `host` (from [`host_part`]) may be served. A DNS-rebinding page always
+/// names its own public domain, so only names an outside attacker cannot own are accepted: IP
+/// literals, `localhost`, `.local` names (mDNS, never served by public DNS), the configured
+/// hostname, and the names listed in `allowed_hosts` / `allowed_origins`.
+pub(super) fn host_allowed(host: &str, cfg: &WebConfig) -> bool {
+    if host.starts_with('[') || host.parse::<Ipv4Addr>().is_ok() || host == "localhost" {
+        return true;
+    }
+    if host.len() > ".local".len() && host.ends_with(".local") {
+        return true;
+    }
+    let own = cfg.hostname.trim().to_ascii_lowercase();
+    if !own.is_empty() && host == own {
+        return true;
+    }
+    extra_hosts(cfg).any(|h| h == host)
+}
+
+/// Host names listed in `allowed_hosts` and `allowed_origins`.
+fn extra_hosts(cfg: &WebConfig) -> impl Iterator<Item = String> + '_ {
+    cfg.allowed_hosts.iter().filter_map(|h| host_part(h)).chain(
+        cfg.allowed_origins
+            .iter()
+            .filter_map(|o| parse_origin(o))
+            .map(|(_, h, _)| h),
+    )
+}
+
+/// The rightmost entry of a comma-separated forwarded header (the one our proxy appended),
+/// trimmed.
+pub(super) fn last_value(v: &str) -> &str {
+    v.rsplit(',').next().unwrap_or(v).trim()
+}
+
+/// The authority the client asked for: the rightmost `X-Forwarded-Host` when the request came
+/// through a trusted proxy (`trusted`), else `Host`, else the request URI's authority (HTTP/2).
+/// A header that is not text comes back as `"\0"`, which [`host_part`] refuses.
+fn requested_host<'a>(headers: &'a HeaderMap, uri: &'a Uri, trusted: bool) -> Option<&'a str> {
+    let forwarded = trusted.then(|| headers.get("x-forwarded-host")).flatten();
+    match forwarded.or_else(|| headers.get(header::HOST)) {
+        Some(v) => Some(v.to_str().map(last_value).unwrap_or("\u{0}")),
+        None => uri.authority().map(|a| a.as_str()),
+    }
+}
+
+/// The accepted host names, for the startup log.
+fn accepted_hosts(cfg: &WebConfig) -> String {
+    let mut names = vec![
+        "IP addresses".to_owned(),
+        "localhost".to_owned(),
+        "*.local".to_owned(),
+    ];
+    let own = cfg.hostname.trim().to_ascii_lowercase();
+    if !own.is_empty() {
+        names.push(own);
+    }
+    names.extend(extra_hosts(cfg));
+    names.dedup();
+    names.join(", ")
+}
+
+/// The `Content-Security-Policy` value. `host` is the authority the client used (already
+/// checked by [`host_guard`]), so this server's own WebSocket is the only `connect-src` besides
+/// `'self'` (older Safari does not count `ws:` as `'self'`). The only inline code allowed is
+/// what `build.rs` hashed in `index.html`; there is no `'unsafe-inline'`.
+pub(super) fn content_security_policy(host: Option<&str>, assets: &AssetSet) -> String {
+    let ws = host
+        .filter(|h| {
+            !h.is_empty()
+                && h.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-.:[]_".contains(&b))
+        })
+        .map(|h| format!(" ws://{h} wss://{h}"))
+        .unwrap_or_default();
+    let hashes = |list: &[&str]| list.iter().map(|h| format!(" '{h}'")).collect::<String>();
+    format!(
+        "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'{}; style-src 'self'{}; \
+         worker-src 'self'; connect-src 'self'{ws}; img-src 'self' data:; manifest-src 'self'; \
+         object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+        hashes(assets.script_hashes),
+        hashes(assets.style_hashes),
+    )
+}
+
+/// Security headers of every response.
+pub(super) fn security_headers(headers: &mut HeaderMap, host: Option<&str>, assets: &AssetSet) {
+    if let Ok(v) = HeaderValue::from_str(&content_security_policy(host, assets)) {
+        headers.insert(header::CONTENT_SECURITY_POLICY, v);
+    }
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(
+        HeaderName::from_static("cross-origin-opener-policy"),
+        HeaderValue::from_static("same-origin"),
+    );
+    // Other sites may not embed our files (no-cors `<img>`, `<script>`): same-origin only.
+    headers.insert(
+        HeaderName::from_static("cross-origin-resource-policy"),
+        HeaderValue::from_static("same-origin"),
+    );
+}
+
+/// Runs before every route: refuses unknown host names (421), then adds [`security_headers`].
+async fn host_guard(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let trusted = app.cfg.trusts_forwarded_from(peer.ip());
+    let raw = requested_host(req.headers(), req.uri(), trusted).map(str::to_owned);
+    if let Some(raw) = &raw
+        && !host_part(raw).is_some_and(|h| host_allowed(&h, &app.cfg))
+    {
+        // Untrusted text: cut and escaped before it reaches the log.
+        let shown: String = raw
+            .chars()
+            .take(64)
+            .flat_map(char::escape_default)
+            .collect();
+        tracing::info!(host = %shown, "refused a request for an unknown host name (add it to [web] allowed_hosts if it is yours)");
+        let mut resp = (
+            StatusCode::MISDIRECTED_REQUEST,
+            "unknown host name: add it to [web] allowed_hosts in config.toml",
+        )
+            .into_response();
+        security_headers(resp.headers_mut(), None, app.assets);
+        return resp;
+    }
+    let mut resp = next.run(req).await;
+    security_headers(resp.headers_mut(), raw.as_deref(), app.assets);
+    resp
+}
+
+// ---------------------------------------------------------------- static ---
+
+async fn static_handler(State(app): State<AppState>, uri: Uri, headers: HeaderMap) -> Response {
+    let path = uri.path().trim_start_matches('/');
+    let path = if path.is_empty() { "index.html" } else { path };
+    if let Some(asset) = app.assets.get(path) {
+        return assets::respond(asset, &headers);
+    }
+    // A client-side route: only a browser navigation gets the shell, and never under /api or
+    // /ws (a missing API path must stay a 404 for scripts and for the service worker).
+    let reserved = ["api", "ws"]
+        .iter()
+        .any(|p| path == *p || path.strip_prefix(p).is_some_and(|r| r.starts_with('/')));
+    let wants_html = headers
+        .get_all(header::ACCEPT)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .any(|v| v.to_ascii_lowercase().contains("text/html"));
+    if !reserved
+        && wants_html
+        && let Some(index) = app.assets.get("index.html")
+    {
+        return assets::respond(index, &headers);
+    }
+    StatusCode::NOT_FOUND.into_response()
+}
+
+// --------------------------------------------------------------- origins ---
+
+/// The client address: the rightmost `X-Forwarded-For` entry when `trusted` (the peer is a
+/// trusted proxy), else the TCP peer.
+pub(super) fn client_ip(peer: SocketAddr, headers: &HeaderMap, trusted: bool) -> IpAddr {
+    if trusted
+        && let Some(ip) = headers
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| last_value(v).parse::<IpAddr>().ok())
+    {
+        return ip;
+    }
+    peer.ip()
+}
+
+/// Canonical `(scheme, host, port)` of a strict `scheme://host[:port]` origin.
+fn parse_origin(raw: &str) -> Option<(String, String, u16)> {
+    let (scheme, rest) = raw.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    let default_port = match scheme.as_str() {
+        "http" => 80,
+        "https" => 443,
+        _ => return None,
+    };
+    if rest.is_empty()
+        || rest
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || "/?#@\\".contains(c))
+    {
+        return None;
+    }
+    let (host, port) = if let Some(v6) = rest.strip_prefix('[') {
+        let (addr, tail) = v6.split_once(']')?;
+        let port = match tail {
+            "" => default_port,
+            t => t.strip_prefix(':')?.parse().ok()?,
+        };
+        (format!("[{}]", addr.to_ascii_lowercase()), port)
+    } else {
+        match rest.split_once(':') {
+            Some((h, p)) => (h.to_ascii_lowercase(), p.parse().ok()?),
+            None => (rest.to_ascii_lowercase(), default_port),
+        }
+    };
+    if host.is_empty() || host == "[]" {
+        return None;
+    }
+    Some((scheme, host, port))
+}
+
+/// Whether a request with these headers may proceed: no `Origin` (not a browser), the same
+/// origin as the request host, or one of `allowed_origins`.
+/// `trusted`: the request came through a trusted proxy ([`WebConfig::trusts_forwarded_from`]).
+pub(super) fn origin_allowed(headers: &HeaderMap, cfg: &WebConfig, trusted: bool) -> bool {
+    let Some(origin) = headers.get(header::ORIGIN) else {
+        return true; // non-browser client
+    };
+    let Some(parsed) = origin.to_str().ok().and_then(parse_origin) else {
+        return false;
+    };
+    let (scheme, host, port) = &parsed;
+    let request_host = if trusted {
+        headers
+            .get("x-forwarded-host")
+            .or_else(|| headers.get(header::HOST))
+    } else {
+        headers.get(header::HOST)
+    }
+    .and_then(|v| v.to_str().ok())
+    // Only the rightmost forwarded host (appended by our proxy) counts.
+    .map(|h| last_value(h).to_ascii_lowercase());
+    if let Some(h) = request_host {
+        let default_port = matches!((scheme.as_str(), *port), ("http", 80) | ("https", 443));
+        if h == format!("{host}:{port}") || (default_port && h == *host) {
+            return true;
+        }
+    }
+    cfg.allowed_origins
+        .iter()
+        .filter_map(|o| parse_origin(o))
+        .any(|allowed| allowed == parsed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FIXTURE: AssetSet = AssetSet {
+        files: &[],
+        script_hashes: &["sha256-AAAA", "sha256-BBBB"],
+        style_hashes: &["sha256-CCCC"],
+    };
+
+    #[test]
+    fn only_a_websocket_handshake_on_ws_escapes_the_request_timeout() {
+        let up = |v: &'static str| {
+            let mut h = HeaderMap::new();
+            h.insert(header::UPGRADE, HeaderValue::from_static(v));
+            h
+        };
+        assert!(is_websocket_upgrade(&Method::GET, "/ws", &up("websocket")));
+        assert!(is_websocket_upgrade(&Method::GET, "/ws", &up("WebSocket")));
+        // Any other Upgrade header, method or path keeps the slow-body timeout.
+        assert!(!is_websocket_upgrade(&Method::GET, "/ws", &up("foo")));
+        assert!(!is_websocket_upgrade(
+            &Method::POST,
+            "/api/admin/pair",
+            &up("websocket")
+        ));
+        assert!(!is_websocket_upgrade(
+            &Method::POST,
+            "/ws",
+            &up("websocket")
+        ));
+        assert!(!is_websocket_upgrade(
+            &Method::GET,
+            "/api/health",
+            &up("websocket")
+        ));
+        assert!(!is_websocket_upgrade(
+            &Method::GET,
+            "/ws",
+            &HeaderMap::new()
+        ));
+    }
+
+    #[test]
+    fn client_ip_prefers_forwarded_only_when_trusted() {
+        let peer: SocketAddr = "192.0.2.1:5000".parse().unwrap();
+        let mut h = HeaderMap::new();
+        h.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("203.0.113.9, 198.51.100.7"),
+        );
+        assert_eq!(client_ip(peer, &h, true).to_string(), "198.51.100.7");
+        assert_eq!(client_ip(peer, &h, false).to_string(), "192.0.2.1");
+        h.insert("x-forwarded-for", HeaderValue::from_static("garbage"));
+        assert_eq!(client_ip(peer, &h, true).to_string(), "192.0.2.1");
+    }
+
+    fn hm(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        for (k, v) in pairs {
+            h.insert(*k, HeaderValue::from_static(v));
+        }
+        h
+    }
+
+    #[test]
+    fn origin_rules() {
+        let cfg = WebConfig {
+            trust_forwarded_headers: false,
+            allowed_origins: vec!["https://Player.Example.com".into()],
+            ..WebConfig::default()
+        };
+        let ok = |p: &[(&'static str, &'static str)]| origin_allowed(&hm(p), &cfg, false);
+        assert!(ok(&[("host", "pi.local:8080")]));
+        assert!(ok(&[
+            ("host", "pi.local:8080"),
+            ("origin", "http://pi.local:8080")
+        ]));
+        assert!(ok(&[
+            ("host", "PI.local"),
+            ("origin", "http://pi.LOCAL:80")
+        ]));
+        assert!(!ok(&[
+            ("host", "pi.local:8080"),
+            ("origin", "http://evil.example")
+        ]));
+        assert!(!ok(&[
+            ("host", "pi.local:8080"),
+            ("origin", "http://pi.local")
+        ]));
+        assert!(ok(&[
+            ("host", "x"),
+            ("origin", "https://player.example.com")
+        ]));
+        assert!(!ok(&[
+            ("host", "x"),
+            ("origin", "http://player.example.com")
+        ]));
+        assert!(!ok(&[("host", "x"), ("origin", "null")]));
+        assert!(!ok(&[("host", "x"), ("origin", "http://x/path")]));
+        assert!(!ok(&[("host", "x"), ("origin", "ftp://x")]));
+        assert!(!ok(&[("host", "x"), ("origin", "http://")]));
+        // X-Forwarded-Host is ignored unless trusted.
+        let fwd = [
+            ("host", "internal"),
+            ("x-forwarded-host", "pub.example"),
+            ("origin", "https://pub.example"),
+        ];
+        assert!(!ok(&fwd));
+        let trusted = WebConfig {
+            trust_forwarded_headers: true,
+            ..cfg
+        };
+        assert!(origin_allowed(&hm(&fwd), &trusted, true));
+        // The flag alone is not enough: the peer must be a trusted proxy.
+        assert!(!origin_allowed(&hm(&fwd), &trusted, false));
+    }
+
+    #[test]
+    fn host_names_an_outside_attacker_could_own_are_refused() {
+        let cfg = WebConfig {
+            hostname: "Tonearm".into(),
+            allowed_hosts: vec!["player.example.net".into(), "Proxy.Example.org:443".into()],
+            allowed_origins: vec!["https://studio.example.com:8443".into()],
+            ..WebConfig::default()
+        };
+        let ok = |raw: &str| host_part(raw).is_some_and(|h| host_allowed(&h, &cfg));
+        for good in [
+            "192.0.2.10:8080",
+            "127.0.0.1",
+            "[::1]:8080",
+            "[FE80::1]",
+            "localhost:8080",
+            "tonearm.local",
+            "TONEARM.LOCAL.:8080",
+            "other-box.local",
+            "tonearm",
+            "player.example.net:8080",
+            "proxy.example.org",
+            "studio.example.com",
+        ] {
+            assert!(ok(good), "{good}");
+        }
+        for bad in [
+            "rebind.attacker.example",
+            "rebind.attacker.example:8080",
+            "tonearm.local.attacker.example",
+            "localhost.attacker.example",
+            ".local",
+            "local",
+            "127.0.0.1.nip.io",
+            "player.example.net.attacker.example",
+            "",
+            "a b",
+            "x:y:z",
+            "127.0.0.1:70000",
+            "127.0.0.1:",
+            "[::1",
+            "[::1]x",
+            "[nothex]",
+            "u@127.0.0.1",
+            "127.0.0.1/x",
+            "\u{0}",
+        ] {
+            assert!(!ok(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_policy_hashes_the_inline_code_and_names_only_this_server_for_websockets() {
+        let csp = content_security_policy(Some("tonearm.local:8080"), &FIXTURE);
+        for part in [
+            "default-src 'self';",
+            "script-src 'self' 'wasm-unsafe-eval' 'sha256-AAAA' 'sha256-BBBB';",
+            "style-src 'self' 'sha256-CCCC';",
+            "worker-src 'self';",
+            "connect-src 'self' ws://tonearm.local:8080 wss://tonearm.local:8080;",
+            "img-src 'self' data:;",
+            "manifest-src 'self';",
+            "frame-ancestors 'none';",
+            "base-uri 'none';",
+            "form-action 'none'",
+        ] {
+            assert!(csp.contains(part), "{part} not in {csp}");
+        }
+        assert!(!csp.contains("unsafe-inline"), "{csp}");
+        // A strange value never reaches the policy.
+        let csp = content_security_policy(Some("x; script-src *"), &FIXTURE);
+        assert!(csp.contains("connect-src 'self';"), "{csp}");
+        assert!(!csp.contains("script-src *"), "{csp}");
+        let mut h = HeaderMap::new();
+        security_headers(&mut h, None, &FIXTURE);
+        assert_eq!(h[header::X_FRAME_OPTIONS], "DENY");
+        assert_eq!(h[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert_eq!(h[header::REFERRER_POLICY], "no-referrer");
+        assert_eq!(h["cross-origin-opener-policy"], "same-origin");
+        assert_eq!(h["cross-origin-resource-policy"], "same-origin");
+    }
+
+    #[test]
+    fn forwarded_headers_need_the_flag_and_a_trusted_peer() {
+        let cfg = |flag: bool, proxies: &[&str]| WebConfig {
+            trust_forwarded_headers: flag,
+            trusted_proxies: proxies.iter().map(|p| p.parse().unwrap()).collect(),
+            ..WebConfig::default()
+        };
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let on = cfg(true, &["192.0.2.0/28", "::1"]);
+        assert!(on.trusts_forwarded_from(ip("192.0.2.5")));
+        assert!(on.trusts_forwarded_from(ip("::1")));
+        assert!(on.trusts_forwarded_from(ip("::ffff:192.0.2.5")));
+        assert!(!on.trusts_forwarded_from(ip("192.0.2.99")));
+        assert!(!on.trusts_forwarded_from(ip("203.0.113.9")));
+        // Flag off, or no proxies listed: never.
+        assert!(!cfg(false, &["192.0.2.0/28"]).trusts_forwarded_from(ip("192.0.2.5")));
+        assert!(!cfg(true, &[]).trusts_forwarded_from(ip("192.0.2.5")));
+    }
+}

@@ -1,0 +1,51 @@
+# Example configuration for Tonearm.
+#
+# Copy to /etc/tonearm/config.toml (or pass --config <path>, or set TONEARM_CONFIG).
+# Every key is optional: the values below are the defaults. Environment variables override
+# the file: TONEARM_BIND, TONEARM_ALLOWED_HOSTS (comma separated), TONEARM_STATE_DIR,
+# TONEARM_TRUSTED_PROXIES, TONEARM_LOG_LEVEL, TONEARM_ADMIN_TOKEN (true/false). RUST_LOG overrides the log level.
+# Secrets (API keys, passwords) do not belong here: they live in <state_dir>/secrets.json or
+# in systemd credentials (LoadCredential=).
+
+[web]
+# Address the HTTP/WebSocket server binds to (host:port).
+bind = "0.0.0.0:8080"
+# Name this machine announces as <hostname>.local; accepted as a Host and used in the admin
+# pairing link.
+hostname = "tonearm"
+# Host names the interface is reached by, besides IP addresses, localhost, *.local and the
+# hostname above (always accepted). Any other Host header gets 421: this blocks DNS-rebinding
+# pages. Example behind a proxy: ["tonearm.example.lan"]
+allowed_hosts = []
+# Extra origins allowed to open the /ws WebSocket (same-origin is always allowed).
+# Example: ["https://tonearm.example.lan"]
+allowed_origins = []
+# Trust X-Forwarded-For / -Host / -Proto. Enable only behind a reverse proxy; leave false when
+# the server is reached directly. It has an effect only for connections that come from an
+# address in trusted_proxies (a direct client could otherwise forge these headers).
+trust_forwarded_headers = false
+# Addresses or networks of your reverse proxies, e.g. ["192.0.2.10", "192.0.2.0/28", "::1"].
+# Empty: forwarded headers are ignored even when trust_forwarded_headers is true (a warning
+# is logged at startup). Also settable as TONEARM_TRUSTED_PROXIES (comma separated).
+trusted_proxies = []
+# false (default): every device on the network may use admin actions. true: a token is
+# generated in the state directory on first start, print its pairing link with
+# `tonearm --pair-link` (the log never contains the token), and only paired devices may use admin actions.
+admin_token = false
+
+[storage]
+# Settings, secrets (secrets.json, mode 0600) and caches.
+state_dir = "/var/lib/tonearm"
+
+[log]
+# A tracing filter: "info", "debug", "tonearm=debug,warn". RUST_LOG wins when set.
+level = "info"
+
+# Not used yet; reserved for the player and the library.
+[mpd]
+# Unix socket of the private MPD daemon.
+socket = "/run/tonearm-mpd/socket"
+
+[library]
+# Root of the music files, as the server sees it.
+music_root = "/srv/music"

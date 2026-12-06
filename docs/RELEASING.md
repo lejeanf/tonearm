@@ -1,0 +1,108 @@
+# Releasing Tonearm
+
+A release is **one pull request and one approval**. The version bump goes through a normal
+PR. Merging it into `main` tags the release and builds it. The maintainer then approves the
+`release` environment, which lets the signing job read the key and the release be published.
+
+> Until the first release the pipeline only runs as a **dry run** (see below) and
+> `deploy/minisign.pub` is a placeholder. The real-release steps are written down here so
+> that the first one is not the first test of them.
+
+## Steps
+
+1. **Bump the version** on a branch:
+
+   ```sh
+   scripts/bump-version.sh 0.1.0          # or 1.0.0-rc.1 for a pre-release
+   ```
+
+   It sets `[workspace.package] version` in `Cargo.toml` and the workspace crates in
+   `Cargo.lock`, and turns `## [Unreleased]` in `CHANGELOG.md` into `## [0.1.0] - <today, UTC>`
+   with a new empty `[Unreleased]` above it. It refuses an empty `[Unreleased]`, a version
+   older than the current one, and a tag that already exists. Commit as
+   `chore(release): 0.1.0` and open the PR.
+
+2. **Merge the PR** once CI is green. CI's *One version everywhere* job
+   (`scripts/check-version.sh`) fails a bump that misses a file or the CHANGELOG section.
+   The *Release dry run* workflow also runs on this PR (it touches `Cargo.toml`).
+
+3. **Approve the release.** On the merge, `release-tag.yml` waits (up to 45 minutes) for the
+   *CI passed* check of CI's run on that commit, refuses to tag it when CI failed, then tags
+   the merge commit `vX.Y.Z` and starts `release.yml` on that tag. It builds, then stops at **Sign release files** and
+   waits for the `release` environment approval. Open the run under **Actions, Release**,
+   check the tag and the build, and click **Review deployments, Approve**. The files are
+   then signed, checked against `deploy/minisign.pub`, and published.
+
+`release-tag.yml` tags *any* push to `main` that changes `Cargo.toml` to a new version, so
+the gate against an unreviewed or broken commit is the PR review, the CI check above, and your
+approval of the `release` environment. Before approving, confirm that the tag points at the
+commit you meant and that CI is green on it (the build in the same run is not a substitute for
+the tests). A version is also refused when it is older than the newest tag by SemVer
+precedence (`scripts/semver.sh`: `1.0.0-rc.2` is older than `1.0.0`).
+
+A version containing `-` (for example `1.0.0-rc.1`) is published as a pre-release.
+
+## What a release contains
+
+- `tonearm-vX.Y.Z-x86_64-unknown-linux-musl`: the static server binary, interface embedded
+- `SHA256SUMS`
+- a `.minisig` signature for each of the two (trusted comment `tonearm <file name>`)
+
+Verify by hand:
+
+```sh
+minisign -V -p deploy/minisign.pub -m tonearm-vX.Y.Z-x86_64-unknown-linux-musl
+sha256sum -c SHA256SUMS
+```
+
+## The dry run
+
+`release-dry-run.yml` runs on pull requests that touch the release files and on demand
+(**Actions, Release dry run, Run workflow**). It needs no secrets and publishes nothing:
+
+1. builds exactly what `release.yml` builds (both call `build-release.yml`);
+2. generates an **ephemeral** minisign key pair inside the job;
+3. signs the binary and `SHA256SUMS` with it, verifies both signatures and the checksums
+   with the ephemeral public key, and checks that a modified binary and a signature moved
+   to another file name are rejected;
+4. uploads the files and the ephemeral public key as the `release-dry-run` artifact.
+
+Locally (needs `minisign`): `make release-dry-run`.
+
+## One-time setup (maintainer)
+
+1. **Generate the release key** on your own machine (never in CI):
+
+   ```sh
+   minisign -G -p deploy/minisign.pub -s tonearm-release.key
+   ```
+
+   Choose a strong password. Keep `tonearm-release.key` offline as a backup. Commit the new
+   `deploy/minisign.pub` (it replaces the placeholder; the updater in M2 pins this key).
+   Then replace the `generic-api-key` allowance in `.gitleaks.toml` if gitleaks flags the
+   public key.
+2. **Create the `release` environment** (Settings, Environments): required reviewer = the
+   maintainer; deployment branches and tags limited to the tag pattern `v*`.
+   Add two environment secrets: `MINISIGN_SECRET_KEY` (the whole content of
+   `tonearm-release.key`) and `MINISIGN_PASSWORD`.
+3. **Add a ruleset "release tags"** that forbids updating and deleting `v*` tags.
+4. Check with a pre-release such as `0.1.0-rc.1` before `0.1.0` if you want a full rehearsal.
+
+## Why it is built this way
+
+- **The signing key stays behind a human.** The secrets belong to the `release` environment
+  only. Only the `sign` job reads them; it runs no third-party build code and has a read-only
+  token. Merging a PR is not enough to sign anything.
+- **Tag, then dispatch.** A tag created with `GITHUB_TOKEN` does not start other workflows,
+  but `workflow_dispatch` does, so `release-tag.yml` starts `release.yml` on the new tag.
+- **Least privilege.** Build jobs have a read-only token and no cache; only `publish` can
+  write the release. Every action is pinned by commit SHA; no workflow uses
+  `pull_request_target`.
+- **One build path.** The dry run and the release share `build-release.yml` and the
+  packaging and signing scripts, so a change that breaks the release breaks the dry run.
+
+## Re-starting a release
+
+If a run failed before publishing (the tag exists, no release): **Actions, Release, Run
+workflow** with "Use workflow from" set to the tag, or `gh workflow run release.yml --ref vX.Y.Z`.
+A tag that already has a release is refused.

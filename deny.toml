@@ -1,0 +1,49 @@
+# cargo-deny policy. Run: cargo deny check (CI: Security workflow).
+
+[graph]
+# The server (gnu for development, musl for release) and the WASM interface.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+    "wasm32-unknown-unknown",
+]
+
+[advisories]
+# Known vulnerabilities, unmaintained and yanked crates all fail the check.
+version = 2
+yanked = "deny"
+unmaintained = "workspace"
+ignore = []
+
+[licenses]
+version = 2
+# Everything must be compatible with shipping under MIT OR Apache-2.0.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+    "CC0-1.0",
+    # Boost: permissive; needed by xxhash-rust (via leptos server_fn).
+    "BSL-1.0",
+]
+# MPL-2.0 (file-level copyleft) is NOT allowed by default. If a dependency needs it, add it
+# here in the PR that introduces it, say which crate and why, and flag it in the PR text.
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# Path dependencies inside the workspace may omit versions.
+allow-wildcard-paths = true
+highlight = "all"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

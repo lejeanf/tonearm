@@ -1,0 +1,35 @@
+# Throw-away M0 spike: a representative Leptos CSR bundle (router, serde_json, a decoded
+# 3,000-album / 40,000-track index, a virtualised list with an A-Z jump). It exists to
+# measure bundle size and the cost of those pieces; it is never shipped.
+[package]
+name = "leptos-bundle"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Standalone: not a member of the Tonearm workspace (which excludes spikes/).
+[workspace]
+
+[features]
+default = ["router"]
+# Measured with and without, to price leptos_router against a hash signal.
+router = ["dep:leptos_router"]
+# Moves the library work behind a wasm-split point (#[lazy]).
+lazy = []
+
+[dependencies]
+leptos = { version = "0.8", features = ["csr"] }
+leptos_router = { version = "0.8", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+wasm-bindgen = "0.2"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["Document", "Element", "HtmlElement", "Performance", "Window"] }
+
+# Same as the workspace's [profile.wasm-release].
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+opt-level = "z"
+panic = "abort"

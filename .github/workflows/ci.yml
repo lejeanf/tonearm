@@ -1,0 +1,226 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  # Never cancel a run on main: every merge keeps its own result.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  # The server embeds the built interface from this directory when it exists, and a
+  # placeholder page otherwise (crates/tonearm/build.rs): only the musl build downloads it.
+  TONEARM_UI_DIST: ${{ github.workspace }}/ui-dist
+
+jobs:
+  fmt:
+    name: Format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+          components: rustfmt
+      - run: cargo fmt --all -- --check
+
+  ui:
+    name: Interface (trunk build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+          targets: wasm32-unknown-unknown
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      # A prebuilt trunk whose checksum install-action verifies; trunk then downloads the
+      # wasm-bindgen it needs, matched to Cargo.lock.
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+        with:
+          tool: trunk
+      - name: Clippy (wasm32)
+        run: cargo clippy --locked -p tonearm-ui --all-targets --target wasm32-unknown-unknown -- -D warnings
+      - name: Build
+        working-directory: crates/tonearm-ui
+        run: trunk build --release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-dist
+          path: crates/tonearm-ui/dist
+          if-no-files-found: error
+          retention-days: 7
+
+  clippy:
+    name: Clippy (server)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo clippy --locked -p tonearm -p tonearm-proto --all-targets -- -D warnings
+
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      # Default members: the server and the shared types.
+      - run: cargo test --locked
+
+  msrv:
+    name: MSRV (1.88)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Toolchain passed as an input, not as the action ref: Dependabot treats a
+      # ref like @1.88.0 as a version and "bumps" it to a nonexistent Rust.
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: "1.88"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo check --locked -p tonearm -p tonearm-proto --all-targets
+
+  build-musl:
+    name: Build (static musl binary)
+    needs: ui
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ui-dist
+          path: ui-dist
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Install musl tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools
+      - run: cargo build --release --locked --target x86_64-unknown-linux-musl -p tonearm
+      - name: The binary is static
+        run: file -L target/x86_64-unknown-linux-musl/release/tonearm | grep -E 'statically linked|static-pie linked'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tonearm-musl
+          path: target/x86_64-unknown-linux-musl/release/tonearm
+          if-no-files-found: error
+          retention-days: 7
+
+  budgets:
+    name: Performance budgets
+    needs: build-musl
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tonearm-musl
+          path: bin
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: e2e/package-lock.json
+      - run: chmod +x bin/tonearm
+      - run: npm --prefix e2e ci --ignore-scripts
+      - run: npx --prefix e2e playwright install --with-deps chromium
+      - name: Budgets (4x CPU slowdown, 20 Mbit/s, 20 ms RTT)
+        env:
+          TONEARM_BIN: ${{ github.workspace }}/bin/tonearm
+        run: npm --prefix e2e run budgets
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: budgets-report
+          path: |
+            e2e/test-results
+            e2e/playwright-report
+          if-no-files-found: ignore
+          retention-days: 7
+
+  shellcheck:
+    name: Shell scripts (bash -n + shellcheck)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Syntax check and shellcheck (preinstalled on ubuntu-latest)
+        run: |
+          set -euo pipefail
+          mapfile -t files < <(git ls-files '*.sh' ':!:spikes/*')
+          [[ "${#files[@]}" -gt 0 ]] || { echo "no shell scripts found"; exit 1; }
+          for f in "${files[@]}"; do bash -n "$f"; done
+          shellcheck --version
+          shellcheck -x "${files[@]}"
+      - name: SemVer comparison tests
+        run: scripts/test-semver.sh
+
+  version-check:
+    name: One version everywhere
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # A merge that changes the version tags and releases it (release-tag.yml): an
+      # incomplete bump must fail here, before the merge.
+      - run: scripts/check-version.sh
+
+  private-ip-check:
+    name: No private network details
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The check itself
+        run: scripts/test-check-private-ips.sh
+      - name: Tracked files
+        run: scripts/check-private-ips.sh
+
+  # The required status checks of the branch ruleset: one name to maintain.
+  ci-ok:
+    name: CI passed
+    if: always()
+    needs: [fmt, ui, clippy, test, msrv, build-musl, budgets, shellcheck, version-check, private-ip-check]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every job succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: ${RESULTS}"
+          for r in ${RESULTS}; do [[ "$r" == success ]] || exit 1; done

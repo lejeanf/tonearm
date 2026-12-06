@@ -1,0 +1,100 @@
+# Tonearm
+
+A fast, self-hosted web interface for an [MPD](https://www.musicpd.org/)-based home music
+setup, written in Rust.
+
+> **Status: early development (milestone M0, nothing released yet).** The repository holds
+> the foundation (workspace, CI, security checks, release pipeline) and a design preview of
+> every screen with sample data. There is no usable player yet: MPD arrives in M1. See
+> [docs/ROADMAP.md](docs/ROADMAP.md).
+
+<p>
+  <img src="docs/images/radios-favourites.png" alt="Radio favourites" width="240">
+  <img src="docs/images/music-album.png" alt="An album with its tracks" width="240">
+  <img src="docs/images/player.png" alt="The full player" width="240">
+</p>
+
+The pictures show the preview with sample data. A tour of every screen is in the
+[user guide](docs/USER-GUIDE.md).
+
+## What it is for
+
+Tonearm is the music interface for one household's MPD server: phone first, desktop as
+well, and light enough to feel instant.
+
+- **Radios**: favourites you can reorder, and a station directory to discover more; paste a
+  stream address and Tonearm recognises it.
+- **Music**: artists, albums and playlists, with search and an A-Z rail; play, shuffle or
+  queue a whole album or a single track.
+- **Queue and player**: the queue with history, a full player with previous and next.
+- **Covers**: a cover finder for albums that have none or a small one.
+- **Requests**: ask for music through [Lidarr](https://lidarr.audio/), choosing the albums;
+  quality upgrades need an explicit approval before any file is replaced.
+- **Settings**: a simple room view (volume and on/off through
+  [cuemix-web](https://github.com/lejeanf/cuemix-web)), with everything else under
+  Advanced; changes apply instantly. Updates can be checked automatically, installed and
+  rolled back from the app.
+- **Automations**: "when this, do that" rules, for example a Shelly plug starting a playlist.
+- One static binary with the interface embedded; signed releases and automatic updates.
+
+It is built, tested, released and updated the way cuemix-web is. Home network only:
+Tonearm is not meant to face the internet (see [SECURITY.md](SECURITY.md)).
+
+Tonearm is not affiliated with myMPD and copies no code from it. MPD itself is a separate
+program that Tonearm talks to over a local socket; Tonearm neither links nor ships it.
+
+## How it is built
+
+| Part | Technology |
+|---|---|
+| Server | Rust, axum, tokio; one static x86_64 musl binary |
+| Interface | Leptos (client-side rendered, compiled to WebAssembly by [trunk](https://trunkrs.dev/)), embedded in the binary |
+| Wire format | JSON over one WebSocket plus a small REST API; types shared in `crates/tonearm-proto` |
+| Playback | MPD, reached over its unix socket |
+
+More in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Documentation
+
+- [User guide](docs/USER-GUIDE.md): how the app looks and works, with screenshots.
+- [Deployment](docs/DEPLOYMENT.md): installing Tonearm on a server.
+- [Architecture](docs/ARCHITECTURE.md) and [roadmap](docs/ROADMAP.md).
+
+## Building
+
+You need Rust 1.88 or newer, the `wasm32-unknown-unknown` target and trunk:
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install --locked trunk
+
+make ui        # build the interface into crates/tonearm-ui/dist
+make build     # build the server with the interface embedded
+make test      # tests of the server and the shared types
+make lint      # rustfmt, clippy, shellcheck
+make deny      # licences, advisories (needs cargo-deny)
+```
+
+`make help` lists every target. The static release binary is `make musl` (needs the
+`x86_64-unknown-linux-musl` target and `musl-tools`). The performance budgets
+(`make budgets`) run in headless Chromium through Playwright from `e2e/`. Rehearse a
+signed release locally with `make release-dry-run` (needs `minisign`). The screenshots in
+the docs are regenerated with `node scripts/screenshots.mjs` from `e2e/`, against a running
+preview.
+
+## Releases
+
+Releases are signed with [minisign](https://jedisct1.github.io/minisign/); the public key
+is `deploy/minisign.pub`. How a release is made: [docs/RELEASING.md](docs/RELEASING.md).
+
+## Contributing and security
+
+[CONTRIBUTING.md](CONTRIBUTING.md) is short. Report vulnerabilities privately, as
+described in [SECURITY.md](SECURITY.md).
+
+## Licence
+
+Dual licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT), at your option. Unless you state otherwise, any contribution
+you submit for inclusion is licensed as above, without additional terms. Icons are from
+[Lucide](https://lucide.dev/) (ISC); the notice stays with them.

@@ -1,0 +1,16 @@
+{
+  "name": "tonearm-e2e",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Tonearm performance budgets and accessibility checks (Playwright)",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "budgets": "playwright test budgets.spec.ts",
+    "icons": "node scripts/gen-icons.mjs"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "@playwright/test": "1.65.2"
+  }
+}

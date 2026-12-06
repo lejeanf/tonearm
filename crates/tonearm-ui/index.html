@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#121214">
+<meta name="color-scheme" content="dark">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Tonearm">
+<title>Tonearm</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link data-trunk rel="icon" type="image/svg+xml" href="public/icon.svg">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+
+<!-- Critical CSS: everything the skeleton and the shell frame need, so the first
+     paint never waits for a stylesheet. The skeleton below and the Leptos app
+     (crates/tonearm-ui/src/app.rs) use the same classes and the same fixed boxes. -->
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--bg:#121214;--surface:#1e2128;--line:#2a2e37;--text:#bfc3ca;--dim:#8f96a3;--accent:#3b93e0;--tab:56px;--np:64px;--safe:env(safe-area-inset-bottom,0px);--sat:env(safe-area-inset-top,0px);--sal:env(safe-area-inset-left,0px);--sar:env(safe-area-inset-right,0px);--rail:0px}
+html{background:var(--bg);overscroll-behavior:none;-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--text);font:17px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
+.sprite{position:absolute;width:0;height:0;overflow:hidden}
+.ic{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.shell{min-height:100vh;min-height:100dvh;padding-left:var(--rail)}
+.top{display:flex;align-items:center;justify-content:space-between;height:calc(60px + var(--sat));max-width:720px;margin:0 auto;padding:var(--sat) max(16px,var(--sar)) 0 max(16px,var(--sal))}
+.top h1{margin:0;font-size:2rem;font-weight:700;letter-spacing:-.02em;line-height:1.1}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--dim)}
+.dot.ok{background:var(--accent)}
+.dot.off{background:#e06c6c}
+.content{max-width:720px;margin:0 auto;padding:0 max(16px,var(--sar)) calc(var(--tab) + var(--np) + var(--safe) + 16px) max(16px,var(--sal))}
+.list-frame{position:relative;min-height:320px;background:var(--surface);border-radius:12px}
+.np{position:fixed;left:var(--rail);right:0;bottom:calc(var(--tab) + var(--safe));height:var(--np);display:flex;align-items:center;gap:8px;padding:0 8px 0 12px;background:var(--surface);border-top:1px solid var(--line)}
+.cover{flex:none;width:48px;height:48px;border-radius:6px;background:var(--bg)}
+.np-open{flex:1;min-width:0;display:flex;align-items:center;gap:8px;color:inherit;text-decoration:none}
+a.btn-ic{text-decoration:none}
+.np-text{flex:1;min-width:0;margin-left:4px}
+.np-title,.np-artist{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.np-title{height:22px;line-height:22px}
+.np-artist{height:20px;line-height:20px;font-size:.875rem;color:var(--dim)}
+.np-progress{position:absolute;top:-1px;left:0;right:0;height:2px;background:var(--line)}
+.np-progress i{display:block;height:100%;width:var(--p,0%);background:var(--accent)}
+.btn-ic{flex:none;width:44px;height:44px;display:grid;place-items:center;padding:0;border:0;border-radius:50%;background:none;color:var(--text);font:inherit;cursor:pointer}
+.btn-ic:disabled{color:var(--dim);cursor:default}
+.tabs{position:fixed;left:0;right:0;bottom:0;height:calc(var(--tab) + var(--safe));padding-bottom:var(--safe);display:flex;background:var(--bg);border-top:1px solid var(--line);background:rgba(18,18,20,.88);-webkit-backdrop-filter:blur(20px);backdrop-filter:blur(20px)}
+.tab{flex:1;min-height:44px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;color:var(--dim);font-size:.75rem;text-decoration:none}
+.tab[aria-current=page]{color:var(--accent)}
+a:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline-offset:-4px;border-radius:8px}
+@media (min-width:900px){
+:root{--rail:96px}
+.tabs{top:0;right:auto;width:var(--rail);height:auto;padding:16px 8px;flex-direction:column;justify-content:flex-start;gap:4px;border-top:0;border-right:1px solid var(--line)}
+.tab{flex:none;height:64px;border-radius:8px}
+.np{bottom:0}
+.content{padding-bottom:calc(var(--np) + 16px)}
+.top,.content{max-width:960px}
+}
+</style>
+
+<link data-trunk rel="css" href="style/app.css">
+<link data-trunk rel="copy-file" href="public/manifest.webmanifest">
+<link data-trunk rel="copy-file" href="public/icon-192.png">
+<link data-trunk rel="copy-file" href="public/icon-512.png">
+<link data-trunk rel="copy-file" href="public/icon-maskable-512.png">
+<link data-trunk rel="copy-file" href="public/apple-touch-icon.png">
+<link data-trunk rel="rust" href="Cargo.toml" data-wasm-opt="z" data-wasm-opt-params="--enable-bulk-memory --enable-bulk-memory-opt --enable-nontrapping-float-to-int --enable-sign-ext --enable-reference-types --enable-multivalue --enable-mutable-globals" data-cargo-profile-release="wasm-release" data-bin="tonearm-ui">
+</head>
+<body>
+<!-- Lucide icons (ISC licence, see LICENSES/lucide-ISC.txt). Used by the skeleton and the app via <use>. -->
+<svg class="sprite" aria-hidden="true" focusable="false">
+<symbol id="i-radio" viewBox="0 0 24 24"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></symbol>
+<symbol id="i-disc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M6 12c0-1.7.7-3.2 1.8-4.2"/><circle cx="12" cy="12" r="2"/><path d="M18 12c0 1.7-.7 3.2-1.8 4.2"/></symbol>
+<symbol id="i-settings" viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></symbol>
+<symbol id="i-play" viewBox="0 0 24 24"><polygon points="6 3 20 12 6 21 6 3"/></symbol>
+<symbol id="i-next" viewBox="0 0 24 24"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" x2="19" y1="5" y2="19"/></symbol>
+<symbol id="i-pause" viewBox="0 0 24 24"><rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/></symbol>
+<symbol id="i-prev" viewBox="0 0 24 24"><polygon points="19 20 9 12 19 4 19 20"/><line x1="5" x2="5" y1="19" y2="5"/></symbol>
+<symbol id="i-repeat" viewBox="0 0 24 24"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></symbol>
+<symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+<symbol id="i-plug" viewBox="0 0 24 24"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></symbol>
+<symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
+<symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+<symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></symbol>
+<symbol id="i-more" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></symbol>
+<symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
+<symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+<symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+<symbol id="i-shuffle" viewBox="0 0 24 24"><path d="m18 14 4 4-4 4"/><path d="m18 2 4 4-4 4"/><path d="M2 18h1.973a4 4 0 0 0 3.3-1.7l5.454-8.6a4 4 0 0 1 3.3-1.7H22"/><path d="M2 6h1.972a4 4 0 0 1 3.6 2.2"/><path d="M22 18h-6.041a4 4 0 0 1-3.3-1.8l-.359-.45"/></symbol>
+<symbol id="i-up" viewBox="0 0 24 24"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></symbol>
+<symbol id="i-down" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></symbol>
+<symbol id="i-grip" viewBox="0 0 24 24"><circle cx="9" cy="12" r="1"/><circle cx="9" cy="5" r="1"/><circle cx="9" cy="19" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="5" r="1"/><circle cx="15" cy="19" r="1"/></symbol>
+<symbol id="i-volume" viewBox="0 0 24 24"><path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><path d="M16 9a5 5 0 0 1 0 6"/><path d="M19.364 18.364a9 9 0 0 0 0-12.728"/></symbol>
+<symbol id="i-headphones" viewBox="0 0 24 24"><path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3"/></symbol>
+<symbol id="i-list-music" viewBox="0 0 24 24"><path d="M21 15V6"/><path d="M18.5 18a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z"/><path d="M12 12H3"/><path d="M16 6H3"/><path d="M12 18H3"/></symbol>
+<symbol id="i-list" viewBox="0 0 24 24"><path d="M3 12h.01"/><path d="M3 18h.01"/><path d="M3 6h.01"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M8 6h13"/></symbol>
+<symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></symbol>
+<symbol id="i-upload" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></symbol>
+<symbol id="i-image-plus" viewBox="0 0 24 24"><path d="M16 5h6"/><path d="M19 2v6"/><path d="M21 11.5V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7.5"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/><circle cx="9" cy="9" r="2"/></symbol>
+<symbol id="i-folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></symbol>
+<symbol id="i-corner-left-up" viewBox="0 0 24 24"><polyline points="14 9 9 4 4 9"/><path d="M20 20h-7a4 4 0 0 1-4-4V4"/></symbol>
+<symbol id="i-image" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></symbol>
+<symbol id="i-zap" viewBox="0 0 24 24"><path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/></symbol>
+<symbol id="i-refresh" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></symbol>
+<symbol id="i-shield" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></symbol>
+<symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></symbol>
+<symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></symbol>
+<symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></symbol>
+<symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></symbol>
+<symbol id="i-ban" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/></symbol>
+</svg>
+
+<!-- The app replaces everything inside #app when the WASM has loaded. -->
+<div id="app">
+<div class="shell">
+<header class="top"><h1 id="page-title">Radios</h1><span class="dot"></span></header>
+<main id="main" class="content"><div class="list-frame"></div></main>
+<section class="np" aria-label="Now playing">
+<a class="np-open" href="#/player"><div class="cover"></div>
+<div class="np-text"><div class="np-title" id="np-title"></div><div class="np-artist" id="np-artist"></div></div></a>
+<button class="btn-ic" type="button" aria-label="Previous track" disabled><svg class="ic"><use href="#i-prev"/></svg></button>
+<button class="btn-ic" type="button" aria-label="Play" disabled><svg class="ic"><use href="#i-play"/></svg></button>
+<button class="btn-ic" type="button" aria-label="Next track" disabled><svg class="ic"><use href="#i-next"/></svg></button>
+<a class="btn-ic" href="#/queue" aria-label="Queue"><svg class="ic"><use href="#i-list-music"/></svg></a>
+<div class="np-progress"><i></i></div>
+</section>
+<nav class="tabs" aria-label="Main">
+<a class="tab" href="#/radios"><svg class="ic"><use href="#i-radio"/></svg><span>Radios</span></a>
+<a class="tab" href="#/music"><svg class="ic"><use href="#i-disc"/></svg><span>Music</span></a>
+<a class="tab" href="#/settings"><svg class="ic"><use href="#i-settings"/></svg><span>Settings</span></a>
+</nav>
+</div>
+</div>
+
+<!-- Runs before the WASM: highlights the current tab, draws the last known
+     now-playing text (saved by the app under "ta:np"), marks the skeleton paint
+     for the budget harness and registers the service worker. -->
+<script>
+(function () {
+  var tabs = document.querySelectorAll(".tabs a");
+  var h = location.hash.replace(/^#\/?/, "").split("/")[0];
+  var cur = tabs[h === "music" || h === "queue" ? 1 : h === "settings" ? 2 : 0];
+  cur.setAttribute("aria-current", "page");
+  document.getElementById("page-title").textContent = cur.textContent;
+  try {
+    var np = JSON.parse(localStorage.getItem("ta:np"));
+    document.getElementById("np-title").textContent = np.title;
+    document.getElementById("np-artist").textContent = np.artist;
+  } catch (e) {}
+  requestAnimationFrame(function () {
+    requestAnimationFrame(function () { performance.mark("ta:skeleton"); });
+  });
+  if ("serviceWorker" in navigator && window.isSecureContext) {
+    addEventListener("load", function () {
+      navigator.serviceWorker.register("/sw.js").catch(function () {});
+    });
+  }
+})();
+</script>
+</body>
+</html>
