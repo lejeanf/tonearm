@@ -2,8 +2,9 @@
 //!
 //! JSON over one WebSocket (`/ws`): the server sends `Welcome`, then a
 //! `Snapshot`, then `Patch`es; the client sends `Command`s answered by `Ack`s.
-//! M0 only carries the handshake and health; later milestones add the player,
-//! library and room messages.
+//! M0 carried the handshake and health; M1 adds the player (`Snapshot`, `Patch`, the
+//! playback and queue commands) and the Activity log. Later milestones add the library and
+//! room messages.
 
 use serde::{Deserialize, Serialize};
 
@@ -19,13 +20,24 @@ pub enum ServerMsg {
     Welcome(Welcome),
     /// Reply to a [`ClientMsg::Command`].
     Ack(Ack),
+    // --- M1: player ---
+    /// The whole player state, sent after `Welcome` and on [`ClientMsg::Hello`].
+    Snapshot(Snapshot),
+    /// A partial update of the snapshot.
+    Patch(Patch),
 }
 
 /// Client → server messages.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientMsg {
-    Command { id: u32, cmd: Command },
+    Command {
+        id: u32,
+        cmd: Command,
+    },
+    // --- M1: player ---
+    /// Ask for a fresh `Snapshot` (after a gap in the patches).
+    Hello,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -42,6 +54,50 @@ pub struct Welcome {
 pub enum Command {
     /// Round-trip check used by the interface and the tests.
     Ping,
+
+    // --- M1: player commands (handled by the engine) ---
+    /// Start playing, or resume when paused.
+    Play,
+    Pause,
+    /// Play when paused or stopped, pause when playing.
+    Toggle,
+    Next,
+    Previous,
+    /// Jump to a time in the current track.
+    Seek {
+        ms: u32,
+    },
+    /// Play the queue entry with this song id ("play from here").
+    PlayFrom {
+        id: u32,
+    },
+    /// Move the queue entry with this song id to a 0-based position.
+    QueueMove {
+        id: u32,
+        to: u32,
+    },
+    QueueRemove {
+        id: u32,
+    },
+    QueueClear,
+    /// Save the queue as a stored playlist.
+    QueueSave {
+        name: String,
+    },
+    /// Change playback options; only the given ones change.
+    SetOptions {
+        #[serde(default)]
+        repeat: Option<bool>,
+        #[serde(default)]
+        random: Option<bool>,
+        #[serde(default)]
+        single: Option<Single>,
+        #[serde(default)]
+        consume: Option<bool>,
+        #[serde(default)]
+        crossfade_s: Option<u32>,
+    },
+    // --- end of the M1 player commands ---
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -57,6 +113,9 @@ pub struct Health {
     pub status: HealthStatus,
     pub version: String,
     pub uptime_s: u64,
+    /// Whether the connection to MPD is up (M1); absent when the player is not running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mpd_connected: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,6 +123,220 @@ pub struct Health {
 pub enum HealthStatus {
     Ok,
     Degraded,
+}
+
+// ===================================================================== M1: player ===
+// Kept in one block so it merges cleanly with the other message groups.
+
+/// One entry of the queue (or the current song).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Track {
+    /// MPD's song id: stable while the track stays in the queue (positions shift).
+    pub id: u32,
+    /// Path relative to the music root, or a stream URL.
+    pub uri: String,
+    /// The `Title` tag, else the file name.
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlayState {
+    Play,
+    Pause,
+    #[default]
+    Stop,
+}
+
+/// MPD's `single` mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Single {
+    #[default]
+    Off,
+    On,
+    /// Stop after this track, once.
+    Oneshot,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Options {
+    pub repeat: bool,
+    pub random: bool,
+    pub single: Single,
+    pub consume: bool,
+    pub crossfade_s: u32,
+}
+
+/// Playback state. The elapsed time is the value at the moment the server read it; the
+/// interface extrapolates while `state` is `play`, and is corrected by the next event.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Player {
+    pub state: PlayState,
+    /// The current track (a queue entry), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<Track>,
+    /// 0-based position of the current track in the queue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elapsed_ms: Option<u32>,
+    pub options: Options,
+    /// Audio format MPD reports while playing, e.g. `44100:16:2`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Queue {
+    /// MPD's playlist version: every change bumps it.
+    pub version: u32,
+    pub tracks: Vec<Track>,
+}
+
+/// Connection to the player daemon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct MpdState {
+    pub connected: bool,
+}
+
+/// What `Snapshot` carries; the room and library groups of later milestones join it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub player: Player,
+    pub queue: Queue,
+    pub mpd: MpdState,
+    /// The latest Activity entries, oldest first.
+    pub activity: Vec<ActivityEntry>,
+}
+
+/// A change to the queue. A `Delta` applies only to the version `from`; a client that holds
+/// another version asks for a fresh snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum QueuePatch {
+    Full {
+        queue: Queue,
+    },
+    Delta {
+        from: u32,
+        to: u32,
+        /// The queue's length after the change (shorter than before: the tail is cut).
+        len: u32,
+        /// Entries that are new or moved, with their positions.
+        changes: Vec<(u32, Track)>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Patch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player: Option<Player>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<QueuePatch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mpd: Option<MpdState>,
+    /// New or updated (merged) Activity entries, matched by `id`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub activity: Vec<ActivityEntry>,
+}
+
+impl Patch {
+    pub fn is_empty(&self) -> bool {
+        self.player.is_none()
+            && self.queue.is_none()
+            && self.mpd.is_none()
+            && self.activity.is_empty()
+    }
+}
+
+impl Queue {
+    /// Applies a patch; false when it does not fit this queue's version (ask for a snapshot).
+    pub fn apply(&mut self, patch: &QueuePatch) -> bool {
+        match patch {
+            QueuePatch::Full { queue } => {
+                *self = queue.clone();
+                true
+            }
+            QueuePatch::Delta {
+                from,
+                to,
+                len,
+                changes,
+            } => {
+                if *from != self.version {
+                    return false;
+                }
+                let len = *len as usize;
+                if len > MAX_QUEUE_LEN || changes.iter().any(|(p, _)| *p as usize >= len) {
+                    return false;
+                }
+                self.tracks.truncate(len);
+                // Positions past the old end must all be named: they cannot be guessed.
+                for i in self.tracks.len()..len {
+                    match changes.iter().find(|(p, _)| *p as usize == i) {
+                        Some((_, t)) => self.tracks.push(t.clone()),
+                        None => return false,
+                    }
+                }
+                for (pos, track) in changes {
+                    self.tracks[*pos as usize] = track.clone();
+                }
+                self.version = *to;
+                true
+            }
+        }
+    }
+}
+
+/// MPD allows a million queue entries; the interface and the engine stop well before.
+pub const MAX_QUEUE_LEN: usize = 100_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    Info,
+    Warn,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    Mpd,
+    Library,
+    Cover,
+    Radio,
+    Lidarr,
+    Cuemix,
+    Shelly,
+    Automation,
+    Update,
+    System,
+}
+
+/// An Activity log entry (PLAN Appendix A).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivityEntry {
+    pub id: u64,
+    /// Unix time of the latest occurrence, in milliseconds.
+    pub ts_ms: u64,
+    pub severity: Severity,
+    pub source: Source,
+    /// Stable code, e.g. `mpd.disconnected`.
+    pub code: String,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    pub retriable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+    /// How many times in a row this happened (identical consecutive entries merge).
+    pub count: u32,
 }
 
 #[cfg(test)]
@@ -98,5 +371,178 @@ mod tests {
     #[test]
     fn unknown_fields_and_types_are_rejected_cleanly() {
         assert!(serde_json::from_str::<ClientMsg>(r#"{"type":"nope"}"#).is_err());
+    }
+
+    // ----------------------------------------------------------------- M1: player ---
+
+    fn track(id: u32) -> Track {
+        Track {
+            id,
+            uri: format!("a/{id}.flac"),
+            title: format!("T{id}"),
+            artist: "A".into(),
+            album: "B".into(),
+            duration_ms: None,
+        }
+    }
+
+    #[test]
+    fn player_commands_parse_with_their_fields() {
+        let c: ClientMsg =
+            serde_json::from_str(r#"{"type":"command","id":3,"cmd":{"cmd":"seek","ms":61500}}"#)
+                .unwrap();
+        assert_eq!(
+            c,
+            ClientMsg::Command {
+                id: 3,
+                cmd: Command::Seek { ms: 61_500 }
+            }
+        );
+        let c: ClientMsg = serde_json::from_str(
+            r#"{"type":"command","id":4,"cmd":{"cmd":"set_options","single":"oneshot","repeat":true}}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            c,
+            ClientMsg::Command {
+                cmd: Command::SetOptions {
+                    repeat: Some(true),
+                    single: Some(Single::Oneshot),
+                    random: None,
+                    ..
+                },
+                ..
+            }
+        ));
+        assert!(
+            serde_json::from_str::<ClientMsg>(r#"{"type":"command","id":1,"cmd":{"cmd":"seek"}}"#)
+                .is_err()
+        );
+        assert_eq!(
+            serde_json::from_str::<ClientMsg>(r#"{"type":"hello"}"#).unwrap(),
+            ClientMsg::Hello
+        );
+    }
+
+    #[test]
+    fn snapshots_and_patches_round_trip_and_stay_small() {
+        let snap = Snapshot {
+            player: Player {
+                state: PlayState::Play,
+                current: Some(track(2)),
+                position: Some(1),
+                elapsed_ms: Some(1500),
+                ..Player::default()
+            },
+            queue: Queue {
+                version: 4,
+                tracks: vec![track(1), track(2)],
+            },
+            mpd: MpdState { connected: true },
+            activity: vec![],
+        };
+        let json = serde_json::to_string(&ServerMsg::Snapshot(snap.clone())).unwrap();
+        assert!(json.starts_with(r#"{"type":"snapshot""#), "{json}");
+        assert_eq!(
+            serde_json::from_str::<ServerMsg>(&json).unwrap(),
+            ServerMsg::Snapshot(snap)
+        );
+        // A patch names only what changed.
+        let patch = Patch {
+            mpd: Some(MpdState { connected: false }),
+            ..Patch::default()
+        };
+        let json = serde_json::to_string(&ServerMsg::Patch(patch)).unwrap();
+        assert_eq!(json, r#"{"type":"patch","mpd":{"connected":false}}"#);
+        assert!(Patch::default().is_empty());
+    }
+
+    #[test]
+    fn a_queue_delta_applies_to_its_version_only() {
+        let mut q = Queue {
+            version: 5,
+            tracks: vec![track(1), track(2), track(3)],
+        };
+        // Remove id 2: 3 moves up, the tail is cut.
+        let del = QueuePatch::Delta {
+            from: 5,
+            to: 6,
+            len: 2,
+            changes: vec![(1, track(3))],
+        };
+        assert!(q.apply(&del));
+        assert_eq!((q.version, q.tracks.len()), (6, 2));
+        assert_eq!(q.tracks[1].id, 3);
+        // The same delta again no longer fits.
+        assert!(!q.apply(&del));
+        // Append.
+        let add = QueuePatch::Delta {
+            from: 6,
+            to: 7,
+            len: 3,
+            changes: vec![(2, track(9))],
+        };
+        assert!(q.apply(&add));
+        assert_eq!(q.tracks.iter().map(|t| t.id).collect::<Vec<_>>(), [1, 3, 9]);
+    }
+
+    #[test]
+    fn a_queue_delta_that_cannot_be_right_is_refused() {
+        let base = Queue {
+            version: 1,
+            tracks: vec![track(1)],
+        };
+        for bad in [
+            // Grows without naming the new position.
+            QueuePatch::Delta {
+                from: 1,
+                to: 2,
+                len: 3,
+                changes: vec![(1, track(2))],
+            },
+            // Names a position beyond the new length.
+            QueuePatch::Delta {
+                from: 1,
+                to: 2,
+                len: 1,
+                changes: vec![(5, track(2))],
+            },
+            // Absurd length.
+            QueuePatch::Delta {
+                from: 1,
+                to: 2,
+                len: u32::MAX,
+                changes: vec![],
+            },
+        ] {
+            let mut q = base.clone();
+            assert!(!q.apply(&bad), "{bad:?}");
+        }
+        let mut q = base;
+        assert!(q.apply(&QueuePatch::Full {
+            queue: Queue {
+                version: 9,
+                tracks: vec![]
+            }
+        }));
+        assert_eq!(q.version, 9);
+    }
+
+    #[test]
+    fn health_without_the_player_keeps_the_old_shape() {
+        let h = Health {
+            status: HealthStatus::Ok,
+            version: "1.0.0".into(),
+            uptime_s: 1,
+            mpd_connected: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&h).unwrap(),
+            r#"{"status":"ok","version":"1.0.0","uptime_s":1}"#
+        );
+        // An M0 answer still parses.
+        let old: Health =
+            serde_json::from_str(r#"{"status":"ok","version":"0.0.0","uptime_s":2}"#).unwrap();
+        assert_eq!(old.mpd_connected, None);
     }
 }

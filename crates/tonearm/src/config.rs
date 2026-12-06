@@ -111,18 +111,22 @@ impl Default for Log {
     }
 }
 
-/// Not used yet: the player arrives in a later milestone.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Mpd {
     /// Unix socket of the private MPD daemon.
     pub socket: PathBuf,
+    /// `host:port` of an MPD reached over TCP instead of the socket. A test and development
+    /// option: the installer never makes MPD listen on TCP.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tcp: Option<String>,
 }
 
 impl Default for Mpd {
     fn default() -> Self {
         Self {
             socket: PathBuf::from("/run/tonearm-mpd/socket"),
+            tcp: None,
         }
     }
 }
@@ -255,6 +259,13 @@ impl Config {
         }
         if let Some(v) = get("TONEARM_STATE_DIR") {
             self.storage.state_dir = PathBuf::from(v.trim());
+        }
+        if let Some(v) = get("TONEARM_MPD_SOCKET") {
+            self.mpd.socket = PathBuf::from(v.trim());
+        }
+        if let Some(v) = get("TONEARM_MPD_TCP") {
+            let v = v.trim();
+            self.mpd.tcp = (!v.is_empty()).then(|| v.to_owned());
         }
         if let Some(v) = get("TONEARM_LOG_LEVEL") {
             self.log.level = v.trim().to_owned();
