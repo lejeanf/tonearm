@@ -1,0 +1,9 @@
+file: The Example Band/First Light/03 Paper Moon.flac
+Last-Modified: 2020-01-02T03:04:05Z
+Artist: The Example Band
+Title: Paper Moon
+Album: First Light
+duration: 234.000
+Pos: 2
+Id: 3
+OK

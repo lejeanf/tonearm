@@ -1,0 +1,15 @@
+repeat: 0
+random: 0
+single: 0
+consume: 0
+playlist: 9
+playlistlength: 8
+state: play
+song: 2
+songid: 3
+time: 0:234
+elapsed: 0.000
+bitrate: 905
+duration: 234.000
+audio: 44100:16:2
+OK
