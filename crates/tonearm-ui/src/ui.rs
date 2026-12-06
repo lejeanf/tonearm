@@ -420,9 +420,21 @@ pub fn Knob(
     value: RwSignal<i32>,
     label: &'static str,
     #[prop(into)] disabled: Signal<bool>,
+    /// Called with the new level on every change the user makes (not when `value` is set from
+    /// outside, so a server update does not echo back).
+    #[prop(optional)]
+    on_input: Option<Callback<i32>>,
 ) -> impl IntoView {
     let drag = StoredValue::new(None::<(f64, f64, i32)>);
-    let set = move |v: i32| value.set(clamp_db(v));
+    let set = move |v: i32| {
+        let v = clamp_db(v);
+        if v != value.get_untracked() {
+            value.set(v);
+            if let Some(f) = on_input {
+                f.run(v);
+            }
+        }
+    };
     view! {
         <div
             class="dial"
@@ -625,8 +637,14 @@ fn default_check(kind: &str, v: &str) -> Option<&'static str> {
     }
 }
 
+/// What a [`Field`] does with a valid new value when the value lives on the server: send it,
+/// then call the given callback with the outcome (`Err` is the text to show).
+pub type Submit = Callback<(String, Callback<Result<(), String>>)>;
+
 /// A labelled text field. Like iOS settings it has no Save button: it applies on Enter or
 /// when it loses focus, only if valid; otherwise it shows why and keeps the previous value.
+/// With `submit`, "applies" means the server accepted it: the check shows then, and a refusal
+/// is shown under the field.
 #[component]
 pub fn Field(
     label: &'static str,
@@ -634,22 +652,43 @@ pub fn Field(
     #[prop(default = "text")] kind: &'static str,
     #[prop(optional)] placeholder: &'static str,
     #[prop(optional)] check: Option<fn(&str) -> Option<&'static str>>,
+    #[prop(optional)] submit: Option<Submit>,
 ) -> impl IntoView {
     let draft = RwSignal::new(value.get_untracked());
-    let err = RwSignal::new(None::<&'static str>);
+    let err = RwSignal::new(None::<String>);
     let saved = RwSignal::new(false);
+    // A value that changes elsewhere (another device, the server) shows here too.
+    Effect::new(move |_| draft.set(value.get()));
     let commit = move || {
         let d = draft.get_untracked().trim().to_owned();
         let bad = check.map_or_else(|| default_check(kind, &d), |f| f(&d));
         if let Some(m) = bad {
-            err.set(Some(m));
+            err.set(Some(m.to_owned()));
             draft.set(value.get_untracked());
+        } else if d == value.get_untracked() {
+            err.set(None);
+            draft.set(d);
+        } else if let Some(submit) = submit {
+            err.set(None);
+            let sent = d.clone();
+            submit.run((
+                d,
+                Callback::new(move |r: Result<(), String>| match r {
+                    Ok(()) => {
+                        value.set(sent.clone());
+                        draft.set(sent.clone());
+                        pulse(saved);
+                    }
+                    Err(m) => {
+                        err.set(Some(m));
+                        draft.set(value.get_untracked());
+                    }
+                }),
+            ));
         } else {
             err.set(None);
-            if d != value.get_untracked() {
-                value.set(d.clone());
-                pulse(saved);
-            }
+            value.set(d.clone());
+            pulse(saved);
             draft.set(d);
         }
     };

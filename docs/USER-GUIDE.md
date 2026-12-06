@@ -106,11 +106,18 @@ the chevron at the top to close it.
 
 The top of Settings is the room: one dial and an on/off button for the monitors and one
 for the headphones. Volume and power go through
-[cuemix-web](https://github.com/lejeanf/cuemix-web). Changes apply immediately; there are no
-Save buttons.
+[cuemix-web](https://github.com/lejeanf/cuemix-web), so the dials also follow changes made
+on its own screen (and the other way round). Turn a dial to set the level; **On** and **Off**
+fade, and the monitors go through their speaker-plug sequence. When a channel is off, turning
+its dial chooses the level its next **On** fades back to. Changes apply immediately; there are
+no Save buttons.
 
-**Advanced settings** opens a list of pages for everything else: Playback, Library, Room
-audio, Requests (Lidarr), Cover sources, Radios, Devices, Automations, Activity log, Updates,
+Until a cuemix-web server is set up, the top of Settings shows a **Connect cuemix-web** row:
+tap it and type the server's address (Advanced settings, **cuemix-web**). If the server can't
+be reached later, a line says so and the dials are disabled until it answers again.
+
+**Advanced settings** opens a list of pages for everything else: Playback, Library,
+cuemix-web, Requests (Lidarr), Cover sources, Radios, Devices, Automations, Activity log, Updates,
 Security and About. A few worth knowing:
 
 - **Library**: the music folder, when it was last scanned, **Rescan**, and how often to

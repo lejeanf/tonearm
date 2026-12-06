@@ -1,10 +1,11 @@
 //! The single WebSocket to the server: connect, read `Welcome`, answer pings,
 //! reconnect with backoff.
 
+use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
 use leptos::prelude::*;
-use tonearm_proto::{ClientMsg, Command, PROTOCOL_VERSION, ServerMsg};
+use tonearm_proto::{ClientMsg, Command, PROTOCOL_VERSION, RoomState, ServerMsg};
 use wasm_bindgen::{JsCast, closure::Closure};
 use web_sys::{CloseEvent, MessageEvent, WebSocket};
 
@@ -35,12 +36,21 @@ pub struct Conn {
     /// False when the server speaks another protocol version than this build.
     pub protocol_ok: RwSignal<bool>,
     pub rtt_ms: RwSignal<Option<f64>>,
+    /// The room (Monitors and Headphones) as the server last reported it.
+    pub room: RwSignal<RoomState>,
+    /// The settings in force, key to value.
+    pub settings: RwSignal<BTreeMap<String, String>>,
     socket: StoredValue<Option<WebSocket>, LocalStorage>,
     /// `(id, sent_at)` of the ping in flight.
     pending: StoredValue<Option<(u32, f64)>>,
+    /// Commands waiting for their `Ack`, by id.
+    waiting: StoredValue<HashMap<u32, AckFn>, LocalStorage>,
     next_id: StoredValue<u32>,
     attempt: StoredValue<u32>,
 }
+
+/// What to do with a command's outcome: `Err` carries the text for the user.
+type AckFn = Box<dyn FnOnce(Result<(), String>)>;
 
 impl Conn {
     fn new() -> Self {
@@ -49,6 +59,9 @@ impl Conn {
             server_version: RwSignal::new(None),
             protocol_ok: RwSignal::new(true),
             rtt_ms: RwSignal::new(None),
+            room: RwSignal::new(RoomState::default()),
+            settings: RwSignal::new(BTreeMap::new()),
+            waiting: StoredValue::new_local(HashMap::new()),
             socket: StoredValue::new_local(None),
             pending: StoredValue::new(None),
             next_id: StoredValue::new(1),
@@ -84,6 +97,38 @@ impl Conn {
         }
     }
 
+    /// Sends a command; `done` gets the server's real outcome (or why it could not be sent).
+    pub fn send(self, cmd: Command, done: impl FnOnce(Result<(), String>) + 'static) {
+        let id = self.next_id.get_value();
+        self.next_id.set_value(id.wrapping_add(1).max(1));
+        let msg = ClientMsg::Command { id, cmd };
+        let sent = serde_json::to_string(&msg).is_ok_and(|text| {
+            self.socket.with_value(|s| {
+                s.as_ref().is_some_and(|ws| {
+                    ws.ready_state() == WebSocket::OPEN && ws.send_with_str(&text).is_ok()
+                })
+            })
+        });
+        if sent {
+            self.waiting.update_value(|w| {
+                w.insert(id, Box::new(done));
+            });
+        } else {
+            done(Err("Not connected to the server".to_owned()));
+        }
+    }
+
+    /// Fire and forget: a failure is shown in the toast.
+    pub fn send_toast(self, cmd: Command) {
+        // The store is looked up now: the answer arrives outside any component.
+        let st = crate::ui::store();
+        self.send(cmd, move |r| {
+            if let Err(e) = r {
+                st.say(&e);
+            }
+        });
+    }
+
     fn on_message(self, text: &str) {
         match parse_server_msg(text) {
             Some(ServerMsg::Welcome(w)) => {
@@ -92,7 +137,17 @@ impl Conn {
                 self.protocol_ok.set(w.protocol == PROTOCOL_VERSION);
                 self.status.set(Status::Connected);
             }
+            Some(ServerMsg::Room(r)) => self.room.set(r),
+            Some(ServerMsg::Settings(s)) => self.settings.set(s.values),
             Some(ServerMsg::Ack(ack)) => {
+                let waiter = self
+                    .waiting
+                    .try_update_value(|w| w.remove(&ack.id))
+                    .flatten();
+                if let Some(done) = waiter {
+                    done(ack.error.map_or(Ok(()), Err));
+                    return;
+                }
                 if let Some((id, sent)) = self.pending.get_value()
                     && id == ack.id
                 {
@@ -124,6 +179,19 @@ fn connect(conn: Conn) {
     let on_close = Closure::<dyn FnMut(CloseEvent)>::new(move |_| {
         conn.socket.set_value(None);
         conn.pending.set_value(None);
+        let waiting = conn
+            .waiting
+            .try_update_value(std::mem::take)
+            .unwrap_or_default();
+        for (_, done) in waiting {
+            done(Err("The connection was lost".to_owned()));
+        }
+        // Tonearm's own link is down, so the room cannot be driven either: disable its card
+        // (the server sends the real state again after the reconnect).
+        conn.room.update(|r| {
+            r.connected = false;
+            r.error = Some("Not connected to Tonearm".to_owned());
+        });
         conn.status.set(Status::Offline);
         schedule_retry(conn);
     });

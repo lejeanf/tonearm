@@ -1,6 +1,7 @@
 //! `GET /ws`: the JSON WebSocket.
 //!
-//! On connect the server sends `Welcome`. Each `ClientMsg::Command` is answered with an `Ack`
+//! On connect the server sends `Welcome`, then the room and the settings; both are sent again
+//! whenever they change. Each `ClientMsg::Command` is answered with an `Ack`
 //! carrying the command's id. A frame that cannot be parsed gets an `Ack` with an `error` (id
 //! 0 when it has none) and the connection stays open, as in cuemix-web. Every write has a
 //! [`SEND_TIMEOUT`]: a client that stops reading is disconnected, so it can never pin memory.
@@ -15,8 +16,13 @@ use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use futures_util::{Sink, SinkExt};
+use tokio::sync::{Semaphore, mpsc};
 use tokio::time::Instant;
-use tonearm_proto::{Ack, ClientMsg, Command, PROTOCOL_VERSION, ServerMsg, Welcome};
+use tonearm_proto::{
+    Ack, ClientMsg, Command, PROTOCOL_VERSION, ServerMsg, Settings as SettingsMsg, Welcome,
+};
+
+use crate::room::RoomCmd;
 
 use super::server::{AppState, MAX_WS_PER_IP, MAX_WS_TOTAL, client_ip, origin_allowed};
 
@@ -26,6 +32,11 @@ const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 const PING_EVERY: Duration = Duration::from_secs(20);
 /// Maximum time a single WebSocket write may take before the client is dropped.
 const SEND_TIMEOUT: Duration = Duration::from_secs(2);
+/// Commands of one connection that may wait for their outcome at once (a knob drag is
+/// coalesced by the room, but its acknowledgements still wait).
+const MAX_IN_FLIGHT: usize = 256;
+/// The user is told this when a setting needs a paired device.
+pub(super) const NOT_PAIRED: &str = "This device isn't paired: open the pairing link first";
 
 /// Counts open WebSockets, in total and per client address.
 #[derive(Debug, Default)]
@@ -94,7 +105,7 @@ pub(super) async fn handler(
         .max_frame_size(MAX_MESSAGE_BYTES)
         .on_upgrade(move |socket| async move {
             tracing::info!(%ip, admin, "websocket connected");
-            session(socket, admin).await;
+            session(socket, app, admin).await;
             drop(slot);
             tracing::info!(%ip, "websocket disconnected");
         })
@@ -121,17 +132,64 @@ fn salvage_id(text: &str) -> u32 {
         .unwrap_or(0)
 }
 
-/// The reply to one text frame.
-fn reply(text: &str) -> Ack {
+/// What a text frame needs: an answer already known, or a command that takes time.
+enum Action {
+    Done(Ack),
+    Run { id: u32, cmd: Command },
+}
+
+/// The first reply to one text frame (see [`Action`]).
+fn classify(text: &str) -> Action {
     match parse_client_msg(text) {
         Ok(ClientMsg::Command {
             id,
             cmd: Command::Ping,
-        }) => Ack { id, error: None },
-        Err(error) => Ack {
+        }) => Action::Done(Ack { id, error: None }),
+        Ok(ClientMsg::Command { id, cmd }) => Action::Run { id, cmd },
+        Err(error) => Action::Done(Ack {
             id: salvage_id(text),
             error: Some(error),
-        },
+        }),
+    }
+}
+
+/// Where a command's outcome comes from.
+enum Outcome {
+    /// Already known (settings, and anything refused up front).
+    Now(Result<(), String>),
+    /// Will arrive from the room link.
+    Later(crate::room::Outcome),
+}
+
+/// Starts a room or settings command. This must not await: commands are queued in the order
+/// they arrived (a knob drag ends on its last value), and only the wait for the outcome runs
+/// on its own task.
+fn start_command(app: &AppState, admin: bool, cmd: Command) -> Outcome {
+    let room = |cmd| match app.room.submit(cmd) {
+        Ok(pending) => Outcome::Later(pending),
+        Err(e) => Outcome::Now(Err(e)),
+    };
+    match cmd {
+        Command::Ping => Outcome::Now(Ok(())),
+        Command::RoomSet { channel, db } => room(RoomCmd::Set { channel, db }),
+        Command::RoomPower { channel, on } => room(RoomCmd::Power { channel, on }),
+        Command::RoomReturnLevel { channel, db } => room(RoomCmd::ReturnLevel { channel, db }),
+        Command::SetSetting { key, value } => {
+            // Room commands stay open, like the room controller's own; settings need a paired
+            // device whenever the admin token is on.
+            Outcome::Now(if app.cfg.admin_token.is_some() && !admin {
+                Err(NOT_PAIRED.to_owned())
+            } else {
+                app.cfg.settings.set(&key, &value)
+            })
+        }
+    }
+}
+
+fn ack_of(id: u32, result: Result<(), String>) -> Ack {
+    Ack {
+        id,
+        error: result.err(),
     }
 }
 
@@ -165,7 +223,7 @@ async fn send_server(socket: &mut WebSocket, msg: &ServerMsg) -> Result<(), Send
 }
 
 /// One WebSocket client. `admin`: the device is paired.
-async fn session(mut socket: WebSocket, admin: bool) {
+async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
     let welcome = ServerMsg::Welcome(Welcome {
         version: env!("CARGO_PKG_VERSION").to_owned(),
         protocol: PROTOCOL_VERSION,
@@ -174,21 +232,91 @@ async fn session(mut socket: WebSocket, admin: bool) {
     if send_server(&mut socket, &welcome).await.is_err() {
         return;
     }
+    let mut room = app.room.subscribe();
+    let mut settings = app.cfg.settings.subscribe();
+    // The current room and settings come right after the greeting; marking them seen first
+    // means the next change (and only it) wakes the loop.
+    let first = [
+        ServerMsg::Room(room.borrow_and_update().clone()),
+        ServerMsg::Settings(SettingsMsg {
+            values: settings.borrow_and_update().clone(),
+        }),
+    ];
+    for msg in &first {
+        if send_server(&mut socket, msg).await.is_err() {
+            return;
+        }
+    }
+    // Commands that take time run on their own tasks and answer through here.
+    let (ack_tx, mut acks) = mpsc::channel::<Ack>(MAX_IN_FLIGHT);
+    let in_flight = Arc::new(Semaphore::new(MAX_IN_FLIGHT));
     let mut ping = tokio::time::interval_at(Instant::now() + PING_EVERY, PING_EVERY);
     loop {
         tokio::select! {
             incoming = socket.recv() => {
                 let Some(Ok(msg)) = incoming else { break };
                 match msg {
-                    Message::Text(text) => {
-                        let ack = ServerMsg::Ack(reply(text.as_str()));
-                        if send_server(&mut socket, &ack).await.is_err() {
-                            break;
+                    Message::Text(text) => match classify(text.as_str()) {
+                        Action::Done(ack) => {
+                            if send_server(&mut socket, &ServerMsg::Ack(ack)).await.is_err() {
+                                break;
+                            }
                         }
-                    }
+                        Action::Run { id, cmd } => {
+                            let Ok(permit) = in_flight.clone().try_acquire_owned() else {
+                                let ack = Ack { id, error: Some("Too many requests at once".into()) };
+                                if send_server(&mut socket, &ServerMsg::Ack(ack)).await.is_err() {
+                                    break;
+                                }
+                                continue;
+                            };
+                            match start_command(&app, admin, cmd) {
+                                Outcome::Now(result) => {
+                                    drop(permit);
+                                    let ack = ServerMsg::Ack(ack_of(id, result));
+                                    if send_server(&mut socket, &ack).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                Outcome::Later(pending) => {
+                                    let ack_tx = ack_tx.clone();
+                                    tokio::spawn(async move {
+                                        let ack = ack_of(id, pending.wait().await);
+                                        let _ = ack_tx.send(ack).await;
+                                        drop(permit);
+                                    });
+                                }
+                            }
+                        }
+                    },
                     Message::Close(_) => break,
                     // Binary ignored; Ping is auto-answered by axum; Pong ignored.
                     Message::Binary(_) | Message::Ping(_) | Message::Pong(_) => {}
+                }
+            }
+            Some(ack) = acks.recv() => {
+                if send_server(&mut socket, &ServerMsg::Ack(ack)).await.is_err() {
+                    break;
+                }
+            }
+            changed = room.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                let msg = ServerMsg::Room(room.borrow_and_update().clone());
+                if send_server(&mut socket, &msg).await.is_err() {
+                    break;
+                }
+            }
+            changed = settings.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                let msg = ServerMsg::Settings(SettingsMsg {
+                    values: settings.borrow_and_update().clone(),
+                });
+                if send_server(&mut socket, &msg).await.is_err() {
+                    break;
                 }
             }
             _ = ping.tick() => {
@@ -246,6 +374,30 @@ mod tests {
         )
         .await;
         assert_eq!(r, Err(SendFailed));
+    }
+
+    /// The answer to a frame that needs no room or settings work.
+    fn reply(text: &str) -> Ack {
+        match classify(text) {
+            Action::Done(ack) => ack,
+            Action::Run { .. } => panic!("{text:?} needs the room"),
+        }
+    }
+
+    #[test]
+    fn room_and_settings_commands_run_the_rest_are_answered_at_once() {
+        for text in [
+            r#"{"type":"command","id":3,"cmd":{"cmd":"room_set","channel":"main","db":-9}}"#,
+            r#"{"type":"command","id":4,"cmd":{"cmd":"room_power","channel":"phones","on":true}}"#,
+            r#"{"type":"command","id":5,"cmd":{"cmd":"set_setting","key":"room.cuemix_url","value":""}}"#,
+        ] {
+            assert!(matches!(classify(text), Action::Run { .. }), "{text}");
+        }
+        // A level that is not a whole number is a malformed command.
+        let bad =
+            r#"{"type":"command","id":6,"cmd":{"cmd":"room_set","channel":"main","db":-9.5}}"#;
+        assert_eq!(reply(bad).id, 6);
+        assert!(reply(bad).error.is_some());
     }
 
     #[test]
