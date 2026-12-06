@@ -594,15 +594,12 @@ test.describe("music navigation (sample data)", () => {
     await expect(page).toHaveURL(/#\/settings$/);
   });
 
-  test("the knob moves with the keyboard and the card dims when switched off", async ({ page }) => {
+  test("without a room, Settings invites to connect one instead of showing dials", async ({ page }) => {
+    // The dials follow the real room and are covered by room.spec.ts.
     await page.goto(`${target.url}/#/settings`);
     await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
-    const knob = page.getByRole("slider", { name: "Monitors" });
-    await expect(knob).toHaveAttribute("aria-valuenow", "-18");
-    await knob.focus();
-    await page.keyboard.press("ArrowUp");
-    await expect(knob).toHaveAttribute("aria-valuenow", "-17");
-    await page.getByRole("button", { name: "Monitors On" }).click();
-    await expect(knob).toHaveAttribute("aria-disabled", "true");
+    await expect(page.getByRole("slider", { name: "Monitors" })).toHaveCount(0);
+    await page.getByRole("link", { name: /Connect cuemix-web/ }).click();
+    await expect(page).toHaveURL(/#\/settings\/room-audio$/);
   });
 });
