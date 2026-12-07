@@ -3,7 +3,9 @@
 //   cd e2e && node scripts/screenshots.mjs            (uses http://localhost:18080)
 //   BASE_URL=http://127.0.0.1:8080 node scripts/screenshots.mjs
 //
-// The app must be running with its sample data (the orange "Preview" pill). Output goes to
+// The app must be running with its sample data (the orange "Preview" pill). The Discover shots
+// need a server started with TONEARM_RADIO_DIRECTORY_URL pointing at fake-radio-browser.mjs
+// (node e2e/fake-radio-browser.mjs 18081). Output goes to
 // docs/images/. Phone shots are 390x844 at 2x; the desktop shot is 1280x800 at 1x.
 import { chromium } from "@playwright/test";
 import { mkdirSync } from "node:fs";
@@ -62,7 +64,7 @@ for (const [name, hash] of simple) {
   await p.close();
 }
 
-// Discover with a pasted stream address, then the add-to-favourites sheet.
+// Discover, then the add-to-favourites sheet.
 {
   const p = await open(phone, "/radios/discover");
   await shot(p, "radios-discover");

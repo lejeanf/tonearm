@@ -1,13 +1,19 @@
-//! Radios tab: favourites and a directory search (sample results until M3).
+//! Radios tab: the favourites, and Discover, which searches the radio-browser directory
+//! through the server (`/api/radio/search`, `/api/radio/filters`).
+
+use std::time::Duration;
 
 use leptos::prelude::*;
+use leptos::task::spawn_local;
+use tonearm_proto::{
+    Command, FilterValue, RadioFilters, RadioHit, RadioSearch, Station, StationDraft,
+    looks_like_url,
+};
 
-use crate::preview::{self, CoverState, STATIONS};
+use crate::http;
+use crate::preview::CoverState;
 use crate::route::{Route, Section};
 use crate::station;
-use std::time::Duration;
-use tonearm_proto::{Command, Station, StationDraft};
-
 use crate::ui::{CoverArt, Ic, Sheet, go, store};
 use crate::ws::Conn;
 
@@ -24,9 +30,7 @@ pub fn Radios(route: RwSignal<Route>) -> impl IntoView {
     };
     // Pasting a stream address while on Favourites jumps to Discover, keeping the query.
     Effect::new(move |_| {
-        if preview::looks_like_url(&st.radio_q.get()).is_some()
-            && route.get_untracked() == Route::Radios
-        {
+        if looks_like_url(&st.radio_q.get()).is_some() && route.get_untracked() == Route::Radios {
             go(Route::RadiosDiscover);
         }
     });
@@ -75,19 +79,19 @@ fn tile_of(s: &Station) -> impl IntoView + use<> {
 /// The line under a favourite's name: tags, country and the stream's codec and bitrate.
 fn meta_of(s: &Station) -> String {
     let st = &s.station;
-    let quality = if st.bitrate > 0 {
-        format!("{} {} kbps", st.codec, st.bitrate)
+    meta_line(&st.tags, &st.country, &st.codec, st.bitrate)
+}
+
+/// "jazz, live · Norway · AAC 128 kbps", leaving out what is unknown.
+fn meta_line(tags: &[String], country: &str, codec: &str, bitrate: u32) -> String {
+    let quality = if bitrate > 0 {
+        format!("{codec} {bitrate} kbps")
     } else {
-        st.codec.clone()
+        codec.to_owned()
     };
     [
-        st.tags
-            .iter()
-            .take(3)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(", "),
-        st.country.clone(),
+        tags.iter().take(3).cloned().collect::<Vec<_>>().join(", "),
+        country.to_owned(),
         quality,
     ]
     .into_iter()
@@ -100,8 +104,7 @@ fn meta_of(s: &Station) -> String {
 /// Same stream address for the purposes of "already in favourites" (the server decides for
 /// real; this only flips the + to a tick).
 fn same_stream(a: &str, b: &str) -> bool {
-    let norm = |u: &str| u.trim().trim_end_matches('/').to_lowercase();
-    norm(a) == norm(b)
+    tonearm_proto::radio::stream_key(a) == tonearm_proto::radio::stream_key(b)
 }
 
 #[component]
@@ -238,20 +241,38 @@ fn Favourites() -> impl IntoView {
     }
 }
 
-/// What the station form is for.
+/// What the result area shows.
 #[derive(Clone)]
-enum Form {
-    /// A directory result (index into `STATIONS`).
-    Station(usize),
-    /// A pasted stream that is not in the directory.
-    Stream(preview::Detected),
+enum Found {
+    Loading,
+    Hits(RadioSearch),
+    Failed(String),
 }
 
-fn station_row(i: usize, target: RwSignal<Form>, adding: RwSignal<bool>) -> impl IntoView + use<> {
-    let st = store();
+/// How long the search box rests before the server is asked.
+const DEBOUNCE: Duration = Duration::from_millis(300);
+const COLS: [&str; 3] = ["Genre", "Country", "Language"];
+/// A filter list longer than this gets a search field.
+const LONG_LIST: usize = 12;
+/// Entries of a filter list drawn at once.
+const SHOWN: usize = 100;
+
+fn search_url(q: &str, picked: &[String; 3]) -> String {
+    let mut url = format!("/api/radio/search?q={}", http::seg(q.trim()));
+    for (key, v) in ["tag", "country", "language"].into_iter().zip(picked) {
+        if !v.is_empty() {
+            url.push_str(&format!("&{key}={}", http::seg(v)));
+        }
+    }
+    url
+}
+
+/// A directory result: a tap or the + opens the confirmation sheet, a tick shows it is
+/// already a favourite.
+fn station_row(hit: RadioHit, target: RwSignal<RadioHit>, adding: RwSignal<bool>) -> impl IntoView {
     let conn = expect_context::<Conn>();
-    let name = STATIONS[i].0;
-    let stream = preview::station_detail(i).url;
+    let name = hit.name.clone();
+    let stream = hit.url.clone();
     let fav = move || {
         conn.radios.with(|v| {
             v.as_ref().is_some_and(|v| {
@@ -260,31 +281,38 @@ fn station_row(i: usize, target: RwSignal<Form>, adding: RwSignal<bool>) -> impl
             })
         })
     };
+    let meta = meta_line(&hit.tags, &hit.country, &hit.codec, hit.bitrate);
+    let open = {
+        let hit = hit.clone();
+        move || {
+            target.set(hit.clone());
+            adding.set(true);
+        }
+    };
+    let open_row = open.clone();
     view! {
         <li class="split">
-            <button class="row" type="button" on:click=move |_| st.say(&format!("Playing {name}"))>
-                {tile(name)}
-                <span class="rt">{name}<small>{preview::station_meta(i)}</small></span>
+            <button class="row" type="button" on:click=move |_| open_row()>
+                {tile(&name)}
+                <span class="rt">{name.clone()}<small>{meta}</small></span>
             </button>
             {move || {
                 if fav() {
                     view! {
-                        <span class="ib done" role="img" aria-label=format!("{name} is in favourites") title="In favourites">
+                        <span class="ib done" role="img" aria-label=format!("{} is in favourites", hit.name) title="In favourites">
                             <Ic n="check"/>
                         </span>
                     }
                         .into_any()
                 } else {
+                    let open = open.clone();
                     view! {
                         <button
                             class="ib"
                             type="button"
-                            aria-label=format!("Add {name} to favourites")
+                            aria-label=format!("Add {} to favourites", hit.name)
                             title="Add to favourites"
-                            on:click=move |_| {
-                                target.set(Form::Station(i));
-                                adding.set(true);
-                            }
+                            on:click=move |_| open()
                         >
                             <Ic n="plus"/>
                         </button>
@@ -296,78 +324,119 @@ fn station_row(i: usize, target: RwSignal<Form>, adding: RwSignal<bool>) -> impl
     }
 }
 
-/// The result area while the search text is a stream address.
-fn url_result(
-    u: String,
-    done: RwSignal<String>,
-    target: RwSignal<Form>,
+/// The results, or why there are none.
+fn results(
+    found: Found,
+    q: String,
+    retry: RwSignal<u32>,
+    target: RwSignal<RadioHit>,
     adding: RwSignal<bool>,
-) -> impl IntoView {
-    if done.get() != u {
-        return view! { <p class="muted pad" role="status">"Looking up\u{2026}"</p> }.into_any();
-    }
-    match preview::lookup_url(&u) {
-        preview::Lookup::Match(i) => view! {
-            <h2 class="gh">"Matches this URL"</h2>
-            <ul class="list match">{station_row(i, target, adding)}</ul>
+) -> AnyView {
+    match found {
+        Found::Loading => {
+            let text = if looks_like_url(&q).is_some() {
+                "Looking up\u{2026}"
+            } else {
+                "Searching\u{2026}"
+            };
+            view! { <p class="muted pad center" role="status">{text}</p> }.into_any()
+        }
+        Found::Failed(why) => view! {
+            <p class="err-msg pad center" role="alert">{why}</p>
+            <button class="btn ghost" type="button" on:click=move |_| retry.update(|n| *n += 1)>
+                "Try again"
+            </button>
         }
         .into_any(),
-        preview::Lookup::Unknown(d) => {
-            let line = format!("{} \u{b7} {}", d.url, d.summary());
+        Found::Hits(s) if s.hits.is_empty() => {
+            let q = q.trim().to_owned();
+            let text = if q.is_empty() {
+                "No station found.".to_owned()
+            } else {
+                format!("No station found for \u{201c}{q}\u{201d}.")
+            };
+            view! { <p class="muted pad center" role="status">{text}</p> }.into_any()
+        }
+        Found::Hits(s) => {
+            let heading = s.from_url.then(|| {
+                if s.hits.first().is_some_and(|h| !h.stationuuid.is_empty()) {
+                    "Matches this URL"
+                } else {
+                    "Not in the directory"
+                }
+            });
             view! {
-                <h2 class="gh">"Not in the directory"</h2>
+                {heading.map(|h| view! { <h2 class="gh">{h}</h2> })}
                 <ul class="list">
-                    <li class="split">
-                        <div class="row">
-                            <span class="ico"><Ic n="link"/></span>
-                            <span class="rt">"Add this stream"<small>{line}</small></span>
-                        </div>
-                        <div class="tact">
-                            <button
-                                class="ib"
-                                type="button"
-                                aria-label="Add this stream to favourites"
-                                title="Add to favourites"
-                                on:click=move |_| {
-                                    target.set(Form::Stream(d.clone()));
-                                    adding.set(true);
-                                }
-                            >
-                                <Ic n="plus"/>
-                            </button>
-                        </div>
-                    </li>
+                    {s.hits.into_iter().map(|h| station_row(h, target, adding)).collect_view()}
                 </ul>
             }
             .into_any()
         }
-        preview::Lookup::Refused(m) => {
-            view! { <p class="muted pad" role="status">{m}</p> }.into_any()
-        }
     }
 }
-
-const COLS: [&str; 3] = ["Genre", "Country", "Language"];
 
 #[component]
 fn Discover() -> impl IntoView {
     let st = store();
-    let filters = [
-        RwSignal::new(String::new()),
-        RwSignal::new(String::new()),
-        RwSignal::new(String::new()),
+    let filters: [RwSignal<Option<FilterValue>>; 3] = [
+        RwSignal::new(None),
+        RwSignal::new(None),
+        RwSignal::new(None),
     ];
+    let lists = RwSignal::new(None::<Result<RadioFilters, String>>);
+    spawn_local(async move {
+        let got = http::get::<RadioFilters>("/api/radio/filters")
+            .await
+            .map_err(String::from);
+        lists.try_set(Some(got));
+    });
     let picking = RwSignal::new(false);
     let col = RwSignal::new(0usize);
     let adding = RwSignal::new(false);
-    let target = RwSignal::new(Form::Station(0));
-    let url = Memo::new(move |_| preview::looks_like_url(&st.radio_q.get()));
-    // Simulated lookup delay (the real one is a server round trip).
-    let done = RwSignal::new(String::new());
+    let target = RwSignal::new(RadioHit::default());
+    let found = RwSignal::new(Found::Loading);
+    let retry = RwSignal::new(0u32);
+    // The text the server is asked about: the search box after it has rested, or at once when
+    // it holds an address (a paste).
+    let query = RwSignal::new(st.radio_q.get_untracked());
     Effect::new(move |_| {
-        if let Some(u) = url.get() {
-            set_timeout(move || done.set(u), Duration::from_millis(350));
+        let q = st.radio_q.get();
+        if q == query.get_untracked() {
+            return;
         }
+        if looks_like_url(&q).is_some() {
+            query.set(q);
+            return;
+        }
+        set_timeout(
+            move || {
+                if st.radio_q.get_untracked() == q {
+                    query.set(q);
+                }
+            },
+            DEBOUNCE,
+        );
+    });
+    // Each search supersedes the one before: its answer is dropped if it arrives late.
+    let latest = StoredValue::new(0u32);
+    Effect::new(move |_| {
+        let q = query.get();
+        let picked = filters.map(|f| f.get().map(|v| v.value).unwrap_or_default());
+        retry.track();
+        let id = latest.try_get_value().unwrap_or_default().wrapping_add(1);
+        latest.try_set_value(id);
+        found.set(Found::Loading);
+        spawn_local(async move {
+            let got = http::get::<RadioSearch>(&search_url(&q, &picked)).await;
+            if latest.try_get_value() != Some(id) {
+                return;
+            }
+            found.try_set(match got {
+                Ok(s) => Found::Hits(s),
+                Err(e) => Found::Failed(e.text),
+            });
+        });
     });
     view! {
         <div class="chips" role="group" aria-label="Filters">
@@ -377,15 +446,15 @@ fn Discover() -> impl IntoView {
                         <button
                             class="chip"
                             type="button"
-                            aria-pressed=move || if filters[c].with(|f| f.is_empty()) { "false" } else { "true" }
+                            aria-pressed=move || if filters[c].with(Option::is_none) { "false" } else { "true" }
                             on:click=move |_| {
                                 col.set(c);
                                 picking.set(true);
                             }
                         >
-                            {move || {
-                                let f = filters[c].get();
-                                if f.is_empty() { COLS[c].to_owned() } else { format!("{}: {f}", COLS[c]) }
+                            {move || match filters[c].get() {
+                                None => COLS[c].to_owned(),
+                                Some(f) => format!("{}: {}", COLS[c], f.label),
                             }}
                             <Ic n="chevron-down"/>
                         </button>
@@ -393,66 +462,98 @@ fn Discover() -> impl IntoView {
                 })
                 .collect_view()}
         </div>
-        {move || {
-            if let Some(u) = url.get() {
-                return url_result(u, done, target, adding).into_any();
-            }
-            let q = st.radio_q.get().trim().to_lowercase();
-            let hits: Vec<usize> = (0..STATIONS.len())
-                .filter(|&i| {
-                    let s = STATIONS[i];
-                    s.0.to_lowercase().contains(&q)
-                        && [s.1, s.2, s.3].iter().enumerate().all(|(c, v)| filters[c].with(|f| f.is_empty() || f == v))
-                })
-                .collect();
-            if hits.is_empty() {
-                return view! { <p class="muted pad center">"No station matches. Try fewer filters."</p> }.into_any();
-            }
-            view! {
-                <ul class="list">
-                    {hits
-                        .into_iter()
-                        .map(|i| {
-                            station_row(i, target, adding)
-                        })
-                        .collect_view()}
-                </ul>
-            }
-                .into_any()
-        }}
+        {move || results(found.get(), query.get(), retry, target, adding)}
         <Sheet open=picking title=Signal::derive(move || COLS[col.get()].to_owned())>
-            {move || {
-                let c = col.get_untracked();
-                let mut vals = vec![""];
-                vals.extend(preview::station_values(c));
-                view! {
-                    <ul class="actions">
-                        {vals
-                            .into_iter()
-                            .map(|v| {
-                                view! {
-                                    <li>
-                                        <button
-                                            class="act"
-                                            type="button"
-                                            on:click=move |_| {
-                                                filters[c].set(v.to_owned());
-                                                picking.set(false);
-                                            }
-                                        >
-                                            {if v.is_empty() { "Any" } else { v }}
-                                            {(filters[c].with_untracked(|f| f == v)).then(|| view! { <Ic n="check"/> })}
-                                        </button>
-                                    </li>
-                                }
-                            })
-                            .collect_view()}
-                    </ul>
-                }
-            }}
+            {move || filter_list(col.get_untracked(), lists, filters, picking)}
         </Sheet>
         <StationSheet open=adding target=target/>
     }
+}
+
+/// The values of one filter, searchable when there are many.
+fn filter_list(
+    c: usize,
+    lists: RwSignal<Option<Result<RadioFilters, String>>>,
+    filters: [RwSignal<Option<FilterValue>>; 3],
+    picking: RwSignal<bool>,
+) -> AnyView {
+    let all: Vec<FilterValue> = match lists.get_untracked() {
+        None => {
+            return view! { <p class="muted pad center" role="status">"Loading\u{2026}"</p> }
+                .into_any();
+        }
+        Some(Err(why)) => {
+            return view! { <p class="err-msg pad center" role="alert">{why}</p> }.into_any();
+        }
+        Some(Ok(l)) => [l.tags, l.countries, l.languages]
+            .into_iter()
+            .nth(c)
+            .unwrap_or_default(),
+    };
+    let needle = RwSignal::new(String::new());
+    let long = all.len() > LONG_LIST;
+    view! {
+        {long
+            .then(|| {
+                view! {
+                    <div class="search">
+                        <Ic n="search"/>
+                        <input
+                            type="search"
+                            aria-label=format!("Search {}", COLS[c].to_lowercase())
+                            placeholder="Search"
+                            autocomplete="off"
+                            spellcheck="false"
+                            prop:value=move || needle.get()
+                            on:input=move |e| needle.set(event_target_value(&e))
+                        />
+                    </div>
+                }
+            })}
+        <ul class="actions">
+            <li>
+                <button
+                    class="act"
+                    type="button"
+                    on:click=move |_| {
+                        filters[c].set(None);
+                        picking.set(false);
+                    }
+                >
+                    "Any"
+                    {move || filters[c].with(Option::is_none).then(|| view! { <Ic n="check"/> })}
+                </button>
+            </li>
+            {move || {
+                let n = needle.get().trim().to_lowercase();
+                all.iter()
+                    .filter(|v| n.is_empty() || v.label.to_lowercase().contains(&n))
+                    .take(SHOWN)
+                    .cloned()
+                    .map(|v| {
+                        let label = v.label.clone();
+                        let on = filters[c].with(|f| f.as_ref().is_some_and(|f| f.value == v.value));
+                        view! {
+                            <li>
+                                <button
+                                    class="act"
+                                    type="button"
+                                    on:click=move |_| {
+                                        filters[c].set(Some(v.clone()));
+                                        picking.set(false);
+                                    }
+                                >
+                                    {label}
+                                    {on.then(|| view! { <Ic n="check"/> })}
+                                </button>
+                            </li>
+                        }
+                    })
+                    .collect_view()
+            }}
+        </ul>
+    }
+    .into_any()
 }
 
 fn text_row(
@@ -478,50 +579,29 @@ fn text_row(
     }
 }
 
-/// The one station form: pre-filled from the directory (`target` = result index) or empty
-/// ("Add a station by URL"). Shows everything that will be saved, editable before saving.
+/// The confirmation sheet: everything that will be saved, filled in from the result and
+/// editable before saving. The server checks it again.
 #[component]
-fn StationSheet(open: RwSignal<bool>, target: RwSignal<Form>) -> impl IntoView {
+fn StationSheet(open: RwSignal<bool>, target: RwSignal<RadioHit>) -> impl IntoView {
     let st = store();
     let conn = expect_context::<Conn>();
     view! {
-        <Sheet
-            open=open
-            title=Signal::derive(move || {
-                match target.get() {
-                    Form::Station(_) => "Add to favourites".to_owned(),
-                    Form::Stream(_) => "Add this stream".to_owned(),
-                }
-            })
-        >
+        <Sheet open=open title="Add to favourites">
             {move || {
-                let d = match target.get_untracked() {
-                    Form::Station(i) => Some(preview::station_detail(i)),
-                    Form::Stream(s) => Some(preview::StationDetail {
-                            name: s.name,
-                            url: s.url,
-                            resolved_from: None,
-                            homepage: s.homepage,
-                            tags: s.genre,
-                            country: String::new(),
-                            language: String::new(),
-                            codec: s.codec,
-                            bitrate: s.bitrate,
-                    }),
-                };
-                let get = |f: fn(&preview::StationDetail) -> String| d.as_ref().map(f).unwrap_or_default();
-                let name = RwSignal::new(get(|d| d.name.clone()));
-                let url = RwSignal::new(get(|d| d.url.clone()));
-                let home = RwSignal::new(get(|d| d.homepage.clone()));
-                let tags = RwSignal::new(get(|d| d.tags.clone()));
-                let country = RwSignal::new(get(|d| d.country.clone()));
-                let language = RwSignal::new(get(|d| d.language.clone()));
-                let codec = RwSignal::new(get(|d| d.codec.clone()));
-                let bitrate = RwSignal::new(get(|d| d.bitrate.clone()));
+                let d = target.get_untracked();
+                let name = RwSignal::new(d.name.clone());
+                let url = RwSignal::new(d.url.clone());
+                let logo = RwSignal::new(d.favicon.clone());
+                let home = RwSignal::new(d.homepage.clone());
+                let tags = RwSignal::new(d.tags.join(", "));
+                let country = RwSignal::new(d.country.clone());
+                let language = RwSignal::new(d.language.clone());
+                let codec = RwSignal::new(d.codec.clone());
+                let bitrate = RwSignal::new(if d.bitrate > 0 { d.bitrate.to_string() } else { String::new() });
                 let desc = RwSignal::new(String::new());
-                let resolved = d.as_ref().and_then(|d| d.resolved_from.clone());
+                let resolved = (!d.resolved_from.is_empty()).then(|| d.resolved_from.clone());
+                let has_logo = !d.favicon.is_empty();
                 let error = RwSignal::new(None::<String>);
-                let tested = RwSignal::new(None::<String>);
                 let save = move || {
                     let (n, u) = (name.get_untracked().trim().to_owned(), url.get_untracked().trim().to_owned());
                     let lower = u.to_lowercase();
@@ -534,52 +614,50 @@ fn StationSheet(open: RwSignal<bool>, target: RwSignal<Form>) -> impl IntoView {
                     };
                     if n.is_empty() || !(lower.starts_with("http://") || lower.starts_with("https://")) {
                         error.set(Some("Enter a name and a stream address starting with http:// or https://.".to_owned()));
-                    } else if preview::is_local_host(&preview::url_host(&lower)) {
-                        error.set(Some("Local network addresses are refused.".to_owned()));
-                    } else {
-                        let draft = StationDraft {
-                            name: n,
-                            streams: vec![u.clone()],
-                            homepage: home.get_untracked().trim().to_owned(),
-                            country: country.get_untracked().trim().to_owned(),
-                            language: language.get_untracked().trim().to_owned(),
-                            codec: codec.get_untracked().trim().to_owned(),
-                            bitrate,
-                            tags: tags
-                                .get_untracked()
-                                .split(',')
-                                .map(|t| t.trim().to_owned())
-                                .filter(|t| !t.is_empty())
-                                .collect(),
-                            description: desc.get_untracked().trim().to_owned(),
-                            ..StationDraft::default()
-                        };
-                        conn.send(Command::RadioAdd { station: Box::new(draft) }, move |r| match r {
-                            Err(why) => {
-                                let mut c = why.chars();
-                                error.set(Some(c.next().map(|f| f.to_uppercase().chain(c).collect::<String>() + ".").unwrap_or_default()));
-                            }
-                            Ok(()) => {
-                                open.set(false);
-                                // Undo removes the station that now has this stream address.
-                                st.say_undo(
-                                    "Added to favourites",
-                                    Callback::new(move |()| {
-                                        let id = conn.radios.with_untracked(|v| {
-                                            v.as_ref().and_then(|v| {
-                                                v.iter()
-                                                    .find(|f| f.station.streams.iter().any(|s| same_stream(s, &u)))
-                                                    .map(|f| f.id)
-                                            })
-                                        });
-                                        if let Some(id) = id {
-                                            conn.send(Command::RadioRemove { id }, |_| {});
-                                        }
-                                    }),
-                                );
-                            }
-                        });
+                        return;
                     }
+                    let draft = StationDraft {
+                        name: n,
+                        streams: vec![u.clone()],
+                        logo: logo.get_untracked().trim().to_owned(),
+                        homepage: home.get_untracked().trim().to_owned(),
+                        country: country.get_untracked().trim().to_owned(),
+                        language: language.get_untracked().trim().to_owned(),
+                        codec: codec.get_untracked().trim().to_owned(),
+                        bitrate,
+                        tags: tags
+                            .get_untracked()
+                            .split(',')
+                            .map(|t| t.trim().to_owned())
+                            .filter(|t| !t.is_empty())
+                            .collect(),
+                        description: desc.get_untracked().trim().to_owned(),
+                    };
+                    conn.send(Command::RadioAdd { station: Box::new(draft) }, move |r| match r {
+                        Err(why) => {
+                            let mut c = why.chars();
+                            error.set(Some(c.next().map(|f| f.to_uppercase().chain(c).collect::<String>() + ".").unwrap_or_default()));
+                        }
+                        Ok(()) => {
+                            open.set(false);
+                            // Undo removes the station that now has this stream address.
+                            st.say_undo(
+                                "Added to favourites",
+                                Callback::new(move |()| {
+                                    let id = conn.radios.with_untracked(|v| {
+                                        v.as_ref().and_then(|v| {
+                                            v.iter()
+                                                .find(|f| f.station.streams.iter().any(|s| same_stream(s, &u)))
+                                                .map(|f| f.id)
+                                        })
+                                    });
+                                    if let Some(id) = id {
+                                        conn.send(Command::RadioRemove { id }, |_| {});
+                                    }
+                                }),
+                            );
+                        }
+                    });
                 };
                 view! {
                     <form
@@ -592,7 +670,13 @@ fn StationSheet(open: RwSignal<bool>, target: RwSignal<Form>) -> impl IntoView {
                     >
                         <div class="logo-row">
                             <CoverArt title=if name.get_untracked().is_empty() { "Radio".to_owned() } else { name.get_untracked() } state=CoverState::Ok small=true/>
-                            <p class="muted">"Logo: the server will fetch and cache it. A placeholder is shown for now."</p>
+                            <p class="muted">
+                                {if has_logo {
+                                    "Logo: the server fetches it once, after you add the station."
+                                } else {
+                                    "This station has no logo: its initials are shown."
+                                }}
+                            </p>
                         </div>
                         <div class="group">
                             {text_row("Name", name, "text", "Required")}
@@ -602,12 +686,13 @@ fn StationSheet(open: RwSignal<bool>, target: RwSignal<Form>) -> impl IntoView {
                             .map(|p| {
                                 view! {
                                     <p class="muted">
-                                        "The directory listed a playlist (" {p}
-                                        "). Tonearm resolved it to the stream address above."
+                                        "This address was a playlist (" {p}
+                                        "). Tonearm took the stream address above from it."
                                     </p>
                                 }
                             })}
                         <div class="group">
+                            {text_row("Logo address", logo, "url", "Optional")}
                             {text_row("Homepage", home, "url", "Optional")}
                             {text_row("Genre / tags", tags, "text", "jazz, live")}
                             {text_row("Country", country, "text", "")}
@@ -615,28 +700,6 @@ fn StationSheet(open: RwSignal<bool>, target: RwSignal<Form>) -> impl IntoView {
                             {text_row("Codec", codec, "text", "AAC")}
                             {text_row("Bitrate (kbps)", bitrate, "text", "128")}
                             {text_row("Description", desc, "text", "Optional")}
-                        </div>
-                        <div class="btns">
-                            <button
-                                class="btn ghost sm"
-                                type="button"
-                                on:click=move |_| {
-                                    st.say("Playing a preview");
-                                    tested
-                                        .set(
-                                            Some(
-                                                format!(
-                                                    "Stream OK \u{b7} {} {} kbps",
-                                                    codec.get_untracked(),
-                                                    bitrate.get_untracked(),
-                                                ),
-                                            ),
-                                        );
-                                }
-                            >
-                                <Ic n="play"/>"Test stream"
-                            </button>
-                            <p class="muted" role="status">{move || tested.get()}</p>
                         </div>
                         <p class="muted">"Local network addresses are refused."</p>
                         {move || error.get().map(|m| view! { <p class="err-msg" role="alert">{m}</p> })}
