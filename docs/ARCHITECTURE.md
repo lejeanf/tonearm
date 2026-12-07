@@ -366,6 +366,10 @@ the TLS configuration and `User-Agent` of `net::Fetcher`, which accepts only a `
    icons carry `?v=<hash>`) and are served immutable and cache-first by the service worker.
    Page loads are network-first with a 1.5 s timeout, falling back to the cached shell,
    so a new release shows on the next reload and the app still opens offline.
+   An open page follows an update or a rollback by itself: when the server's `welcome` names
+   another version and no update job is running, the page drops the cached shell, unregisters
+   the service worker and reloads. `localStorage` is kept. It does this once per version
+   (a `sessionStorage` marker), then offers a **New version** button instead.
 3. Fixed sizes for rows, tiles and covers, so nothing jumps.
 4. The whole artist/album catalogue lives in the browser.
 5. Small payloads: precompressed assets, system fonts, no web fonts.

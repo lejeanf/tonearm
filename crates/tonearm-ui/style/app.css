@@ -447,6 +447,9 @@ ol.prog~.btn{display:flex;margin:12px auto 0}
 .np{position:fixed}
 .np-banner{position:absolute;left:0;right:0;bottom:100%;height:24px;display:flex;align-items:center;justify-content:center;background:var(--warn-bg);color:var(--warn);font-size:.8125rem}
 
+button.np-banner{width:100%;border:0;font-family:inherit;font-weight:600;cursor:pointer}
+button.np-banner::before{content:"";position:absolute;inset:-20px 0 0}
+
 /* ---- Apple Music direction: flat lists, no avatar circles, big bold section titles ---- */
 .row>.av:not(.big){display:none}
 .list{background:none;border-radius:0;overflow:visible}

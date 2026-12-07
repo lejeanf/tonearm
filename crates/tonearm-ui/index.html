@@ -160,6 +160,32 @@ a:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline-off
   requestAnimationFrame(function () {
     requestAnimationFrame(function () { performance.mark("ta:skeleton"); });
   });
+  // The server runs another version than this page: drop the cached shell and reload, once
+  // per version. False when that was already tried and the page is still the old one.
+  window.taRefresh = function (version) {
+    if (window.taFor === version) return true;
+    try {
+      if (sessionStorage.getItem("ta:reload") === version) return false;
+      sessionStorage.setItem("ta:reload", version);
+    } catch (e) {
+      return false;
+    }
+    window.taFor = version;
+    setTimeout(function () {
+      var jobs = [];
+      if (window.caches) {
+        jobs.push(caches.keys().then(function (keys) {
+          return Promise.all(keys.map(function (k) { return caches.delete(k); }));
+        }));
+      }
+      if (navigator.serviceWorker) {
+        jobs.push(navigator.serviceWorker.getRegistration().then(function (r) { return r && r.unregister(); }));
+      }
+      var reload = function () { location.reload(); };
+      Promise.all(jobs).then(reload, reload);
+    }, 1500);
+    return true;
+  };
   if ("serviceWorker" in navigator && window.isSecureContext) {
     addEventListener("load", function () {
       navigator.serviceWorker.register("/sw.js").catch(function () {});
