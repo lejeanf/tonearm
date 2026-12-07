@@ -320,8 +320,11 @@ Security and About. A few worth knowing:
   again. **Test connection** shows Lidarr's version, or why it failed: "Tonearm can't reach
   Lidarr at <address>" when nothing answers there (a firewall rule may be blocking it, or the
   address or port is wrong; Lidarr's default port is 8686), "Lidarr is slow" (it answered
-  the connection but not the request in time; long searches can take a while), a refused key, an answer that is
-  not Lidarr's, or an address that redirects. The same wording appears wherever Requests
+  the connection but not the request in time; long searches can take a while), "Wrong API key" (Lidarr itself answered 401), "Address refused this server" (the
+  address answered 403: a reverse proxy in front of Lidarr, such as HAProxy, is not letting
+  Tonearm in, so use Lidarr's own address on your network, e.g. `http://192.0.2.20:8686`, or
+  allow Tonearm's address in the proxy), an answer that is not Lidarr's, or an address that
+  redirects. The same wording appears wherever Requests
   cannot reach Lidarr. Until an address is saved, a note says that nothing was saved from the
   earlier preview, so enter the address and key again. Then choose the **root folder**, **quality
   profile** and **metadata profile** new artists get; until you choose, the first of each in

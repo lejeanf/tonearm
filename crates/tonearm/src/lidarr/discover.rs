@@ -551,6 +551,7 @@ impl Inner {
                 e @ (LidarrError::Unreachable(_)
                 | LidarrError::Slow
                 | LidarrError::Unauthorized
+                | LidarrError::Refused(_)
                 | LidarrError::NotLidarr),
             ) => return Some(e.to_string()),
             Err(e) => {

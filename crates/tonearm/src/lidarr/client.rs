@@ -144,7 +144,8 @@ impl Client {
             .map_err(|e| LidarrError::Failed(format!("Lidarr: {e}")))?;
         match status {
             200..=299 => Ok(bytes),
-            401 | 403 => Err(LidarrError::Unauthorized),
+            401 => Err(LidarrError::Unauthorized),
+            403 => Err(LidarrError::Refused(403)),
             300..=399 => Err(LidarrError::Failed(
                 "Lidarr redirected the request: use the address it answers on (http or https, and its URL base)"
                     .into(),
@@ -231,6 +232,47 @@ mod tests {
             .unwrap_err();
         assert_eq!(e, LidarrError::Slow);
         assert!(e.to_string().contains("took too long"));
+    }
+
+    async fn answer_once(reply: &'static str) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            while let Ok((mut s, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let _ = s.read(&mut buf).await;
+                let _ = s.write_all(reply.as_bytes()).await;
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn lidarrs_401_is_a_wrong_key_and_a_proxys_403_is_a_refusal() {
+        let key = Secret::new("test-key".to_owned());
+        let lidarr = answer_once(
+            "HTTP/1.1 401 Unauthorized\r\nServer: Kestrel\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+        )
+        .await;
+        let e = Client::new(&lidarr, &key)
+            .unwrap()
+            .get::<serde_json::Value>("/system/status")
+            .await
+            .unwrap_err();
+        assert_eq!(e, LidarrError::Unauthorized);
+        let proxy = answer_once(
+            "HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\nConnection: close\r\n\r\nForbidden",
+        )
+        .await;
+        let e = Client::new(&proxy, &key)
+            .unwrap()
+            .get::<serde_json::Value>("/system/status")
+            .await
+            .unwrap_err();
+        assert_eq!(e, LidarrError::Refused(403));
+        assert!(e.to_string().contains("proxy"));
+        assert!(!e.to_string().contains("API key"));
     }
 
     #[tokio::test]

@@ -17,6 +17,11 @@ means nothing has been released yet.
   by default). Album covers from Lidarr show as small pictures where one exists, through a
   server proxy limited to a few image hosts.
 
+### Fixed
+- A reverse proxy in front of Lidarr that answers 403 (HAProxy not letting Tonearm in) is now
+  reported as "Address refused this server" with advice to use Lidarr's own address, instead
+  of "Wrong API key". Only Lidarr's 401 means a wrong key.
+
 ### Changed
 - Buttons that are links (such as **Open in Lidarr**) are no longer underlined.
 - **Requests**, redesigned: results are grouped (Artists, Albums, Singles & EPs) and capped
