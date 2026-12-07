@@ -8,6 +8,29 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Added
+- Radios > Discover now searches the real radio-browser.info directory instead of a made-up
+  list (it used to say "No station matches" for every real name, such as "bbc"). The search
+  runs on your Tonearm server (`GET /api/radio/search`), pausing 300 ms after you type, with
+  loading, error ("Try again") and empty ("No station found for ...") states. The Genre,
+  Country and Language chips list the directory's most used values (`GET /api/radio/filters`),
+  with a search field when a list is long. Results show a tick when the station is already a
+  favourite, and the **+** opens the confirmation sheet, which now also shows the logo
+  address.
+- Pasting a stream or playlist address (`.m3u`, `.m3u8`, `.pls`, `.xspf`) into the search
+  resolves it on the server through the outbound-address guard: the directory's station if it
+  lists that address, otherwise what the stream announces (name, genre, bitrate, codec), or
+  the first stream of the playlist. Needs a paired device when the admin token is on.
+- The directory is reached on several radio-browser servers with failover, a 10-minute cache
+  for searches and a one-day cache for the filter lists. Only the search text and the chosen
+  filters are sent, with the client name `Tonearm/<version>`; nothing about what you play.
+- `[radio] directory_url` (`TONEARM_RADIO_DIRECTORY_URL`): use your own radio-browser mirror.
+
+### Changed
+- The "Test stream" button of the station sheet, which only pretended to test, is gone.
+- The Preview pill no longer shows on Discover. The Automations "Play radio" action lists
+  your favourites instead of made-up stations.
+
 ### Fixed
 - The app icon and favicon are centred: the record and arm leaned to the left. The favicon
   is now the full app icon instead of a simplified variant.

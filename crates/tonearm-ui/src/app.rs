@@ -386,10 +386,11 @@ pub fn App() -> impl IntoView {
 
 /// Pages that still show sample data, marked by the orange "Preview" pill. The rest talk to
 /// the server: radios, the library (artists, albums, search), the queue and player, the room,
-/// the radio import, updates and about.
+/// the radio directory and import, updates and about.
 fn shows_sample(r: Route) -> bool {
     match r {
         Route::Radios
+        | Route::RadiosDiscover
         | Route::Player
         | Route::Queue
         | Route::Settings
