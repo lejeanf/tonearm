@@ -8,6 +8,8 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-07
+
 ### Added
 - `scripts/dev-instance.sh`: a throwaway local instance (server, MPD and a generated sample
   library) per branch or worktree, so parallel development no longer shares one test
