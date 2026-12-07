@@ -133,9 +133,147 @@ pub struct ImportResult {
     pub problems: Vec<ImportProblem>,
 }
 
+/// Most stations one directory search returns.
+pub const MAX_SEARCH_LIMIT: usize = 50;
+
+/// One station found in the radio-browser directory, or read from a pasted address.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RadioHit {
+    /// radio-browser's id; empty when the station was read from a pasted stream address.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub stationuuid: String,
+    pub name: String,
+    /// The stream address (radio-browser's `url_resolved`).
+    pub url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub homepage: String,
+    /// The station's logo address; kept only when the station is added (the server's logo
+    /// proxy then fetches it).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub favicon: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub codec: String,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub bitrate: u32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub country: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub countrycode: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub language: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    /// The playlist address a pasted address turned out to be, when it was one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub resolved_from: String,
+}
+
+impl RadioHit {
+    /// The confirmation sheet's starting point, as the draft the server stores.
+    pub fn draft(&self) -> StationDraft {
+        StationDraft {
+            name: self.name.clone(),
+            streams: vec![self.url.clone()],
+            logo: self.favicon.clone(),
+            homepage: self.homepage.clone(),
+            country: self.country.clone(),
+            language: self.language.clone(),
+            codec: self.codec.clone(),
+            bitrate: self.bitrate,
+            tags: self.tags.clone(),
+            description: String::new(),
+        }
+    }
+}
+
+/// `GET /api/radio/search`: the stations found.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RadioSearch {
+    pub hits: Vec<RadioHit>,
+    /// The search text was an address: `hits` holds what it resolved to (at most one).
+    #[serde(default)]
+    pub from_url: bool,
+}
+
+/// One entry of a filter list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilterValue {
+    /// What the search takes (a country's ISO code, else the name itself).
+    pub value: String,
+    /// What the chip and the list show.
+    pub label: String,
+    pub count: u32,
+}
+
+/// `GET /api/radio/filters`: the most used genres, countries and languages.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RadioFilters {
+    pub tags: Vec<FilterValue>,
+    pub countries: Vec<FilterValue>,
+    pub languages: Vec<FilterValue>,
+}
+
+/// Whether text typed in the search box is an address rather than a name: no spaces, and
+/// either `scheme://host...` or a bare `host/path` ending in a stream or playlist extension.
+/// Returns the trimmed text.
+pub fn looks_like_url(q: &str) -> Option<String> {
+    const EXTS: [&str; 9] = [
+        ".mp3", ".aac", ".pls", ".m3u", ".m3u8", ".ogg", ".opus", ".flac", ".xspf",
+    ];
+    let t = q.trim();
+    if t.is_empty() || t.contains(char::is_whitespace) {
+        return None;
+    }
+    let l = t.to_ascii_lowercase();
+    let scheme = l
+        .find("://")
+        .is_some_and(|i| i > 0 && l[..i].chars().all(|c| c.is_ascii_alphabetic()));
+    let bare = l.contains('.')
+        && l.split(['?', '#'])
+            .next()
+            .is_some_and(|p| EXTS.iter().any(|e| p.ends_with(e)));
+    (scheme || bare).then(|| t.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn addresses_are_told_from_names() {
+        assert_eq!(
+            looks_like_url("  https://stream.example.com/live  ").as_deref(),
+            Some("https://stream.example.com/live")
+        );
+        assert!(looks_like_url("ftp://x.example.com/a").is_some());
+        assert!(looks_like_url("radio.example.com/live.mp3?x=1").is_some());
+        assert!(looks_like_url("radio.example.com").is_none());
+        assert!(looks_like_url("bbc radio 1").is_none());
+        assert!(looks_like_url("bbc").is_none());
+        assert!(looks_like_url("").is_none());
+    }
+
+    #[test]
+    fn a_hit_becomes_a_draft() {
+        let hit = RadioHit {
+            name: "Glass Wave".into(),
+            url: "https://a.example.com/live".into(),
+            favicon: "https://a.example.com/i.png".into(),
+            codec: "AAC".into(),
+            bitrate: 128,
+            tags: vec!["jazz".into()],
+            ..RadioHit::default()
+        };
+        let d = hit.draft();
+        assert_eq!(d.streams, ["https://a.example.com/live"]);
+        assert_eq!(d.logo, "https://a.example.com/i.png");
+        assert_eq!((d.bitrate, d.codec.as_str()), (128, "AAC"));
+        let json = serde_json::to_string(&hit).unwrap();
+        assert!(
+            !json.contains("homepage") && !json.contains("stationuuid"),
+            "{json}"
+        );
+    }
 
     fn station(logo: &str) -> Station {
         Station {

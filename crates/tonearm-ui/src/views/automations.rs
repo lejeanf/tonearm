@@ -734,10 +734,21 @@ fn action_fields(st: Store, draft: RwSignal<Automation>, i: usize, kind: usize) 
                 .into_any()
         }
         6 => {
-            let opts = preview::STATIONS
-                .iter()
-                .map(|s| (s.0.to_owned(), s.0.to_owned()))
-                .collect();
+            let chosen = draft.with_untracked(|d| match d.actions.get(i) {
+                Some(Action::PlayRadio(s)) => s.clone(),
+                _ => String::new(),
+            });
+            let mut opts: Vec<(String, String)> = expect_context::<crate::ws::Conn>()
+                .radios
+                .with_untracked(|v| {
+                    v.iter()
+                        .flatten()
+                        .map(|s| (s.station.name.clone(), s.station.name.clone()))
+                        .collect()
+                });
+            if !opts.iter().any(|(v, _)| *v == chosen) {
+                opts.insert(0, (chosen, "Choose a favourite".to_owned()));
+            }
             select_row(
                 "Station",
                 opts,

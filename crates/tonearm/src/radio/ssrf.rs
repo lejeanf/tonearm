@@ -25,6 +25,13 @@ pub struct ParsedUrl {
 /// Parses and checks an address: scheme, host, port, local-network rules. The `Err` text is
 /// shown to the user.
 pub fn check_url(raw: &str) -> Result<ParsedUrl, String> {
+    parse_url(raw, true)
+}
+
+/// [`check_url`] without the local-network rule when `refuse_local` is false. Only for an
+/// address the administrator chose in the configuration (a private radio-browser mirror),
+/// never for one a user typed.
+pub fn parse_url(raw: &str, refuse_local: bool) -> Result<ParsedUrl, String> {
     let url = raw.trim();
     if url.is_empty() {
         return Err("the address is empty".into());
@@ -53,8 +60,11 @@ pub fn check_url(raw: &str) -> Result<ParsedUrl, String> {
         return Err("the host name is not valid".into());
     }
     let (host, port) = split_host_port(authority)?;
-    if let Some(why) = host_refusal(&host) {
+    if refuse_local && let Some(why) = host_refusal(&host) {
         return Err(why.into());
+    }
+    if host.is_empty() {
+        return Err("the host name is empty".into());
     }
     Ok(ParsedUrl { https, host, port })
 }
