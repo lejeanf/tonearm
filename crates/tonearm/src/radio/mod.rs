@@ -1,12 +1,15 @@
 //! Radio favourites: the stored list, the strict checks on what goes into it, the outbound
 //! address rules, and the importers (myMPD favourites, `.m3u`, `.pls`).
 //!
-//! The only thing fetched is a station's logo, by the proxy in [`logo`]; streams are fetched by
+//! What the server fetches: the directory's answers ([`directory`]), a pasted address once to
+//! see what it is ([`resolve`]), and a station's logo, by the proxy in [`logo`]; streams are fetched by
 //! MPD. The HTTP side is in [`crate::web::radio_api`], the commands in [`handle`].
 
 pub mod cli;
+pub mod directory;
 pub mod import;
 pub mod logo;
+pub mod resolve;
 pub mod ssrf;
 pub mod store;
 pub mod validate;

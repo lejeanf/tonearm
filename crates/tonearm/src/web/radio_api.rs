@@ -1,33 +1,49 @@
-//! Radio import over HTTP: `POST /api/radio/import/mympd` reads an uploaded file and answers
-//! with a *preview* (nothing is saved); `POST /api/radio/import/commit` saves the stations the
-//! user ticked. Both are admin actions when the admin token is on (they accept an upload and
-//! write the state), refuse cross-site requests like the other `/api` routes, and cap the body.
+//! Radio over HTTP.
 //!
-//! The upload is the raw file as the request body, with its name in `?name=` (the name picks
-//! the format and names an untitled playlist; the content is checked either way).
+//! - `GET /api/radio/search` and `GET /api/radio/filters`: the radio-browser directory, and a
+//!   pasted address resolved to a station (see [`crate::radio::directory`] and
+//!   [`crate::radio::resolve`]).
+//! - `POST /api/radio/import/mympd` reads an uploaded file and answers with a *preview*
+//!   (nothing is saved); `POST /api/radio/import/commit` saves the stations the user ticked.
+//!   Both are admin actions when the admin token is on (they accept an upload and write the
+//!   state). The upload is the raw file as the request body, with its name in `?name=` (the
+//!   name picks the format and names an untitled playlist; the content is checked either way).
+//! - `GET /api/radio/logo/{id}`: a favourite's logo.
+//!
+//! Every route refuses cross-site requests like the other `/api` routes; bodies are capped.
 
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use axum::Json;
 use axum::extract::{ConnectInfo, Path, Request, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use tonearm_proto::ImportCommit;
+use tonearm_proto::{ImportCommit, looks_like_url};
 
 use super::body::{check_json_content_type, parse_json, refuse};
+use super::library_api::query_param;
 use super::server::{AppState, origin_allowed};
-use crate::radio::import;
+use crate::radio::directory::SearchQuery;
 use crate::radio::store::RadioError;
+use crate::radio::{import, resolve};
 
 /// Largest request body of both routes.
 pub(super) const MAX_BODY_BYTES: usize = import::MAX_FILE_BYTES;
 
-/// Origin and admin checks shared by both routes.
-fn gate(app: &AppState, peer: SocketAddr, headers: &HeaderMap) -> Result<(), Response> {
+/// Cross-site requests are refused.
+fn check_origin(app: &AppState, peer: SocketAddr, headers: &HeaderMap) -> Result<(), Response> {
     let trusted = app.cfg.trusts_forwarded_from(peer.ip());
-    if !origin_allowed(headers, &app.cfg, trusted) {
-        return Err((StatusCode::FORBIDDEN, "origin not allowed").into_response());
+    if origin_allowed(headers, &app.cfg, trusted) {
+        Ok(())
+    } else {
+        Err((StatusCode::FORBIDDEN, "origin not allowed").into_response())
     }
+}
+
+/// Origin and admin checks shared by both import routes.
+fn gate(app: &AppState, peer: SocketAddr, headers: &HeaderMap) -> Result<(), Response> {
+    check_origin(app, peer, headers)?;
     if !super::admin::is_admin(headers, &app.cfg) {
         return Err((
             StatusCode::FORBIDDEN,
@@ -179,6 +195,84 @@ pub(super) async fn logo(State(app): State<AppState>, Path(id): Path<u32>) -> Re
         logo.bytes,
     )
         .into_response()
+}
+
+/// What the search says when the directory cannot be reached (the cause is in the debug log).
+const DIRECTORY_DOWN: &str = "The station directory did not answer. Try again in a moment.";
+/// Opening a pasted address, redirects and a playlist's streams included.
+const RESOLVE_BUDGET: Duration = Duration::from_secs(30);
+
+fn bad_gateway(message: &str) -> Response {
+    refuse(StatusCode::BAD_GATEWAY, message).into_response()
+}
+
+/// `GET /api/radio/search?q=&tag=&country=&language=&limit=`: stations of the radio-browser
+/// directory. When `q` is an address, the server opens it (through the SSRF guard) and answers
+/// with the one station it is; that needs a paired device when the admin token is on, since it
+/// makes the server contact a host the user named.
+pub(super) async fn search(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(r) = check_origin(&app, peer, &headers) {
+        return r;
+    }
+    let param = |name: &str| query_param(&uri, name).unwrap_or_default();
+    let q = param("q");
+    if let Some(address) = looks_like_url(&q) {
+        if !super::admin::is_admin(&headers, &app.cfg) {
+            return refuse(
+                StatusCode::FORBIDDEN,
+                "Looking up an address needs a paired device: open the pairing link on this device first.",
+            )
+            .into_response();
+        }
+        let resolved =
+            tokio::time::timeout(RESOLVE_BUDGET, resolve::resolve(&app.directory, &address)).await;
+        return match resolved {
+            Ok(Ok(found)) => no_store(Json(found).into_response()),
+            Ok(Err(why)) => refuse(StatusCode::UNPROCESSABLE_ENTITY, why).into_response(),
+            Err(_) => refuse(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "That address took too long to answer.",
+            )
+            .into_response(),
+        };
+    }
+    let query = SearchQuery {
+        q,
+        tag: param("tag"),
+        country: param("country"),
+        language: param("language"),
+        limit: param("limit").parse().unwrap_or(0),
+    };
+    match app.directory.search(&query).await {
+        Ok(found) => no_store(Json(found).into_response()),
+        Err(why) => {
+            tracing::debug!(%why, "station search failed");
+            bad_gateway(DIRECTORY_DOWN)
+        }
+    }
+}
+
+/// `GET /api/radio/filters`: the most used genres, countries and languages.
+pub(super) async fn filters(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(r) = check_origin(&app, peer, &headers) {
+        return r;
+    }
+    match app.directory.filters().await {
+        Ok(lists) => no_store(Json(&*lists).into_response()),
+        Err(why) => {
+            tracing::debug!(%why, "station filters not fetched");
+            bad_gateway(DIRECTORY_DOWN)
+        }
+    }
 }
 
 fn no_store(mut resp: Response) -> Response {
