@@ -93,6 +93,7 @@ pub fn LidarrSettings() -> impl IntoView {
             Some(Problem::Unreachable { .. }) => "Can't reach Lidarr".to_owned(),
             Some(Problem::Slow) => "Lidarr is slow".to_owned(),
             Some(Problem::Unauthorized) => "Wrong API key".to_owned(),
+            Some(Problem::Refused { .. }) => "Address refused this server".to_owned(),
             Some(Problem::NotLidarr) => "Not Lidarr".to_owned(),
             Some(Problem::Other { .. }) | None => "Error".to_owned(),
         },

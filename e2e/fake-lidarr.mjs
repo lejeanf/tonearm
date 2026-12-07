@@ -43,6 +43,7 @@ export function launchFakeLidarr() {
     statistics: { trackFileCount: 0, trackCount: 10, totalTrackCount: 10, sizeOnDisk: 0, percentOfTracks: 0 },
     images: [],
   });
+  const state = { forbidden: false };
   const answer = (method, url, body) => {
     const u = new URL(url, "http://x");
     const p = u.pathname.replace(/^\/api\/v1/, "");
@@ -85,6 +86,11 @@ export function launchFakeLidarr() {
       try {
         body = raw ? JSON.parse(raw) : {};
       } catch {}
+      if (state.forbidden) {
+        res.writeHead(403, { "content-type": "text/plain" });
+        res.end("Forbidden");
+        return;
+      }
       const out = answer(req.method ?? "GET", req.url ?? "/", body);
       res.writeHead(out === null ? 404 : 200, { "content-type": "application/json" });
       res.end(JSON.stringify(out ?? {}));
@@ -96,6 +102,9 @@ export function launchFakeLidarr() {
       resolve({
         url: `http://127.0.0.1:${port}`,
         albums,
+        forbid: (on = true) => {
+          state.forbidden = on;
+        },
         stop: async () => {
           server.closeAllConnections();
           server.close();

@@ -59,6 +59,8 @@ pub enum LidarrError {
     /// Connected, but no answer in time.
     Slow,
     Unauthorized,
+    /// The address refused this server with a status that is not Lidarr's own (403).
+    Refused(u16),
     /// Something answered, but not with Lidarr's API.
     NotLidarr,
     Invalid(String),
@@ -74,6 +76,7 @@ impl LidarrError {
             },
             Self::Slow => Problem::Slow,
             Self::Unauthorized => Problem::Unauthorized,
+            Self::Refused(status) => Problem::Refused { status: *status },
             Self::NotLidarr => Problem::NotLidarr,
             other => Problem::Other {
                 message: other.to_string(),
@@ -88,9 +91,11 @@ impl fmt::Display for LidarrError {
             Self::NotConfigured => {
                 f.write_str("Lidarr is not set up: add its address and API key in Settings")
             }
-            Self::Unreachable(_) | Self::Slow | Self::Unauthorized | Self::NotLidarr => {
-                f.write_str(&self.problem().words())
-            }
+            Self::Unreachable(_)
+            | Self::Slow
+            | Self::Unauthorized
+            | Self::Refused(_)
+            | Self::NotLidarr => f.write_str(&self.problem().words()),
             Self::Invalid(m) | Self::Failed(m) => f.write_str(m),
         }
     }

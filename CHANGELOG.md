@@ -8,6 +8,11 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Fixed
+- A reverse proxy in front of Lidarr that answers 403 (HAProxy not letting Tonearm in) is now
+  reported as "Address refused this server" with advice to use Lidarr's own address, instead
+  of "Wrong API key". Only Lidarr's 401 means a wrong key.
+
 ### Changed
 - **Requests**, redesigned: results are grouped (Artists, Albums, Singles & EPs) and capped
   with **Show all**, artist rows open the artist page, no letter tiles, plain stage words
