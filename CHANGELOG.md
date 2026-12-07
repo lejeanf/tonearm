@@ -8,6 +8,11 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Added
+- `scripts/dev-instance.sh`: a throwaway local instance (server, MPD and a generated sample
+  library) per branch or worktree, so parallel development no longer shares one test
+  container. See `docs/DEVELOPMENT.md`.
+
 ## [0.1.3] - 2026-12-06
 
 ### Changed

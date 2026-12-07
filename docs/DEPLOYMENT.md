@@ -11,6 +11,11 @@ Proxmox VE 8 or 9 host. It does not touch any existing container.
 > hardened units, the network access and the install and upgrade path. Section 12 adds the
 > share and the sound card.
 
+> **When to use this container.** Test changes on a local instance first
+> ([DEVELOPMENT.md](DEVELOPMENT.md)); it is isolated per branch. Use the Proxmox container for
+> what needs the real thing: the sound card, the real music share, the Shelly plug, the installer
+> itself, and release candidates.
+
 The scripts are `deploy/proxmox-setup.sh` (on the host) and `deploy/linux-setup.sh` (inside
 the container; the first script pushes and runs it for you). Addresses below
 (`192.0.2.x`, `tonearm.example.lan`) are documentation examples: use your own.
