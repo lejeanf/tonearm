@@ -40,6 +40,7 @@ fn error(e: LidarrError) -> Response {
         LidarrError::Unreachable(_)
             | LidarrError::Slow
             | LidarrError::Unauthorized
+            | LidarrError::Refused(_)
             | LidarrError::NotLidarr
     ) {
         return no_store((StatusCode::BAD_GATEWAY, Json(e.problem())).into_response());

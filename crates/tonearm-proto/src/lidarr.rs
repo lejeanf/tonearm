@@ -94,8 +94,11 @@ pub enum Problem {
     Unreachable { address: String },
     /// The connection was made, but Lidarr did not answer in time (a long search).
     Slow,
-    /// Lidarr answered and refused the API key (401 or 403).
+    /// Lidarr answered 401: it refused the API key.
     Unauthorized,
+    /// The address answered with a refusal that is not Lidarr's (403, as a reverse proxy
+    /// that does not let this server in does).
+    Refused { status: u16 },
     /// Something answered, but it is not Lidarr's API v1.
     NotLidarr,
     /// Anything else, already worded.
@@ -116,6 +119,9 @@ impl Problem {
                 "Lidarr refused the API key: copy it again from Lidarr, Settings, General"
                     .to_owned()
             }
+            Self::Refused { status } => format!(
+                "Lidarr's address refused this server ({status}). A proxy in front of Lidarr may be blocking it: use Lidarr's own address on your network, such as http://192.0.2.20:8686"
+            ),
             Self::NotLidarr => {
                 "That answer is not from Lidarr: check the address and its URL base".to_owned()
             }
@@ -283,6 +289,12 @@ mod tests {
         assert!(words.contains("firewall") && words.contains("8686"));
         assert!(Problem::Unauthorized.words().contains("API key"));
         assert!(Problem::Slow.words().contains("took too long"));
+        let refused = Problem::Refused { status: 403 }.words();
+        assert!(
+            refused.contains("(403)") && refused.contains("proxy"),
+            "{refused}"
+        );
+        assert!(!refused.contains("API key"));
         assert!(!Problem::Slow.words().contains("can't reach"));
         assert!(!Problem::Unauthorized.words().contains("can't reach"));
         assert!(!Problem::NotLidarr.words().contains("can't reach"));

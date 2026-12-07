@@ -66,6 +66,19 @@ test("requests: requesting an album moves it to In progress", async ({ page }) =
   await expect(page.getByRole("button", { name: "Requested: Single 1" })).toBeDisabled();
 });
 
+test("requests: a proxy that answers 403 is not a wrong API key", async ({ page }) => {
+  lidarr.forbid(true);
+  try {
+    await connect(page, lidarr.url);
+    await page.getByRole("button", { name: "Test connection" }).click();
+    await expect(page.getByRole("status").filter({ hasText: "Address refused this server" })).toBeVisible();
+    await expect(page.getByRole("alert").filter({ hasText: "A proxy in front of Lidarr may be blocking it" }).first()).toBeVisible();
+    await expect(page.getByText("Wrong API key")).toHaveCount(0);
+  } finally {
+    lidarr.forbid(false);
+  }
+});
+
 test("requests: a Lidarr that nobody answers for is named", async ({ page }) => {
   const closed = await new Promise<number>((resolve) => {
     const s = net.createServer();
