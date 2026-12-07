@@ -8,6 +8,11 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Added
+- The installer can stream instead of playing on a sound card: `MPD_HTTPD_PORT` in
+  `deploy/proxmox.env` makes MPD send what it plays as MP3 320k over HTTP. Also new:
+  `MUSIC_READONLY` (a read-only music share), `HWADDR` and `TAGS`, and `--env FILE`.
+
 ## [0.1.5] - 2026-12-07
 
 ### Added
