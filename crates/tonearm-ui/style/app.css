@@ -77,7 +77,8 @@ a.chip{margin:4px 0 12px}
 .val.wrap{flex:0 1 auto;min-width:0;text-align:right;overflow-wrap:anywhere}
 .ico{display:grid;place-items:center;flex:none;width:40px;height:40px;border-radius:8px;background:var(--field);color:var(--text)}
 .ico .ic{color:var(--text)}
-.av{display:grid;place-items:center;flex:none;width:40px;height:40px;border-radius:50%;color:#e6e8ec;font-size:.875rem;font-weight:600}
+.av{position:relative;overflow:hidden;display:grid;place-items:center;flex:none;width:40px;height:40px;border-radius:50%;color:#e6e8ec;font-size:.875rem;font-weight:600}
+.av .logo{padding:0;object-fit:cover;background:none}
 .av.big{width:72px;height:72px;font-size:1.5rem}
 .av.sq{border-radius:var(--r3);background:var(--surface);color:var(--text)}
 .av.sq .ic{width:32px;height:32px}
@@ -312,6 +313,7 @@ button.sw{padding:0;border:0;flex:none;cursor:pointer}
 .sentence{margin:6px 0;line-height:1.4}
 .auto-foot{display:flex;align-items:center;justify-content:space-between}
 .link-row{display:inline-flex;align-items:center;min-height:44px;color:var(--accent);text-decoration:none}
+button.link-row{padding:0;border:0;background:none;font:inherit;cursor:pointer}
 .step{padding:2px 16px 6px}
 .step-head{display:flex;align-items:center;gap:6px;min-height:44px;font-weight:500}
 .step .setrow{padding-left:0;padding-right:0}
@@ -450,11 +452,11 @@ ol.prog~.btn{display:flex;margin:12px auto 0}
 button.np-banner{width:100%;border:0;font-family:inherit;font-weight:600;cursor:pointer}
 button.np-banner::before{content:"";position:absolute;inset:-20px 0 0}
 
-/* ---- Apple Music direction: flat lists, no avatar circles, big bold section titles ---- */
-.row>.av:not(.big){display:none}
+/* ---- Apple Music direction: flat lists, artist circles, big bold section titles ---- */
+.row>.av{width:44px;height:44px;font-size:.9375rem}
 .list{background:none;border-radius:0;overflow:visible}
 .list>li+li{background-position:0 0;background-size:100% .5px}
-.list>li:has(>.row>.ico,>.row>.cv)+li{background-position:56px 0;background-size:calc(100% - 56px) .5px}
+.list>li:has(>.row>.ico,>.row>.cv,>.row>.av)+li{background-position:56px 0;background-size:calc(100% - 56px) .5px}
 .list>li>.row,.list>li.split>.row{padding-left:0}
 .list .tact{padding-right:0}
 .list>li>.row>.rt{font-size:1.0625rem}
@@ -463,7 +465,9 @@ h2.gh,h3.gh{margin:20px 0 6px;font-size:1.25rem;font-weight:700;letter-spacing:-
 .cv,.cv.sm,.tile .cv{border-radius:var(--r1)}
 .hcv .cv,.big-cv .cv,.p-cv{border-radius:8px}
 .tile .tt{font-weight:500}
-.av.big{border-radius:var(--r2)}
+.av.big{border-radius:50%}
+.head .av.big{width:96px;height:96px;font-size:2rem}
+.head .alt{grid-column:1 / -1;justify-self:start;margin-top:4px}
 
 /* Headers: cover or avatar beside the title; the buttons always sit in one row underneath. */
 .head{display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:14px;align-items:start}
@@ -484,3 +488,19 @@ h2.gh,h3.gh{margin:20px 0 6px;font-size:1.25rem;font-weight:700;letter-spacing:-
 /* Playlists (M4): a file that left the library is dimmed. */
 li.miss>.row:disabled{opacity:.45}
 @media (max-width:420px){.hbtns{gap:6px}.hbtns .ib{width:36px}}
+/* Covers › Albums and Artists: compact fixed-height rows; the suggestion and its size sit beside the actions. */
+.list>li.row.cov{height:64px;padding:0;cursor:default}
+.list>li.row.cov+li{background-position:56px 0;background-size:calc(100% - 56px) .5px}
+.row.cov .btn.sm{flex:none;min-height:36px;padding:0 14px}
+.row.cov .btn-ic{flex:none}
+.sugg{display:flex;flex:none;align-items:center;gap:6px;max-width:34%}
+.sugg small{overflow:hidden;font-size:.75rem;color:var(--dim);white-space:nowrap;text-overflow:ellipsis}
+.thumbs{display:flex;flex:none}
+.thumbs>*{width:32px!important;height:32px!important;border:2px solid var(--bg)}
+.thumbs>*+*{margin-left:-12px}
+.thumbs.round>*{border-radius:50%}
+.sect-h{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:20px 0 6px}
+.sect-h h3.gh{margin:0}
+.sect-h .btn{flex:none;min-height:36px;padding:0 16px}
+.cand img.round{width:100%;aspect-ratio:1;border-radius:50%;object-fit:cover;background:var(--surface)}
+@media (max-width:420px){.sugg small{display:none}}

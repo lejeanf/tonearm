@@ -68,6 +68,11 @@ impl Client {
         model::parse(&body).map_err(|_| LidarrError::NotLidarr)
     }
 
+    /// The raw answer (a picture).
+    pub async fn get_bytes(&self, path: &str) -> Result<Vec<u8>, LidarrError> {
+        self.call("GET", path, None).await
+    }
+
     pub async fn post(&self, path: &str, body: &Value) -> Result<Vec<u8>, LidarrError> {
         self.call("POST", path, Some(body)).await
     }

@@ -358,7 +358,8 @@ test.describe("accessibility (axe-core)", () => {
     test.skip(!target.hasServer, "the Covers page needs the server (TONEARM_BIN)");
     await page.goto(`${target.url}/#/music/covers`);
     await ready(page);
-    await page.locator(".cover-tile").first().click();
+    await page.getByRole("button", { name: /^Not looked for yet/ }).click();
+    await page.getByRole("button", { name: /^Search: / }).first().click();
     await expect(page.locator("dialog[open]")).toBeVisible();
     await expect(page.getByText("Nothing found.")).toBeVisible();
     await axe(page);

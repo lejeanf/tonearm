@@ -87,6 +87,18 @@ impl Catalog {
             .map_or("Unknown artist", |a| a.name.as_str())
     }
 
+    /// The picture of an artist at one size: its photo, else the cover of the album the
+    /// server named; empty when there is none (the initials show).
+    pub fn artist_pic(&self, a: &IndexArtist, size: u32) -> String {
+        if !a.photo.is_empty() {
+            return format!("/api/artist/{}/{size}/{}", a.id, a.photo);
+        }
+        a.fallback
+            .and_then(|id| self.album(id))
+            .map(|al| cover_url(al, size))
+            .unwrap_or_default()
+    }
+
     /// An artist's albums, oldest first (the server's order).
     pub fn albums_of(&self, artist: u32) -> Vec<&IndexAlbum> {
         self.artist(artist)
@@ -288,7 +300,31 @@ mod tests {
             name: name.into(),
             sort: sort.into(),
             albums: vec![id * 10],
+            photo: String::new(),
+            fallback: None,
         }
+    }
+
+    #[test]
+    fn an_artist_picture_is_its_photo_then_an_album_cover_then_nothing() {
+        let mut covered = album(20, "Cover", 2);
+        covered.cover_v = "abc".into();
+        let mut c = Catalog::new(LibraryIndex {
+            hash: "h".into(),
+            artists: vec![artist(2, "A", ""), artist(3, "B", "")],
+            albums: vec![covered, album(30, "Bare", 3)],
+        });
+        assert_eq!(c.artist_pic(&c.idx.artists[0], 96), "");
+        c.idx.artists[0].fallback = Some(20);
+        assert_eq!(c.artist_pic(&c.idx.artists[0], 96), "/api/cover/20/96/abc");
+        c.idx.artists[0].photo = "0123".into();
+        assert_eq!(
+            c.artist_pic(&c.idx.artists[0], 360),
+            "/api/artist/2/360/0123"
+        );
+        // A fallback album without a picture shows the initials.
+        c.idx.artists[1].fallback = Some(30);
+        assert_eq!(c.artist_pic(&c.idx.artists[1], 96), "");
     }
 
     fn album(id: u32, title: &str, artist: u32) -> IndexAlbum {

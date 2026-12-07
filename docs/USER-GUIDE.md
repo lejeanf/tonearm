@@ -111,6 +111,18 @@ that track.
 An **artist** page lists the albums, oldest first. **Play all** plays every album in order,
 **Shuffle** mixes all their tracks.
 
+Every artist has a round picture, as in Apple Music: a photo when Tonearm finds a confident
+one, otherwise the cover of the artist's newest album that has one, otherwise initials. Photos
+are looked up in the background after the library is read (it can take a while for a big
+library). Lidarr's picture comes first when Lidarr is set up and holds the artist; then
+Deezer, and fanart.tv if you set a key for covers. A name that several artists share is only
+accepted when the artist's albums match yours; otherwise the namesakes wait for you under
+**Covers › Artists › Needs you**, side by side, and you choose. Wrong photo? On the artist
+page, **Use album cover instead** replaces it for good; with no photo shown, **Find photo
+again** looks once more. Switch **Settings › Advanced › Cover sources › Artist photos from
+the internet** off to stop all of it: Tonearm then sends no artist names anywhere and artists
+show album covers.
+
 ![An album](images/music-album.png)
 
 An **album** page shows the cover, the year, the audio format, the length and the tracks,
@@ -123,10 +135,26 @@ cover (always shown on a phone, on hover with a mouse) opens the cover finder fo
 
 ### Covers
 
-The **Covers** page (Music › the "missing covers" line, or `#/music/covers`) lists the
-albums of your music folder that need attention: **Missing** (no picture at all), **Low-res**
-(the best picture is under 500 px), **Wanted** and **No cover exists**. Tap an album to open
-the **cover finder**.
+The **Covers** page (Music › the "missing covers" line, or `#/music/covers`) has two tabs.
+
+**Albums** lists only the albums that need attention, one compact row each, never a grid of
+empty squares. Tap **Find covers** to look for every missing album (tick **Also replace
+low-res covers** for the albums whose best picture is under 500 px); nothing is looked for
+until you do, and nothing is written until you tap **Fix**. Then:
+
+- **Ready to fix**: one suitable cover was found. The row shows it with its size and source;
+  **Fix** writes it, **Fix all N** writes every one, and **⋯** opens the cover finder instead.
+- **Needs you**: covers that look different were found (up to four, best first: tap
+  **Choose** and pick one side by side, or **None of these** for the finder), or nothing was
+  found (**Search** opens the finder; Tonearm also looks again every week).
+- **Not looked for yet** and **No cover exists** are folded at the bottom. **Remove mark**
+  puts an album back.
+
+The same picture found at two sources counts once; only the larger copy is offered.
+
+**Artists** lists the artists that have no photo: namesakes Tonearm could not tell apart
+under **Needs you** (tap **Choose**, or keep an album cover), and the others with **Look
+again**.
 
 ![The cover finder](images/cover-finder.png)
 
@@ -149,17 +177,14 @@ Pick one with a tap or the arrow keys and tap **Use this cover**.
     sleeve. Move the square with the sliders and zoom in; the server cuts exactly that
     square. A file that is not really a picture is refused, whatever its name.
   - **Add to Wanted**: Tonearm looks again every week; what it finds waits under
-    **Suggestions to review** on the Covers page.
+    **Ready to fix** or **Needs you** on the Covers page.
   - **No cover exists**: the album leaves the lists for good (**Remove the mark** undoes it).
 
-**All albums at once** searches every missing album (and, if you tick it, every low-res
-one), one after another, with a progress bar. Nothing is written until you approve: the
-suggestions are listed with their picture, and you can use them one by one, all at once, or
-only those that matched by MusicBrainz id. Albums with no result go on the Wanted list.
-Approved covers are written in the background ("Writing the approved covers: N left"); a
-cover that cannot be written is listed with the reason and its suggestion stays. On a large
-library the search takes hours (one request a second per source): the suggestions are kept
-across restarts and updates, so you can review them over several days.
+**Find covers** searches one album after another, with a progress bar and **Stop**. Covers
+are written in the background ("Writing the covers: N left"); a cover that cannot be written
+is listed with the reason and stays in its list. On a large library the search takes hours
+(one request a second per source): what it found is kept across restarts and updates, so you
+can review it over several days.
 
 The finder searches with the album's names cleaned of what only a folder or a ripper adds
 ("CD1", "(Disc 2)", "[FLAC]", "(Deluxe Edition)", a year in brackets). An album without

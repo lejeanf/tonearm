@@ -85,6 +85,12 @@ pub struct IndexArtist {
     pub sort: String,
     /// Albums, oldest first.
     pub albums: Vec<u32>,
+    /// Version of the artist's photo (`/api/artist/{id}/{size}/{v}`); empty without one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub photo: String,
+    /// Without a photo: the album whose cover stands in (its `cover_v` is in the index).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<u32>,
 }
 
 impl IndexArtist {
@@ -182,6 +188,61 @@ pub enum LibItem {
     Track {
         uri: String,
     },
+}
+
+/// What an artist's picture should be (`Command::LibraryArtistImage`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtistImage {
+    /// Use one of the artist's album covers; the photo is not looked for again.
+    Album,
+    /// Look for a photo again.
+    Photo,
+    /// Use this one of the photos offered to choose from (`ArtistPicture::choices`).
+    Pick { v: String },
+}
+
+/// Where an artist's picture stands (`GET /api/artists/pictures`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PictureState {
+    /// Several artists of that name have a photo: the user chooses.
+    Choose,
+    /// No photo found: an album cover stands in.
+    NotFound,
+    /// The user chose an album cover.
+    Album,
+}
+
+/// A photo offered for an artist (its thumbnails are at `/api/artist/{id}/{size}/{v}`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhotoChoice {
+    pub v: String,
+    pub source: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
+}
+
+/// An artist without a photo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtistPicture {
+    pub id: u32,
+    pub name: String,
+    pub state: PictureState,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<PhotoChoice>,
+}
+
+/// `GET /api/artists/pictures`: the artists without a photo, and how many have one.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtistPictures {
+    /// Artist photos are switched on (Settings) and the server may look for them.
+    pub on: bool,
+    /// Artists with a photo.
+    pub with_photo: u32,
+    /// Artists not looked up yet.
+    pub pending: u32,
+    pub artists: Vec<ArtistPicture>,
 }
 
 /// Longest search text the server looks at.
@@ -308,6 +369,8 @@ mod tests {
                 name: "The Example Band".into(),
                 sort: "example band".into(),
                 albums: vec![9],
+                photo: String::new(),
+                fallback: None,
             }],
             albums: vec![IndexAlbum {
                 id: 9,
@@ -326,6 +389,10 @@ mod tests {
         let json = serde_json::to_string(&idx).unwrap();
         assert!(!json.contains("multi_disc"), "{json}");
         assert!(!json.contains("cover_v"), "{json}");
+        assert!(
+            !json.contains("photo") && !json.contains("fallback"),
+            "{json}"
+        );
         assert!(json.contains(r#""cover":"missing""#), "{json}");
         assert_eq!(serde_json::from_str::<LibraryIndex>(&json).unwrap(), idx);
         let item: LibItem = serde_json::from_str(r#"{"kind":"track","uri":"a/b.flac"}"#).unwrap();

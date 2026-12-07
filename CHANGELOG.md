@@ -8,6 +8,23 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Added
+- Artist pictures: every artist gets a round picture on the artist list and a large one on
+  the artist page. A photo is looked up in the background, on the server only (Lidarr's
+  picture first when Lidarr holds the artist, then Deezer, found by MusicBrainz id when the
+  tags have one or by exact name, namesakes told apart by their albums; fanart.tv too when a
+  key is set), re-encoded and cached with the album thumbnails (misses retried after 30
+  days). Otherwise the artist's newest album cover is used. Namesakes Tonearm cannot tell
+  apart are shown side by side under Covers › Artists for you to choose.
+  "Use album cover instead" and "Find photo again" fix a wrong photo. Settings > Cover sources
+  has "Artist photos from the internet" (on by default); off sends no artist names anywhere.
+- Covers › Albums is a compact list instead of a grid: **Ready to fix** shows the cover found
+  for each album with its size and source, with **Fix** per row and **Fix all**; **Needs you**
+  holds the albums with several different covers (choose side by side) or none found. The
+  same artwork found at two sources is offered once.
+- The library index keeps MusicBrainz artist ids (the saved index is rebuilt once after the
+  update).
+
 ## [0.1.5] - 2026-12-07
 
 ### Added

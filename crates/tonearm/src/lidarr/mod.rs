@@ -49,6 +49,8 @@ const STALL_AFTER_MS: u64 = 3 * 24 * 3600 * 1000;
 /// An album Lidarr has not listed this long after its artist was added is given up on.
 const LIST_GIVE_UP_MS: u64 = 10 * 60 * 1000;
 const MAX_ALBUMS_PER_REQUEST: usize = 100;
+/// How long the list of Lidarr's artists is reused by the artist pictures.
+const ARTISTS_FOR: Duration = Duration::from_secs(10 * 60);
 
 /// What went wrong, in words for the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -141,6 +143,8 @@ struct Inner {
     error: Mutex<Option<Problem>>,
     state: watch::Sender<LidarrState>,
     kick: Notify,
+    /// Lidarr's artists, read at most every [`ARTISTS_FOR`] for the artist pictures.
+    artists: tokio::sync::Mutex<Option<(std::time::Instant, Arc<Vec<Artist>>)>>,
 }
 
 #[derive(Clone)]
@@ -174,6 +178,7 @@ impl Lidarr {
             error: Mutex::new(None),
             state,
             kick: Notify::new(),
+            artists: tokio::sync::Mutex::new(None),
             fast,
             slow: fast * 6,
             add_after: fast * 2,
@@ -543,6 +548,60 @@ async fn lookup_artist(client: &Client, mbid: &str) -> Result<Value, LidarrError
                 .is_some_and(|f| f.eq_ignore_ascii_case(mbid))
         })
         .ok_or_else(|| LidarrError::Invalid("Lidarr does not know that artist".into()))
+}
+
+impl crate::library::photos::ArtistImages for Lidarr {
+    fn poster<'a>(&'a self, name: &'a str, mb: &'a str) -> crate::library::photos::Poster<'a> {
+        Box::pin(async move {
+            let inner = &self.inner;
+            if !inner.configured() {
+                return Ok(None);
+            }
+            let client = inner.client().map_err(|e| e.to_string())?;
+            let artists = {
+                let mut cache = inner.artists.lock().await;
+                match &*cache {
+                    Some((at, list)) if at.elapsed() < ARTISTS_FOR => list.clone(),
+                    _ => {
+                        let list: Arc<Vec<Artist>> =
+                            Arc::new(client.get("/artist").await.map_err(|e| e.to_string())?);
+                        *cache = Some((std::time::Instant::now(), list.clone()));
+                        list
+                    }
+                }
+            };
+            Ok(match poster_of(&artists, name, mb) {
+                Some(id) => Some(
+                    client
+                        .get_bytes(&format!("/mediacover/artist/{id}/poster.jpg"))
+                        .await
+                        .map_err(|e| e.to_string())?,
+                ),
+                None => None,
+            })
+        })
+    }
+}
+
+/// The Lidarr id of the artist with a poster: by MusicBrainz id, or else the only one of
+/// exactly that name.
+fn poster_of(artists: &[Artist], name: &str, mb: &str) -> Option<i64> {
+    let has_poster = |a: &&Artist| a.images.iter().any(|i| i.cover_type == "poster");
+    if !mb.is_empty()
+        && let Some(a) = artists
+            .iter()
+            .find(|a| a.foreign_artist_id.eq_ignore_ascii_case(mb))
+    {
+        return has_poster(&a).then_some(a.id);
+    }
+    let want = crate::library::photos::norm_name(name);
+    let mut same = artists
+        .iter()
+        .filter(|a| crate::library::photos::norm_name(&a.artist_name) == want);
+    match (same.next(), same.next()) {
+        (Some(a), None) if !want.is_empty() => has_poster(&a).then_some(a.id),
+        _ => None,
+    }
 }
 
 impl Inner {
@@ -1083,6 +1142,32 @@ async fn run(inner: Arc<Inner>) {
 mod tests {
     use super::*;
     use crate::lidarr::model::{Stats, parse};
+
+    #[test]
+    fn the_poster_is_lidarrs_artist_by_musicbrainz_id_or_by_its_only_name() {
+        let artists: Vec<Artist> = parse(
+            br#"[
+              {"id": 1, "artistName": "The Beatles", "foreignArtistId": "b10bbbfc-cf9e-42e0-be17-e2c3e1d2600d",
+               "images": [{"coverType": "poster", "url": "/MediaCover/1/poster.jpg"}]},
+              {"id": 2, "artistName": "Nirvana", "images": [{"coverType": "poster"}]},
+              {"id": 3, "artistName": "Nirvana", "images": [{"coverType": "poster"}]},
+              {"id": 4, "artistName": "Air", "images": [{"coverType": "fanart"}]},
+              {"id": 5, "artistName": "Moderat", "images": null}
+            ]"#,
+        )
+        .unwrap();
+        let beatles = "B10BBBFC-CF9E-42E0-BE17-E2C3E1D2600D".to_ascii_lowercase();
+        assert_eq!(poster_of(&artists, "whatever", &beatles), Some(1));
+        assert_eq!(
+            poster_of(&artists, "Beatles", ""),
+            Some(1),
+            "names are compared loosely"
+        );
+        assert_eq!(poster_of(&artists, "Nirvana", ""), None, "two of that name");
+        assert_eq!(poster_of(&artists, "Air", ""), None, "no poster");
+        assert_eq!(poster_of(&artists, "Moderat", ""), None);
+        assert_eq!(poster_of(&artists, "Unknown", ""), None);
+    }
 
     fn entry(album_id: Option<i64>, setup: bool) -> Entry {
         Entry {

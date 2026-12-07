@@ -349,7 +349,16 @@ fn RoomAudio() -> impl IntoView {
 
 #[component]
 fn CoverSources() -> impl IntoView {
+    let conn = expect_context::<Conn>();
+    let photos = super::updates::bound_switch(conn, setting::ARTIST_PHOTOS);
     view! {
+        <Group title="Artist photos">
+            <Toggle
+                label="Artist photos from the internet"
+                on=photos
+                hint="Tonearm sends artist names to Deezer, and to fanart.tv with a key. Off: album covers only"
+            />
+        </Group>
         <Group title="Sources">
             <p class="note">
                 "Tried in this order: MusicBrainz and the Cover Art Archive (by the album's release id, then by name), then Deezer and iTunes, then the optional sources below. Tonearm asks them itself, at most one request a second per source, and sends no personal details. Wanted albums are searched again every week."

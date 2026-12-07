@@ -293,6 +293,10 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         music_root: cfg.music_root.clone(),
         poll: cfg.lidarr_poll,
     });
+    // Lidarr's artist posters come first for the artist pictures.
+    if let Some(library) = &cfg.library {
+        library.use_artist_images(std::sync::Arc::new(lidarr.clone()));
+    }
     let state = AppState {
         room,
         automations,
@@ -336,6 +340,14 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         .route(
             "/api/cover/{album}/{size}/{v}",
             get(super::library_api::cover),
+        )
+        .route(
+            "/api/artist/{id}/{size}/{v}",
+            get(super::library_api::artist_photo),
+        )
+        .route(
+            "/api/artists/pictures",
+            get(super::library_api::artist_pictures),
         )
         .merge(super::covers_api::routes())
         .merge(super::lidarr_api::routes())

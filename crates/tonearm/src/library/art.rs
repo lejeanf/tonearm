@@ -190,6 +190,7 @@ fn parse_version(v: &str) -> Option<[u8; VERSION_BYTES]> {
 }
 
 /// A decoded picture: its size and the two JPEG thumbnails.
+#[derive(Clone)]
 pub struct Thumbs {
     pub width: u32,
     pub height: u32,
@@ -207,6 +208,11 @@ pub fn make_thumbs(bytes: &[u8]) -> Result<Thumbs, String> {
     limits.max_alloc = Some(MAX_DECODE_ALLOC);
     reader.limits(limits);
     let img = reader.decode().map_err(|e| e.to_string())?;
+    thumbs_of(&img)
+}
+
+/// The square, centre-cropped thumbnails of a decoded picture.
+pub fn thumbs_of(img: &image::DynamicImage) -> Result<Thumbs, String> {
     let (width, height) = (img.width(), img.height());
     let mut jpegs = Vec::new();
     for size in SIZES {
@@ -246,6 +252,11 @@ impl Store {
         Self {
             dir: state_dir.join("thumbs"),
         }
+    }
+
+    /// The folder of the thumbnails (and of the lists kept next to them).
+    pub fn dir(&self) -> &Path {
+        &self.dir
     }
 
     /// A thumbnail's file. The name is built only from the decoded version bytes and one of

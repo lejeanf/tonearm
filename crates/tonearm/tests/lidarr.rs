@@ -372,6 +372,7 @@ async fn rig(
         client,
         state_dir: Some(state.clone()),
         music_root: None,
+        photos: None,
     });
     let (secrets, _) = tonearm::secrets::Secrets::load(&state, None)?;
     let secrets = Arc::new(Mutex::new(secrets));

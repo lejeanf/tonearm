@@ -25,7 +25,7 @@ pub type Values = BTreeMap<String, String>;
 pub use tonearm_proto::validate::cuemix_url_syntax as validate_cuemix_url;
 
 /// Every key the server knows and its built-in default, so a snapshot always lists them all.
-const KNOWN: [(&str, &str); 8] = [
+const KNOWN: [(&str, &str); 9] = [
     (setting::LIDARR_URL, ""),
     (setting::LIDARR_ROOT_FOLDER, ""),
     (setting::LIDARR_QUALITY_PROFILE, ""),
@@ -34,6 +34,7 @@ const KNOWN: [(&str, &str); 8] = [
     (setting::UPDATE_CHECK, "on"),
     (setting::UPDATE_INTERVAL_H, "24"),
     (setting::UPDATE_AUTO_INSTALL, "off"),
+    (setting::ARTIST_PHOTOS, "on"),
 ];
 
 fn with_known(mut defaults: Values) -> Values {
@@ -60,7 +61,9 @@ pub fn validate(key: &str, value: &str, allow_local: bool) -> Result<String, Str
         setting::ROOM_CUEMIX_URL => {
             tonearm_proto::validate::cuemix_url(value).map_err(str::to_owned)
         }
-        setting::UPDATE_CHECK | setting::UPDATE_AUTO_INSTALL => on_off(value),
+        setting::UPDATE_CHECK | setting::UPDATE_AUTO_INSTALL | setting::ARTIST_PHOTOS => {
+            on_off(value)
+        }
         setting::UPDATE_INTERVAL_H if setting::UPDATE_INTERVALS.contains(&value) => {
             Ok(value.to_owned())
         }
@@ -298,6 +301,15 @@ mod tests {
         ] {
             assert!(s.set(k, bad).is_err(), "{k}={bad}");
         }
+    }
+
+    #[test]
+    fn artist_photos_are_on_by_default_and_take_on_or_off() {
+        let s = Settings::in_memory(Values::new());
+        assert_eq!(s.get(setting::ARTIST_PHOTOS), "on");
+        s.set(setting::ARTIST_PHOTOS, "off").unwrap();
+        assert_eq!(s.get(setting::ARTIST_PHOTOS), "off");
+        assert!(s.set(setting::ARTIST_PHOTOS, "no").is_err());
     }
 
     #[test]

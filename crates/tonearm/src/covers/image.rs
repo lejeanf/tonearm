@@ -81,6 +81,8 @@ pub struct Made {
     pub source_height: u32,
     /// A small JPEG for the review screen.
     pub thumb: Vec<u8>,
+    /// What the picture looks like, in 64 bits ([`look`]).
+    pub look: u64,
 }
 
 /// Checks, decodes and re-encodes `bytes`. Blocking (CPU): run it off the async workers.
@@ -104,6 +106,7 @@ pub fn make(bytes: &[u8], crop: Option<Crop>) -> Result<Made, String> {
         return Err("the image is too detailed to keep under the size limit".into());
     }
     let thumb = encode(&fit(&scaled, THUMB_SIDE), 80)?;
+    let look = look(&scaled);
     Ok(Made {
         cover,
         width,
@@ -111,8 +114,35 @@ pub fn make(bytes: &[u8], crop: Option<Crop>) -> Result<Made, String> {
         source_width,
         source_height,
         thumb,
+        look,
     })
 }
+
+/// A difference hash: the picture shrunk to 9 × 8 grey pixels, one bit per pair of
+/// neighbours. The same artwork from two sources (other sizes, other JPEG settings) differs
+/// in a few bits at most; other artwork in about half of them.
+pub fn look(img: &DynamicImage) -> u64 {
+    let small =
+        image::imageops::resize(&img.to_luma8(), 9, 8, image::imageops::FilterType::Triangle);
+    let mut bits = 0u64;
+    for y in 0..8 {
+        for x in 0..8 {
+            bits <<= 1;
+            if small.get_pixel(x, y)[0] < small.get_pixel(x + 1, y)[0] {
+                bits |= 1;
+            }
+        }
+    }
+    bits
+}
+
+/// Two [`look`]s of the same artwork.
+pub fn same_look(a: u64, b: u64) -> bool {
+    (a ^ b).count_ones() <= SAME_LOOK_BITS
+}
+
+/// The most bits two copies of one artwork differ in.
+const SAME_LOOK_BITS: u32 = 10;
 
 /// The size of an image file from its header, without decoding it (folder images in a scan).
 pub fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
@@ -209,6 +239,20 @@ pub fn sample(w: u32, h: u32, format: ImageFormat) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_same_artwork_at_other_sizes_looks_the_same_and_other_artwork_does_not() {
+        let big = make(&sample(1200, 1200, ImageFormat::Png), None).unwrap();
+        let small = make(&sample(1200, 1200, ImageFormat::Jpeg), None).unwrap();
+        let shrunk = look(&decode(&small.thumb).unwrap());
+        assert!(same_look(big.look, small.look));
+        assert!(same_look(big.look, shrunk));
+        let other = DynamicImage::ImageRgb8(image::RgbImage::from_fn(600, 600, |x, y| {
+            let v = if (x / 75 + y / 75) % 2 == 0 { 230 } else { 20 };
+            image::Rgb([v, v, v])
+        }));
+        assert!(!same_look(big.look, look(&other)));
+    }
 
     #[test]
     fn a_png_becomes_a_jpeg_of_the_same_size() {

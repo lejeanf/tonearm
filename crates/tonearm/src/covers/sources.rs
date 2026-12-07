@@ -133,7 +133,7 @@ impl Sources {
         self.http.get(&Self::image_request(url)).await
     }
 
-    async fn json(
+    pub(crate) async fn json(
         &self,
         url: &str,
         pace: Duration,

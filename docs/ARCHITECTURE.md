@@ -260,10 +260,18 @@ a revision the page refetches on) and `cover_search` (candidates as they arrive)
   `<state>/covers.json`; Wanted albums are searched again weekly (50 a run, the longest
   waiting first; an album that got a cover some other way, or left the library, leaves the
   list) and what is found becomes a suggestion, never a write.
-- **Bulk job and review.** The bulk job and the weekly re-check keep only the candidate they
-  suggest for each album. The suggestions are saved to `<state>/cover-suggestions.json` two
-  seconds after they last changed and read back at start with their pictures (other files
-  of `<state>/cover-candidates/` are removed then). Approving runs in a background task, one
+- **Bulk job and review.** The bulk job (only when the user taps Find covers) and the weekly
+  re-check suggest, for each album, the best suitable candidate (larger than the album's
+  current picture and at least 500 px) and up to three others that *look different*: each
+  picture gets a difference hash (dHash, 64 bits of a 9 x 8 greyscale copy) and two pictures
+  whose hashes differ in at most 10 bits are the same artwork, of which only the better is
+  kept. When the best is an exact MusicBrainz match, only exact matches are offered beside it.
+  One suggestion goes to Ready to fix, several to Needs you (`Suggestion.others`). The best is
+  kept in full, the others as thumbnails with their source address; a chosen other is
+  downloaded and re-encoded again when it is written. The suggestions are saved to
+  `<state>/cover-suggestions.json` (with those addresses) two seconds after they last changed
+  and read back at start with their pictures (other files of `<state>/cover-candidates/` are
+  removed then). Approving runs in a background task, one
   cover after the other: `cover_status.bulk.writing` counts down and `bulk.failed` keeps the
   last five reasons; the HTTP call returns at once (hundreds of writes on a network share
   outlast the 15-second request limit).
@@ -409,6 +417,58 @@ version can extend.
   folder. A path outside the chosen root folder skips the folder match (the rescan still
   happens).
 
+## Artist images
+
+**What Apple Music does.** An artist's picture there is supplied by the artist's side, not
+derived from the listener's files: the artist or label uploads a square image of at least
+2400 x 2400 px through Apple Music for Artists (or the label delivers it), and Apple reviews it
+before it shows ([upload](https://artists.apple.com/support/75-add-an-artist-image),
+[guidelines](https://artists.apple.com/support/88-artist-image-guidelines)). One picture serves
+every country. Where no such image exists, as for artists that are only in your own library,
+the app shows album artwork instead (observed behaviour, not documented by Apple).
+
+**What Tonearm does.** Every artist gets a picture: a real photo when a confident one is
+found, otherwise one of the artist's own album covers.
+
+- **Fallback (no network):** computed when the browser copy of the index is built: the artist's
+  newest album (by year; no year counts as oldest) that has a picture, ties by most tracks, then
+  by lower id. `IndexArtist.fallback` names the album and the interface uses that album's cover
+  URL.
+- **Photo (`library/photos.rs`):** a low-priority pass after the index is built, and for new
+  artists after a rescan. One artist at a time, at most one request a second per host. When
+  Lidarr is set up and holds the artist (by MusicBrainz id, else by the only artist of that
+  normalised name), its poster (`/api/v1/mediacover/artist/{id}/poster.jpg`; the artist list
+  is cached ten minutes) comes first; Lidarr being down is no decision. With a
+  MusicBrainz artist id in the tags (`MUSICBRAINZ_ALBUMARTISTID`, else `MUSICBRAINZ_ARTISTID`
+  of a single-artist album): MusicBrainz's link to the artist's Deezer page, then Deezer by id.
+  With a fanart.tv key set for covers and an id: fanart.tv's artist thumbnails. Otherwise
+  Deezer's artist search, accepting only a candidate whose normalised name (folded, `&` as
+  "and", punctuation and a leading "The" dropped) equals the artist's; with several equal
+  names, the one whose albums overlap the library's album titles; when none stands out, up to
+  four namesakes are kept as *choices* (thumbnails with "N albums · M fans") for the user. Deezer's
+  empty-picture placeholder is rejected. "Various Artists" and unknown artists are not looked up.
+- **Storage:** the picture is fetched through `net::Fetcher` (size cap, timeout, no redirects to
+  private space, content sniffing), decoded with the cover pipeline's limits (50 megapixels,
+  EXIF orientation), centre-cropped square and written as 96 and 360 px JPEGs next to the album
+  thumbnails (`<state>/thumbs`), named by a hash of the source. Decisions, hits and misses, are in
+  `<state>/thumbs/artist-photos.json`; a miss is retried after 30 days, a hit never unless its
+  files vanish or the name changes. Nothing is written to the music share. A network failure is
+  not a decision: it is retried by the next pass, and a pass stops after five failures in a row.
+- **Serving:** `IndexArtist.photo` is the version, served from
+  `/api/artist/{id}/{size}/{v}` (same origin, immutable, 404 unless `v` is current). New photos
+  reach the browser copy in batches (every minute, or at once for a user's request), so devices
+  do not refetch the index for every photo.
+- **Choices:** on the artist page, "Use album cover instead" (stored, never overwritten) and
+  "Find photo again" (a lookup that ignores the miss cache) send `LibraryArtistImage`; picking a
+  namesake sends `ArtistImage::Pick` with its version. `GET /api/artists/pictures` lists the
+  artists without a photo for Covers › Artists (namesakes to choose first, then not found and
+  album chosen), with how many have a photo and how many are still to look up.
+- **Privacy:** the server sends artist names (and MusicBrainz ids) to Deezer, MusicBrainz,
+  the user's own Lidarr when set up and, with a key, fanart.tv; browsers never contact them. The Settings switch "Artist photos from
+  the internet" (`library.artist_photos`, default on), and `[library] cover_sources = false`,
+  turn the online part off: no request is made, no photo is shown or served (cached files are
+  kept), and artists show their album covers.
+
 ## Deployment
 
 One binary, one hardened systemd unit, a config file and a state directory. The first
@@ -485,8 +545,8 @@ The budgets are enforced in CI (`make budgets`): headless Chromium with a 4x CPU
 and a 20 Mbit/s, 20 ms network, on a generated library of 3,000 albums and 40,000 tracks.
 The WASM size budget is a measured baseline plus 15 percent (brotli). The design preview
 builds every screen into one bundle (about 337 KB), so `e2e/budgets.json` holds a
-temporary limit next to the 121.5 KB target: 563 KB since the Lidarr requests landed
-(546.3 KB measured plus 3 percent; `e2e/budgets.json` keeps the history). It is temporary
+temporary limit next to the 121.5 KB target: 587 KB since artist pictures and the Covers
+list landed (569.3 KB measured plus 3 percent; `e2e/budgets.json` keeps the history). It is temporary
 until the M3 lazy split: rarely used screens (the cover finder and the automations editor
 among them) move into lazy chunks, and the target comes back. Trunk cannot build those
 chunks yet, so the split needs its own build step (see `docs/spikes/m0.md`, section 3).
