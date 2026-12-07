@@ -20,8 +20,9 @@ use crate::station;
 use crate::ui::{Ic, Logo, Store, go};
 use crate::views::automations::{AutomationEditor, DevicePage};
 use crate::views::covers::Covers;
-use crate::views::music::{AlbumPage, ArtistPage, Home, PlaylistPage};
+use crate::views::music::{AlbumPage, ArtistPage, Home};
 use crate::views::player::{Player, Queue};
+use crate::views::playlists::{AddToPlaylist, PlaylistPage};
 use crate::views::radios::Radios;
 use crate::views::requests::RequestArtist;
 use crate::views::settings::{SectionPage, Settings};
@@ -81,7 +82,7 @@ fn go_back(parent: Route) {
 }
 
 /// Header text: data pages are named after what they show.
-fn page_title(store: Store, r: Route) -> String {
+fn page_title(r: Route) -> String {
     let auto = expect_context::<Conn>().auto;
     let cat = library::lib().catalog.get();
     match r {
@@ -99,7 +100,10 @@ fn page_title(store: Store, r: Route) -> String {
             .and_then(|c| c.album(id))
             .map_or("Album", |a| a.title.as_str())
             .to_owned(),
-        Route::Playlist(id) => store.playlist(id).map_or("Playlist".to_owned(), |p| p.name),
+        Route::Playlist(id) => expect_context::<Conn>()
+            .playlists
+            .with(|l| l.find(id).map(|p| p.name.clone()))
+            .unwrap_or_else(|| "Playlist".to_owned()),
         Route::Device(id) => auto
             .devices
             .with(|v| v.iter().find(|d| d.id == id).map(|d| d.name.clone()))
@@ -196,7 +200,7 @@ pub fn App() -> impl IntoView {
         }
     });
     Effect::new(move |_| {
-        document().set_title(&format!("{} · Tonearm", page_title(store, base.get())));
+        document().set_title(&format!("{} · Tonearm", page_title(base.get())));
     });
     // Same view for the three Music segments and the two Radios ones: they stay mounted.
     let key = Memo::new(move |_| match base.get() {
@@ -270,7 +274,7 @@ pub fn App() -> impl IntoView {
                             }
                         })
                 }}
-                <h1 id="page-title">{move || page_title(store, base.get())}</h1>
+                <h1 id="page-title">{move || page_title(base.get())}</h1>
                 {move || {
                     shows_sample(base.get())
                         .then(|| {
@@ -335,6 +339,7 @@ pub fn App() -> impl IntoView {
                         })
                 }}
             </div>
+            <AddToPlaylist/>
             <section class="np" aria-label="Now playing" inert=move || route.get() == Route::Player>
                 <a class="np-open" href=Route::Player.href()>
                     <div class="cover" class:fill=move || logo.get().is_some() && logo.get() == album_cover.get() aria-hidden="true">
@@ -406,8 +411,8 @@ pub fn App() -> impl IntoView {
 }
 
 /// Pages that still show sample data, marked by the orange "Preview" pill. The rest talk to
-/// the server: radios, the library (artists, albums, search), the queue and player, the room,
-/// the radio directory and import, updates and about.
+/// the server: radios, the library (artists, albums, search), playlists, the queue and player,
+/// the room, the radio directory and import, updates and about.
 fn shows_sample(r: Route) -> bool {
     match r {
         Route::Radios
@@ -419,6 +424,8 @@ fn shows_sample(r: Route) -> bool {
         | Route::Artist(_)
         | Route::Album(_)
         | Route::Covers
+        | Route::Playlists
+        | Route::Playlist(_)
         | Route::Device(_)
         | Route::Automation(_) => false,
         Route::Section(s) => !matches!(

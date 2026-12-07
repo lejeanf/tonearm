@@ -7,6 +7,7 @@
 //! the settings have their own messages. M2 adds the library ([`library`]).
 
 pub mod library;
+pub mod playlist;
 pub mod validate;
 
 use std::collections::BTreeMap;
@@ -59,6 +60,8 @@ pub enum ServerMsg {
     Update(UpdateState),
     /// The music library (M2): sent after `Welcome` and whenever the index or a scan changes.
     Library(library::LibraryStatus),
+    /// The stored playlists (M4): sent after `Welcome` and on every MPD `stored_playlist` change.
+    Playlists(playlist::PlaylistList),
     /// Cover finder counts and the bulk job: sent after `Welcome` and on every change.
     CoverStatus(CoverStatus),
     /// Candidates for one album, as they are found.
@@ -247,6 +250,59 @@ pub enum Command {
     RuleDryRun {
         rule: automation::Rule,
     },
+    // --- M4: playlists ---
+    /// Make an empty playlist (needs at least one track in the library).
+    PlaylistCreate {
+        name: String,
+    },
+    /// Append to a playlist. Tracks already in it are skipped (the `Ack` note says so).
+    /// `create` makes a new playlist (refused when the name is taken); without it the
+    /// playlist must exist.
+    PlaylistAdd {
+        name: String,
+        #[serde(default)]
+        create: bool,
+        add: playlist::AddSource,
+    },
+    PlaylistRename {
+        name: String,
+        to: String,
+    },
+    PlaylistDelete {
+        name: String,
+    },
+    /// Remove the entry at `pos`; `uri` is what the client saw there (refused when the
+    /// playlist changed meanwhile).
+    PlaylistRemove {
+        name: String,
+        pos: u32,
+        uri: String,
+    },
+    /// Put back the entry this playlist last lost to `PlaylistRemove` (Undo, for a minute).
+    PlaylistRestore {
+        name: String,
+    },
+    /// Move the entry at `from` (named by `uri`, as in `PlaylistRemove`) to `to`.
+    PlaylistMove {
+        name: String,
+        from: u32,
+        to: u32,
+        uri: String,
+    },
+    /// Replace the queue with the playlist and play it, shuffled or from the entry at `from`.
+    PlaylistPlay {
+        name: String,
+        #[serde(default)]
+        shuffle: bool,
+        #[serde(default)]
+        from: Option<u32>,
+    },
+    /// Add the playlist to the end of the queue, or right after the current track.
+    PlaylistQueue {
+        name: String,
+        #[serde(default)]
+        next: bool,
+    },
 }
 
 /// Settings keys the server knows (see `SetSetting`).
@@ -332,6 +388,9 @@ pub struct Ack {
     pub id: u32,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub error: Option<String>,
+    /// On success, a short message for the user ("Added 9 tracks, 3 were already there").
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub note: Option<String>,
 }
 
 /// `GET /api/health`

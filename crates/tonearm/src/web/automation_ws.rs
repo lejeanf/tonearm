@@ -20,7 +20,13 @@ pub(super) fn is_automation_command(cmd: &Command) -> bool {
 
 /// Runs one automation command; returns the messages to send (a reply, then the `Ack`).
 pub(super) async fn run(app: AppState, admin: bool, id: u32, cmd: Command) -> Vec<ServerMsg> {
-    let ack = |error: Option<String>| ServerMsg::Ack(Ack { id, error });
+    let ack = |error: Option<String>| {
+        ServerMsg::Ack(Ack {
+            id,
+            error,
+            note: None,
+        })
+    };
     if app.cfg.admin_token.is_some() && !admin {
         return vec![ack(Some(super::ws::NOT_PAIRED.to_owned()))];
     }

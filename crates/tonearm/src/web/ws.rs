@@ -6,7 +6,8 @@
 //! and is sent on every change; cover search results are pushed as they arrive. Each `ClientMsg::Command` is answered
 //! with an `Ack` carrying the command's id; playback commands go to the engine, room and
 //! settings commands to the room link, library commands (M2) to the library, which plays through
-//! the engine. The library's status follows the settings and is sent again on every change. A frame that cannot be parsed gets an `Ack` with an `error` (id
+//! the engine. The library's status follows the settings and is sent again on every change, and so does the
+//! list of stored playlists (M4; its commands run like the library's). A frame that cannot be parsed gets an `Ack` with an `error` (id
 //! 0 when it has none) and the connection stays open, as in cuemix-web. Every write has a
 //! [`SEND_TIMEOUT`]: a client that stops reading is disconnected, so it can never pin memory.
 
@@ -179,6 +180,22 @@ fn is_library_command(cmd: &Command) -> bool {
     )
 }
 
+/// A playlist command (M4), run by [`crate::playlists::Handle::run`].
+fn is_playlist_command(cmd: &Command) -> bool {
+    matches!(
+        cmd,
+        Command::PlaylistCreate { .. }
+            | Command::PlaylistAdd { .. }
+            | Command::PlaylistRename { .. }
+            | Command::PlaylistDelete { .. }
+            | Command::PlaylistRemove { .. }
+            | Command::PlaylistRestore { .. }
+            | Command::PlaylistMove { .. }
+            | Command::PlaylistPlay { .. }
+            | Command::PlaylistQueue { .. }
+    )
+}
+
 /// A seed for the shuffle.
 fn seed() -> u64 {
     let mut b = [0u8; 8];
@@ -239,18 +256,33 @@ async fn library_command(
     }
 }
 
+/// Runs a playlist command; `Ok` may carry a note for the user.
+async fn playlist_command(app: &AppState, cmd: Command) -> Result<Option<String>, String> {
+    let playlists = app
+        .cfg
+        .playlists
+        .as_ref()
+        .ok_or("Playlists are not available")?;
+    playlists.run(&cmd).await
+}
+
 /// The first reply to one text frame (see [`Action`]).
 fn classify(text: &str) -> Action {
     match parse_client_msg(text) {
         Ok(ClientMsg::Command {
             id,
             cmd: Command::Ping,
-        }) => Action::Done(Ack { id, error: None }),
+        }) => Action::Done(Ack {
+            id,
+            error: None,
+            note: None,
+        }),
         Ok(ClientMsg::Command { id, cmd }) => Action::Run { id, cmd },
         Ok(ClientMsg::Hello) => Action::Hello,
         Err(error) => Action::Done(Ack {
             id: salvage_id(text),
             error: Some(error),
+            note: None,
         }),
     }
 }
@@ -319,6 +351,7 @@ fn ack_of(id: u32, result: Result<(), String>) -> Ack {
     Ack {
         id,
         error: result.err(),
+        note: None,
     }
 }
 
@@ -381,6 +414,15 @@ async fn next_patch(
 
 async fn next_library(
     rx: &mut Option<tokio::sync::watch::Receiver<tonearm_proto::library::LibraryStatus>>,
+) -> Result<(), tokio::sync::watch::error::RecvError> {
+    match rx {
+        Some(rx) => rx.changed().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn next_playlists(
+    rx: &mut Option<tokio::sync::watch::Receiver<tonearm_proto::playlist::PlaylistList>>,
 ) -> Result<(), tokio::sync::watch::error::RecvError> {
     match rx {
         Some(rx) => rx.changed().await,
@@ -481,6 +523,17 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
             return;
         }
     }
+    let mut playlists = app
+        .cfg
+        .playlists
+        .as_ref()
+        .map(crate::playlists::Handle::subscribe);
+    if let Some(p) = playlists.as_mut() {
+        let msg = ServerMsg::Playlists(p.borrow_and_update().clone());
+        if send_server(&mut socket, &msg).await.is_err() {
+            return;
+        }
+    }
     let mut automations = app.automations.subscribe();
     let mut live = app.automations.subscribe_live();
     let first = [
@@ -519,26 +572,36 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
                                 Some(p) => p.command(&cmd).await.err(),
                                 None => Some("The player is not available".to_owned()),
                             };
-                            if send_server(&mut socket, &ServerMsg::Ack(Ack { id, error })).await.is_err() {
+                            if send_server(&mut socket, &ServerMsg::Ack(Ack { id, error, note: None })).await.is_err() {
                                 break;
                             }
                         }
                         Action::Run { id, cmd } if is_library_command(&cmd) => {
                             // In order, like player commands: "play" then "add next" must not swap.
                             let error = library_command(&app, admin, player.as_ref(), cmd).await.err();
-                            if send_server(&mut socket, &ServerMsg::Ack(Ack { id, error })).await.is_err() {
+                            if send_server(&mut socket, &ServerMsg::Ack(Ack { id, error, note: None })).await.is_err() {
+                                break;
+                            }
+                        }
+                        Action::Run { id, cmd } if is_playlist_command(&cmd) => {
+                            // In order, like library commands: "create" then "add" must not swap.
+                            let (error, note) = match playlist_command(&app, cmd).await {
+                                Ok(note) => (None, note),
+                                Err(e) => (Some(e), None),
+                            };
+                            if send_server(&mut socket, &ServerMsg::Ack(Ack { id, error, note })).await.is_err() {
                                 break;
                             }
                         }
                         Action::Run { id, cmd: Command::RadioPlay { id: station } } => {
                             let error = play_station(&app, player.as_ref(), station).await.err();
-                            if send_server(&mut socket, &ServerMsg::Ack(Ack { id, error })).await.is_err() {
+                            if send_server(&mut socket, &ServerMsg::Ack(Ack { id, error, note: None })).await.is_err() {
                                 break;
                             }
                         }
                         Action::Run { id, cmd } if super::automation_ws::is_automation_command(&cmd) => {
                             let Ok(permit) = in_flight.clone().try_acquire_owned() else {
-                                let ack = Ack { id, error: Some("Too many requests at once".into()) };
+                                let ack = Ack { id, error: Some("Too many requests at once".into()), note: None };
                                 if send_server(&mut socket, &ServerMsg::Ack(ack)).await.is_err() {
                                     break;
                                 }
@@ -553,7 +616,7 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
                         }
                         Action::Run { id, cmd } => {
                             let Ok(permit) = in_flight.clone().try_acquire_owned() else {
-                                let ack = Ack { id, error: Some("Too many requests at once".into()) };
+                                let ack = Ack { id, error: Some("Too many requests at once".into()), note: None };
                                 if send_server(&mut socket, &ServerMsg::Ack(ack)).await.is_err() {
                                     break;
                                 }
@@ -682,6 +745,17 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
                     break;
                 }
             }
+            changed = next_playlists(&mut playlists) => {
+                if changed.is_err() {
+                    playlists = None;
+                    continue;
+                }
+                let Some(p) = playlists.as_mut() else { continue };
+                let msg = ServerMsg::Playlists(p.borrow_and_update().clone());
+                if send_server(&mut socket, &msg).await.is_err() {
+                    break;
+                }
+            }
             changed = settings.changed() => {
                 if changed.is_err() {
                     break;
@@ -787,7 +861,8 @@ mod tests {
             ack,
             Ack {
                 id: 42,
-                error: None
+                error: None,
+                note: None
             }
         );
         // JSON whitespace is fine.

@@ -7,7 +7,8 @@
 //! (default 8), and plays by counting time: nothing is decoded, nothing is heard.
 //! `--library demo` (default) is three small albums; `--library scale` is the generated library
 //! of the scale budgets (3,000 albums, 40,000 tracks); `--library 300x4000` any other size.
-//! `--password PW` makes it ask for a password. It stops on SIGINT/SIGTERM.
+//! `--password PW` makes it ask for a password. `--playlist "NAME=URI|URI"` (repeatable)
+//! starts it with that stored playlist. It stops on SIGINT/SIGTERM.
 
 use std::path::PathBuf;
 
@@ -21,6 +22,7 @@ async fn main() -> Result<()> {
     let mut preload = 8usize;
     let mut password: Option<String> = None;
     let mut library = "demo".to_owned();
+    let mut playlists: Vec<(String, Vec<String>)> = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -29,8 +31,14 @@ async fn main() -> Result<()> {
             "--preload" => preload = args.next().context("--preload needs a number")?.parse()?,
             "--password" => password = Some(args.next().context("--password needs a value")?),
             "--library" => library = args.next().context("--library needs demo, scale or AxT")?,
+            "--playlist" => {
+                let v = args.next().context("--playlist needs NAME=URI|URI")?;
+                let (name, uris) = v.split_once('=').context("--playlist: NAME=URI|URI")?;
+                let uris = uris.split('|').filter(|u| !u.is_empty()).map(str::to_owned);
+                playlists.push((name.to_owned(), uris.collect()));
+            }
             other => bail!(
-                "unknown argument {other} (--socket PATH | --tcp ADDR) [--preload N] [--password PW] [--library demo|scale|AxT]"
+                "unknown argument {other} (--socket PATH | --tcp ADDR) [--preload N] [--password PW] [--library demo|scale|AxT] [--playlist NAME=URI|URI]"
             ),
         }
     }
@@ -51,6 +59,10 @@ async fn main() -> Result<()> {
     let mut mpd = FakeMpd::new(songs);
     if let Some(p) = &password {
         mpd = mpd.with_password(p);
+    }
+    for (name, uris) in &playlists {
+        let uris: Vec<&str> = uris.iter().map(String::as_str).collect();
+        mpd.add_stored_playlist(name, &uris);
     }
     mpd.preload(preload);
     // Keep the server alive until the process ends.

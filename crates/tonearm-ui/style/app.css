@@ -18,7 +18,7 @@
 .back span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .pill{display:inline-flex;align-items:center;gap:6px;flex:none;height:26px;padding:0 10px 0 8px;border-radius:999px;background:var(--warn-bg);color:var(--warn);font-size:.8125rem;font-weight:500}
 .pill i{width:8px;height:8px;border-radius:50%;background:var(--warn)}
-.toast{position:fixed;left:50%;bottom:calc(var(--tab) + var(--np) + var(--safe) + 12px);transform:translateX(-50%);max-width:calc(100% - 32px);padding:10px 16px;border-radius:var(--r2);background:var(--raised);box-shadow:0 4px 16px #0008;color:var(--text);opacity:0;pointer-events:none;transition:opacity .15s;z-index:40}
+.toast{position:fixed;left:50%;bottom:calc(var(--tab) + var(--np) + var(--safe) + 12px);transform:translateX(-50%);max-width:calc(100% - 32px);padding:10px 16px;border-radius:var(--r2);background:var(--raised);box-shadow:0 4px 16px #0008;color:var(--text);opacity:0;pointer-events:none;transition:opacity .15s;z-index:60}
 .toast.show{opacity:1}
 [tabindex]:focus-visible,.inp:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:8px}
 
@@ -326,6 +326,7 @@ button.sw{padding:0;border:0;flex:none;cursor:pointer}
 @keyframes rise{from{transform:translateY(100%)}to{transform:none}}
 .p-top{display:flex;align-items:center;justify-content:space-between;width:100%;max-width:420px}
 .p-top .btn-ic{color:var(--text);text-decoration:none}
+.p-act{display:flex;gap:4px}
 .p-cv{width:min(100%,360px,calc(100dvh - 440px));min-width:150px;margin:4px 0 14px}
 .p-title{margin:0;font-size:1.375rem;text-align:center;overflow-wrap:anywhere}
 .p-sub{margin:4px 0 10px;text-align:center}
@@ -461,6 +462,7 @@ h2.gh,h3.gh{margin:20px 0 6px;font-size:1.25rem;font-weight:700;letter-spacing:-
 .hbtns{grid-column:1 / -1;flex-wrap:nowrap;gap:8px;margin-top:12px}
 .hbtns .btn{flex:1 1 0;min-width:0;padding:0 10px;white-space:nowrap}
 .hbtns .ib{flex:none}
+.qhead .hbtns .danger-ghost{flex:none}
 @media (min-width:600px){.hbtns .btn{flex:none;padding:0 18px}}
 
 /* Album page: Find cover over a missing or low-res cover; always shown on touch, on hover with a mouse. */
@@ -468,3 +470,6 @@ h2.gh,h3.gh{margin:20px 0 6px;font-size:1.25rem;font-weight:700;letter-spacing:-
 .findcv .ic{width:16px;height:16px}
 .hcv .cv .badge{display:none}
 @media (hover:hover) and (pointer:fine){.findcv{opacity:0;transition:opacity .12s}.hcv:hover .findcv,.findcv:focus-visible{opacity:1}.hcv .cv .badge{display:block}.hcv:hover .cv .badge{display:none}}
+/* Playlists (M4): a file that left the library is dimmed. */
+li.miss>.row:disabled{opacity:.45}
+@media (max-width:420px){.hbtns{gap:6px}.hbtns .ib{width:36px}}

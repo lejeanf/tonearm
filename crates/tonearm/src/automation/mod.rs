@@ -147,6 +147,8 @@ pub struct Config {
     pub state_dir: Option<PathBuf>,
     pub room: Room,
     pub player: Option<engine::Handle>,
+    /// Plays stored playlists (M4); `None` when there is no player.
+    pub playlists: Option<crate::playlists::Handle>,
     pub radios: Arc<RadioStore>,
     pub secrets: Option<Arc<Mutex<Secrets>>>,
     pub clock: Arc<dyn Clock>,
@@ -433,13 +435,17 @@ impl Automations {
                 | Action::MonitorVolume { .. } => {
                     (!(room.configured && room.connected)).then_some("the room isn't reachable now")
                 }
-                Action::PlayPlaylist { name, .. } => match &self.0.cfg.player {
+                Action::PlayPlaylist { name, .. } => match &self.0.cfg.playlists {
                     None => Some("the player isn't available"),
-                    Some(p) => match playlist_exists(p, name).await {
-                        Ok(true) => None,
-                        Ok(false) => Some("there is no playlist with that name"),
-                        Err(_) => Some("the player isn't connected"),
-                    },
+                    Some(pl) => {
+                        let list = pl.current();
+                        match list.playlists.iter().find(|p| p.name == *name) {
+                            _ if !list.loaded => Some("the player isn't connected"),
+                            None => Some("there is no playlist with that name"),
+                            Some(p) if p.tracks == 0 => Some("that playlist is empty"),
+                            Some(_) => None,
+                        }
+                    }
                 },
                 Action::PlayRadio { station } => {
                     if self.0.cfg.radios.get(*station).is_none() {
@@ -603,17 +609,13 @@ impl Automations {
                 .await
             }
             Action::PlayPlaylist { name, shuffle } => {
-                let p = player()?;
-                if !playlist_exists(p, name).await.map_err(mpd)? {
-                    return Err(format!("there is no playlist named \u{201c}{name}\u{201d}"));
-                }
-                let q = crate::mpd::protocol::quote(name).map_err(|_| "invalid playlist name")?;
-                let mut lines = vec!["clear".to_owned(), format!("load {q}")];
-                if *shuffle {
-                    lines.push("shuffle".into());
-                }
-                lines.push("play".into());
-                p.run_list(&lines).await.map_err(mpd)
+                let pl = self
+                    .0
+                    .cfg
+                    .playlists
+                    .as_ref()
+                    .ok_or("the player isn't available")?;
+                pl.play(name, *shuffle, None).await
             }
             Action::PlayRadio { station } => {
                 let s = self
@@ -642,18 +644,6 @@ impl Automations {
 fn watts(w: f64) -> u32 {
     // Saturating float-to-int conversion; readings are finite and non-negative.
     w.round().clamp(0.0, f64::from(u32::MAX)) as u32
-}
-
-/// Whether a stored playlist `name` exists (MPD refuses `listplaylist` for an unknown one).
-async fn playlist_exists(p: &engine::Handle, name: &str) -> Result<bool, crate::mpd::MpdError> {
-    let Ok(q) = crate::mpd::protocol::quote(name) else {
-        return Ok(false);
-    };
-    match p.run_list(&[format!("listplaylist {q}")]).await {
-        Ok(()) => Ok(true),
-        Err(crate::mpd::MpdError::Ack(_)) => Ok(false),
-        Err(e) => Err(e),
-    }
 }
 
 /// Keeps `playing` in step with the player, and fires playback triggers.
