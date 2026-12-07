@@ -40,8 +40,6 @@ const REFRESH_RETRY: Duration = Duration::from_secs(1);
 const RESTART_AFTER_MS: u32 = 3000;
 /// The longest crossfade accepted.
 const MAX_CROSSFADE_S: u32 = 60;
-/// The longest stored playlist name accepted.
-const MAX_PLAYLIST_NAME: usize = 100;
 
 enum Req {
     Subscribe(oneshot::Sender<(Snapshot, broadcast::Receiver<ServerMsg>)>),
@@ -266,18 +264,10 @@ fn plan(cmd: &Command, view: PlayerView) -> Result<Vec<String>, String> {
         Command::QueueRemove { id } => vec![format!("deleteid {id}")],
         Command::QueueClear => vec!["clear".into()],
         Command::QueueSave { name } => {
-            let name = name.trim();
-            if name.is_empty() || name.chars().count() > MAX_PLAYLIST_NAME {
-                return Err(format!(
-                    "A playlist name has 1 to {MAX_PLAYLIST_NAME} characters"
-                ));
-            }
-            if name.chars().any(|c| c.is_control() || c == '/') {
-                return Err("A playlist name cannot contain a slash or control characters".into());
-            }
+            let name = tonearm_proto::playlist::clean_name(name).map_err(str::to_owned)?;
             vec![format!(
                 "save {}",
-                quote(name).map_err(|_| "Invalid playlist name".to_owned())?
+                quote(&name).map_err(|_| "Invalid playlist name".to_owned())?
             )]
         }
         Command::SetOptions {

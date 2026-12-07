@@ -10,6 +10,7 @@ pub mod inline_hashes;
 pub mod library;
 pub mod mpd;
 pub mod net;
+pub mod playlists;
 pub mod radio;
 pub mod room;
 pub mod secrets;
