@@ -9,7 +9,7 @@ use tonearm_proto::{Command, setting};
 
 use super::settings::Group;
 use crate::http;
-use crate::ui::{Field, Submit, store};
+use crate::ui::{Field, Submit, Toggle, store};
 use crate::ws::Conn;
 
 /// The words for a failed `/api/lidarr/…` call.
@@ -149,7 +149,10 @@ pub fn LidarrSettings() -> impl IntoView {
             configured
                 .get()
                 .then(|| {
-                    view! { <Folders options=options/> }
+                    view! {
+                        <Folders options=options/>
+                        <DiscoverSettings/>
+                    }
                 })
         }}
     }
@@ -341,5 +344,25 @@ fn Pick(label: &'static str, key: &'static str, choices: Vec<(String, String)>) 
                     .collect_view()}
             </select>
         </label>
+    }
+}
+
+/// Settings > Requests > Discover: the opt-in suggestions, and adding library artists.
+#[component]
+fn DiscoverSettings() -> impl IntoView {
+    let conn = expect_context::<Conn>();
+    let similar = super::updates::bound_switch(conn, setting::DISCOVER_SIMILAR);
+    let data: super::discover::Data = RwSignal::new(None);
+    super::discover::load(data, false);
+    super::discover::poll_while_running(data);
+    view! {
+        <Group title="Discover">
+            <Toggle
+                label="Suggest similar artists (ListenBrainz)"
+                on=similar
+                hint="Sends the MusicBrainz ids of your artists to ListenBrainz and nothing else. Off by default."
+            />
+        </Group>
+        <super::discover::AddArtists data=data/>
     }
 }

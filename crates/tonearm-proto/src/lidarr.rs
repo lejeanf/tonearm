@@ -194,6 +194,9 @@ pub struct AlbumHit {
     #[serde(default)]
     pub tracks: u32,
     pub presence: Presence,
+    /// Lidarr knows a picture for it (`GET /api/lidarr/cover/{id}`).
+    #[serde(default)]
+    pub cover: bool,
 }
 
 /// `GET /api/lidarr/search?q=`
@@ -236,6 +239,68 @@ pub enum RequestBody {
 #[serde(deny_unknown_fields)]
 pub struct FollowRequest {
     pub id: String,
+}
+
+/// A release by an artist of the library that the library does not have yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewRelease {
+    /// MusicBrainz release group id.
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    /// MusicBrainz artist id.
+    pub artist_id: String,
+    /// `YYYY-MM-DD`.
+    pub date: String,
+    /// The date is still ahead.
+    pub upcoming: bool,
+    pub kind: ReleaseKind,
+    pub cover: bool,
+}
+
+/// How many library artists Lidarr already has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct LibraryArtists {
+    pub total: u32,
+    pub in_lidarr: u32,
+}
+
+/// An artist the listener may like (ListenBrainz, opt-in).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Suggestion {
+    /// MusicBrainz artist id.
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub comment: String,
+    /// Library artists it is similar to.
+    pub similar_to: Vec<String>,
+}
+
+/// The background job that adds library artists to Lidarr (unmonitored).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AddJob {
+    /// A job ran or is running (the numbers below are its).
+    pub started: bool,
+    pub running: bool,
+    pub total: u32,
+    pub done: u32,
+    pub added: u32,
+    pub already: u32,
+    /// Names Lidarr's lookup did not match exactly.
+    pub not_matched: Vec<String>,
+    /// Why it stopped early (Lidarr unreachable, ...), in words.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub error: String,
+}
+
+/// `GET /api/lidarr/discover`
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DiscoverData {
+    pub releases: Vec<NewRelease>,
+    pub artists: LibraryArtists,
+    pub similar: Vec<Suggestion>,
+    pub job: AddJob,
 }
 
 /// A MusicBrainz id as the server accepts it from a client: 36 characters, hex and dashes.

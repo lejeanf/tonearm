@@ -110,7 +110,7 @@ fn effective(state: &LidarrState, hit: &AlbumHit) -> Presence {
     }
 }
 
-fn kind_text(k: ReleaseKind) -> &'static str {
+pub(super) fn kind_text(k: ReleaseKind) -> &'static str {
     match k {
         ReleaseKind::Album => "Album",
         ReleaseKind::Ep => "EP",
@@ -202,6 +202,7 @@ fn Connected() -> impl IntoView {
                     Ok(r) => view! { <Found found=r/> }.into_any(),
                 })
         }}
+        {move || (st.search.get().trim().chars().count() < 2).then(|| view! { <super::discover::Discover/> })}
         <InProgress/>
         <NeedsAttention/>
         <Imported/>
@@ -310,7 +311,7 @@ fn Recent() -> impl IntoView {
     }
 }
 
-fn say_done(st: Store, r: Result<String, http::Failure>, ok: &str) {
+pub(super) fn say_done(st: Store, r: Result<String, http::Failure>, ok: &str) {
     match r {
         Ok(_) => st.flash(ok),
         Err(e) => st.flash(&lidarr_words(e)),
@@ -438,7 +439,7 @@ fn Done(item: RequestItem) -> impl IntoView {
 }
 
 #[component]
-fn Section(
+pub(super) fn Section(
     id: &'static str,
     title: &'static str,
     count: usize,
@@ -562,6 +563,7 @@ fn AlbumRow(hit: AlbumHit) -> impl IntoView {
     let sub = hit_sub(&hit, true);
     view! {
         <li class="row">
+            {hit.cover.then(|| view! { <super::discover::CoverThumb id=hit.id.clone()/> })}
             <span class="rt">{hit.title.clone()} <small>{sub}</small></span>
             {move || {
                 if presence.get() == Presence::InLibrary {
