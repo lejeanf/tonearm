@@ -121,6 +121,8 @@ pub struct Album {
     pub artist: Option<Artist>,
     #[serde(default)]
     pub statistics: Option<Stats>,
+    #[serde(default, deserialize_with = "nz")]
+    pub last_search_time: Option<String>,
 }
 
 impl Album {

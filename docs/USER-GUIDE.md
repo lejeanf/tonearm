@@ -195,17 +195,25 @@ the playlist are not added twice; the message tells you how many were skipped.
 
 **Requests** is for music you do not have yet. Until [Lidarr](https://lidarr.audio/) is
 connected it says so and links to **Settings, Requests (Lidarr)** (see below). Once it is,
-type an artist or an album in the search field and tap **Request** on an album: Lidarr looks
-for it and downloads it. Results say what Lidarr already has. The page lists what is **in
-progress** (requested, downloading with a progress bar, waiting for import) and what **needs
-attention**, such as a download Lidarr could not import, with **Search again** and
-**Clear**. Albums Lidarr has imported are listed under **Imported**: the library is rescanned
-by itself, and a few moments later they are in your music. Nothing is replaced or deleted
-from here.
+type an artist or an album in the search field. Results are grouped as **Artists**,
+**Albums** and **Singles & EPs**, six of each, with **Show all** for the rest. Tap **Request**
+on an album: Lidarr looks for it and downloads it. An album already in your library says
+**In your library** instead of a button.
+
+The page lists what is **in progress**, in plain words: *Looking for a source* (with when
+Lidarr last searched, and *No source found yet* when it found nothing), *Downloading* with a
+percentage and a bar, *Waiting for Lidarr to import*, and how long ago you asked. What
+**needs attention** says why in one line (for example *Downloaded, but Lidarr couldn't import
+it*); Lidarr's own words are under **Details**. There you can **Open in Lidarr** (its queue,
+when its address is saved in Settings), **Search again**, or **Remove from list**. Albums
+Lidarr has imported are listed under **Imported**: the library is rescanned by itself, and a
+few moments later they are in your music. **Remove from list** only stops Tonearm following
+a request; it is kept for 30 days under **Recently requested** (in your library, or
+removed, and when). Nothing is replaced or deleted from here.
 
 ![Choosing albums to request](images/request-albums.png)
 
-For an artist, **Choose albums** lists its releases. Lidarr shows an artist's releases only
+For an artist, tap its row in the results to list its releases. Lidarr shows an artist's releases only
 once it knows the artist, so for a new one tap **Load releases** first: this adds the artist
 to Lidarr with nothing monitored, so nothing is downloaded yet. The quick buttons then select
 none, all studio albums, the latest album, or everything; or tick albums one by one, grouped

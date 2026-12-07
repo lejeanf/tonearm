@@ -42,8 +42,17 @@ pub struct RequestItem {
     /// Imported, and the library index already lists the album.
     #[serde(default)]
     pub in_library: bool,
+    /// Unix time (ms) of Lidarr's last search for the album, while `Requested`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_search_ms: Option<u64>,
     /// Unix time (ms) of the request.
     pub at_ms: u64,
+    /// Unix time (ms) the import was seen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_ms: Option<u64>,
+    /// Unix time (ms) the user removed it from the list; it is only kept as history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed_ms: Option<u64>,
 }
 
 /// Sent after `Welcome` and on every change.

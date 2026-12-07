@@ -786,16 +786,14 @@ async fn options_search_request_download_import_and_rescan() -> TestResult {
     // An imported album shows as in the library in the search.
     let (_, found) = r.get("/api/lidarr/search?q=first").await?;
     assert_eq!(found["albums"][0]["presence"], "in_library");
-    // And a request for it is refused.
-    assert_eq!(
-        r.post(
+    // And a request for it succeeds without asking for anything.
+    let (status, said) = r
+        .post(
             "/api/lidarr/request",
-            json!({"kind": "album", "artist": ARTIST, "album": ALBUM1})
+            json!({"kind": "album", "artist": ARTIST, "album": ALBUM1}),
         )
-        .await?
-        .0,
-        422
-    );
+        .await?;
+    assert_eq!((status, said["requested"].clone()), (202, json!(0)));
 
     // Dismissing stops following it.
     assert_eq!(
@@ -804,7 +802,10 @@ async fn options_search_request_download_import_and_rescan() -> TestResult {
             .0,
         204
     );
-    wait_state(&mut ws, "dismissed", |s| item(s, ALBUM1).is_none()).await?;
+    wait_state(&mut ws, "dismissed", |s| {
+        item(s, ALBUM1).is_some_and(|i| i["removed_ms"].is_number())
+    })
+    .await?;
     assert_eq!(
         r.post("/api/lidarr/dismiss", json!({"id": ALBUM1}))
             .await?
