@@ -913,9 +913,10 @@ test.describe("music navigation (sample data)", () => {
   test("updates: the running version, no sample releases, no Preview pill", async ({ page }) => {
     await page.goto(`${target.url}/#/settings/updates`);
     await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
-    await expect(page.getByText("Installed", { exact: true })).toBeVisible();
-    // The real list (updates.spec.ts drives it against a fake GitHub): nothing checked here.
-    await expect(page.getByText("Not checked yet")).toBeVisible();
+    const card = page.getByRole("region", { name: "Installed version" });
+    await expect(card.getByRole("heading")).toHaveText(/^(Tonearm \d+\.\d+\.\d+|Development build)/);
+    // The real list (updates.spec.ts drives it against a fake GitHub): nothing to list here.
+    await expect(page.getByText("No releases yet")).toBeVisible();
     await expect(page.getByText("0.7.0")).toHaveCount(0);
     await expect(page.locator(".pill")).toHaveCount(0);
     // The library and playlist pages are real now; sample pages keep the pill.
