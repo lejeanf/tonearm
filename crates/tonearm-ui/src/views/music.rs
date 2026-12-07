@@ -388,12 +388,18 @@ fn Artists() -> impl IntoView {
         let idx = (f * RAIL.len() as f64) as usize;
         bubble.set(Some(RAIL[idx]));
         shown.set(usize::MAX);
-        if let Some(id) = lib
-            .catalog
-            .with_untracked(|c| c.as_ref().and_then(|c| c.first_from(idx)))
-            && let Some(row) = document().get_element_by_id(&format!("ar-{id}"))
-        {
-            row.scroll_into_view();
+        let catalog = lib.catalog;
+        let scroll = move || {
+            catalog
+                .with_untracked(|c| c.as_ref().and_then(|c| c.first_from(idx)))
+                .and_then(|id| document().get_element_by_id(&format!("ar-{id}")))
+                .map(|row| row.scroll_into_view())
+                .is_some()
+        };
+        if !scroll() {
+            request_animation_frame(move || {
+                scroll();
+            });
         }
     };
     let missing = move || {

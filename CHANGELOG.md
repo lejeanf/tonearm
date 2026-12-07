@@ -9,6 +9,10 @@ means nothing has been released yet.
 ## [Unreleased]
 
 ### Fixed
+- The app icon and favicon are centred: the record and arm leaned to the left. The favicon
+  is now the full app icon instead of a simplified variant.
+- Tapping a letter on the Artists A–Z rail right after opening the page now scrolls to it.
+  Before, a tap in the first moments after opening could do nothing.
 - Album pages: the "No cover" label could not be tapped; a **Find cover** button on the cover
   now opens the cover finder for that album.
 - Album and artist grids: every tile has the same size (a long title no longer widens its
