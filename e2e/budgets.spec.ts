@@ -889,10 +889,12 @@ test.describe("music navigation (sample data)", () => {
     await expect(page.getByText("Not checked yet")).toBeVisible();
     await expect(page.getByText("0.7.0")).toHaveCount(0);
     await expect(page.locator(".pill")).toHaveCount(0);
-    // The library pages are real now; sample pages keep the pill.
+    // The library and playlist pages are real now; sample pages keep the pill.
     await page.goto(`${target.url}/#/music`);
     await expect(page.locator(".pill")).toHaveCount(0);
     await page.goto(`${target.url}/#/music/playlists`);
+    await expect(page.locator(".pill")).toHaveCount(0);
+    await page.goto(`${target.url}/#/music/requests`);
     await expect(page.locator(".pill")).toBeVisible();
   });
 

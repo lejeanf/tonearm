@@ -5,8 +5,8 @@ desktop the same pages sit in a wider column.
 
 > **Live and sample.** Radio favourites, the now-playing bar, the full player, the
 > **Queue** page, the room controls (cuemix-web), the radio import, your library (artists,
-> albums, tracks, search and covers), the cover finder, Updates and About work with your real
-> server. Everything else (stations in Discover, playlists, requests, devices, automations) is
+> albums, tracks, search and covers), your playlists, the cover finder, Updates and About work
+> with your real server. Everything else (stations in Discover, requests, devices, automations) is
 > still made-up sample data, marked by the orange **Preview** pill at the top. A thin strip
 > "Reconnecting to player" appears when
 > the server cannot reach MPD. See the [roadmap](ROADMAP.md).
@@ -151,9 +151,20 @@ in the configuration; uploads still work.
 
 ![Playlists](images/music-playlists.png)
 
-**Playlists** lists your saved playlists with their length. Open one to play it, reorder
-tracks or remove them. **New playlist** creates an empty one; you can also save the queue as
-a playlist.
+**Playlists** lists the playlists stored in MPD, with their track count, length and the day
+they last changed; an edit made on another device (or in another MPD app) appears here by
+itself. Open one to see its tracks with their covers: tap a track to play from it, or use
+**Play** and **Shuffle**. The arrows move a track and the cross removes it. The **...**
+button renames the playlist, adds it to the queue or plays it next, and deletes it (tap
+**Delete playlist** twice). Removed a track by mistake? Tap **Undo** in the message that
+appears. A track that is no longer in your library stays in the list, dimmed, and is skipped
+when the playlist plays. Playlists of streams (a radio `.m3u`) are listed too.
+
+**New playlist** makes an empty one (your library needs at least one track). To fill a
+playlist, use **Add to playlist**: the icon next to **+** on a track row, the button next to
+Play on an album or an artist, the button at the top of the full player (for the track
+playing now), or **Add to playlist** on the queue page (the whole queue). A small sheet lists your playlists and **New playlist**. Tracks that are already in
+the playlist are not added twice; the message tells you how many were skipped.
 
 ![Requests](images/music-requests.png)
 
@@ -176,8 +187,8 @@ automatically. Tap **Request albums** to send.
 ![The queue](images/queue.png)
 
 The **queue** shows what is playing, what comes next and a short history. Reorder with the
-arrows, remove a track with the cross, switch shuffle and repeat on or off, **Save as
-playlist** to keep it, or **Clear** to empty it.
+arrows, remove a track with the cross, switch shuffle and repeat on or off, **Add to
+playlist** to keep it in a new or existing playlist, or **Clear** to empty it.
 
 ![The player](images/player.png)
 
