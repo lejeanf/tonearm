@@ -78,3 +78,11 @@ cover_sources = true
 # The GitHub API address of the release list. Change it only for a mirror serving the same
 # JSON and files.
 api_url = "https://api.github.com/repos/lejeanf/tonearm/releases"
+
+# Radios > Discover searches radio-browser.info. Only the search text and the chosen filters
+# are sent, never what you play.
+[radio]
+# Empty: radio-browser's public servers (found through all.api.radio-browser.info, with
+# failover). Set an address (`http://host[:port]`) to use your own radio-browser mirror
+# instead, which may be on your local network; also TONEARM_RADIO_DIRECTORY_URL.
+directory_url = ""

@@ -83,6 +83,15 @@ pub struct WebConfig {
     /// address text is still checked.
     #[doc(hidden)]
     pub logo_connect_to: Option<SocketAddr>,
+    /// `[radio] directory_url`: a radio-browser mirror of the administrator's choice (a
+    /// private address is allowed); empty uses radio-browser's own servers.
+    pub directory_url: String,
+    /// Tests only: the directory's servers, checked like any other address, and where every
+    /// connection of the directory and the address resolver goes.
+    #[doc(hidden)]
+    pub directory_servers: Vec<String>,
+    #[doc(hidden)]
+    pub directory_connect_to: Option<SocketAddr>,
     /// The player engine (M1); `None` in tests that do not need one.
     pub player: Option<crate::engine::Handle>,
     /// The music library (M2); `None` in tests that do not need one.
@@ -123,6 +132,9 @@ impl Default for WebConfig {
             admin_token: None,
             state_dir: None,
             logo_connect_to: None,
+            directory_url: String::new(),
+            directory_servers: Vec::new(),
+            directory_connect_to: None,
             player: None,
             library: None,
             playlists: None,
@@ -155,6 +167,9 @@ impl WebConfig {
             admin_token,
             state_dir: Some(cfg.storage.state_dir.clone()),
             logo_connect_to: None,
+            directory_url: cfg.radio.directory_url.trim().to_owned(),
+            directory_servers: Vec::new(),
+            directory_connect_to: None,
             player: None,
             library: None,
             playlists: None,
@@ -186,14 +201,33 @@ pub(super) struct AppState {
     pub(super) pair_failures: Arc<super::admin::FailureLog>,
     pub(super) radios: Arc<crate::radio::RadioStore>,
     pub(super) logos: Arc<crate::radio::logo::Logos>,
+    pub(super) directory: Arc<crate::radio::directory::Directory>,
     pub(super) room: Room,
     pub(super) covers: Arc<crate::covers::Covers>,
+}
+
+/// How the station directory is reached: the test servers, else the configured mirror, else
+/// radio-browser's own.
+fn directory_config(cfg: &WebConfig) -> crate::radio::directory::DirectoryConfig {
+    let (servers, trusted) = if !cfg.directory_servers.is_empty() {
+        (cfg.directory_servers.clone(), false)
+    } else if !cfg.directory_url.is_empty() {
+        (vec![cfg.directory_url.clone()], true)
+    } else {
+        (Vec::new(), false)
+    };
+    crate::radio::directory::DirectoryConfig {
+        servers,
+        trusted,
+        connect_to: cfg.directory_connect_to,
+    }
 }
 
 /// Build the router (HTTP + WebSocket). Starts the room link, so it needs a Tokio runtime.
 pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
     let radios = crate::radio::RadioStore::open(cfg.state_dir.as_deref());
     let logos = crate::radio::logo::Logos::new(cfg.state_dir.as_deref(), cfg.logo_connect_to);
+    let directory = crate::radio::directory::Directory::new(directory_config(&cfg));
     let room = Room::start(cfg.settings.clone());
     // The cover finder works on the library index; without one (tests, no MPD), on a scan of
     // the music root's folders.
@@ -224,6 +258,7 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         pair_failures: Arc::default(),
         radios,
         logos,
+        directory,
     };
     Router::new()
         .route("/ws", get(super::ws::handler))
@@ -245,6 +280,8 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
                 .layer(DefaultBodyLimit::max(super::radio_api::MAX_BODY_BYTES)),
         )
         .route("/api/radio/logo/{id}", get(super::radio_api::logo))
+        .route("/api/radio/search", get(super::radio_api::search))
+        .route("/api/radio/filters", get(super::radio_api::filters))
         .route("/api/library/index/{hash}", get(super::library_api::index))
         .route("/api/library/album/{id}", get(super::library_api::album))
         .route("/api/library/search", get(super::library_api::search))
