@@ -8,6 +8,8 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-07
+
 ### Added
 - **Playlists (M4)**, for real: Music > Playlists lists your MPD playlists (name, track count,
   length, last change) and each opens with its tracks, covers from your library, and streams
