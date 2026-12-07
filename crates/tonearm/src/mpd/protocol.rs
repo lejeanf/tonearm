@@ -415,7 +415,7 @@ impl Song {
 }
 
 /// File name without folders and extension; a stream URL stays whole.
-fn title_from_uri(uri: &str) -> String {
+pub fn title_from_uri(uri: &str) -> String {
     if uri.contains("://") {
         return uri.to_owned();
     }
@@ -472,6 +472,66 @@ fn keep_first(slot: &mut Option<String>, v: &str) {
     if slot.is_none() {
         *slot = Some(v.to_owned());
     }
+}
+
+/// One stored playlist of `listplaylists`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredPlaylist {
+    pub name: String,
+    /// `Last-Modified` as Unix seconds, when MPD sent one that could be read.
+    pub modified: Option<u64>,
+}
+
+/// The reply of `listplaylists`: `playlist: name` lines, each maybe followed by `Last-Modified`.
+pub fn parse_playlists(r: &Response) -> Result<Vec<StoredPlaylist>, ProtoError> {
+    let mut out: Vec<StoredPlaylist> = Vec::new();
+    for (k, v) in &r.pairs {
+        if k.eq_ignore_ascii_case("playlist") {
+            out.push(StoredPlaylist {
+                name: v.clone(),
+                modified: None,
+            });
+        } else if k.eq_ignore_ascii_case("last-modified") {
+            match out.last_mut() {
+                Some(p) => p.modified = parse_iso_secs(v),
+                None => return Err(ProtoError::Unexpected(format!("{k} before playlist"))),
+            }
+        } else {
+            return Err(ProtoError::Unexpected(format!("{k} in a playlist list")));
+        }
+    }
+    Ok(out)
+}
+
+/// The `file` paths of `listplaylist`, in order.
+pub fn parse_files(r: &Response) -> Vec<String> {
+    r.pairs
+        .iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("file"))
+        .map(|(_, v)| v.clone())
+        .collect()
+}
+
+/// `2020-01-02T03:04:05Z` (fractions of a second allowed) to Unix seconds.
+pub fn parse_iso_secs(s: &str) -> Option<u64> {
+    let (date, time) = s.trim_end_matches('Z').split_once('T')?;
+    let mut d = date.split('-').map(|n| n.parse::<i64>().ok());
+    let (y, m, day) = (d.next()??, d.next()??, d.next()??);
+    let mut t = time.split(':');
+    let hh: i64 = t.next()?.parse().ok()?;
+    let mm: i64 = t.next()?.parse().ok()?;
+    let ss: i64 = t.next()?.split('.').next()?.parse().ok()?;
+    if !(1..=12).contains(&m) || !(1..=31).contains(&day) || hh > 23 || mm > 59 || ss > 60 {
+        return None;
+    }
+    // Days since 1970-01-01 (Howard Hinnant's civil-date algorithm).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    u64::try_from(days * 86_400 + hh * 3600 + mm * 60 + ss).ok()
 }
 
 /// An MPD subsystem named by `idle`.
@@ -649,6 +709,55 @@ file: http://radio.example.com/stream\nPos: 2\nId: 17\nOK\n";
         assert!(parse_songs(&reply("Title: x\nfile: a\nOK\n")).is_err());
         assert!(parse_songs(&reply("file: a\nId: x\nOK\n")).is_err());
         assert_eq!(parse_songs(&reply("OK\n")).unwrap(), vec![]);
+    }
+
+    #[test]
+    fn stored_playlists_are_listed_with_their_dates() {
+        let r = reply(
+            "playlist: Morning\nLast-Modified: 2020-01-02T03:04:05Z\nplaylist: Radio: all\n\
+playlist: Old\nLast-Modified: not a date\nOK\n",
+        );
+        let p = parse_playlists(&r).unwrap();
+        assert_eq!(p.len(), 3);
+        assert_eq!(p[0].name, "Morning");
+        assert_eq!(p[0].modified, Some(1_577_934_245));
+        assert_eq!((p[1].name.as_str(), p[1].modified), ("Radio: all", None));
+        assert_eq!(p[2].modified, None);
+        assert!(parse_playlists(&reply("Last-Modified: 2020-01-02T03:04:05Z\nOK\n")).is_err());
+        assert!(parse_playlists(&reply("file: a\nOK\n")).is_err());
+        assert_eq!(parse_playlists(&reply("OK\n")).unwrap(), vec![]);
+    }
+
+    #[test]
+    fn iso_dates_become_unix_seconds() {
+        assert_eq!(parse_iso_secs("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(parse_iso_secs("2000-03-01T00:00:00Z"), Some(951_868_800));
+        assert_eq!(
+            parse_iso_secs("2024-02-29T12:00:00.250Z"),
+            Some(1_709_208_000)
+        );
+        for bad in [
+            "",
+            "2020-01-02",
+            "2020-13-02T00:00:00Z",
+            "x-y-zT0:0:0Z",
+            "2020-01-02T25:00:00Z",
+        ] {
+            assert_eq!(parse_iso_secs(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn playlist_files_are_listed_in_order_and_streams_stay_whole() {
+        let r = reply("file: a/b.flac\nfile: http://radio.example/s\nfile: gone.mp3\nOK\n");
+        assert_eq!(
+            parse_files(&r),
+            ["a/b.flac", "http://radio.example/s", "gone.mp3"]
+        );
+        // Files MPD no longer knows come back without tags, and still parse as songs.
+        let songs = parse_songs(&r).unwrap();
+        assert_eq!(songs.len(), 3);
+        assert_eq!(songs[2].title, None);
     }
 
     #[test]
