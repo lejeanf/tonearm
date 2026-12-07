@@ -100,10 +100,11 @@ An **artist** page lists the albums, oldest first. **Play all** plays every albu
 
 An **album** page shows the cover, the year, the audio format, the length and the tracks,
 grouped by disc when there are several. **Play** starts the album, **Shuffle** shuffles it;
-tap a track to start from it. Each track has two buttons: **play next** and **add to the
-queue**. The two buttons beside Shuffle do the same for the whole album. Covers come from the
-album folder or from the picture embedded in the files; without one the album shows its
-initials.
+tap a track to start from it; the track that is playing is shown in bold. Each track has a
+**+** button that adds it to the queue. The two buttons beside Shuffle play the whole album
+next or add it to the queue. Covers come from the album folder or from the picture embedded
+in the files; without one the album shows its initials, and a **Find cover** button on the
+cover (always shown on a phone, on hover with a mouse) opens the cover finder for that album.
 
 ### Covers
 
@@ -188,7 +189,8 @@ the chevron at the top to close it.
 
 While something plays, the phone's lock screen (and Control Center, the notification shade,
 headset buttons) shows it: the song and the station's name for a radio, with the station's
-logo when it has one; title, artist and album for a library track, with the Tonearm icon.
+logo when it has one; title, artist and album for a library track, with the album's cover
+(the Tonearm icon when the album has none). The now-playing bar shows the same picture.
 
 - **Play / pause** play and pause the server's player.
 - **Next / previous** go to the next or previous **favourite** while a favourite radio plays

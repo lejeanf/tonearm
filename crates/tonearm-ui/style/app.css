@@ -104,7 +104,7 @@ a.chip{margin:4px 0 12px}
 /* ---- covers, grids, artist and album pages ---- */
 .cv{position:relative;display:grid;place-items:center;flex:none;width:100%;aspect-ratio:1;overflow:hidden;border-radius:8px;color:#e6e8ec;font-size:1.75rem;font-weight:700}
 /* A station logo over the initials: invisible until loaded, same fixed tile, no jump. */
-.logo{position:absolute;inset:0;width:100%;height:100%;box-sizing:border-box;padding:3px;object-fit:contain;background:#e6e8ec;opacity:0}
+.logo{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#e6e8ec;opacity:0}
 .logo.on{opacity:1}
 .cv .gone{visibility:hidden}
 .cv.fill .logo{padding:0;object-fit:cover;background:none}
@@ -116,13 +116,13 @@ a.chip{margin:4px 0 12px}
 .cv.ph .ic{width:32px;height:32px}
 .cv.sm.ph .ic{width:20px;height:20px}
 .badge{position:absolute;left:6px;bottom:6px;padding:2px 6px;border-radius:4px;background:#000b;color:#e6e8ec;font-size:.6875rem;font-weight:600;line-height:1.3}
-.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;margin:0 0 16px;padding:0;list-style:none}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:0 0 16px;padding:0;list-style:none}
 .tile{display:flex;flex-direction:column;gap:4px;width:100%;padding:0;border:0;border-radius:8px;background:none;color:var(--text);font:inherit;text-align:left;text-decoration:none;cursor:pointer}
 .tile .tt,.tile .muted{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;line-height:1.3}
 .tile .tt{font-weight:600}
 .tile .muted{font-size:.8125rem}
 .tile[aria-pressed=true] .cv,.tile[aria-checked=true] .cv{outline:3px solid var(--accent);outline-offset:2px}
-.cand{grid-template-columns:repeat(3,1fr)}
+.cand{grid-template-columns:repeat(3,minmax(0,1fr))}
 .cand .muted{white-space:normal;font-size:.75rem}
 .hero{display:flex;align-items:center;gap:16px;margin:8px 0}
 .hero h2,.album-hero h2{margin:0;font-size:1.375rem;line-height:1.2}
@@ -133,8 +133,8 @@ a.chip{margin:4px 0 12px}
 .confirm p{margin:0 0 8px}
 .cropbox{width:160px;height:160px;margin:8px 0;overflow:hidden;border-radius:8px}
 .crop{display:block;width:100%;height:100%;object-fit:cover}
-@media (min-width:560px){.grid{grid-template-columns:repeat(3,1fr)}.big-cv{width:180px}}
-@media (min-width:900px){.grid{grid-template-columns:repeat(5,1fr)}.cand{grid-template-columns:repeat(3,1fr)}.big-cv{width:200px}}
+@media (min-width:560px){.grid{grid-template-columns:repeat(3,minmax(0,1fr))}.big-cv{width:180px}}
+@media (min-width:900px){.grid{grid-template-columns:repeat(5,minmax(0,1fr))}.cand{grid-template-columns:repeat(3,minmax(0,1fr))}.big-cv{width:200px}}
 
 /* ---- bottom sheet ---- */
 .sheet{width:100%;max-width:520px;max-height:85dvh;margin:auto auto 0;padding:0;overflow:auto;border:0;border-radius:var(--r3) var(--r3) 0 0;background:var(--surface);color:var(--text)}
@@ -462,3 +462,9 @@ h2.gh,h3.gh{margin:20px 0 6px;font-size:1.25rem;font-weight:700;letter-spacing:-
 .hbtns .btn{flex:1 1 0;min-width:0;padding:0 10px;white-space:nowrap}
 .hbtns .ib{flex:none}
 @media (min-width:600px){.hbtns .btn{flex:none;padding:0 18px}}
+
+/* Album page: Find cover over a missing or low-res cover; always shown on touch, on hover with a mouse. */
+.findcv{position:absolute;left:50%;bottom:8px;display:inline-flex;align-items:center;gap:6px;min-height:36px;padding:0 12px;border:0;border-radius:999px;background:#000c;color:#e6e8ec;font:inherit;font-size:.8125rem;font-weight:600;white-space:nowrap;transform:translateX(-50%);cursor:pointer}
+.findcv .ic{width:16px;height:16px}
+.hcv .cv .badge{display:none}
+@media (hover:hover) and (pointer:fine){.findcv{opacity:0;transition:opacity .12s}.hcv:hover .findcv,.findcv:focus-visible{opacity:1}.hcv .cv .badge{display:block}.hcv:hover .cv .badge{display:none}}
