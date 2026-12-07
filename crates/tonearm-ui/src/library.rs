@@ -63,6 +63,25 @@ impl Catalog {
         self.album_at.get(&id).map(|&i| &self.idx.albums[i])
     }
 
+    /// The album a playing track belongs to: same album title, preferring the same artist.
+    pub fn album_of_track(&self, album: &str, artist: &str) -> Option<&IndexAlbum> {
+        if album.is_empty() {
+            return None;
+        }
+        let (album, artist) = (fold(album), fold(artist));
+        let mut first = None;
+        for (i, a) in self.idx.albums.iter().enumerate() {
+            if self.album_fold[i] != album {
+                continue;
+            }
+            if fold(self.artist_name(a.artist)) == artist {
+                return Some(a);
+            }
+            first.get_or_insert(a);
+        }
+        first
+    }
+
     pub fn artist_name(&self, id: u32) -> &str {
         self.artist(id)
             .map_or("Unknown artist", |a| a.name.as_str())
