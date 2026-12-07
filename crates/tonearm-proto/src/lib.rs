@@ -30,6 +30,9 @@ pub use covers::{CoverSearch, CoverStatus};
 // Automations (M9): devices, rules, dry runs.
 pub mod automation;
 pub use automation::{AutomationReply, AutomationState, Readings};
+// Requests through Lidarr (M8).
+pub mod lidarr;
+pub use lidarr::LidarrState;
 
 /// Bumped on any incompatible change to the messages below. The interface
 /// shows a warning when the server reports a different protocol version (from M1 it reloads).
@@ -73,6 +76,8 @@ pub enum ServerMsg {
     Readings(Readings),
     /// The payload of an automation command, sent just before its `Ack`.
     AutomationReply(AutomationReply),
+    /// Requests followed through Lidarr: sent after `Welcome` and on every change.
+    Lidarr(LidarrState),
 }
 
 /// Client → server messages.
@@ -317,6 +322,14 @@ pub mod setting {
     pub const UPDATE_AUTO_INSTALL: &str = "update.auto_install";
     /// The values [`UPDATE_INTERVAL_H`] accepts.
     pub const UPDATE_INTERVALS: [&str; 4] = ["6", "12", "24", "168"];
+    /// Address of the Lidarr server (`http://host:8686`, optionally with a URL base), or empty.
+    pub const LIDARR_URL: &str = "lidarr.url";
+    /// The root folder new artists go to, as Lidarr names it; empty = the first one.
+    pub const LIDARR_ROOT_FOLDER: &str = "lidarr.root_folder";
+    /// Lidarr quality profile id; empty = the first one.
+    pub const LIDARR_QUALITY_PROFILE: &str = "lidarr.quality_profile";
+    /// Lidarr metadata profile id; empty = the first one.
+    pub const LIDARR_METADATA_PROFILE: &str = "lidarr.metadata_profile";
 }
 
 /// The two room outputs. The JSON names are the room controller's own.

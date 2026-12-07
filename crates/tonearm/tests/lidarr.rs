@@ -1,0 +1,1089 @@
+//! Requests through Lidarr end to end, against a mock Lidarr (API v1 shapes written by hand)
+//! on the loopback address: configure, test the connection, search, request an album, follow
+//! the download to the import, the library rescan, an artist's albums, and the refusals.
+
+mod support;
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use futures_util::SinkExt;
+use serde_json::{Value, json};
+use support::*;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio_tungstenite::tungstenite::Message;
+use tonearm::engine::{self, EngineConfig};
+use tonearm::library::{self, LibraryConfig};
+use tonearm::mpd::fake::{FakeMpd, FakeSong, Server, demo_library};
+use tonearm::mpd::{Client, Endpoint};
+use tonearm_proto::{ClientMsg, Command};
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+const KEY: &str = "0123456789abcdef0123456789abcdef";
+const ARTIST: &str = "11111111-aaaa-4bbb-8ccc-000000000001";
+const ALBUM1: &str = "22222222-aaaa-4bbb-8ccc-000000000002";
+const ALBUM2: &str = "33333333-aaaa-4bbb-8ccc-000000000003";
+const NEW_ARTIST: &str = "44444444-aaaa-4bbb-8ccc-000000000004";
+
+// ------------------------------------------------------------------ the mock Lidarr ---
+
+#[derive(Default)]
+struct Album {
+    id: i64,
+    mbid: &'static str,
+    title: &'static str,
+    date: &'static str,
+    monitored: bool,
+    files: u32,
+    total: u32,
+    /// Lidarr's metadata profile skips it: not listed until it is added with `POST /album`.
+    hidden: bool,
+}
+
+#[derive(Default)]
+struct Mock {
+    redirect: bool,
+    /// `POST /album` is refused.
+    refuse_add: bool,
+    /// The status answers with a web page instead of Lidarr's JSON.
+    not_lidarr: bool,
+    artist_added: bool,
+    artist_monitored: bool,
+    new_items: String,
+    albums: Vec<Album>,
+    /// The queue record of album 21: (size, size left, status, tracked state, tracked status).
+    queue: Option<(f64, f64, &'static str, &'static str, &'static str)>,
+    /// (method, path, body, X-Api-Key)
+    log: Vec<(String, String, String, String)>,
+}
+
+impl Mock {
+    fn new() -> Self {
+        Self {
+            new_items: "none".into(),
+            albums: vec![
+                Album {
+                    id: 21,
+                    mbid: ALBUM1,
+                    title: "First Light",
+                    date: "2019-05-03T00:00:00Z",
+                    total: 10,
+                    ..Album::default()
+                },
+                Album {
+                    id: 22,
+                    mbid: ALBUM2,
+                    title: "Second Wind",
+                    date: "2021-09-10T00:00:00Z",
+                    total: 8,
+                    ..Album::default()
+                },
+            ],
+            ..Self::default()
+        }
+    }
+
+    fn artist(&self) -> Value {
+        json!({
+            "id": if self.artist_added { 7 } else { 0 },
+            "artistName": "Example Artist", "disambiguation": "",
+            "foreignArtistId": ARTIST, "monitored": self.artist_monitored,
+            "monitorNewItems": self.new_items, "path": "/music/Example Artist",
+            "rootFolderPath": "/music", "images": [], "genres": ["rock"], "tags": []
+        })
+    }
+
+    fn album(&self, a: &Album) -> Value {
+        json!({
+            "id": if self.artist_added { a.id } else { 0 },
+            "title": a.title, "foreignAlbumId": a.mbid, "albumType": "Album",
+            "secondaryTypes": [], "releaseDate": a.date, "monitored": a.monitored,
+            "artistId": if self.artist_added { 7 } else { 0 },
+            "artist": self.artist(),
+            "statistics": {"trackFileCount": a.files, "trackCount": a.total,
+                           "totalTrackCount": a.total, "sizeOnDisk": 1, "percentOfTracks": 0.0},
+            "images": [], "releases": [{"id": 1, "title": a.title}]
+        })
+    }
+
+    fn handle(&mut self, method: &str, target: &str, body: &str) -> (u16, String) {
+        let (path, query) = target.split_once('?').unwrap_or((target, ""));
+        let body_json: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+        let ok = |v: Value| (200, v.to_string());
+        match (method, path) {
+            ("GET", "/api/v1/system/status") if self.redirect => (302, "{}".into()),
+            ("GET", "/api/v1/system/status") if self.not_lidarr => (200, "<html>hi</html>".into()),
+            ("GET", "/api/v1/system/status") => ok(json!({
+                "appName": "Lidarr", "instanceName": "Lidarr", "version": "3.0.1.4866",
+                "isDocker": true, "urlBase": ""
+            })),
+            ("GET", "/api/v1/rootfolder") => ok(json!([
+                {"id": 1, "path": "/music", "accessible": true, "freeSpace": 100},
+                {"id": 2, "path": "/other", "accessible": true, "freeSpace": 100}
+            ])),
+            ("GET", "/api/v1/qualityprofile") => {
+                ok(json!([{"id": 1, "name": "Lossless"}, {"id": 2, "name": "Any"}]))
+            }
+            ("GET", "/api/v1/metadataprofile") => ok(json!([{"id": 1, "name": "Standard"}])),
+            ("GET", "/api/v1/search") => {
+                let mut items =
+                    vec![json!({"foreignId": ARTIST, "id": 0, "artist": self.artist()})];
+                for a in &self.albums {
+                    items.push(json!({"foreignId": a.mbid, "id": 0, "album": self.album(a)}));
+                }
+                ok(Value::Array(items))
+            }
+            ("GET", "/api/v1/artist") => ok(if self.artist_added && query.contains(ARTIST) {
+                json!([self.artist()])
+            } else {
+                json!([])
+            }),
+            ("GET", "/api/v1/artist/lookup") => {
+                let mut a = self.artist();
+                if query.contains(NEW_ARTIST) {
+                    a["foreignArtistId"] = json!(NEW_ARTIST);
+                }
+                ok(json!([a]))
+            }
+            ("POST", "/api/v1/artist") => {
+                self.artist_added = true;
+                self.artist_monitored = body_json["monitored"].as_bool().unwrap_or(false);
+                self.new_items = body_json["monitorNewItems"]
+                    .as_str()
+                    .unwrap_or("none")
+                    .to_owned();
+                ok(self.artist())
+            }
+            ("GET", "/api/v1/artist/7") => ok(self.artist()),
+            ("PUT", "/api/v1/artist/7") => {
+                self.artist_monitored = body_json["monitored"].as_bool().unwrap_or(false);
+                self.new_items = body_json["monitorNewItems"]
+                    .as_str()
+                    .unwrap_or("none")
+                    .to_owned();
+                ok(self.artist())
+            }
+            ("GET", "/api/v1/album/lookup") => {
+                let list: Vec<Value> = self
+                    .albums
+                    .iter()
+                    .filter(|a| query.contains(a.mbid))
+                    .map(|a| self.album(a))
+                    .collect();
+                ok(Value::Array(list))
+            }
+            ("POST", "/api/v1/album") if self.refuse_add => (
+                400,
+                json!([{"errorMessage": "Album is excluded by the metadata profile"}]).to_string(),
+            ),
+            ("POST", "/api/v1/album") => {
+                let id = body_json["foreignAlbumId"].as_str().unwrap_or_default();
+                if let Some(a) = self.albums.iter_mut().find(|a| a.mbid == id) {
+                    a.hidden = false;
+                }
+                match self.albums.iter().find(|a| a.mbid == id) {
+                    Some(a) => ok(self.album(a)),
+                    None => (400, "{}".into()),
+                }
+            }
+            ("PUT", "/api/v1/album/monitor") => {
+                for id in body_json["albumIds"].as_array().into_iter().flatten() {
+                    for a in self.albums.iter_mut().filter(|a| Some(a.id) == id.as_i64()) {
+                        a.monitored = body_json["monitored"].as_bool().unwrap_or(false);
+                    }
+                }
+                ok(json!([]))
+            }
+            ("GET", "/api/v1/album") if !self.artist_added => ok(json!([])),
+            ("GET", "/api/v1/album") => {
+                let wanted: Vec<i64> = query
+                    .split('&')
+                    .filter_map(|kv| kv.strip_prefix("albumIds="))
+                    .filter_map(|v| v.parse().ok())
+                    .collect();
+                let list: Vec<Value> = self
+                    .albums
+                    .iter()
+                    .filter(|a| !a.hidden)
+                    .filter(|a| {
+                        if query.contains("artistId=7") {
+                            true
+                        } else if let Some(m) = query.strip_prefix("foreignAlbumId=") {
+                            m == a.mbid
+                        } else {
+                            wanted.contains(&a.id)
+                        }
+                    })
+                    .map(|a| self.album(a))
+                    .collect();
+                ok(Value::Array(list))
+            }
+            ("GET", p) if p.starts_with("/api/v1/album/") => {
+                let id: i64 = p["/api/v1/album/".len()..].parse().unwrap_or(0);
+                match self.albums.iter().find(|a| a.id == id && !a.hidden) {
+                    Some(a) => ok(self.album(a)),
+                    None => (404, json!({"message": "NotFound"}).to_string()),
+                }
+            }
+            ("POST", "/api/v1/command") => ok(json!({"id": 1, "name": body_json["name"]})),
+            ("GET", "/api/v1/queue") => {
+                let records: Vec<Value> = self
+                    .queue
+                    .iter()
+                    .map(|(size, left, status, state, tracked)| {
+                        json!({
+                            "id": 1, "artistId": 7, "albumId": 21, "size": size,
+                            "sizeleft": left, "status": status,
+                            "trackedDownloadStatus": tracked, "trackedDownloadState": state,
+                            "statusMessages": [], "title": "Example Artist - First Light"
+                        })
+                    })
+                    .collect();
+                ok(
+                    json!({"page": 1, "pageSize": 200, "totalRecords": records.len(), "records": records}),
+                )
+            }
+            ("GET", "/api/v1/trackfile") => ok(json!([
+                {"id": 1, "albumId": 21, "path": "/music/Example Artist/First Light (2019)/01 Song.flac"}
+            ])),
+            _ => (404, json!({"message": "NotFound"}).to_string()),
+        }
+    }
+}
+
+async fn serve_mock(mock: Arc<Mutex<Mock>>) -> SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = listener.accept().await else {
+                return;
+            };
+            let mock = mock.clone();
+            tokio::spawn(async move {
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                let head_end = loop {
+                    if let Some(i) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break i;
+                    }
+                    match s.read(&mut buf).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => raw.extend_from_slice(&buf[..n]),
+                    }
+                };
+                let head = String::from_utf8_lossy(&raw[..head_end]).into_owned();
+                let header = |name: &str| {
+                    head.lines().skip(1).find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.trim()
+                            .eq_ignore_ascii_case(name)
+                            .then(|| v.trim().to_owned())
+                    })
+                };
+                let len: usize = header("content-length")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
+                while raw.len() < head_end + 4 + len {
+                    match s.read(&mut buf).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => raw.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let body =
+                    String::from_utf8_lossy(&raw[head_end + 4..head_end + 4 + len]).into_owned();
+                let mut first = head.lines().next().unwrap_or_default().split_whitespace();
+                let (method, target) = (
+                    first.next().unwrap_or_default().to_owned(),
+                    first.next().unwrap_or_default().to_owned(),
+                );
+                let key = header("x-api-key").unwrap_or_default();
+                let (status, out) = {
+                    let mut m = mock.lock().unwrap();
+                    m.log
+                        .push((method.clone(), target.clone(), body.clone(), key.clone()));
+                    if key != KEY {
+                        (401, json!({"message": "Unauthorized"}).to_string())
+                    } else {
+                        m.handle(&method, &target, &body)
+                    }
+                };
+                let location = if status == 302 {
+                    "Location: http://198.51.100.9/elsewhere\r\n"
+                } else {
+                    ""
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status} X\r\n{location}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}",
+                    out.len()
+                );
+                let _ = s.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    addr
+}
+
+// ----------------------------------------------------------------------- the rig ---
+
+struct Rig {
+    web: Harness,
+    mock: Arc<Mutex<Mock>>,
+    mock_addr: SocketAddr,
+    mpd: FakeMpd,
+    _server: Server,
+    dir: PathBuf,
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+static RIGS: AtomicU32 = AtomicU32::new(0);
+
+async fn rig(
+    admin: Option<tonearm::web::admin::AdminToken>,
+) -> Result<Rig, Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!(
+        "tonearm-lidarr-{}-{}",
+        std::process::id(),
+        RIGS.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let state = dir.join("state");
+    std::fs::create_dir_all(&state)?;
+    let mock = Arc::new(Mutex::new(Mock::new()));
+    let mock_addr = serve_mock(mock.clone()).await;
+    let mpd = FakeMpd::new(demo_library());
+    let socket = dir.join("mpd.sock");
+    let server = mpd.serve_unix(&socket)?;
+    let client = Client::new(Endpoint::Unix(socket), None);
+    let player = engine::spawn(EngineConfig {
+        client: client.clone(),
+        state_dir: None,
+    });
+    let library = library::spawn(LibraryConfig {
+        client,
+        state_dir: Some(state.clone()),
+        music_root: None,
+    });
+    let (secrets, _) = tonearm::secrets::Secrets::load(&state, None)?;
+    let secrets = Arc::new(Mutex::new(secrets));
+    let st = state.clone();
+    let web = harness_tuned(admin, fixture_assets(), move |cfg| {
+        cfg.player = Some(player);
+        cfg.library = Some(library);
+        cfg.state_dir = Some(st);
+        cfg.secrets = Some(secrets);
+        cfg.lidarr_poll = Some(Duration::from_millis(60));
+        cfg.request_timeout = Duration::from_secs(20);
+    })
+    .await?;
+    Ok(Rig {
+        web,
+        mock,
+        mock_addr,
+        mpd,
+        _server: server,
+        dir,
+    })
+}
+
+impl Rig {
+    fn url(&self) -> String {
+        format!("http://{}", self.mock_addr)
+    }
+
+    async fn get(&self, path: &str) -> Result<(u16, Value), Box<dyn std::error::Error>> {
+        let r = http_get(self.web.addr, path).await?;
+        Ok((
+            r.status,
+            serde_json::from_slice(&r.body)
+                .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&r.body).into_owned())),
+        ))
+    }
+
+    async fn post(
+        &self,
+        path: &str,
+        body: Value,
+    ) -> Result<(u16, Value), Box<dyn std::error::Error>> {
+        let r = http_request(
+            self.web.addr,
+            "POST",
+            path,
+            &[("Content-Type", "application/json")],
+            Some(&body.to_string()),
+        )
+        .await?;
+        Ok((
+            r.status,
+            serde_json::from_slice(&r.body)
+                .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&r.body).into_owned())),
+        ))
+    }
+
+    /// The address and the key, saved the way the interface does.
+    async fn configure(&self, ws: &mut Ws) -> TestResult {
+        assert_eq!(set_setting(ws, 1, "lidarr.url", &self.url()).await?, None);
+        assert_eq!(
+            self.post("/api/lidarr/key", json!({"key": KEY})).await?.0,
+            204
+        );
+        Ok(())
+    }
+
+    fn log(&self) -> Vec<(String, String, String, String)> {
+        self.mock.lock().unwrap().log.clone()
+    }
+
+    fn calls(&self, method: &str, path: &str) -> Vec<Value> {
+        self.log()
+            .into_iter()
+            .filter(|(m, p, _, _)| m == method && p.split('?').next() == Some(path))
+            .map(|(_, _, b, _)| serde_json::from_str(&b).unwrap_or(Value::Null))
+            .collect()
+    }
+}
+
+async fn set_setting(
+    ws: &mut Ws,
+    id: u32,
+    key: &str,
+    value: &str,
+) -> Result<Option<String>, Box<dyn std::error::Error>> {
+    let msg = ClientMsg::Command {
+        id,
+        cmd: Command::SetSetting {
+            key: key.to_owned(),
+            value: value.to_owned(),
+        },
+    };
+    ws.send(Message::text(serde_json::to_string(&msg)?)).await?;
+    for _ in 0..500 {
+        let v = next_json(ws).await?;
+        if v["type"] == "ack" && v["id"] == id {
+            return Ok(v["error"].as_str().map(str::to_owned));
+        }
+    }
+    Err("no ack".into())
+}
+
+/// The next `lidarr` message that satisfies `ok`.
+async fn wait_state(
+    ws: &mut Ws,
+    what: &str,
+    ok: impl Fn(&Value) -> bool,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    let t0 = Instant::now();
+    loop {
+        if t0.elapsed() > Duration::from_secs(10) {
+            return Err(format!("{what}: never happened").into());
+        }
+        let Ok(v) = tokio::time::timeout(Duration::from_millis(500), next_json(ws)).await else {
+            continue;
+        };
+        let v = v?;
+        if v["type"] == "lidarr" && ok(&v) {
+            return Ok(v);
+        }
+    }
+}
+
+fn item<'a>(state: &'a Value, id: &str) -> Option<&'a Value> {
+    state["requests"].as_array()?.iter().find(|r| r["id"] == id)
+}
+
+// ---------------------------------------------------------------------- the tests ---
+
+#[tokio::test]
+async fn it_is_not_configured_until_an_address_and_a_key_are_saved() -> TestResult {
+    let r = rig(None).await?;
+    let mut ws = connect(&r.web).await?;
+    let first = wait_state(&mut ws, "first state", |_| true).await?;
+    assert_eq!(first["configured"], false);
+    assert_eq!(first["key_set"], false);
+    assert_eq!(r.get("/api/lidarr/search?q=example").await?.0, 409);
+    let (status, test) = r.post("/api/lidarr/test", json!(null)).await?;
+    assert_eq!(status, 200);
+    assert_eq!(test["ok"], false);
+    assert!(
+        test["problem"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("not set up")
+    );
+
+    // Bad addresses are refused with a reason; a good one is accepted.
+    let link_local = format!("http://{}.{}.{}.{}", 169, 254, 169, 254);
+    for bad in [
+        "ftp://192.0.2.10",
+        link_local.as_str(),
+        "192.0.2.10",
+        "http://u:p@192.0.2.10",
+    ] {
+        assert!(
+            set_setting(&mut ws, 2, "lidarr.url", bad).await?.is_some(),
+            "{bad}"
+        );
+    }
+    assert_eq!(set_setting(&mut ws, 3, "lidarr.url", &r.url()).await?, None);
+    // An address alone is not enough.
+    let st = r.get("/api/lidarr").await?.1;
+    assert_eq!(st["configured"], false);
+    assert_eq!(r.get("/api/lidarr/search?q=example").await?.0, 409);
+    assert!(
+        set_setting(&mut ws, 4, "lidarr.quality_profile", "x")
+            .await?
+            .is_some()
+    );
+    assert!(
+        set_setting(&mut ws, 5, "lidarr.root_folder", "/music/\u{7}")
+            .await?
+            .is_some()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_wrong_key_is_reported_and_the_key_is_never_sent_back() -> TestResult {
+    let r = rig(None).await?;
+    let mut ws = connect(&r.web).await?;
+    assert_eq!(set_setting(&mut ws, 1, "lidarr.url", &r.url()).await?, None);
+    assert_eq!(
+        r.post("/api/lidarr/key", json!({"key": "wrong-key"}))
+            .await?
+            .0,
+        204
+    );
+    let (_, test) = r.post("/api/lidarr/test", json!(null)).await?;
+    assert_eq!(test["ok"], false);
+    assert_eq!(test["problem"]["reason"], "unauthorized", "{test}");
+    let (status, search) = r.get("/api/lidarr/search?q=example").await?;
+    assert_eq!(status, 502);
+    assert_eq!(search["reason"], "unauthorized", "{search}");
+    // A bad key does not leak and does not make the state claim success.
+    let st = r.get("/api/lidarr").await?.1;
+    assert_eq!(st["configured"], true);
+    assert!(!st.to_string().contains("wrong-key"));
+
+    // The right key works, is stored privately, and appears nowhere in what the server says.
+    assert_eq!(r.post("/api/lidarr/key", json!({"key": KEY})).await?.0, 204);
+    let (_, test) = r.post("/api/lidarr/test", json!(null)).await?;
+    assert_eq!(test["ok"], true);
+    assert_eq!(test["version"], "3.0.1.4866");
+    let state = r.get("/api/lidarr").await?.1;
+    assert_eq!(state["key_set"], true);
+    assert!(!state.to_string().contains(KEY));
+    let secrets = std::fs::read_to_string(r.dir.join("state/secrets.json"))?;
+    assert!(secrets.contains(KEY));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(r.dir.join("state/secrets.json"))?
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o077, 0);
+    }
+    let settings_frame = loop {
+        let v = next_json(&mut ws).await?;
+        if v["type"] == "settings" {
+            break v;
+        }
+    };
+    assert!(!settings_frame.to_string().contains(KEY));
+    // Every call carried the key as a header only.
+    assert!(
+        r.log()
+            .iter()
+            .all(|(_, path, body, _)| !path.contains(KEY) && !body.contains(KEY))
+    );
+
+    // Bad keys are refused before they are stored.
+    assert_eq!(
+        r.post("/api/lidarr/key", json!({"key": "a b"})).await?.0,
+        422
+    );
+    assert_eq!(
+        r.post("/api/lidarr/key", json!({"key": KEY, "x": 1}))
+            .await?
+            .0,
+        400
+    );
+    // Clearing the key makes it unconfigured again.
+    assert_eq!(r.post("/api/lidarr/key", json!({"key": ""})).await?.0, 204);
+    assert_eq!(r.get("/api/lidarr").await?.1["configured"], false);
+    Ok(())
+}
+
+#[tokio::test]
+async fn redirects_are_not_followed() -> TestResult {
+    let r = rig(None).await?;
+    let mut ws = connect(&r.web).await?;
+    r.configure(&mut ws).await?;
+    r.mock.lock().unwrap().redirect = true;
+    let (_, test) = r.post("/api/lidarr/test", json!(null)).await?;
+    assert_eq!(test["ok"], false);
+    assert!(
+        test["problem"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("redirected"),
+        "{test}"
+    );
+    // Only the first request was made: the Location was not visited.
+    assert_eq!(r.log().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn options_search_request_download_import_and_rescan() -> TestResult {
+    let r = rig(None).await?;
+    let mut ws = connect(&r.web).await?;
+    r.configure(&mut ws).await?;
+    let (_, test) = r.post("/api/lidarr/test", json!(null)).await?;
+    assert_eq!(test["ok"], true);
+
+    let (status, options) = r.get("/api/lidarr/options").await?;
+    assert_eq!(status, 200);
+    assert_eq!(options["root_folders"][0]["path"], "/music");
+    assert_eq!(options["music_root"], "/srv/music");
+    assert_eq!(options["quality_profiles"][1]["name"], "Any");
+    assert_eq!(options["metadata_profiles"][0]["id"], 1);
+
+    let (status, found) = r.get("/api/lidarr/search?q=first%20light").await?;
+    assert_eq!(status, 200, "{found}");
+    assert_eq!(found["artists"][0]["id"], ARTIST);
+    assert_eq!(found["artists"][0]["in_lidarr"], false);
+    assert_eq!(found["albums"].as_array().map(Vec::len), Some(2));
+    assert_eq!(found["albums"][0]["id"], ALBUM1);
+    assert_eq!(found["albums"][0]["presence"], "new");
+    assert_eq!(found["albums"][0]["year"], 2019);
+    assert_eq!(found["albums"][0]["kind"], "album");
+    assert_eq!(r.get("/api/lidarr/search?q=").await?.0, 422);
+
+    // Request the album: the artist is added with nothing monitored, then only this album.
+    let (status, body) = r
+        .post(
+            "/api/lidarr/request",
+            json!({"kind": "album", "artist": ARTIST, "album": ALBUM1}),
+        )
+        .await?;
+    assert_eq!(status, 202, "{body}");
+    assert_eq!(body["requested"], 1);
+    let st = wait_state(&mut ws, "requested", |s| {
+        item(s, ALBUM1).is_some_and(|i| i["stage"] == "requested" && i["note"].is_null())
+    })
+    .await?;
+    assert_eq!(item(&st, ALBUM1).unwrap()["title"], "First Light");
+    assert_eq!(item(&st, ALBUM1).unwrap()["artist"], "Example Artist");
+
+    let added = r.calls("POST", "/api/v1/artist");
+    assert_eq!(added.len(), 1);
+    assert_eq!(added[0]["foreignArtistId"], ARTIST);
+    assert_eq!(added[0]["rootFolderPath"], "/music");
+    assert_eq!(added[0]["qualityProfileId"], 1);
+    assert_eq!(added[0]["metadataProfileId"], 1);
+    assert_eq!(added[0]["monitorNewItems"], "none");
+    assert_eq!(added[0]["addOptions"]["monitor"], "none");
+    assert_eq!(added[0]["addOptions"]["searchForMissingAlbums"], false);
+    let monitored = r.calls("PUT", "/api/v1/album/monitor");
+    assert_eq!(monitored[0]["albumIds"], json!([21]));
+    assert_eq!(monitored[0]["monitored"], true);
+    let commands = r.calls("POST", "/api/v1/command");
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0]["name"], "AlbumSearch");
+    assert_eq!(commands[0]["albumIds"], json!([21]));
+    assert!(r.log().iter().all(|(_, _, _, key)| key == KEY));
+    // The second album was not touched.
+    assert!(!r.mock.lock().unwrap().albums[1].monitored);
+
+    // Asking again changes nothing.
+    assert_eq!(
+        r.post(
+            "/api/lidarr/request",
+            json!({"kind": "album", "artist": ARTIST, "album": ALBUM1})
+        )
+        .await?
+        .0,
+        202
+    );
+    // The search now knows it.
+    let (_, found) = r.get("/api/lidarr/search?q=first").await?;
+    assert_eq!(found["albums"][0]["presence"], "requested");
+    assert_eq!(found["artists"][0]["in_lidarr"], true);
+
+    // Downloading, with progress.
+    r.mock.lock().unwrap().queue = Some((1000.0, 600.0, "downloading", "downloading", "ok"));
+    let st = wait_state(&mut ws, "40 %", |s| {
+        item(s, ALBUM1).is_some_and(|i| i["stage"] == "downloading" && i["pct"] == 40)
+    })
+    .await?;
+    assert_eq!(st["problem"], Value::Null);
+    r.mock.lock().unwrap().queue = Some((1000.0, 100.0, "downloading", "downloading", "ok"));
+    wait_state(&mut ws, "90 %", |s| {
+        item(s, ALBUM1).is_some_and(|i| i["pct"] == 90)
+    })
+    .await?;
+    // Downloaded, waiting for Lidarr's own import.
+    r.mock.lock().unwrap().queue = Some((1000.0, 0.0, "completed", "importPending", "ok"));
+    wait_state(&mut ws, "importing", |s| {
+        item(s, ALBUM1).is_some_and(|i| i["stage"] == "importing")
+    })
+    .await?;
+
+    // Imported: every track has a file. The library is rescanned once.
+    let rescans = || {
+        r.mpd
+            .commands_seen()
+            .iter()
+            .filter(|c| *c == "update")
+            .count()
+    };
+    let before = rescans();
+    {
+        let mut m = r.mock.lock().unwrap();
+        m.queue = None;
+        m.albums[0].files = 10;
+    }
+    let st = wait_state(&mut ws, "imported", |s| {
+        item(s, ALBUM1).is_some_and(|i| i["stage"] == "imported")
+    })
+    .await?;
+    assert_eq!(item(&st, ALBUM1).unwrap()["in_library"], false);
+    let t0 = Instant::now();
+    while rescans() == before {
+        assert!(t0.elapsed() < Duration::from_secs(5), "no rescan");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // MPD finds the files: the library lists the album and the request says so.
+    let mut songs = demo_library();
+    songs.push(
+        FakeSong::new(
+            "Example Artist/First Light (2019)/01 Song.flac",
+            "Song",
+            "Example Artist",
+            "First Light",
+            200,
+        )
+        .track(1),
+    );
+    r.mpd.set_library(songs);
+    wait_state(&mut ws, "in the library", |s| {
+        item(s, ALBUM1).is_some_and(|i| i["in_library"] == true)
+    })
+    .await?;
+    // One rescan only, however long the album stays imported.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(rescans(), before + 1);
+
+    // An imported album shows as in the library in the search.
+    let (_, found) = r.get("/api/lidarr/search?q=first").await?;
+    assert_eq!(found["albums"][0]["presence"], "in_library");
+    // And a request for it is refused.
+    assert_eq!(
+        r.post(
+            "/api/lidarr/request",
+            json!({"kind": "album", "artist": ARTIST, "album": ALBUM1})
+        )
+        .await?
+        .0,
+        422
+    );
+
+    // Dismissing stops following it.
+    assert_eq!(
+        r.post("/api/lidarr/dismiss", json!({"id": ALBUM1}))
+            .await?
+            .0,
+        204
+    );
+    wait_state(&mut ws, "dismissed", |s| item(s, ALBUM1).is_none()).await?;
+    assert_eq!(
+        r.post("/api/lidarr/dismiss", json!({"id": ALBUM1}))
+            .await?
+            .0,
+        422
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn polling_stops_when_nothing_is_in_flight() -> TestResult {
+    let r = rig(None).await?;
+    let mut ws = connect(&r.web).await?;
+    r.configure(&mut ws).await?;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(r.log().is_empty(), "nothing was asked for: {:?}", r.log());
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_artist_is_added_quietly_and_albums_are_picked_one_by_one() -> TestResult {
+    let r = rig(None).await?;
+    let mut ws = connect(&r.web).await?;
+    r.configure(&mut ws).await?;
+
+    // Not in Lidarr yet: no releases are listed until the user adds it.
+    let (status, detail) = r.get(&format!("/api/lidarr/artist/{ARTIST}")).await?;
+    assert_eq!(status, 200, "{detail}");
+    assert_eq!(detail["in_lidarr"], false);
+    assert_eq!(detail["name"], "Example Artist");
+    assert_eq!(detail["releases"], json!([]));
+    assert!(r.calls("POST", "/api/v1/artist").is_empty());
+    assert_eq!(r.get("/api/lidarr/artist/not-an-id").await?.0, 422);
+
+    let (status, detail) = r
+        .post(&format!("/api/lidarr/artist/{ARTIST}/add"), json!(null))
+        .await?;
+    assert_eq!(status, 200, "{detail}");
+    assert_eq!(detail["in_lidarr"], true);
+    assert_eq!(detail["releases"].as_array().map(Vec::len), Some(2));
+    assert_eq!(detail["releases"][0]["id"], ALBUM2, "newest first");
+    assert_eq!(detail["future"], false);
+    assert!(r.calls("PUT", "/api/v1/album/monitor").is_empty());
+    assert!(r.calls("POST", "/api/v1/command").is_empty());
+
+    // Nothing to pick, an unknown album, or a malformed id is refused.
+    for bad in [
+        json!({"kind": "artist", "artist": ARTIST, "albums": []}),
+        json!({"kind": "artist", "artist": ARTIST, "albums": ["44444444-aaaa-4bbb-8ccc-0000000000ff"]}),
+        json!({"kind": "artist", "artist": ARTIST, "albums": ["../x"]}),
+    ] {
+        assert_eq!(r.post("/api/lidarr/request", bad).await?.0, 422);
+    }
+
+    // Pick the second album and ask for future releases too.
+    let (status, body) = r
+        .post(
+            "/api/lidarr/request",
+            json!({"kind": "artist", "artist": ARTIST, "albums": [ALBUM2], "future": true}),
+        )
+        .await?;
+    assert_eq!(status, 202, "{body}");
+    assert_eq!(body["requested"], 1);
+    wait_state(&mut ws, "requested", |s| item(s, ALBUM2).is_some()).await?;
+    let t0 = Instant::now();
+    while r.calls("POST", "/api/v1/command").is_empty() {
+        assert!(t0.elapsed() < Duration::from_secs(5), "no search");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    {
+        let m = r.mock.lock().unwrap();
+        assert!(m.albums[1].monitored);
+        assert!(!m.albums[0].monitored);
+        assert_eq!(m.new_items, "all");
+        assert!(m.artist_monitored);
+        let puts = m
+            .log
+            .iter()
+            .filter(|(me, p, _, _)| me == "PUT" && p.starts_with("/api/v1/artist/7"))
+            .count();
+        assert!(puts >= 1);
+    }
+    // Future releases show in the artist's detail.
+    let (_, detail) = r.get(&format!("/api/lidarr/artist/{ARTIST}")).await?;
+    assert_eq!(detail["future"], true);
+    assert_eq!(detail["releases"][0]["presence"], "requested");
+    assert_eq!(detail["releases"][1]["presence"], "in_lidarr");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failed_download_can_be_retried() -> TestResult {
+    let r = rig(None).await?;
+    let mut ws = connect(&r.web).await?;
+    r.configure(&mut ws).await?;
+    assert_eq!(
+        r.post(
+            "/api/lidarr/request",
+            json!({"kind": "album", "artist": ARTIST, "album": ALBUM1})
+        )
+        .await?
+        .0,
+        202
+    );
+    wait_state(&mut ws, "set up", |s| {
+        item(s, ALBUM1).is_some_and(|i| i["note"].is_null())
+    })
+    .await?;
+    r.mock.lock().unwrap().queue = Some((1000.0, 500.0, "failed", "failed", "error"));
+    let st = wait_state(&mut ws, "failed", |s| {
+        item(s, ALBUM1).is_some_and(|i| i["stage"] == "failed")
+    })
+    .await?;
+    assert!(
+        !item(&st, ALBUM1).unwrap()["note"]
+            .as_str()
+            .unwrap_or("")
+            .is_empty()
+    );
+    let searches = r.calls("POST", "/api/v1/command").len();
+    r.mock.lock().unwrap().queue = None;
+    assert_eq!(
+        r.post("/api/lidarr/retry", json!({"id": ALBUM1})).await?.0,
+        204
+    );
+    let t0 = Instant::now();
+    while r.calls("POST", "/api/v1/command").len() == searches {
+        assert!(t0.elapsed() < Duration::from_secs(5), "no new search");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    wait_state(&mut ws, "requested again", |s| {
+        item(s, ALBUM1).is_some_and(|i| i["stage"] == "requested")
+    })
+    .await?;
+    assert_eq!(
+        r.post("/api/lidarr/retry", json!({"id": "nope"})).await?.0,
+        422
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn requests_are_saved_privately_without_the_key() -> TestResult {
+    let r = rig(None).await?;
+    let mut ws = connect(&r.web).await?;
+    r.configure(&mut ws).await?;
+    assert_eq!(
+        r.post(
+            "/api/lidarr/request",
+            json!({"kind": "album", "artist": ARTIST, "album": ALBUM2})
+        )
+        .await?
+        .0,
+        202
+    );
+    wait_state(&mut ws, "requested", |s| item(s, ALBUM2).is_some()).await?;
+    let saved = std::fs::read_to_string(r.dir.join("state/lidarr-requests.json"))?;
+    assert!(saved.contains(ALBUM2));
+    assert!(!saved.contains(KEY));
+    Ok(())
+}
+
+#[tokio::test]
+async fn lidarr_routes_need_a_paired_device_when_the_token_is_on() -> TestResult {
+    let token = tonearm::web::admin::AdminToken::parse(&"ab".repeat(32)).ok_or("token")?;
+    let r = rig(Some(token)).await?;
+    assert_eq!(r.post("/api/lidarr/key", json!({"key": KEY})).await?.0, 403);
+    assert_eq!(r.get("/api/lidarr/search?q=x").await?.0, 403);
+    assert_eq!(r.post("/api/lidarr/test", json!(null)).await?.0, 403);
+    assert_eq!(
+        r.post(
+            "/api/lidarr/request",
+            json!({"kind": "album", "artist": ARTIST, "album": ALBUM1})
+        )
+        .await?
+        .0,
+        403
+    );
+    // The state itself is open, like the rest of what the WebSocket pushes.
+    assert_eq!(r.get("/api/lidarr").await?.0, 200);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unreachable_lidarr_is_told_apart_from_a_wrong_key_and_a_wrong_service() -> TestResult {
+    let r = rig(None).await?;
+    let mut ws = connect(&r.web).await?;
+    // A port nothing listens on.
+    let closed = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0")?;
+        l.local_addr()?
+    };
+    let address = format!("http://{closed}");
+    assert_eq!(set_setting(&mut ws, 1, "lidarr.url", &address).await?, None);
+    assert_eq!(r.post("/api/lidarr/key", json!({"key": KEY})).await?.0, 204);
+
+    let (_, test) = r.post("/api/lidarr/test", json!(null)).await?;
+    assert_eq!(test["ok"], false);
+    assert_eq!(test["problem"]["reason"], "unreachable", "{test}");
+    assert_eq!(test["problem"]["address"], address.as_str());
+
+    let (status, search) = r.get("/api/lidarr/search?q=example").await?;
+    assert_eq!(status, 502);
+    assert_eq!(search["reason"], "unreachable", "{search}");
+    let (status, options) = r.get("/api/lidarr/options").await?;
+    assert_eq!(status, 502);
+    assert_eq!(options["reason"], "unreachable", "{options}");
+
+    // A host name that does not exist is unreachable too.
+    assert_eq!(
+        set_setting(&mut ws, 2, "lidarr.url", "http://no-such-host.invalid:8686").await?,
+        None
+    );
+    let (_, test) = r.post("/api/lidarr/test", json!(null)).await?;
+    assert_eq!(test["problem"]["reason"], "unreachable", "{test}");
+
+    // Something that answers, but is not Lidarr, is another problem.
+    assert_eq!(set_setting(&mut ws, 3, "lidarr.url", &r.url()).await?, None);
+    r.mock.lock().unwrap().not_lidarr = true;
+    let (_, test) = r.post("/api/lidarr/test", json!(null)).await?;
+    assert_eq!(test["problem"]["reason"], "not_lidarr", "{test}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_album_the_metadata_profile_skips_is_added_directly() -> TestResult {
+    let r = rig(None).await?;
+    let mut ws = connect(&r.web).await?;
+    r.configure(&mut ws).await?;
+    r.mock.lock().unwrap().albums[1].hidden = true;
+    let (status, body) = r
+        .post(
+            "/api/lidarr/request",
+            json!({"kind": "album", "artist": ARTIST, "album": ALBUM2}),
+        )
+        .await?;
+    assert_eq!(status, 202, "{body}");
+    wait_state(&mut ws, "monitored and searched", |s| {
+        item(s, ALBUM2).is_some_and(|i| i["stage"] == "requested" && i["note"].is_null())
+    })
+    .await?;
+    let added = r.calls("POST", "/api/v1/album");
+    assert_eq!(added.len(), 1);
+    assert_eq!(added[0]["foreignAlbumId"], ALBUM2);
+    assert_eq!(added[0]["monitored"], true);
+    assert_eq!(added[0]["addOptions"]["searchForNewAlbum"], true);
+    assert_eq!(added[0]["artist"]["rootFolderPath"], "/music");
+    assert_eq!(added[0]["artist"]["qualityProfileId"], 1);
+    assert_eq!(added[0]["artist"]["metadataProfileId"], 1);
+    let monitored = r.calls("PUT", "/api/v1/album/monitor");
+    assert_eq!(monitored[0]["albumIds"], json!([22]));
+    let commands = r.calls("POST", "/api/v1/command");
+    assert_eq!(commands[0]["albumIds"], json!([22]));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_refused_add_ends_the_request_naming_the_metadata_profile() -> TestResult {
+    let r = rig(None).await?;
+    let mut ws = connect(&r.web).await?;
+    r.configure(&mut ws).await?;
+    {
+        let mut m = r.mock.lock().unwrap();
+        m.albums[1].hidden = true;
+        m.refuse_add = true;
+    }
+    let (status, body) = r
+        .post(
+            "/api/lidarr/request",
+            json!({"kind": "album", "artist": ARTIST, "album": ALBUM2}),
+        )
+        .await?;
+    assert_eq!(status, 202, "{body}");
+    let st = wait_state(&mut ws, "failed", |s| {
+        item(s, ALBUM2).is_some_and(|i| i["stage"] == "failed")
+    })
+    .await?;
+    let note = item(&st, ALBUM2).unwrap()["note"].as_str().unwrap_or("");
+    assert!(note.contains("metadata profile Standard"), "{note}");
+    assert!(r.calls("PUT", "/api/v1/album/monitor").is_empty());
+    Ok(())
+}

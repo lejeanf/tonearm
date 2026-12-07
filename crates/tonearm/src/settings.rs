@@ -25,7 +25,11 @@ pub type Values = BTreeMap<String, String>;
 pub use tonearm_proto::validate::cuemix_url_syntax as validate_cuemix_url;
 
 /// Every key the server knows and its built-in default, so a snapshot always lists them all.
-const KNOWN: [(&str, &str); 4] = [
+const KNOWN: [(&str, &str); 8] = [
+    (setting::LIDARR_URL, ""),
+    (setting::LIDARR_ROOT_FOLDER, ""),
+    (setting::LIDARR_QUALITY_PROFILE, ""),
+    (setting::LIDARR_METADATA_PROFILE, ""),
     (setting::ROOM_CUEMIX_URL, ""),
     (setting::UPDATE_CHECK, "on"),
     (setting::UPDATE_INTERVAL_H, "24"),
@@ -61,6 +65,29 @@ pub fn validate(key: &str, value: &str, allow_local: bool) -> Result<String, Str
             Ok(value.to_owned())
         }
         setting::UPDATE_INTERVAL_H => Err("Expected 6, 12, 24 or 168 hours".to_owned()),
+        setting::LIDARR_URL => tonearm_proto::validate::lidarr_url(value).map_err(str::to_owned),
+        setting::LIDARR_ROOT_FOLDER => {
+            let v = value.trim();
+            if v.len() > 512 || v.chars().any(char::is_control) {
+                Err("The folder is not valid".to_owned())
+            } else {
+                let p = v.trim_end_matches(['/', '\\']);
+                Ok(if p.is_empty() && !v.is_empty() {
+                    "/"
+                } else {
+                    p
+                }
+                .to_owned())
+            }
+        }
+        setting::LIDARR_QUALITY_PROFILE | setting::LIDARR_METADATA_PROFILE => {
+            let v = value.trim();
+            if v.len() <= 9 && v.bytes().all(|b| b.is_ascii_digit()) {
+                Ok(v.to_owned())
+            } else {
+                Err("Expected a profile number".to_owned())
+            }
+        }
         _ => Err(format!("Unknown setting {key:?}")),
     }
 }

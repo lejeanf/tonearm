@@ -1,6 +1,6 @@
 //! Music tab: search, the Artists / Playlists / Requests segments, and the artist and album
 //! pages. Artists, albums, tracks and search read the real library ([`crate::library`]);
-//! playlists are in [`super::playlists`]; requests still show sample data until their milestone.
+//! playlists are in [`super::playlists`]; requests are Lidarr's.
 
 use std::time::Duration;
 

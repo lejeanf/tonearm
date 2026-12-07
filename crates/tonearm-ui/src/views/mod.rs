@@ -2,6 +2,7 @@
 
 pub mod automations;
 pub mod covers;
+pub mod lidarr;
 pub mod music;
 pub mod player;
 pub mod playlists;

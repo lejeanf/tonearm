@@ -1,0 +1,3 @@
+{"page": 1, "pageSize": 100, "totalRecords": 2, "records": [
+ {"id": 1, "albumId": 12, "size": 200000000.0, "sizeleft": 50000000.0, "status": "downloading", "trackedDownloadStatus": "ok", "trackedDownloadState": "downloading", "statusMessages": []},
+ {"id": 2, "albumId": 13, "size": 100.0, "sizeleft": 0.0, "status": "completed", "trackedDownloadStatus": "warning", "trackedDownloadState": "importBlocked", "statusMessages": [{"title": "Example - Album", "messages": ["Has unmatched tracks"]}]}]}

@@ -324,6 +324,91 @@ only talks to Tonearm; the server does the rest (`radio/directory.rs`, `radio/re
   description), editable; saving sends the usual `radio_add`, which the server validates
   again.
 
+## Requests (Lidarr)
+
+`lidarr/` (M8, first part) asks [Lidarr](https://lidarr.audio/) (API v1, Lidarr 3.x) for music
+that is not in the library and follows each request to the import. `web/lidarr_api.rs` is its
+HTTP face (`/api/lidarr…`, every route admin-gated: they all use the stored key); the
+WebSocket pushes `ServerMsg::Lidarr` (`LidarrState`: configured, key set, the last problem, the
+followed requests) on every change. Auto-importing is Lidarr's job (Completed Download
+Handling on): Tonearm builds no manual-import gate and no upgrades yet, only what a later
+version can extend.
+
+- **Settings.** `lidarr.url`, `lidarr.root_folder`, `lidarr.quality_profile` and
+  `lidarr.metadata_profile` are ordinary settings (one `SetSetting`, validated by
+  `tonearm-proto`, applied at once). The API key is a write-only secret (`lidarr_api_key` in
+  `secrets.json`, or a systemd credential): `POST /api/lidarr/key` stores it, nothing ever
+  returns it, only `key_set` is public. An empty root folder or profile means the first one
+  Lidarr lists (`GET /api/lidarr/options`); a chosen one that Lidarr no longer has also falls
+  back to the first.
+- **Outbound client** (`lidarr/client.rs`, on `net::http`). Only the saved address is
+  contacted: `http` or `https`, an optional URL base, no credentials, query or fragment. The
+  host may be on the local network or this machine (Lidarr usually is), but a link-local,
+  multicast or unspecified address is refused, and a name is refused when any of its
+  addresses is. Redirects are never followed (so the key cannot leave for another host), the
+  key travels only in the `X-Api-Key` header, connecting has a 5 s limit, each call a 15 s limit
+  once connected (45 s for `/search` and `/album/lookup`, where Lidarr asks MusicBrainz), and
+  an answer is capped at 16 MB. Failures are classified in `client.rs` and travel as a typed
+  `Problem` (`tonearm-proto`): **unreachable** (connection refused or timed out, no route, the
+  name does not resolve; carries the saved address), **slow** (connected, but no answer
+  within the call's limit), **unauthorized** (`401`/`403`), **not
+  Lidarr** (the answer is not Lidarr's JSON) or another worded message. `Test connection`,
+  the state's `problem` and the `502` bodies of `/api/lidarr/…` carry it, and the UI words it
+  (`Problem::words`): "Tonearm can't reach Lidarr at <address>", with the firewall and port
+  hint. The key is not logged and no error text contains it.
+- **Reading Lidarr** (`lidarr/model.rs`). serde structs for the few documents used (system
+  status, root folders, profiles, search, artists, albums with their statistics, the queue,
+  track files, error bodies): unknown fields are ignored, `null` counts as absent, a document
+  of the wrong shape is an error. The fuzz target `lidarr_json` runs them all on arbitrary
+  bytes.
+- **Search.** `GET /api/lidarr/search?q=` is Lidarr's `/api/v1/search`: artists and albums
+  with the MusicBrainz ids. Each album says whether it is new, known to Lidarr, requested
+  through Tonearm, or in the library (`trackFileCount` equals `totalTrackCount`).
+- **Requesting an album.** The artist is added when Lidarr lacks it, with
+  `addOptions.monitor = none`, no search, and the chosen root folder and profiles: nothing is
+  downloaded for it. The album is then monitored (`PUT /album/monitor`), the artist is made
+  monitored if it is not (an unmonitored artist is skipped by Lidarr's own searches for
+  later releases; its other albums stay unmonitored) and an `AlbumSearch` command is sent.
+  Lidarr fills in a new artist's albums a little later, so the request is recorded first and
+  one task finishes it as soon as the album is listed.
+- **Releases the metadata profile skips.** A metadata profile (such as Standard, which has no
+  Single type) makes Lidarr leave some release types unlisted, so the album never appears.
+  When it is still unlisted after two poll intervals (10 s), Tonearm looks it up
+  (`GET /album/lookup?term=lidarr:<mbid>`) and posts that resource to `POST /album` with
+  `monitored: true`, `addOptions.searchForNewAlbum: true` and an `artist` carrying the chosen
+  root folder and quality and metadata profiles (Lidarr's validators require
+  `foreignAlbumId`, the artist's `foreignArtistId`, both profile ids and a root folder or
+  path). Lidarr marks such an album as manually added (`AddType.Manual`), and its album
+  refresh only removes unlisted albums that were not added manually and have no files, so
+  the album is not removed by a later refresh of the artist. If Lidarr refuses the add, or
+  still lists nothing after ten minutes, the request ends as failed with a note naming the
+  metadata profile. Read from Lidarr's `develop` sources, not yet confirmed on a live
+  instance for the refresh behaviour.
+- **Requesting some albums of an artist.** Lidarr lists an artist's releases only when it
+  holds the artist, so choosing albums for an unknown artist first asks the user to
+  **Load releases**, which adds the artist as above. The chosen albums are then requested
+  like single albums; **Also get future releases** sets the artist monitored with
+  `monitorNewItems = all`.
+- **Following.** `lidarr-requests.json` in the state directory (0600) remembers which albums
+  were requested and what was done. One task reads, for the followed albums, their
+  statistics (`/album?albumIds=…`) and the download queue (`/queue`), and derives the stage:
+  requested, downloading (with progress from `size` and `sizeleft`), importing (download
+  finished, import pending) or imported (every track has a file); a failed download or an
+  import Lidarr blocked is **failed** with Lidarr's words, and **Search again** repeats the
+  `AlbumSearch`. It polls every 5 s only while something is downloading or being set up, every
+  30 s while a request just waits for Lidarr to find a release (for three days), and not at
+  all when nothing is in flight; a request, a settings change or a library change wakes it.
+- **Import and rescan.** The first time an album is seen imported, Tonearm asks Lidarr for
+  its track files, cuts the chosen **Lidarr root folder** (else the first) off the front of the
+  first path and so gets the album's folder under Tonearm's music root (`lidarr_root →
+  music_root`: `/music/A/B/01.flac` is `A/B` under `/srv/music`; `map_to_library`), then
+  triggers one library rescan (`Handle::rescan`). The root folder, not its path, is what ties
+  the two sides, so Lidarr and Tonearm may name the share differently; `GET
+  /api/lidarr/options` returns `music_root` so Settings can say "Lidarr's /music is Tonearm's
+  /srv/music.". The request shows "In your library" once the index lists an album in that
+  folder. A path outside the chosen root folder skips the folder match (the rescan still
+  happens).
+
 ## Deployment
 
 One binary, one hardened systemd unit, a config file and a state directory. The first
@@ -400,8 +485,8 @@ The budgets are enforced in CI (`make budgets`): headless Chromium with a 4x CPU
 and a 20 Mbit/s, 20 ms network, on a generated library of 3,000 albums and 40,000 tracks.
 The WASM size budget is a measured baseline plus 15 percent (brotli). The design preview
 builds every screen into one bundle (about 337 KB), so `e2e/budgets.json` holds a
-temporary limit next to the 121.5 KB target: 534 KB since the M9 automations editor landed
-(518.1 KB measured plus 3 percent; `e2e/budgets.json` keeps the history). It is temporary
+temporary limit next to the 121.5 KB target: 563 KB since the Lidarr requests landed
+(546.3 KB measured plus 3 percent; `e2e/budgets.json` keeps the history). It is temporary
 until the M3 lazy split: rarely used screens (the cover finder and the automations editor
 among them) move into lazy chunks, and the target comes back. Trunk cannot build those
 chunks yet, so the split needs its own build step (see `docs/spikes/m0.md`, section 3).
@@ -441,6 +526,10 @@ Summary; the policy is in [SECURITY.md](../SECURITY.md).
   client for all of these. The updater talks only to `api.github.com` and follows downloads
   only to GitHub's hosts, through its own small client (`net::http`: status codes, ETags,
   progress) on the same TLS configuration (rustls with `ring`, root list compiled in).
+- **Lidarr:** the one outbound address the user configures, so it may be on the local network
+  (unlike pasted URLs): `http(s)` only, never link-local or multicast, no redirects followed,
+  5 s connect, 15 s call (45 s for searches) and 16 MB limits, the API key only in an `X-Api-Key` header, every route behind the
+  admin and origin checks (see Requests (Lidarr)).
 - **Updates:** signed with minisign and checked twice: by the server before staging and by
   the root helper before installing, each against the pinned key. The server never gains a
   privilege: it can only ask, through a file, for a signed version to be installed or for
