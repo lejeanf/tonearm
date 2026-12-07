@@ -169,7 +169,6 @@ fn Connected() -> impl IntoView {
             return;
         }
         searching.set(true);
-        // Lidarr's search asks MusicBrainz: wait for a pause in the typing.
         set_timeout(
             move || {
                 if ticket.get_value() != mine {
@@ -704,7 +703,6 @@ fn Picker(
         let releases = releases.clone();
         move |i: usize| conn.lidarr.with(|s| effective(s, &releases[i]))
     };
-    // None, studio albums, the latest album, everything that can still be asked for.
     let preset = {
         let releases = releases.clone();
         let presence_of = presence_of.clone();

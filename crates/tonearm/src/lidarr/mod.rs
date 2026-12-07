@@ -60,6 +60,8 @@ pub enum LidarrError {
     /// Connected, but no answer in time.
     Slow,
     Unauthorized,
+    /// The address refused this server with a status that is not Lidarr's own (403).
+    Refused(u16),
     /// Something answered, but not with Lidarr's API.
     NotLidarr,
     Invalid(String),
@@ -75,6 +77,7 @@ impl LidarrError {
             },
             Self::Slow => Problem::Slow,
             Self::Unauthorized => Problem::Unauthorized,
+            Self::Refused(status) => Problem::Refused { status: *status },
             Self::NotLidarr => Problem::NotLidarr,
             other => Problem::Other {
                 message: other.to_string(),
@@ -89,9 +92,11 @@ impl fmt::Display for LidarrError {
             Self::NotConfigured => {
                 f.write_str("Lidarr is not set up: add its address and API key in Settings")
             }
-            Self::Unreachable(_) | Self::Slow | Self::Unauthorized | Self::NotLidarr => {
-                f.write_str(&self.problem().words())
-            }
+            Self::Unreachable(_)
+            | Self::Slow
+            | Self::Unauthorized
+            | Self::Refused(_)
+            | Self::NotLidarr => f.write_str(&self.problem().words()),
             Self::Invalid(m) | Self::Failed(m) => f.write_str(m),
         }
     }
@@ -503,6 +508,7 @@ fn entry_for(a: &Album, artist_id: &str, artist: &str, album_id: Option<i64>) ->
         library_dir: None,
         error: None,
         finished_ms: None,
+        setup_ms: None,
         removed_ms: None,
     }
 }
@@ -809,7 +815,7 @@ impl Inner {
         };
         let mut seen = HashMap::new();
         for e in &entries {
-            let s = observe(e, &albums, &queue);
+            let s = observe(e, &albums, &queue, now_ms());
             seen.insert(e.id.clone(), s);
         }
         *lock(&self.seen) = seen.clone();
@@ -889,6 +895,7 @@ impl Inner {
         self.update_entry(&e.id, |x| {
             x.album_id = Some(album_id);
             x.setup = true;
+            x.setup_ms = Some(now_ms());
         });
         Ok(())
     }
@@ -900,7 +907,7 @@ impl Inner {
     async fn add_unlisted(&self, client: &Client, e: &Entry) -> Result<Option<i64>, LidarrError> {
         let age = now_ms().saturating_sub(e.at_ms);
         if e.added {
-            if age > LIST_GIVE_UP_MS {
+            if listing_stalled(age) {
                 self.give_up(client, e, "").await;
             }
             return Ok(None);
@@ -1055,10 +1062,20 @@ impl Inner {
     }
 }
 
-/// Lidarr's refusal of something it already holds ("has already been added", "exists").
+/// Lidarr's refusal of something it already holds ("has already been added", "already exists").
 fn already_there(message: &str) -> bool {
     let m = message.to_ascii_lowercase();
-    m.contains("already") || m.contains("exists")
+    ["already been added", "already exists", "already exist"]
+        .iter()
+        .any(|p| m.contains(p))
+}
+
+/// Setup waits this long before an unmonitored album counts as the user's doing.
+const MONITOR_GRACE_MS: u64 = 30_000;
+
+/// An album Lidarr still does not list, after this long since the request, is given up on.
+fn listing_stalled(age_ms: u64) -> bool {
+    age_ms > LIST_GIVE_UP_MS
 }
 
 fn trim_slash(s: &str) -> String {
@@ -1066,7 +1083,7 @@ fn trim_slash(s: &str) -> String {
 }
 
 /// What one request looks like in Lidarr's current answers.
-fn observe(e: &Entry, albums: &[Album], queue: &model::Queue) -> Seen {
+fn observe(e: &Entry, albums: &[Album], queue: &model::Queue, now: u64) -> Seen {
     if let Some(err) = &e.error {
         return Seen::new(Stage::Failed, 0, err.clone());
     }
@@ -1083,7 +1100,11 @@ fn observe(e: &Entry, albums: &[Album], queue: &model::Queue) -> Seen {
         let (stage, pct, note) = model::queue_stage(r);
         return Seen::new(stage, pct, note);
     }
-    if e.setup && !album.monitored {
+    if e.setup
+        && !album.monitored
+        && e.setup_ms
+            .is_some_and(|t| now.saturating_sub(t) > MONITOR_GRACE_MS)
+    {
         return Seen::new(
             Stage::Failed,
             0,
@@ -1161,6 +1182,7 @@ mod tests {
             library_dir: None,
             error: None,
             finished_ms: None,
+            setup_ms: None,
             removed_ms: None,
         }
     }
@@ -1187,25 +1209,56 @@ mod tests {
         .unwrap();
         let none = model::Queue::default();
         let e = entry(Some(5), true);
-        let s = observe(&e, &[album(5, 0, 10)], &none);
+        let s = observe(&e, &[album(5, 0, 10)], &none, 2_000_000);
         assert_eq!((s.stage, s.pct), (Stage::Requested, 0));
-        let s = observe(&e, &[album(5, 0, 10)], &queue);
+        let s = observe(&e, &[album(5, 0, 10)], &queue, 2_000_000);
         assert_eq!((s.stage, s.pct), (Stage::Downloading, 75));
-        let s = observe(&e, &[album(5, 9, 10)], &none);
+        let s = observe(&e, &[album(5, 9, 10)], &none, 2_000_000);
         assert_eq!(
             s.stage,
             Stage::Requested,
             "nine of ten tracks is not imported"
         );
-        let s = observe(&e, &[album(5, 10, 10)], &queue);
+        let s = observe(&e, &[album(5, 10, 10)], &queue, 2_000_000);
         assert_eq!(s.stage, Stage::Imported);
-        let s = observe(&e, &[], &none);
+        let s = observe(&e, &[], &none, 2_000_000);
         assert_eq!(s.stage, Stage::Failed);
-        let s = observe(&entry(None, false), &[], &none);
+        let s = observe(&entry(None, false), &[], &none, 2_000_000);
         assert_eq!(
             (s.stage, s.note.as_str()),
             (Stage::Requested, "Adding to Lidarr")
         );
+    }
+
+    #[test]
+    fn only_lidarrs_own_phrases_count_as_already_there() {
+        assert!(already_there("This artist has already been added"));
+        assert!(already_there("Album already exists"));
+        assert!(!already_there(
+            "Path is already configured for another artist"
+        ));
+        assert!(!already_there("Folder does not exist"));
+        assert!(!listing_stalled(LIST_GIVE_UP_MS));
+        assert!(listing_stalled(LIST_GIVE_UP_MS + 1));
+    }
+
+    #[test]
+    fn an_unmonitored_album_fails_only_after_the_grace() {
+        let mut a = album(5, 0, 10);
+        a.monitored = false;
+        let none = model::Queue::default();
+        let mut e = entry(Some(5), true);
+        e.setup_ms = Some(1_000_000);
+        let s = observe(&e, std::slice::from_ref(&a), &none, 1_000_000 + 1000);
+        assert_eq!(s.stage, Stage::Requested);
+        let s = observe(
+            &e,
+            std::slice::from_ref(&a),
+            &none,
+            1_000_000 + MONITOR_GRACE_MS + 1,
+        );
+        assert_eq!(s.stage, Stage::Failed);
+        assert!(s.note.contains("not monitoring"));
     }
 
     #[test]

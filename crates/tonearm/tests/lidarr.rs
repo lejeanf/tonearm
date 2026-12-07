@@ -51,6 +51,8 @@ struct Mock {
     refuse_add: bool,
     /// The status answers with a web page instead of Lidarr's JSON.
     not_lidarr: bool,
+    /// A reverse proxy refuses everything with 403 (and says nothing of Lidarr).
+    forbidden: bool,
     artist_added: bool,
     artist_monitored: bool,
     new_items: String,
@@ -306,7 +308,9 @@ async fn serve_mock(mock: Arc<Mutex<Mock>>) -> SocketAddr {
                     let mut m = mock.lock().unwrap();
                     m.log
                         .push((method.clone(), target.clone(), body.clone(), key.clone()));
-                    if key != KEY {
+                    if m.forbidden {
+                        (403, "Forbidden".to_owned())
+                    } else if key != KEY {
                         (401, json!({"message": "Unauthorized"}).to_string())
                     } else {
                         m.handle(&method, &target, &body)
@@ -316,6 +320,11 @@ async fn serve_mock(mock: Arc<Mutex<Mock>>) -> SocketAddr {
                     "Location: http://198.51.100.9/elsewhere\r\n"
                 } else {
                     ""
+                };
+                let location = if status == 401 {
+                    "Server: Kestrel\r\n".to_owned()
+                } else {
+                    location.to_owned()
                 };
                 let resp = format!(
                     "HTTP/1.1 {status} X\r\n{location}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}",
@@ -1027,6 +1036,20 @@ async fn an_unreachable_lidarr_is_told_apart_from_a_wrong_key_and_a_wrong_servic
     r.mock.lock().unwrap().not_lidarr = true;
     let (_, test) = r.post("/api/lidarr/test", json!(null)).await?;
     assert_eq!(test["problem"]["reason"], "not_lidarr", "{test}");
+
+    // Lidarr's own 401 is a wrong key; a proxy's 403 is a refusal of this server.
+    r.mock.lock().unwrap().not_lidarr = false;
+    assert_eq!(
+        r.post("/api/lidarr/key", json!({"key": "wrong"})).await?.0,
+        204
+    );
+    let (_, test) = r.post("/api/lidarr/test", json!(null)).await?;
+    assert_eq!(test["problem"]["reason"], "unauthorized", "{test}");
+    assert_eq!(r.post("/api/lidarr/key", json!({"key": KEY})).await?.0, 204);
+    r.mock.lock().unwrap().forbidden = true;
+    let (_, test) = r.post("/api/lidarr/test", json!(null)).await?;
+    assert_eq!(test["problem"]["reason"], "refused", "{test}");
+    assert_eq!(test["problem"]["status"], 403, "{test}");
     Ok(())
 }
 

@@ -44,6 +44,9 @@ pub struct Entry {
     /// When the import was seen (Unix ms).
     #[serde(default)]
     pub finished_ms: Option<u64>,
+    /// When the album was monitored and searched for (Unix ms).
+    #[serde(default)]
+    pub setup_ms: Option<u64>,
     /// When the user took it off the list (Unix ms): it is no longer followed, only remembered.
     #[serde(default)]
     pub removed_ms: Option<u64>,
@@ -109,7 +112,8 @@ impl Store {
             let drop = self
                 .entries
                 .iter()
-                .rposition(|e| e.rescanned)
+                .rposition(|e| e.removed_ms.is_some())
+                .or_else(|| self.entries.iter().rposition(|e| e.rescanned))
                 .unwrap_or(self.entries.len() - 1);
             self.entries.remove(drop);
         }
@@ -151,8 +155,23 @@ mod tests {
             library_dir: None,
             error: None,
             finished_ms: None,
+            setup_ms: None,
             removed_ms: None,
         }
+    }
+
+    #[test]
+    fn removed_entries_are_evicted_first() {
+        let mut s = Store::open(None);
+        for i in 0..MAX_ENTRIES {
+            let mut e = entry(&i.to_string());
+            e.rescanned = true;
+            e.removed_ms = (i == 3).then_some(u64::MAX);
+            s.put(e);
+        }
+        s.put(entry("new"));
+        assert!(s.get("3").is_none());
+        assert!(s.get("0").is_some());
     }
 
     #[test]
