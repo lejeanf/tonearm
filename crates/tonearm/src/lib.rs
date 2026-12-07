@@ -3,6 +3,12 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod assets;
+
+/// The refs and commits a beta build was made from, stamped by `scripts/beta-deploy.sh`
+/// through `TONEARM_BETA_BUILD` at compile time. `None` for releases and ordinary builds.
+pub fn beta_build() -> Option<&'static str> {
+    option_env!("TONEARM_BETA_BUILD").filter(|s| !s.trim().is_empty())
+}
 pub mod automation;
 pub mod config;
 pub mod covers;

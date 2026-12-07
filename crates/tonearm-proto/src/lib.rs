@@ -100,6 +100,9 @@ pub struct Welcome {
     pub protocol: u32,
     /// True when an admin token is configured and this connection is paired.
     pub admin: bool,
+    /// What a beta build was made from (`scripts/beta-deploy.sh`); absent on releases.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beta: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -415,6 +418,9 @@ pub struct Health {
     /// Whether the connection to MPD is up (M1); absent when the player is not running.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mpd_connected: Option<bool>,
+    /// What a beta build was made from; absent on releases.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beta: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -651,9 +657,26 @@ mod tests {
             version: "0.0.0".into(),
             protocol: PROTOCOL_VERSION,
             admin: false,
+            beta: None,
         });
         let json = serde_json::to_string(&msg).unwrap();
         assert!(json.starts_with(r#"{"type":"welcome""#), "{json}");
+        assert!(
+            !json.contains("beta"),
+            "a release says nothing about betas: {json}"
+        );
+        assert_eq!(serde_json::from_str::<ServerMsg>(&json).unwrap(), msg);
+    }
+
+    #[test]
+    fn welcome_carries_the_beta_build() {
+        let msg = ServerMsg::Welcome(Welcome {
+            version: "0.0.0".into(),
+            protocol: PROTOCOL_VERSION,
+            admin: false,
+            beta: Some("main@abc1234 + claude/x@def5678".into()),
+        });
+        let json = serde_json::to_string(&msg).unwrap();
         assert_eq!(serde_json::from_str::<ServerMsg>(&json).unwrap(), msg);
     }
 
@@ -948,6 +971,7 @@ mod tests {
             version: "1.0.0".into(),
             uptime_s: 1,
             mpd_connected: None,
+            beta: None,
         };
         assert_eq!(
             serde_json::to_string(&h).unwrap(),

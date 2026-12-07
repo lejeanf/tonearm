@@ -485,6 +485,7 @@ async fn health(State(app): State<AppState>) -> Json<Health> {
         version: env!("CARGO_PKG_VERSION").to_owned(),
         uptime_s: app.started.elapsed().as_secs(),
         mpd_connected,
+        beta: crate::beta_build().map(str::to_owned),
     })
 }
 
