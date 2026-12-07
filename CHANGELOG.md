@@ -8,6 +8,12 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Changed
+- **Settings > Updates** is compact: the installed version and whether a newer one is out come
+  first, each release takes one line, a **Betas** chip sits on the list, and the automatic
+  check and install settings are folded into **Update settings**. The restart warning appears
+  after the first tap on **Install** or **Roll back**.
+
 ## [0.1.4] - 2026-12-07
 
 ### Added
