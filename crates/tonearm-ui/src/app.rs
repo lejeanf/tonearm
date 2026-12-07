@@ -3,6 +3,7 @@
 
 use leptos::prelude::*;
 use tonearm_proto::library::THUMB_LARGE;
+use wasm_bindgen::{JsCast, JsValue};
 use web_sys::Storage;
 
 use std::cell::Cell;
@@ -143,6 +144,35 @@ fn banner_text(live: Live, conn: Conn) -> Option<&'static str> {
     (live.ready.get() && !live.mpd_up.get()).then_some("Reconnecting to player")
 }
 
+/// An update or a rollback leaves open pages on the old interface. Once the server answers with
+/// another version and no job is running, `taRefresh` (index.html) reloads the page. The signal
+/// is true when a reload was already tried and did not bring that version.
+fn follow_server_version(conn: Conn) -> RwSignal<bool> {
+    let stale = RwSignal::new(false);
+    Effect::new(move |_| {
+        let busy = conn.update.with(|u| {
+            u.as_ref()
+                .and_then(|u| u.job.as_ref())
+                .is_some_and(|j| !j.stage.finished())
+        });
+        let connected = conn.status.get() == Status::Connected;
+        let Some(version) = conn.server_version.get() else {
+            return;
+        };
+        if version == env!("CARGO_PKG_VERSION") {
+            stale.set(false);
+        } else if connected && !busy {
+            let started = js_sys::Reflect::get(&window(), &"taRefresh".into())
+                .ok()
+                .and_then(|f| f.dyn_into::<js_sys::Function>().ok())
+                .and_then(|f| f.call1(&JsValue::NULL, &version.into()).ok())
+                .and_then(|r| r.as_bool());
+            stale.set(started != Some(true));
+        }
+    });
+    stale
+}
+
 #[component]
 pub fn App() -> impl IntoView {
     let conn = Conn::start();
@@ -159,6 +189,7 @@ pub fn App() -> impl IntoView {
         }
     });
     media::install(conn);
+    let stale = follow_server_version(conn);
     keys::install(conn);
     // The playing album's cover (lock screen and the bar's tile); none for streams.
     let album_cover = Memo::new(move |_| {
@@ -381,6 +412,19 @@ pub fn App() -> impl IntoView {
                 {move || {
                     banner_text(live, conn)
                         .map(|text| view! { <div class="np-banner" role="status">{text}</div> })
+                }}
+                {move || {
+                    stale
+                        .get()
+                        .then(|| {
+                            view! {
+                                <button class="np-banner" type="button" on:click=move |_| {
+                                    let _ = window().location().reload();
+                                }>
+                                    "New version: tap to reload"
+                                </button>
+                            }
+                        })
                 }}
             </section>
             {move || {

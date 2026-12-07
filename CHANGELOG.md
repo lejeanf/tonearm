@@ -39,6 +39,8 @@ means nothing has been released yet.
 - `[radio] directory_url` (`TONEARM_RADIO_DIRECTORY_URL`): use your own radio-browser mirror.
 
 ### Changed
+- After an install or a rollback, open pages and the installed phone app reload themselves
+  onto the new version instead of keeping the old interface until they are closed.
 - The queue page's **Save as playlist** is now **Add to playlist**: the same sheet, so the
   queue can go into an existing playlist or a new one.
 - The "Test stream" button of the station sheet, which only pretended to test, is gone.

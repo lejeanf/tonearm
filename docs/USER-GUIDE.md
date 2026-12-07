@@ -275,7 +275,9 @@ Security and About. A few worth knowing:
   asks for a second tap (**Tap again**), then shows each step: download, signature check,
   install, restart and health check. Playback pauses for a few seconds while Tonearm restarts;
   if the new version does not start correctly, the previous one is put back by itself and the
-  page says why. With the admin token on, only a paired device can install. **Update
+  page says why. After an install or a rollback every open page and installed app reloads
+  itself onto the new version (music is not interrupted; if the lock screen controls
+  disappear, tap the page once). With the admin token on, only a paired device can install. **Update
   settings**, at the bottom, holds **Check for updates automatically** (every 6 h, 12 h, day or
   week) and **Install updates automatically**, which also installs the newest stable release
   when it appears.
