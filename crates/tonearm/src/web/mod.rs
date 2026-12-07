@@ -1,6 +1,7 @@
 //! Web side: HTTP + JSON WebSocket server and the optional admin token.
 
 pub mod admin;
+mod automation_ws;
 mod body;
 pub mod cidr;
 mod covers_api;

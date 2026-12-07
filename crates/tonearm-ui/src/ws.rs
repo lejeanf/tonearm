@@ -14,12 +14,13 @@ use leptos::prelude::*;
 use tonearm_proto::library::LibraryStatus;
 use tonearm_proto::playlist::PlaylistList;
 use tonearm_proto::{
-    ClientMsg, Command, CoverSearch, CoverStatus, PROTOCOL_VERSION, RoomState, ServerMsg, Station,
-    UpdateState,
+    AutomationReply, ClientMsg, Command, CoverSearch, CoverStatus, PROTOCOL_VERSION, RoomState,
+    ServerMsg, Station, UpdateState,
 };
 use wasm_bindgen::{JsCast, closure::Closure};
 use web_sys::{CloseEvent, MessageEvent, WebSocket};
 
+use crate::auto::Autos;
 use crate::live::Live;
 use crate::perf;
 
@@ -77,6 +78,10 @@ pub struct Conn {
     pub covers: RwSignal<CoverStatus>,
     /// The latest candidates pushed for some album (the finder keeps those of its own).
     pub cover_search: RwSignal<Option<CoverSearch>>,
+    /// Devices, rules and live readings (M9).
+    pub auto: Autos,
+    /// Payloads that came just before the `Ack` of their command, by command id.
+    replies: StoredValue<HashMap<u32, AutomationReply>, LocalStorage>,
     socket: StoredValue<Option<WebSocket>, LocalStorage>,
     /// `(id, sent_at)` of the ping in flight.
     pending: StoredValue<Option<(u32, f64)>>,
@@ -110,6 +115,8 @@ impl Conn {
             library: RwSignal::new(None),
             covers: RwSignal::new(CoverStatus::default()),
             cover_search: RwSignal::new(None),
+            auto: Autos::new(),
+            replies: StoredValue::new_local(HashMap::new()),
             waiting: StoredValue::new_local(HashMap::new()),
             socket: StoredValue::new_local(None),
             pending: StoredValue::new(None),
@@ -336,6 +343,31 @@ impl Conn {
         }
     }
 
+    /// Sends an automation command: `done` gets the payload the server sent before its
+    /// `Ack` (if any), or the reason it failed.
+    pub fn send_reply(
+        self,
+        cmd: Command,
+        done: impl FnOnce(Result<Option<AutomationReply>, String>) + 'static,
+    ) {
+        let id = self.take_id();
+        let msg = ClientMsg::Command { id, cmd };
+        let sent = serde_json::to_string(&msg).is_ok_and(|text| self.send_text(&text));
+        if !sent {
+            done(Err("Not connected to the server".to_owned()));
+            return;
+        }
+        self.waiting.update_value(|w| {
+            w.insert(
+                id,
+                Box::new(move |r: Result<Option<String>, String>| {
+                    let reply = self.replies.try_update_value(|m| m.remove(&id)).flatten();
+                    done(r.map(|_| reply));
+                }),
+            );
+        });
+    }
+
     /// Fire and forget: a failure is shown in the toast.
     pub fn send_toast(self, cmd: Command) {
         // The store is looked up now: the answer arrives outside any component.
@@ -370,6 +402,18 @@ impl Conn {
             Some(ServerMsg::Playlists(p)) => self.playlists.set(p),
             Some(ServerMsg::CoverStatus(c)) => self.covers.set(c),
             Some(ServerMsg::CoverSearch(s)) => self.cover_search.set(Some(s)),
+            Some(ServerMsg::Automations(s)) => self.auto.set_state(s),
+            Some(ServerMsg::Readings(r)) => self.auto.set_readings(&r),
+            Some(ServerMsg::AutomationReply(r)) => {
+                let id = match &r {
+                    AutomationReply::Saved { id, .. }
+                    | AutomationReply::DryRun { id, .. }
+                    | AutomationReply::Tested { id, .. } => *id,
+                };
+                self.replies.update_value(|m| {
+                    m.insert(id, r);
+                });
+            }
             Some(ServerMsg::Ack(ack)) => {
                 let waiter = self
                     .waiting

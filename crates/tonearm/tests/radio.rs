@@ -25,10 +25,12 @@ async fn client(h: &Harness) -> Result<(Ws, Value), Box<dyn std::error::Error>> 
     assert_eq!(next_json(&mut ws).await?["type"], "welcome");
     let radios = next_json(&mut ws).await?;
     assert_eq!(radios["type"], "radios");
-    // The room and the settings follow; they are not what these tests are about.
+    // The room, settings, covers and automations follow; they are not what these tests are about.
     assert_eq!(next_json(&mut ws).await?["type"], "room");
     assert_eq!(next_json(&mut ws).await?["type"], "settings");
     assert_eq!(next_json(&mut ws).await?["type"], "cover_status");
+    assert_eq!(next_json(&mut ws).await?["type"], "automations");
+    assert_eq!(next_json(&mut ws).await?["type"], "readings");
     Ok((ws, radios))
 }
 

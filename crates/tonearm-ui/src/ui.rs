@@ -9,7 +9,7 @@ use web_sys::{HtmlElement, KeyboardEvent, PointerEvent};
 
 use tonearm_proto::playlist::AddSource;
 
-use crate::preview::{self, Automation, CoverState, Device};
+use crate::preview::{self, CoverState};
 use crate::route::Route;
 
 /// Lucide icon from the `index.html` sprite. The href is built at runtime on purpose:
@@ -44,8 +44,6 @@ pub struct Store {
     pub radio_q: RwSignal<String>,
     /// Settings > Advanced expanded. Not persisted: collapsed at every start.
     pub adv_open: RwSignal<bool>,
-    pub devices: RwSignal<Vec<Device>>,
-    pub automations: RwSignal<Vec<Automation>>,
     pub playlists: RwSignal<Vec<Playlist>>,
     /// The "Add to playlist" sheet (one for the whole app, opened from anywhere).
     pub add_open: RwSignal<bool>,
@@ -67,8 +65,6 @@ impl Store {
             search: RwSignal::new(String::new()),
             radio_q: RwSignal::new(String::new()),
             adv_open: RwSignal::new(false),
-            devices: RwSignal::new(preview::sample_devices()),
-            automations: RwSignal::new(preview::sample_automations()),
             playlists: RwSignal::new(
                 (0u32..)
                     .zip(preview::PLAYLIST_SEEDS)

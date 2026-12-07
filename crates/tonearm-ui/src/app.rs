@@ -82,7 +82,8 @@ fn go_back(parent: Route) {
 }
 
 /// Header text: data pages are named after what they show.
-fn page_title(store: Store, r: Route) -> String {
+fn page_title(r: Route) -> String {
+    let auto = expect_context::<Conn>().auto;
     let cat = library::lib().catalog.get();
     match r {
         Route::Artist(id) => cat
@@ -103,12 +104,13 @@ fn page_title(store: Store, r: Route) -> String {
             .playlists
             .with(|l| l.find(id).map(|p| p.name.clone()))
             .unwrap_or_else(|| "Playlist".to_owned()),
-        Route::Device(id) => store
+        Route::Device(id) => auto
             .devices
             .with(|v| v.iter().find(|d| d.id == id).map(|d| d.name.clone()))
             .unwrap_or_else(|| "Device".to_owned()),
-        Route::Automation(id) => store
-            .automations
+        Route::Automation(0) => "New automation".to_owned(),
+        Route::Automation(id) => auto
+            .rules
             .with(|v| v.iter().find(|a| a.id == id).map(|a| a.name.clone()))
             .unwrap_or_else(|| "Automation".to_owned()),
         r => r.label().to_owned(),
@@ -198,7 +200,7 @@ pub fn App() -> impl IntoView {
         }
     });
     Effect::new(move |_| {
-        document().set_title(&format!("{} · Tonearm", page_title(store, base.get())));
+        document().set_title(&format!("{} · Tonearm", page_title(base.get())));
     });
     // Same view for the three Music segments and the two Radios ones: they stay mounted.
     let key = Memo::new(move |_| match base.get() {
@@ -272,7 +274,7 @@ pub fn App() -> impl IntoView {
                             }
                         })
                 }}
-                <h1 id="page-title">{move || page_title(store, base.get())}</h1>
+                <h1 id="page-title">{move || page_title(base.get())}</h1>
                 {move || {
                     shows_sample(base.get())
                         .then(|| {
@@ -423,10 +425,17 @@ fn shows_sample(r: Route) -> bool {
         | Route::Album(_)
         | Route::Covers
         | Route::Playlists
-        | Route::Playlist(_) => false,
+        | Route::Playlist(_)
+        | Route::Device(_)
+        | Route::Automation(_) => false,
         Route::Section(s) => !matches!(
             s,
-            Section::RoomAudio | Section::Radios | Section::Updates | Section::About
+            Section::RoomAudio
+                | Section::Radios
+                | Section::Updates
+                | Section::About
+                | Section::Devices
+                | Section::Automations
         ),
         _ => true,
     }
