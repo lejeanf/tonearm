@@ -23,6 +23,7 @@ ACTION="setup"
 CTID="" IP="" GATEWAY="" DNS="" HWADDR="" BRIDGE="vmbr0" STORAGE="local-lvm"
 PUBKEY="" HOSTS="" PROXY="" HOOKSCRIPT="" COPY_FROM="" VERSION="" BINARY=""
 MUSIC_HOST_DIR="" MUSIC_UID="" MUSIC_GID="" STREAM_PORT=8000 MEMORY_MB=768
+PROD_CTID="${PROD_CTID:-}"
 
 # shellcheck source-path=SCRIPTDIR source=lib/common.sh
 source "${SCRIPT_DIR}/lib/common.sh"
@@ -56,9 +57,12 @@ Options:
   --proxy LIST        Reverse proxies to trust (trusted_proxies), comma separated.
   --hookscript ID     Proxmox hook script, e.g. local:snippets/wait-nas.sh.
   --copy-from N       Once, when the container is created (or with --copy-state): copy
-                      Tonearm's and MPD's state from container N (settings, playlists,
-                      radios, play counts, the library database). Never secrets.json or the
-                      updater's files.
+                      Tonearm's and MPD's state from container N: settings (with the
+                      cuemix-web and Lidarr addresses), radios, playlists, play counts and
+                      ratings, the library database, covers' thumbnails. Never secrets.json
+                      (API keys) or the updater's files.
+  --prod-ctid N       Production's container ID (or PROD_CTID in the environment): refuse
+                      any action on it, as a second guard next to the tonearm-beta tag.
   --copy-state        Copy the state again now (needs --copy-from); the beta's own is replaced.
   --version vX.Y.Z    Release to install when creating (default: the latest release).
   --binary PATH       A static binary to install instead of a release.
@@ -79,7 +83,7 @@ parse_args() {
       --destroy) ACTION="destroy" ;;
       --reset) ACTION="reset" ;;
       --copy-state) COPY_NOW=1 ;;
-      --ctid|--ip|--gateway|--dns|--hwaddr|--bridge|--storage|--memory|--stream-port|--music|--music-uid|--music-gid|--hosts|--proxy|--hookscript|--copy-from|--version|--binary|--pubkey)
+      --ctid|--ip|--gateway|--dns|--hwaddr|--bridge|--storage|--memory|--stream-port|--music|--music-uid|--music-gid|--hosts|--proxy|--hookscript|--copy-from|--version|--binary|--pubkey|--prod-ctid)
         [[ $# -ge 2 ]] || die "${opt} needs a value"
         case "${opt}" in
           --ctid) CTID="$2" ;; --ip) IP="$2" ;; --gateway) GATEWAY="$2" ;; --dns) DNS="$2" ;;
@@ -88,7 +92,7 @@ parse_args() {
           --music) MUSIC_HOST_DIR="$2" ;; --music-uid) MUSIC_UID="$2" ;; --music-gid) MUSIC_GID="$2" ;;
           --hosts) HOSTS="$2" ;; --proxy) PROXY="$2" ;; --hookscript) HOOKSCRIPT="$2" ;;
           --copy-from) COPY_FROM="$2" ;; --version) VERSION="$2" ;; --binary) BINARY="$2" ;;
-          --pubkey) PUBKEY="$2" ;;
+          --pubkey) PUBKEY="$2" ;; --prod-ctid) PROD_CTID="$2" ;;
         esac
         shift ;;
       *) log_err "unknown option: ${opt}"; usage >&2; exit 2 ;;
@@ -96,6 +100,8 @@ parse_args() {
     shift
   done
   [[ "${CTID}" =~ ^[1-9][0-9]{2,8}$ ]] || die "--ctid N is required (100 or more)"
+  [[ -z "${PROD_CTID}" || "${PROD_CTID}" =~ ^[1-9][0-9]{2,8}$ ]] || die "--prod-ctid must be a container ID"
+  [[ "${CTID}" != "${PROD_CTID}" ]] || die "--ctid ${CTID} is production (--prod-ctid): refusing"
   [[ "${ACTION}" == "destroy" ]] && return 0
   is_ipv4_cidr "${IP}" || die "--ip must be a fixed address with its prefix, e.g. 192.0.2.14/24"
   is_ipv4 "${GATEWAY}" || die "--gateway must be an IPv4 address"

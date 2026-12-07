@@ -16,7 +16,9 @@
 #   BETA_URL   the address printed at the end              (default http://<BETA_SSH>:8080)
 #   BETA_REPO  GitHub repository for PR numbers and main   (default lejeanf/tonearm)
 # main, PR numbers and origin/<branch> come from GitHub; another branch is taken from this
-# checkout as it is here (pushed or not), else from GitHub. CHANGELOG.md is merged by union. Builds share one cache under ~/.cache/tonearm-beta.
+# checkout as it is here (pushed or not), else from GitHub. CHANGELOG.md and app.css are
+# merged by union. A PR's code (build scripts included) runs here and as root on the beta:
+# deploy only PRs you trust. Builds share one cache under ~/.cache/tonearm-beta.
 # The beta shows what it runs: a "Beta" pill in the interface, Settings > Server, and
 # /var/lib/tonearm/beta-build.txt.
 set -euo pipefail
@@ -54,7 +56,7 @@ BETA_REPO="${BETA_REPO:-lejeanf/tonearm}"
 ssh_opts=(-o BatchMode=yes -o ConnectTimeout=10)
 
 # shellcheck disable=SC2029 # the remote commands are built here on purpose
-beta() { ssh "${ssh_opts[@]}" "${BETA_SSH}" "$@"; }
+beta() { ssh "${ssh_opts[@]}" -- "${BETA_SSH}" "$@"; }
 
 # Refuses anything that is not a beta: production never takes these builds.
 check_beta() {
@@ -73,15 +75,22 @@ status() {
 rollback() {
   check_beta
   say "rolling back to the previous build"
-  beta "bash -s" <<REMOTE
+  beta "bash -s -- $(printf '%q' "${build_file}")" <<'REMOTE' || die "rollback failed: the previous build does not answer /api/health either"
 set -e
+file="$1"
 cd /usr/local/bin
 test -f tonearm.prev || { echo "no previous build to go back to" >&2; exit 1; }
 mv tonearm tonearm.rolled-back; mv tonearm.prev tonearm; mv tonearm.rolled-back tonearm.prev
-if [ -f ${build_file}.prev ]; then
-  mv ${build_file} ${build_file}.tmp; mv ${build_file}.prev ${build_file}; mv ${build_file}.tmp ${build_file}.prev
+if [ -f "${file}.prev" ]; then
+  mv "${file}" "${file}.tmp"; mv "${file}.prev" "${file}"; mv "${file}.tmp" "${file}.prev"
 fi
 systemctl restart tonearm
+for _ in $(seq 1 30); do
+  curl -fsS -m 2 -o /dev/null http://127.0.0.1:8080/api/health 2>/dev/null && exit 0
+  sleep 1
+done
+journalctl -u tonearm -n 20 --no-pager >&2 || true
+exit 1
 REMOTE
   status
 }
@@ -187,7 +196,7 @@ build() {
 install_remote() {
   local info="$1"
   say "copying to ${BETA_SSH}"
-  scp -q "${ssh_opts[@]}" "${target_dir}/${musl}/release/tonearm" "${BETA_SSH}:/usr/local/bin/tonearm.new"
+  scp -q "${ssh_opts[@]}" -- "${target_dir}/${musl}/release/tonearm" "${BETA_SSH}:/usr/local/bin/tonearm.new"
   beta "bash -s -- $(printf '%q' "${build_file}") $(printf '%q' "${info}")" <<'REMOTE' || die "deploy failed; the beta runs the previous build again"
 set -e
 file="$1"
@@ -221,10 +230,14 @@ deploy() {
   exec 9>"${cache}/lock"
   flock -n 9 || die "another beta deploy is running"
   [[ -d "${mirror}" ]] || git init -q --bare "${mirror}"
-  # Every branch adds its own CHANGELOG lines at the same place: keep them all. Set in the
+  # Branches append to the same places of these files: keep every side's lines. Set in the
   # mirror only, never in the repository's .gitattributes.
   mkdir -p "${mirror}/info"
-  grep -qxF 'CHANGELOG.md merge=union' "${mirror}/info/attributes" 2>/dev/null     || echo 'CHANGELOG.md merge=union' >>"${mirror}/info/attributes"
+  local f
+  for f in CHANGELOG.md crates/tonearm-ui/style/app.css; do
+    grep -qxF "${f} merge=union" "${mirror}/info/attributes" 2>/dev/null \
+      || echo "${f} merge=union" >>"${mirror}/info/attributes"
+  done
   [[ "${build_only}" -eq 1 ]] || check_beta
   prepare "$@"
   say "build: ${BUILD}"

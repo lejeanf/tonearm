@@ -105,10 +105,15 @@ signed releases.
 latest release, then adds the beta-only parts. Run `--dry-run` first:
 
 ```sh
-deploy/beta-ct.sh --ctid 901 --ip 192.0.2.14/24 --gateway 192.0.2.1   --hwaddr BC:24:11:00:00:01 --pubkey 'ssh-ed25519 AAAA... deploy@laptop'   --music /srv/media/music --music-uid 1000 --music-gid 1000   --hosts tonearm-beta.example.lan --proxy 192.0.2.1   --copy-from 900 --dry-run
+deploy/beta-ct.sh --ctid 901 --ip 192.0.2.14/24 --gateway 192.0.2.1   --hwaddr BC:24:11:00:00:01 --pubkey 'ssh-ed25519 AAAA... deploy@laptop'   --music /srv/media/music --music-uid 1000 --music-gid 1000   --hosts tonearm-beta.example.lan --proxy 192.0.2.1   --copy-from 900 --prod-ctid 900 --dry-run
 ```
 
-`--help` lists every option. A second run with the same arguments changes only what differs
+`--copy-from` copies production's state once, at creation: Tonearm's settings (with the
+cuemix-web and Lidarr addresses, so the beta's room card and requests reach the real
+services), radios, playlists, play counts and ratings, the library database and the cover
+thumbnails. It never copies `secrets.json` (API keys) or the updater's files. `--prod-ctid`
+(or `PROD_CTID`) names production so the script refuses to act on it, a second guard next to
+the `tonearm-beta` tag. `--help` lists every option. A second run with the same arguments changes only what differs
 and keeps the deployed binary; `--copy-state` copies production's state again,
 `--destroy` deletes the container and `--reset` recreates it. Both refuse any container that
 is not tagged `tonearm-beta`. Settings written to `/etc/tonearm/config.toml` at creation
@@ -138,10 +143,15 @@ scripts/beta-deploy.sh --rollback      # the build before the last deploy
 scripts/beta-deploy.sh --build-only 42 # build only, deploy nothing
 ```
 
+A pull request's code, its build scripts included, runs on this machine during the build
+and as root on the beta: deploy only pull requests you trust.
+
 Every ref is merged onto the latest `main` in a throwaway worktree, in the order given, so
 several features can be reviewed together before they become one release PR. When two refs
 conflict it stops before building, names the ref and the files, and the beta keeps what it
-runs. The merge commits stay in the local mirror and are never pushed.
+runs. `CHANGELOG.md` and `crates/tonearm-ui/style/app.css`, where every branch appends,
+are merged by union (both sides' lines kept), set in the mirror's `info/attributes` only.
+The merge commits stay in the local mirror and are never pushed.
 
 The beta always shows what it runs. The server is compiled with `TONEARM_BETA_BUILD` (for
 example `main@7c5d545 + feat/a@1a2b3c4 + PR#42@5d6e7f8`), which it sends to the interface: a
