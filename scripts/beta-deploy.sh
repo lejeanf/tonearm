@@ -15,8 +15,8 @@
 #   BETA_SSH   ssh destination with key login, e.g. a ~/.ssh/config alias  (default tonearm-beta)
 #   BETA_URL   the address printed at the end              (default http://<BETA_SSH>:8080)
 #   BETA_REPO  GitHub repository for PR numbers and main   (default lejeanf/tonearm)
-# main and PR numbers come from GitHub; another branch is taken from this checkout as it is
-# here (pushed or not), else from GitHub. Builds share one cache under ~/.cache/tonearm-beta.
+# main, PR numbers and origin/<branch> come from GitHub; another branch is taken from this
+# checkout as it is here (pushed or not), else from GitHub. CHANGELOG.md is merged by union. Builds share one cache under ~/.cache/tonearm-beta.
 # The beta shows what it runs: a "Beta" pill in the interface, Settings > Server, and
 # /var/lib/tonearm/beta-build.txt.
 set -euo pipefail
@@ -98,6 +98,10 @@ resolve() {
     git -C "${mirror}" fetch -q "https://github.com/${BETA_REPO}.git" "+refs/pull/${n}/head:refs/pr/${n}" \
       || die "PR #${n} not found on ${BETA_REPO}"
     echo "$(git -C "${mirror}" rev-parse "refs/pr/${n}") PR#${n}"
+  elif [[ "${ref}" == origin/* ]]; then
+    ref="${ref#origin/}"
+    git -C "${mirror}" fetch -q "https://github.com/${BETA_REPO}.git" "+refs/heads/${ref}:refs/remote/${ref}"       || die "no branch ${ref} on ${BETA_REPO}"
+    echo "$(git -C "${mirror}" rev-parse "refs/remote/${ref}") ${ref}"
   elif [[ "${ref}" != "main" ]] && sha="$(git -C "${mirror}" rev-parse -q --verify "refs/local/${ref}^{commit}")"; then
     echo "${sha} ${ref}"
   elif git -C "${mirror}" fetch -q "https://github.com/${BETA_REPO}.git" "+refs/heads/${ref}:refs/remote/${ref}" 2>/dev/null; then
@@ -217,6 +221,10 @@ deploy() {
   exec 9>"${cache}/lock"
   flock -n 9 || die "another beta deploy is running"
   [[ -d "${mirror}" ]] || git init -q --bare "${mirror}"
+  # Every branch adds its own CHANGELOG lines at the same place: keep them all. Set in the
+  # mirror only, never in the repository's .gitattributes.
+  mkdir -p "${mirror}/info"
+  grep -qxF 'CHANGELOG.md merge=union' "${mirror}/info/attributes" 2>/dev/null     || echo 'CHANGELOG.md merge=union' >>"${mirror}/info/attributes"
   [[ "${build_only}" -eq 1 ]] || check_beta
   prepare "$@"
   say "build: ${BUILD}"
