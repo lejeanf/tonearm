@@ -108,11 +108,28 @@ build() {
   git -C "${mirror}" worktree prune
   git -C "${mirror}" worktree add -q --detach "${wt}" "${sha}"
   export CARGO_TARGET_DIR="${target_dir}"
-  say "building the interface (trunk)"
-  (cd "${wt}/crates/tonearm-ui" && trunk build --release >"${cache}/trunk.log" 2>&1) \
-    || { tail -n 30 "${cache}/trunk.log" >&2; die "trunk build failed (full log: ${cache}/trunk.log)"; }
+  # The interface only depends on these trees: when none changed, the last build of it is
+  # reused (trunk is about half of a warm build).
+  local ui_key ui_dir
+  ui_key="$(git -C "${mirror}" rev-parse "${sha}:crates/tonearm-ui" "${sha}:crates/tonearm-proto" \
+    "${sha}:Cargo.lock" "${sha}:Cargo.toml" | sha256sum | cut -c1-16)"
+  ui_dir="${cache}/ui/${ui_key}"
+  if [[ -f "${ui_dir}/index.html" ]]; then
+    say "interface unchanged since an earlier build: reusing it"
+  else
+    say "building the interface (trunk)"
+    (cd "${wt}/crates/tonearm-ui" && trunk build --release >"${cache}/trunk.log" 2>&1) \
+      || { tail -n 30 "${cache}/trunk.log" >&2; die "trunk build failed (full log: ${cache}/trunk.log)"; }
+    mkdir -p "${cache}/ui"
+    rm -rf -- "${ui_dir}.tmp"
+    cp -a "${wt}/crates/tonearm-ui/dist" "${ui_dir}.tmp"
+    mv -- "${ui_dir}.tmp" "${ui_dir}"
+    # Keep the five most recent.
+    find "${cache}/ui" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' | sort -rn | tail -n +6 \
+      | cut -d' ' -f2- | xargs -r rm -rf --
+  fi
   say "building the server (${musl})"
-  (cd "${wt}" && TONEARM_UI_DIST="${wt}/crates/tonearm-ui/dist" \
+  (cd "${wt}" && TONEARM_UI_DIST="${ui_dir}" \
     cargo build --release --locked --target "${musl}" -p tonearm >"${cache}/cargo.log" 2>&1) \
     || { tail -n 30 "${cache}/cargo.log" >&2; die "cargo build failed (full log: ${cache}/cargo.log)"; }
   file -L -- "${target_dir}/${musl}/release/tonearm" | grep -Eq 'statically linked|static-pie linked' \
