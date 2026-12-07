@@ -1,8 +1,6 @@
 // A fake Lidarr (API v1, the few calls Tonearm makes) for the Requests tests: one artist that
 // Lidarr already holds, eight albums and two singles. Nothing is ever downloaded: a requested
 // album is monitored and searched for, and stays "requested".
-//
-//   import { launchFakeLidarr } from "./fake-lidarr.mjs"  -> { url, stop, albums }
 import http from "node:http";
 
 export const ARTIST = "11111111-aaaa-4bbb-8ccc-000000000001";
