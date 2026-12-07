@@ -117,9 +117,22 @@ impl AlbumSource for LibrarySource {
             .collect()
     }
 
+    /// Every album that reads its folder image from this album's folder is looked at again:
+    /// the discs or albums that share a folder all get the new `cover.jpg`.
     fn cover_changed(&self, id: &str) {
-        if let Ok(n) = id.parse() {
+        let Ok(n) = id.parse::<u32>() else { return };
+        let index = self.0.index();
+        let Some(changed) = index.album(n) else {
             self.0.recheck_cover(n);
+            return;
+        };
+        let dir = changed.dir.as_str();
+        for a in index
+            .albums
+            .iter()
+            .filter(|a| a.id == n || a.dir == dir || a.first_dir == dir)
+        {
+            self.0.recheck_cover(a.id);
         }
     }
 

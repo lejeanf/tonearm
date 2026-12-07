@@ -93,7 +93,9 @@ pub fn under_root(root: &Path, rel: &str) -> Option<PathBuf> {
 /// A folder image in `dir`, if any (read whole, capped).
 fn folder_image(dir: &Path) -> Option<Vec<u8>> {
     let entries = std::fs::read_dir(dir).ok()?;
-    let mut found: Vec<(usize, usize, PathBuf)> = Vec::new();
+    // (name, extension, not all lowercase, path): `cover.jpg`, the name the cover finder
+    // writes, wins over an older `Cover.jpg` or `COVER.JPG` in the same folder.
+    let mut found: Vec<(usize, usize, bool, PathBuf)> = Vec::new();
     for e in entries.flatten() {
         let name = e.file_name();
         let Some(name) = name.to_str() else { continue };
@@ -108,11 +110,11 @@ fn folder_image(dir: &Path) -> Option<Vec<u8>> {
             continue;
         };
         if e.file_type().is_ok_and(|t| t.is_file()) {
-            found.push((n, x, e.path()));
+            found.push((n, x, name != lower, e.path()));
         }
     }
     found.sort();
-    for (_, _, path) in found {
+    for (_, _, _, path) in found {
         let Ok(meta) = std::fs::metadata(&path) else {
             continue;
         };
@@ -425,6 +427,9 @@ mod tests {
         assert_eq!(folder_image(&dir).as_deref(), Some(&b"front"[..]));
         std::fs::write(dir.join("Folder.jpg"), b"folder").unwrap();
         assert_eq!(folder_image(&dir).as_deref(), Some(&b"folder"[..]));
+        std::fs::write(dir.join("Cover.jpg"), b"old").unwrap();
+        assert_eq!(folder_image(&dir).as_deref(), Some(&b"old"[..]));
+        // The finder writes `cover.jpg`: it wins over `Cover.jpg` (uppercase sorts first).
         std::fs::write(dir.join("cover.jpg"), b"cover").unwrap();
         assert_eq!(folder_image(&dir).as_deref(), Some(&b"cover"[..]));
         let _ = std::fs::remove_dir_all(&dir);
