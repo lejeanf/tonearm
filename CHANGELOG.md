@@ -8,6 +8,14 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Changed
+- **Requests**, redesigned: results are grouped (Artists, Albums, Singles & EPs) and capped
+  with **Show all**, artist rows open the artist page, no letter tiles, plain stage words
+  (*Looking for a source*, *Downloading · 40 %*, *Waiting for Lidarr to import*), a clear
+  headline with **Details**, **Open in Lidarr** and **Remove from list** on requests that need
+  attention, a **Recently requested** history kept for 30 days, and the **Request albums** bar
+  no longer covers the last rows.
+
 ## [0.1.5] - 2026-12-07
 
 ### Added
