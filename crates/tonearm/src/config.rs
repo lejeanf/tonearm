@@ -29,6 +29,7 @@ pub struct Config {
     pub library: Library,
     pub room: Room,
     pub update: Update,
+    pub radio: Radio,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -179,6 +180,15 @@ impl Default for Update {
     }
 }
 
+/// Radios.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Radio {
+    /// A radio-browser mirror of your own (`http://host[:port]`), used instead of the public
+    /// servers. Empty: the public servers. The only address that may be on the local network.
+    pub directory_url: String,
+}
+
 /// A loaded configuration and where it came from.
 #[derive(Debug)]
 pub struct Loaded {
@@ -311,6 +321,9 @@ impl Config {
         }
         if let Some(v) = get("TONEARM_UPDATE_API_URL") {
             self.update.api_url = v.trim().to_owned();
+        }
+        if let Some(v) = get("TONEARM_RADIO_DIRECTORY_URL") {
+            self.radio.directory_url = v.trim().to_owned();
         }
         if let Some(v) = get("TONEARM_LOG_LEVEL") {
             self.log.level = v.trim().to_owned();
