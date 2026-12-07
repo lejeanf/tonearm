@@ -3,9 +3,10 @@
 Every working copy runs its own throwaway Tonearm: a server, a private MPD and a small sample
 library, all under your home directory. Nothing is shared, so several branches, worktrees or
 Claude sessions can run side by side without overwriting each other's binary. Test here first.
-The Proxmox test container ([DEPLOYMENT.md](DEPLOYMENT.md)) is for what only real hardware or
-the real installation can show: the sound card, the real music share, the Shelly plug, the
-installer, and release candidates.
+The [beta container](#beta-environment) is where a branch meets the real library on the
+real network before it is merged. Production ([DEPLOYMENT.md](DEPLOYMENT.md)) is for what only
+real hardware or the real installation can show: the sound card, the Shelly plug, the
+installer, and releases.
 
 ## Requirements
 
@@ -82,6 +83,73 @@ It asks MusicBrainz, Deezer and iTunes at the finder's pace (about 5 seconds an 
 fetches each source's best picture to check its size. `--every K` takes one album in K,
 `--limit N` stops after N. The summary (the share each source finds, and the finder's first
 pick) goes to stderr; the CSV has one line per album.
+
+## Beta environment
+
+A second Tonearm container next to production, where any branch or pull request can be tried
+on the real library, from any device at home, without touching production. It is not a
+release channel: betas are unsigned local builds, pushed over SSH, and production stays on
+signed releases.
+
+| | Production | Beta |
+| --- | --- | --- |
+| Binary | signed releases, through the updater | any branch, PR or commit, through `scripts/beta-deploy.sh` (updater off) |
+| Sound | the sound card | MPD streams MP3 320k over HTTP: `http://<beta>:8000/` (a browser, a phone, VLC) |
+| Music share | read-write | **read-only** (`ro=1`): covers and downloads cannot be written |
+| State | its own | its own; optionally copied once from production (never `secrets.json`) |
+| SSH | none needed | root, **one key only**, no password |
+
+### Create it (once, on the Proxmox host)
+
+`deploy/beta-ct.sh` drives `deploy/proxmox-setup.sh` with its own settings and installs the
+latest release, then adds the beta-only parts. Run `--dry-run` first:
+
+```sh
+deploy/beta-ct.sh --ctid 901 --ip 192.0.2.14/24 --gateway 192.0.2.1   --hwaddr BC:24:11:00:00:01 --pubkey 'ssh-ed25519 AAAA... deploy@laptop'   --music /srv/media/music --music-uid 1000 --music-gid 1000   --hosts tonearm-beta.example.lan --proxy 192.0.2.1   --copy-from 900 --dry-run
+```
+
+`--help` lists every option. A second run with the same arguments changes only what differs
+and keeps the deployed binary; `--copy-state` copies production's state again,
+`--destroy` deletes the container and `--reset` recreates it. Both refuse any container that
+is not tagged `tonearm-beta`. Settings written to `/etc/tonearm/config.toml` at creation
+(`--hosts`, `--proxy`) are not rewritten by a later run.
+
+The key is for deploying only: a dedicated key with no passphrase, generated on the build
+machine (`ssh-keygen -t ed25519 -N '' -f ~/.ssh/tonearm_beta_ed25519`), and a host entry
+that uses it:
+
+```text
+Host tonearm-beta
+  HostName 192.0.2.14
+  User root
+  IdentityFile ~/.ssh/tonearm_beta_ed25519
+  IdentitiesOnly yes
+```
+
+### Deploy to it
+
+```sh
+scripts/beta-deploy.sh                 # main, from GitHub
+scripts/beta-deploy.sh feat/playlists  # a branch of this checkout, as it is here
+scripts/beta-deploy.sh 42              # pull request #42
+scripts/beta-deploy.sh --status        # what runs there now
+scripts/beta-deploy.sh --rollback      # the binary before the last deploy
+scripts/beta-deploy.sh --build-only 42 # build only, deploy nothing
+```
+
+It builds the commit the way a release is built (`trunk build --release`, then the static
+`x86_64-unknown-linux-musl` server with the interface embedded) in a temporary worktree of a
+mirror under `~/.cache/tonearm-beta`, with one cargo target directory for every build. It then
+copies the binary to the beta, keeps the running one as `tonearm.prev`, restarts the service
+and checks `/api/health`. If the new build does not answer within 30 s, the previous one is
+put back. At the end it prints the version, the commit and the URL. It refuses a machine
+without `/etc/tonearm/beta`, so it cannot reach production by mistake. Only the binary
+changes: a branch that changes the installer (`deploy/`) needs `beta-ct.sh` run again from
+that branch.
+
+Settings go in `~/.config/tonearm-beta.env`: `BETA_SSH` (default `tonearm-beta`, the host
+entry above), `BETA_URL` (the address printed at the end), `BETA_REPO` (default
+`lejeanf/tonearm`).
 
 ## Tests
 

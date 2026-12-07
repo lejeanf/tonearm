@@ -8,6 +8,21 @@ PR. Merging it into `main` tags the release and builds it. The maintainer then a
 > `deploy/minisign.pub` is a placeholder. The real-release steps are written down here so
 > that the first one is not the first test of them.
 
+## From a branch to a release
+
+1. **Work** on a branch, open its PR.
+2. **Deploy it to the beta**: `scripts/beta-deploy.sh <PR number>` ([DEVELOPMENT.md](DEVELOPMENT.md),
+   "Beta environment"). It prints the URL, the version and the commit.
+3. **The maintainer tests it there** and says so on the PR. A fix means a new commit and a
+   new deploy.
+4. **Merge** once CI is green and the beta test passed. Branches are `main` plus the PR
+   branches; there is no beta branch.
+5. **Publish**: when enough is merged, the steps below make a release from `main`. Production
+   gets it through its updater.
+
+Betas are unsigned local builds and never go through the update channel; the release key and
+the `release` approval are only used below.
+
 ## Steps
 
 1. **Bump the version** on a branch:
