@@ -7,6 +7,8 @@ use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{HtmlElement, KeyboardEvent, PointerEvent};
 
+use tonearm_proto::playlist::AddSource;
+
 use crate::preview::{self, CoverState};
 use crate::route::Route;
 
@@ -19,14 +21,22 @@ pub fn Ic(n: &'static str) -> impl IntoView {
     view! { <svg class="ic" aria-hidden="true"><use_ href=href></use_></svg> }
 }
 
+/// What the "Add to playlist" sheet adds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AddTarget {
+    /// Shown under the sheet title ("Abbey Road").
+    pub label: String,
+    pub add: AddSource,
+}
+
+/// A sample playlist the automations preview names until M9 uses the real ones.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Playlist {
     pub id: u32,
     pub name: String,
-    pub items: Vec<(u32, u8)>,
 }
 
-/// State that outlives a page: search text, local playlists, request flags, the toast.
+/// State that outlives a page: search text, sample automations, request flags, the toast.
 #[derive(Clone, Copy)]
 pub struct Store {
     /// The one Music search field; its meaning follows the segment.
@@ -35,6 +45,9 @@ pub struct Store {
     /// Settings > Advanced expanded. Not persisted: collapsed at every start.
     pub adv_open: RwSignal<bool>,
     pub playlists: RwSignal<Vec<Playlist>>,
+    /// The "Add to playlist" sheet (one for the whole app, opened from anywhere).
+    pub add_open: RwSignal<bool>,
+    pub add_target: RwSignal<Option<AddTarget>>,
     /// Bit `i` set = catalogue entry `i` was requested.
     pub requested: RwSignal<u32>,
     /// Albums requested one by one from the album picker, shown in "In progress".
@@ -48,20 +61,21 @@ pub struct Store {
 
 impl Store {
     pub fn new() -> Self {
-        let playlists = preview::playlist_seeds()
-            .into_iter()
-            .enumerate()
-            .map(|(i, (name, items))| Playlist {
-                id: i as u32,
-                name: name.to_owned(),
-                items,
-            })
-            .collect();
         Store {
             search: RwSignal::new(String::new()),
             radio_q: RwSignal::new(String::new()),
             adv_open: RwSignal::new(false),
-            playlists: RwSignal::new(playlists),
+            playlists: RwSignal::new(
+                (0u32..)
+                    .zip(preview::PLAYLIST_SEEDS)
+                    .map(|(id, name)| Playlist {
+                        id,
+                        name: name.to_owned(),
+                    })
+                    .collect(),
+            ),
+            add_open: RwSignal::new(false),
+            add_target: RwSignal::new(None),
             requested: RwSignal::new(0),
             jobs: RwSignal::new(Vec::new()),
             root: RwSignal::new("/srv/music".to_owned()),
@@ -110,9 +124,10 @@ impl Store {
         );
     }
 
-    pub fn playlist(&self, id: u32) -> Option<Playlist> {
-        self.playlists
-            .with(|v| v.iter().find(|p| p.id == id).cloned())
+    /// Open the "Add to playlist" sheet for `target`.
+    pub fn add_to_playlist(&self, target: AddTarget) {
+        self.add_target.set(Some(target));
+        self.add_open.set(true);
     }
 }
 

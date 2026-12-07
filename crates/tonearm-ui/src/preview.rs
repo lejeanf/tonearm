@@ -2,12 +2,6 @@
 //! from small word lists so it costs few bytes; M2 replaces it with real library queries
 //! behind the same shapes, and the "Preview" pill in the top bar goes away with it.
 
-use std::sync::OnceLock;
-
-pub struct Artist {
-    pub name: &'static str,
-}
-
 /// What the cover finder works on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CoverState {
@@ -26,127 +20,8 @@ impl CoverState {
     }
 }
 
-pub struct Album {
-    pub id: u32,
-    pub artist: u32,
-    pub title: String,
-}
-
-pub struct Library {
-    pub artists: Vec<Artist>,
-    pub albums: Vec<Album>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Track {
-    pub no: u8,
-    pub title: String,
-    pub secs: u16,
-}
-
-const ARTISTS: [&str; 40] = [
-    "Aurelia Vance",
-    "Amber Hollow",
-    "Bellwether",
-    "Blue Cairn",
-    "Cedar & Salt",
-    "Corvid Park",
-    "Dorothea Lane",
-    "Drift Meridian",
-    "Elm Station",
-    "Ember Quartet",
-    "Fable Harbour",
-    "Fenwick Trio",
-    "Gilded Moth",
-    "Grey Lantern",
-    "Halcyon Row",
-    "Hollis Marsh",
-    "Isla Brandt",
-    "Ivory Tide",
-    "Juniper Wells",
-    "Jory & the Kites",
-    "Kestrel Hill",
-    "Kiln Orchestra",
-    "Lumen Park",
-    "Lowtide",
-    "Marlowe Finch",
-    "Moss Cathedral",
-    "Nine Orchard",
-    "Nova Pell",
-    "Orla Keene",
-    "Osier",
-    "Pale Meridian",
-    "Pinewood Set",
-    "Quill & Anchor",
-    "Rowan Fields",
-    "Saffron Day",
-    "Thistle Hart",
-    "Umber Choir",
-    "Vesper Lane",
-    "Wren Atlas",
-    "3 Fathoms",
-];
-
-const ADJ: [&str; 12] = [
-    "Quiet", "Golden", "Paper", "Northern", "Slow", "Glass", "Hollow", "Evening", "Salt",
-    "Distant", "Velvet", "Winter",
-];
-const NOUN: [&str; 12] = [
-    "Harbour", "Orchard", "Signals", "Weather", "Rooms", "Meadow", "Lantern", "Letters", "Tides",
-    "Gardens", "Atlas", "Hours",
-];
-pub fn library() -> &'static Library {
-    static LIB: OnceLock<Library> = OnceLock::new();
-    LIB.get_or_init(|| {
-        let mut albums = Vec::new();
-        for (i, _) in ARTISTS.iter().enumerate() {
-            for j in 0..1 + (i * 7) % 5 {
-                let k = albums.len();
-                albums.push(Album {
-                    id: k as u32,
-                    artist: i as u32,
-                    title: format!("{} {}", ADJ[(k * 7 + j * 3) % 12], NOUN[(k * 5 + i) % 12]),
-                });
-            }
-        }
-        let artists = ARTISTS.iter().map(|name| Artist { name }).collect();
-        Library { artists, albums }
-    })
-}
-
-impl Library {
-    pub fn artist(&self, id: u32) -> Option<&Artist> {
-        self.artists.get(id as usize)
-    }
-
-    pub fn album(&self, id: u32) -> Option<&Album> {
-        self.albums.get(id as usize)
-    }
-
-    pub fn artist_name(&self, id: u32) -> &'static str {
-        self.artist(id).map_or("Unknown", |a| a.name)
-    }
-}
-
-pub fn track(album: &Album, no: u8) -> Track {
-    let a = album.id as usize;
-    let n = no as usize;
-    Track {
-        no,
-        title: format!("{} {}", ADJ[(a * 3 + n * 7) % 12], NOUN[(a + n * 5) % 12]),
-        secs: 150 + ((a * 37 + n * 53) % 210) as u16,
-    }
-}
-
-/// "1 h 12 min" / "42 min".
-pub fn fmt_total(secs: u32) -> String {
-    let m = (secs + 30) / 60;
-    if m >= 60 {
-        format!("{} h {:02} min", m / 60, m % 60)
-    } else {
-        format!("{m} min")
-    }
-}
+/// Names of the sample playlists the automations preview offers.
+pub const PLAYLIST_SEEDS: [&str; 4] = ["Morning", "Dinner", "Long drive", "Focus"];
 
 /// Two initials for avatars and cover placeholders.
 pub fn initials(name: &str) -> String {
@@ -163,35 +38,6 @@ pub fn hue(name: &str) -> u32 {
     name.bytes()
         .fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)))
         % 360
-}
-
-/// (name, (album, track) pairs) for the starting playlists.
-pub fn playlist_seeds() -> Vec<(&'static str, Vec<(u32, u8)>)> {
-    [
-        ("Morning", 12, 3),
-        ("Dinner", 18, 7),
-        ("Long drive", 25, 11),
-        ("Focus", 9, 5),
-    ]
-    .into_iter()
-    .map(|(name, n, step)| {
-        let items = (0..n)
-            .map(|i| {
-                let al = (i * step + n) % library().albums.len();
-                (al as u32, 1 + (i % 6) as u8)
-            })
-            .collect();
-        (name, items)
-    })
-    .collect()
-}
-
-pub fn playlist_secs(items: &[(u32, u8)]) -> u32 {
-    let lib = library();
-    items
-        .iter()
-        .filter_map(|&(al, n)| lib.album(al).map(|a| u32::from(track(a, n).secs)))
-        .sum()
 }
 
 /// Lidarr search results: (name, "Artist" | "Album", year).
@@ -420,42 +266,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sample_library_has_the_advertised_shape() {
-        let lib = library();
-        assert_eq!(lib.artists.len(), 40);
-        assert_eq!(lib.albums.len(), 120);
-        // Ids are indices, which `artist()` / `album()` rely on.
-        assert!(
-            lib.albums
-                .iter()
-                .enumerate()
-                .all(|(i, a)| a.id as usize == i)
-        );
-    }
-
-    #[test]
     fn initials_and_hues() {
         assert_eq!(initials("Blue Cairn"), "BC");
         assert_eq!(initials("Cedar & Salt"), "CS");
         assert_eq!(initials("Osier"), "O");
         assert_eq!(hue("Blue Cairn"), hue("Blue Cairn"));
-    }
-
-    #[test]
-    fn durations_are_formatted() {
-        assert_eq!(fmt_total(72 * 60), "1 h 12 min");
-        assert_eq!(fmt_total(42 * 60 + 20), "42 min");
-    }
-
-    #[test]
-    fn playlists_have_tracks_that_exist() {
-        let lib = library();
-        for (_, items) in playlist_seeds() {
-            assert!(playlist_secs(&items) > 0);
-            for (al, n) in items {
-                assert!(lib.album(al).is_some() && (1..=6).contains(&n));
-            }
-        }
     }
 
     #[test]

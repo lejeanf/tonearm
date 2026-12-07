@@ -266,6 +266,15 @@ struct Entry {
     version: u32,
 }
 
+/// A stored playlist: its entries are paths, whether or not the library has them.
+#[derive(Debug, Clone)]
+struct StoredPl {
+    name: String,
+    uris: Vec<String>,
+    /// The playlist's `pl_clock` value when it last changed.
+    stamp: u32,
+}
+
 #[derive(Debug)]
 struct Model {
     library: Vec<FakeSong>,
@@ -283,7 +292,9 @@ struct Model {
     single: &'static str,
     xfade: u32,
     password: Option<String>,
-    playlists: Vec<(String, Vec<String>)>,
+    playlists: Vec<StoredPl>,
+    /// Ticks once per playlist change: the fake's clock for `Last-Modified`.
+    pl_clock: u32,
     error: Option<String>,
     /// Every command line received, for assertions.
     seen: Vec<String>,
@@ -308,15 +319,6 @@ impl Model {
             .get(pos)
             .and_then(|e| self.library.get(e.song))
             .map_or(0, |s| s.duration_ms)
-    }
-
-    /// The stored playlist named by the first argument.
-    fn stored(&self, name: Option<&String>) -> Result<usize, Failure> {
-        let n = name.ok_or((2, "Name expected".to_owned()))?;
-        self.playlists
-            .iter()
-            .position(|(p, _)| p == n)
-            .ok_or((50, "No such playlist".to_owned()))
     }
 
     fn bump(&mut self) -> u32 {
@@ -414,6 +416,55 @@ impl Model {
             self.current = Some(c + 1);
         }
         id
+    }
+
+    fn pl_find(&self, name: &str) -> Result<usize, Failure> {
+        self.playlists
+            .iter()
+            .position(|p| p.name == name)
+            .ok_or((50, "No such playlist".to_owned()))
+    }
+
+    /// Mark playlist `i` as changed now.
+    fn pl_touch(&mut self, i: usize) {
+        self.pl_clock += 1;
+        let stamp = self.pl_clock;
+        if let Some(p) = self.playlists.get_mut(i) {
+            p.stamp = stamp;
+        }
+    }
+
+    /// `Last-Modified` of a playlist: a made-up clock, one second per change.
+    fn pl_modified(stamp: u32) -> String {
+        format!(
+            "2021-01-01T{:02}:{:02}:{:02}Z",
+            (stamp / 3600) % 24,
+            (stamp / 60) % 60,
+            stamp % 60
+        )
+    }
+
+    /// The library song of a path; a stream address becomes one (as `add` does).
+    fn song_for(&mut self, uri: &str) -> Option<usize> {
+        if let Some(i) = self.library.iter().position(|s| s.uri == uri) {
+            return Some(i);
+        }
+        if uri.contains("://") {
+            self.library.push(FakeSong::new(uri, "", "", "", 0));
+            return Some(self.library.len() - 1);
+        }
+        None
+    }
+
+    /// A playlist entry as `listplaylistinfo` prints it: tags when the library has the file,
+    /// the bare path when it does not (a missing file).
+    fn pl_entry_lines(&self, uri: &str, out: &mut String) {
+        match self.library.iter().find(|s| s.uri == uri) {
+            Some(s) if !uri.contains("://") => s.db_lines(out),
+            _ => {
+                let _ = writeln!(out, "file: {uri}");
+            }
+        }
     }
 
     fn move_entry(&mut self, from: usize, to: usize) {
@@ -536,6 +587,7 @@ impl FakeMpd {
                 xfade: 0,
                 password: None,
                 playlists: Vec::new(),
+                pl_clock: 0,
                 error: None,
                 seen: Vec::new(),
                 db_update: 1_600_000_000,
@@ -591,13 +643,28 @@ impl FakeMpd {
     }
 
     pub fn saved_playlists(&self) -> Vec<(String, Vec<String>)> {
-        self.lock().playlists.clone()
+        self.lock()
+            .playlists
+            .iter()
+            .map(|p| (p.name.clone(), p.uris.clone()))
+            .collect()
     }
 
-    /// Start with these stored playlists (as files copied into MPD's playlist folder would).
-    pub fn with_playlists(self, lists: Vec<(String, Vec<String>)>) -> Self {
-        self.lock().playlists = lists;
-        self
+    /// Put a stored playlist in place (as a file copied into MPD's playlist folder would):
+    /// its entries may name files the library does not have. `stored_playlist` changes.
+    pub fn add_stored_playlist(&self, name: &str, uris: &[&str]) {
+        {
+            let mut m = self.lock();
+            m.pl_clock += 1;
+            let stamp = m.pl_clock;
+            m.playlists.retain(|p| p.name != name);
+            m.playlists.push(StoredPl {
+                name: name.to_owned(),
+                uris: uris.iter().map(|u| (*u).to_owned()).collect(),
+                stamp,
+            });
+        }
+        self.emit(&["stored_playlist"]);
     }
 
     /// Make playback report an error (as when the sound card cannot be opened).
@@ -995,6 +1062,15 @@ impl FakeMpd {
                     m.song_lines(c, &mut out);
                 }
             }
+            "playlistid" => {
+                let id = num(0)?;
+                let p = m
+                    .queue
+                    .iter()
+                    .position(|e| e.id as usize == id)
+                    .ok_or((50, "No such song".to_owned()))?;
+                m.song_lines(p, &mut out);
+            }
             "playlistinfo" => {
                 let (from, to) = match args.first() {
                     None => (0, m.queue.len()),
@@ -1219,83 +1295,9 @@ impl FakeMpd {
                 m.xfade = u32::try_from(num(0)?).map_err(|_| (2, "too large".to_owned()))?;
                 events.push("options");
             }
-            "listplaylists" => {
-                for (n, _) in &m.playlists {
-                    let _ = writeln!(out, "playlist: {n}");
-                    let _ = writeln!(out, "Last-Modified: 2026-01-01T00:00:00Z");
-                }
-            }
-            "listplaylist" | "playlistlength" => {
-                let i = m.stored(args.first())?;
-                let uris = m.playlists[i].1.clone();
-                if name == "listplaylist" {
-                    for u in &uris {
-                        let _ = writeln!(out, "file: {u}");
-                    }
-                } else {
-                    let secs: u32 = uris
-                        .iter()
-                        .filter_map(|u| m.library.iter().find(|s| s.uri == *u))
-                        .map(|s| s.duration_ms / 1000)
-                        .sum();
-                    let _ = writeln!(out, "songs: {}", uris.len());
-                    let _ = writeln!(out, "playtime: {secs}");
-                }
-            }
-            "load" => {
-                let i = m.stored(args.first())?;
-                let uris = m.playlists[i].1.clone();
-                let (from, to) = match args.get(1) {
-                    Some(r) => parse_range(r, uris.len())?,
-                    None => (0, uris.len()),
-                };
-                let at: Option<usize> = match args.get(2).map(String::as_str) {
-                    Some(p) if p.starts_with('+') => {
-                        let cur = m.current.ok_or((2, "No current song".to_owned()))?;
-                        let n: usize = p[1..]
-                            .parse()
-                            .map_err(|_| (2, "Integer expected".to_owned()))?;
-                        Some(cur + 1 + n)
-                    }
-                    Some(_) => Some(num(2)?),
-                    None => None,
-                };
-                for (k, u) in uris[from..to.min(uris.len())].iter().enumerate() {
-                    let song = match m.library.iter().position(|s| s.uri == *u) {
-                        Some(j) => j,
-                        None if u.contains("://") => {
-                            m.library.push(FakeSong::new(u, "", "", "", 0));
-                            m.library.len() - 1
-                        }
-                        // MPD skips what it cannot find.
-                        None => continue,
-                    };
-                    m.add(song, at.map(|a| a + k));
-                }
-                events.push("playlist");
-            }
-            "shuffle" => {
-                let n = m.queue.len();
-                if n > 1 {
-                    let mut order: Vec<usize> = (0..n).collect();
-                    crate::library::play::shuffle(&mut order, u64::from(m.version) + 1);
-                    let old = std::mem::take(&mut m.queue);
-                    let mut slots: Vec<Option<Entry>> = old.into_iter().map(Some).collect();
-                    let cur_id = m.current.and_then(|c| slots[c].as_ref().map(|e| e.id));
-                    let v = m.bump();
-                    for j in order {
-                        if let Some(mut e) = slots[j].take() {
-                            e.version = v;
-                            m.queue.push(e);
-                        }
-                    }
-                    m.current = cur_id.and_then(|id| m.queue.iter().position(|e| e.id == id));
-                }
-                events.push("playlist");
-            }
             "save" => {
                 let n = args.first().ok_or((2, "Name expected".to_owned()))?.clone();
-                if m.playlists.iter().any(|(p, _)| *p == n) {
+                if m.playlists.iter().any(|p| p.name == n) {
                     return Err((56, "Playlist already exists".into()));
                 }
                 let uris: Vec<String> = m
@@ -1303,8 +1305,114 @@ impl FakeMpd {
                     .iter()
                     .filter_map(|e| m.library.get(e.song).map(|s| s.uri.clone()))
                     .collect();
-                m.playlists.push((n, uris));
+                m.playlists.push(StoredPl {
+                    name: n,
+                    uris,
+                    stamp: 0,
+                });
+                let i = m.playlists.len() - 1;
+                m.pl_touch(i);
                 events.push("stored_playlist");
+            }
+            "listplaylists" => {
+                for p in &m.playlists {
+                    let _ = writeln!(out, "playlist: {}", p.name);
+                    let _ = writeln!(out, "Last-Modified: {}", Model::pl_modified(p.stamp));
+                }
+            }
+            "listplaylist" | "listplaylistinfo" => {
+                let i = m.pl_find(args.first().map_or("", String::as_str))?;
+                for u in &m.playlists[i].uris {
+                    if name == "listplaylist" {
+                        let _ = writeln!(out, "file: {u}");
+                    } else {
+                        m.pl_entry_lines(u, &mut out);
+                    }
+                }
+            }
+            "playlistadd" => {
+                let n = args.first().map_or("", String::as_str);
+                let uri = args.get(1).ok_or((2, "URI expected".to_owned()))?.clone();
+                // A file must be in the database; a stream is taken as it is.
+                if !uri.contains("://") && !m.library.iter().any(|s| s.uri == uri) {
+                    return Err((50, "No such song".into()));
+                }
+                let i = match m.pl_find(n) {
+                    Ok(i) => i,
+                    // MPD makes the playlist when it does not exist.
+                    Err(_) => {
+                        m.playlists.push(StoredPl {
+                            name: n.to_owned(),
+                            uris: Vec::new(),
+                            stamp: 0,
+                        });
+                        m.playlists.len() - 1
+                    }
+                };
+                let len = m.playlists[i].uris.len();
+                let pos = match args.get(2) {
+                    Some(_) => num(2)?,
+                    None => len,
+                };
+                if pos > len {
+                    return Err((2, "Bad position".into()));
+                }
+                m.playlists[i].uris.insert(pos, uri);
+                m.pl_touch(i);
+                events.push("stored_playlist");
+            }
+            "playlistdelete" => {
+                let i = m.pl_find(args.first().map_or("", String::as_str))?;
+                let pos = num(1)?;
+                if pos >= m.playlists[i].uris.len() {
+                    return Err((2, "Bad song index".into()));
+                }
+                m.playlists[i].uris.remove(pos);
+                m.pl_touch(i);
+                events.push("stored_playlist");
+            }
+            "playlistmove" => {
+                let i = m.pl_find(args.first().map_or("", String::as_str))?;
+                let (from, to) = (num(1)?, num(2)?);
+                let len = m.playlists[i].uris.len();
+                if from >= len || to >= len {
+                    return Err((2, "Bad song index".into()));
+                }
+                let u = m.playlists[i].uris.remove(from);
+                m.playlists[i].uris.insert(to, u);
+                m.pl_touch(i);
+                events.push("stored_playlist");
+            }
+            "playlistclear" => {
+                let i = m.pl_find(args.first().map_or("", String::as_str))?;
+                m.playlists[i].uris.clear();
+                m.pl_touch(i);
+                events.push("stored_playlist");
+            }
+            "rename" => {
+                let i = m.pl_find(args.first().map_or("", String::as_str))?;
+                let to = args.get(1).ok_or((2, "Name expected".to_owned()))?.clone();
+                if m.playlists.iter().any(|p| p.name == to) {
+                    return Err((56, "Playlist already exists".into()));
+                }
+                m.playlists[i].name = to;
+                m.pl_touch(i);
+                events.push("stored_playlist");
+            }
+            "rm" => {
+                let i = m.pl_find(args.first().map_or("", String::as_str))?;
+                m.playlists.remove(i);
+                events.push("stored_playlist");
+            }
+            "load" => {
+                let i = m.pl_find(args.first().map_or("", String::as_str))?;
+                let uris = m.playlists[i].uris.clone();
+                // Like MPD, one file it does not have stops the load (earlier ones stay).
+                for u in uris {
+                    let song = m.song_for(&u).ok_or((50, "No such song".to_owned()))?;
+                    m.add(song, None);
+                    events.push("playlist");
+                }
             }
             _ => return Err((5, format!("unknown command \"{name}\""))),
         }

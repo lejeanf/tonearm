@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use leptos::prelude::*;
 use tonearm_proto::library::LibraryStatus;
+use tonearm_proto::playlist::PlaylistList;
 use tonearm_proto::{
     AutomationReply, ClientMsg, Command, CoverSearch, CoverStatus, PROTOCOL_VERSION, RoomState,
     ServerMsg, Station, UpdateState,
@@ -65,6 +66,8 @@ pub struct Conn {
     pub room: RwSignal<RoomState>,
     /// The radio favourites as the server last sent them; `None` until the first list.
     pub radios: RwSignal<Option<Vec<Station>>>,
+    /// The stored playlists as the server last sent them (`loaded` is false until the first).
+    pub playlists: RwSignal<PlaylistList>,
     /// The settings in force, key to value.
     pub settings: RwSignal<BTreeMap<String, String>>,
     /// The updater (releases, the install in progress); `None` until the server sends it.
@@ -93,7 +96,7 @@ pub struct Conn {
 }
 
 /// What to do with a command's outcome: `Err` carries the text for the user.
-type AckFn = Box<dyn FnOnce(Result<(), String>)>;
+type AckFn = Box<dyn FnOnce(Result<Option<String>, String>)>;
 
 impl Conn {
     fn new() -> Self {
@@ -106,6 +109,7 @@ impl Conn {
             refused: RwSignal::new(None),
             room: RwSignal::new(RoomState::default()),
             radios: RwSignal::new(None),
+            playlists: RwSignal::new(PlaylistList::default()),
             settings: RwSignal::new(BTreeMap::new()),
             update: RwSignal::new(None),
             library: RwSignal::new(None),
@@ -195,7 +199,7 @@ impl Conn {
         let sent = serde_json::to_string(&msg)
             .ok()
             .is_some_and(|t| self.send_text(&t));
-        let outcome = move |result: Result<(), String>| {
+        let outcome = move |result: Result<Option<String>, String>| {
             if result.is_err() {
                 // What a tap guessed may be wrong: take the server's word for it.
                 self.hello();
@@ -203,7 +207,7 @@ impl Conn {
             match (done, result) {
                 (Some(cb), result) => cb.run(result.err()),
                 (None, Err(e)) => self.refused.set(Some(e)),
-                (None, Ok(())) => {}
+                (None, Ok(_)) => {}
             }
         };
         if !sent {
@@ -239,10 +243,10 @@ impl Conn {
         self.waiting.update_value(|w| {
             w.insert(
                 id,
-                Box::new(move |result: Result<(), String>| {
+                Box::new(move |result: Result<Option<String>, String>| {
                     heard.set(true);
                     match result {
-                        Ok(()) => {}
+                        Ok(_) => {}
                         // The socket closed before the answer: try again on the next one.
                         Err(e) if e == LOST => self.queue(again),
                         Err(e) => {
@@ -318,6 +322,15 @@ impl Conn {
 
     /// Sends a room or settings command; `done` gets the server's real outcome (or why it could not be sent).
     pub fn send(self, cmd: Command, done: impl FnOnce(Result<(), String>) + 'static) {
+        self.send_note(cmd, move |r| done(r.map(|_| ())));
+    }
+
+    /// Like [`Conn::send`], with the note a success may carry ("Added 9 tracks").
+    pub fn send_note(
+        self,
+        cmd: Command,
+        done: impl FnOnce(Result<Option<String>, String>) + 'static,
+    ) {
         let id = self.take_id();
         let msg = ClientMsg::Command { id, cmd };
         let sent = serde_json::to_string(&msg).is_ok_and(|text| self.send_text(&text));
@@ -347,9 +360,9 @@ impl Conn {
         self.waiting.update_value(|w| {
             w.insert(
                 id,
-                Box::new(move |r: Result<(), String>| {
+                Box::new(move |r: Result<Option<String>, String>| {
                     let reply = self.replies.try_update_value(|m| m.remove(&id)).flatten();
-                    done(r.map(|()| reply));
+                    done(r.map(|_| reply));
                 }),
             );
         });
@@ -386,6 +399,7 @@ impl Conn {
             Some(ServerMsg::Settings(s)) => self.settings.set(s.values),
             Some(ServerMsg::Update(u)) => self.update.set(Some(u)),
             Some(ServerMsg::Library(l)) => self.library.set(Some(l)),
+            Some(ServerMsg::Playlists(p)) => self.playlists.set(p),
             Some(ServerMsg::CoverStatus(c)) => self.covers.set(c),
             Some(ServerMsg::CoverSearch(s)) => self.cover_search.set(Some(s)),
             Some(ServerMsg::Automations(s)) => self.auto.set_state(s),
@@ -406,7 +420,7 @@ impl Conn {
                     .try_update_value(|w| w.remove(&ack.id))
                     .flatten();
                 if let Some(done) = waiter {
-                    done(ack.error.map_or(Ok(()), Err));
+                    done(ack.error.map_or(Ok(ack.note), Err));
                     return;
                 }
                 if let Some((id, sent)) = self.pending.get_value()

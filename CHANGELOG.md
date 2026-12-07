@@ -9,6 +9,18 @@ means nothing has been released yet.
 ## [Unreleased]
 
 ### Added
+- **Playlists (M4)**, for real: Music > Playlists lists your MPD playlists (name, track count,
+  length, last change) and each opens with its tracks, covers from your library, and streams
+  (radio `.m3u`) too. Play, shuffle, play from a track, create, rename, delete (tap twice),
+  reorder with the arrows, remove a track (with **Undo**), add the playlist to the queue or
+  play it next. A file that has left the library stays in the list, dimmed, and is skipped
+  when playing.
+- **Add to playlist** from anywhere: an icon next to **+** on every track row, the album and artist
+  pages, the full player (the track now playing) and the queue: a small sheet lists your
+  playlists and **New playlist**. Tracks already in the playlist are skipped, and the
+  message says so ("Added 9 tracks, 3 were already there").
+- Changes are pushed to every open device the moment MPD reports them (`stored_playlist`),
+  including edits made by another MPD client.
 - Radios > Discover now searches the real radio-browser.info directory instead of a made-up
   list (it used to say "No station matches" for every real name, such as "bbc"). The search
   runs on your Tonearm server (`GET /api/radio/search`), pausing 300 ms after you type, with
@@ -27,9 +39,15 @@ means nothing has been released yet.
 - `[radio] directory_url` (`TONEARM_RADIO_DIRECTORY_URL`): use your own radio-browser mirror.
 
 ### Changed
+- The queue page's **Save as playlist** is now **Add to playlist**: the same sheet, so the
+  queue can go into an existing playlist or a new one.
 - The "Test stream" button of the station sheet, which only pretended to test, is gone.
 - The Preview pill no longer shows on Discover. The Automations "Play radio" action lists
   your favourites instead of made-up stations.
+
+### Removed
+- The sample playlists and their "Preview" pill: Music > Playlists and the playlist page no
+  longer show made-up data. (Automation rules keep their sample playlists until M9.)
 
 ## [0.1.4] - 2026-12-07
 

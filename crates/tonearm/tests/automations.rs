@@ -286,17 +286,28 @@ impl Rig {
         let dir = std::env::temp_dir().join(format!("tonearm-auto-{}-{n}", std::process::id()));
         std::fs::create_dir_all(&dir)?;
         let socket = dir.join("mpd.sock");
-        let songs: Vec<String> = demo_library()
-            .iter()
-            .take(3)
-            .map(|s| s.uri.clone())
-            .collect();
-        let mpd = FakeMpd::new(demo_library()).with_playlists(vec![("Morning".to_owned(), songs)]);
+        let lib = demo_library();
+        let songs: Vec<&str> = lib.iter().take(3).map(|s| s.uri.as_str()).collect();
+        let mpd = FakeMpd::new(demo_library());
+        mpd.add_stored_playlist("Morning", &songs);
         let server = mpd.serve_unix(&socket)?;
+        let client = Client::new(Endpoint::Unix(socket), None);
         let player = engine::spawn(EngineConfig {
-            client: Client::new(Endpoint::Unix(socket), None),
+            client: client.clone(),
             state_dir: Some(dir.clone()),
         });
+        let playlists = tonearm::playlists::spawn(tonearm::playlists::PlaylistsConfig {
+            client,
+            player: player.clone(),
+            library: None,
+        });
+        let t0 = std::time::Instant::now();
+        while !playlists.current().loaded {
+            if t0.elapsed() > Duration::from_secs(10) {
+                return Err("the playlists were never read".into());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         let clock = FixedClock::at(at(7, 45));
         let (secrets, _) = Secrets::load(&dir, None)?;
         let (c, d) = (clock.clone(), dir.clone());
@@ -306,6 +317,7 @@ impl Rig {
         )]));
         let web = harness_tuned(None, fixture_assets(), move |cfg| {
             cfg.player = Some(player);
+            cfg.playlists = Some(playlists);
             cfg.state_dir = Some(d);
             cfg.settings = settings;
             cfg.secrets = Some(Arc::new(Mutex::new(secrets)));
@@ -464,11 +476,13 @@ async fn coffee_turns_the_monitors_on_and_plays_morning_once_a_day() -> TestResu
     assert_eq!(posts[0]["on"], true, "{posts:?}");
     let log = rig.mpd.commands_seen();
     let at_clear = log.iter().rposition(|l| l == "clear").ok_or("no clear")?;
+    let played = &log[at_clear..];
     assert_eq!(
-        &log[at_clear..at_clear + 4],
-        ["clear", "load \"Morning\"", "shuffle", "play"],
+        played.iter().filter(|l| l.starts_with("add ")).count(),
+        3,
         "{log:?}"
     );
+    assert!(played.iter().any(|l| l.starts_with("play")), "{log:?}");
 
     // The machine pauses, then a second brew the same day (after the music stopped).
     shelly.set_watts(2.0);
@@ -523,12 +537,7 @@ async fn outside_the_window_the_brew_is_skipped_with_the_reason() -> TestResult 
         skipped.ends_with("skipped: it is 12:05, outside 07:30\u{2013}12:00"),
         "{skipped}"
     );
-    assert!(
-        !rig.mpd
-            .commands_seen()
-            .iter()
-            .any(|l| l.starts_with("load"))
-    );
+    assert!(!rig.mpd.commands_seen().iter().any(|l| l == "clear"));
     Ok(())
 }
 

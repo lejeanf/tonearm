@@ -1,6 +1,6 @@
-//! Music tab: search, the Artists / Playlists / Requests segments, and the artist, album and
-//! playlist pages. Artists, albums, tracks and search read the real library ([`crate::library`]);
-//! playlists and requests still show sample data (`preview`) until their milestones.
+//! Music tab: search, the Artists / Playlists / Requests segments, and the artist and album
+//! pages. Artists, albums, tracks and search read the real library ([`crate::library`]);
+//! playlists are in [`super::playlists`]; requests still show sample data until their milestone.
 
 use std::time::Duration;
 
@@ -10,16 +10,18 @@ use tonearm_proto::covers::CoverAlbum;
 use tonearm_proto::library::{
     CoverFlag, IndexAlbum, IndexArtist, LibItem, LibTrack, THUMB_LARGE, THUMB_SMALL, TrackHit,
 };
+use tonearm_proto::playlist::AddSource;
 use wasm_bindgen::JsCast;
 use web_sys::{HtmlElement, PointerEvent};
 
 use super::covers::CoverFinder;
+use super::playlists::Playlists;
 use super::requests::Requests;
 use crate::http;
 use crate::library::{self, Catalog, RAIL, cover_url, fmt_ms, fmt_total, lib};
-use crate::preview::{self, CoverState};
+use crate::preview::CoverState;
 use crate::route::Route;
-use crate::ui::{Avatar, CoverArt, Ic, Playlist, Sheet, Store, go, store};
+use crate::ui::{AddTarget, Avatar, CoverArt, Ic, Store, store};
 use crate::ws::Conn;
 
 /// Artist rows drawn at once; the rest follow a moment later, so the tab shows at once.
@@ -111,7 +113,7 @@ fn cover_state(flag: CoverFlag) -> CoverState {
 }
 
 /// An album's cover: the server's thumbnail over its initials.
-fn album_cover(al: &IndexAlbum, small: bool, badge: bool) -> impl IntoView + use<> {
+pub(super) fn album_cover(al: &IndexAlbum, small: bool, badge: bool) -> impl IntoView + use<> {
     let size = if small { THUMB_SMALL } else { THUMB_LARGE };
     view! {
         <CoverArt
@@ -154,21 +156,33 @@ fn enqueue(conn: Conn, st: Store, item: LibItem, next: bool) {
 }
 
 /// A small icon button: 34 x 44 px hit area, tooltip and accessible name.
-pub fn ib(icon: &'static str, label: String, on: impl Fn() + 'static) -> impl IntoView {
+pub fn ib(icon: &'static str, label: String, on: impl Fn() + 'static) -> AnyView {
+    ib_off(icon, label, false, Box::new(on))
+}
+
+/// [`ib`] that may be disabled. Not generic, so every icon button shares one copy.
+pub fn ib_off(icon: &'static str, label: String, off: bool, on: Box<dyn Fn()>) -> AnyView {
     view! {
-        <button class="ib" type="button" aria-label=label.clone() title=label on:click=move |_| on()>
+        <button class="ib" type="button" aria-label=label.clone() title=label disabled=off on:click=move |_| on()>
             <Ic n=icon/>
         </button>
     }
+    .into_any()
 }
 
-/// Play next / Add to queue, inline on a track row.
+/// Add to queue / Add to a playlist, inline on a track row.
 fn track_actions(conn: Conn, st: Store, t: &LibTrack) -> impl IntoView + use<> {
-    let uri = t.uri.clone();
+    let (uri, u2, title) = (t.uri.clone(), t.uri.clone(), t.title.clone());
     view! {
         <div class="tact">
             {ib("plus", format!("Add {} to queue", t.title), move || {
                 enqueue(conn, st, LibItem::Track { uri: uri.clone() }, false)
+            })}
+            {ib("list-plus", format!("Add {} to a playlist", t.title), move || {
+                st.add_to_playlist(AddTarget {
+                    label: title.clone(),
+                    add: AddSource::Library { item: LibItem::Track { uri: u2.clone() } },
+                })
             })}
         </div>
     }
@@ -350,22 +364,6 @@ fn album_row(c: &Catalog, al: &IndexAlbum) -> impl IntoView + use<> {
     }
 }
 
-fn playlist_row(p: &Playlist) -> impl IntoView + use<> {
-    let secs = preview::playlist_secs(&p.items);
-    view! {
-        <li>
-            <a class="row" href=Route::Playlist(p.id).href()>
-                <span class="ico"><Ic n="list-music"/></span>
-                <span class="rt">
-                    {p.name.clone()}
-                    <small>{p.items.len()} " tracks · " {preview::fmt_total(secs)}</small>
-                </span>
-                <Ic n="chevron-right"/>
-            </a>
-        </li>
-    }
-}
-
 // ---------------------------------------------------------------- artists
 
 #[component]
@@ -501,6 +499,13 @@ pub fn ArtistPage(id: u32) -> impl IntoView {
                         >
                             <Ic n="shuffle"/>"Shuffle"
                         </button>
+                        {ib("list-plus", "Add artist to a playlist".into(), {
+                            let label = artist.name.clone();
+                            move || st.add_to_playlist(AddTarget {
+                                label: label.clone(),
+                                add: AddSource::Library { item: LibItem::Artist { id } },
+                            })
+                        })}
                     </div>
                 </div>
             </section>
@@ -622,6 +627,13 @@ pub fn AlbumPage(id: u32) -> impl IntoView {
                         </button>
                         {ib("next", "Play album next".into(), move || enqueue(conn, st, LibItem::Album { id }, true))}
                         {ib("plus", "Add album to queue".into(), move || enqueue(conn, st, LibItem::Album { id }, false))}
+                        {ib("list-plus", "Add album to a playlist".into(), {
+                            let label = album.title.clone();
+                            move || st.add_to_playlist(AddTarget {
+                                label: label.clone(),
+                                add: AddSource::Library { item: LibItem::Album { id } },
+                            })
+                        })}
                     </div>
                 </div>
             </section>
@@ -691,230 +703,4 @@ fn track_list(conn: Conn, st: Store, album: u32, list: &[LibTrack]) -> impl Into
             }
         })
         .collect_view()
-}
-
-// ---------------------------------------------------------------- playlists
-
-#[component]
-fn Playlists() -> impl IntoView {
-    let st = store();
-    let creating = RwSignal::new(false);
-    let name = RwSignal::new(String::new());
-    let create = move || {
-        let n = name.get_untracked().trim().to_owned();
-        if n.is_empty() {
-            return;
-        }
-        st.playlists.update(|v| {
-            let id = v.iter().map(|p| p.id + 1).max().unwrap_or(0);
-            v.push(Playlist {
-                id,
-                name: n,
-                items: vec![],
-            });
-        });
-        name.set(String::new());
-        creating.set(false);
-        st.say("Playlist created");
-    };
-    view! {
-        <div class="btns">
-            <button class="btn ghost" type="button" on:click=move |_| creating.set(true)>
-                <Ic n="plus"/>"New playlist"
-            </button>
-        </div>
-        <ul class="list">
-            {move || {
-                let q = st.search.get().trim().to_lowercase();
-                st.playlists
-                    .get()
-                    .iter()
-                    .filter(|p| p.name.to_lowercase().contains(&q))
-                    .map(playlist_row)
-                    .collect_view()
-            }}
-        </ul>
-        <Sheet open=creating title="New playlist">
-            <form
-                class="stack"
-                on:submit=move |e| {
-                    e.prevent_default();
-                    create();
-                }
-            >
-                <label class="setrow col">
-                    <span>"Name"</span>
-                    <input
-                        class="inp"
-                        autocomplete="off"
-                        prop:value=move || name.get()
-                        on:input=move |e| name.set(event_target_value(&e))
-                    />
-                </label>
-                <p class="muted">"Saved on this device only until playlists are synced."</p>
-                <button class="btn" type="submit">"Create"</button>
-            </form>
-        </Sheet>
-    }
-}
-
-#[component]
-pub fn PlaylistPage(id: u32) -> impl IntoView {
-    let st = store();
-    let lib = preview::library();
-    let menu = RwSignal::new(false);
-    let rename = RwSignal::new(String::new());
-    let confirm = RwSignal::new(false);
-    let Some(pl) = st.playlist(id) else {
-        return view! { <p class="muted pad">"Playlist not found."</p> }.into_any();
-    };
-    rename.set(pl.name);
-    let update = move |f: &dyn Fn(&mut Playlist)| {
-        st.playlists.update(|v| {
-            if let Some(p) = v.iter_mut().find(|p| p.id == id) {
-                f(p);
-            }
-        });
-    };
-    let swap = move |i: usize, j: usize| {
-        update(&|p: &mut Playlist| {
-            if j < p.items.len() {
-                p.items.swap(i, j);
-            }
-        });
-    };
-    view! {
-        {move || {
-            let p = st.playlist(id)?;
-            let n = p.items.len();
-            Some(
-                view! {
-                    <section class="head" aria-labelledby="h-pl">
-                        <span class="av big sq" aria-hidden="true"><Ic n="list-music"/></span>
-                        <div class="htxt">
-                            <h2 id="h-pl">{p.name.clone()}</h2>
-                            <p class="muted">
-                                {n} " tracks · " {preview::fmt_total(preview::playlist_secs(&p.items))}
-                            </p>
-                            <div class="hbtns">
-                                <button class="btn" type="button" on:click=move |_| st.say("Playing playlist")>
-                                    <Ic n="play"/>"Play"
-                                </button>
-                                <button class="btn ghost" type="button" on:click=move |_| st.say("Shuffling playlist")>
-                                    <Ic n="shuffle"/>"Shuffle"
-                                </button>
-                                {ib(
-                                    "more",
-                                    "Rename or delete playlist".into(),
-                                    move || {
-                                        confirm.set(false);
-                                        menu.set(true);
-                                    },
-                                )}
-                            </div>
-                        </div>
-                    </section>
-                    {(n == 0).then(|| view! { <p class="muted pad">"No tracks yet. Add some from an album."</p> })}
-                    <ol class="list tracks">
-                        {p
-                            .items
-                            .iter()
-                            .enumerate()
-                            .filter_map(|(i, &(al, no))| {
-                                let a = lib.album(al)?;
-                                let t = preview::track(a, no);
-                                let title = t.title.clone();
-                                Some(
-                                    view! {
-                                        <li class="split">
-                                            <button class="row" type="button" on:click=move |_| st.say("Playing from here")>
-                                                <span class="rt">
-                                                    {t.title.clone()}
-                                                    <small>{lib.artist_name(a.artist)} " · " {a.title.clone()}</small>
-                                                </span>
-                                            </button>
-                                            <div class="tact">
-                                                <button
-                                                    class="ib"
-                                                    type="button"
-                                                    aria-label=format!("Move {title} up")
-                                                    disabled=i == 0
-                                                    on:click=move |_| swap(i, i.wrapping_sub(1))
-                                                >
-                                                    <Ic n="up"/>
-                                                </button>
-                                                <button
-                                                    class="ib"
-                                                    type="button"
-                                                    aria-label=format!("Move {title} down")
-                                                    disabled=i + 1 == n
-                                                    on:click=move |_| swap(i, i + 1)
-                                                >
-                                                    <Ic n="down"/>
-                                                </button>
-                                                <button
-                                                    class="ib"
-                                                    type="button"
-                                                    aria-label=format!("Remove {title} from playlist")
-                                                    on:click=move |_| update(&|p: &mut Playlist| {
-                                                        if i < p.items.len() {
-                                                            p.items.remove(i);
-                                                        }
-                                                    })
-                                                >
-                                                    <Ic n="x"/>
-                                                </button>
-                                            </div>
-                                        </li>
-                                    },
-                                )
-                            })
-                            .collect_view()}
-                    </ol>
-                },
-            )
-        }}
-        <Sheet open=menu title="Playlist options">
-            <form
-                class="stack"
-                on:submit=move |e| {
-                    e.prevent_default();
-                    let n = rename.get_untracked().trim().to_owned();
-                    if !n.is_empty() {
-                        update(&|p: &mut Playlist| p.name = n.clone());
-                        menu.set(false);
-                        st.say("Renamed");
-                    }
-                }
-            >
-                <label class="setrow col">
-                    <span>"Name"</span>
-                    <input
-                        class="inp"
-                        autocomplete="off"
-                        prop:value=move || rename.get()
-                        on:input=move |e| rename.set(event_target_value(&e))
-                    />
-                </label>
-                <button class="btn ghost" type="submit">"Rename"</button>
-            </form>
-            <button
-                class="btn danger"
-                type="button"
-                on:click=move |_| {
-                    if confirm.get_untracked() {
-                        st.playlists.update(|v| v.retain(|p| p.id != id));
-                        menu.set(false);
-                        go(Route::Playlists);
-                    } else {
-                        confirm.set(true);
-                    }
-                }
-            >
-                <Ic n="trash"/>
-                {move || if confirm.get() { "Tap again to delete" } else { "Delete playlist" }}
-            </button>
-        </Sheet>
-    }
-    .into_any()
 }

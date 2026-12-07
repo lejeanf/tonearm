@@ -16,7 +16,7 @@ the public overview; the code is the reference.
                for a fast start); the browser keeps a cached copy
    covers/     embedded art and folder images -> thumbnails; online finder -> cover.jpg
    net/        the one guarded outbound HTTP client (logos, cover sources, pasted addresses)
-   playlists/  MPD stored playlists
+   playlists/  MPD stored playlists: the list pushed to clients, tracks on request, edits
    radio/      favourites, radio-browser directory search, pasted-address resolver, logo proxy
    requests/   Lidarr: requests, import gate, approval-based upgrades
    room/       cuemix-web link: one WebSocket mirror plus short HTTP commands (no token)
@@ -101,9 +101,9 @@ live in `automations.json` in the state directory; device passwords go to the se
 - **Conditions:** a time window (wrapping past midnight), weekdays or weekends, nothing
   playing, monitors off, at most once a day (a skip or a failed run doesn't count).
 - **Actions:** monitors and headphones on or off and the monitor level go through the room
-  link (cuemix-web fades back to the level the output had); play a stored playlist (`clear`,
-  `load`, optional `shuffle`, `play`, after checking the playlist exists, so a missing one
-  never empties the queue), a radio favourite, pause, stop, wait.
+  link (cuemix-web fades back to the level the output had); play a stored playlist (through the
+  playlists module's play, as the Music tab does: a missing or empty playlist is refused
+  before the queue is touched), a radio favourite, pause, stop, wait.
 - **Runs** are queued and run one at a time. Every run and every skip goes to the Activity
   log (`automation.ran`, `automation.skipped` with the reason, `automation.failed`), with
   the trigger and its reading in the detail. A **dry run** (`RuleDryRun`) checks an edited,
@@ -156,6 +156,49 @@ the interface waits for MPD to answer a browsing question.
   origin, immutable, `nosniff`), so the page's `img-src 'self' data:` is unchanged. Each
   album carries a flag: unchecked, ok, low-res (short side under 500 px) or missing; an
   album with no picture shows its initials.
+
+## Playlists
+
+MPD's **stored playlists** are the only playlists; Tonearm keeps no copy.
+
+- **List:** the `playlists` module reads `listplaylists` and one `listplaylistinfo` per
+  playlist (in command lists of 50) on connect and on every `stored_playlist` idle event, and
+  publishes the result on a watch channel. Each WebSocket sends it as `ServerMsg::Playlists`
+  (name, id, track count, total length of the known durations, last change). `rev` moves on
+  every event, even when the summary is unchanged (a track moved inside a playlist), so an
+  open page reads its tracks again. An edit made through Tonearm re-reads the list before its
+  `Ack` is sent, so a client that navigates on success finds the new state; an edit made by
+  another MPD client arrives through idle.
+- **Tracks:** `GET /api/playlists/tracks?name=` returns the entries of one playlist, matched
+  with the library index: title, artist, album, length and the album id (for the cover)
+  come from the index when it knows the file. A file that is neither in the index nor known
+  to MPD (no tags, no length) is flagged `missing`; it is shown dimmed, never dropped, and
+  left out when playing. A stream address (a radio `.m3u`) is listed as it is.
+- **Ids:** a playlist's id is a hash of its name (bumped on a clash), so the route
+  `#/music/playlist/{id}` is a plain number like the other routes; renaming changes it.
+- **Commands** (`PlaylistCreate`, `PlaylistAdd`, `PlaylistRename`, `PlaylistDelete`,
+  `PlaylistRemove`, `PlaylistRestore`, `PlaylistMove`, `PlaylistPlay`, `PlaylistQueue`)
+  become MPD command lines in `playlists::plan` and run in order on the session, like library
+  commands. A name is trimmed and checked (1 to 100 characters, no slash, backslash or
+  control character, no leading dot) before it can reach MPD. A client never sends a path:
+  `PlaylistAdd` names a library item (artist, album or track, checked against the index) or
+  queue entries (the whole queue, or one by its MPD song id, read with `playlistinfo` /
+  `playlistid`), so a playlist cannot be made to point at an arbitrary file. Entries already
+  in the playlist (or twice in the batch) are skipped; the `Ack` carries a `note` for the
+  toast ("Added 9 tracks, 3 were already there"). A playlist holds at most 5,000 entries.
+  Removing and moving name the entry by position **and** path, checked against
+  `listplaylist` first, so a client looking at an old copy cannot delete the wrong track.
+  The last removed entry is remembered for a minute: `PlaylistRestore` (the toast's Undo)
+  puts it back at its place with `playlistadd name uri pos`. MPD has no "empty playlist"
+  command (`playlistclear` on a missing name fails): **create** adds one library track and
+  removes it again. Playing is `clear`, one `add` per playable entry, `play n` in one command
+  list (MPD's `load` stops at the first missing file).
+- **For automations:** `playlists::Handle::play(name, shuffle, from)` plays a playlist by
+  name with the same checks (missing or empty playlists are refused before the queue is
+  touched); the handle holds the engine and the library, so a caller needs nothing else.
+- **Interface:** one "Add to playlist" sheet for the whole app (`Store::add_to_playlist`),
+  opened by the icon next to "add to queue" on track rows, the album, artist and queue buttons and the full
+  player's button (the current track, by queue id). Deleting a playlist takes a second tap.
 
 ### Settings store
 
@@ -332,8 +375,8 @@ The budgets are enforced in CI (`make budgets`): headless Chromium with a 4x CPU
 and a 20 Mbit/s, 20 ms network, on a generated library of 3,000 albums and 40,000 tracks.
 The WASM size budget is a measured baseline plus 15 percent (brotli). The design preview
 builds every screen into one bundle (about 337 KB), so `e2e/budgets.json` holds a
-temporary limit next to the 121.5 KB target: 519 KB since the M9 automations editor landed
-(503.9 KB measured plus 3 percent; `e2e/budgets.json` keeps the history). It is temporary
+temporary limit next to the 121.5 KB target: 530 KB since the M9 automations editor landed
+(514.6 KB measured plus 3 percent; `e2e/budgets.json` keeps the history). It is temporary
 until the M3 lazy split: rarely used screens (the cover finder and the automations editor
 among them) move into lazy chunks, and the target comes back. Trunk cannot build those
 chunks yet, so the split needs its own build step (see `docs/spikes/m0.md`, section 3).
