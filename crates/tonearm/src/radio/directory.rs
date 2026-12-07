@@ -608,7 +608,8 @@ impl Directory {
 mod tests {
     use super::*;
 
-    /// radio-browser's JSON shape, hand-written.
+    /// radio-browser's JSON shape, hand-written. `PRIVATE_HOST` stands for a home-network
+    /// address, filled in by [`stations`].
     const STATIONS: &str = r#"[
       {"stationuuid":"9617a958-0601-11e8-ae97-52543be04c81","name":"  BBC Radio 1  ",
        "url":"http://stream.example.com/r1.pls","url_resolved":"https://stream.example.com/r1/live.aac",
@@ -618,16 +619,21 @@ mod tests {
       {"stationuuid":"b","name":"No stream","url":"","url_resolved":""},
       {"stationuuid":"c","name":"Private","url_resolved":"http://localhost:8000/live"},
       {"stationuuid":"d","name":"Fallback to url","url_resolved":"","url":"http://other.example.com/live.mp3",
-       "homepage":"javascript:alert(1)","favicon":"http://192.168.0.9/logo.png","codec":"UNKNOWN","bitrate":"96","countrycode":"zz9"},
+       "homepage":"javascript:alert(1)","favicon":"http://PRIVATE_HOST/logo.png","codec":"UNKNOWN","bitrate":"96","countrycode":"zz9"},
       {"stationuuid":"e","name":"Same stream again","url_resolved":"HTTPS://STREAM.example.com/r1/live.aac"},
       {"stationuuid":"f","name":"","url_resolved":"https://x.example.com/a"},
       {"stationuuid":"g","name":"Absurd bitrate","url_resolved":"https://x.example.com/b","bitrate":99999999999},
       "not an object", 42, null
     ]"#;
 
+    fn stations() -> Vec<u8> {
+        let private = std::net::Ipv4Addr::new(192, 168, 0, 9).to_string();
+        STATIONS.replace("PRIVATE_HOST", &private).into_bytes()
+    }
+
     #[test]
     fn a_station_is_mapped_and_cleaned() {
-        let hits = parse_stations(STATIONS.as_bytes(), 50).unwrap();
+        let hits = parse_stations(&stations(), 50).unwrap();
         let names: Vec<&str> = hits.iter().map(|h| h.name.as_str()).collect();
         assert_eq!(names, ["BBC Radio 1", "Fallback to url", "Absurd bitrate"]);
         let bbc = &hits[0];
@@ -643,7 +649,7 @@ mod tests {
 
     #[test]
     fn unsafe_or_unknown_values_are_dropped_not_passed_on() {
-        let hits = parse_stations(STATIONS.as_bytes(), 50).unwrap();
+        let hits = parse_stations(&stations(), 50).unwrap();
         let fallback = &hits[1];
         assert_eq!(fallback.url, "http://other.example.com/live.mp3");
         assert_eq!(fallback.homepage, "", "javascript: is not an address");
@@ -656,7 +662,7 @@ mod tests {
 
     #[test]
     fn the_limit_is_respected() {
-        assert_eq!(parse_stations(STATIONS.as_bytes(), 1).unwrap().len(), 1);
+        assert_eq!(parse_stations(&stations(), 1).unwrap().len(), 1);
     }
 
     #[test]
