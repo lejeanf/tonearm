@@ -8,6 +8,9 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Fixed
+- Settings > Updates: the version list lines up with the cards above and below it.
+
 ## [0.1.5] - 2026-12-07
 
 ### Added

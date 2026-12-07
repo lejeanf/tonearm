@@ -396,7 +396,7 @@ button.sw{padding:0;border:0;flex:none;cursor:pointer}
 .betas[aria-pressed=true]{background:var(--accent-bg);color:var(--accent)}
 .betas .ic{width:14px;height:14px}
 .vers.busy .ver{opacity:.45;transition:opacity .2s}
-.ver{display:flex;flex-wrap:wrap;align-items:flex-start;column-gap:12px;min-height:var(--row-h)}
+.ver{display:flex;flex-wrap:wrap;align-items:flex-start;column-gap:12px;min-height:var(--row-h);padding:0 16px}
 .ver.muted{align-items:center}
 .ver details{flex:1;min-width:0}
 .ver summary{display:flex;align-items:center;gap:8px;min-height:var(--row-h);list-style:none;cursor:pointer}
