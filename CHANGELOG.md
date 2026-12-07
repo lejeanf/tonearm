@@ -63,6 +63,14 @@ means nothing has been released yet.
 - `scripts/dev-instance.sh`: a throwaway local instance (server, MPD and a generated sample
   library) per branch or worktree, so parallel development no longer shares one test
   container. See `docs/DEVELOPMENT.md`.
+- **Automations** (M9) run for real. Add a Shelly plug by its address (with its password if
+  login is on), test it and watch its live power. Rules start from a template, such as
+  **Coffee → morning music**: when the coffee machine draws more than 300 W for 3 s, between
+  07:30 and 12:00, if nothing is playing and at most once a day, the monitors come on at
+  their last level and the "Morning" playlist plays shuffled. Triggers: power above or below,
+  a plug switching on or off, a time of day, playback starting or stopping. **Test now (dry
+  run)** checks a rule against the state now without doing anything. Every run and every
+  skip, with its reason, is in the Activity log.
 
 ### Fixed
 - The app icon and favicon are centred: the record and arm leaned to the left. The favicon
@@ -81,6 +89,10 @@ means nothing has been released yet.
 - The lock screen and the now-playing bar show the album cover of a library track.
 - Station logos fill their tile, without the light frame.
 - Play, pause, previous and next are filled icons.
+
+### Removed
+- "Find on network" for devices and the "Fade out" step (turning the monitors off already
+  fades).
 
 ## [0.1.3] - 2026-12-06
 
