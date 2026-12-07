@@ -26,6 +26,10 @@ means nothing has been released yet.
 - The library index keeps MusicBrainz artist ids (the saved index is rebuilt once after the
   update).
 
+### Fixed
+- The full player and the queue's Now playing showed the album's initials instead of its
+  cover (the bottom bar already showed it).
+
 ## [0.1.5] - 2026-12-07
 
 ### Added
