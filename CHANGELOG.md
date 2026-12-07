@@ -8,6 +8,21 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Added
+- **Scrubbable seek bar** in the full player: tap or drag to any moment (a bubble shows the time
+  you would land on, one seek is sent on release), arrow keys move 5 s, Home and End jump to the
+  start and just before the end. It is a proper slider for screen readers ("1:23 of 4:56").
+  Radio streams have no seek bar.
+- **Waveform behind the seek bar.** The server reads the track (read-only) and keeps a
+  600-value loudness envelope in its state folder; the player draws it as thin bars, yellow for
+  the part played, so a chorus or the end of an intro can be found by eye. Computed on first
+  play (and ahead for the next track), one file at a time at the lowest CPU priority, with
+  caps on decoded audio and time. FLAC, MP3, AAC/M4A, ALAC, Ogg Vorbis and WAV; other formats
+  such as Opus keep the plain bar. New endpoint `GET /api/waveform?uri=`, limited to audio
+  files under the music root.
+- New dependency: `symphonia` (pure-Rust audio decoding, MPL-2.0, allowed per crate in
+  `deny.toml`).
+
 ## [0.1.5] - 2026-12-07
 
 ### Added

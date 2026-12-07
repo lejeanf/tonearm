@@ -12,6 +12,7 @@ use crate::preview::CoverState;
 use crate::route::Route;
 use crate::station;
 use crate::ui::{AddTarget, CoverArt, Ic, store};
+use crate::views::seek::{SeekBar, use_waveform};
 use crate::ws::Conn;
 
 /// Rows drawn per list. Real virtual lists arrive in M3; until then a huge queue shows its
@@ -74,10 +75,6 @@ fn shuffle_repeat(live: Live, conn: Conn) -> (impl IntoView, impl IntoView) {
     (sh, rp)
 }
 
-fn seek_secs(e: &leptos::ev::Event) -> u32 {
-    event_target_value(e).parse().unwrap_or(0)
-}
-
 /// Full-height player. `on_close` goes back to the page underneath.
 #[component]
 pub fn Player(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
@@ -85,8 +82,9 @@ pub fn Player(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
     let live = live_ctx();
     let conn = expect_context::<Conn>();
     let (sh, rp) = shuffle_repeat(live, conn);
-    // While the thumb is dragged the slider shows the finger, not the clock.
+    // While the thumb is down the slider and the times show the finger, not the clock.
     let dragging = RwSignal::new(None::<u32>);
+    let peaks = use_waveform(live);
     // A real modal: focus moves in on open and back to the bar on close, Escape closes, and
     // the page underneath is `inert` meanwhile (app.rs), so Tab cannot leave the player.
     let close = NodeRef::<leptos::html::Button>::new();
@@ -105,11 +103,7 @@ pub fn Player(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
             let _ = el.focus();
         }
     });
-    let elapsed_s = move || {
-        dragging
-            .get()
-            .unwrap_or_else(|| live.elapsed_ms.get() / 1000)
-    };
+    let elapsed_ms = move || dragging.get().unwrap_or_else(|| live.elapsed_ms.get());
     view! {
         <div
             class="player"
@@ -154,7 +148,6 @@ pub fn Player(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
                 None => view! { <p class="muted pad center">"Nothing playing."</p> }.into_any(),
                 Some(t) => {
                     let dur = t.duration_ms;
-                    let secs = dur.map_or(0, |d| d / 1000);
                     let fmt = live.player.with(|p| p.audio.as_deref().and_then(fmt_audio));
                     let shown = station::shown_now(conn).unwrap_or_else(|| station::describe(&t, None));
                     // A station's tile is named after the station; an album's after the album.
@@ -164,28 +157,12 @@ pub fn Player(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
                         <h2 class="p-title">{shown.title.clone()}</h2>
                         <p class="p-sub">{shown.sub.clone()}</p>
                         {fmt.map(|f| view! { <p class="p-sub muted">{f}</p> })}
-                        <input
-                            class="seek"
-                            type="range"
-                            min="0"
-                            max=secs
-                            step="1"
-                            disabled=dur.is_none()
-                            aria-label="Seek"
-                            aria-valuetext=move || format!("{} of {}", fmt_ms(elapsed_s() * 1000), fmt_ms(dur.unwrap_or(0)))
-                            prop:value=elapsed_s
-                            on:input=move |e| dragging.set(Some(seek_secs(&e)))
-                            on:change=move |e| {
-                                let s = seek_secs(&e);
-                                dragging.set(None);
-                                conn.command(Command::Seek { ms: s.saturating_mul(1000) }, None);
-                            }
-                        />
+                        <SeekBar dur=dur peaks=peaks dragging=dragging live=live conn=conn/>
                         <div class="p-time">
-                            <span>{move || fmt_ms(elapsed_s() * 1000)}</span>
+                            <span>{move || fmt_ms(elapsed_ms())}</span>
                             <span>
                                 {move || match dur {
-                                    Some(d) => format!("\u{2212}{}", fmt_ms(d.saturating_sub(elapsed_s() * 1000))),
+                                    Some(d) => format!("\u{2212}{}", fmt_ms(d.saturating_sub(elapsed_ms()))),
                                     None => String::new(),
                                 }}
                             </span>

@@ -331,7 +331,6 @@ button.sw{padding:0;border:0;flex:none;cursor:pointer}
 .p-cv{width:min(100%,360px,calc(100dvh - 440px));min-width:150px;margin:4px 0 14px}
 .p-title{margin:0;font-size:1.375rem;text-align:center;overflow-wrap:anywhere}
 .p-sub{margin:4px 0 10px;text-align:center}
-.seek{width:100%;max-width:420px;height:28px;accent-color:var(--accent)}
 .p-time{display:flex;justify-content:space-between;width:100%;max-width:420px;font-size:.8125rem;font-variant-numeric:tabular-nums;color:var(--dim)}
 .p-ctl{display:flex;align-items:center;justify-content:space-between;width:100%;max-width:420px;margin-top:10px}
 .tg{position:relative;display:grid;place-items:center;width:48px;height:48px;border:0;border-radius:50%;background:none;color:var(--text);cursor:pointer}
@@ -484,3 +483,15 @@ h2.gh,h3.gh{margin:20px 0 6px;font-size:1.25rem;font-weight:700;letter-spacing:-
 /* Playlists (M4): a file that left the library is dimmed. */
 li.miss>.row:disabled{opacity:.45}
 @media (max-width:420px){.hbtns{gap:6px}.hbtns .ib{width:36px}}
+
+/* ===== Waveform seek bar (views/seek.rs) ===== */
+.seek{--p:0%;position:relative;width:100%;max-width:420px;height:56px;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent;cursor:pointer}
+.seek::before,.seek::after{content:"";position:absolute;left:0;top:26px;height:4px;border-radius:2px}
+.seek::before{right:0;background:var(--line2)}
+.seek::after{width:var(--p);background:var(--accent)}
+.seek.wf::before,.seek.wf::after{display:none}
+.seek:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:8px}
+.seek .wv{position:absolute;left:0;top:4px;width:100%;height:48px;fill:none;stroke:var(--line2);stroke-width:2.4}
+.seek .wv.on{stroke:var(--accent);clip-path:inset(0 calc(100% - var(--p)) 0 0)}
+.seek .thumb{position:absolute;top:8px;bottom:8px;left:var(--p);width:2px;margin-left:-1px;border-radius:1px;background:var(--accent-hi);box-shadow:0 0 0 3px var(--bg)}
+.seek .seek-tip{position:absolute;bottom:calc(100% + 2px);left:clamp(28px,var(--p),calc(100% - 28px));transform:translateX(-50%);padding:3px 8px;border-radius:8px;background:var(--accent);color:var(--bg);font-size:.8125rem;font-weight:600;font-variant-numeric:tabular-nums;pointer-events:none}

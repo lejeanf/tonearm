@@ -1,0 +1,226 @@
+//! The full player's seek slider: tap or drag to a moment, arrows for ±5 s, with the track's
+//! waveform behind it when the server has one (`/api/waveform`, see docs/ARCHITECTURE.md).
+//!
+//! Only the drawing and the fetch live here; the envelope is decoded by the server. While the
+//! thumb is down `dragging` holds the target; one seek is sent on release.
+
+use leptos::prelude::*;
+use std::fmt::Write as _;
+use tonearm_proto::Command;
+use wasm_bindgen::JsCast;
+use wasm_bindgen_futures::JsFuture;
+use web_sys::{Element, KeyboardEvent, PointerEvent, Response};
+
+use crate::live::{Live, fmt_ms};
+use crate::ws::Conn;
+
+/// Bars drawn, each the loudest of its slice of the envelope, 4 units apart.
+const BARS: usize = 96;
+/// Arrow keys.
+const STEP_MS: u32 = 5_000;
+/// A seek never lands closer to the end than this: the end itself starts the next track.
+const END_MARGIN_MS: u32 = 1_000;
+/// Asks for a waveform that is still being computed, every 2 s, this many times.
+const TRIES: u32 = 12;
+
+/// The bars as one path: thin vertical strokes mirrored around the middle of a 48-unit box.
+fn bars_path(peaks: &[u8]) -> String {
+    let n = peaks.len();
+    let mut d = String::with_capacity(BARS * 12);
+    if n == 0 {
+        return d;
+    }
+    for i in 0..BARS {
+        let lo = i * n / BARS;
+        let hi = ((i + 1) * n / BARS).clamp(lo + 1, n);
+        let top = peaks[lo..hi].iter().copied().max().unwrap_or(0);
+        let h = 4 + usize::from(top) * 42 / 255;
+        let _ = write!(d, "M{} {}v{}", i * 4 + 2, (48 - h) / 2, h);
+    }
+    d
+}
+
+enum Fetched {
+    Ready(Vec<u8>),
+    Wait,
+    Gone,
+}
+
+async fn fetch(uri: &str) -> Fetched {
+    let Some(window) = web_sys::window() else {
+        return Fetched::Gone;
+    };
+    let url = format!(
+        "/api/waveform?uri={}",
+        String::from(js_sys::encode_uri_component(uri))
+    );
+    let Ok(resp) = JsFuture::from(window.fetch_with_str(&url)).await else {
+        return Fetched::Gone;
+    };
+    let Ok(resp) = resp.dyn_into::<Response>() else {
+        return Fetched::Gone;
+    };
+    match resp.status() {
+        200 => {
+            let Ok(promise) = resp.array_buffer() else {
+                return Fetched::Gone;
+            };
+            match JsFuture::from(promise).await {
+                Ok(buf) => Fetched::Ready(js_sys::Uint8Array::new(&buf).to_vec()),
+                Err(_) => Fetched::Gone,
+            }
+        }
+        202 | 503 => Fetched::Wait,
+        _ => Fetched::Gone,
+    }
+}
+
+async fn pause(ms: i32) {
+    let promise = js_sys::Promise::new(&mut |resolve, _| {
+        if let Some(w) = web_sys::window() {
+            let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms);
+        }
+    });
+    let _ = JsFuture::from(promise).await;
+}
+
+/// The envelope of the current library track, empty while there is none (a stream, a format
+/// the server cannot decode, or not yet computed). Fetched again when the track changes.
+pub fn use_waveform(live: Live) -> ReadSignal<Vec<u8>> {
+    let (peaks, set_peaks) = signal(Vec::<u8>::new());
+    let track = Memo::new(move |_| {
+        live.player.with(|p| {
+            p.current
+                .as_ref()
+                .filter(|t| t.duration_ms.is_some() && !t.uri.contains("://"))
+                .map(|t| t.uri.clone())
+        })
+    });
+    let epoch = StoredValue::new(0u32);
+    Effect::new(move |_| {
+        let uri = track.get();
+        set_peaks.set(Vec::new());
+        let mine = epoch.try_update_value(|e| {
+            *e += 1;
+            *e
+        });
+        let Some(uri) = uri else { return };
+        wasm_bindgen_futures::spawn_local(async move {
+            for _ in 0..TRIES {
+                match fetch(&uri).await {
+                    Fetched::Ready(bytes) => {
+                        if epoch.try_get_value() == mine {
+                            let _ = set_peaks.try_set(bytes);
+                        }
+                        return;
+                    }
+                    Fetched::Gone => return,
+                    Fetched::Wait => pause(2000).await,
+                }
+                if epoch.try_get_value() != mine {
+                    return;
+                }
+            }
+        });
+    });
+    peaks
+}
+
+fn fraction(e: &PointerEvent) -> f64 {
+    let Some(el) = e
+        .current_target()
+        .and_then(|t| t.dyn_into::<Element>().ok())
+    else {
+        return 0.0;
+    };
+    let r = el.get_bounding_client_rect();
+    if r.width() <= 0.0 {
+        return 0.0;
+    }
+    ((f64::from(e.client_x()) - r.left()) / r.width()).clamp(0.0, 1.0)
+}
+
+/// The slider. A track without a duration (a radio stream) has none.
+#[component]
+pub fn SeekBar(
+    dur: Option<u32>,
+    peaks: ReadSignal<Vec<u8>>,
+    /// The target while the thumb is down.
+    dragging: RwSignal<Option<u32>>,
+    live: Live,
+    conn: Conn,
+) -> impl IntoView {
+    let Some(dur) = dur.filter(|d| *d > 0) else {
+        return ().into_any();
+    };
+    let last = dur.saturating_sub(END_MARGIN_MS);
+    let now = move || {
+        dragging
+            .get()
+            .unwrap_or_else(|| live.elapsed_ms.get())
+            .min(dur)
+    };
+    let commit = move |ms: u32| conn.command(Command::Seek { ms: ms.min(last) }, None);
+    let d = Memo::new(move |_| peaks.with(|p| bars_path(p)));
+    view! {
+        <div
+            class="seek"
+            class:wf=move || peaks.with(|p| !p.is_empty())
+            role="slider"
+            tabindex="0"
+            aria-label="Seek"
+            aria-valuemin="0"
+            aria-valuemax=dur / 1000
+            aria-valuenow=move || now() / 1000
+            aria-valuetext=move || format!("{} of {}", fmt_ms(now()), fmt_ms(dur))
+            style:--p=move || format!("{}%", u64::from(now()) * 100 / u64::from(dur))
+            on:pointerdown=move |e: PointerEvent| {
+                if e.button() != 0 {
+                    return;
+                }
+                if let Some(el) = e.current_target().and_then(|t| t.dyn_into::<Element>().ok()) {
+                    let _ = el.set_pointer_capture(e.pointer_id());
+                }
+                dragging.set(Some((fraction(&e) * f64::from(dur)) as u32));
+            }
+            on:pointermove=move |e: PointerEvent| {
+                if dragging.get_untracked().is_some() {
+                    dragging.set(Some((fraction(&e) * f64::from(dur)) as u32));
+                }
+            }
+            on:pointerup=move |_| {
+                if let Some(ms) = dragging.get_untracked() {
+                    dragging.set(None);
+                    commit(ms);
+                }
+            }
+            on:pointercancel=move |_| dragging.set(None)
+            on:keydown=move |e: KeyboardEvent| {
+                let at = now();
+                let to = match e.key().as_str() {
+                    "ArrowLeft" | "ArrowDown" => at.saturating_sub(STEP_MS),
+                    "ArrowRight" | "ArrowUp" => at.saturating_add(STEP_MS),
+                    "Home" => 0,
+                    "End" => last,
+                    _ => return,
+                };
+                e.prevent_default();
+                commit(to);
+            }
+        >
+            <svg class="wv" viewBox="0 0 384 48" preserveAspectRatio="none" aria-hidden="true">
+                <path d=move || d.get()></path>
+            </svg>
+            <svg class="wv on" viewBox="0 0 384 48" preserveAspectRatio="none" aria-hidden="true">
+                <path d=move || d.get()></path>
+            </svg>
+            <i class="thumb"></i>
+            {move || {
+                dragging
+                    .get()
+                    .map(|ms| view! { <span class="seek-tip" aria-hidden="true">{fmt_ms(ms)}</span> })
+            }}
+        </div>
+    }
+    .into_any()
+}

@@ -975,6 +975,11 @@ test.describe("music navigation (sample data)", () => {
     const dialog = page.getByRole("dialog", { name: "Player" });
     await expect(dialog).toBeVisible();
     await expect(dialog.locator(".p-title")).not.toBeEmpty();
+    // The seek bar is a slider with a spoken value, 44 px or more tall (a fixed box: the
+    // waveform arriving later moves nothing).
+    const seek = dialog.getByRole("slider", { name: "Seek" });
+    await expect(seek).toHaveAttribute("aria-valuetext", /^\d+:\d{2} of \d+:\d{2}$/);
+    expect((await seek.boundingBox())?.height).toBeGreaterThanOrEqual(44);
     await dialog.getByRole("button", { name: "Pause", exact: true }).click();
     await expect(dialog.getByRole("button", { name: "Play", exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Close player" }).click();

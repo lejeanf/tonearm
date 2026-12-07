@@ -230,8 +230,21 @@ playlist** to keep it in a new or existing playlist, or **Clear** to empty it.
 ![The player](images/player.png)
 
 The **full player** has a large cover, the track and artist (tap either to jump to it), a
-progress bar you can drag, and shuffle, previous, play/pause, next and repeat. Tap
-the chevron at the top to close it.
+seek bar, and shuffle, previous, play/pause, next and repeat. Tap the chevron at the top to
+close it.
+
+**Finding a moment.** Tap the seek bar to jump there, or put a finger on it and slide: a
+bubble shows the time you would land on, and the track jumps when you let go. With the bar
+selected (Tab), the left and right arrows move 5 seconds, **Home** goes to the start and
+**End** to just before the end. A radio stream cannot be sought, so it has no seek bar.
+
+**The waveform.** Behind the bar, the track is drawn as thin vertical bars as tall as the music
+is loud: quiet passages and loud ones are easy to tell apart, so you can find the chorus or
+the end of a long intro by eye. The part already played is yellow. The server draws it from the
+file the first time a track is played (a few seconds, at low priority, and the next track in
+the queue is done ahead of time), keeps it, and the bar is a plain line until it is ready.
+FLAC, MP3, AAC/M4A, ALAC, Ogg Vorbis and WAV have one; Opus files show the plain line,
+and seeking works the same.
 
 ### Lock screen and headset
 

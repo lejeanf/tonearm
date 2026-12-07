@@ -9,5 +9,6 @@ pub mod playlists;
 pub mod radio_import;
 pub mod radios;
 pub mod requests;
+pub mod seek;
 pub mod settings;
 pub mod updates;
