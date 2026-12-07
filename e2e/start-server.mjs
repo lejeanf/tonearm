@@ -22,7 +22,9 @@
 //   startServer({ files })  also writes `files` ({ name: text }) into the state directory
 //                 before the start (updates.spec.ts points TONEARM_UPDATE_API_URL at a fake
 //                 GitHub and fakes the installer helper's status file). By default the update
-//                 check goes to a closed local port, so no test ever asks the real GitHub.
+//                 check goes to a closed local port, so no test ever asks the real GitHub; the
+//                 same goes for the station directory (TONEARM_RADIO_DIRECTORY_URL, which
+//                 budgets.spec.ts points at fake-radio-browser.mjs).
 //   TONEARM_DIST  used when TONEARM_BIN is not set: serve this built interface
 //                 (crates/tonearm-ui/dist) with static-server.mjs instead. There is no
 //                 /ws in that mode, so the connection tests are skipped.
@@ -110,6 +112,8 @@ export async function startServer({ music = [], env = {}, library, files = {} } 
     TONEARM_STATE_DIR: stateDir,
     TONEARM_LOG_LEVEL: "warn",
     TONEARM_UPDATE_API_URL: "http://127.0.0.1:9/repos/lejeanf/tonearm/releases",
+    // The station directory is a closed local port unless a test starts a fake (budgets.spec.ts).
+    TONEARM_RADIO_DIRECTORY_URL: "http://127.0.0.1:9",
     ...(process.env.E2E_CUEMIX_URL ? { TONEARM_CUEMIX_URL: process.env.E2E_CUEMIX_URL } : {}),
     ...env,
   };
