@@ -140,8 +140,8 @@ pub enum Route {
     Playlists,
     Playlist(u32),
     Requests,
-    /// Choose albums to request from catalogue entry `n`.
-    RequestArtist(u32),
+    /// Choose albums to request from the artist with this MusicBrainz id.
+    RequestArtist(&'static str),
     Covers,
     Settings,
     Section(Section),
@@ -164,7 +164,11 @@ impl Route {
             ["music", "playlist", n] => id(n).map_or(Route::Playlists, Route::Playlist),
             ["music", "requests"] => Route::Requests,
             ["music", "requests", "artist", n] => {
-                id(n).map_or(Route::Requests, Route::RequestArtist)
+                if tonearm_proto::lidarr::valid_mbid(n) {
+                    Route::RequestArtist(intern(n))
+                } else {
+                    Route::Requests
+                }
             }
             ["music", "covers"] => Route::Covers,
             ["settings"] => Route::Settings,
@@ -258,9 +262,30 @@ impl Route {
     }
 }
 
+/// A MusicBrainz id kept for the life of the page, so a route can stay `Copy`. A page holds as
+/// many as the artists it has opened.
+pub fn intern(s: &str) -> &'static str {
+    use std::cell::RefCell;
+    use std::collections::HashSet;
+    thread_local! {
+        static SEEN: RefCell<HashSet<&'static str>> = RefCell::new(HashSet::new());
+    }
+    SEEN.with(|seen| {
+        let mut seen = seen.borrow_mut();
+        if let Some(&known) = seen.get(s) {
+            return known;
+        }
+        let leaked: &'static str = Box::leak(s.to_owned().into_boxed_str());
+        seen.insert(leaked);
+        leaked
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const MBID: &str = "0f5a2f3c-1b2a-4c3d-9e8f-0123456789ab";
 
     fn all_routes() -> Vec<Route> {
         let mut v = vec![
@@ -271,7 +296,7 @@ mod tests {
             Route::Playlists,
             Route::Playlist(2),
             Route::Requests,
-            Route::RequestArtist(2),
+            Route::RequestArtist(MBID),
             Route::Covers,
             Route::Settings,
             Route::Device(4),
@@ -315,8 +340,8 @@ mod tests {
         assert_eq!(Route::from_hash("#/music/playlist/0"), Route::Playlist(0));
         assert_eq!(Route::from_hash("#/music/requests"), Route::Requests);
         assert_eq!(
-            Route::from_hash("#/music/requests/artist/2"),
-            Route::RequestArtist(2)
+            Route::from_hash(&format!("#/music/requests/artist/{MBID}")),
+            Route::RequestArtist(MBID)
         );
         assert_eq!(
             Route::from_hash("#/music/requests/artist/x"),

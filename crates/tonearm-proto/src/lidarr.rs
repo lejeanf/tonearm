@@ -1,0 +1,302 @@
+//! Requests through Lidarr (M8): the search results, an artist's releases, the requests being
+//! followed and the answers of `/api/lidarr/…`.
+//!
+//! HTTP carries the actions (search, request, test); the WebSocket pushes [`LidarrState`] on
+//! every change. The address and the chosen folder and profiles are ordinary settings (see
+//! [`crate::setting`]); the API key is write-only and never appears in any message.
+
+use serde::{Deserialize, Serialize};
+
+/// Where a followed request stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    /// Asked for; Lidarr is looking for a release.
+    Requested,
+    /// In the download client.
+    Downloading,
+    /// Downloaded; Lidarr has yet to import it.
+    Importing,
+    /// Every track is a file in the library.
+    Imported,
+    /// Lidarr reported a problem (see the note).
+    Failed,
+}
+
+/// One album being followed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestItem {
+    /// The album's MusicBrainz release group id.
+    pub id: String,
+    pub artist: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub year: Option<u16>,
+    pub stage: Stage,
+    /// Download progress, 0 to 100 (only while `Downloading`).
+    #[serde(default)]
+    pub pct: u8,
+    /// What Lidarr said, in plain words, when there is something to say.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+    /// Imported, and the library index already lists the album.
+    #[serde(default)]
+    pub in_library: bool,
+    /// Unix time (ms) of the request.
+    pub at_ms: u64,
+}
+
+/// Sent after `Welcome` and on every change.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct LidarrState {
+    /// An address and an API key are both set.
+    pub configured: bool,
+    /// An API key is stored (the key itself never leaves the server).
+    pub key_set: bool,
+    /// Why the last look at Lidarr failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<Problem>,
+    /// Newest first.
+    pub requests: Vec<RequestItem>,
+}
+
+/// `POST /api/lidarr/key`: sets the key (empty clears it).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyRequest {
+    pub key: String,
+}
+
+/// `POST /api/lidarr/test`: what Lidarr answered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TestResult {
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<Problem>,
+}
+
+/// Why a call to Lidarr failed. The server classifies; the words are [`Problem::words`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "reason", rename_all = "snake_case")]
+pub enum Problem {
+    /// Nothing answered at `address` (connection refused, timeout, no route, name not found).
+    Unreachable { address: String },
+    /// The connection was made, but Lidarr did not answer in time (a long search).
+    Slow,
+    /// Lidarr answered and refused the API key (401 or 403).
+    Unauthorized,
+    /// Something answered, but it is not Lidarr's API v1.
+    NotLidarr,
+    /// Anything else, already worded.
+    Other { message: String },
+}
+
+impl Problem {
+    /// What to tell the user.
+    pub fn words(&self) -> String {
+        match self {
+            Self::Unreachable { address } => format!(
+                "Tonearm can't reach Lidarr at {address}. A firewall may be blocking the connection, or the address or port is wrong (Lidarr's default port is 8686)."
+            ),
+            Self::Slow => {
+                "Lidarr took too long to answer. Try again; long searches can be slow.".to_owned()
+            }
+            Self::Unauthorized => {
+                "Lidarr refused the API key: copy it again from Lidarr, Settings, General"
+                    .to_owned()
+            }
+            Self::NotLidarr => {
+                "That answer is not from Lidarr: check the address and its URL base".to_owned()
+            }
+            Self::Other { message } => message.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RootFolder {
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Profile {
+    pub id: i64,
+    pub name: String,
+}
+
+/// `GET /api/lidarr/options`: what Lidarr offers. The first of each is the default.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Options {
+    /// Where Tonearm finds the music (`[library] music_root`). The chosen root folder of
+    /// Lidarr is this folder as Lidarr sees it.
+    #[serde(default)]
+    pub music_root: String,
+    pub root_folders: Vec<RootFolder>,
+    pub quality_profiles: Vec<Profile>,
+    pub metadata_profiles: Vec<Profile>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReleaseKind {
+    Album,
+    Ep,
+    Single,
+    /// Live, compilations, soundtracks, and the rest.
+    Other,
+}
+
+/// Whether something is already known to Lidarr or the library.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Presence {
+    New,
+    /// Lidarr knows it, but no files yet and it was not asked for through Tonearm.
+    InLidarr,
+    /// Asked for through Tonearm and not imported yet.
+    Requested,
+    /// Lidarr holds every track.
+    InLibrary,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtistHit {
+    /// MusicBrainz artist id.
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub disambiguation: String,
+    pub in_lidarr: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AlbumHit {
+    /// MusicBrainz release group id.
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    /// MusicBrainz artist id.
+    pub artist_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub year: Option<u16>,
+    pub kind: ReleaseKind,
+    #[serde(default)]
+    pub tracks: u32,
+    pub presence: Presence,
+}
+
+/// `GET /api/lidarr/search?q=`
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SearchResults {
+    pub artists: Vec<ArtistHit>,
+    pub albums: Vec<AlbumHit>,
+}
+
+/// `GET /api/lidarr/artist/{id}` and its `POST …/add`: an artist and its releases. While the
+/// artist is not in Lidarr there are no releases to list (adding it is an explicit step).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtistDetail {
+    pub id: String,
+    pub name: String,
+    pub in_lidarr: bool,
+    /// Lidarr monitors this artist's future releases.
+    pub future: bool,
+    pub releases: Vec<AlbumHit>,
+}
+
+/// `POST /api/lidarr/request`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RequestBody {
+    Album {
+        artist: String,
+        album: String,
+    },
+    Artist {
+        artist: String,
+        albums: Vec<String>,
+        #[serde(default)]
+        future: bool,
+    },
+}
+
+/// `POST /api/lidarr/dismiss` and `/retry`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FollowRequest {
+    pub id: String,
+}
+
+/// A MusicBrainz id as the server accepts it from a client: 36 characters, hex and dashes.
+pub fn valid_mbid(s: &str) -> bool {
+    s.len() == 36
+        && s.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mbids_are_checked_by_shape() {
+        assert!(valid_mbid("0f5a2f3c-1b2a-4c3d-9e8f-0123456789ab"));
+        for bad in [
+            "",
+            "0f5a2f3c1b2a4c3d9e8f0123456789ab",
+            "0f5a2f3c-1b2a-4c3d-9e8f-0123456789a",
+            "0f5a2f3c-1b2a-4c3d-9e8f-0123456789ag",
+            "../../etc/passwd",
+        ] {
+            assert!(!valid_mbid(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn problems_are_worded_and_survive_the_wire() {
+        let p = Problem::Unreachable {
+            address: "http://192.0.2.20:8686".into(),
+        };
+        let json = serde_json::to_string(&p).unwrap();
+        assert_eq!(
+            json,
+            r#"{"reason":"unreachable","address":"http://192.0.2.20:8686"}"#
+        );
+        let words = serde_json::from_str::<Problem>(&json).unwrap().words();
+        assert!(
+            words.contains("can't reach Lidarr at http://192.0.2.20:8686"),
+            "{words}"
+        );
+        assert!(words.contains("firewall") && words.contains("8686"));
+        assert!(Problem::Unauthorized.words().contains("API key"));
+        assert!(Problem::Slow.words().contains("took too long"));
+        assert!(!Problem::Slow.words().contains("can't reach"));
+        assert!(!Problem::Unauthorized.words().contains("can't reach"));
+        assert!(!Problem::NotLidarr.words().contains("can't reach"));
+    }
+
+    #[test]
+    fn bodies_refuse_unknown_fields() {
+        assert!(serde_json::from_str::<KeyRequest>(r#"{"key":"k","x":1}"#).is_err());
+        assert!(
+            serde_json::from_str::<RequestBody>(
+                r#"{"kind":"album","artist":"a","album":"b","x":1}"#
+            )
+            .is_err()
+        );
+        let b: RequestBody =
+            serde_json::from_str(r#"{"kind":"artist","artist":"a","albums":["b"]}"#).unwrap();
+        assert_eq!(
+            b,
+            RequestBody::Artist {
+                artist: "a".into(),
+                albums: vec!["b".into()],
+                future: false
+            }
+        );
+    }
+}

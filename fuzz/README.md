@@ -1,8 +1,8 @@
 # Fuzzing
 
 [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) (libFuzzer) targets for the MPD protocol
-parser, `crates/tonearm/src/mpd/protocol.rs`. The parser is pure (no I/O), so the targets call
-it directly. This crate is outside the workspace: it needs nightly Rust, and the rest of the
+parser, `crates/tonearm/src/mpd/protocol.rs`, and for the Lidarr JSON, `crates/tonearm/src/lidarr/model.rs`. The parsers are pure (no I/O), so the targets call
+them directly. This crate is outside the workspace: it needs nightly Rust, and the rest of the
 project builds on stable.
 
 | Target      | Input                     | What it checks                                                        |
@@ -11,6 +11,7 @@ project builds on stable.
 | `mpd_reply` | raw reply bytes           | lines through `ResponseBuilder` as the client reads them, then the typed views: no panic |
 | `mpd_views` | `key: value` lines        | `Status::parse`, `parse_songs`, `to_track`, `parse_idle` without the framing: no panic, bounded output |
 | `mpd_quote` | one command argument      | `quote` refuses line breaks and NUL, or produces one word MPD's tokenizer reads back unchanged |
+| `lidarr_json` | JSON documents          | every document read from Lidarr (status, search, albums, queue, files, errors), the address check and the path mapping: no panic |
 
 ## Running
 
@@ -21,7 +22,7 @@ cp Cargo.lock fuzz/Cargo.lock          # build with the workspace's exact depend
 cargo +nightly fuzz run -O mpd_reply fuzz/corpus/mpd_reply fuzz/seeds/replies -- -max_total_time=60
 ```
 
-`mpd_quote` takes its seeds from `fuzz/seeds/args`; the other targets from `fuzz/seeds/replies`.
+`mpd_quote` takes its seeds from `fuzz/seeds/args`, `lidarr_json` from `fuzz/seeds/lidarr` (small answers written by hand in the shape of Lidarr 3.x, all names made up); the other targets from `fuzz/seeds/replies`.
 The first directory is the working corpus (ignored by git); the seed directory is read only.
 
 A crash is written to `fuzz/artifacts/<target>/`. Replay it with

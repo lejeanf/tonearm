@@ -37,6 +37,40 @@ means nothing has been released yet.
   for searches and a one-day cache for the filter lists. Only the search text and the chosen
   filters are sent, with the client name `Tonearm/<version>`; nothing about what you play.
 - `[radio] directory_url` (`TONEARM_RADIO_DIRECTORY_URL`): use your own radio-browser mirror.
+- **Requests work against a real Lidarr** (3.x, API v1). Settings, Requests (Lidarr) takes
+  Lidarr's address (applied at once, no Save button) and its API key (write-only, stored in
+  `secrets.json`, never sent back or logged), has a **Test connection** that shows Lidarr's
+  version or why it failed, and lets you pick the root folder, quality profile and metadata
+  profile from Lidarr's own lists (the first of each by default). Music, Requests searches
+  Lidarr for artists and albums, shows which are already in Lidarr or in the library, and
+  requests an album (the artist is added with nothing monitored, then only that album is
+  monitored and searched for) or chosen albums of an artist, with an option for future
+  releases. Each request is followed from requested to downloading (with progress) to
+  imported, failed ones can be searched again, and the library is rescanned once an import is
+  seen. Lidarr is polled only while something is in flight. Without Lidarr set up the page
+  says so and links to its settings. New `lidarr_json` fuzz target for the JSON read from
+  Lidarr.
+- A release the Lidarr metadata profile does not list (a single or EP under a profile such as
+  Standard) no longer sticks at "Adding to Lidarr": after a short wait Tonearm adds that one
+  album through Lidarr's own add-album route, monitored and searched for. If Lidarr refuses,
+  the request ends with a note naming the metadata profile.
+- A release the Lidarr metadata profile does not list (a single or EP under a profile such as
+  Standard) no longer sticks at "Adding to Lidarr": after a short wait Tonearm adds that one
+  album through Lidarr's own add-album route, monitored and searched for. If Lidarr refuses,
+  the request ends with a note naming the metadata profile.
+- A slow Lidarr search is no longer reported as unreachable: only a failed connection says
+  "Tonearm can't reach Lidarr"; a connected Lidarr that is slow says "Lidarr took too long to
+  answer. Try again; long searches can be slow." Searches and album lookups now wait up to
+  45 s.
+- When Lidarr cannot be reached, Test connection and every other Lidarr error say "Tonearm
+  can't reach Lidarr at <address>" and suggest a firewall rule or a wrong address or port
+  (Lidarr's default is 8686), apart from a refused API key or an answer that is not Lidarr.
+- The Lidarr root folder you choose stands for Tonearm's music folder, so imports are found
+  even when Lidarr sees the share at another path (Lidarr's `/music`, Tonearm's `/srv/music`):
+  Settings shows "Lidarr's /music is Tonearm's /srv/music." in place of the old mismatch
+  warning in Library settings.
+- Settings, Requests says that nothing was saved from the earlier preview while no address is
+  set. The Preview pill no longer shows on Requests or its settings.
 
 ### Changed
 - After an install or a rollback, open pages and the installed phone app reload themselves
@@ -95,6 +129,8 @@ means nothing has been released yet.
 ### Removed
 - The sample playlists and their "Preview" pill: Music > Playlists and the playlist page no
   longer show made-up data. (Automation rules keep their sample playlists until M9.)
+- The sample data of Requests (the fake artists, "Closest matches (sample)", the sample
+  progress and "Upgrades available" rows) and of the Lidarr settings form.
 
 ### Security
 - serde_json updated to 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650: stack overflow on

@@ -13,6 +13,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 tonearm = { path = "../crates/tonearm" }
+tonearm-proto = { path = "../crates/tonearm-proto" }
 
 [workspace]
 
@@ -40,6 +41,13 @@ bench = false
 [[bin]]
 name = "mpd_quote"
 path = "fuzz_targets/mpd_quote.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lidarr_json"
+path = "fuzz_targets/lidarr_json.rs"
 test = false
 doc = false
 bench = false

@@ -1,12 +1,13 @@
 name: Fuzz
 
-# cargo-fuzz on the MPD protocol parser (fuzz/README.md). One minute per target on pull
+# cargo-fuzz on the MPD protocol parser and the Lidarr JSON parsing (fuzz/README.md). One minute per target on pull
 # requests that touch the parser or the fuzz targets; half an hour per target every night,
 # with the corpus kept between runs. A crash fails the job and its input is uploaded.
 on:
   pull_request:
     paths:
       - "crates/tonearm/src/mpd/**"
+      - "crates/tonearm/src/lidarr/**"
       - "fuzz/**"
       - ".github/workflows/fuzz.yml"
   schedule:
@@ -36,7 +37,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [mpd_line, mpd_reply, mpd_views, mpd_quote]
+        target: [mpd_line, mpd_reply, mpd_views, mpd_quote, lidarr_json]
     env:
       TARGET: ${{ matrix.target }}
       SECONDS_PER_TARGET: ${{ github.event_name == 'pull_request' && '60' || github.event_name == 'schedule' && '1800' || inputs.seconds }}
@@ -71,6 +72,7 @@ jobs:
         run: |
           case "${TARGET}" in
             mpd_quote) seeds=fuzz/seeds/args ;;
+            lidarr_json) seeds=fuzz/seeds/lidarr ;;
             *) seeds=fuzz/seeds/replies ;;
           esac
           mkdir -p "fuzz/corpus/${TARGET}"

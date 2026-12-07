@@ -113,6 +113,9 @@ pub struct WebConfig {
     pub cover_urls: crate::covers::sources::SourceUrls,
     #[doc(hidden)]
     pub covers_connect_to: Option<SocketAddr>,
+    /// Tests only: how often Lidarr is polled while a download is in flight.
+    #[doc(hidden)]
+    pub lidarr_poll: Option<Duration>,
     /// Settings changed from the interface (and the room link that follows them).
     pub settings: Arc<Settings>,
     /// The updater; `None` in tests that do not need one (the interface then shows the
@@ -152,6 +155,7 @@ impl Default for WebConfig {
             secrets: None,
             cover_urls: crate::covers::sources::SourceUrls::default(),
             covers_connect_to: None,
+            lidarr_poll: None,
             settings: Settings::in_memory(Values::new()),
             updater: None,
             shelly_allow_loopback: false,
@@ -190,6 +194,7 @@ impl WebConfig {
             secrets: None,
             cover_urls: crate::covers::sources::SourceUrls::default(),
             covers_connect_to: None,
+            lidarr_poll: None,
             settings,
             updater: None,
             shelly_allow_loopback: false,
@@ -219,6 +224,7 @@ pub(super) struct AppState {
     pub(super) room: Room,
     pub(super) covers: Arc<crate::covers::Covers>,
     pub(super) automations: crate::automation::Automations,
+    pub(super) lidarr: crate::lidarr::Lidarr,
 }
 
 /// How the station directory is reached: the test servers, else the configured mirror, else
@@ -279,10 +285,19 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
             allow_loopback: cfg.shelly_allow_loopback,
         },
     });
+    let lidarr = crate::lidarr::Lidarr::start(crate::lidarr::LidarrConfig {
+        settings: cfg.settings.clone(),
+        secrets: cfg.secrets.clone(),
+        state_dir: cfg.state_dir.clone(),
+        library: cfg.library.clone(),
+        music_root: cfg.music_root.clone(),
+        poll: cfg.lidarr_poll,
+    });
     let state = AppState {
         room,
         automations,
         covers,
+        lidarr,
         cfg: Arc::new(cfg),
         assets,
         started: tokio::time::Instant::now(),
@@ -323,6 +338,7 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
             get(super::library_api::cover),
         )
         .merge(super::covers_api::routes())
+        .merge(super::lidarr_api::routes())
         .fallback(get(static_handler))
         // Inside the host guard, so a 408 carries the security headers too.
         .layer(axum::middleware::from_fn_with_state(
