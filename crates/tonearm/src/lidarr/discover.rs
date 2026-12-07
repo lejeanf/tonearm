@@ -63,6 +63,7 @@ pub const COVER_HOSTS: &[&str] = &[
     "archive.org",
     "assets.fanart.tv",
     "imagecache.lidarr.audio",
+    "images.lidarr.audio",
 ];
 const COVER_MAX: usize = 2 * 1024 * 1024;
 const COVER_TIMEOUT: Duration = Duration::from_secs(15);
@@ -842,6 +843,7 @@ mod tests {
         assert!(ok("https://ia800000.us.archive.org/1/items/x.jpg"));
         assert!(ok("https://assets.fanart.tv/a.jpg"));
         assert!(ok("https://imagecache.lidarr.audio/v1/caa/x.jpg"));
+        assert!(ok("https://images.lidarr.audio/v1/caa/x.jpg"));
         assert!(!ok("https://evilarchive.org/x.jpg"));
         assert!(!ok("https://archive.org.evil.example/x.jpg"));
         assert!(!ok("https://example.com/x.jpg"));
