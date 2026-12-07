@@ -92,6 +92,7 @@ export function launchFakeLidarr() {
       const term = q.get("term") ?? "";
       return albums.filter((a) => term.includes(a.mbid)).map((a) => json(a, false));
     }
+    if (method === "GET" && p === "/calendar") return albums.map((a) => json(a, true));
     if (method === "GET" && p === "/album") {
       const ids = q.getAll("albumIds").map(Number);
       const one = q.get("foreignAlbumId");

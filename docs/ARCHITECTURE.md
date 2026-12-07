@@ -414,7 +414,7 @@ version can extend.
 `lidarr/discover.rs`, above "In progress" on the Requests page while nothing is searched.
 `GET /api/lidarr/discover[?refresh=1]` answers with the three parts.
 
-- **New from your artists.** Lidarr's `GET /artist` and `GET /album` (all albums, two calls)
+- **New from your artists.** Lidarr's `GET /artist` and `GET /calendar?start=&end=&unmonitored=true&includeArtist=true` (a year back to a year ahead, all artists; Lidarr's `/album` would list every album and is too big)
   are kept in memory for 6 hours (or until `?refresh=1`, or until the add job ends). On every
   call the list is worked out from them, the library index and the followed requests: albums
   by a Lidarr artist whose folded name is a library album artist, released in the last 365

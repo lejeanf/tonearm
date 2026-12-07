@@ -64,16 +64,25 @@ impl Client {
     }
 
     pub async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, LidarrError> {
-        let body = self.call("GET", path, None).await?;
+        self.get_max(path, MAX_RESPONSE).await
+    }
+
+    /// [`Self::get`] with a larger answer allowed for this one call.
+    pub async fn get_max<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        max: usize,
+    ) -> Result<T, LidarrError> {
+        let body = self.call("GET", path, None, max).await?;
         model::parse(&body).map_err(|_| LidarrError::NotLidarr)
     }
 
     pub async fn post(&self, path: &str, body: &Value) -> Result<Vec<u8>, LidarrError> {
-        self.call("POST", path, Some(body)).await
+        self.call("POST", path, Some(body), MAX_RESPONSE).await
     }
 
     pub async fn put(&self, path: &str, body: &Value) -> Result<Vec<u8>, LidarrError> {
-        self.call("PUT", path, Some(body)).await
+        self.call("PUT", path, Some(body), MAX_RESPONSE).await
     }
 
     async fn call(
@@ -81,6 +90,7 @@ impl Client {
         method: &str,
         path: &str,
         body: Option<&Value>,
+        max: usize,
     ) -> Result<Vec<u8>, LidarrError> {
         let bytes = match body {
             Some(v) => {
@@ -96,7 +106,7 @@ impl Client {
         } else {
             self.timeout
         };
-        tokio::time::timeout(limit, self.exchange(method, path, bytes.as_deref()))
+        tokio::time::timeout(limit, self.exchange(method, path, bytes.as_deref(), max))
             .await
             .map_err(|_| LidarrError::Slow)?
     }
@@ -106,6 +116,7 @@ impl Client {
         method: &str,
         path: &str,
         body: Option<&[u8]>,
+        max: usize,
     ) -> Result<Vec<u8>, LidarrError> {
         let mut target = self.target.clone();
         target.path = format!("{}/api/v1{path}", self.base);
@@ -128,7 +139,7 @@ impl Client {
             })?;
         let status = head.status;
         let bytes = response
-            .read(MAX_RESPONSE, |_| {})
+            .read(max, |_| {})
             .await
             .map_err(|e| LidarrError::Failed(format!("Lidarr: {e}")))?;
         match status {

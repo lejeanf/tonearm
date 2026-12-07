@@ -244,7 +244,14 @@ impl Fetcher {
                         });
                     }
                     hops += 1;
-                    let next = join_url(&url, &location)?;
+                    let mut next = join_url(&url, &location)?;
+                    if self.hosts.is_some()
+                        && self.connect_to.is_none()
+                        && next.len() > 7
+                        && next[..7].eq_ignore_ascii_case("http://")
+                    {
+                        next = format!("https://{}", &next[7..]);
+                    }
                     if parsed.https && !next.to_ascii_lowercase().starts_with("https://") {
                         return Err("a redirect from https to http was refused".into());
                     }
