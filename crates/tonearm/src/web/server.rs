@@ -107,6 +107,14 @@ pub struct WebConfig {
     /// The updater; `None` in tests that do not need one (the interface then shows the
     /// running version only).
     pub updater: Option<Arc<crate::update::Updater>>,
+    /// Tests only: accept devices on the loopback address (a fake Shelly), the clock rules
+    /// are checked against, and faster polling.
+    #[doc(hidden)]
+    pub shelly_allow_loopback: bool,
+    #[doc(hidden)]
+    pub automation_clock: Option<crate::automation::ClockRef>,
+    #[doc(hidden)]
+    pub automation_timing: crate::automation::Timing,
 }
 
 impl Default for WebConfig {
@@ -131,6 +139,9 @@ impl Default for WebConfig {
             covers_connect_to: None,
             settings: Settings::in_memory(Values::new()),
             updater: None,
+            shelly_allow_loopback: false,
+            automation_clock: None,
+            automation_timing: crate::automation::Timing::default(),
         }
     }
 }
@@ -162,6 +173,9 @@ impl WebConfig {
             covers_connect_to: None,
             settings,
             updater: None,
+            shelly_allow_loopback: false,
+            automation_clock: None,
+            automation_timing: crate::automation::Timing::default(),
         })
     }
 
@@ -184,6 +198,7 @@ pub(super) struct AppState {
     pub(super) logos: Arc<crate::radio::logo::Logos>,
     pub(super) room: Room,
     pub(super) covers: Arc<crate::covers::Covers>,
+    pub(super) automations: crate::automation::Automations,
 }
 
 /// Build the router (HTTP + WebSocket). Starts the room link, so it needs a Tokio runtime.
@@ -210,8 +225,24 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         secrets: cfg.secrets.clone(),
         activity: cfg.player.clone(),
     });
+    let automations = crate::automation::Automations::start(crate::automation::Config {
+        state_dir: cfg.state_dir.clone(),
+        room: room.clone(),
+        player: cfg.player.clone(),
+        radios: radios.clone(),
+        secrets: cfg.secrets.clone(),
+        clock: cfg.automation_clock.clone().map_or_else(
+            || std::sync::Arc::new(crate::automation::SystemClock::new()) as _,
+            |c| c.0,
+        ),
+        timing: cfg.automation_timing,
+        policy: crate::automation::shelly::Policy {
+            allow_loopback: cfg.shelly_allow_loopback,
+        },
+    });
     let state = AppState {
         room,
+        automations,
         covers,
         cfg: Arc::new(cfg),
         assets,

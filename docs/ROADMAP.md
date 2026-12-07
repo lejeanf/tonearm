@@ -16,7 +16,7 @@ are indicative.
 | **M6** | Settings, room, deploy, then **v0.5.0** | Simple volume view, advanced settings, update screen, final setup script, switch-back rehearsal. | Volume and power drive the room; the previous setup can be switched back to within minutes. |
 | **S1** | Spike: Lidarr behaviour | Record real API responses for requests, imports, rejections and upgrades. | A short written result per open question; mocks built from the recordings. |
 | **M8** | Requests and upgrades | Requests and the import gate, guided import, "upgradeable" filter, two approvals, A/B comparison, revert, playlist remapping. | A real album goes from request to imported; one upgrade is compared, replaced and reverted. |
-| **M9** | Automations | Rule engine and editor, Shelly devices (discovery, test, power reading), power-draw and time triggers, a first scenario, dry run. | A scripted trigger starts the right playlist once a day and logs why it skipped a repeat. |
+| **M9** | Automations | Rule engine and editor, Shelly devices (added by address, tested, live power reading), power, switch, time and playback triggers, the coffee scenario, dry run. Discovery on the network was dropped. | A scripted trigger starts the right playlist once a day and logs why it skipped a repeat. |
 | **M10** | Measure and polish, then **v1.0** | Profile on real data; adopt the deferred performance ideas only where numbers justify them; PWA polish; final accessibility pass. | Every performance budget is met on a phone and in CI. |
 
 ## Not in v1

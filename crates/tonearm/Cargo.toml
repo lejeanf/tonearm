@@ -55,6 +55,8 @@ flate2 = "1"
 # Album thumbnails, and the cover finder's candidates and uploads: decode JPEG, PNG and WebP,
 # re-encode as JPEG (pure Rust decoders, no rayon).
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+# Automations: local time in the system time zone (/etc/localtime and /usr/share/zoneinfo).
+jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 
 # The cover writer opens album folders without following a last-component symlink and checks
 # where the open folder really is (O_NOFOLLOW, O_DIRECTORY): already in the tree through tokio.

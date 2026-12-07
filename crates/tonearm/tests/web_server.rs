@@ -67,6 +67,11 @@ async fn ws_sends_welcome_then_acknowledges_pings() -> TestResult {
     let covers = next_json(&mut ws).await?;
     assert_eq!(covers["type"], "cover_status");
     assert_eq!(covers["counts"]["missing"], 0);
+    // Then the automations (none yet) and the devices' live readings.
+    let autos = next_json(&mut ws).await?;
+    assert_eq!(autos["type"], "automations");
+    assert_eq!(autos["rules"], serde_json::json!([]));
+    assert_eq!(next_json(&mut ws).await?["type"], "readings");
 
     ws.send(Message::text(
         r#"{"type":"command","id":7,"cmd":{"cmd":"ping"}}"#,

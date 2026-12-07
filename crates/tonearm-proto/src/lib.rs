@@ -26,6 +26,9 @@ pub use update::UpdateState;
 // The cover finder (M7): its own file, so it merges cleanly with the other groups.
 pub mod covers;
 pub use covers::{CoverSearch, CoverStatus};
+// Automations (M9): devices, rules, dry runs.
+pub mod automation;
+pub use automation::{AutomationReply, AutomationState, Readings};
 
 /// Bumped on any incompatible change to the messages below. The interface
 /// shows a warning when the server reports a different protocol version (from M1 it reloads).
@@ -60,6 +63,13 @@ pub enum ServerMsg {
     CoverStatus(CoverStatus),
     /// Candidates for one album, as they are found.
     CoverSearch(CoverSearch),
+    // --- M9: automations ---
+    /// Devices, rules and last runs: sent after `Welcome` and on every change.
+    Automations(AutomationState),
+    /// Live device readings: sent after `Welcome` (with history) and on every change.
+    Readings(Readings),
+    /// The payload of an automation command, sent just before its `Ack`.
+    AutomationReply(AutomationReply),
 }
 
 /// Client → server messages.
@@ -199,6 +209,44 @@ pub enum Command {
     },
     /// Ask MPD to rescan the music folder (the index follows when it is done).
     LibraryRescan,
+    // --- M9: automations (admin actions when the admin token is on) ---
+    /// Add (`id` 0) or change a device. `password`: `None` keeps the saved one, `Some("")`
+    /// removes it. Answered with [`AutomationReply::Saved`].
+    DeviceSave {
+        device: automation::Device,
+        #[serde(default)]
+        password: Option<automation::Password>,
+    },
+    DeviceRemove {
+        id: u32,
+    },
+    /// Read a device once, before saving it. `device`: an existing device whose saved password
+    /// is used when `password` is `None`. Answered with [`AutomationReply::Tested`].
+    DeviceTest {
+        addr: String,
+        #[serde(default)]
+        channel: u8,
+        #[serde(default)]
+        password: Option<automation::Password>,
+        #[serde(default)]
+        device: Option<u32>,
+    },
+    /// Add (`id` 0) or replace a rule. Answered with [`AutomationReply::Saved`].
+    RuleSave {
+        rule: automation::Rule,
+    },
+    RuleRemove {
+        id: u32,
+    },
+    RuleEnable {
+        id: u32,
+        on: bool,
+    },
+    /// What the rule (saved or not) would do if its trigger fired now. Answered with
+    /// [`AutomationReply::DryRun`]; nothing is changed.
+    RuleDryRun {
+        rule: automation::Rule,
+    },
 }
 
 /// Settings keys the server knows (see `SetSetting`).

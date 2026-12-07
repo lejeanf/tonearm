@@ -481,8 +481,20 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
             return;
         }
     }
+    let mut automations = app.automations.subscribe();
+    let mut live = app.automations.subscribe_live();
+    let first = [
+        ServerMsg::Automations(automations.borrow_and_update().clone()),
+        ServerMsg::Readings(live.borrow_and_update().with_history()),
+    ];
+    for msg in &first {
+        if send_server(&mut socket, msg).await.is_err() {
+            return;
+        }
+    }
     // Commands that take time run on their own tasks and answer through here.
     let (ack_tx, mut acks) = mpsc::channel::<Ack>(MAX_IN_FLIGHT);
+    let (reply_tx, mut replies) = mpsc::channel::<Vec<ServerMsg>>(MAX_IN_FLIGHT);
     let in_flight = Arc::new(Semaphore::new(MAX_IN_FLIGHT));
     let mut ping = tokio::time::interval_at(Instant::now() + PING_EVERY, PING_EVERY);
     loop {
@@ -523,6 +535,21 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
                             if send_server(&mut socket, &ServerMsg::Ack(Ack { id, error })).await.is_err() {
                                 break;
                             }
+                        }
+                        Action::Run { id, cmd } if super::automation_ws::is_automation_command(&cmd) => {
+                            let Ok(permit) = in_flight.clone().try_acquire_owned() else {
+                                let ack = Ack { id, error: Some("Too many requests at once".into()) };
+                                if send_server(&mut socket, &ServerMsg::Ack(ack)).await.is_err() {
+                                    break;
+                                }
+                                continue;
+                            };
+                            let (app, reply_tx) = (app.clone(), reply_tx.clone());
+                            tokio::spawn(async move {
+                                let msgs = super::automation_ws::run(app, admin, id, cmd).await;
+                                let _ = reply_tx.send(msgs).await;
+                                drop(permit);
+                            });
                         }
                         Action::Run { id, cmd } => {
                             let Ok(permit) = in_flight.clone().try_acquire_owned() else {
@@ -584,6 +611,34 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
             }
             Some(ack) = acks.recv() => {
                 if send_server(&mut socket, &ServerMsg::Ack(ack)).await.is_err() {
+                    break;
+                }
+            }
+            Some(msgs) = replies.recv() => {
+                let mut failed = false;
+                for msg in &msgs {
+                    failed = failed || send_server(&mut socket, msg).await.is_err();
+                }
+                if failed {
+                    break;
+                }
+            }
+            changed = automations.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                let msg = ServerMsg::Automations(automations.borrow_and_update().clone());
+                if send_server(&mut socket, &msg).await.is_err() {
+                    break;
+                }
+            }
+            changed = live.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                let readings = live.borrow_and_update().readings.clone();
+                let msg = ServerMsg::Readings(tonearm_proto::Readings { readings, history: Vec::new() });
+                if send_server(&mut socket, &msg).await.is_err() {
                     break;
                 }
             }

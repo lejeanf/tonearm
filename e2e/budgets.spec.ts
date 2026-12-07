@@ -344,7 +344,6 @@ test.describe("accessibility (axe-core)", () => {
     await page.goto(`${target.url}/#/settings/devices`);
     await ready(page);
     await page.getByRole("button", { name: "Add device" }).click();
-    await page.getByRole("button", { name: "Find on network" }).click();
     await axe(page);
   });
 

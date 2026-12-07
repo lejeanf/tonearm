@@ -28,3 +28,19 @@ crates/tonearm-proto/src/validate.rs|febf::1
 crates/tonearm/src/settings.rs|169.254.169.254
 docs/ARCHITECTURE.md|fe80::
 scripts/test-cuemix-url.sh|fd00::1
+# Test vectors of the Shelly LAN-only rule: private ranges it must accept and loopback, link-local,
+# metadata and shared ranges it must refuse (no real network). The docs and the address hint use
+# a generic private example because a 192.0.2.x address is public and refused by that rule.
+crates/tonearm/src/automation/shelly.rs|192.168.1.50
+crates/tonearm/src/automation/shelly.rs|10.0.0.2
+crates/tonearm/src/automation/shelly.rs|172.16.4.4
+crates/tonearm/src/automation/shelly.rs|fd12::1
+crates/tonearm/src/automation/shelly.rs|fd00::5
+crates/tonearm/src/automation/shelly.rs|192.168.1.5
+crates/tonearm/src/automation/shelly.rs|169.254.169.254
+crates/tonearm/src/automation/shelly.rs|100.64.0.1
+crates/tonearm/src/automation/shelly.rs|fe80::1
+crates/tonearm/tests/automations.rs|169.254.169.254
+crates/tonearm/tests/automations.rs|192.168.1.5
+docs/ARCHITECTURE.md|169.254.169.254
+docs/USER-GUIDE.md|192.168.1.50

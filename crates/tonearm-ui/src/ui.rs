@@ -7,7 +7,7 @@ use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{HtmlElement, KeyboardEvent, PointerEvent};
 
-use crate::preview::{self, Automation, CoverState, Device};
+use crate::preview::{self, CoverState};
 use crate::route::Route;
 
 /// Lucide icon from the `index.html` sprite. The href is built at runtime on purpose:
@@ -34,8 +34,6 @@ pub struct Store {
     pub radio_q: RwSignal<String>,
     /// Settings > Advanced expanded. Not persisted: collapsed at every start.
     pub adv_open: RwSignal<bool>,
-    pub devices: RwSignal<Vec<Device>>,
-    pub automations: RwSignal<Vec<Automation>>,
     pub playlists: RwSignal<Vec<Playlist>>,
     /// Bit `i` set = catalogue entry `i` was requested.
     pub requested: RwSignal<u32>,
@@ -63,8 +61,6 @@ impl Store {
             search: RwSignal::new(String::new()),
             radio_q: RwSignal::new(String::new()),
             adv_open: RwSignal::new(false),
-            devices: RwSignal::new(preview::sample_devices()),
-            automations: RwSignal::new(preview::sample_automations()),
             playlists: RwSignal::new(playlists),
             requested: RwSignal::new(0),
             jobs: RwSignal::new(Vec::new()),

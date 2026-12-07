@@ -82,6 +82,42 @@ down, why.
   used to probe the network. Level and power writes are coalesced per channel (at most four
   writes in flight), and a power change always follows the level writes of its channel.
 
+## Automations
+
+The `automation` module runs "when this, do that" rules (`tonearm-proto::automation`): one
+trigger, optional conditions, ordered actions. Devices, rules and the last run of each rule
+live in `automations.json` in the state directory; device passwords go to the secrets file
+(`shelly_<id>`) and never back to a client (`Device.has_password` only).
+
+- **Devices:** Shelly Gen2+ plugs and meters, read every 2 s with `Switch.GetStatus` (or
+  `PM1.GetStatus` on a meter without a relay) over HTTP RPC, with Shelly's SHA-256 Digest
+  login when a password is saved. The live readings and 5 minutes of history go to clients
+  as `ServerMsg::Readings`; three failed reads in a row mark a device offline and log it once.
+- **Triggers:** power above or below a threshold for a hold time (re-armed only after the
+  reading stays clearly on the other side, half or one and a half times the threshold, for
+  30 s, so a heater cycling on and off doesn't fire again; a device already past the
+  threshold at start doesn't fire), relay on or off (on a change only), a time of day on
+  chosen days, playback starting or stopping (changes the runner causes itself are ignored).
+- **Conditions:** a time window (wrapping past midnight), weekdays or weekends, nothing
+  playing, monitors off, at most once a day (a skip or a failed run doesn't count).
+- **Actions:** monitors and headphones on or off and the monitor level go through the room
+  link (cuemix-web fades back to the level the output had); play a stored playlist (`clear`,
+  `load`, optional `shuffle`, `play`, after checking the playlist exists, so a missing one
+  never empties the queue), a radio favourite, pause, stop, wait.
+- **Runs** are queued and run one at a time. Every run and every skip goes to the Activity
+  log (`automation.ran`, `automation.skipped` with the reason, `automation.failed`), with
+  the trigger and its reading in the detail. A **dry run** (`RuleDryRun`) checks an edited,
+  unsaved rule against the state now, and flags steps that would fail (no such playlist,
+  room unreachable), without acting.
+- **Time** is the server's local time (`/etc/localtime`); the interface shows the zone.
+- **Outbound rules:** a device address is a host on the local network only (private IPv4,
+  IPv6 unique-local; loopback, link-local such as `169.254.169.254` and public addresses are
+  refused), every address a name resolves to must pass, and the connection goes to exactly
+  the checked one. Only fixed GET paths are sent, redirects are not followed, each exchange
+  has a 2.5 s limit and a 16 KB cap. Digest is answered only for a SHA-256 `qop=auth`
+  challenge (no downgrade). Clients see a generic error; the detail goes to the log. Every
+  automation command is an admin action when the admin token is on.
+
 ## Library
 
 The `library` module reads MPD's database into an index held in server memory; nothing in
@@ -269,7 +305,8 @@ Summary; the policy is in [SECURITY.md](../SECURITY.md).
   be JPEG, PNG or WebP both by content type and by their first bytes; the file name is never
   used.
 - **Outbound requests:** only to the services the features need (radio directory, cover
-  sources, Lidarr, cuemix-web). Pasted URLs pass an SSRF guard (http(s), no local
+  sources, Lidarr, cuemix-web, Shelly devices on the local network only, see Automations).
+  Pasted URLs pass an SSRF guard (http(s), no local
   addresses unless allowlisted, redirects checked at each hop) before anything uses them.
   Cover sources and pasted cover addresses go through the same client (`net/`, see Cover
   finder), as do station logos. Station logos (`radio/logo.rs`): the
