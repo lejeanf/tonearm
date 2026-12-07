@@ -227,7 +227,8 @@ only talks to Tonearm; the server does the rest (`radio/directory.rs`, `radio/re
 ## Deployment
 
 One binary, one hardened systemd unit, a config file and a state directory. The first
-installer creates a separate Proxmox VE container for testing; see
+installer creates a separate Proxmox VE container for hardware and release-candidate testing;
+day-to-day testing uses local instances ([DEVELOPMENT.md](DEVELOPMENT.md)). See
 [DEPLOYMENT.md](DEPLOYMENT.md).
 
 ### Updater

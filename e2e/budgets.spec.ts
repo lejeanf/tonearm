@@ -1103,8 +1103,8 @@ test.describe("library (fake MPD, scale library)", () => {
     await expect(page.locator("#h-sa")).toBeVisible();
     await expect(page.locator("#h-sb")).toBeVisible();
     await expect(page.locator("#h-st")).toBeVisible();
-    await page.getByRole("button", { name: /^Play .* next$/ }).first().click();
-    await expect(page.getByText("Plays next")).toBeVisible();
+    await page.locator("#h-st").locator("..").getByRole("button", { name: /^Add .* to queue$/ }).first().click();
+    await expect(page.getByText("Added to queue")).toBeVisible();
     await page.getByLabel("Search your library").fill("zzzz qqqq");
     await expect(page.getByText("Nothing in your library matches.")).toBeVisible();
   });

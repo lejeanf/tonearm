@@ -31,11 +31,30 @@ means nothing has been released yet.
 - The Preview pill no longer shows on Discover. The Automations "Play radio" action lists
   your favourites instead of made-up stations.
 
+## [0.1.4] - 2026-12-07
+
+### Added
+- `scripts/dev-instance.sh`: a throwaway local instance (server, MPD and a generated sample
+  library) per branch or worktree, so parallel development no longer shares one test
+  container. See `docs/DEVELOPMENT.md`.
+
 ### Fixed
 - The app icon and favicon are centred: the record and arm leaned to the left. The favicon
   is now the full app icon instead of a simplified variant.
 - Tapping a letter on the Artists A–Z rail right after opening the page now scrolls to it.
   Before, a tap in the first moments after opening could do nothing.
+- Album pages: the "No cover" label could not be tapped; a **Find cover** button on the cover
+  now opens the cover finder for that album.
+- Album and artist grids: every tile has the same size (a long title no longer widens its
+  column).
+- Phone: the tab bar and the now-playing bar stay pinned while scrolling (the page scrolls
+  inside the app frame, so iOS bounce and toolbar changes no longer move them).
+
+### Changed
+- Track rows keep a single **+** (add to queue) button; the playing track is shown in bold.
+- The lock screen and the now-playing bar show the album cover of a library track.
+- Station logos fill their tile, without the light frame.
+- Play, pause, previous and next are filled icons.
 
 ## [0.1.3] - 2026-12-06
 

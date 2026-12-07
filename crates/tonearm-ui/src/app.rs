@@ -2,6 +2,7 @@
 //! names mirror the static skeleton in `index.html` exactly.
 
 use leptos::prelude::*;
+use tonearm_proto::library::THUMB_LARGE;
 use web_sys::Storage;
 
 use std::cell::Cell;
@@ -155,10 +156,24 @@ pub fn App() -> impl IntoView {
     });
     media::install(conn);
     keys::install(conn);
+    // The playing album's cover (lock screen and the bar's tile); none for streams.
+    let album_cover = Memo::new(move |_| {
+        live.player.with(|p| {
+            p.current.as_ref().and_then(|t| {
+                library::lib().catalog.with(|c| {
+                    c.as_ref()
+                        .and_then(|c| c.album_of_track(&t.album, &t.artist))
+                        .map(|al| library::cover_url(al, THUMB_LARGE))
+                        .filter(|u| !u.is_empty())
+                })
+            })
+        })
+    });
     Effect::new(move |_| {
         let player = live.player.get();
+        let cover = album_cover.get();
         conn.radios
-            .with(|r| media::update(&player, live.mpd_up.get(), r.as_deref()));
+            .with(|r| media::update(&player, live.mpd_up.get(), r.as_deref(), cover));
     });
 
     let route = RwSignal::new(current_route());
@@ -190,8 +205,8 @@ pub fn App() -> impl IntoView {
     // A new page starts at the top.
     Effect::new(move |_| {
         key.track();
-        if let Some(w) = web_sys::window() {
-            w.scroll_to_with_x_and_y(0.0, 0.0);
+        if let Some(shell) = document().query_selector(".shell").ok().flatten() {
+            shell.scroll_to_with_x_and_y(0.0, 0.0);
         }
     });
 
@@ -219,7 +234,11 @@ pub fn App() -> impl IntoView {
     let logo = Memo::new(move |_| {
         live.ready
             .get()
-            .then(|| station::shown_now(conn).and_then(|s| s.logo))
+            .then(|| {
+                station::shown_now(conn)
+                    .and_then(|s| s.logo)
+                    .or_else(|| album_cover.get())
+            })
             .flatten()
     });
     Effect::new(move |_| {
@@ -316,7 +335,7 @@ pub fn App() -> impl IntoView {
             </div>
             <section class="np" aria-label="Now playing" inert=move || route.get() == Route::Player>
                 <a class="np-open" href=Route::Player.href()>
-                    <div class="cover" aria-hidden="true">
+                    <div class="cover" class:fill=move || logo.get().is_some() && logo.get() == album_cover.get() aria-hidden="true">
                         {move || {
                             logo.get()
                                 .map(|src| {
@@ -396,7 +415,8 @@ fn shows_sample(r: Route) -> bool {
         | Route::Settings
         | Route::Artists
         | Route::Artist(_)
-        | Route::Album(_) => false,
+        | Route::Album(_)
+        | Route::Covers => false,
         Route::Section(s) => !matches!(
             s,
             Section::RoomAudio | Section::Radios | Section::Updates | Section::About
