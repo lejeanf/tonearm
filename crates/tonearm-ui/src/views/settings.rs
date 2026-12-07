@@ -1,7 +1,7 @@
 //! Settings tab: the simple room-audio view first (live: it follows the room and sends its
-//! commands), then the Advanced pages. Only the room card and Advanced > cuemix-web are
-//! connected to the server; every other form is still a preview: the controls work locally
-//! and nothing is saved until the settings API exists.
+//! commands), then the Advanced pages. The room card, Advanced > cuemix-web and Advanced >
+//! Requests (Lidarr) are connected to the server; every other form is still a preview: the
+//! controls work locally and nothing is saved until the settings API exists.
 
 use leptos::prelude::*;
 use tonearm_proto::{Command, RoomChannel, setting};
@@ -12,7 +12,7 @@ use std::time::Duration;
 use crate::preview;
 use crate::room;
 use crate::route::{Route, Section};
-use crate::ui::{Choice, Field, Ic, Info, Knob, Secret, Sheet, Submit, Toggle, fmt_db, store};
+use crate::ui::{Choice, Field, Ic, Info, Knob, Sheet, Submit, Toggle, fmt_db, store};
 use crate::ws::{Conn, Status};
 
 fn summary(s: Section, conn: Conn) -> String {
@@ -189,7 +189,7 @@ pub fn SectionPage(section: Section) -> impl IntoView {
         Section::Playback => view! { <Playback/> }.into_any(),
         Section::Library => view! { <LibraryPage/> }.into_any(),
         Section::RoomAudio => view! { <RoomAudio/> }.into_any(),
-        Section::Requests => view! { <RequestsPage/> }.into_any(),
+        Section::Requests => view! { <super::lidarr::LidarrSettings/> }.into_any(),
         Section::CoverSources => view! { <CoverSources/> }.into_any(),
         Section::Radios => view! { <RadiosPage/> }.into_any(),
         Section::Devices => view! { <Devices/> }.into_any(),
@@ -253,16 +253,6 @@ fn LibraryPage() -> impl IntoView {
                 </span>
                 <Ic n="chevron-right"/>
             </button>
-            {move || {
-                (st.root.get() != preview::LIDARR_ROOT)
-                    .then(|| {
-                        view! {
-                            <p class="muted pad warn-line">
-                                {format!("Lidarr uses {} \u{2014} update it in Lidarr too", preview::LIDARR_ROOT)}
-                            </p>
-                        }
-                    })
-            }}
             <div class="setrow">
                 <span class="grow">
                     "Last scan"
@@ -353,32 +343,6 @@ fn RoomAudio() -> impl IntoView {
                 options=&["Fade to silence", "Pause", "Keep playing"]
                 value=RwSignal::new(0)
             />
-        </Group>
-    }
-}
-
-#[component]
-fn RequestsPage() -> impl IntoView {
-    let st = store();
-    view! {
-        <Group title="Lidarr">
-            <Field
-                label="Address"
-                kind="url"
-                value=RwSignal::new("http://lidarr.example.lan:8686".to_owned())
-            />
-            <Secret label="API key"/>
-            <Field label="Root folder" value=RwSignal::new("/srv/music".to_owned()) check=abs_path/>
-            <Choice
-                label="Quality profile"
-                options=&["Lossless", "Lossless + MP3", "Any"]
-                value=RwSignal::new(0)
-            />
-            <div class="setrow">
-                <button class="btn ghost" type="button" on:click=move |_| st.say("Lidarr answered")>
-                    "Test connection"
-                </button>
-            </div>
         </Group>
     }
 }
@@ -664,13 +628,5 @@ fn RootSheet(open: RwSignal<bool>) -> impl IntoView {
                 }
             }}
         </Sheet>
-    }
-}
-
-fn abs_path(v: &str) -> Option<&'static str> {
-    if v.starts_with('/') {
-        None
-    } else {
-        Some("Enter an absolute path starting with /")
     }
 }

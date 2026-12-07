@@ -193,19 +193,31 @@ the playlist are not added twice; the message tells you how many were skipped.
 
 ![Requests](images/music-requests.png)
 
-**Requests** is for music you do not have yet. Search for an artist or album and request it;
-the request goes to [Lidarr](https://lidarr.audio/). The page lists what is **in progress**
-(requested, downloading, waiting for import, imported) and what **needs attention**, such as
-a download that failed to import, with **Retry** and **Discard**. **Upgrades available** lists
-albums that could be replaced with a better-quality copy; nothing is replaced without your
-approval.
+**Requests** is for music you do not have yet. Until [Lidarr](https://lidarr.audio/) is
+connected it says so and links to **Settings, Requests (Lidarr)** (see below). Once it is,
+type an artist or an album in the search field and tap **Request** on an album: Lidarr looks
+for it and downloads it. Results say what Lidarr already has. The page lists what is **in
+progress** (requested, downloading with a progress bar, waiting for import) and what **needs
+attention**, such as a download Lidarr could not import, with **Search again** and
+**Clear**. Albums Lidarr has imported are listed under **Imported**: the library is rescanned
+by itself, and a few moments later they are in your music. Nothing is replaced or deleted
+from here.
 
 ![Choosing albums to request](images/request-albums.png)
 
-When you request an artist you choose which albums. The quick buttons select none, all studio
-albums, the latest album, or everything; or tick albums one by one, grouped as albums, EPs,
-singles and live releases. **Also get future releases** requests the artist's new albums
-automatically. Tap **Request albums** to send.
+For an artist, **Choose albums** lists its releases. Lidarr shows an artist's releases only
+once it knows the artist, so for a new one tap **Load releases** first: this adds the artist
+to Lidarr with nothing monitored, so nothing is downloaded yet. The quick buttons then select
+none, all studio albums, the latest album, or everything; or tick albums one by one, grouped
+as albums, EPs, singles and live releases. **Also get future releases** has Lidarr request the
+artist's new albums automatically. Tap **Request albums** to send.
+
+Lidarr's **metadata profile** decides which release types it lists (the default Standard
+profile has no singles). When a release you request is not listed, Tonearm adds that one
+release to Lidarr itself, so it is monitored and searched for whatever the profile. Lidarr
+keeps a release added this way, and a later refresh of the artist does not remove it. If
+Lidarr refuses it, the request shows as failed with a note naming the metadata profile; pick
+another one in Settings, Requests.
 
 ## Queue and player
 
@@ -274,6 +286,26 @@ Security and About. A few worth knowing:
   and how many artists, albums and tracks it holds, with how many albums have no cover or
   only a small one (under 500 px). The library is also read again by itself whenever MPD's
   database changes.
+- **Requests (Lidarr)**: connects Tonearm to your [Lidarr](https://lidarr.audio/) (3.x). Set
+  up Lidarr first: a **root folder** (Settings, Media Management) that is the same music
+  folder Tonearm plays from (it may have another path in Lidarr, such as `/music`); a
+  **download client** (Settings, Download Clients) with **Completed Download Handling**
+  switched on, so Lidarr imports finished downloads itself; and copy the **API key** from
+  Settings, General. Then in Tonearm type Lidarr's address (such as
+  `http://192.0.2.20:8686`, with its URL base if it has one) and tap **Add key** to paste the
+  key. The address applies when you press Enter or leave the field; the key is never shown
+  again. **Test connection** shows Lidarr's version, or why it failed: "Tonearm can't reach
+  Lidarr at <address>" when nothing answers there (a firewall rule may be blocking it, or the
+  address or port is wrong; Lidarr's default port is 8686), "Lidarr is slow" (it answered
+  the connection but not the request in time; long searches can take a while), a refused key, an answer that is
+  not Lidarr's, or an address that redirects. The same wording appears wherever Requests
+  cannot reach Lidarr. Until an address is saved, a note says that nothing was saved from the
+  earlier preview, so enter the address and key again. Then choose the **root folder**, **quality
+  profile** and **metadata profile** new artists get; until you choose, the first of each in
+  Lidarr is used. The root folder you choose stands for Tonearm's music folder, even when
+  the paths differ: a line under it reads, for example, "Lidarr's /music is Tonearm's
+  /srv/music.", and what Lidarr imported under `/music` is looked for in the same place
+  under `/srv/music`.
 - **Radios**: import your favourites from myMPD (or from `.m3u` / `.pls` playlists) once.
 - **Devices**: your Shelly plugs (Gen2 or newer), with a live power reading each. **Add
   device** asks for the plug's address on your network (the one the Shelly app shows), the

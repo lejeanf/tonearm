@@ -498,6 +498,7 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
     }
     let mut cover_status = app.covers.subscribe_status();
     let mut cover_searches = app.covers.subscribe_searches();
+    let mut lidarr = app.lidarr.subscribe();
     // The current room and settings come right after the greeting; marking them seen first
     // means the next change (and only it) wakes the loop.
     let first = [
@@ -506,6 +507,7 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
             values: settings.borrow_and_update().clone(),
         }),
         ServerMsg::CoverStatus(cover_status.borrow_and_update().clone()),
+        ServerMsg::Lidarr(lidarr.borrow_and_update().clone()),
     ];
     for msg in &first {
         if send_server(&mut socket, msg).await.is_err() {
@@ -719,6 +721,15 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
                     break;
                 }
                 let msg = ServerMsg::CoverStatus(cover_status.borrow_and_update().clone());
+                if send_server(&mut socket, &msg).await.is_err() {
+                    break;
+                }
+            }
+            changed = lidarr.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                let msg = ServerMsg::Lidarr(lidarr.borrow_and_update().clone());
                 if send_server(&mut socket, &msg).await.is_err() {
                     break;
                 }

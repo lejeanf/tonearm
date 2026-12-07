@@ -40,79 +40,6 @@ pub fn hue(name: &str) -> u32 {
         % 360
 }
 
-/// Lidarr search results: (name, "Artist" | "Album", year).
-pub const CATALOGUE: [(&str, &str, u16); 8] = [
-    ("Aster Quill", "Artist", 0),
-    ("Salt Meadow", "Album", 2019),
-    ("Brindle Coast", "Artist", 0),
-    ("Low Water Letters", "Album", 2007),
-    ("Marlowe Finch", "Artist", 0),
-    ("Orchard Weather", "Album", 1994),
-    ("Pale Lantern", "Album", 2015),
-    ("The Hollow Kites", "Artist", 0),
-];
-
-/// One release in an artist's discography (sample data for the album picker).
-/// `kind` indexes `RELEASE_KINDS`; `status` is 0 free, 1 already in the library, 2 requested.
-#[derive(Clone, Copy)]
-pub struct Release {
-    pub title: &'static str,
-    pub kind: u8,
-    pub year: u16,
-    pub tracks: u8,
-    pub status: u8,
-}
-
-pub const RELEASE_KINDS: [&str; 4] = ["Albums", "EPs", "Singles", "Live / compilations"];
-
-const fn rel(title: &'static str, kind: u8, year: u16, tracks: u8, status: u8) -> Release {
-    Release {
-        title,
-        kind,
-        year,
-        tracks,
-        status,
-    }
-}
-
-const DISCO_A: [Release; 11] = [
-    rel("First Light", 0, 2004, 11, 1),
-    rel("Paper Orchard", 0, 2008, 12, 0),
-    rel("The Long Thaw", 0, 2013, 10, 0),
-    rel("Harbour Songs", 0, 2019, 13, 0),
-    rel("Small Hours", 1, 2010, 5, 0),
-    rel("Winter Sketches", 1, 2016, 6, 0),
-    rel("Lantern", 2, 2012, 2, 0),
-    rel("Salt Road", 2, 2018, 2, 0),
-    rel("Live at the Granary", 3, 2015, 14, 0),
-    rel("Rarities 2004-2014", 3, 2017, 18, 0),
-    rel("Radio Sessions", 3, 2021, 8, 2),
-];
-
-const DISCO_B: [Release; 9] = [
-    rel("Brindle", 0, 1999, 10, 0),
-    rel("Low Tide Radio", 0, 2003, 12, 0),
-    rel("Cartography", 0, 2011, 11, 0),
-    rel("Evenfall", 1, 2001, 4, 0),
-    rel("Margins", 1, 2007, 6, 0),
-    rel("Wren", 2, 2000, 2, 0),
-    rel("Greatest Tides", 3, 2014, 20, 0),
-    rel("Live in Dunmore", 3, 2016, 12, 0),
-    rel("Unplugged", 3, 2020, 9, 0),
-];
-
-/// Sample discography for catalogue entry `i` (only two artists have one; the rest reuse it).
-pub fn discography(i: usize) -> &'static [Release] {
-    if i == 2 { &DISCO_B } else { &DISCO_A }
-}
-
-/// In progress: (name, step 0..=3, download percent).
-pub const IN_PROGRESS: [(&str, u8, u8); 3] = [
-    ("Velvet Atlas · Marlowe Finch", 1, 63),
-    ("Glass Tides · Nova Pell", 2, 100),
-    ("Quiet Gardens · Elm Station", 0, 0),
-];
-
 /// (time, source, message) for the activity log.
 pub const ACTIVITY: [(&str, &str, &str); 12] = [
     (
@@ -177,11 +104,8 @@ pub const SOURCES: [&str; 5] = ["Player", "Library", "Requests", "Automations", 
 /// Later milestones: the server lists directories only below configured **browse roots**
 /// (the mounted share paths), never the whole filesystem, and only for an admin when an
 /// admin token is set. Applying a new root rewrites MPD's `music_directory` through
-/// Tonearm's managed MPD config and restarts MPD (M6). Lidarr's root folder must match;
-/// the UI warns when it does not.
+/// Tonearm's managed MPD config and restarts MPD (M6).
 pub const BROWSE_ROOTS: [&str; 2] = ["/srv", "/mnt/share"];
-/// The root folder Lidarr is configured with (sample).
-pub const LIDARR_ROOT: &str = "/srv/music";
 
 const TREE: [(&str, &[&str]); 7] = [
     ("/srv", &["music", "music2"]),

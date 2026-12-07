@@ -6,6 +6,7 @@ mod body;
 pub mod cidr;
 mod covers_api;
 mod library_api;
+mod lidarr_api;
 mod playlist_api;
 mod radio_api;
 pub mod server;

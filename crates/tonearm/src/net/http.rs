@@ -186,8 +186,26 @@ pub async fn get(
     version: Version,
     headers: &[(&str, &str)],
 ) -> Result<(Head, Body), String> {
+    request(addr, target, "GET", version, headers, None).await
+}
+
+/// How long [`request`] waits for the TCP connection.
+const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Start of the error [`request`] returns when the TCP connection cannot be made.
+pub const CANNOT_CONNECT: &str = "cannot connect";
+
+/// [`get`] with another method and an optional body (`Content-Length` is added for it).
+pub async fn request(
+    addr: SocketAddr,
+    target: &Target,
+    method: &str,
+    version: Version,
+    headers: &[(&str, &str)],
+    body: Option<&[u8]>,
+) -> Result<(Head, Body), String> {
     let mut request = format!(
-        "GET {} {}\r\nHost: {}\r\nUser-Agent: {}\r\nAccept-Encoding: identity\r\nConnection: close\r\n",
+        "{method} {} {}\r\nHost: {}\r\nUser-Agent: {}\r\nAccept-Encoding: identity\r\nConnection: close\r\n",
         target.path,
         match version {
             Version::Http10 => "HTTP/1.0",
@@ -205,10 +223,16 @@ pub async fn get(
         }
         request.push_str(&format!("{k}: {v}\r\n"));
     }
+    if let Some(b) = body {
+        request.push_str(&format!("Content-Length: {}\r\n", b.len()));
+    }
     request.push_str("\r\n");
-    let tcp = TcpStream::connect(addr)
+    let mut request = request.into_bytes();
+    request.extend_from_slice(body.unwrap_or_default());
+    let tcp = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr))
         .await
-        .map_err(|e| format!("cannot connect: {e}"))?;
+        .map_err(|_| format!("{CANNOT_CONNECT}: timed out"))?
+        .map_err(|e| format!("{CANNOT_CONNECT}: {e}"))?;
     let stream: Stream = if target.https {
         let name = rustls::pki_types::ServerName::try_from(target.host.clone())
             .map_err(|_| "the host name is not valid".to_owned())?;
@@ -226,9 +250,9 @@ pub async fn get(
     read_head(stream).await
 }
 
-async fn send<S: AsyncWrite + Unpin>(stream: &mut S, request: &str) -> Result<(), String> {
+async fn send<S: AsyncWrite + Unpin>(stream: &mut S, request: &[u8]) -> Result<(), String> {
     stream
-        .write_all(request.as_bytes())
+        .write_all(request)
         .await
         .map_err(|e| format!("cannot send the request: {e}"))?;
     stream

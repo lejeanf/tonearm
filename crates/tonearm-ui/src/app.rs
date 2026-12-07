@@ -15,7 +15,6 @@ use crate::library;
 use crate::live::{self, Live};
 use crate::media;
 use crate::now_playing::{NowPlaying, STORAGE_KEY};
-use crate::preview;
 use crate::route::{Route, Section, Tab};
 use crate::station;
 use crate::ui::{Ic, Logo, Store, go};
@@ -92,10 +91,14 @@ fn page_title(r: Route) -> String {
             .and_then(|c| c.artist(id))
             .map_or("Artist", |a| a.name.as_str())
             .to_owned(),
-        Route::RequestArtist(id) => preview::CATALOGUE
-            .get(id as usize)
-            .map_or("Choose albums", |c| c.0)
-            .to_owned(),
+        Route::RequestArtist(_) => {
+            let name = crate::ui::store().artist_title.get();
+            if name.is_empty() {
+                "Choose albums".to_owned()
+            } else {
+                name
+            }
+        }
         Route::Album(id) => cat
             .as_ref()
             .and_then(|c| c.album(id))
@@ -457,7 +460,7 @@ pub fn App() -> impl IntoView {
 
 /// Pages that still show sample data, marked by the orange "Preview" pill. The rest talk to
 /// the server: radios, the library (artists, albums, search), playlists, the queue and player,
-/// the room, the radio directory and import, updates and about.
+/// the room, the radio directory and import, requests (Lidarr), updates and about.
 fn shows_sample(r: Route) -> bool {
     match r {
         Route::Radios
@@ -468,6 +471,8 @@ fn shows_sample(r: Route) -> bool {
         | Route::Artists
         | Route::Artist(_)
         | Route::Album(_)
+        | Route::Requests
+        | Route::RequestArtist(_)
         | Route::Covers
         | Route::Playlists
         | Route::Playlist(_)
@@ -477,11 +482,11 @@ fn shows_sample(r: Route) -> bool {
             s,
             Section::RoomAudio
                 | Section::Radios
+                | Section::Requests
                 | Section::Updates
                 | Section::About
                 | Section::Devices
                 | Section::Automations
         ),
-        _ => true,
     }
 }
