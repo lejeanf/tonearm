@@ -19,6 +19,7 @@
 //                 music root (TONEARM_MUSIC_ROOT) with these empty files, extra TONEARM_*
 //                 settings, and the fake MPD's library (overrides TONEARM_LIBRARY).
 //                 The returned `musicFile(rel)` says whether a file exists under that root.
+//   startServer({ playlists: { name: [uri, ...] } })  stored playlists the fake MPD starts with.
 //   startServer({ files })  also writes `files` ({ name: text }) into the state directory
 //                 before the start (updates.spec.ts points TONEARM_UPDATE_API_URL at a fake
 //                 GitHub and fakes the installer helper's status file). By default the update
@@ -79,7 +80,7 @@ function wslTempDir(distro, prefix) {
   return dir;
 }
 
-export async function startServer({ music = [], env = {}, library, files = {} } = {}) {
+export async function startServer({ music = [], env = {}, library, files = {}, playlists = {} } = {}) {
   const bin = process.env.TONEARM_BIN;
   if (!bin) {
     const dist = path.resolve(here, process.env.TONEARM_DIST ?? "../crates/tonearm-ui/dist");
@@ -144,6 +145,7 @@ export async function startServer({ music = [], env = {}, library, files = {} } 
   const startMpd = () => {
     if (!fake) return;
     const args = ["--socket", sock, "--preload", "8", "--library", library ?? process.env.TONEARM_LIBRARY ?? "scale"];
+    for (const [name, uris] of Object.entries(playlists)) args.push("--playlist", `${name}=${uris.join("|")}`);
     mpd = wsl ? spawn("wsl", ["-d", wsl, "--", fake, ...args], { stdio: "inherit" }) : spawn(fake, args, { stdio: "inherit" });
   };
   const stopMpd = async () => {

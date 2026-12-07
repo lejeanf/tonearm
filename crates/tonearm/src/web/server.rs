@@ -96,6 +96,8 @@ pub struct WebConfig {
     pub player: Option<crate::engine::Handle>,
     /// The music library (M2); `None` in tests that do not need one.
     pub library: Option<crate::library::Handle>,
+    /// The stored playlists (M4); `None` in tests that do not need them.
+    pub playlists: Option<crate::playlists::Handle>,
     /// `[library] music_root`: the only place `cover.jpg` is ever written.
     pub music_root: std::path::PathBuf,
     /// `[library] cover_sources`: whether the cover finder may ask online sources.
@@ -135,6 +137,7 @@ impl Default for WebConfig {
             directory_connect_to: None,
             player: None,
             library: None,
+            playlists: None,
             music_root: std::path::PathBuf::from("/srv/music"),
             cover_sources: true,
             albums: None,
@@ -169,6 +172,7 @@ impl WebConfig {
             directory_connect_to: None,
             player: None,
             library: None,
+            playlists: None,
             music_root: cfg.library.music_root.clone(),
             cover_sources: cfg.library.cover_sources,
             albums: None,
@@ -281,6 +285,7 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         .route("/api/library/index/{hash}", get(super::library_api::index))
         .route("/api/library/album/{id}", get(super::library_api::album))
         .route("/api/library/search", get(super::library_api::search))
+        .route("/api/playlists/tracks", get(super::playlist_api::tracks))
         .route(
             "/api/cover/{album}/{size}/{v}",
             get(super::library_api::cover),

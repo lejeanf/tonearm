@@ -1,9 +1,10 @@
-//! The pages behind the routes. Music and Settings show sample data (see `preview`).
+//! The pages behind the routes. Parts of Music and Settings still show sample data (see `preview`).
 
 pub mod automations;
 pub mod covers;
 pub mod music;
 pub mod player;
+pub mod playlists;
 pub mod radio_import;
 pub mod radios;
 pub mod requests;

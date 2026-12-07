@@ -3,6 +3,7 @@
 //! from the server corrects it.
 
 use leptos::prelude::*;
+use tonearm_proto::playlist::AddSource;
 use tonearm_proto::{Command, Track};
 use wasm_bindgen::JsCast;
 
@@ -10,7 +11,7 @@ use crate::live::{Live, fmt_audio, fmt_ms, fmt_total, live as live_ctx, next_rep
 use crate::preview::CoverState;
 use crate::route::Route;
 use crate::station;
-use crate::ui::{CoverArt, Ic, Sheet, store};
+use crate::ui::{AddTarget, CoverArt, Ic, store};
 use crate::ws::Conn;
 
 /// Rows drawn per list. Real virtual lists arrive in M3; until then a huge queue shows its
@@ -80,6 +81,7 @@ fn seek_secs(e: &leptos::ev::Event) -> u32 {
 /// Full-height player. `on_close` goes back to the page underneath.
 #[component]
 pub fn Player(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
+    let st = store();
     let live = live_ctx();
     let conn = expect_context::<Conn>();
     let (sh, rp) = shuffle_repeat(live, conn);
@@ -125,9 +127,28 @@ pub fn Player(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
                 <button class="btn-ic" type="button" aria-label="Close player" node_ref=close on:click=move |_| on_close.run(())>
                     <Ic n="chevron-down"/>
                 </button>
-                <a class="btn-ic" href=Route::Queue.href() aria-label="Queue">
-                    <Ic n="list-music"/>
-                </a>
+                <div class="p-act">
+                    <button
+                        class="btn-ic"
+                        type="button"
+                        aria-label="Add to a playlist"
+                        disabled=move || live.current().is_none()
+                        on:click=move |_| {
+                            if let Some(t) = live.current() {
+                                let shown = station::shown_now(conn).unwrap_or_else(|| station::describe(&t, None));
+                                st.add_to_playlist(AddTarget {
+                                    label: shown.title,
+                                    add: AddSource::QueueEntry { id: t.id },
+                                });
+                            }
+                        }
+                    >
+                        <Ic n="list-plus"/>
+                    </button>
+                    <a class="btn-ic" href=Route::Queue.href() aria-label="Queue">
+                        <Ic n="list-music"/>
+                    </a>
+                </div>
             </div>
             {move || match live.current() {
                 None => view! { <p class="muted pad center">"Nothing playing."</p> }.into_any(),
@@ -207,8 +228,6 @@ pub fn Queue() -> impl IntoView {
     let st = store();
     let live = live_ctx();
     let conn = expect_context::<Conn>();
-    let saving = RwSignal::new(false);
-    let name = RwSignal::new(String::new());
     let confirm = RwSignal::new(false);
     let hist_open = RwSignal::new(false);
     let (sh, rp) = shuffle_repeat(live, conn);
@@ -241,8 +260,18 @@ pub fn Queue() -> impl IntoView {
             <div class="hbtns">
                 {sh}
                 {rp}
-                <button class="btn ghost sm" type="button" on:click=move |_| saving.set(true)>
-                    <Ic n="list-music"/>"Save as playlist"
+                <button
+                    class="btn ghost sm"
+                    type="button"
+                    disabled=move || live.queue.with(|q| q.tracks.is_empty())
+                    on:click=move |_| {
+                        st.add_to_playlist(AddTarget {
+                            label: "The queue".to_owned(),
+                            add: AddSource::Queue,
+                        })
+                    }
+                >
+                    <Ic n="list-plus"/>"Add to playlist"
                 </button>
                 <button
                     class="btn ghost sm danger-ghost"
@@ -367,41 +396,5 @@ pub fn Queue() -> impl IntoView {
                     .collect_view()
             }}
         </ul>
-        <Sheet open=saving title="Save as playlist">
-            <form
-                class="stack"
-                on:submit=move |e| {
-                    e.prevent_default();
-                    let n = name.get_untracked().trim().to_owned();
-                    if n.is_empty() {
-                        return;
-                    }
-                    conn.command(
-                        Command::QueueSave { name: n },
-                        Some(
-                            Callback::new(move |err: Option<String>| match err {
-                                None => {
-                                    name.set(String::new());
-                                    saving.set(false);
-                                    st.flash("Playlist saved");
-                                }
-                                Some(e) => st.flash(&e),
-                            }),
-                        ),
-                    );
-                }
-            >
-                <label class="setrow col">
-                    <span>"Name"</span>
-                    <input
-                        class="inp"
-                        autocomplete="off"
-                        prop:value=move || name.get()
-                        on:input=move |e| name.set(event_target_value(&e))
-                    />
-                </label>
-                <button class="btn" type="submit">"Save"</button>
-            </form>
-        </Sheet>
     }
 }

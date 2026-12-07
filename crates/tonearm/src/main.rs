@@ -275,9 +275,14 @@ async fn main() -> Result<()> {
     });
     // The library reads MPD on connections of its own (the pool is shared, the reads are not).
     let library = tonearm::library::spawn(tonearm::library::LibraryConfig {
-        client,
+        client: client.clone(),
         state_dir: Some(config.storage.state_dir.clone()),
         music_root: Some(config.library.music_root.clone()),
+    });
+    let playlists = tonearm::playlists::spawn(tonearm::playlists::PlaylistsConfig {
+        client,
+        player: player.clone(),
+        library: Some(library.clone()),
     });
 
     // Saved settings win over config.toml; the room address is the first of them.
@@ -303,6 +308,7 @@ async fn main() -> Result<()> {
     web_cfg.player = Some(player);
     web_cfg.updater = Some(updater);
     web_cfg.library = Some(library);
+    web_cfg.playlists = Some(playlists);
     // The optional cover-source keys are saved from the interface into secrets.json.
     web_cfg.secrets = Some(std::sync::Arc::new(std::sync::Mutex::new(secrets)));
     server::serve(listener, web_cfg, assets::embedded(), async {
