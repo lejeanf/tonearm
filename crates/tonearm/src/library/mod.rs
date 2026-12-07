@@ -104,12 +104,14 @@ fn now_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-/// Writes `data` next to `path` and renames it into place (mode 0640).
+/// Writes `data` next to `path` and renames it into place (mode 0640). Each call has its own
+/// temporary file: a cover pass that was restarted can still be writing the same thumbnail.
 pub(crate) fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
+    tmp.push(format!(".{}-{n}.tmp", std::process::id()));
     let tmp = PathBuf::from(tmp);
-    let _ = std::fs::remove_file(&tmp);
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -660,6 +662,30 @@ impl Actor {
 mod tests {
     use super::model::DbSong;
     use super::*;
+
+    #[test]
+    fn concurrent_writes_of_one_file_all_succeed() {
+        let dir = std::env::temp_dir().join(format!("tonearm-atomic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("thumb.jpg");
+        let writers: Vec<_> = (0..8)
+            .map(|_| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    (0..50).all(|_| write_atomic(&path, &[7u8; 4096]).is_ok())
+                })
+            })
+            .collect();
+        assert!(writers.into_iter().all(|w| w.join().unwrap()));
+        assert_eq!(std::fs::read(&path).unwrap(), vec![7u8; 4096]);
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            1,
+            "no temporary file is left"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn the_browser_copy_hash_follows_content_and_covers() {

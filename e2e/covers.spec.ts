@@ -30,6 +30,9 @@ test.beforeEach(() => {
   test.skip(!target.hasPlayer, "needs the Tonearm server and the fake MPD (TONEARM_BIN, TONEARM_FAKE_MPD)");
 });
 
+/** The album's tile in the Covers grid. */
+const tile = (page: Page) => page.getByRole("button", { name: "Night Trains Sample Quartet" });
+
 async function open(page: Page, hash: string) {
   await page.goto(`${target.url}/${hash}`);
   await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
@@ -103,11 +106,14 @@ test("an uploaded photo is framed, written as cover.jpg and undone", async ({ pa
   await expect(page.getByText("cover.jpg written, 400 × 400")).toBeVisible();
   expect(target.musicFile(`${ALBUM}/cover.jpg`)).toBe(true);
   await expect(heading).toContainText("0 missing");
+  // The list follows the counts, without reloading the page.
+  await expect(tile(page)).toHaveCount(0);
 
   await page.getByRole("button", { name: "Undo" }).click();
   await expect(page.getByText("Cover put back as it was")).toBeVisible();
   expect(target.musicFile(`${ALBUM}/cover.jpg`)).toBe(false);
   await expect(heading).toContainText("1 missing");
+  await expect(tile(page)).toBeVisible();
 });
 
 test("a picture that is not an image is refused before anything is written", async ({ page }) => {
@@ -120,5 +126,28 @@ test("a picture that is not an image is refused before anything is written", asy
   await sheet.getByLabel(/Image file/).setInputFiles({ name: "fake.png", mimeType: "image/png", buffer: Buffer.from("not a picture at all") });
   await sheet.getByRole("button", { name: "Add to candidates" }).click();
   await expect(sheet.getByRole("alert")).toBeVisible();
+  expect(target.musicFile(`${ALBUM}/cover.jpg`)).toBe(false);
+});
+
+test("No cover exists takes the album off the missing list, and the mark can be removed", async ({ page }) => {
+  await open(page, "#/music/covers");
+  const heading = page.locator("#h-cov");
+  await expect(heading).toContainText("1 missing");
+  await tile(page).click();
+  const sheet = page.getByRole("dialog");
+  await sheet.getByRole("button", { name: "Not here?" }).click();
+  await sheet.getByRole("button", { name: "No cover exists" }).click();
+  await expect(page.getByText("Marked: no cover exists for this album")).toBeVisible();
+  await expect(heading).toContainText("0 missing");
+  await expect(tile(page)).toHaveCount(0);
+
+  await page.getByRole("button", { name: /^No cover exists · 1/ }).click();
+  await tile(page).click();
+  await sheet.getByRole("button", { name: "Not here?" }).click();
+  await sheet.getByRole("button", { name: "Remove the mark" }).click();
+  await expect(page.getByText("Mark removed")).toBeVisible();
+  await expect(tile(page)).toHaveCount(0);
+  await page.getByRole("button", { name: /^Missing · 1/ }).click();
+  await expect(tile(page)).toBeVisible();
   expect(target.musicFile(`${ALBUM}/cover.jpg`)).toBe(false);
 });

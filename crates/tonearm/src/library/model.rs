@@ -27,7 +27,7 @@ use tonearm_proto::library::{
 
 /// Bumped when the snapshot's shape or the grouping rules change: an older snapshot is
 /// rebuilt instead of loaded.
-pub const FORMAT: u32 = 1;
+pub const FORMAT: u32 = 2;
 /// The album artist of a compilation without an `AlbumArtist` tag.
 pub const VARIOUS: &str = "Various Artists";
 pub const UNKNOWN_ARTIST: &str = "Unknown artist";
@@ -150,6 +150,24 @@ pub fn parent(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(d, _)| d)
 }
 
+/// Files MPD opens as a folder of tracks: a CUE sheet (`Album.cue/track0001`), a cue sheet
+/// embedded in the audio file (`Album.flac/track0001`), game music.
+const CONTAINERS: [&str; 15] = [
+    "cue", "flac", "ape", "wv", "wav", "tta", "m4a", "mp3", "ogg", "opus", "iso", "sid", "nsf",
+    "gbs", "spc",
+];
+
+/// The folder a song's file is in. A track of a CUE sheet (or of a cue sheet embedded in the
+/// file) is listed under the sheet as if it were a folder: its folder is the sheet's.
+pub fn song_dir(uri: &str) -> &str {
+    let dir = parent(uri);
+    let last = dir.rsplit('/').next().unwrap_or(dir);
+    let container = last.rsplit_once('.').is_some_and(|(stem, ext)| {
+        !stem.is_empty() && CONTAINERS.contains(&ext.to_ascii_lowercase().as_str())
+    });
+    if container { parent(dir) } else { dir }
+}
+
 /// `CD2`, `cd 1`, `Disc 2`, `Disk03`, `disc_1`: a disc folder inside an album folder.
 fn is_disc_folder(name: &str) -> bool {
     let n = name.trim().to_ascii_lowercase();
@@ -245,7 +263,7 @@ impl Index {
             if s.uri.contains("://") {
                 continue;
             }
-            let dir = parent(&s.uri);
+            let dir = song_dir(&s.uri);
             let key = if !s.mb_album.trim().is_empty() {
                 format!("mb\0{}", s.mb_album.trim().to_ascii_lowercase())
             } else if !s.album.trim().is_empty() {
@@ -273,7 +291,7 @@ impl Index {
                 g.sort_by(|a, b| {
                     (a.disc.max(1), a.track, &a.uri).cmp(&(b.disc.max(1), b.track, &b.uri))
                 });
-                let first_dir = parent(&g[0].uri).to_owned();
+                let first_dir = song_dir(&g[0].uri).to_owned();
                 let dir = album_dir(&first_dir).to_owned();
                 let tagged_aa = most_common(g.iter().map(|s| s.album_artist.as_str()));
                 let artists: Vec<&str> = g
@@ -633,6 +651,26 @@ mod tests {
         assert_eq!(al.dir, "A/Big");
         assert_eq!(al.tracks[0].uri, "A/Big/CD1/01.flac");
         assert_eq!(al.tracks[1].disc, 2);
+    }
+
+    /// MPD lists the tracks of a CUE sheet under the sheet, as if it were a folder (seen on a
+    /// real library: `Album/CD 1/Album (1).cue/track0001`).
+    #[test]
+    fn cue_sheet_tracks_belong_to_the_sheets_folder() {
+        assert_eq!(song_dir("A/Big/CD 1/Big (1).cue/track0001"), "A/Big/CD 1");
+        assert_eq!(song_dir("A/Big/Big.FLAC/track0002"), "A/Big");
+        assert_eq!(song_dir("A/Big/01.flac"), "A/Big");
+        assert_eq!(song_dir("A/Vol. 2/01.flac"), "A/Vol. 2");
+        assert_eq!(song_dir("A/.cue/01.flac"), "A/.cue");
+        assert_eq!(song_dir("Big.cue/track0001"), "");
+        let mut a = song("A/Big/CD 1/Big (1).cue/track0001", "A", "Big", 1);
+        a.disc = 1;
+        let mut b = song("A/Big/CD 2/Big (2).cue/track0001", "A", "Big", 1);
+        b.disc = 2;
+        let idx = Index::build(vec![a, b], 1, 0);
+        assert_eq!(idx.albums.len(), 1);
+        assert_eq!(idx.albums[0].dir, "A/Big");
+        assert_eq!(idx.albums[0].first_dir, "A/Big/CD 1");
     }
 
     #[test]

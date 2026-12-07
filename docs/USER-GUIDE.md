@@ -156,6 +156,16 @@ Pick one with a tap or the arrow keys and tap **Use this cover**.
 one), one after another, with a progress bar. Nothing is written until you approve: the
 suggestions are listed with their picture, and you can use them one by one, all at once, or
 only those that matched by MusicBrainz id. Albums with no result go on the Wanted list.
+Approved covers are written in the background ("Writing the approved covers: N left"); a
+cover that cannot be written is listed with the reason and its suggestion stays. On a large
+library the search takes hours (one request a second per source): the suggestions are kept
+across restarts and updates, so you can review them over several days.
+
+The finder searches with the album's names cleaned of what only a folder or a ripper adds
+("CD1", "(Disc 2)", "[FLAC]", "(Deluxe Edition)", a year in brackets). An album without
+tags, named "Artist - Album" after its folder, is searched as that artist and album. An album
+called "Unknown Album" is not searched for: type the words with **Search with different
+words**, or upload a photo.
 
 Where the covers come from: MusicBrainz and the Cover Art Archive first, then Deezer and
 iTunes, and fanart.tv, Discogs and Last.fm if you add a key for them in **Settings ›

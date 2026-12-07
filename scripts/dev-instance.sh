@@ -3,7 +3,7 @@
 # See docs/DEVELOPMENT.md.
 #
 #   scripts/dev-instance.sh up [NAME] [--port N] [--no-build] [--music DIR] [--cuemix URL]
-#                                     [--httpd] [--host ADDR]
+#                                     [--httpd] [--host ADDR] [--online-covers]
 #   scripts/dev-instance.sh down [NAME] [--purge]
 #   scripts/dev-instance.sh status [NAME]
 #   scripts/dev-instance.sh logs [NAME] [-f]
@@ -113,7 +113,7 @@ load_instance() {
 }
 
 parse() {
-  port="" music="" cuemix="" no_build=0 httpd=0 purge=0 follow=0 host="127.0.0.1" name_arg=""
+  port="" music="" cuemix="" no_build=0 httpd=0 online_covers=0 purge=0 follow=0 host="127.0.0.1" name_arg=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --port) [[ $# -ge 2 ]] || die "--port needs a value"; port="$2"; shift ;;
@@ -122,6 +122,7 @@ parse() {
       --host) [[ $# -ge 2 ]] || die "--host needs an address"; host="$2"; shift ;;
       --no-build) no_build=1 ;;
       --httpd) httpd=1 ;;
+      --online-covers) online_covers=1 ;;
       --purge) purge=1 ;;
       -f) follow=1 ;;
       -h | --help) usage; exit 0 ;;
@@ -239,7 +240,7 @@ cmd_up() {
   fi
 
   local cover=true cuemix_url="${cuemix}"
-  [[ -z "${music}" ]] || cover=false
+  [[ -z "${music}" ]] || ((online_covers)) || cover=false
   [[ -n "${cuemix_url}" ]] || cuemix_url="$(cat "${dir}/cuemix" 2>/dev/null || true)"
   echo "${cuemix_url}" >"${dir}/cuemix"
   env TONEARM_BIND="${host}:${port}" TONEARM_STATE_DIR="${dir}/state" \
@@ -265,7 +266,13 @@ cmd_up() {
     done
   fi
   echo "instance '${name}' is up: http://127.0.0.1:${port}/  (${dir})"
-  [[ -z "${music}" ]] || echo "library ${music} is read by MPD only; online cover lookups are off"
+  if [[ -n "${music}" ]]; then
+    if ((online_covers)); then
+      echo "library ${music} is read by MPD only; online cover lookups are ON (--online-covers)"
+    else
+      echo "library ${music} is read by MPD only; online cover lookups are off"
+    fi
+  fi
   ((httpd)) && echo "listen: http://${host}:$((port + 1000))/"
   return 0
 }
