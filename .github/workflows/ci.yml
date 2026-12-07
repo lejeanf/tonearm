@@ -258,6 +258,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       release: ${{ steps.diff.outputs.release }}
+      rust: ${{ steps.diff.outputs.rust }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -272,10 +273,19 @@ jobs:
           else
             echo "release=false" >> "$GITHUB_OUTPUT"
           fi
+          if git diff --name-only "${BASE}" HEAD | grep -qE '(\.rs|(^|/)Cargo\.(toml|lock))$'; then
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "rust=false" >> "$GITHUB_OUTPUT"
+          fi
 
   security:
     name: Security
+    needs: changes
+    if: ${{ !cancelled() }}
     uses: ./.github/workflows/security.yml
+    with:
+      rust: ${{ needs.changes.outputs.rust != 'false' }}
     permissions:
       contents: read
       pull-requests: write # dependency review comment
