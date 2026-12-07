@@ -255,6 +255,7 @@ impl Tidy {
                 let state = match c.first() {
                     None => Lookup::Nothing,
                     Some(first) if first.confident => Lookup::Confident,
+                    Some(_) if c.iter().all(|c| c.changes.is_empty()) => Lookup::Nothing,
                     Some(_) => Lookup::Choose,
                 };
                 put(state, c, None);
