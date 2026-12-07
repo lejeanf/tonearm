@@ -50,10 +50,47 @@ means nothing has been released yet.
   first, each release takes one line, a **Betas** chip sits on the list, and the automatic
   check and install settings are folded into **Update settings**. The restart warning appears
   after the first tap on **Install** or **Roll back**.
+- The cover finder searches with cleaner names, so it finds more covers in a real library: an
+  album title loses what only a folder or a ripper adds ("CD1", "(Disc 2)", "[FLAC 16-44]",
+  "(Deluxe Edition)", "(1997)", "OST", "[Limited]", a catalog number), a soundtrack whose
+  artist is "Soundtrack" is searched by its title, names whose tags were read as garbled
+  Chinese-looking characters (byte-swapped UTF-16) are read back, an untagged album named
+  "Artist - Album"
+  after its folder is searched as that artist and album, a name with a character the tags
+  could not decode ("Apr�s") still matches, and Deezer is asked a second, plain way when its
+  fielded search misses (a self-titled album). "Unknown Album" is not searched for.
+- **Search with different words** starts from the names the finder searched for (the cleaned
+  album name, the artist taken from an "Artist - Album" folder), and **Use this cover** is
+  hidden while there is nothing to pick.
+- **Use all** (and every approval) writes the covers in the background with a "Writing the
+  approved covers: N left" line, so hundreds of covers no longer outlast the request time
+  limit; covers that could not be written are listed with the reason, and their suggestions
+  stay.
+- The bulk job's **Suggestions to review** are kept across restarts and updates (with their
+  pictures), and the job keeps only the picture it suggests for each album, instead of every
+  candidate it saw.
 
 ### Fixed
 - A failed install no longer shows its steps as done: only the reason is shown. A rolled-back
   one marks the check that failed.
+- Covers page: the album list now follows the counts at once. It used to keep showing an album
+  after its cover was written, it was marked "No cover exists" or added to Wanted, until the
+  page was reloaded (the counts were right, the grid was not). Opening a page also scrolls to
+  the top again.
+- Cover finder: candidate pictures stayed hidden behind the album initials once more results
+  arrived; the same happened to station logos and suggestion pictures in lists that update.
+- Albums from a CUE sheet (`Album.cue`, or a cue sheet inside the FLAC file) now find the
+  `cover.jpg` or `folder.jpg` next to the sheet, and the cover finder writes `cover.jpg` into
+  that folder; it used to count them as missing and fail with "the album folder cannot be
+  found". The library index is rebuilt once after the update.
+- A `cover.jpg` written by the finder is used even when the folder also has an older
+  `Cover.jpg` (any other capitalisation), and every album that shares the folder (the discs of
+  one release) gets it at once.
+- After **Use all**, an album could turn from low-res to missing although its new
+  `cover.jpg` was written: two cover checks of the same album collided while saving its
+  thumbnail.
+- The weekly re-check of the Wanted list takes albums off it when they got a cover some other
+  way; before, enough of those blocked the re-check of the others for good.
 
 ### Removed
 - The sample playlists and their "Preview" pill: Music > Playlists and the playlist page no

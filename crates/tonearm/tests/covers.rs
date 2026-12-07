@@ -694,7 +694,67 @@ async fn the_bulk_job_suggests_and_writes_only_what_is_approved() -> TestResult 
     )
     .await?;
     assert_eq!(resp.status, 204, "{}", String::from_utf8_lossy(&resp.body));
+    // Approving runs in the background (hundreds of covers outlast a request): the status
+    // counts down and then says it is written.
+    let done = loop {
+        let m = next_within(&mut ws, Duration::from_secs(30)).await?;
+        if m["type"] == "cover_status" && m["bulk"]["written"] == 1 && m["bulk"]["writing"] == 0 {
+            break m;
+        }
+    };
+    assert!(
+        done["bulk"]["suggestions"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
+    );
+    assert!(done["bulk"].get("failed").is_none());
     assert_eq!(jpeg_size(&std::fs::read(cover_path(&r))?), (1200, 1200));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_approved_cover_that_cannot_be_written_is_reported_and_kept() -> TestResult {
+    let r = rig(None).await?;
+    let mut ws = connect(&r.h).await?;
+    post_json(&r, "/api/covers/bulk", json!({"action": "start"})).await?;
+    loop {
+        let m = next_within(&mut ws, Duration::from_secs(30)).await?;
+        if m["type"] == "cover_status" && m["bulk"]["running"] == false && m["bulk"]["total"] == 2 {
+            break;
+        }
+    }
+    // Someone put a cover.jpg there since the search: it is not replaced without asking.
+    std::fs::write(cover_path(&r), b"theirs")?;
+    let resp = post_json(
+        &r,
+        "/api/covers/bulk",
+        json!({"action": "approve", "albums": [r.album]}),
+    )
+    .await?;
+    assert_eq!(resp.status, 204);
+    let done = loop {
+        let m = next_within(&mut ws, Duration::from_secs(30)).await?;
+        if m["type"] == "cover_status"
+            && m["bulk"]["writing"] == 0
+            && m["bulk"]["failed"].is_array()
+        {
+            break m;
+        }
+    };
+    let failed = done["bulk"]["failed"].as_array().ok_or("no failures")?;
+    assert_eq!(failed.len(), 1);
+    assert!(
+        failed[0]
+            .as_str()
+            .is_some_and(|f| f.contains("confirm to replace")),
+        "{failed:?}"
+    );
+    assert_eq!(
+        done["bulk"]["suggestions"].as_array().map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(done["bulk"]["written"], 0);
+    assert_eq!(std::fs::read(cover_path(&r))?, b"theirs");
     Ok(())
 }
 

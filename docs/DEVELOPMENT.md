@@ -41,6 +41,7 @@ and leaves MPD running.
 | `--cuemix URL` | Room address, for example `http://192.0.2.20:8080`. Remembered for the instance. |
 | `--httpd` | MPD plays to an HTTP stream (FLAC) at port + 1000 instead of the silent output, so you can listen. |
 | `--host ADDR` | Bind address, default `127.0.0.1`. |
+| `--online-covers` | With `--music`: let the cover finder ask the online sources (off by default). |
 
 Instance data lives in `${XDG_STATE_HOME:-~/.local/state}/tonearm-dev/<name>/`: `mpd.conf`,
 the MPD database, `state/` (the server's state dir), `tonearm.log`, `mpd.log`, pid files and
@@ -61,10 +62,26 @@ non-Latin and accented names. Delete `music/.generated` to regenerate.
 scripts/dev-instance.sh up --music /path/to/music
 ```
 
-MPD indexes that folder, which it only reads. The instance turns the online cover lookups off.
-Tonearm can still write `cover.jpg` into an album folder when you upload or pick a cover in
-the interface, so use a copy of the library when you test that. A large library takes MPD a
+MPD indexes that folder, which it only reads. The instance turns the online cover lookups off;
+`--online-covers` turns them on, to test the cover finder against the real sources. Tonearm
+can still write `cover.jpg` into an album folder when you upload or pick a cover in the
+interface, so use a copy of the library when you test that. A large library takes MPD a
 while to index; the server answers before it is done.
+
+## Cover coverage dry run
+
+How many of a library's missing covers each online source would find, without writing
+anything: save the cover overview of a server and run the finder's search on it.
+
+```sh
+curl -s http://127.0.0.1:PORT/api/covers > covers.json
+cargo run --release -p tonearm --example cover_dry_run -- covers.json --every 4 > report.csv
+```
+
+It asks MusicBrainz, Deezer and iTunes at the finder's pace (about 5 seconds an album) and
+fetches each source's best picture to check its size. `--every K` takes one album in K,
+`--limit N` stops after N. The summary (the share each source finds, and the finder's first
+pick) goes to stderr; the CSV has one line per album.
 
 ## Tests
 

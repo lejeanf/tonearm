@@ -74,11 +74,19 @@ pub fn Covers() -> impl IntoView {
     let overview = RwSignal::new(None::<Result<CoverOverview, String>>);
     // The list again whenever the server says it changed (a cover written, a mark, a rescan).
     let changed = Memo::new(move |_| conn.covers.with(|c| (c.counts, c.revision)));
+    // While the library is read the counts change several times a second: only the answer to
+    // the latest request is shown, never an older one that arrives last.
+    let latest = StoredValue::new(0u32);
     Effect::new(move |_| {
-        changed.track();
+        // Read, not `track()`: a memo that is never read never follows its sources.
+        changed.get();
+        let id = latest.try_get_value().unwrap_or_default().wrapping_add(1);
+        latest.try_set_value(id);
         spawn_local(async move {
             let r = http::get::<CoverOverview>("/api/covers").await;
-            overview.try_set(Some(r.map_err(String::from)));
+            if latest.try_get_value() == Some(id) {
+                overview.try_set(Some(r.map_err(String::from)));
+            }
         });
     });
     let count = move |s: State| {
@@ -222,6 +230,28 @@ fn Bulk() -> impl IntoView {
                 }
             }}
             {move || {
+                let (writing, failed) = bulk.with(|b| (b.writing, b.failed.clone()));
+                view! {
+                    {(writing > 0)
+                        .then(|| {
+                            view! {
+                                <p class="muted" role="status">
+                                    {format!("Writing the approved covers: {writing} left…")}
+                                </p>
+                            }
+                        })}
+                    {(!failed.is_empty())
+                        .then(|| {
+                            view! {
+                                <div class="err-msg" role="alert">
+                                    <p>"Not written (the suggestion stays in the list):"</p>
+                                    <ul>{failed.into_iter().map(|f| view! { <li>{f}</li> }).collect_view()}</ul>
+                                </div>
+                            }
+                        })}
+                }
+            }}
+            {move || {
                 let sug = bulk.with(|b| b.suggestions.clone());
                 (!sug.is_empty())
                     .then(|| {
@@ -234,6 +264,7 @@ fn Bulk() -> impl IntoView {
                                 <button
                                     class="btn"
                                     type="button"
+                                    disabled=move || bulk.with(|b| b.writing > 0)
                                     on:click=move |_| send(BulkRequest::Approve { albums: all.clone() })
                                 >
                                     {format!("Use all {n}")}
@@ -269,9 +300,9 @@ fn Bulk() -> impl IntoView {
                                         view! {
                                             <li class="row">
                                                 <CoverArt title=name.clone() state=CoverState::Ok small=true logo=thumb(c)/>
-                                                <span class="rt grow">
-                                                    <span class="tt">{name.clone()} " · " {s.album.artist.clone()}</span>
-                                                    <span class="muted">{what}</span>
+                                                <span class="rt">
+                                                    {name.clone()} " · " {s.album.artist.clone()}
+                                                    <small>{what}</small>
                                                 </span>
                                                 <button
                                                     class="btn-ic"
@@ -598,6 +629,7 @@ fn Finder(album: CoverAlbum, sel: RwSignal<Option<CoverAlbum>>) -> impl IntoView
         <button
             class="btn"
             type="button"
+            hidden=move || search.with(|s| s.as_ref().is_none_or(|s| s.candidates.is_empty()))
             disabled=move || picked.with(Option::is_none) || busy.get()
             on:click=move |_| save(false)
         >
@@ -713,8 +745,8 @@ fn Finder(album: CoverAlbum, sel: RwSignal<Option<CoverAlbum>>) -> impl IntoView
 
 #[component]
 fn Words(album: CoverAlbum, #[prop(into)] run: Callback<SearchRequest>) -> impl IntoView {
-    let artist = RwSignal::new(album.artist);
-    let title = RwSignal::new(album.title);
+    let (artist, title) = album.search.unwrap_or((album.artist, album.title));
+    let (artist, title) = (RwSignal::new(artist), RwSignal::new(title));
     let mbid = RwSignal::new(String::new());
     let go = move || {
         let some = |s: String| {

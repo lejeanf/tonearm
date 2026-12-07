@@ -205,8 +205,9 @@ impl Sources {
     /// Step 2: MusicBrainz, Deezer and iTunes by artist and album name.
     pub async fn by_name(&self, q: &Query) -> StepResult {
         let mut out = StepResult::default();
-        if q.album.trim().is_empty() {
-            out.notes.push("No album name to search for".into());
+        if is_placeholder_title(&q.album) {
+            out.notes
+                .push("No album name to search for: type one, or upload a photo".into());
             return out;
         }
         let mb = format!(
@@ -232,25 +233,38 @@ impl Sources {
             }
             Err(e) => out.notes.push(format!("MusicBrainz: {e}")),
         }
-        let dz_query = if q.artist.trim().is_empty() {
-            format!("album:\"{}\"", q.album.trim())
+        let (album, artist) = (searchable(&q.album), searchable(&q.artist));
+        let dz_query = if artist.is_empty() {
+            format!("album:\"{album}\"")
         } else {
-            format!(
-                "artist:\"{}\" album:\"{}\"",
-                q.artist.trim(),
-                q.album.trim()
-            )
+            format!("artist:\"{artist}\" album:\"{album}\"")
         };
         let dz = format!(
             "{}/search/album?q={}&limit=10",
             self.urls.deezer,
             encode(&dz_query)
         );
-        match self.json(&dz, PACE, &[]).await {
-            Ok(v) => out.found.extend(parse_deezer(&v, q)),
-            Err(e) => out.notes.push(format!("Deezer: {e}")),
+        let mut deezer = match self.json(&dz, PACE, &[]).await {
+            Ok(v) => parse_deezer(&v, q),
+            Err(e) => {
+                out.notes.push(format!("Deezer: {e}"));
+                Vec::new()
+            }
+        };
+        // Deezer's fielded search misses some albums its plain search finds (seen on a real
+        // library: a self-titled album, "Recondite – Hinterland"); the names are still checked.
+        if deezer.is_empty() && !artist.is_empty() {
+            let plain = format!(
+                "{}/search/album?q={}&limit=10",
+                self.urls.deezer,
+                encode(&format!("{artist} {album}"))
+            );
+            if let Ok(v) = self.json(&plain, PACE, &[]).await {
+                deezer = parse_deezer(&v, q);
+            }
         }
-        let term = format!("{} {}", q.artist.trim(), q.album.trim());
+        out.found.extend(deezer);
+        let term = format!("{artist} {album}");
         let it = format!(
             "{}/search?term={}&media=music&entity=album&limit=10",
             self.urls.itunes,
@@ -288,8 +302,8 @@ impl Sources {
             let url = format!(
                 "{}/database/search?type=release&artist={}&release_title={}&per_page=5",
                 self.urls.discogs,
-                encode(q.artist.trim()),
-                encode(q.album.trim())
+                encode(&searchable(&q.artist)),
+                encode(&searchable(&q.album))
             );
             // The token goes in a header, not in the address.
             let auth = format!("Discogs token={key}");
@@ -303,8 +317,8 @@ impl Sources {
                 "{}/2.0/?method=album.getinfo&api_key={}&artist={}&album={}&autocorrect=1&format=json",
                 self.urls.lastfm,
                 encode(key),
-                encode(q.artist.trim()),
-                encode(q.album.trim())
+                encode(&searchable(&q.artist)),
+                encode(&searchable(&q.album))
             );
             match self.json(&url, PACE, &[]).await {
                 Ok(v) => out.found.extend(parse_lastfm(&v)),
@@ -348,15 +362,222 @@ fn lucene(q: &Query) -> String {
             })
             .collect::<String>()
     };
-    if q.artist.trim().is_empty() {
-        format!("releasegroup:\"{}\"", esc(&q.album))
+    let (album, artist) = (searchable(&q.album), searchable(&q.artist));
+    if artist.is_empty() {
+        format!("releasegroup:\"{}\"", esc(&album))
     } else {
         format!(
             "releasegroup:\"{}\" AND artist:\"{}\"",
-            esc(&q.album),
-            esc(&q.artist)
+            esc(&album),
+            esc(&artist)
         )
     }
+}
+
+/// Album titles that say there is no title.
+const NO_TITLE: [&str; 4] = ["unknownalbum", "unknown", "untitled", "notitle"];
+
+/// Whether a title is a placeholder a tagger wrote ("Unknown Album"): nothing to search for.
+pub fn is_placeholder_title(title: &str) -> bool {
+    let f = fold(title);
+    f.is_empty() || NO_TITLE.contains(&f.as_str())
+}
+
+/// The words of a folder-style title that no source has in its album names: the disc of a
+/// set, the format, the year, an edition. "Live (Special Edition) CD1" → "Live",
+/// "Who's Next (Deluxe Edition)  Disc 1" → "Who's Next", "Bang Gang - (2003) Something Wrong"
+/// → "Something Wrong" (with artist "Bang Gang"). The title is kept whole when cleaning would
+/// leave nothing.
+pub fn search_title(artist: &str, title: &str) -> String {
+    let mut t = title
+        .replace('_', " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    // "Artist - Album": the artist is not part of the album's name.
+    for sep in [" - ", " – "] {
+        if let Some((head, rest)) = t.split_once(sep)
+            && !fold(artist).is_empty()
+            && fold(head) == fold(artist)
+            && !rest.trim().is_empty()
+        {
+            t = rest.trim().to_owned();
+        }
+    }
+    // "CD7 - Name": a disc number in front.
+    if let Some((head, rest)) = t.split_once(" - ")
+        && is_disc_marker(head)
+        && !rest.trim().is_empty()
+    {
+        t = rest.trim().to_owned();
+    }
+    loop {
+        let before = t.clone();
+        // A trailing "(…)" or "[…]" that is noise.
+        if let Some(close) = t.chars().last().filter(|c| matches!(c, ')' | ']')) {
+            let open = if close == ')' { '(' } else { '[' };
+            if let Some(i) = t.rfind(open) {
+                let inner = &t[i + 1..t.len() - 1];
+                if i > 0 && is_noise(inner) {
+                    t = t[..i].trim_end().to_owned();
+                }
+            }
+        }
+        // A trailing bare marker: "CD1", "Disc 2", "WEB".
+        let words: Vec<&str> = t.split(' ').collect();
+        for n in [2usize, 1] {
+            if words.len() > n && is_noise_word(&words[words.len() - n..].join(" ")) {
+                t = words[..words.len() - n].join(" ");
+                break;
+            }
+        }
+        // A leading "(2003) ".
+        if let Some(rest) = t.strip_prefix('(')
+            && let Some((year, rest)) = rest.split_once(')')
+            && is_year(year)
+            && !rest.trim().is_empty()
+        {
+            t = rest.trim().to_owned();
+        }
+        t = t
+            .trim_end_matches(|c: char| c == '-' || c == '–' || c == ',' || c.is_whitespace())
+            .to_owned();
+        if t == before {
+            break;
+        }
+    }
+    if fold(&t).is_empty() {
+        title.trim().to_owned()
+    } else {
+        t
+    }
+}
+
+/// The artist and album to search for, from the library's names. An album without an artist
+/// tag ("Unknown artist") is usually named after its folder, "Artist - Album": both halves are
+/// used. A soundtrack tagged with the artist "Soundtrack" is searched by its name alone. The
+/// album is cleaned with [`search_title`].
+pub fn search_names(artist: &str, title: &str) -> (String, String) {
+    let (artist, title) = (&unswapped(artist), &unswapped(title));
+    if matches!(
+        fold(artist).as_str(),
+        "soundtrack" | "ost" | "bandeoriginale"
+    ) {
+        return (String::new(), search_title("", title));
+    }
+    let unknown = matches!(fold(artist).as_str(), "" | "unknownartist" | "unknown");
+    if unknown {
+        for sep in [" - ", " – "] {
+            if let Some((head, rest)) = title.split_once(sep)
+                && !fold(head).is_empty()
+                && !fold(rest).is_empty()
+            {
+                let head = head.replace('_', " ");
+                let head = head.split_whitespace().collect::<Vec<_>>().join(" ");
+                let album = search_title(&head, rest.trim());
+                return (head, album);
+            }
+        }
+        return (String::new(), search_title("", title));
+    }
+    (artist.trim().to_owned(), search_title(artist, title))
+}
+
+/// A name read as UTF-16 with its bytes swapped: every character is a Latin-1 byte shifted up
+/// by eight bits ("䐀甀昀昀礀" is "Duffy"). Other names are kept as they are.
+fn unswapped(s: &str) -> String {
+    let swapped = |c: char| {
+        let c = c as u32;
+        c & 0xFF == 0 && (0x20..=0xFF).contains(&(c >> 8)) && c >> 8 != 0x7F
+    };
+    if !s.is_empty() && s.chars().all(swapped) {
+        s.chars()
+            .map(|c| char::from(((c as u32) >> 8) as u8))
+            .collect()
+    } else {
+        s.to_owned()
+    }
+}
+
+fn is_year(s: &str) -> bool {
+    let s = s.trim();
+    s.len() == 4
+        && s.bytes().all(|b| b.is_ascii_digit())
+        && (s.starts_with("19") || s.starts_with("20"))
+}
+
+/// "CD1", "CD 2", "Disc 1", "disk3", "CD".
+fn is_disc_marker(s: &str) -> bool {
+    let f = fold(s);
+    ["cd", "disc", "disk"].iter().any(|p| {
+        f.strip_prefix(p)
+            .is_some_and(|n| n.len() <= 2 && n.bytes().all(|b| b.is_ascii_digit()))
+    })
+}
+
+/// Words that name a format or a kind of release, never part of an album's name.
+const NOISE_WORDS: [&str; 18] = [
+    "web",
+    "cds",
+    "flac",
+    "mp3",
+    "320",
+    "v0",
+    "ep",
+    "ost",
+    "soundtrack",
+    "promo",
+    "single",
+    "vinyl",
+    "lp",
+    "cdq",
+    "hd",
+    "hires",
+    "explicit",
+    "lossless",
+];
+
+/// A trailing bare word that is not part of an album's name: "CD1", "Disc 2", "WEB", "EP",
+/// "OST".
+/// Other words are kept ("Hullabaloo Soundtrack"), and so are numbers and years ("Vol. 3",
+/// "Blade Runner 2049").
+fn is_noise_word(s: &str) -> bool {
+    const FORMATS: [&str; 10] = [
+        "web", "flac", "mp3", "320", "v0", "cdq", "hires", "lossless", "ep", "ost",
+    ];
+    is_disc_marker(s) || FORMATS.contains(&fold(s).as_str())
+}
+
+/// A bracket's content that is not part of an album's name: a disc, a year, a format, an
+/// edition, a catalog number ("(CD1)", "(1997)", "[FLAC 16-44]", "(Deluxe Edition)",
+/// "[GPM258]").
+fn is_noise(s: &str) -> bool {
+    const PARTS: [&str; 9] = [
+        "edition", "remaster", "bonus", "kbps", "promo", "deluxe", "version", "release", "limited",
+    ];
+    let f = fold(s);
+    if f.is_empty() {
+        return s.trim().is_empty();
+    }
+    if is_year(s)
+        || is_disc_marker(s)
+        || NOISE_WORDS.contains(&f.as_str())
+        || PARTS.iter().any(|p| f.contains(p))
+    {
+        return true;
+    }
+    // "1997, 320", "FLAC 16-44", "2012, mp3, 320": only formats and numbers.
+    let format_words = s
+        .split(|c: char| c.is_whitespace() || c == ',' || c == '-' || c == '/')
+        .map(fold)
+        .filter(|w| !w.is_empty())
+        .all(|w| NOISE_WORDS.contains(&w.as_str()) || w.bytes().all(|b| b.is_ascii_digit()));
+    // A catalog number: "GPM258", "PCCY-00885".
+    let t = s.trim().replace('-', "");
+    let letters = t.bytes().take_while(u8::is_ascii_uppercase).count();
+    let catalog =
+        letters >= 2 && t.len() > letters && t[letters..].bytes().all(|b| b.is_ascii_digit());
+    format_words || catalog
 }
 
 /// Lowercase letters and digits only, common accents folded: for loose matching.
@@ -380,8 +601,10 @@ pub fn fold(s: &str) -> String {
 
 /// Whether two names are the same album or artist, loosely ("OK Computer" and "OK Computer
 /// (Remastered)" are; "OK" and "OK Computer" are not, unless the short one is long enough).
+///
+/// A character a tagger could not decode (U+FFFD, "Apr\u{FFFD}s") matches any one character.
 pub fn same_name(a: &str, b: &str) -> bool {
-    let (a, b) = (fold(a), fold(b));
+    let (a, b) = (fold_keeping_unknown(a), fold_keeping_unknown(b));
     if a.is_empty() || b.is_empty() {
         return a == b;
     }
@@ -390,7 +613,37 @@ pub fn same_name(a: &str, b: &str) -> bool {
     } else {
         (&b, &a)
     };
-    short == long || (short.len() >= 4 && long.starts_with(short.as_str()))
+    let same = |x: &char, y: &char| x == y || *x == UNKNOWN || *y == UNKNOWN;
+    let prefix = short.iter().zip(long.iter()).all(|(x, y)| same(x, y));
+    prefix && (short.len() == long.len() || short.len() >= 4)
+}
+
+/// The replacement character a decoder writes for bytes it could not read.
+const UNKNOWN: char = '\u{FFFD}';
+
+/// [`fold`], keeping the replacement character.
+fn fold_keeping_unknown(s: &str) -> Vec<char> {
+    s.split(UNKNOWN)
+        .map(|part| fold(part).chars().collect::<Vec<_>>())
+        .collect::<Vec<_>>()
+        .join(&UNKNOWN)
+}
+
+/// The words to send to a search engine: a word with an undecodable character would match
+/// nothing, so it is left out (unless nothing else is left).
+pub fn searchable(s: &str) -> String {
+    let words: Vec<&str> = s
+        .split_whitespace()
+        .filter(|w| !w.contains(UNKNOWN))
+        .collect();
+    if words.is_empty() {
+        s.replace(UNKNOWN, " ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    } else {
+        words.join(" ")
+    }
 }
 
 fn matches(q: &Query, artist: &str, album: &str) -> bool {
@@ -602,6 +855,99 @@ mod tests {
         assert!(same_name("AC/DC", "ACDC"));
         assert!(!same_name("OK", "OK Computer"));
         assert!(!same_name("Kid A", "Amnesiac"));
+    }
+
+    /// Titles from a real library (tags written by rippers and taggers over the years).
+    #[test]
+    fn folder_style_titles_are_cleaned_for_searching() {
+        let t = |title: &str| search_title("Artist", title);
+        assert_eq!(t("Live (Special Collector's Edition) CD1"), "Live");
+        assert_eq!(t("Hullabaloo Soundtrack (CD1)"), "Hullabaloo Soundtrack");
+        assert_eq!(
+            t("Murmurs of Earth: The Voyager Record (disc 2)"),
+            "Murmurs of Earth: The Voyager Record"
+        );
+        assert_eq!(t("Who's Next (Deluxe Edition)  Disc 1"), "Who's Next");
+        assert_eq!(t("Movement [Collector's Edition] Disc 1"), "Movement");
+        assert_eq!(
+            t("The Darjeeling Limited [SOUNDTRACK]"),
+            "The Darjeeling Limited"
+        );
+        assert_eq!(t("Wood & Wine EP [GPM258] WEB"), "Wood & Wine");
+        assert_eq!(t("Licensed To I'll (1986)"), "Licensed To I'll");
+        assert_eq!(t("CD7 - Name"), "Name");
+        assert_eq!(t("Artist - (2003) Something Wrong"), "Something Wrong");
+        assert_eq!(t("Kid A [Flac 16-44]"), "Kid A");
+        assert_eq!(t("The Bridge CD"), "The Bridge");
+        assert_eq!(
+            t("Ethiopiques, Vol. 13_Ethiopian Groove"),
+            "Ethiopiques, Vol. 13 Ethiopian Groove"
+        );
+        // What belongs to the name stays.
+        assert_eq!(t("Street Bangerz Vol. 3"), "Street Bangerz Vol. 3");
+        assert_eq!(t("Blade Runner 2049"), "Blade Runner 2049");
+        assert_eq!(
+            t("Galore (The Singles 1987-1997)"),
+            "Galore (The Singles 1987-1997)"
+        );
+        assert_eq!(
+            t("IV (Die Schwarze) (Neu gemischt)"),
+            "IV (Die Schwarze) (Neu gemischt)"
+        );
+        assert_eq!(t("1999"), "1999");
+        assert_eq!(t("(1997)"), "(1997)");
+        assert_eq!(t("CD1"), "CD1");
+        // No artist tag: the folder name holds both.
+        assert_eq!(
+            search_names("Unknown artist", "Nicolas Jaar - Cenizas"),
+            ("Nicolas Jaar".to_owned(), "Cenizas".to_owned())
+        );
+        assert_eq!(
+            search_names("Unknown artist", "Nicolas__Jaar - Nymphs"),
+            ("Nicolas Jaar".to_owned(), "Nymphs".to_owned())
+        );
+        assert_eq!(
+            search_names("Unknown artist", "NicolasJaar"),
+            (String::new(), "NicolasJaar".to_owned())
+        );
+        assert_eq!(
+            search_names("Air", "Moon Safari - Remixes"),
+            ("Air".to_owned(), "Moon Safari - Remixes".to_owned())
+        );
+        assert_eq!(t("In The Mood For Love OST"), "In The Mood For Love");
+        assert_eq!(t("Stillmatic [Limited]"), "Stillmatic");
+        assert_eq!(t("Just For College (CDS)"), "Just For College");
+        assert_eq!(
+            search_names("Soundtrack", "Eternal Sunshine Of The Spotless Mind"),
+            (
+                String::new(),
+                "Eternal Sunshine Of The Spotless Mind".to_owned()
+            )
+        );
+        // Tags read as byte-swapped UTF-16.
+        assert_eq!(
+            search_names(
+                "䐀甀昀昀礀",
+                "吀栀攀\u{2000}䈀漀愀琀\u{2000}吀栀愀琀\u{2000}刀漀挀欀攀搀"
+            ),
+            ("Duffy".to_owned(), "The Boat That Rocked".to_owned())
+        );
+        assert_eq!(unswapped("Björk"), "Björk");
+        assert_eq!(unswapped("東京"), "東京");
+        assert!(is_placeholder_title("Unknown Album"));
+        assert!(is_placeholder_title("  "));
+        assert!(!is_placeholder_title("Unknown Pleasures"));
+    }
+
+    #[test]
+    fn undecodable_characters_match_any_letter() {
+        assert!(same_name("Robots Apr\u{FFFD}s Tout", "Robots Après Tout"));
+        assert!(same_name("Bj\u{FFFD}rk", "Björk"));
+        assert!(!same_name("Robots Apr\u{FFFD}s Tout", "Robots Avant Tout"));
+        assert_eq!(searchable("Robots Apr\u{FFFD}s Tout"), "Robots Tout");
+        assert_eq!(searchable("\u{FFFD}t\u{FFFD}"), "t");
+        let query = lucene(&q("Bj\u{FFFD}rk", "Homogenic"));
+        assert!(!query.contains('\u{FFFD}'), "{query}");
     }
 
     #[test]

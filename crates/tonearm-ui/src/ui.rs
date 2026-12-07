@@ -259,8 +259,20 @@ pub fn CoverArt(
 /// underneath (the initials) as it was. Not announced: the name next to it says it all.
 #[component]
 pub fn Logo(src: String, loaded: RwSignal<bool>) -> impl IntoView {
+    // A list that is rebuilt in place keeps an `<img>` whose address did not change: it has
+    // loaded already and fires no new `load`, so a fresh `loaded` asks the element itself.
+    let img = NodeRef::<leptos::html::Img>::new();
+    Effect::new(move |_| {
+        if let Some(el) = img.get()
+            && el.complete()
+            && el.natural_width() > 0
+        {
+            loaded.set(true);
+        }
+    });
     view! {
         <img
+            node_ref=img
             class="logo"
             class:on=move || loaded.get()
             src=src

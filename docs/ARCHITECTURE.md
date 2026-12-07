@@ -129,7 +129,9 @@ the interface waits for MPD to answer a browsing question.
   MPD's database changed in between, the read starts again. The build runs off the player's
   connections, so playback and the queue never wait for it.
 - **Grouping:** an album is the MusicBrainz album id when there is one, else the album tag in
-  one folder; disc folders (`CD1`, `Disc 2`) count as their parent. The album artist is the
+  one folder; disc folders (`CD1`, `Disc 2`) count as their parent, and a track of a CUE
+  sheet (MPD lists it under the sheet, `Album.cue/track0001`, or under a FLAC file with an
+  embedded sheet) belongs to the sheet's folder. The album artist is the
   most common `AlbumArtist`, else the `Artist` when every track agrees, else
   "Various Artists" (a compilation). Artist spellings that differ only in case or accents
   are one artist. Sort names drop a leading "The" and honour `ArtistSort`/`AlbumArtistSort`.
@@ -149,7 +151,8 @@ the interface waits for MPD to answer a browsing question.
   one track) and `LibraryQueue` (append, or play next) turn into one MPD command list of
   `clear`/`add`/`play`. Only paths that are in the index are ever sent, at most 5,000.
 - **Covers:** after each build a background pass looks for every album's picture: a
-  `cover`/`folder`/`front` image in the album folder (when the music root is readable), then
+  `cover`/`folder`/`front` image in the album folder (when the music root is readable;
+  `cover.jpg` in lowercase, the name the finder writes, before any other spelling), then
   MPD `albumart`, then the embedded picture (`readpicture`). The server decodes it with size
   limits and writes square JPEG thumbnails (96 and 360 px) to `<state>/thumbs/`, named by a
   hash of the source picture; they are served from `/api/cover/{album}/{size}/{v}` (same
@@ -222,12 +225,22 @@ a revision the page refetches on) and `cover_search` (candidates as they arrive)
   cover (`albums_missing_covers()`), and tells it when a cover changed (`cover_changed(id)`,
   so the library can refresh its thumbnail). `LibrarySource` implements it over the M2 index:
   album ids, folders, MusicBrainz release ids and the cover flags of `library/art.rs`; a write
-  calls `recheck_cover`, and the finder recounts as soon as the library's status changes.
+  calls `recheck_cover` for every album that reads that folder (the discs of one release),
+  and the finder recounts as soon as the library's status changes.
   Without a library (tests, no MPD) a small folder scan stands in (`FolderScan`: audio files
   and `cover|folder|front.jpg/png`, every 10 minutes).
+- **Names.** Without typed words the finder searches the library's names cleaned by
+  `sources::search_names`: disc, format, year, edition and catalog markers are cut from the
+  title ("Live (Special Edition) CD1" → "Live"); an album without an artist tag is split as
+  "Artist - Album" (its folder's name); an album whose artist is "Soundtrack" is searched by
+  its title alone; "Unknown Album" is not searched for. A name read as byte-swapped UTF-16
+  (every character a Latin-1 byte shifted by eight bits) is read back as Latin-1. A character
+  the tags could not decode (U+FFFD) is left out of the search words and matches any one
+  character when results are compared.
 - **Search.** Step 1, by MusicBrainz release id: the Cover Art Archive's release, then its
   release group. Step 2, by name: a MusicBrainz release-group search (Lucene-escaped, results
-  filtered by name), Deezer and iTunes. Step 3, only with a key: fanart.tv (needs the release
+  filtered by name), Deezer (fielded, then plain words when that finds no matching album) and
+  iTunes. Step 3, only with a key: fanart.tv (needs the release
   group), Discogs, Last.fm. A step runs only when the previous ones found nothing of at least
   500 px that beats the current cover. Results are ranked: by id, exact title, size, source.
 - **Fetching.** `net::Fetcher` is the client for every third-party fetch (the updater has
@@ -244,8 +257,16 @@ a revision the page refetches on) and `cover_search` (candidates as they arrive)
   of its own origin, so the CSP stays `img-src 'self' data:`.
 - **Writing.** See the security model below and `covers/write.rs`. The previous `cover.jpg` is
   copied to `<state>/cover-backups/` first, for Undo. Marks (Wanted, No cover) live in
-  `<state>/covers.json`; Wanted albums are searched again weekly and what is found becomes a
-  suggestion, never a write.
+  `<state>/covers.json`; Wanted albums are searched again weekly (50 a run, the longest
+  waiting first; an album that got a cover some other way, or left the library, leaves the
+  list) and what is found becomes a suggestion, never a write.
+- **Bulk job and review.** The bulk job and the weekly re-check keep only the candidate they
+  suggest for each album. The suggestions are saved to `<state>/cover-suggestions.json` two
+  seconds after they last changed and read back at start with their pictures (other files
+  of `<state>/cover-candidates/` are removed then). Approving runs in a background task, one
+  cover after the other: `cover_status.bulk.writing` counts down and `bulk.failed` keeps the
+  last five reasons; the HTTP call returns at once (hundreds of writes on a network share
+  outlast the 15-second request limit).
 - **Keys** (fanart.tv, Discogs, Last.fm) are secrets: `secrets.json` (0600) or systemd
   credentials, write-only toward clients (`GET /api/covers/keys` says only whether each is
   set), sent in headers where the service allows it and redacted from every error text.
