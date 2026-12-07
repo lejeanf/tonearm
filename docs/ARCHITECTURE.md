@@ -446,8 +446,8 @@ version can extend.
 - **Album covers.** `GET /api/lidarr/cover/{release-group id}` looks up the address Lidarr
   gives the album (`images`, `coverType: cover`, `remoteUrl`; an `http` address is upgraded to
   `https`) and fetches it through a fetcher restricted to `coverartarchive.org`,
-  `archive.org` (and its sub-domains, where the Cover Art Archive redirects), `assets.fanart.tv`
-  and `imagecache.lidarr.audio`, checked on every redirect, https only, at most 2 MB, PNG,
+  `archive.org` (and its sub-domains, where the Cover Art Archive redirects), `assets.fanart.tv`,
+  `imagecache.lidarr.audio` and `images.lidarr.audio`, checked on every redirect, https only, at most 2 MB, PNG,
   JPEG or WebP by content. It is kept in `lidarr-covers/` in the state directory (the folder
   is trimmed to 40 MB, oldest first) and served with a long cache header; a failure is
   remembered for 15 minutes. The interface shows a 40 px picture only for rows whose album
