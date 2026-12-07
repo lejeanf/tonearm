@@ -946,13 +946,10 @@ test.describe("music navigation (sample data)", () => {
     await expect(page.getByText("No releases yet")).toBeVisible();
     await expect(page.getByText("0.7.0")).toHaveCount(0);
     await expect(page.locator(".pill")).toHaveCount(0);
-    // The library and playlist pages are real now; sample pages keep the pill.
-    await page.goto(`${target.url}/#/music`);
-    await expect(page.locator(".pill")).toHaveCount(0);
-    await page.goto(`${target.url}/#/music/playlists`);
-    await expect(page.locator(".pill")).toHaveCount(0);
-    await page.goto(`${target.url}/#/music/requests`);
-    await expect(page.locator(".pill")).toBeVisible();
+    for (const view of ["music", "music/playlists", "music/requests"]) {
+      await page.goto(`${target.url}/#/${view}`);
+      await expect(page.locator(".pill")).toHaveCount(0);
+    }
   });
 
   test("queue: play from here moves tracks to the history", async ({ page }) => {
