@@ -28,21 +28,29 @@ import { expect, test, type Browser, type BrowserContext, type Page } from "@pla
 import { request } from "node:http";
 import { readFileSync } from "node:fs";
 import { brotliDecompressSync } from "node:zlib";
+import { launchFakeRadioBrowser } from "./fake-radio-browser.mjs";
 import { startServer } from "./start-server.mjs";
 
 const budgets = JSON.parse(readFileSync(new URL("./budgets.json", import.meta.url), "utf8"));
 const P = budgets.profile;
 
 let target: Awaited<ReturnType<typeof startServer>>;
+let fakeDirectory: Awaited<ReturnType<typeof launchFakeRadioBrowser>> | undefined;
 test.beforeAll(async () => {
+  // A fake radio-browser for Discover: no test asks the real directory.
+  fakeDirectory = process.env.TONEARM_BIN ? await launchFakeRadioBrowser() : undefined;
   // One album without a cover for the Covers page; no online lookups.
   target = await startServer({
     music: ["Sample Artist/Sample Album/01 Track.flac"],
-    env: { TONEARM_COVER_SOURCES: "false" },
+    env: {
+      TONEARM_COVER_SOURCES: "false",
+      ...(fakeDirectory ? { TONEARM_RADIO_DIRECTORY_URL: fakeDirectory.url } : {}),
+    },
   });
 });
 test.afterAll(async () => {
   await target?.stop();
+  await fakeDirectory?.stop();
 });
 
 type Metrics = { fcp: number; skeleton: number | null; mounted: number; interactive: number; swap: number; cls: number };
@@ -704,59 +712,82 @@ test.describe("music navigation (sample data)", () => {
     await freshMpd();
   });
 
-  test("radios: search field takes stream URLs in discover, and the server has the last word", async ({ page }) => {
-    test.skip(!target.hasServer, "needs the server's /ws");
+  test("radios: Discover searches the directory through the server", async ({ page }) => {
+    test.skip(!target.hasServer || !fakeDirectory, "needs the server's /ws and the fake directory");
     await setFavourites(target.url, []);
     await page.goto(`${target.url}/#/radios/discover`);
     await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
-    await expect(page.getByRole("button", { name: "Add station" })).toHaveCount(0);
     const field = page.getByRole("searchbox");
     await expect(field).toHaveAttribute("placeholder", "Search stations or paste a stream URL");
-    await expect(page.getByRole("button", { name: "Add a station by URL" })).toHaveCount(0);
-    // A stream address of a directory station: match, then the prefilled sheet.
+    // No sample data: the Preview pill is gone, and the list is the directory's.
+    await expect(page.getByRole("note")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Add Glass Wave to favourites" })).toBeVisible();
+    // Typing asks the server (after a short pause).
+    await field.fill("bbc");
+    await expect(page.getByRole("button", { name: "Add BBC Radio 1 to favourites" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Add Glass Wave to favourites" })).toHaveCount(0);
+    await field.fill("zzzz");
+    await expect(page.getByText("No station found for “zzzz”.")).toBeVisible();
+    await field.fill("");
+    // A filter list comes from the directory; picking one narrows the search.
+    await page.getByRole("button", { name: /^Genre/ }).click();
+    await page.getByRole("button", { name: "jazz", exact: true }).click();
+    await expect(page.getByRole("button", { name: /^Genre: jazz/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Add Harbour FM to favourites" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Add Glass Wave to favourites" })).toHaveCount(0);
+    await page.getByRole("button", { name: /^Genre/ }).click();
+    await page.getByRole("button", { name: "Any" }).click();
+    await page.getByRole("button", { name: /^Country/ }).click();
+    await page.getByRole("button", { name: "Norway", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Add Harbour FM to favourites" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Add BBC Radio 1 to favourites" })).toHaveCount(0);
+    await page.getByRole("button", { name: /^Country/ }).click();
+    await page.getByRole("button", { name: "Any" }).click();
+  });
+
+  test("radios: a pasted address is resolved by the server, and the server has the last word", async ({ page }) => {
+    test.skip(!target.hasServer || !fakeDirectory, "needs the server's /ws and the fake directory");
+    await setFavourites(target.url, []);
+    await page.goto(`${target.url}/#/radios/discover`);
+    await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
+    const field = page.getByRole("searchbox");
+    // The stream address of a directory station: its match, then the prefilled sheet.
     await field.fill("  https://stream.example.com/glass-wave  ");
-    await expect(page.getByText("Looking up")).toBeVisible();
     await expect(page.getByText("Matches this URL")).toBeVisible();
     await page.getByRole("button", { name: "Add Glass Wave to favourites" }).click();
     await expect(page.getByLabel("Name", { exact: true })).toHaveValue("Glass Wave");
     await expect(page.getByLabel("Stream URL", { exact: true })).toHaveValue("https://stream.example.com/glass-wave");
-    await page.getByRole("button", { name: "Cancel" }).click();
-    // An unknown public stream: one "Add this stream" row, detected values prefilled.
-    await field.fill("https://radio.example.org/live.aac");
-    await expect(page.getByRole("button", { name: "Add this stream to favourites" })).toBeVisible();
-    await page.getByRole("button", { name: "Add this stream to favourites" }).click();
-    await expect(page.getByLabel("Name", { exact: true })).toHaveValue("");
     await expect(page.getByLabel("Codec")).toHaveValue("AAC");
+    await expect(page.getByLabel("Country")).toHaveValue("Netherlands");
+    await page.getByLabel("Name", { exact: true }).fill("");
     await page.getByRole("button", { name: "Add to favourites" }).click();
     await expect(page.getByRole("alert")).toContainText("name");
-    await page.getByLabel("Name", { exact: true }).fill("Live AAC");
+    await page.getByLabel("Name", { exact: true }).fill("Glass Wave");
     await page.getByLabel("Bitrate (kbps)").fill("loud");
     await page.getByRole("button", { name: "Add to favourites" }).click();
     await expect(page.getByRole("alert")).toContainText("bitrate must be a number");
     await page.getByLabel("Bitrate (kbps)").fill("128");
     await page.getByRole("button", { name: "Add to favourites" }).click();
     await expect(page.getByRole("button", { name: "Undo" })).toBeVisible();
-    // Adding the same stream again: the server refuses and the sheet says why.
-    await page.getByRole("button", { name: "Add this stream to favourites" }).click();
-    await page.getByLabel("Name", { exact: true }).fill("Live AAC again");
-    await page.getByRole("button", { name: "Add to favourites" }).click();
-    await expect(page.getByRole("alert")).toContainText("Already in your favourites as Live AAC");
-    await page.getByRole("button", { name: "Cancel" }).click();
-    // A local address is refused inline, with no sheet.
+    // It is a favourite now: the row shows a tick, not a +.
+    await expect(page.getByRole("img", { name: "Glass Wave is in favourites" })).toBeVisible();
+    // A local address is refused by the server, with no sheet and no row.
     // Split so the private-address check skips this fixture.
     await field.fill("http://192." + "168.1.5/live");
-    await expect(page.getByText("Local network addresses are refused.")).toHaveCount(0);
-    await expect(page.getByText("Local network addresses are refused", { exact: true })).toBeVisible();
+    await expect(page.getByText("Local network addresses are refused.", { exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: /to favourites$/ })).toHaveCount(0);
+    await field.fill("http://localhost:8000/live.mp3");
+    await expect(page.getByText("Local network addresses are refused.", { exact: true })).toBeVisible();
     // Pasting a stream address on Favourites switches to Discover.
     await page.getByRole("navigation", { name: /sections$/ }).getByRole("link", { name: "Favourites" }).click();
     await expect(page).toHaveURL(/#\/radios$/);
     // Wait until the app itself has switched (not just the URL), or the paste below races it.
     await expect(field).toHaveAttribute("placeholder", "Search your favourites");
     await field.fill("");
-    await field.fill("https://radio.example.org/live.aac");
+    await field.fill("https://stream.example.com/harbour-fm");
     await expect(page).toHaveURL(/#\/radios\/discover$/);
-    await expect(field).toHaveValue("https://radio.example.org/live.aac");
+    await expect(field).toHaveValue("https://stream.example.com/harbour-fm");
+    await expect(page.getByRole("button", { name: "Add Harbour FM to favourites" })).toBeVisible();
   });
 
   test("radios: + opens a prefilled form, Add flips the row and lists it in favourites", async ({ page }) => {
@@ -768,8 +799,6 @@ test.describe("music navigation (sample data)", () => {
     const name = await page.getByLabel("Name", { exact: true }).inputValue();
     expect(name.length).toBeGreaterThan(0);
     await expect(page.getByLabel("Stream URL", { exact: true })).toHaveValue(/^https:\/\/stream\.example\.com\//);
-    await page.getByRole("button", { name: "Test stream" }).click();
-    await expect(page.getByText(/^Stream OK/)).toBeVisible();
     await page.getByRole("button", { name: "Add to favourites" }).click();
     await expect(page.getByRole("img", { name: `${name} is in favourites` })).toBeVisible();
     // Undo takes it out again: the row goes back to a +.
