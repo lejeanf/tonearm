@@ -94,7 +94,7 @@ signed releases.
 | | Production | Beta |
 | --- | --- | --- |
 | Binary | signed releases, through the updater | any branch, PR or commit, through `scripts/beta-deploy.sh` (updater off) |
-| Sound | the sound card | MPD streams MP3 320k over HTTP: `http://<beta>:8000/` (a browser, a phone, VLC) |
+| Sound | the sound card | MPD streams MP3 320k over HTTP: `http://<beta>:8000/` (a browser, a phone, VLC). MPD opens the port on the first play after it starts, then keeps it open |
 | Music share | read-write | **read-only** (`ro=1`): covers and downloads cannot be written |
 | State | its own | its own; optionally copied once from production (never `secrets.json`) |
 | SSH | none needed | root, **one key only**, no password |

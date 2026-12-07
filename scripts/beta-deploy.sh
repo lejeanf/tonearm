@@ -197,7 +197,7 @@ printf '%s\n' "$2" >"${file}"
 chmod 0644 "${file}"
 systemctl restart tonearm
 for _ in $(seq 1 30); do
-  curl -fsS -m 2 -o /dev/null http://127.0.0.1:8080/api/health && exit 0
+  curl -fsS -m 2 -o /dev/null http://127.0.0.1:8080/api/health 2>/dev/null && exit 0
   sleep 1
 done
 echo "the new build does not answer /api/health: putting the previous one back" >&2
