@@ -8,6 +8,11 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Added
+- `scripts/dev-instance.sh`: a throwaway local instance (server, MPD and a generated sample
+  library) per branch or worktree, so parallel development no longer shares one test
+  container. See `docs/DEVELOPMENT.md`.
+
 ### Fixed
 - The app icon and favicon are centred: the record and arm leaned to the left. The favicon
   is now the full app icon instead of a simplified variant.

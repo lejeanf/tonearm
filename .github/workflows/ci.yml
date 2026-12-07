@@ -212,6 +212,8 @@ jobs:
         run: scripts/test-proxmox-plan.sh
       - name: Room address check of the installer
         run: scripts/test-cuemix-url.sh
+      - name: Dev instance script (arguments, ports, sample library)
+        run: scripts/test-dev-instance.sh
 
   version-check:
     name: One version everywhere
