@@ -44,6 +44,14 @@ means nothing has been released yet.
 - The "Test stream" button of the station sheet, which only pretended to test, is gone.
 - The Preview pill no longer shows on Discover. The Automations "Play radio" action lists
   your favourites instead of made-up stations.
+- **Settings > Updates** is compact: the installed version and whether a newer one is out come
+  first, each release takes one line, a **Betas** chip sits on the list, and the automatic
+  check and install settings are folded into **Update settings**. The restart warning appears
+  after the first tap on **Install** or **Roll back**.
+
+### Fixed
+- A failed install no longer shows its steps as done: only the reason is shown. A rolled-back
+  one marks the check that failed.
 
 ### Removed
 - The sample playlists and their "Preview" pill: Music > Playlists and the playlist page no

@@ -273,15 +273,19 @@ Security and About. A few worth knowing:
   addresses on your local network are accepted. The password is kept on the server and never
   shown again.
 
-- **Updates** shows the version that is running and keeps Tonearm up to date. **Check for
-  updates automatically** (every 6 h, 12 h, day or week) looks for new releases; **Install
-  updates automatically** also installs the newest stable one when it appears. **Versions**
-  lists the releases with their notes (tap a version to read them): **Latest** is the newest,
-  **Previous** the one you can return to. **Show beta versions** adds the pre-releases.
-  **Install** or **Roll back** asks for a second tap (**Tap again**), then shows each step:
-  download, signature check, install, restart and health check. Playback pauses for a few seconds while Tonearm
-  restarts; if the new version does not start correctly, the previous one is put back by
-  itself and the page says why. With the admin token on, only a paired device can install.
+![Updates](images/settings-updates.png)
+
+- **Updates** shows the version that is running, whether a newer one is out and when that was
+  last checked; the round arrow checks now. Under it, **Versions** lists the releases, one per
+  line (tap a line to read its notes): **Latest** is the newest, **Roll back** returns to the
+  version you ran before, and **Betas** adds the pre-releases. **Install** or **Roll back**
+  asks for a second tap (**Tap again**), then shows each step: download, signature check,
+  install, restart and health check. Playback pauses for a few seconds while Tonearm restarts;
+  if the new version does not start correctly, the previous one is put back by itself and the
+  page says why. With the admin token on, only a paired device can install. **Update
+  settings**, at the bottom, holds **Check for updates automatically** (every 6 h, 12 h, day or
+  week) and **Install updates automatically**, which also installs the newest stable release
+  when it appears.
 
 ![Automations](images/automation-editor.png)
 
