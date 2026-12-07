@@ -46,7 +46,7 @@ pub(super) fn routes() -> Router<AppState> {
         .layer(DefaultBodyLimit::max(MAX_JSON))
 }
 
-fn no_store(mut resp: Response) -> Response {
+pub(super) fn no_store(mut resp: Response) -> Response {
     resp.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     resp
@@ -64,7 +64,7 @@ fn error(e: CoverError) -> Response {
 }
 
 /// Origin and admin checks of every changing route.
-fn gate(app: &AppState, peer: SocketAddr, headers: &HeaderMap) -> Result<(), Response> {
+pub(super) fn gate(app: &AppState, peer: SocketAddr, headers: &HeaderMap) -> Result<(), Response> {
     let trusted = app.cfg.trusts_forwarded_from(peer.ip());
     if !origin_allowed(headers, &app.cfg, trusted) {
         return Err((StatusCode::FORBIDDEN, "origin not allowed").into_response());
@@ -90,7 +90,7 @@ fn check_id(id: &str) -> Result<(), Response> {
 }
 
 /// Gate, id and a typed JSON body (an empty body is the default value when `T` has one).
-async fn json_body<T: DeserializeOwned>(
+pub(super) async fn json_body<T: DeserializeOwned>(
     app: &AppState,
     peer: SocketAddr,
     req: Request,

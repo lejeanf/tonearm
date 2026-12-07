@@ -1,0 +1,199 @@
+//! Requests through Lidarr over HTTP (`/api/lidarr…`).
+//!
+//! Every route talks to Lidarr with the stored key, so each one needs a paired device when the
+//! admin token is on and refuses cross-site requests. Bodies are small and strictly typed. The
+//! key is accepted once (`POST /api/lidarr/key`) and never sent back: the WebSocket's
+//! `LidarrState` only says whether one is set.
+
+use std::net::SocketAddr;
+
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State};
+use axum::http::{StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use tonearm_proto::lidarr::{FollowRequest, KeyRequest, RequestBody};
+
+use super::covers_api::{gate, json_body, no_store};
+use super::library_api::query_param;
+use super::server::AppState;
+use crate::lidarr::LidarrError;
+
+pub(super) fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/lidarr", get(state))
+        .route("/api/lidarr/key", post(set_key))
+        .route("/api/lidarr/test", post(test))
+        .route("/api/lidarr/options", get(options))
+        .route("/api/lidarr/search", get(search))
+        .route("/api/lidarr/artist/{id}", get(artist))
+        .route("/api/lidarr/artist/{id}/add", post(add_artist))
+        .route("/api/lidarr/request", post(request))
+        .route("/api/lidarr/retry", post(retry))
+        .route("/api/lidarr/dismiss", post(dismiss))
+        .layer(DefaultBodyLimit::max(16 * 1024))
+}
+
+fn error(e: LidarrError) -> Response {
+    if matches!(
+        e,
+        LidarrError::Unreachable(_)
+            | LidarrError::Slow
+            | LidarrError::Unauthorized
+            | LidarrError::NotLidarr
+    ) {
+        return no_store((StatusCode::BAD_GATEWAY, Json(e.problem())).into_response());
+    }
+    let status = match &e {
+        LidarrError::NotConfigured => StatusCode::CONFLICT,
+        LidarrError::Invalid(_) => StatusCode::UNPROCESSABLE_ENTITY,
+        _ => StatusCode::BAD_GATEWAY,
+    };
+    no_store((status, e.to_string()).into_response())
+}
+
+fn answer<T: serde::Serialize>(r: Result<T, LidarrError>) -> Response {
+    match r {
+        Ok(v) => no_store(Json(v).into_response()),
+        Err(e) => error(e),
+    }
+}
+
+/// `GET /api/lidarr`: the same state the WebSocket pushes.
+async fn state(State(app): State<AppState>) -> Response {
+    no_store(Json(app.lidarr.subscribe().borrow().clone()).into_response())
+}
+
+/// `POST /api/lidarr/key` with `{"key": …}`: stores (or, empty, clears) the API key.
+async fn set_key(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+) -> Response {
+    let body: KeyRequest = match json_body(&app, peer, req, None).await {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    match app.lidarr.set_key(&body.key) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => error(e),
+    }
+}
+
+/// `POST /api/lidarr/test`: asks Lidarr for its version with the saved address and key.
+async fn test(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+) -> Response {
+    if let Err(r) = gate(&app, peer, req.headers()) {
+        return r;
+    }
+    no_store(Json(app.lidarr.test().await).into_response())
+}
+
+/// `GET /api/lidarr/options`: root folders and profiles.
+async fn options(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+) -> Response {
+    if let Err(r) = gate(&app, peer, req.headers()) {
+        return r;
+    }
+    answer(app.lidarr.options().await)
+}
+
+/// `GET /api/lidarr/search?q=`
+async fn search(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+) -> Response {
+    if let Err(r) = gate(&app, peer, req.headers()) {
+        return r;
+    }
+    let uri: &Uri = req.uri();
+    let q = query_param(uri, "q").unwrap_or_default();
+    answer(app.lidarr.search(&q).await)
+}
+
+/// `GET /api/lidarr/artist/{id}`
+async fn artist(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(id): Path<String>,
+    req: Request,
+) -> Response {
+    if let Err(r) = gate(&app, peer, req.headers()) {
+        return r;
+    }
+    answer(app.lidarr.artist(&id).await)
+}
+
+/// `POST /api/lidarr/artist/{id}/add`: puts the artist in Lidarr with nothing monitored.
+async fn add_artist(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(id): Path<String>,
+    req: Request,
+) -> Response {
+    if let Err(r) = gate(&app, peer, req.headers()) {
+        return r;
+    }
+    answer(app.lidarr.add_artist(&id).await)
+}
+
+/// `POST /api/lidarr/request`: an album, or albums of an artist.
+async fn request(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+) -> Response {
+    let body: RequestBody = match json_body(&app, peer, req, None).await {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    match app.lidarr.request(body).await {
+        Ok(n) => no_store(
+            (
+                StatusCode::ACCEPTED,
+                Json(serde_json::json!({ "requested": n })),
+            )
+                .into_response(),
+        ),
+        Err(e) => error(e),
+    }
+}
+
+/// `POST /api/lidarr/retry` with `{"id": …}`
+async fn retry(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+) -> Response {
+    let body: FollowRequest = match json_body(&app, peer, req, None).await {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    match app.lidarr.retry(&body.id) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => error(e),
+    }
+}
+
+/// `POST /api/lidarr/dismiss` with `{"id": …}`
+async fn dismiss(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+) -> Response {
+    let body: FollowRequest = match json_body(&app, peer, req, None).await {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    match app.lidarr.dismiss(&body.id) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => error(e),
+    }
+}

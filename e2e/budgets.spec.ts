@@ -296,7 +296,8 @@ test.describe("accessibility (axe-core)", () => {
     "music/playlists",
     "music/playlist/0",
     "music/requests",
-    "music/requests/artist/0",
+    "music/requests/artist/0f5a2f3c-1b2a-4c3d-9e8f-0123456789ab",
+    "settings/requests",
     "music/covers",
     "settings",
     "settings/playback",
@@ -898,21 +899,17 @@ test.describe("music navigation (sample data)", () => {
     await expect(sheet).toBeHidden();
   });
 
-  test("requests: choose some albums of an artist", async ({ page }) => {
+  test("requests: without Lidarr there is an empty state that leads to its settings, and no sample data", async ({ page }) => {
     await page.goto(`${target.url}/#/music/requests`);
     await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
-    await page.getByRole("searchbox").fill("aster");
-    await page.getByRole("link", { name: /^Choose albums/ }).first().click();
-    await expect(page).toHaveURL(/#\/music\/requests\/artist\/0$/);
-    const go = page.getByRole("button", { name: /^Request/ });
-    await expect(go).toBeDisabled();
-    await page.getByRole("button", { name: "Studio albums" }).click();
-    await expect(page.getByText("3 albums selected")).toBeVisible();
-    await expect(go).toHaveText("Request 3 albums");
-    await expect(page.getByRole("switch", { name: /future releases/ })).toHaveAttribute("aria-checked", "false");
-    await go.click();
-    await page.getByRole("link", { name: /Requests/ }).first().click();
-    await expect(page.getByText("Paper Orchard · Aster Quill")).toBeVisible();
+    await expect(page.getByText("Lidarr is not connected")).toBeVisible();
+    await expect(page.locator("main").getByText(/Aster Quill|(sample)/)).toHaveCount(0);
+    await page.getByRole("link", { name: "Open Lidarr settings" }).click();
+    await expect(page).toHaveURL(/#\/settings\/requests$/);
+    await expect(page.getByLabel("Address")).toBeVisible();
+    await expect(page.getByText("Not set")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Test connection" })).toBeDisabled();
+    await expect(page.getByText("(preview)")).toHaveCount(0);
   });
 
   // The cover finder (search, upload, write, undo) is covered by covers.spec.ts.
@@ -937,7 +934,7 @@ test.describe("music navigation (sample data)", () => {
     await expect(page.getByText(/The library will be rescanned/)).toBeVisible();
     await page.getByRole("button", { name: "Change root folder" }).click();
     await expect(page.getByRole("button", { name: /^Root folder/ })).toContainText("/srv/music2");
-    await expect(page.getByText("Lidarr uses /srv/music")).toBeVisible();
+    await expect(page.getByText(/^Lidarr uses/)).toHaveCount(0);
   });
 
   test("updates: the running version, no sample releases, no Preview pill", async ({ page }) => {

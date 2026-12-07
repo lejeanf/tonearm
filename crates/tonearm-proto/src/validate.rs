@@ -79,6 +79,16 @@ pub fn cuemix_url_syntax(raw: &str) -> Result<String, &'static str> {
     if host.is_empty() {
         return Err("Enter a host name or an IP address");
     }
+    if !host_is_well_formed(host) {
+        return Err("That isn't a valid host name or IP address");
+    }
+    Ok(match port {
+        Some(p) => format!("http://{host}:{p}"),
+        None => format!("http://{host}"),
+    })
+}
+
+fn host_is_well_formed(host: &str) -> bool {
     let ok_name = host.split('.').all(|label| {
         !label.is_empty()
             && label.len() <= 63
@@ -93,12 +103,73 @@ pub fn cuemix_url_syntax(raw: &str) -> Result<String, &'static str> {
         && host[1..host.len() - 1]
             .parse::<std::net::Ipv6Addr>()
             .is_ok();
-    if !ok_name && !ok_v6 {
+    ok_name || ok_v6
+}
+
+/// Link-local, multicast, unspecified and broadcast addresses. Unlike [`is_forbidden_ip`] the
+/// loopback address is allowed: Lidarr often runs on the same machine.
+pub fn is_forbidden_lidarr_ip(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V6(v6) if v6.to_ipv4_mapped().is_some() => v6
+            .to_ipv4_mapped()
+            .is_some_and(|v4| is_forbidden_lidarr_ip(IpAddr::V4(v4))),
+        ip => is_forbidden_ip(ip) && !ip.is_loopback(),
+    }
+}
+
+/// The address of a Lidarr server: `http://` or `https://`, a host and an optional port, and
+/// an optional URL base such as `/lidarr` (no query, fragment or credentials). Returned
+/// without a trailing slash. The empty string means "not set" and is valid. The host may be on
+/// the local network (or this machine) but not a link-local or multicast address.
+pub fn lidarr_url(raw: &str) -> Result<String, &'static str> {
+    let v = raw.trim();
+    if v.is_empty() {
+        return Ok(String::new());
+    }
+    if v.len() > 255 || v.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("The address can't contain spaces");
+    }
+    let lower = v.to_ascii_lowercase();
+    let (scheme, rest) = if let Some(r) = lower.strip_prefix("http://") {
+        ("http", &v[v.len() - r.len()..])
+    } else if let Some(r) = lower.strip_prefix("https://") {
+        ("https", &v[v.len() - r.len()..])
+    } else {
+        return Err("Enter an address starting with http:// or https://");
+    };
+    if rest.contains(['?', '#', '\\']) {
+        return Err("Use just the host, the port and an optional URL base");
+    }
+    let (authority, base) = match rest.find('/') {
+        Some(i) => rest.split_at(i),
+        None => (rest, ""),
+    };
+    if authority.contains('@') {
+        return Err("The address can't contain a user name or password");
+    }
+    if base.contains("//") || base.contains('%') || base.split('/').any(|s| s == "..") {
+        return Err("The URL base is not valid");
+    }
+    let base = base.trim_end_matches('/');
+    let authority = authority.to_ascii_lowercase();
+    let (host, port) = split_host_port(&authority)?;
+    if host.is_empty() {
+        return Err("Enter a host name or an IP address");
+    }
+    if !host_is_well_formed(host) {
         return Err("That isn't a valid host name or IP address");
     }
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    if bare
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(is_forbidden_lidarr_ip)
+    {
+        return Err("That address isn't allowed: use your Lidarr server's address on the network");
+    }
     Ok(match port {
-        Some(p) => format!("http://{host}:{p}"),
-        None => format!("http://{host}"),
+        Some(p) => format!("{scheme}://{host}:{p}{base}"),
+        None => format!("{scheme}://{host}{base}"),
     })
 }
 
@@ -202,6 +273,44 @@ mod tests {
             assert!(cuemix_url(bad).is_err(), "{bad}");
             // The syntax alone is fine: the operator's own config may name this machine.
             assert!(cuemix_url_syntax(bad).is_ok(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn lidarr_addresses() {
+        for (given, want) in [
+            ("http://192.0.2.10:8686", "http://192.0.2.10:8686"),
+            ("https://Lidarr.example.lan/", "https://lidarr.example.lan"),
+            (
+                "http://127.0.0.1:8686/lidarr/",
+                "http://127.0.0.1:8686/lidarr",
+            ),
+            (" http://[2001:db8::2]:8686 ", "http://[2001:db8::2]:8686"),
+            ("", ""),
+        ] {
+            assert_eq!(lidarr_url(given).as_deref(), Ok(want), "{given:?}");
+        }
+        for bad in [
+            "192.0.2.10",
+            "ftp://192.0.2.10",
+            "http://",
+            "http://user:pw@192.0.2.10",
+            "http://192.0.2.10/?x=1",
+            "http://192.0.2.10/#f",
+            "http://192.0.2.10/a//b",
+            "http://192.0.2.10/../x",
+            "http://192.0.2.10:0",
+            "http://ho st",
+            "http://[fe80::1]",
+            "http://224.0.0.1",
+            "http://0.0.0.0:8686",
+        ] {
+            assert!(lidarr_url(bad).is_err(), "{bad:?}");
+        }
+        let metadata = std::net::Ipv4Addr::new(169, 254, 169, 254);
+        let mapped = std::net::Ipv4Addr::new(169, 254, 1, 1).to_ipv6_mapped();
+        for bad in [format!("http://{metadata}"), format!("http://[{mapped}]")] {
+            assert!(lidarr_url(&bad).is_err(), "{bad:?}");
         }
     }
 }

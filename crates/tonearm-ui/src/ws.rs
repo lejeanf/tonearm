@@ -14,8 +14,8 @@ use leptos::prelude::*;
 use tonearm_proto::library::LibraryStatus;
 use tonearm_proto::playlist::PlaylistList;
 use tonearm_proto::{
-    AutomationReply, ClientMsg, Command, CoverSearch, CoverStatus, PROTOCOL_VERSION, RoomState,
-    ServerMsg, Station, UpdateState,
+    AutomationReply, ClientMsg, Command, CoverSearch, CoverStatus, LidarrState, PROTOCOL_VERSION,
+    RoomState, ServerMsg, Station, UpdateState,
 };
 use wasm_bindgen::{JsCast, closure::Closure};
 use web_sys::{CloseEvent, MessageEvent, WebSocket};
@@ -82,6 +82,8 @@ pub struct Conn {
     pub auto: Autos,
     /// Payloads that came just before the `Ack` of their command, by command id.
     replies: StoredValue<HashMap<u32, AutomationReply>, LocalStorage>,
+    /// The requests followed through Lidarr.
+    pub lidarr: RwSignal<LidarrState>,
     socket: StoredValue<Option<WebSocket>, LocalStorage>,
     /// `(id, sent_at)` of the ping in flight.
     pending: StoredValue<Option<(u32, f64)>>,
@@ -117,6 +119,7 @@ impl Conn {
             cover_search: RwSignal::new(None),
             auto: Autos::new(),
             replies: StoredValue::new_local(HashMap::new()),
+            lidarr: RwSignal::new(LidarrState::default()),
             waiting: StoredValue::new_local(HashMap::new()),
             socket: StoredValue::new_local(None),
             pending: StoredValue::new(None),
@@ -414,6 +417,7 @@ impl Conn {
                     m.insert(id, r);
                 });
             }
+            Some(ServerMsg::Lidarr(l)) => self.lidarr.set(l),
             Some(ServerMsg::Ack(ack)) => {
                 let waiter = self
                     .waiting

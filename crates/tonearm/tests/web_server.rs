@@ -67,6 +67,10 @@ async fn ws_sends_welcome_then_acknowledges_pings() -> TestResult {
     let covers = next_json(&mut ws).await?;
     assert_eq!(covers["type"], "cover_status");
     assert_eq!(covers["counts"]["missing"], 0);
+    // Then Lidarr (not configured here).
+    let lidarr = next_json(&mut ws).await?;
+    assert_eq!(lidarr["type"], "lidarr");
+    assert_eq!(lidarr["configured"], false);
     // Then the automations (none yet) and the devices' live readings.
     let autos = next_json(&mut ws).await?;
     assert_eq!(autos["type"], "automations");

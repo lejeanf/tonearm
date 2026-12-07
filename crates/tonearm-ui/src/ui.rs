@@ -48,10 +48,8 @@ pub struct Store {
     /// The "Add to playlist" sheet (one for the whole app, opened from anywhere).
     pub add_open: RwSignal<bool>,
     pub add_target: RwSignal<Option<AddTarget>>,
-    /// Bit `i` set = catalogue entry `i` was requested.
-    pub requested: RwSignal<u32>,
-    /// Albums requested one by one from the album picker, shown in "In progress".
-    pub jobs: RwSignal<Vec<String>>,
+    /// Name of the artist whose albums are being chosen (the page title).
+    pub artist_title: RwSignal<String>,
     /// Music root folder, last scan text and whether a (fake) scan is running.
     pub root: RwSignal<String>,
     pub toast: RwSignal<Option<String>>,
@@ -76,8 +74,7 @@ impl Store {
             ),
             add_open: RwSignal::new(false),
             add_target: RwSignal::new(None),
-            requested: RwSignal::new(0),
-            jobs: RwSignal::new(Vec::new()),
+            artist_title: RwSignal::new(String::new()),
             root: RwSignal::new("/srv/music".to_owned()),
             toast: RwSignal::new(None),
             toast_undo: RwSignal::new(None),
@@ -751,69 +748,6 @@ pub fn Info(label: &'static str, #[prop(into)] value: Signal<String>) -> impl In
         <div class="setrow">
             <span class="grow">{label}</span>
             <span class="val">{move || value.get()}</span>
-        </div>
-    }
-}
-
-/// A write-only secret: shows "Set" (or "Off · add key") and never the value.
-#[component]
-pub fn Secret(
-    label: &'static str,
-    #[prop(optional)] note: &'static str,
-    #[prop(default = true)] set: bool,
-) -> impl IntoView {
-    let is_set = RwSignal::new(set);
-    let editing = RwSignal::new(false);
-    let text = RwSignal::new(String::new());
-    view! {
-        <div class="setrow col">
-            <span>{label}</span>
-            <div class="inline">
-                {move || {
-                    if editing.get() {
-                        view! {
-                            <input
-                                class="inp"
-                                type="password"
-                                aria-label=format!("New {label}")
-                                autocomplete="off"
-                                prop:value=move || text.get()
-                                on:input=move |e| text.set(event_target_value(&e))
-                            />
-                            <button
-                                class="btn ghost"
-                                type="button"
-                                on:click=move |_| {
-                                    if !text.get_untracked().is_empty() {
-                                        is_set.set(true);
-                                    }
-                                    text.set(String::new());
-                                    editing.set(false);
-                                }
-                            >
-                                "Done"
-                            </button>
-                        }
-                            .into_any()
-                    } else {
-                        view! {
-                            <span class="val grow">
-                                {move || {
-                                    if is_set.get() {
-                                        format!("Set{}", if note.is_empty() { String::new() } else { format!(" · {note}") })
-                                    } else {
-                                        "Off · add key".to_owned()
-                                    }
-                                }}
-                            </span>
-                            <button class="btn ghost" type="button" on:click=move |_| editing.set(true)>
-                                {move || if is_set.get() { "Replace" } else { "Add key" }}
-                            </button>
-                        }
-                            .into_any()
-                    }
-                }}
-            </div>
         </div>
     }
 }
