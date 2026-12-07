@@ -1,7 +1,7 @@
 /**
- * Settings > Updates against a fake GitHub (fake-github.mjs): the schedule settings are saved
- * on the server, "Check now" fills the list, the channel filter shows or hides pre-releases,
- * and Install asks for a second tap, then shows its progress until the signature check refuses the
+ * Settings > Updates against a fake GitHub (fake-github.mjs): the collapsed settings are saved
+ * on the server, "Check now" fills the card and the list, the Betas chip shows or hides
+ * pre-releases, and Install asks for a second tap, then shows its progress until the signature check refuses the
  * (unsigned) release. The installer helper is faked by its status file (set up, keeping 0.0.1
  * for a rollback); installing for real needs the root helper and a signed release, which the
  * Rust tests cover (crates/tonearm/tests/update.rs).
@@ -69,36 +69,45 @@ async function open(page: Page) {
 }
 
 const versions = (page: Page) => page.locator("li.ver .vn");
+const settingsRow = (page: Page) => page.getByRole("button", { name: /Update settings/ });
 
-test("the schedule is saved on the server", async ({ page }) => {
+test("the schedule is collapsed, and saved on the server", async ({ page }) => {
   await open(page);
+  await expect(page.getByRole("switch")).toHaveCount(0);
+  await expect(settingsRow(page)).toContainText("Daily · manual install");
+  await settingsRow(page).click();
   const check = page.getByRole("switch", { name: /Check for updates automatically/ });
   const auto = page.getByRole("switch", { name: /Install updates automatically/ });
   await expect(check).toHaveAttribute("aria-checked", "true");
   await expect(auto).toHaveAttribute("aria-checked", "false");
-  await page.getByRole("button", { name: "Weekly" }).click();
+  await page.getByRole("button", { name: "Weekly", exact: true }).click();
   await auto.click();
   await expect(auto).toHaveAttribute("aria-checked", "true");
   // Another page load (another device) sees the same.
   await page.reload();
   await open(page);
+  await expect(settingsRow(page)).toContainText("Weekly · auto install");
+  await settingsRow(page).click();
   await expect(page.getByRole("switch", { name: /Install updates automatically/ })).toHaveAttribute("aria-checked", "true");
-  await expect(page.getByRole("button", { name: "Weekly" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("button", { name: "Weekly", exact: true })).toHaveAttribute("aria-pressed", "true");
   // Without scheduled checks, automatic installs cannot be switched on.
   await page.getByRole("switch", { name: /Install updates automatically/ }).click();
   await page.getByRole("switch", { name: /Check for updates automatically/ }).click();
-  await expect(page.getByRole("button", { name: "Weekly" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Weekly", exact: true })).toHaveCount(0);
+  await expect(settingsRow(page)).toContainText("Checks off");
   await expect(page.getByRole("switch", { name: /Install updates automatically/ })).toBeDisabled();
   await page.getByRole("switch", { name: /Check for updates automatically/ }).click();
   await expect(page.getByRole("switch", { name: /Check for updates automatically/ })).toHaveAttribute("aria-checked", "true");
 });
 
-test("check now lists the releases, and the filter shows pre-releases", async ({ page }) => {
+test("check now lists the releases, and the chip shows pre-releases", async ({ page }) => {
   await open(page);
   await expect(page.getByText("Not checked yet")).toBeVisible();
   await page.getByRole("button", { name: "Check now" }).click();
   await expect(versions(page)).toHaveText(["9.0.0", "0.0.1"]);
-  await expect(page.locator(".vbar small")).toHaveText("Just now");
+  const card = page.getByRole("region", { name: "Installed version" });
+  await expect(card.getByRole("heading")).toHaveText(/Tonearm \d|Development build/);
+  await expect(card.getByRole("status")).toHaveText("9.0.0 available · checked just now");
   const newest = page.locator("li.ver", { hasText: "9.0.0" });
   await expect(newest.locator(".tag")).toHaveText("Latest");
   await expect(newest.getByRole("button", { name: "Install 9.0.0" })).toBeVisible();
@@ -107,19 +116,21 @@ test("check now lists the releases, and the filter shows pre-releases", async ({
   await newest.locator("summary").click();
   await expect(page.getByText("The newest stable release")).toBeVisible();
   // Pre-releases only on request.
-  await page.getByRole("switch", { name: "Show beta versions" }).click();
+  const betas = page.getByRole("button", { name: "Betas" });
+  await betas.click();
+  await expect(betas).toHaveAttribute("aria-pressed", "true");
   await expect(versions(page)).toHaveText(["9.1.0-rc.1", "9.0.0", "0.0.1"]);
   await expect(page.locator("li.ver", { hasText: "9.1.0-rc.1" }).locator(".tag.beta")).toHaveText("Beta");
-  await page.getByRole("switch", { name: "Show beta versions" }).click();
+  await betas.click();
   await expect(versions(page)).toHaveText(["9.0.0", "0.0.1"]);
   // The version the helper keeps is the rollback target.
   const kept = page.locator("li.ver", { hasText: "0.0.1" });
-  await expect(kept.locator(".tag")).toHaveText("Previous");
-  // The first tap only arms the button; nothing starts.
+  // The first tap only arms the button and says what the second one does; nothing starts.
+  await expect(page.getByText(/Restarts Tonearm/)).toHaveCount(0);
   await kept.getByRole("button", { name: "Roll back to 0.0.1" }).click();
   await expect(kept.getByRole("button", { name: "Tap again to roll back to 0.0.1" })).toBeVisible();
   await expect(page.getByRole("dialog")).toHaveCount(0);
-  await expect(page.getByText(/Installing or rolling back restarts Tonearm/)).toBeVisible();
+  await expect(kept.getByText(/Restarts Tonearm/)).toBeVisible();
   await expect(page.getByText(/installer helper is not set up/)).toHaveCount(0);
 });
 
@@ -134,10 +145,11 @@ test("install asks for a second tap, then shows its progress and why it stopped"
   await page.getByRole("button", { name: "Install 9.0.0" }).click();
   await page.getByRole("button", { name: "Tap again to install 9.0.0" }).click();
   const sheet = page.getByRole("dialog", { name: "Install 9.0.0" });
-  await expect(sheet.getByRole("status")).toContainText("Downloading");
   // Unsigned files (and no release key on a test build): nothing is installed.
   await expect(sheet.getByRole("alert")).toContainText("Not installed", { timeout: 10_000 });
   await expect(sheet.getByRole("alert")).toContainText(/release key|signature/);
+  // A failed job lists no steps, so none is ticked that never happened.
+  await expect(sheet.getByRole("listitem")).toHaveCount(0);
   await sheet.locator("button.btn", { hasText: "Close" }).click();
   await expect(sheet).toBeHidden();
   await expect(page.getByRole("button", { name: "Install 9.0.0" })).toBeVisible();
