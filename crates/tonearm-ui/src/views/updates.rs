@@ -434,17 +434,7 @@ fn update_sheet(conn: Conn, open: RwSignal<bool>) -> impl IntoView {
             format!("{verb} {}", j.version)
         })
     });
-    let close = move |_| {
-        open.set(false);
-        // A new server version comes with a new interface: load it.
-        let fresh = conn
-            .server_version
-            .get_untracked()
-            .is_some_and(|v| v != env!("CARGO_PKG_VERSION"));
-        if fresh && let Some(w) = web_sys::window() {
-            let _ = w.location().reload();
-        }
-    };
+    let close = move |_| open.set(false);
     view! {
         <Sheet open=open title=title>
             {progress(job, close)}

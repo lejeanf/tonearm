@@ -219,6 +219,37 @@ test.describe("budgets (CI profile)", () => {
 });
 
 test.describe("connection", () => {
+  test("a new server version reloads the page onto a fresh shell, once", async ({ page }) => {
+    test.skip(!target.hasServer, "needs the Tonearm binary (TONEARM_BIN)");
+    // The real server, whose `welcome` the test can rewrite to claim another version.
+    let version: string | undefined;
+    let drop = () => {};
+    await page.routeWebSocket(/\/ws$/, (ws) => {
+      const server = ws.connectToServer();
+      drop = () => ws.close();
+      server.onMessage((m) => {
+        const text = String(m);
+        ws.send(version && text.includes('"welcome"') ? text.replace(/"version":"[^"]*"/, `"version":"${version}"`) : text);
+      });
+    });
+    let loads = 0;
+    page.on("load", () => loads++);
+    await page.goto(`${target.url}/#/settings/about`);
+    await page.evaluate(() => navigator.serviceWorker.ready.then(() => true));
+    await expect(page.locator("#server-version")).not.toHaveText("unknown");
+    await page.evaluate(() => caches.open("tonearm-shell-stale").then(() => true));
+    expect(loads).toBe(1);
+
+    version = "99.0.0";
+    drop();
+    await expect.poll(() => loads, { timeout: 15_000 }).toBe(2);
+    await expect.poll(() => page.evaluate(() => caches.keys().then((k) => k.includes("tonearm-shell-stale")))).toBe(false);
+    // Still the same build after the reload: no loop, a button instead.
+    await expect(page.getByRole("button", { name: "New version: tap to reload" })).toBeVisible();
+    await page.waitForTimeout(2500);
+    expect(loads).toBe(2);
+  });
+
   test("Settings > About shows the server version and a ping round trip", async ({ page }) => {
     test.skip(!target.hasServer, "needs the Tonearm binary (TONEARM_BIN)");
     await page.goto(target.url + "/#/settings/about");
