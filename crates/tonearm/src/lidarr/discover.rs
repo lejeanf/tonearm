@@ -38,6 +38,8 @@ const SNAPSHOT_TTL: Duration = Duration::from_secs(6 * 3600);
 /// Releases from this long ago are listed.
 const RECENT_DAYS: i64 = 365;
 const MAX_RELEASES: usize = 60;
+/// The answer allowed for the two big reads (every artist; a year each way of releases).
+const BIG_ANSWER: usize = 48 * 1024 * 1024;
 /// The pause between two artists added.
 const ADD_PAUSE: Duration = Duration::from_millis(300);
 
@@ -381,29 +383,63 @@ impl Lidarr {
                         encode(&format!("lidarr:{id}"))
                     ))
                     .await
+                    .inspect_err(|e| tracing::warn!(error = %e, "Lidarr cover: lookup failed"))
                     .ok()?;
-                found
+                let Some(album) = found
                     .iter()
-                    .find(|a| a.foreign_album_id.eq_ignore_ascii_case(id))?
-                    .cover_url()?
-                    .to_owned()
+                    .find(|a| a.foreign_album_id.eq_ignore_ascii_case(id))
+                else {
+                    tracing::warn!("Lidarr cover: Lidarr does not know the album");
+                    return None;
+                };
+                let Some(u) = album.cover_url() else {
+                    tracing::warn!("Lidarr cover: the album has no cover address");
+                    return None;
+                };
+                u.to_owned()
             }
         };
-        let url = match url.strip_prefix("http://") {
-            Some(rest) if !self.inner.discover.plain_ok => format!("https://{rest}"),
-            _ => url,
+        let host = host_of(&url);
+        let url = if self.inner.discover.plain_ok {
+            url
+        } else {
+            upgrade_https(&url)
         };
         let req = Request {
             redirects: 3,
             ..Request::image(&url, COVER_KINDS, COVER_MAX, COVER_TIMEOUT)
         };
         match self.inner.discover.covers.get(&req).await {
-            Ok(f) => f.kind.map(|k| (k, f.body)),
+            Ok(f) => {
+                if f.kind.is_none() {
+                    tracing::warn!(%host, "Lidarr cover: not a PNG, JPEG or WebP picture");
+                }
+                f.kind.map(|k| (k, f.body))
+            }
             Err(why) => {
-                tracing::debug!(%why, "Lidarr: cover not fetched");
+                tracing::warn!(%host, %why, "Lidarr cover: not fetched");
                 None
             }
         }
+    }
+}
+
+/// The host of an address, for the log (never the path or the query).
+fn host_of(url: &str) -> String {
+    url.split("://")
+        .nth(1)
+        .and_then(|r| r.split(['/', '?', '#']).next())
+        .unwrap_or("?")
+        .chars()
+        .take(80)
+        .collect()
+}
+
+/// `http://` becomes `https://` (the hosts covers come from all serve https).
+fn upgrade_https(url: &str) -> String {
+    match url.get(..7) {
+        Some(p) if p.eq_ignore_ascii_case("http://") => format!("https://{}", &url[7..]),
+        _ => url.to_owned(),
     }
 }
 
@@ -452,8 +488,18 @@ impl Inner {
         {
             return Ok(s.clone());
         }
-        let artists: Vec<Artist> = client.get("/artist").await?;
-        let albums: Vec<Album> = client.get("/album").await?;
+        let artists: Vec<Artist> = client.get_max("/artist", BIG_ANSWER).await?;
+        let (from, to) = (days_ago_iso(RECENT_DAYS), days_ago_iso(-RECENT_DAYS));
+        let albums: Vec<Album> = client
+            .get_max(
+                &format!(
+                    "/calendar?start={}&end={}&unmonitored=true&includeArtist=true",
+                    encode(&format!("{from}T00:00:00Z")),
+                    encode(&format!("{to}T00:00:00Z"))
+                ),
+                BIG_ANSWER,
+            )
+            .await?;
         let snap = Arc::new(Snapshot {
             at: Instant::now(),
             artists,
@@ -763,6 +809,29 @@ mod tests {
         assert_eq!(iso_of_days(19_782), "2024-02-29");
         assert_eq!(today_iso().len(), 10);
         assert!(days_ago_iso(365) < today_iso());
+    }
+
+    #[test]
+    fn plain_http_cover_addresses_are_fetched_over_https() {
+        assert_eq!(
+            upgrade_https("http://coverartarchive.org/release/x/front.jpg"),
+            "https://coverartarchive.org/release/x/front.jpg"
+        );
+        assert_eq!(
+            upgrade_https("HTTP://assets.fanart.tv/a.jpg"),
+            "https://assets.fanart.tv/a.jpg"
+        );
+        assert_eq!(
+            upgrade_https("https://archive.org/a.jpg"),
+            "https://archive.org/a.jpg"
+        );
+        assert_eq!(
+            host_of("http://coverartarchive.org/a.jpg?token=1"),
+            "coverartarchive.org"
+        );
+        let f = Fetcher::restricted(None, COVER_HOSTS);
+        assert!(!f.allows("http://coverartarchive.org/a.jpg"));
+        assert!(f.allows(&upgrade_https("http://coverartarchive.org/a.jpg")));
     }
 
     #[test]

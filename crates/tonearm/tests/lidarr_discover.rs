@@ -171,7 +171,7 @@ async fn rig(
         let ok = |v: Value| (200, "application/json", v.to_string().into_bytes());
         match (m, path) {
             ("GET", "/api/v1/artist") => ok(Value::Array(lidarr_artists.clone())),
-            ("GET", "/api/v1/album") => ok(Value::Array(albums.clone())),
+            ("GET", "/api/v1/calendar") => ok(Value::Array(albums.clone())),
             ("GET", "/api/v1/rootfolder") => ok(json!([{"id": 1, "path": "/music"}])),
             ("GET", "/api/v1/qualityprofile") => ok(json!([{"id": 2, "name": "Any"}])),
             ("GET", "/api/v1/metadataprofile") => ok(json!([{"id": 3, "name": "Standard"}])),
