@@ -469,6 +469,7 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
         protocol: PROTOCOL_VERSION,
         admin,
         beta: crate::beta_build().map(str::to_owned),
+        ui_build: crate::ui_build().map(str::to_owned),
     });
     if send_server(&mut socket, &welcome).await.is_err() {
         return;

@@ -103,6 +103,9 @@ pub struct Welcome {
     /// What a beta build was made from (`scripts/beta-deploy.sh`); absent on releases.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub beta: Option<String>,
+    /// Build hash of the interface the server embeds: a page built otherwise reloads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_build: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -658,6 +661,7 @@ mod tests {
             protocol: PROTOCOL_VERSION,
             admin: false,
             beta: None,
+            ui_build: None,
         });
         let json = serde_json::to_string(&msg).unwrap();
         assert!(json.starts_with(r#"{"type":"welcome""#), "{json}");
@@ -675,6 +679,7 @@ mod tests {
             protocol: PROTOCOL_VERSION,
             admin: false,
             beta: Some("main@abc1234 + claude/x@def5678".into()),
+            ui_build: Some("0123456789abcdef".into()),
         });
         let json = serde_json::to_string(&msg).unwrap();
         assert_eq!(serde_json::from_str::<ServerMsg>(&json).unwrap(), msg);
