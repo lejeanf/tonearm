@@ -113,6 +113,9 @@ pub struct WebConfig {
     pub cover_urls: crate::covers::sources::SourceUrls,
     #[doc(hidden)]
     pub covers_connect_to: Option<SocketAddr>,
+    /// The outbound fetcher the artist photo pass uses too, so its pacing (one request a
+    /// second per host) holds across covers and photos. Unset: one of the covers' own.
+    pub fetcher: Option<Arc<crate::net::Fetcher>>,
     /// Tests only: how often Lidarr is polled while a download is in flight.
     #[doc(hidden)]
     pub lidarr_poll: Option<Duration>,
@@ -155,6 +158,7 @@ impl Default for WebConfig {
             secrets: None,
             cover_urls: crate::covers::sources::SourceUrls::default(),
             covers_connect_to: None,
+            fetcher: None,
             lidarr_poll: None,
             settings: Settings::in_memory(Values::new()),
             updater: None,
@@ -194,6 +198,7 @@ impl WebConfig {
             secrets: None,
             cover_urls: crate::covers::sources::SourceUrls::default(),
             covers_connect_to: None,
+            fetcher: None,
             lidarr_poll: None,
             settings,
             updater: None,
@@ -263,7 +268,10 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         music_root: cfg.music_root.clone(),
         state_dir: cfg.state_dir.clone(),
         library,
-        http: crate::net::Fetcher::new(cfg.covers_connect_to),
+        http: cfg
+            .fetcher
+            .clone()
+            .unwrap_or_else(|| crate::net::Fetcher::new(cfg.covers_connect_to)),
         urls: cfg.cover_urls.clone(),
         online: cfg.cover_sources,
         secrets: cfg.secrets.clone(),
@@ -293,7 +301,6 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         music_root: cfg.music_root.clone(),
         poll: cfg.lidarr_poll,
     });
-    // Lidarr's artist posters come first for the artist pictures.
     if let Some(library) = &cfg.library {
         library.use_artist_images(std::sync::Arc::new(lidarr.clone()));
     }

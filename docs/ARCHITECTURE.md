@@ -268,7 +268,10 @@ a revision the page refetches on) and `cover_search` (candidates as they arrive)
   kept. When the best is an exact MusicBrainz match, only exact matches are offered beside it.
   One suggestion goes to Ready to fix, several to Needs you (`Suggestion.others`). The best is
   kept in full, the others as thumbnails with their source address; a chosen other is
-  downloaded and re-encoded again when it is written. The suggestions are saved to
+  downloaded and re-encoded again (paced like every image fetch) when it is written.
+  Choosing a new cover for a low-res album is the confirmation to replace its `cover.jpg`. A
+  suggestion whose kept picture is gone at start is dropped, as are choices whose thumbnail
+  is gone. The suggestions are saved to
   `<state>/cover-suggestions.json` (with those addresses) two seconds after they last changed
   and read back at start with their pictures (other files of `<state>/cover-candidates/` are
   removed then). Approving runs in a background task, one
@@ -447,11 +450,17 @@ found, otherwise one of the artist's own album covers.
   names, the one whose albums overlap the library's album titles; when none stands out, up to
   four namesakes are kept as *choices* (thumbnails with "N albums · M fans") for the user. Deezer's
   empty-picture placeholder is rejected. "Various Artists" and unknown artists are not looked up.
+- **Pacing:** covers and photos share one `net::Fetcher`, whose per-host pacing (one request
+  a second) therefore holds across a covers search and the photo pass. An error counts as "not
+  found" only when the source answered 404 (`net::status_in`); a 503 or 429 is retried once
+  after a pause.
 - **Storage:** the picture is fetched through `net::Fetcher` (size cap, timeout, no redirects to
   private space, content sniffing), decoded with the cover pipeline's limits (50 megapixels,
   EXIF orientation), centre-cropped square and written as 96 and 360 px JPEGs next to the album
   thumbnails (`<state>/thumbs`), named by a hash of the source. Decisions, hits and misses, are in
-  `<state>/thumbs/artist-photos.json`; a miss is retried after 30 days, a hit never unless its
+  `<state>/thumbs/artist-photos.json`. When the decisions change (new photos, a namesake
+  picked, the album cover chosen), the thumbnails of versions that no artist photo, namesake
+  choice or album cover still uses are deleted. A miss is retried after 30 days, a hit never unless its
   files vanish or the name changes. Nothing is written to the music share. A network failure is
   not a decision: it is retried by the next pass, and a pass stops after five failures in a row.
 - **Serving:** `IndexArtist.photo` is the version, served from
@@ -464,9 +473,11 @@ found, otherwise one of the artist's own album covers.
   artists without a photo for Covers › Artists (namesakes to choose first, then not found and
   album chosen), with how many have a photo and how many are still to look up.
 - **Privacy:** the server sends artist names (and MusicBrainz ids) to Deezer, MusicBrainz,
-  the user's own Lidarr when set up and, with a key, fanart.tv; browsers never contact them. The Settings switch "Artist photos from
-  the internet" (`library.artist_photos`, default on), and `[library] cover_sources = false`,
-  turn the online part off: no request is made, no photo is shown or served (cached files are
+  the user's own Lidarr when set up and, with a key, fanart.tv; browsers never contact them.
+  Nothing is sent until the user turns the Settings switch "Artist photos from the internet"
+  (`library.artist_photos`, default off) on, there or from Covers › Artists, which says what
+  is sent; covers are likewise looked up only when the user asks. The switch off, or
+  `[library] cover_sources = false`, turns the online part off: no request is made, no photo is shown or served (cached files are
   kept), and artists show their album covers.
 
 ## Deployment

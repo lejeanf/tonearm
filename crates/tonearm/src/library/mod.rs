@@ -24,7 +24,7 @@ pub mod play;
 pub mod scan;
 pub mod snapshot;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -75,6 +75,11 @@ pub struct BrowserCopy {
     pub gzip: Vec<u8>,
     /// Size of the JSON before compression.
     pub json_len: usize,
+}
+
+/// The thumbnail versions an artist's record holds: its photo and its namesakes' choices.
+fn photo_versions(info: &PhotoInfo) -> impl Iterator<Item = &str> {
+    std::iter::once(info.v.as_str()).chain(info.choices.iter().map(|c| c.v.as_str()))
 }
 
 /// The index, the covers and the browser copy, always replaced together.
@@ -637,7 +642,6 @@ impl Actor {
                     .collect();
                 pending.clear();
                 let index = Arc::new(index);
-                // And the photos of artists that are still there.
                 let photos: HashMap<u32, PhotoInfo> = self
                     .published()
                     .photos
@@ -777,7 +781,6 @@ impl Actor {
         } else if let Some((h, _)) = self.photo_job.take() {
             h.abort();
         }
-        // The browser copy follows: photos in, or the album covers alone.
         let p = self.published();
         self.publish_all(p.index, p.covers, p.photos);
     }
@@ -826,11 +829,16 @@ impl Actor {
                 info.source = choice.source;
                 info.album = false;
                 info.checked_ms = now_ms();
-                // The chosen photo stays; the namesakes' thumbnails are left to be replaced.
                 info.choices.clear();
                 self.photo_pending.remove(&id);
             }
         }
+        let gone = p
+            .photos
+            .values()
+            .flat_map(photo_versions)
+            .map(str::to_owned);
+        self.sweep_thumbs(gone.collect(), &photos, &p.covers);
         let photos = Arc::new(photos);
         self.publish_all(p.index, p.covers, photos.clone());
         self.save_photos(photos);
@@ -851,18 +859,49 @@ impl Actor {
     }
 
     /// Make what a pass found part of the browser copy.
+    /// Deletes the thumbnails of the versions in `gone` that no artist photo, namesake choice
+    /// or album cover uses any more.
+    fn sweep_thumbs(
+        &self,
+        gone: HashSet<String>,
+        photos: &HashMap<u32, PhotoInfo>,
+        covers: &HashMap<u32, CoverInfo>,
+    ) {
+        let Some(store) = &self.shared.store else {
+            return;
+        };
+        let kept: HashSet<&str> = photos
+            .values()
+            .flat_map(photo_versions)
+            .chain(covers.values().map(|c| c.v.as_str()))
+            .collect();
+        for v in gone
+            .iter()
+            .filter(|v| !v.is_empty() && !kept.contains(v.as_str()))
+        {
+            store.remove(v);
+        }
+    }
+
     fn apply_photos(&mut self) {
         if self.photo_pending.is_empty() {
             return;
         }
         let p = self.published();
         let mut photos = (*p.photos).clone();
+        let mut arrived = Vec::new();
         for (id, info) in self.photo_pending.drain() {
-            // The user's choice of an album cover stands.
+            arrived.extend(photo_versions(&info).map(str::to_owned));
             if !photos.get(&id).is_some_and(|i| i.album) {
                 photos.insert(id, info);
             }
         }
+        let gone = p
+            .photos
+            .values()
+            .flat_map(photo_versions)
+            .map(str::to_owned);
+        self.sweep_thumbs(gone.chain(arrived).collect(), &photos, &p.covers);
         let photos = Arc::new(photos);
         self.publish_all(p.index, p.covers, photos.clone());
         self.save_photos(photos);

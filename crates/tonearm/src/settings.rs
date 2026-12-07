@@ -34,7 +34,7 @@ const KNOWN: [(&str, &str); 9] = [
     (setting::UPDATE_CHECK, "on"),
     (setting::UPDATE_INTERVAL_H, "24"),
     (setting::UPDATE_AUTO_INSTALL, "off"),
-    (setting::ARTIST_PHOTOS, "on"),
+    (setting::ARTIST_PHOTOS, "off"),
 ];
 
 fn with_known(mut defaults: Values) -> Values {
@@ -306,9 +306,9 @@ mod tests {
     #[test]
     fn artist_photos_are_on_by_default_and_take_on_or_off() {
         let s = Settings::in_memory(Values::new());
-        assert_eq!(s.get(setting::ARTIST_PHOTOS), "on");
-        s.set(setting::ARTIST_PHOTOS, "off").unwrap();
         assert_eq!(s.get(setting::ARTIST_PHOTOS), "off");
+        s.set(setting::ARTIST_PHOTOS, "on").unwrap();
+        assert_eq!(s.get(setting::ARTIST_PHOTOS), "on");
         assert!(s.set(setting::ARTIST_PHOTOS, "no").is_err());
     }
 

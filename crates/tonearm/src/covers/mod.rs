@@ -221,7 +221,6 @@ impl Candidates {
                         order.push_back(id.clone());
                     }
                 }
-                // The other choices are kept as thumbnails, with the address to fetch again.
                 for c in &s.suggestion.others {
                     let Some(url) = s.urls.get(&c.id) else {
                         continue;
@@ -488,8 +487,6 @@ impl Covers {
     pub fn new(cfg: CoversConfig) -> Arc<Self> {
         let saved = load_suggestions(cfg.state_dir.as_deref());
         let candidates = Candidates::new(cfg.state_dir.as_deref(), &saved);
-        // A suggestion whose picture is gone cannot be approved: dropped (and so are the
-        // choices whose thumbnail is gone).
         let saved: Vec<Suggestion> = saved
             .into_iter()
             .map(|s| s.suggestion)
@@ -1153,7 +1150,6 @@ impl Covers {
             .flatten();
         let jpeg = match kept {
             Some(j) => j,
-            // A choice kept as a thumbnail only: its source's picture is fetched again.
             None => {
                 let url = self.candidates.url(cand_id).ok_or_else(missing)?;
                 let fetched = tokio::time::timeout(URL_TIMEOUT, self.sources.fetch_image(&url))

@@ -285,6 +285,15 @@ impl Store {
         Ok(())
     }
 
+    /// Deletes both thumbnails of `v` (already gone is fine).
+    pub fn remove(&self, v: &str) {
+        for size in SIZES {
+            if let Some(p) = self.path(v, size) {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
+
     /// A thumbnail's bytes; `None` unless `v` is a version this module made and `size` a
     /// thumbnail size.
     pub fn read(&self, v: &str, size: u32) -> Option<Vec<u8>> {

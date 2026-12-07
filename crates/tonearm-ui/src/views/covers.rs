@@ -116,7 +116,6 @@ fn lists(albums: Vec<CoverAlbum>, suggestions: &[Suggestion]) -> Lists {
             l.choose.push(s.clone());
         }
     }
-    // The safest one-tap fixes, found by the album's MusicBrainz id, come first.
     l.ready.sort_by_key(|s| !s.candidate.by_id);
     for a in albums {
         if suggestions.iter().any(|s| s.album.id == a.id) {
@@ -546,7 +545,6 @@ fn Chooser(
         spawn_local(async move {
             let req = SaveRequest {
                 candidate: c.id.clone(),
-                // Choosing a low-res album's new cover is the confirmation to replace it.
                 replace: s.album.state == State::LowRes,
             };
             let r =

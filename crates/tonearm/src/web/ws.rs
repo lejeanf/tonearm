@@ -226,7 +226,6 @@ async fn library_command(
         return lib.rescan().await;
     }
     if let Command::LibraryArtistImage { id, image } = cmd {
-        // It can start lookups on the internet: like a rescan, for paired devices.
         if app.cfg.admin_token.is_some() && !admin {
             return Err(NOT_PAIRED.to_owned());
         }

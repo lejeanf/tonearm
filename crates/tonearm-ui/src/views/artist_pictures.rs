@@ -4,10 +4,10 @@
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use tonearm_proto::Command;
 use tonearm_proto::library::{
     ArtistImage, ArtistPicture, ArtistPictures as Pictures, PictureState, THUMB_LARGE, THUMB_SMALL,
 };
+use tonearm_proto::{Command, setting};
 
 use crate::http;
 use crate::library::lib;
@@ -25,7 +25,6 @@ pub fn ArtistPictures() -> impl IntoView {
     let lib = lib();
     let list = RwSignal::new(None::<Result<Pictures, String>>);
     let choosing = RwSignal::new(None::<ArtistPicture>);
-    // Fetched again whenever the library index changes (new photos arrive in batches).
     let changed = Memo::new(move |_| conn.library.with(|l| l.as_ref().map(|l| l.hash.clone())));
     let again = RwSignal::new(0u32);
     Effect::new(move |_| {
@@ -48,7 +47,6 @@ pub fn ArtistPictures() -> impl IntoView {
             },
         );
     };
-    // An artist's stand-in picture: the album cover the index names.
     let fallback = move |id: u32| {
         lib.catalog.with_untracked(|c| {
             c.as_ref()
@@ -67,10 +65,32 @@ pub fn ArtistPictures() -> impl IntoView {
                 let (nc, nr) = (choose.len(), rest.len());
                 view! {
                     <h2 class="big-h">{p.with_photo} " with a photo · " {nr} " without"</h2>
-                    <p class="muted">
-                        {if !p.on {
-                            "Artist photos from the internet are switched off (Settings › Cover sources): artists show an album cover.".to_owned()
-                        } else if p.pending > 0 {
+                    {(!p.on).then(|| view! {
+                        <div class="job">
+                            <p>"Artists show an album cover. Look for photos online?"</p>
+                            <p class="muted">
+                                "Tonearm sends your artists' names to Deezer (and to your Lidarr, and fanart.tv with a key). Photos are kept on this server; nothing is written to your music folder. Settings › Cover sources switches it off again."
+                            </p>
+                            <button
+                                class="btn"
+                                type="button"
+                                on:click=move |_| {
+                                    let cmd = Command::SetSetting { key: setting::ARTIST_PHOTOS.to_owned(), value: "on".to_owned() };
+                                    conn.send(cmd, move |r| match r {
+                                        Ok(()) => {
+                                            st.flash("Looking for artist photos");
+                                            again.update(|n| *n += 1);
+                                        }
+                                        Err(e) => st.tell(&e),
+                                    });
+                                }
+                            >
+                                "Turn on artist photos"
+                            </button>
+                        </div>
+                    })}
+                    <p class="muted" hidden=!p.on>
+                        {if p.pending > 0 {
                             format!("{} artists are still being looked up. Photos are kept on this server; nothing is written to your music folder.", p.pending)
                         } else {
                             "Photos are kept on this server; nothing is written to your music folder.".to_owned()

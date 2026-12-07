@@ -145,11 +145,9 @@ impl PhotosConfig {
     }
 
     pub fn enabled(&self) -> bool {
-        self.settings.get(tonearm_proto::setting::ARTIST_PHOTOS) != "off"
+        self.settings.get(tonearm_proto::setting::ARTIST_PHOTOS) == "on"
     }
 }
-
-// ------------------------------------------------------------------ names
 
 /// A name for comparing: folded, `&` as "and", punctuation as spaces, a leading "the" dropped.
 pub fn norm_name(s: &str) -> String {
@@ -310,8 +308,6 @@ fn parse_fanart_thumbs(v: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-// ------------------------------------------------------------------ finding
-
 /// What to look for.
 #[derive(Debug, Clone, Default)]
 pub struct Query {
@@ -355,7 +351,7 @@ pub struct Finder {
 
 /// An error that is a plain "no such thing" rather than a failure.
 fn not_found(e: &str) -> bool {
-    e.contains(" 404")
+    crate::net::status_in(e) == Some(404)
 }
 
 impl Finder {
@@ -387,7 +383,6 @@ impl Finder {
                     }
                 }
                 Ok(None) => {}
-                // Lidarr down is no reason to skip the other sources.
                 Err(e) => tracing::debug!(error = %e, "Lidarr artist poster"),
             }
         }
@@ -570,8 +565,6 @@ fn redact(text: &str, key: &str) -> String {
         text.replace(key, "…")
     }
 }
-
-// ------------------------------------------------------------------ the pass
 
 /// Saves a photo's thumbnails; false when they could not be written.
 async fn keep(store: &Store, f: &Found) -> bool {

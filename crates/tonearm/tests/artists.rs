@@ -52,12 +52,13 @@ async fn fake_deezer() -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
     let log = seen.clone();
     let png = Arc::new(photo_png(800));
     let other = Arc::new(photo_png(900));
+    let twin = Arc::new(photo_png(700));
     tokio::spawn(async move {
         loop {
             let Ok((mut s, _)) = listener.accept().await else {
                 return;
             };
-            let (log, png, other) = (log.clone(), png.clone(), other.clone());
+            let (log, png, other, twin) = (log.clone(), png.clone(), other.clone(), twin.clone());
             tokio::spawn(async move {
                 let mut buf = vec![0u8; 8192];
                 let n = s.read(&mut buf).await.unwrap_or(0);
@@ -105,7 +106,9 @@ async fn fake_deezer() -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
                     )
                 } else if path == "/twin2.png" {
                     ("200 OK", "image/png", other.to_vec())
-                } else if path == "/photo.png" || path == "/twin1.png" {
+                } else if path == "/twin1.png" {
+                    ("200 OK", "image/png", twin.to_vec())
+                } else if path == "/photo.png" {
                     ("200 OK", "image/png", png.to_vec())
                 } else {
                     ("404 Not Found", "text/plain", b"no".to_vec())
@@ -151,6 +154,7 @@ impl Rig {
             state_dir: None,
         });
         let settings = Settings::in_memory(Values::new());
+        settings.set(setting::ARTIST_PHOTOS, "on")?;
         let port = fake.port();
         let mut cfg = PhotosConfig::new(
             Fetcher::new(Some(fake)),
@@ -499,6 +503,25 @@ async fn namesakes_nothing_tells_apart_are_offered_and_the_users_pick_is_kept() 
     let i = rig.index().await?;
     assert!(artist(&i, "Twin").photo.is_empty());
 
+    let t0 = Instant::now();
+    while pictures().await?.pending > 0 {
+        assert!(
+            t0.elapsed() < Duration::from_secs(20),
+            "the pass never ended"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let jpegs = || {
+        std::fs::read_dir(rig.dir.join("state/thumbs"))
+            .map(|d| {
+                d.flatten()
+                    .filter(|e| e.path().extension().is_some_and(|x| x == "jpg"))
+                    .count()
+            })
+            .unwrap_or(0)
+    };
+    let before = jpegs();
+
     // The user picks the second: it becomes the photo and the row leaves Needs you.
     let mut ws = connect(&rig.web).await?;
     let v = twin.choices[1].v.clone();
@@ -517,6 +540,8 @@ async fn namesakes_nothing_tells_apart_are_offered_and_the_users_pick_is_kept() 
         .await?;
     assert_eq!(artist(&i, "Twin").photo, v);
     assert!(!pictures().await?.artists.iter().any(|a| a.name == "Twin"));
+    // The namesake not chosen leaves the disk (both sizes); the chosen one stays.
+    assert_eq!(jpegs(), before - 2);
     // A version that was never offered is refused.
     let err = send(
         &mut ws,

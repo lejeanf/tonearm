@@ -263,6 +263,17 @@ pub async fn search_tracks(q: &str) -> Result<TrackHits, String> {
 }
 
 /// The thumbnail URL of an album at one size; empty when it has no picture.
+/// The cover of the library album a playing track belongs to; `None` for a stream or an album
+/// without one. Reactive on the library copy.
+pub fn track_cover(t: &tonearm_proto::Track, size: u32) -> Option<String> {
+    lib().catalog.with(|c| {
+        c.as_ref()
+            .and_then(|c| c.album_of_track(&t.album, &t.artist))
+            .map(|al| cover_url(al, size))
+            .filter(|u| !u.is_empty())
+    })
+}
+
 pub fn cover_url(al: &IndexAlbum, size: u32) -> String {
     if al.cover_v.is_empty() {
         String::new()
@@ -322,7 +333,6 @@ mod tests {
             c.artist_pic(&c.idx.artists[0], 360),
             "/api/artist/2/360/0123"
         );
-        // A fallback album without a picture shows the initials.
         c.idx.artists[1].fallback = Some(30);
         assert_eq!(c.artist_pic(&c.idx.artists[1], 96), "");
     }

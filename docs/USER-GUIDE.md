@@ -119,9 +119,10 @@ Deezer, and fanart.tv if you set a key for covers. A name that several artists s
 accepted when the artist's albums match yours; otherwise the namesakes wait for you under
 **Covers › Artists › Needs you**, side by side, and you choose. Wrong photo? On the artist
 page, **Use album cover instead** replaces it for good; with no photo shown, **Find photo
-again** looks once more. Switch **Settings › Advanced › Cover sources › Artist photos from
-the internet** off to stop all of it: Tonearm then sends no artist names anywhere and artists
-show album covers.
+again** looks once more. Photos are looked for only once you allow it: **Turn on artist
+photos** under **Covers › Artists**, or the switch **Settings › Advanced › Cover sources ›
+Artist photos from the internet**. Until then, or once you switch it off again, Tonearm sends
+no artist names anywhere and artists show album covers.
 
 ![An album](images/music-album.png)
 

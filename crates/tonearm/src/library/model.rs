@@ -310,8 +310,6 @@ impl Index {
                     .first()
                     .filter(|f| artists.iter().all(|a| fold(a) == fold(f)))
                     .copied();
-                // The album artist's MusicBrainz id: its own tag, or the track artist's when
-                // the tracks have one artist and no album artist.
                 let artist_mb = match (tagged_aa, one_artist) {
                     (Some(_), _) => most_common(g.iter().map(|s| s.mb_album_artist.as_str())),
                     (None, Some(_)) => most_common(g.iter().map(|s| s.mb_artist.as_str())),

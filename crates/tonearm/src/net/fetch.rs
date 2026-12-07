@@ -173,6 +173,12 @@ pub struct Fetcher {
     next_slot: Mutex<HashMap<String, Instant>>,
 }
 
+impl std::fmt::Debug for Fetcher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Fetcher").finish_non_exhaustive()
+    }
+}
+
 impl Fetcher {
     pub fn new(connect_to: Option<SocketAddr>) -> Arc<Self> {
         Arc::new(Self {
@@ -454,6 +460,15 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     Ok(Raw { head, body })
 }
 
+const ANSWERED: &str = "the server answered ";
+
+/// The HTTP status of an error [`Fetcher::get`] returned for an answer other than 200; `None`
+/// for any other failure (no connection, too big, wrong type, ...).
+pub fn status_in(error: &str) -> Option<u16> {
+    let line = error.strip_prefix(ANSWERED)?.strip_prefix('"')?;
+    Some(status_of(line)).filter(|&s| s != 0)
+}
+
 fn status_of(head: &str) -> u16 {
     head.lines()
         .next()
@@ -505,7 +520,7 @@ fn judge(url: &str, raw: Raw, req: &Request<'_>) -> Result<Hop, String> {
     }
     if status != 200 {
         let line = raw.head.lines().next().unwrap_or_default();
-        return Err(format!("the server answered \"{}\"", clip(line, 80)));
+        return Err(format!("{ANSWERED}\"{}\"", clip(line, 80)));
     }
     if raw.body.len() > req.max_bytes && !req.truncate {
         return Err("the answer is too big".into());
@@ -548,6 +563,14 @@ pub fn encode(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_status_is_read_back_from_a_refusal_only() {
+        let refused = format!("{}\"HTTP/1.1 404 Not Found\"", super::ANSWERED);
+        assert_eq!(super::status_in(&refused), Some(404));
+        assert_eq!(super::status_in("could not connect: 404 Road"), None);
+        assert_eq!(super::status_in("the answer is too big"), None);
+    }
+
     use super::*;
 
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";

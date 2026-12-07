@@ -282,15 +282,12 @@ async fn main() -> Result<()> {
     for w in warnings {
         tracing::warn!("{w}");
     }
-    // The cover-source keys are saved from the interface into secrets.json; artist photos
-    // read the fanart.tv one from here too.
     let secrets = std::sync::Arc::new(std::sync::Mutex::new(secrets));
-    // Artist photos come from the same online sources as covers: `[library] cover_sources`
-    // off keeps them off, and the interface can switch them off too.
+    let fetcher = tonearm::net::Fetcher::new(None);
     let photos = config.library.cover_sources.then(|| {
         let key_store = secrets.clone();
         let mut p = tonearm::library::PhotosConfig::new(
-            tonearm::net::Fetcher::new(None),
+            fetcher.clone(),
             tonearm::covers::sources::SourceUrls::default(),
             saved_settings.clone(),
         );
@@ -325,6 +322,7 @@ async fn main() -> Result<()> {
     web_cfg.library = Some(library);
     web_cfg.playlists = Some(playlists);
     web_cfg.secrets = Some(secrets);
+    web_cfg.fetcher = Some(fetcher);
     server::serve(listener, web_cfg, assets::embedded(), async {
         termination().await;
         tracing::info!("shutdown requested");
