@@ -468,6 +468,7 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
         version: env!("CARGO_PKG_VERSION").to_owned(),
         protocol: PROTOCOL_VERSION,
         admin,
+        beta: crate::beta_build().map(str::to_owned),
     });
     if send_server(&mut socket, &welcome).await.is_err() {
         return;

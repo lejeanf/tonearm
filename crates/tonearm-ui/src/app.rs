@@ -325,6 +325,24 @@ pub fn App() -> impl IntoView {
                             }
                         })
                 }}
+                {move || {
+                    conn.server_beta
+                        .get()
+                        .map(|build| {
+                            let label = format!("Beta build: {build}");
+                            view! {
+                                <a
+                                    class="pill beta"
+                                    href=Route::Settings.href()
+                                    title=label.clone()
+                                    aria-label=label
+                                >
+                                    <i></i>
+                                    "Beta"
+                                </a>
+                            }
+                        })
+                }}
                 <span
                     class="dot"
                     role="img"

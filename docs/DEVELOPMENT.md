@@ -132,12 +132,24 @@ Host tonearm-beta
 scripts/beta-deploy.sh                 # main, from GitHub
 scripts/beta-deploy.sh feat/playlists  # a branch of this checkout, as it is here
 scripts/beta-deploy.sh 42              # pull request #42
+scripts/beta-deploy.sh feat/a 42 feat/b   # several at once, merged onto main in this order
 scripts/beta-deploy.sh --status        # what runs there now
-scripts/beta-deploy.sh --rollback      # the binary before the last deploy
+scripts/beta-deploy.sh --rollback      # the build before the last deploy
 scripts/beta-deploy.sh --build-only 42 # build only, deploy nothing
 ```
 
-It builds the commit the way a release is built (`trunk build --release`, then the static
+Every ref is merged onto the latest `main` in a throwaway worktree, in the order given, so
+several features can be reviewed together before they become one release PR. When two refs
+conflict it stops before building, names the ref and the files, and the beta keeps what it
+runs. The merge commits stay in the local mirror and are never pushed.
+
+The beta always shows what it runs. The server is compiled with `TONEARM_BETA_BUILD` (for
+example `main@7c5d545 + feat/a@1a2b3c4 + PR#42@5d6e7f8`), which it sends to the interface: a
+**Beta** pill in the header (its tooltip lists the refs; it opens Settings) and a "Beta build"
+row under Settings > Server. `/var/lib/tonearm/beta-build.txt` on the beta has the same, with
+the full commit ids and the build time. Releases never set it, so they show neither.
+
+It builds the result the way a release is built (`trunk build --release`, then the static
 `x86_64-unknown-linux-musl` server with the interface embedded) in a temporary worktree of a
 mirror under `~/.cache/tonearm-beta`, with one cargo target directory for every build. The
 built interface is kept for the five latest versions of its sources (`crates/tonearm-ui`,
