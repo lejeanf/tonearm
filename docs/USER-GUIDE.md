@@ -139,7 +139,9 @@ cover (always shown on a phone, on hover with a mouse) opens the cover finder fo
 The **Covers** page (Music › the "missing covers" line, or `#/music/covers`) has two tabs.
 
 **Albums** lists only the albums that need attention, one compact row each, never a grid of
-empty squares. Tap **Find covers** to look for every missing album (tick **Also replace
+empty squares. The heading counts the albums without a cover (those on the Wanted list
+included, in brackets) and the low-res ones, for example "956 without a cover (452 wanted) ·
+331 low-res". Tap **Find covers** to look for every missing album (tick **Also replace
 low-res covers** for the albums whose best picture is under 500 px); nothing is looked for
 until you do, and nothing is written until you tap **Fix**. Then:
 

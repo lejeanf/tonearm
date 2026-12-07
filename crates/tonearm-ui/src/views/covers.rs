@@ -188,12 +188,23 @@ fn AlbumCovers() -> impl IntoView {
     };
     let writing = move || bulk.with(|b| b.writing > 0);
     let (all_ready, all_need) = (RwSignal::new(false), RwSignal::new(false));
-    let (missing, low) = (
-        move || conn.covers.with(|c| c.counts.missing),
-        move || conn.covers.with(|c| c.counts.low_res),
-    );
+    let headline = move || {
+        conn.covers.with(|c| {
+            let n = c.counts;
+            let wanted = if n.wanted > 0 {
+                format!(" ({} wanted)", n.wanted)
+            } else {
+                String::new()
+            };
+            format!(
+                "{} without a cover{wanted} · {} low-res",
+                n.missing + n.wanted,
+                n.low_res
+            )
+        })
+    };
     view! {
-        <h2 class="big-h" id="h-cov">{missing} " missing · " {low} " low-res"</h2>
+        <h2 class="big-h" id="h-cov">{headline}</h2>
         <p class="muted">"Covers are written as cover.jpg in the album folder."</p>
         {move || match overview.get() {
             None => Some(view! { <p class="muted" role="status">"Loading…"</p> }.into_any()),
