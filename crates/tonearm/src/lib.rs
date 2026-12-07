@@ -9,6 +9,12 @@ pub mod assets;
 pub fn beta_build() -> Option<&'static str> {
     option_env!("TONEARM_BETA_BUILD").filter(|s| !s.trim().is_empty())
 }
+
+/// The build hash of the embedded interface (its `ta-build` meta tag); `None` with the
+/// placeholder page.
+pub fn ui_build() -> Option<&'static str> {
+    option_env!("TONEARM_UI_BUILD")
+}
 pub mod automation;
 pub mod config;
 pub mod covers;

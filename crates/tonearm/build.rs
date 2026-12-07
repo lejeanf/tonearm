@@ -18,6 +18,17 @@ mod inline_hashes;
 
 const PLACEHOLDER: &str = include_str!("placeholder.html");
 
+/// The `ta-build` meta tag that `scripts/gen-sw.sh` writes into index.html.
+fn ui_build(html: &str) -> Option<String> {
+    let tag = r#"<meta name="ta-build" content=""#;
+    let rest = &html[html.find(tag)? + tag.len()..];
+    let build = &rest[..rest.find('"')?];
+    build
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric())
+        .then(|| build.to_owned())
+}
+
 fn main() {
     println!("cargo:rerun-if-env-changed=TONEARM_UI_DIST");
     println!("cargo:rerun-if-changed=build.rs");
@@ -53,7 +64,11 @@ fn main() {
     let mut hashes = inline_hashes::InlineHashes::default();
     for (i, (path, bytes)) in files.iter().enumerate() {
         if path == "index.html" {
-            hashes = inline_hashes::inline_hashes(&String::from_utf8_lossy(bytes));
+            let html = String::from_utf8_lossy(bytes);
+            hashes = inline_hashes::inline_hashes(&html);
+            if let Some(build) = ui_build(&html) {
+                println!("cargo:rustc-env=TONEARM_UI_BUILD={build}");
+            }
         }
         let identity = store(&out, &format!("{i}.identity"), bytes);
         let brotli = compress_br(bytes, quality).filter(|c| c.len() < bytes.len());
