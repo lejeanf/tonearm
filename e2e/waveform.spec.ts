@@ -44,7 +44,9 @@ test("the waveform seeks by tap, drag and arrow keys", async ({ page }) => {
   await dialog.getByRole("button", { name: "Play", exact: true }).click();
   await dialog.getByRole("button", { name: "Pause", exact: true }).click();
   await expect(seek).toHaveClass(/\bwf\b/, { timeout: 30_000 });
-  await expect(seek.locator("path").first()).toHaveAttribute("d", /^M/);
+  const bars = seek.locator("svg.wv").first();
+  await expect(bars.locator("path")).toHaveAttribute("d", /^M/);
+  await expect(bars).toBeHidden();
 
   let box = (await seek.boundingBox())!;
   const at = (f: number) => ({ x: box.x + box.width * f, y: box.y + box.height / 2 });
@@ -67,6 +69,7 @@ test("the waveform seeks by tap, drag and arrow keys", async ({ page }) => {
   await page.mouse.down();
   await page.mouse.move(at(0.25).x, at(0.25).y, { steps: 4 });
   await expect(dialog.locator(".seek-tip")).toHaveText(/^0:(49|50|51)$/);
+  await expect(bars).toBeVisible();
   await page.mouse.up();
   await expect(dialog.locator(".seek-tip")).toHaveCount(0);
   await near(50);
@@ -74,4 +77,47 @@ test("the waveform seeks by tap, drag and arrow keys", async ({ page }) => {
   await seek.focus();
   await page.keyboard.press("ArrowRight");
   await near(55);
+  await expect(bars).toBeHidden();
+
+  // The album under the controls, the playing track marked.
+  await dialog.getByRole("button", { name: "Show album" }).click();
+  const rows = dialog.locator(".p-alb .row");
+  await expect(rows).toHaveCount(5);
+  await expect(rows.nth(0)).toHaveAttribute("aria-current", "true");
+  await expect(rows.nth(0)).toBeInViewport();
+  await rows.nth(1).click();
+  await expect(rows.nth(1)).toHaveAttribute("aria-current", "true");
+  await expect(dialog.locator(".p-title")).toHaveText("Harbour");
+  await rows.nth(0).click();
+  await expect(dialog.locator(".p-title")).toHaveText("Opening");
+  await dialog.getByRole("button", { name: "Pause", exact: true }).click();
+
+  // The now-playing bar scrubs too, and shows the waveform only meanwhile.
+  await dialog.getByRole("button", { name: "Close player" }).click();
+  const bar = page.getByRole("region", { name: "Now playing" });
+  const mini = bar.getByRole("slider", { name: "Seek" });
+  const miniBars = mini.locator("svg.wv").first();
+  await expect(mini).toHaveClass(/wf/);
+  await expect(miniBars).toBeHidden();
+  const m = (await mini.boundingBox())!;
+  expect(m.height).toBeGreaterThanOrEqual(24);
+  await page.mouse.move(m.x + m.width * 0.25, m.y + m.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(m.x + m.width * 0.6, m.y + m.height / 2, { steps: 4 });
+  await expect(miniBars).toBeVisible();
+  await expect(bar.locator(".seek-tip")).toHaveText(/^(1:59|2:00|2:01)$/);
+  await page.mouse.up();
+  await expect(miniBars).toBeHidden();
+  await expect.poll(async () => Math.abs(Number(await mini.getAttribute("aria-valuenow")) - 120)).toBeLessThanOrEqual(2);
+  await expect(page).not.toHaveURL(/#\/player/);
+  await bar.locator(".np-open").click();
+  await expect(dialog).toBeVisible();
+
+  // Holding a finger on a top button names it, and letting go does not press it.
+  const queue = dialog.getByRole("link", { name: "Queue" });
+  await queue.dispatchEvent("pointerdown", { pointerType: "touch", bubbles: true });
+  await expect(queue).toHaveAttribute("data-held", "");
+  await queue.dispatchEvent("pointerup", { pointerType: "touch", bubbles: true });
+  await queue.dispatchEvent("click", { bubbles: true, cancelable: true });
+  await expect(page).toHaveURL(/#\/player/);
 });

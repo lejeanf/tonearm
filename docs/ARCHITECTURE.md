@@ -411,7 +411,8 @@ version can extend.
 
 ## Seek bar and waveform
 
-The full player's progress bar is a slider (`views/seek.rs`): tap or drag to a moment, arrow
+The progress bar of the full player and the line on top of the now-playing bar are one slider
+component (`views/seek.rs`): tap or drag to a moment, arrow
 keys for 5 s, Home and End. It is a `role="slider"` with pointer capture, like the volume
 knob. While the thumb is down a bubble above it and the player show the target time; one `Seek` command goes out on
 release (`seekcur` in MPD, a path that already existed end to end: protocol, engine, MPD
@@ -419,13 +420,18 @@ client, fake MPD, tests), the position moves at once and the next server event c
 radio stream or a track without a duration is not seekable: no bar is shown.
 A seek never lands closer than 1 s to the end, which would start the next track.
 
-Behind the slider the page draws the track's loudness as 96 thin bars (one SVG path, the played
-part clipped in the accent colour, the rest in `--line2`). The bar has a fixed height, and
-without a waveform it shows a plain line, so nothing moves when the envelope arrives.
+At rest the slider is a thin line. While it is dragged the page draws the track's loudness as
+96 thin bars (one SVG path, the played part clipped in the accent colour, the rest in
+`--line2`): in place in the full player, and just above the now-playing bar for the mini
+slider, whose touch target is 24 px high. Nothing in the layout moves. The envelope is fetched
+once per track by the shell and shared by both.
 
 The envelope is computed by the server (`waveform/`), never in the browser, so the WASM size
-stays small (about 6 KB brotli for the seek bar, the fetch and the drawing). The mini
-now-playing bar keeps its thin progress line.
+stays small.
+
+**Show album** in the full player reuses the album page's tracklist inline. The album is found
+from the playing track's album and artist tags (`album_of_track`), and tapping a row does what
+it does on the album page: the queue becomes the album, from that track.
 
 - **Envelope.** 600 bytes: the loudest absolute sample of each 1/600 of the track across all
   channels, scaled so the loudest slice is 255. The length of the track need not be known:

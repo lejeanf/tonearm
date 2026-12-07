@@ -1,5 +1,5 @@
-//! The full player's seek slider: tap or drag to a moment, arrows for ±5 s, with the track's
-//! waveform behind it when the server has one (`/api/waveform`, see docs/ARCHITECTURE.md).
+//! The seek slider of the full player and of the now-playing bar: a thin line at rest, the
+//! track's waveform while scrubbing (`/api/waveform`, see docs/ARCHITECTURE.md).
 //!
 //! Only the drawing and the fetch live here; the envelope is decoded by the server. While the
 //! thumb is down `dragging` holds the target; one seek is sent on release.
@@ -140,19 +140,29 @@ fn fraction(e: &PointerEvent) -> f64 {
     ((f64::from(e.client_x()) - r.left()) / r.width()).clamp(0.0, 1.0)
 }
 
+/// One envelope for the page, provided by the shell.
+#[derive(Clone, Copy)]
+pub struct Peaks(pub ReadSignal<Vec<u8>>);
+
 /// The slider. A track without a duration (a radio stream) has none.
 #[component]
 pub fn SeekBar(
     dur: Option<u32>,
-    peaks: ReadSignal<Vec<u8>>,
     /// The target while the thumb is down.
     dragging: RwSignal<Option<u32>>,
     live: Live,
     conn: Conn,
+    /// The now-playing bar's version, along its top edge.
+    #[prop(optional)]
+    mini: bool,
 ) -> impl IntoView {
     let Some(dur) = dur.filter(|d| *d > 0) else {
         return ().into_any();
     };
+    let Peaks(peaks) = expect_context::<Peaks>();
+    on_cleanup(move || {
+        let _ = dragging.try_set(None);
+    });
     let last = dur.saturating_sub(END_MARGIN_MS);
     let now = move || {
         dragging
@@ -165,7 +175,9 @@ pub fn SeekBar(
     view! {
         <div
             class="seek"
+            class:mini=mini
             class:wf=move || peaks.with(|p| !p.is_empty())
+            class:drag=move || dragging.get().is_some()
             role="slider"
             tabindex="0"
             aria-label="Seek"
@@ -178,6 +190,8 @@ pub fn SeekBar(
                 if e.button() != 0 {
                     return;
                 }
+                // A pointer must not take the focus: Space would stop meaning play/pause.
+                e.prevent_default();
                 if let Some(el) = e.current_target().and_then(|t| t.dyn_into::<Element>().ok()) {
                     let _ = el.set_pointer_capture(e.pointer_id());
                 }

@@ -652,7 +652,7 @@ pub fn AlbumPage(id: u32) -> impl IntoView {
 }
 
 /// The tracks, one list per disc (with a heading when there are several).
-fn track_list(conn: Conn, st: Store, album: u32, list: &[LibTrack]) -> impl IntoView + use<> {
+pub fn track_list(conn: Conn, st: Store, album: u32, list: &[LibTrack]) -> impl IntoView + use<> {
     let mut discs: Vec<(u16, Vec<&LibTrack>)> = Vec::new();
     for t in list {
         match discs.last_mut() {
