@@ -1,8 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <!-- Tonearm app icon, full detail (96 px and up). A full-bleed opaque square: iOS, Android
-       and the lock screen apply their own corner mask, so the source has no rounded corners
-       and no transparency. Grid: 512 units; the glyph keeps clear of the corners that iOS
-       rounds off. Record centre (212 300), pivot (388 134). -->
+  <!-- Tonearm app icon; public/icon.svg (the favicon) is a copy of it. A full-bleed opaque
+       square: iOS, Android and the lock screen apply their own corner mask, so the source has
+       no rounded corners and no transparency. Grid: 512 units; the glyph keeps clear of the
+       corners that iOS rounds off. Record centre (224 300), pivot (400 134). -->
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="#ffcb52"/>
@@ -14,33 +14,28 @@
   </defs>
   <rect width="512" height="512" fill="url(#bg)"/>
 
-  <!-- Record: disc, three fine grooves, label, spindle. -->
-  <circle cx="212" cy="300" r="152" fill="#16171a" filter="url(#lift)"/>
+  <circle cx="224" cy="300" r="152" fill="#16171a" filter="url(#lift)"/>
   <g fill="none" stroke="#2e2f34" stroke-width="2.5">
-    <circle cx="212" cy="300" r="130"/>
-    <circle cx="212" cy="300" r="110"/>
-    <circle cx="212" cy="300" r="90"/>
+    <circle cx="224" cy="300" r="130"/>
+    <circle cx="224" cy="300" r="110"/>
+    <circle cx="224" cy="300" r="90"/>
   </g>
-  <circle cx="212" cy="300" r="48" fill="#f5b731"/>
-  <circle cx="212" cy="300" r="6" fill="#16171a"/>
+  <circle cx="224" cy="300" r="48" fill="#f5b731"/>
+  <circle cx="224" cy="300" r="6" fill="#16171a"/>
 
   <!-- Arm: pivot at the origin, the tube runs along +y and the whole arm is swung 21° onto
        the record. The headshell has the usual ~22° offset angle, towards the spindle. -->
-  <g transform="translate(388 134) rotate(21)" filter="url(#lift)">
-    <!-- counterweight on its stub -->
+  <g transform="translate(400 134) rotate(21)" filter="url(#lift)">
     <rect x="-4" y="-48" width="8" height="48" fill="#f1ede4"/>
     <rect x="-21" y="-80" width="42" height="36" rx="4" fill="#ffffff"/>
     <rect x="-21" y="-56" width="42" height="3" fill="#d9d2c2"/>
-    <!-- tube -->
     <rect x="-5" y="0" width="10" height="184" fill="#ffffff"/>
-    <!-- headshell: collar, squared shell, finger lift -->
     <g transform="translate(0 180) rotate(22)">
       <rect x="-8" y="-4" width="16" height="14" rx="1.5" fill="#ffffff"/>
       <rect x="-15" y="8" width="30" height="50" rx="2.5" fill="#ffffff"/>
       <rect x="-15" y="46" width="30" height="3" fill="#d9d2c2"/>
       <path d="M15 14 H31" stroke="#ffffff" stroke-width="4"/>
     </g>
-    <!-- pivot bearing -->
     <circle r="28" fill="#16171a"/>
     <circle r="15" fill="#ffffff"/>
     <circle r="5" fill="#16171a"/>

@@ -11,7 +11,7 @@ import path from "node:path";
 
 const ui = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../crates/tonearm-ui");
 // icons/icon-app.svg is the full design; icons/icon-maskable.svg the same glyph inside the
-// maskable safe zone; public/icon.svg (the favicon) the simplified small variant.
+// maskable safe zone; public/icon.svg (the favicon) a copy of icons/icon-app.svg.
 const app = readFileSync(path.join(ui, "icons/icon-app.svg"), "utf8");
 const maskable = readFileSync(path.join(ui, "icons/icon-maskable.svg"), "utf8");
 
