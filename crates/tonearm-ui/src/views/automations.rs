@@ -1262,13 +1262,20 @@ fn action_fields(draft: RwSignal<Rule>, i: usize, kind: usize) -> AnyView {
                 .into_any()
         }
         6 => {
-            let opts: Vec<(String, String)> = stations(conn)
+            let mut opts: Vec<(String, String)> = stations(conn)
                 .into_iter()
                 .map(|(id, n)| (id.to_string(), n))
                 .collect();
             if opts.is_empty() {
                 return view! { <p class="muted pad">"No radio favourites yet. Add some in Settings, Radios."</p> }
                     .into_any();
+            }
+            let chosen = draft.with_untracked(|d| match d.actions.get(i) {
+                Some(Action::PlayRadio { station }) => station.to_string(),
+                _ => String::new(),
+            });
+            if !opts.iter().any(|(v, _)| *v == chosen) {
+                opts.insert(0, (chosen, "Choose a favourite".to_owned()));
             }
             select_row(
                 "Station",
