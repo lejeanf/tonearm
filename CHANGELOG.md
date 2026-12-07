@@ -96,6 +96,10 @@ means nothing has been released yet.
 - The sample playlists and their "Preview" pill: Music > Playlists and the playlist page no
   longer show made-up data. (Automation rules keep their sample playlists until M9.)
 
+### Security
+- serde_json updated to 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650: stack overflow on
+  deeply nested untrusted JSON).
+
 ## [0.1.4] - 2026-12-07
 
 ### Added
