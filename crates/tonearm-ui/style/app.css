@@ -425,6 +425,7 @@ ol.prog{list-style:none;margin:0;padding:0}
 ol.prog li{display:flex;align-items:center;gap:10px;min-height:var(--row-h);padding:0 16px}
 ol.prog li::before{content:"";width:18px;flex:none}
 ol.prog li.done::before{content:"\2713";color:var(--accent);font-weight:700}
+ol.prog~.btn{display:flex;margin:12px auto 0}
 .saved{display:inline-grid;vertical-align:middle;margin-left:6px;color:var(--ok);opacity:0;transition:opacity .4s}
 .saved.show{opacity:1;transition:none}
 .saved .ic{width:16px;height:16px}
