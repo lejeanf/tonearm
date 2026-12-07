@@ -1,7 +1,3 @@
-//! The full player (a sheet over the current page) and the queue page, driven by the live
-//! player state the server pushes (`live.rs`). A tap shows its effect at once; the next event
-//! from the server corrects it.
-
 use leptos::prelude::*;
 use tonearm_proto::playlist::AddSource;
 use tonearm_proto::{Command, Track};
@@ -14,8 +10,6 @@ use crate::station;
 use crate::ui::{AddTarget, CoverArt, Ic, store};
 use crate::ws::Conn;
 
-/// Rows drawn per list. Real virtual lists arrive in M3; until then a huge queue shows its
-/// first rows and says how many more there are.
 const MAX_ROWS: usize = 300;
 
 fn repeat_label(mode: u8) -> &'static str {
@@ -78,17 +72,14 @@ fn seek_secs(e: &leptos::ev::Event) -> u32 {
     event_target_value(e).parse().unwrap_or(0)
 }
 
-/// Full-height player. `on_close` goes back to the page underneath.
 #[component]
 pub fn Player(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
     let st = store();
     let live = live_ctx();
     let conn = expect_context::<Conn>();
     let (sh, rp) = shuffle_repeat(live, conn);
-    // While the thumb is dragged the slider shows the finger, not the clock.
     let dragging = RwSignal::new(None::<u32>);
-    // A real modal: focus moves in on open and back to the bar on close, Escape closes, and
-    // the page underneath is `inert` meanwhile (app.rs), so Tab cannot leave the player.
+    // `app.rs` makes the page underneath `inert`, so Tab cannot leave the player.
     let close = NodeRef::<leptos::html::Button>::new();
     Effect::new(move |_| {
         if let Some(b) = close.get() {
@@ -157,7 +148,6 @@ pub fn Player(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
                     let secs = dur.map_or(0, |d| d / 1000);
                     let fmt = live.player.with(|p| p.audio.as_deref().and_then(fmt_audio));
                     let shown = station::shown_now(conn).unwrap_or_else(|| station::describe(&t, None));
-                    // A station's tile is named after the station; an album's after the album.
                     let tile = if shown.logo.is_some() { shown.title.clone() } else { t.album.clone() };
                     view! {
                         <div class="p-cv"><CoverArt title=tile state=CoverState::Ok logo=shown.logo.clone().unwrap_or_default()/></div>
@@ -211,7 +201,6 @@ pub fn Player(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
 
 use crate::station::artist_album as subtitle;
 
-/// One tappable row: title, "Artist · Album", length.
 fn row(t: Track, on_tap: impl Fn() + 'static) -> impl IntoView {
     let dur = t.duration_ms.map(fmt_ms).unwrap_or_default();
     let sub = subtitle(&t);
@@ -233,7 +222,7 @@ pub fn Queue() -> impl IntoView {
     let (sh, rp) = shuffle_repeat(live, conn);
     let play_from = move |id: u32| conn.command(Command::PlayFrom { id }, None);
 
-    // (index of the current track, tracks before it newest first, tracks after it)
+    // (current index, earlier tracks newest first, later tracks)
     let split = move || {
         let cur = live.current_index();
         live.queue.with(|q| {

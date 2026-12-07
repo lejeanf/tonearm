@@ -1,13 +1,7 @@
-// A fake api.github.com for the Updates page tests: the release list of lejeanf/tonearm and
-// the release downloads (behind a redirect, like GitHub's). The files are not signed by the
-// release key, so an install always stops at the signature check.
-//
-//   import { startFakeGitHub } from "./fake-github.mjs"   -> { url, port, stop, listRequests }
-//   node fake-github.mjs [port]                            (prints "listening <port>")
+// Files are not signed by the release key, so an install always stops at the signature check.
 import http from "node:http";
 import { fileURLToPath } from "node:url";
 
-/** Newest first, like GitHub. */
 export const RELEASES = [
   { version: "9.1.0-rc.1", prerelease: true, date: "2026-12-05", body: "A beta for the brave" },
   { version: "9.0.0", prerelease: false, date: "2026-12-01", body: "The newest stable release" },

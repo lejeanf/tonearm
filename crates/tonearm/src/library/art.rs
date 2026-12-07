@@ -1,4 +1,4 @@
-//! Album thumbnails (the minimal cover support of M2; the cover *finder* lives elsewhere).
+//! Album thumbnails (the cover *finder* lives elsewhere).
 //!
 //! For each album, the first picture found wins:
 //! 1. a folder image next to its files (`cover`, `folder` or `front`, `.jpg`/`.jpeg`/`.png`/
@@ -53,7 +53,6 @@ pub enum CoverSource {
     Embedded,
 }
 
-/// What is known about one album's cover.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct CoverInfo {
     pub flag: CoverFlag,
@@ -160,7 +159,6 @@ pub async fn read_binary(
     Ok((!out.is_empty()).then_some(out))
 }
 
-/// Bytes in a picture version.
 const VERSION_BYTES: usize = 8;
 
 /// A short hex hash of the picture (16 hex digits).
@@ -226,7 +224,6 @@ pub fn make_thumbs(bytes: &[u8]) -> Result<Thumbs, String> {
     })
 }
 
-/// The flag of a picture of this size.
 pub fn flag_for(width: u32, height: u32) -> CoverFlag {
     if width.min(height) < LOW_RES_PX {
         CoverFlag::LowRes
@@ -256,7 +253,6 @@ impl Store {
         Some(self.dir.join(format!("{}-{size}.jpg", hex(&v))))
     }
 
-    /// Both thumbnails of `v` are on disk.
     pub fn has(&self, v: &str) -> bool {
         SIZES
             .iter()

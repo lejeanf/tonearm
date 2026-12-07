@@ -1,5 +1,3 @@
-// Starts the system under test and returns { url, stop }. Everything that is
-// specific to *how* the server is launched lives here, so it is easy to adjust.
 //
 //   TONEARM_BIN   path to a Tonearm binary (e.g. target/release/tonearm). Config is
 //                 passed through TONEARM_* environment variables with a temp state dir.
@@ -72,7 +70,6 @@ async function waitPlayer(url) {
   throw new Error("the server did not reach the fake MPD in 10 s");
 }
 
-/** A new private directory inside the WSL distro (`mktemp -d`: unpredictable name, mode 0700). */
 function wslTempDir(distro, prefix) {
   const r = spawnSync("wsl", ["-d", distro, "--", "mktemp", "-d", `/tmp/${prefix}.XXXXXXXXXX`], { encoding: "utf8" });
   const dir = (r.stdout ?? "").trim();
@@ -113,7 +110,7 @@ export async function startServer({ music = [], env = {}, library, files = {}, p
     TONEARM_STATE_DIR: stateDir,
     TONEARM_LOG_LEVEL: "warn",
     TONEARM_UPDATE_API_URL: "http://127.0.0.1:9/repos/lejeanf/tonearm/releases",
-    // The station directory is a closed local port unless a test starts a fake (budgets.spec.ts).
+    // A closed local port, so no test asks the real directory.
     TONEARM_RADIO_DIRECTORY_URL: "http://127.0.0.1:9",
     ...(process.env.E2E_CUEMIX_URL ? { TONEARM_CUEMIX_URL: process.env.E2E_CUEMIX_URL } : {}),
     ...env,
@@ -152,7 +149,7 @@ export async function startServer({ music = [], env = {}, library, files = {}, p
     mpd?.kill();
     mpd = null;
     if (wsl && fake) {
-      // wsl.exe does not always pass the signal on: finish the job inside the distro.
+      // wsl.exe does not always pass the signal on.
       await new Promise((r) => spawn("wsl", ["-d", wsl, "--", "pkill", "-f", `--socket ${sock}`]).on("exit", r));
     }
   };
@@ -169,15 +166,13 @@ export async function startServer({ music = [], env = {}, library, files = {}, p
     hasServer: true,
     hasPlayer: Boolean(fake),
     musicFile,
-    // Take the fake MPD away and bring a fresh one back (a restart of mpd).
     stopMpd,
     startMpd: async () => {
       startMpd();
       await waitPlayer(url);
     },
     stop: async () => {
-      // Wait for the server to be gone (2 s at most) so it is not writing into its state
-      // directory while that is removed.
+      // Wait (2 s at most) so the server is not writing into the state directory being removed.
       const exited = child.exitCode !== null ? Promise.resolve() : new Promise((r) => child.once("exit", r));
       child.kill();
       await Promise.race([exited, new Promise((r) => setTimeout(r, 2000))]);

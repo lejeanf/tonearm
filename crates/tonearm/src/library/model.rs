@@ -510,7 +510,6 @@ impl Index {
         self.lookup.artist.get(&id).map(|&i| &self.artists[i])
     }
 
-    /// The album and track of a path.
     pub fn track(&self, uri: &str) -> Option<(&Album, &Track)> {
         let &(i, j) = self.lookup.track.get(uri)?;
         let al = &self.albums[i];
@@ -521,7 +520,6 @@ impl Index {
         self.lookup.track.len()
     }
 
-    /// The tracks of an album as the browser gets them.
     pub fn album_tracks(&self, id: u32) -> Option<AlbumTracks> {
         let al = self.album(id)?;
         Some(AlbumTracks {
@@ -530,7 +528,6 @@ impl Index {
         })
     }
 
-    /// Tracks whose folded title contains the folded query, at most `limit`.
     pub fn search_tracks(&self, q: &str, limit: usize) -> Vec<(u32, LibTrack)> {
         let q = fold(q.trim());
         if q.is_empty() {
@@ -605,7 +602,6 @@ fn lib_track(al: &Album, t: &Track) -> LibTrack {
     }
 }
 
-/// File name without folders and extension.
 fn file_stem(uri: &str) -> &str {
     let name = uri.rsplit('/').next().unwrap_or(uri);
     match name.rsplit_once('.') {

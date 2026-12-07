@@ -1,4 +1,4 @@
-//! The music library (M2): an index of MPD's database kept in server memory.
+//! The music library: an index of MPD's database kept in server memory.
 //!
 //! - **Source of truth:** MPD's database. The index is read from it on a connection of its
 //!   own ([`scan`]), so the player's connections are never held up, and grouped into artists,
@@ -46,7 +46,6 @@ const COVER_PUBLISH_EVERY: Duration = Duration::from_secs(3);
 /// Reads that met a database change halfway are retried this many times.
 const READ_ATTEMPTS: usize = 3;
 
-/// What the library needs to start.
 pub struct LibraryConfig {
     pub client: Client,
     /// Where the snapshot and the thumbnails live; `None` keeps everything in memory and
@@ -57,7 +56,6 @@ pub struct LibraryConfig {
     pub music_root: Option<PathBuf>,
 }
 
-/// The browser copy of the index: gzipped JSON and its hash.
 #[derive(Debug, Default)]
 pub struct BrowserCopy {
     pub hash: String,
@@ -85,7 +83,6 @@ enum Req {
     Recheck(u32),
 }
 
-/// A cheap handle to the library, shared by the web server and the WebSocket sessions.
 #[derive(Clone)]
 pub struct Handle {
     shared: Arc<Shared>,
@@ -164,7 +161,6 @@ fn cover_counts(index: &Index, covers: &HashMap<u32, CoverInfo>) -> CoverCounts 
     c
 }
 
-/// Start the library: load the snapshot, then follow MPD.
 pub fn spawn(cfg: LibraryConfig) -> Handle {
     let (status, _) = watch::channel(LibraryStatus::default());
     let store = cfg.state_dir.as_deref().map(art::Store::new);
@@ -210,7 +206,6 @@ impl Handle {
         self.published().covers
     }
 
-    /// One album's cover state.
     pub fn cover(&self, album: u32) -> Option<CoverInfo> {
         self.published().covers.get(&album).cloned()
     }
@@ -256,7 +251,6 @@ impl Handle {
     }
 }
 
-/// What a cover pass reports.
 enum CoverMsg {
     Found(u32, CoverInfo),
     Done,
@@ -297,7 +291,6 @@ async fn next_cover(c: &mut Option<(JoinHandle<()>, mpsc::Receiver<CoverMsg>)>) 
     }
 }
 
-/// Read MPD's songs and build the index (runs on its own task and connection).
 async fn build(client: Client) -> Result<Index, String> {
     let started = Instant::now();
     let mut last_err = String::new();
@@ -390,7 +383,6 @@ impl Actor {
             .clone()
     }
 
-    /// Replace what is served and tell the clients.
     fn publish(&self, index: Arc<Index>, covers: Arc<HashMap<u32, CoverInfo>>) {
         let browser = Arc::new(make_browser_copy(&index, &covers));
         *self
@@ -715,7 +707,6 @@ mod tests {
         assert_ne!(missing.hash, none.hash);
         assert_eq!(cover_counts(&idx, &covers).missing, 1);
         assert_eq!(cover_counts(&idx, &HashMap::new()).unchecked, 1);
-        // The gzip holds the JSON with its hash.
         let mut d = flate2::read::GzDecoder::new(&missing.gzip[..]);
         let mut json = String::new();
         std::io::Read::read_to_string(&mut d, &mut json).unwrap();

@@ -1,13 +1,4 @@
-//! The favourites list: ordered, persisted in `radios.json` in the state directory.
-//!
-//! - ids are `u32`, handed out in order and never reused (`next_id` is saved with the list);
-//! - every change is written to a private temp file, synced and renamed over the real one, so
-//!   a crash leaves the old or the new list, never half of one;
-//! - the file carries a schema `version`. A file that cannot be read (damaged, or written by a
-//!   newer Tonearm) is never overwritten: the store comes up empty and *blocked*, every change
-//!   fails with the reason, and the file stays for the operator to fix;
-//! - the file is re-read when it changed on disk (`tonearm import-mympd` writes it while the
-//!   service runs), checked before each read of the list and before each change.
+//! The favourites list in `radios.json`. See docs/ARCHITECTURE.md, "Radio favourites file".
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -19,9 +10,7 @@ use tonearm_proto::{ImportProblem, ImportResult, Station, StationDraft};
 
 use super::validate::{self, stream_key};
 
-/// File name inside the state directory.
 pub const FILE_NAME: &str = "radios.json";
-/// Version of the file layout written by this build.
 pub const SCHEMA_VERSION: u32 = 1;
 /// Upper bound on the list (keeps the snapshot sent to every client small).
 pub const MAX_STATIONS: usize = 500;
@@ -78,7 +67,6 @@ struct Inner {
     blocked: Option<String>,
 }
 
-/// The favourites, shared by the WebSocket sessions and the REST handlers.
 #[derive(Debug)]
 pub struct RadioStore {
     /// `None`: kept in memory only (tests, and a state directory that does not exist).
@@ -93,8 +81,7 @@ impl RadioStore {
         Self::build(None)
     }
 
-    /// Opens `<dir>/radios.json`. A missing file is an empty list; an unreadable one blocks
-    /// changes (see the module comment). `None` is [`Self::memory`].
+    /// A missing file is an empty list; an unreadable one blocks changes. `None` is [`Self::memory`].
     pub fn open(dir: Option<&Path>) -> Arc<Self> {
         Self::build(dir.map(|d| d.join(FILE_NAME)))
     }
@@ -194,14 +181,12 @@ impl RadioStore {
         Ok(())
     }
 
-    /// The list now.
     pub fn list(&self) -> Vec<Station> {
         let mut inner = self.lock();
         self.sync(&mut inner);
         inner.stations.clone()
     }
 
-    /// Why changes are refused, if they are.
     pub fn blocked(&self) -> Option<String> {
         let mut inner = self.lock();
         self.sync(&mut inner);
@@ -384,7 +369,6 @@ fn read_file(path: &Path) -> Result<FileData, String> {
     serde_json::from_slice(&bytes).map_err(|e| format!("damaged: {e}"))
 }
 
-/// Writes `data` next to `path` and renames it into place.
 fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
     let tmp = path.with_extension("json.tmp");

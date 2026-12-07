@@ -36,8 +36,6 @@ fn at(h: u64, m: u64) -> u64 {
     (day * 86_400 + h * 3600 + m * 60) * 1000
 }
 
-// ------------------------------------------------------------------ fake Shelly ---
-
 #[derive(Default)]
 struct Plug {
     watts: f64,
@@ -153,8 +151,6 @@ async fn shelly_answer(mut s: TcpStream, plug: Arc<Mutex<Plug>>) {
         .await;
 }
 
-// ------------------------------------------------------------- fake cuemix-web ---
-
 /// Just enough of cuemix-web 0.10 for the room link: monitors start off; a power command is
 /// recorded, accepted and broadcast.
 struct FakeRoom {
@@ -268,8 +264,6 @@ async fn room_answer(
         )
         .await;
 }
-
-// ------------------------------------------------------------------------ rig ---
 
 struct Rig {
     mpd: FakeMpd,
@@ -447,8 +441,6 @@ fn coffee(device: u32) -> Rule {
     r.enabled = true;
     r
 }
-
-// ---------------------------------------------------------------------- tests ---
 
 #[tokio::test]
 async fn coffee_turns_the_monitors_on_and_plays_morning_once_a_day() -> TestResult {

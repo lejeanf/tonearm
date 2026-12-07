@@ -1,12 +1,5 @@
-//! Configuration: `config.toml` plus `TONEARM_*` environment overrides.
-//!
-//! The file is `--config <path>`, else `$TONEARM_CONFIG`, else `/etc/tonearm/config.toml`.
-//! A missing file is not an error (defaults and a warning); an unreadable or invalid one is.
-//! Unknown keys are warnings, so a config written for a newer version still starts an older
-//! binary (after a revert). Environment overrides are applied last.
-//!
-//! Loading cannot log: it runs before the logger exists (the level is configurable), so the
-//! warnings come back in [`Loaded::warnings`].
+//! `config.toml` plus `TONEARM_*` environment overrides.
+// See docs/ARCHITECTURE.md, "Configuration loading".
 
 use std::ffi::OsString;
 use std::net::SocketAddr;
@@ -35,7 +28,6 @@ pub struct Config {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Web {
-    /// Address the HTTP and WebSocket server binds to.
     pub bind: SocketAddr,
     /// Host name this machine announces (`<name>.local`); accepted as a `Host` and used in the
     /// admin pairing link.
@@ -180,7 +172,6 @@ impl Default for Update {
     }
 }
 
-/// Radios.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Radio {
@@ -189,7 +180,6 @@ pub struct Radio {
     pub directory_url: String,
 }
 
-/// A loaded configuration and where it came from.
 #[derive(Debug)]
 pub struct Loaded {
     pub config: Config,
@@ -199,7 +189,6 @@ pub struct Loaded {
     pub warnings: Vec<String>,
 }
 
-/// Keys present in `raw` but absent from the serialised known config.
 fn collect_unknown(raw: &toml::Value, known: &toml::Value, prefix: &str, out: &mut Vec<String>) {
     if let (toml::Value::Table(r), toml::Value::Table(k)) = (raw, known) {
         for (key, value) in r {
@@ -216,7 +205,6 @@ fn collect_unknown(raw: &toml::Value, known: &toml::Value, prefix: &str, out: &m
     }
 }
 
-/// The config file path: `--config`, else `$TONEARM_CONFIG`, else the default.
 pub fn config_path(cli: Option<&Path>, env: Option<OsString>) -> PathBuf {
     match (cli, env) {
         (Some(p), _) => p.to_path_buf(),
@@ -226,7 +214,6 @@ pub fn config_path(cli: Option<&Path>, env: Option<OsString>) -> PathBuf {
 }
 
 impl Config {
-    /// Parse a TOML document; also lists the keys this version does not know (`section.key`).
     pub fn parse_with_warnings(text: &str) -> Result<(Self, Vec<String>)> {
         let raw: toml::Value = toml::from_str(text).context("invalid configuration TOML")?;
         let cfg: Config = raw.clone().try_into().context("invalid configuration")?;
@@ -236,7 +223,6 @@ impl Config {
         Ok((cfg, unknown))
     }
 
-    /// Load the file at `path` (if it exists), then apply the environment.
     pub fn load(path: &Path, env: impl Fn(&str) -> Option<String>) -> Result<Loaded> {
         let mut warnings = Vec::new();
         let (mut config, source) = match std::fs::read_to_string(path) {
@@ -279,7 +265,6 @@ impl Config {
         })
     }
 
-    /// Apply `TONEARM_*` overrides from a lookup function (testable).
     pub fn apply_env(&mut self, get: impl Fn(&str) -> Option<String>) -> Result<()> {
         if let Some(v) = get("TONEARM_BIND") {
             self.web.bind = v
@@ -478,7 +463,6 @@ cuemix_url = \"HTTP://192.0.2.9:8080/\"
         let from_env =
             Config::load(&path, env(&[("TONEARM_CUEMIX_URL", " http://192.0.2.7 ")])).unwrap();
         assert_eq!(from_env.config.room.cuemix_url, "http://192.0.2.7");
-        // Cleared from the environment: no room.
         let cleared = Config::load(&path, env(&[("TONEARM_CUEMIX_URL", "")])).unwrap();
         assert_eq!(cleared.config.room.cuemix_url, "");
         assert!(Config::load(&path, env(&[("TONEARM_CUEMIX_URL", "http://h/path")])).is_err());

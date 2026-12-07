@@ -1,21 +1,10 @@
-//! The updater's HTTP(S) client: a GET over a fresh connection to an address the caller
-//! chose (rustls with the Mozilla roots, the same configuration as [`super::fetch`]), no
-//! cookies, no proxies, no compression. [`super::fetch::Fetcher`] is the guarded client for
-//! third-party fetches and accepts only a `200`; the updater needs more and checks the rest
-//! itself ([`crate::update::github`]): the status and headers (`304` with the ETag, rate
-//! limits), HTTP/1.1 chunked bodies, large capped downloads with progress, and redirects only
-//! to GitHub's own hosts.
-//!
-//! The caller passes the address to connect to, so a name is resolved and checked once and the
-//! connection goes exactly there. Bodies come as `Content-Length`, chunked (HTTP/1.1) or
-//! until the connection closes, and are capped.
+//! The updater's HTTP(S) client. See docs/ARCHITECTURE.md, "Updater HTTP client".
 
 use std::net::SocketAddr;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-/// Longest response head read.
 const MAX_HEAD: usize = 16 * 1024;
 
 /// A checked `http`/`https` address, split for the request.
@@ -120,7 +109,6 @@ pub enum Version {
     Http11,
 }
 
-/// A response's status line and headers.
 #[derive(Debug, Clone)]
 pub struct Head {
     /// The whole head as received (status line and headers), without the blank line.
@@ -156,7 +144,6 @@ impl Head {
             .map(|(_, v)| v.as_str())
     }
 
-    /// The declared body length, if any.
     pub fn content_length(&self) -> Option<u64> {
         self.get("content-length")?.parse().ok()
     }
@@ -354,7 +341,6 @@ impl Body {
         let truncated = || "the connection closed inside a chunk".to_owned();
         let mut body = Vec::new();
         loop {
-            // The size line.
             let line_end = loop {
                 if let Some(i) = self.buffered.windows(2).position(|w| w == b"\r\n") {
                     break i;

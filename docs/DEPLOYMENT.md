@@ -3,10 +3,9 @@
 This guide installs Tonearm in a **new, separate, unprivileged Debian 13 container** on a
 Proxmox VE 8 or 9 host. It does not touch any existing container.
 
-> **What you get in this version (M1).** The server and the web interface, with MPD installed
-> in the same container: the **player, the queue and the Activity log are live**. The
-> Library, Radios and Settings pages still show **sample data** (orange "Preview" pill) until
-> M2 and later ([ROADMAP.md](ROADMAP.md)). A music share and a sound card are optional:
+> **What you get.** The server and the web interface, with MPD installed in the same
+> container. A few pages under Settings > Advanced still show **sample data** (orange
+> "Preview" pill, [ROADMAP.md](ROADMAP.md)). A music share and a sound card are optional:
 > without them MPD runs with a silent output, which is enough to prove the container, the
 > hardened units, the network access and the install and upgrade path. Section 12 adds the
 > share and the sound card.
@@ -184,10 +183,9 @@ did not create.
 ## 7. Open the interface
 
 Open `http://<container address>:8080/` (for example `http://192.0.2.50:8080/`) in a
-browser on the same network. You should see the Tonearm interface. The now-playing bar, the
-player and the Queue page show MPD's real state (an empty queue at first); the other pages
-still show sample data. A thin strip "Reconnecting to player" means the server cannot reach
-MPD (section 10). `http://tonearm.local:8080/` works too when
+browser on the same network. You should see the Tonearm interface, with MPD's real state in
+the now-playing bar and on the Queue page (an empty queue at first). A thin strip
+"Reconnecting to player" means the server cannot reach MPD (section 10). `http://tonearm.local:8080/` works too when
 mDNS (Bonjour, Avahi) is available on your devices; the container does not run an mDNS
 responder itself, so use the address if it does not resolve.
 
@@ -467,9 +465,8 @@ in the checkout:
 6. Check: `pct config <CTID>` shows the `mp0`, the `lxc.idmap` lines and the sound lines;
    `pct exec <CTID> -- systemctl status mpd tonearm --no-pager`; the interface shows no
    "Reconnecting to player" strip.
-7. MPD builds its database the first time it starts. After that the interface does not scan
-   the library (M2), so use any MPD client (`mpc update`) when you add music: `auto_update`
-   is off by design. To keep the old play counts and ratings, copy the old sticker file
+7. MPD builds its database the first time it starts. `auto_update` is off by design: after
+   adding music, use **Rescan** in Tonearm (or `mpc update`). To keep the old play counts and ratings, copy the old sticker file
    (play counts and ratings) to `/var/lib/mpd/sticker.sql` **while MPD is stopped**
    (`systemctl stop mpd`; `chown mpd:audio`), then start MPD again.
 8. To undo: `pct stop <CTID>`, delete the `mp0`, `hookscript` and `lxc.*` lines that step 2

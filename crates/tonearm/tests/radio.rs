@@ -46,7 +46,6 @@ fn names(radios: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The next `ack` and the next `radios` frame, in whatever order they arrive.
 async fn ack_and_radios(ws: &mut Ws) -> Result<(Value, Option<Value>), Box<dyn std::error::Error>> {
     let (mut ack, mut radios) = (None, None);
     for _ in 0..2 {
@@ -255,11 +254,9 @@ async fn import_previews_first_and_saves_only_what_is_committed() -> TestResult 
     assert_eq!(p["items"][0]["duplicate"], false);
     assert_eq!(p["problems"][0]["label"], "On The Lan");
 
-    // Nothing was saved by looking.
     let (_, now) = client(&h).await?;
     assert!(names(&now).is_empty());
 
-    // Commit one of the two.
     let body = json!({"stations": [p["items"][1]["station"]]}).to_string();
     let json_ct = [("Content-Type", "application/json")];
     let r = http_request(h.addr, "POST", COMMIT, &json_ct, Some(&body)).await?;
@@ -269,7 +266,6 @@ async fn import_previews_first_and_saves_only_what_is_committed() -> TestResult 
         (res["added"].clone(), res["skipped"].clone()),
         (json!(1), json!(0))
     );
-    // The connected client was told.
     assert_eq!(names(&next_json(&mut ws).await?), ["Harbour FM"]);
 
     // The same file again: the saved one is marked, and committing it adds nothing.
@@ -313,7 +309,6 @@ async fn playlists_import_the_same_way() -> TestResult {
 async fn import_endpoints_refuse_bad_requests() -> TestResult {
     let h = harness().await?;
     let json_ct = [("Content-Type", "application/json")];
-    // Not a recognised file.
     let r = http_request(
         h.addr,
         "POST",
@@ -323,14 +318,11 @@ async fn import_endpoints_refuse_bad_requests() -> TestResult {
     )
     .await?;
     assert_eq!(r.status, 422);
-    // Broken mpack.
     let r = http_request_bytes(h.addr, "POST", PREVIEW, &[], Some(&mpack()[..20])).await?;
     assert_eq!(r.status, 422);
-    // Too big.
     let big = vec![b'a'; 2 * 1024 * 1024 + 1];
     let r = http_request_bytes(h.addr, "POST", PREVIEW, &[], Some(&big)).await?;
     assert_eq!(r.status, 413);
-    // Wrong method.
     assert_eq!(
         http_get(h.addr, "/api/radio/import/mympd").await?.status,
         405
@@ -422,8 +414,6 @@ async fn import_needs_a_paired_device_when_the_admin_token_is_on() -> TestResult
     assert_eq!(r.status, 200);
     Ok(())
 }
-
-// ------------------------------------------------------------------ the logo proxy ---
 
 const PNG_BYTES: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01";
 

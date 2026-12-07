@@ -1,11 +1,4 @@
-// A fake radio-browser.info for the Discover tests: the search, the address lookup and the
-// three filter lists, in radio-browser's JSON shape. The server is pointed at it with
-// TONEARM_RADIO_DIRECTORY_URL, so no test ever asks the real directory. The stations are
-// invented; their stream addresses are never opened (only a pasted address that the directory
-// does not know would be, and the tests do not paste one).
-//
-//   import { launchFakeRadioBrowser } from "./fake-radio-browser.mjs"  -> { url, stop }
-//   node fake-radio-browser.mjs [port]                                   (prints "listening <port>")
+// The stations are invented and their stream addresses are never opened.
 import { spawn } from "node:child_process";
 import http from "node:http";
 import path from "node:path";
@@ -111,10 +104,6 @@ export function startFakeRadioBrowser(port = 0, host = "127.0.0.1") {
   });
 }
 
-/**
- * The fake where the server can reach it: here, or inside the WSL distro when the server is a
- * Linux binary run through `wsl -d <TONEARM_WSL>`.
- */
 export async function launchFakeRadioBrowser() {
   const wsl = process.env.TONEARM_WSL;
   if (!wsl) return startFakeRadioBrowser();

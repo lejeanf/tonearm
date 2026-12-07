@@ -1,4 +1,4 @@
-//! A tiny IP/CIDR matcher for `[web] trusted_proxies` (no dependency for ~40 lines).
+//! IP/CIDR matcher for `[web] trusted_proxies`.
 
 use std::net::IpAddr;
 use std::str::FromStr;
@@ -37,8 +37,7 @@ impl FromStr for Cidr {
 }
 
 impl Cidr {
-    /// Whether `ip` is inside this network. An IPv4-mapped IPv6 address (a v4 peer seen by a
-    /// dual-stack socket) counts as its IPv4 address.
+    /// An IPv4-mapped IPv6 address (a v4 peer on a dual-stack socket) counts as IPv4.
     pub fn contains(&self, ip: IpAddr) -> bool {
         let bits = |ip: IpAddr| match ip {
             IpAddr::V4(v) => u128::from(u32::from(v)),
@@ -78,7 +77,6 @@ mod tests {
         assert!(c("::1").contains(ip("::1")));
         assert!(c("2001:db8::/32").contains(ip("2001:db8:1::5")));
         assert!(!c("2001:db8::/32").contains(ip("2001:db9::5")));
-        // A v4 peer on a dual-stack socket.
         assert!(c("192.0.2.0/24").contains(ip("::ffff:192.0.2.7")));
         assert!(!c("192.0.2.0/24").contains(ip("::ffff:192.0.3.7")));
     }

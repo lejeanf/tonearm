@@ -1,6 +1,4 @@
-//! Automations (PLAN §9): Shelly devices polled every 2 s, rules fired by their triggers,
-//! checked against their conditions and run one at a time. Every run and every skip, with its
-//! reason, goes to the Activity log.
+//! Automations: polls Shelly devices and runs fired rules one at a time, logging runs and skips.
 
 pub mod logic;
 pub mod shelly;
@@ -25,7 +23,6 @@ use crate::secrets::{Secret, Secrets};
 use logic::{Ctx, Local, PowerWatch, SwitchWatch, TimeWatch};
 use store::Store;
 
-/// Consecutive failed reads before a device counts as offline (and the log says so).
 const OFFLINE_AFTER: u32 = 3;
 /// How long after a run a playback change is still put down to the run itself.
 const OWN_CHANGE_GRACE: Duration = Duration::from_secs(3);
@@ -147,7 +144,7 @@ pub struct Config {
     pub state_dir: Option<PathBuf>,
     pub room: Room,
     pub player: Option<engine::Handle>,
-    /// Plays stored playlists (M4); `None` when there is no player.
+    /// `None` when there is no player.
     pub playlists: Option<crate::playlists::Handle>,
     pub radios: Arc<RadioStore>,
     pub secrets: Option<Arc<Mutex<Secrets>>>,
@@ -156,7 +153,6 @@ pub struct Config {
     pub policy: shelly::Policy,
 }
 
-/// Live readings and their history, in device order.
 #[derive(Debug, Clone, Default)]
 pub struct Live {
     pub readings: Vec<Reading>,
@@ -164,7 +160,6 @@ pub struct Live {
 }
 
 impl Live {
-    /// The message for a new client, with the history.
     pub fn with_history(&self) -> Readings {
         Readings {
             readings: self.readings.clone(),
@@ -192,7 +187,6 @@ struct Shared {
 
 struct Fire {
     rule: u32,
-    /// What fired it, for the log.
     cause: String,
 }
 
@@ -209,7 +203,6 @@ fn secret_name(device: u32) -> String {
 }
 
 impl Automations {
-    /// Starts the device poller and the rule runner.
     pub fn start(cfg: Config) -> Self {
         let store = Store::open(cfg.state_dir.as_deref());
         let (state, _) = watch::channel(AutomationState::default());
@@ -476,7 +469,6 @@ impl Automations {
         }
     }
 
-    /// Checks and runs one fired rule.
     async fn run(&self, fire: Fire) {
         let Some(rule) = lock(&self.0.store).rule(fire.rule).cloned() else {
             return;
@@ -646,7 +638,6 @@ fn watts(w: f64) -> u32 {
     w.round().clamp(0.0, f64::from(u32::MAX)) as u32
 }
 
-/// Keeps `playing` in step with the player, and fires playback triggers.
 async fn follow_player(me: Automations) {
     let Some(player) = me.0.cfg.player.clone() else {
         return;
@@ -705,7 +696,6 @@ async fn follow_player(me: Automations) {
     }
 }
 
-/// One rule's trigger state.
 enum Watch {
     Power(u32, PowerWatch),
     Switch(u32, SwitchWatch),
@@ -736,7 +726,6 @@ fn watch_for(r: &Rule, t: Timing) -> Watch {
     }
 }
 
-/// Reads every device, keeps the history, and feeds the triggers.
 async fn poll(me: Automations) {
     let timing = me.0.cfg.timing;
     let mut tick = tokio::time::interval(timing.poll);
@@ -889,7 +878,6 @@ async fn poll(me: Automations) {
     }
 }
 
-/// Runs fired rules one at a time, in order.
 async fn execute(me: Automations, mut rx: mpsc::Receiver<Fire>) {
     while let Some(fire) = rx.recv().await {
         me.run(fire).await;

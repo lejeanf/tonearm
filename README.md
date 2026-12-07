@@ -3,10 +3,10 @@
 A fast, self-hosted web interface for an [MPD](https://www.musicpd.org/)-based home music
 setup, written in Rust.
 
-> **Status: early development (milestone M1, nothing released yet).** The player and the
-> queue work against a real MPD (the installer sets it up). The Library, Radios and Settings
-> pages are still a design preview with sample data, marked by an orange "Preview" pill. See
-> [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Status: early development (0.1.x releases).** The player, queue, radios, library,
+> playlists, cover finder, Lidarr requests, room controls, automations and updates work
+> against a real server. A few pages under Settings > Advanced still show sample data, marked
+> by an orange "Preview" pill. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 <p>
   <img src="docs/images/radios-favourites.png" alt="Radio favourites" width="240">
@@ -14,7 +14,7 @@ setup, written in Rust.
   <img src="docs/images/player.png" alt="The full player" width="240">
 </p>
 
-The pictures show the preview with sample data. A tour of every screen is in the
+The pictures show made-up sample data. A tour of every screen is in the
 [user guide](docs/USER-GUIDE.md).
 
 ## What it is for

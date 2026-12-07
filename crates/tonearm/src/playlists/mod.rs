@@ -1,16 +1,4 @@
-//! Playlists (M4): MPD's stored playlists, end to end.
-//!
-//! - The list (name, track count, length, last change) is read from MPD on connect and on
-//!   every `stored_playlist` event, and published on a watch channel: each WebSocket sends it
-//!   to its client, so a change made anywhere shows up everywhere.
-//! - One playlist's tracks are read on request ([`Handle::tracks`]) and matched with the
-//!   library index (title, artist, album, cover); files the index does not know are marked
-//!   missing, never dropped.
-//! - Edits and play commands ([`Handle::run`]) become MPD command lines in [`plan`]. After an
-//!   edit the list is read again before the `Ack` is sent, so a client that navigates on
-//!   success finds the new state. An add skips tracks already in the playlist and says so; the
-//!   last removed entry can be put back for a minute (Undo).
-//! - [`Handle::play`] plays a playlist by name, for automations.
+//! MPD's stored playlists, end to end. See docs/ARCHITECTURE.md, "Playlists".
 
 pub mod plan;
 
@@ -36,7 +24,6 @@ use crate::mpd::{Client, IdleEvent, Lease, MpdError, spawn_idle};
 
 /// Most playlists listed (each costs one MPD command).
 const MAX_PLAYLISTS: usize = 1000;
-/// `listplaylistinfo` commands sent in one command list.
 const CHUNK: usize = 50;
 /// Reads of the list tried before it waits for the next event.
 const READ_TRIES: u32 = 3;
@@ -44,7 +31,6 @@ const READ_RETRY: Duration = Duration::from_millis(500);
 /// How long a removed entry can be put back.
 const UNDO_FOR: Duration = Duration::from_secs(60);
 
-/// Why a playlist's tracks could not be read.
 #[derive(Debug, PartialEq, Eq)]
 pub enum TracksError {
     NotFound,
@@ -68,7 +54,6 @@ struct Shared {
 
 pub struct PlaylistsConfig {
     pub client: Client,
-    /// Plays and queues playlists.
     pub player: engine::Handle,
     /// Paths are checked against its index; `None` in tests that need no library.
     pub library: Option<library::Handle>,
@@ -88,7 +73,6 @@ impl std::fmt::Debug for Handle {
     }
 }
 
-/// Start following MPD's stored playlists on a connection of its own.
 pub fn spawn(cfg: PlaylistsConfig) -> Handle {
     let (list, _) = watch::channel(PlaylistList::default());
     let client = cfg.client;
@@ -339,7 +323,6 @@ impl Handle {
         Ok(note)
     }
 
-    /// Whether the command changed a stored playlist, and the note.
     async fn run_inner(
         &self,
         cmd: &Command,
@@ -506,7 +489,6 @@ impl Handle {
             })
     }
 
-    /// Paths of queue entries (`playlistinfo`, or `playlistid N` for one).
     async fn queue_uris(lease: &mut Lease, line: &str) -> Result<Vec<String>, String> {
         let reply = lease.command(line).await.map_err(|e| match e {
             MpdError::Ack(_) => "That track is not in the queue any more".to_owned(),

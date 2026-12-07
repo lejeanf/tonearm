@@ -236,7 +236,6 @@ async fn the_index_is_served_by_hash_and_announced_on_the_websocket() -> TestRes
         404
     );
 
-    // Track search, folded.
     let r = http_get(rig.web.addr, "/api/library/search?q=MIDNIGHT%20exp").await?;
     let hits: TrackHits = serde_json::from_slice(&r.body)?;
     assert_eq!(hits.hits.len(), 1);
@@ -345,7 +344,6 @@ async fn play_queue_and_play_next_use_only_indexed_paths() -> TestResult {
     assert_eq!(q[7], first.tracks[4].uri);
     assert_eq!(q[8], night.tracks[3].uri);
 
-    // Append one track at the end.
     let err = send(
         &mut ws,
         3,
@@ -360,7 +358,6 @@ async fn play_queue_and_play_next_use_only_indexed_paths() -> TestResult {
     assert_eq!(err, None);
     wait_queue(&rig.mpd, |q| q.len() == 11).await?;
 
-    // Shuffling an artist keeps every track.
     let err = send(
         &mut ws,
         4,

@@ -3,14 +3,12 @@
 How Tonearm looks and works, tab by tab. Tonearm is built for a phone held in one hand; on a
 desktop the same pages sit in a wider column.
 
-> **Live and sample.** Radio favourites, the now-playing bar, the full player, the
-> **Queue** page, the room controls (cuemix-web), the radio directory (Discover) and import,
-> your library (artists, albums, tracks, search and covers), your playlists, the cover finder,
-> devices, automations, Updates and About work with your real server. Everything else
-> (requests) is
-> still made-up sample data, marked by the orange **Preview** pill at the top. A thin strip
-> "Reconnecting to player" appears when
-> the server cannot reach MPD. See the [roadmap](ROADMAP.md).
+> **Live and sample.** The player, queue, radios, your library, playlists, the cover finder,
+> requests, the room controls (cuemix-web), devices, automations, Updates and About work with
+> your real server. The Playback, Library, Cover sources, Activity log and Security pages
+> under Settings > Advanced still show made-up sample data, marked by the orange **Preview**
+> pill at the top. A thin strip "Reconnecting to player" appears when the server cannot reach
+> MPD. See the [roadmap](ROADMAP.md).
 
 The look is dark and neutral (black and grey) with one warm yellow accent, the colour of the
 app icon: the current tab, the main button (Play), progress and the playing state. Green means

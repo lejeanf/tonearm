@@ -201,7 +201,6 @@ async fn playback_commands_reach_mpd_and_come_back_as_patches() -> TestResult {
     })
     .await?;
 
-    // The command went through as MPD's own words.
     let seen = rig.mpd.commands_seen();
     assert!(seen.iter().any(|c| c == "seekcur 90.500"), "{seen:?}");
     assert!(seen.iter().any(|c| c == "pause 1"), "{seen:?}");
@@ -529,8 +528,6 @@ async fn the_activity_log_survives_a_restart_of_the_engine() -> TestResult {
     }
     Ok(())
 }
-
-// ------------------------------------------------------------------- the client ---
 
 #[tokio::test]
 async fn a_password_is_sent_and_a_wrong_one_is_refused_without_being_printed() -> TestResult {
