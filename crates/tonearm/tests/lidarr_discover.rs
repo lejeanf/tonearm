@@ -1,0 +1,455 @@
+//! Discover against a mock Lidarr and a mock ListenBrainz / image host on the loopback
+//! address: new releases and their filtering, adding library artists unmonitored with the
+//! exact body, the poster proxy's allowlist and size cap, and the opt-in suggestions.
+
+mod support;
+
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use support::*;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tonearm::engine::{self, EngineConfig};
+use tonearm::library::{self, LibraryConfig};
+use tonearm::lidarr::discover::days_ago_iso;
+use tonearm::mpd::fake::{FakeMpd, Server, demo_library};
+use tonearm::mpd::{Client, Endpoint};
+use tonearm::settings::Settings;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+const KEY: &str = "0123456789abcdef0123456789abcdef";
+const BAND: &str = "11111111-aaaa-4bbb-8ccc-000000000001";
+const STRANGER: &str = "11111111-aaaa-4bbb-8ccc-000000000009";
+const SUGGESTED: &str = "11111111-aaaa-4bbb-8ccc-00000000000a";
+const COVER_OK: &str = "22222222-aaaa-4bbb-8ccc-000000000001";
+const COVER_BIG: &str = "22222222-aaaa-4bbb-8ccc-000000000002";
+const COVER_EVIL: &str = "22222222-aaaa-4bbb-8ccc-000000000003";
+const UNKNOWN_ALBUM: &str = "22222222-aaaa-4bbb-8ccc-000000000004";
+
+fn mbid(n: u32) -> String {
+    format!("33333333-aaaa-4bbb-8ccc-{n:012}")
+}
+
+type Log = Arc<Mutex<Vec<(String, String, String)>>>;
+
+/// A tiny HTTP server: `handler(method, target) -> (status, content type, bytes)`.
+async fn serve(
+    log: Log,
+    handler: impl Fn(&str, &str) -> (u16, &'static str, Vec<u8>) + Send + Sync + 'static,
+) -> SocketAddr {
+    let handler = Arc::new(handler);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = listener.accept().await else {
+                return;
+            };
+            let (log, handler) = (log.clone(), handler.clone());
+            tokio::spawn(async move {
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                let head_end = loop {
+                    if let Some(i) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break i;
+                    }
+                    match s.read(&mut buf).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => raw.extend_from_slice(&buf[..n]),
+                    }
+                };
+                let head = String::from_utf8_lossy(&raw[..head_end]).into_owned();
+                let len: usize = head
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.trim()
+                            .eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse().ok())?
+                    })
+                    .unwrap_or(0);
+                while raw.len() < head_end + 4 + len {
+                    match s.read(&mut buf).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => raw.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let body =
+                    String::from_utf8_lossy(&raw[head_end + 4..head_end + 4 + len]).into_owned();
+                let mut first = head.lines().next().unwrap_or_default().split_whitespace();
+                let (method, target) = (
+                    first.next().unwrap_or_default().to_owned(),
+                    first.next().unwrap_or_default().to_owned(),
+                );
+                let keyed = head
+                    .to_ascii_lowercase()
+                    .contains(&format!("x-api-key: {KEY}"));
+                log.lock()
+                    .unwrap()
+                    .push((method.clone(), target.clone(), body));
+                let (status, ct, out) = if target.starts_with("/api/v1") && !keyed {
+                    (401, "application/json", b"{}".to_vec())
+                } else {
+                    handler(&method, &target)
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    out.len()
+                );
+                let _ = s.write_all(resp.as_bytes()).await;
+                let _ = s.write_all(&out).await;
+            });
+        }
+    });
+    addr
+}
+
+fn png(len: usize) -> Vec<u8> {
+    let mut v = b"\x89PNG\r\n\x1a\n".to_vec();
+    v.resize(len.max(8), 0);
+    v
+}
+
+fn artist(id: i64, name: &str, mb: &str) -> Value {
+    json!({"id": id, "artistName": name, "foreignArtistId": mb, "monitored": true,
+           "monitorNewItems": "all"})
+}
+
+fn album(id: i64, mb: &str, title: &str, date: &str, artist_id: i64) -> Value {
+    json!({"id": id, "title": title, "foreignAlbumId": mb, "albumType": "Album",
+           "secondaryTypes": [], "releaseDate": format!("{date}T00:00:00Z"),
+           "monitored": false, "artistId": artist_id,
+           "statistics": {"trackFileCount": 0, "trackCount": 10, "totalTrackCount": 10},
+           "images": []})
+}
+
+fn with_cover(mut a: Value, url: &str) -> Value {
+    a["images"] = json!([{"coverType": "cover", "remoteUrl": url}]);
+    a
+}
+
+struct Rig {
+    web: Harness,
+    settings: Arc<Settings>,
+    lidarr: Log,
+    other: Log,
+    dir: std::path::PathBuf,
+    _mpd: FakeMpd,
+    _server: Server,
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+static RIGS: AtomicU32 = AtomicU32::new(0);
+
+async fn rig(
+    lidarr_artists: Vec<Value>,
+    albums: Vec<Value>,
+    lookup: impl Fn(&str) -> Value + Send + Sync + 'static,
+    similar: Value,
+) -> Result<Rig, Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!(
+        "tonearm-discover-{}-{}",
+        std::process::id(),
+        RIGS.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let state = dir.join("state");
+    std::fs::create_dir_all(&state)?;
+    let lidarr = Log::default();
+    let other = Log::default();
+    let lidarr_addr = serve(lidarr.clone(), move |m, t| {
+        let path = t.split('?').next().unwrap_or_default();
+        let ok = |v: Value| (200, "application/json", v.to_string().into_bytes());
+        match (m, path) {
+            ("GET", "/api/v1/artist") => ok(Value::Array(lidarr_artists.clone())),
+            ("GET", "/api/v1/album") => ok(Value::Array(albums.clone())),
+            ("GET", "/api/v1/rootfolder") => ok(json!([{"id": 1, "path": "/music"}])),
+            ("GET", "/api/v1/qualityprofile") => ok(json!([{"id": 2, "name": "Any"}])),
+            ("GET", "/api/v1/metadataprofile") => ok(json!([{"id": 3, "name": "Standard"}])),
+            ("GET", "/api/v1/artist/lookup") => {
+                ok(lookup(t.split("term=").nth(1).unwrap_or_default()))
+            }
+            ("POST", "/api/v1/artist") => ok(json!({"id": 99})),
+            _ => (404, "application/json", b"{}".to_vec()),
+        }
+    })
+    .await;
+    let big = png(3 * 1024 * 1024);
+    let small = png(64);
+    let other_addr = serve(other.clone(), move |_, t| {
+        if t.starts_with("/similar-artists/json") {
+            (200, "application/json", similar.to_string().into_bytes())
+        } else if t.contains("big") {
+            (200, "image/png", big.clone())
+        } else {
+            (200, "image/png", small.clone())
+        }
+    })
+    .await;
+    let mpd = FakeMpd::new(demo_library());
+    let socket = dir.join("mpd.sock");
+    let server = mpd.serve_unix(&socket)?;
+    let client = Client::new(Endpoint::Unix(socket), None);
+    let player = engine::spawn(EngineConfig {
+        client: client.clone(),
+        state_dir: None,
+    });
+    let library = library::spawn(LibraryConfig {
+        client,
+        state_dir: Some(state.clone()),
+        music_root: None,
+    });
+    let settings = Settings::in_memory(Default::default());
+    settings.set("lidarr.url", &format!("http://{lidarr_addr}"))?;
+    let (st, se) = (state.clone(), settings.clone());
+    let web = harness_tuned(None, fixture_assets(), move |cfg| {
+        cfg.player = Some(player);
+        cfg.library = Some(library);
+        cfg.state_dir = Some(st);
+        cfg.settings = se;
+        cfg.discover_connect_to = Some(other_addr);
+        cfg.listenbrainz_url = Some("http://labs.api.listenbrainz.org".to_owned());
+    })
+    .await?;
+    let r = Rig {
+        web,
+        settings,
+        lidarr,
+        other,
+        dir,
+        _mpd: mpd,
+        _server: server,
+    };
+    assert_eq!(r.post("/api/lidarr/key", json!({"key": KEY})).await?.0, 204);
+    Ok(r)
+}
+
+impl Rig {
+    async fn get(&self, path: &str) -> Result<(u16, Value), Box<dyn std::error::Error>> {
+        let r = http_get(self.web.addr, path).await?;
+        Ok((
+            r.status,
+            serde_json::from_slice(&r.body).unwrap_or(Value::Null),
+        ))
+    }
+
+    async fn post(
+        &self,
+        path: &str,
+        body: Value,
+    ) -> Result<(u16, Value), Box<dyn std::error::Error>> {
+        let r = http_request(
+            self.web.addr,
+            "POST",
+            path,
+            &[("Content-Type", "application/json")],
+            Some(&body.to_string()),
+        )
+        .await?;
+        Ok((
+            r.status,
+            serde_json::from_slice(&r.body).unwrap_or(Value::Null),
+        ))
+    }
+
+    /// `discover`, repeated until `ready` (the library index and the background work).
+    async fn discover(
+        &self,
+        ready: impl Fn(&Value) -> bool,
+    ) -> Result<Value, Box<dyn std::error::Error>> {
+        let t0 = Instant::now();
+        loop {
+            let (status, v) = self.get("/api/lidarr/discover").await?;
+            if status == 200 && ready(&v) {
+                return Ok(v);
+            }
+            assert!(
+                t0.elapsed() < Duration::from_secs(15),
+                "never ready: {status} {v}"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+}
+
+fn library_ready(v: &Value) -> bool {
+    v["artists"]["total"].as_u64() == Some(2)
+}
+
+#[tokio::test]
+async fn new_releases_are_the_recent_and_upcoming_ones_of_library_artists_only() -> TestResult {
+    let recent = days_ago_iso(30);
+    let old = days_ago_iso(800);
+    let mut asked = album(14, &mbid(14), "Already Asked", &recent, 1);
+    asked["monitored"] = json!(true);
+    let mut live = album(15, &mbid(15), "Live Thing", &recent, 1);
+    live["secondaryTypes"] = json!(["Live"]);
+    let r = rig(
+        vec![
+            artist(1, "The Example Band", BAND),
+            artist(2, "Stranger Danger", STRANGER),
+        ],
+        vec![
+            with_cover(
+                album(10, &mbid(10), "New Thing", &recent, 1),
+                "https://coverartarchive.org/a.jpg",
+            ),
+            album(11, &mbid(11), "Coming Soon", "2099-01-01", 1),
+            album(12, &mbid(12), "First Light", &recent, 1),
+            album(13, &mbid(13), "Ancient", &old, 1),
+            asked,
+            live,
+            album(16, &mbid(16), "Not Mine", &recent, 2),
+        ],
+        |_| json!([]),
+        json!([]),
+    )
+    .await?;
+    let d = r.discover(library_ready).await?;
+    let titles: Vec<&str> = d["releases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, ["Coming Soon", "New Thing"], "{d}");
+    assert_eq!(d["releases"][0]["upcoming"], true);
+    assert_eq!(d["releases"][1]["upcoming"], false);
+    assert_eq!(d["releases"][1]["cover"], true);
+    assert_eq!(d["artists"]["in_lidarr"], 1);
+    assert_eq!(d["similar"], json!([]));
+    assert!(r.other.lock().unwrap().is_empty(), "ListenBrainz is opt-in");
+    Ok(())
+}
+
+#[tokio::test]
+async fn library_artists_are_added_unmonitored_with_the_exact_body() -> TestResult {
+    let r = rig(
+        vec![],
+        vec![],
+        |term| {
+            if term.contains("Example") {
+                json!([{"artistName": "the example band", "foreignArtistId": BAND, "images": []}])
+            } else {
+                json!([{"artistName": "Someone Else", "foreignArtistId": STRANGER}])
+            }
+        },
+        json!([]),
+    )
+    .await?;
+    let d = r.discover(library_ready).await?;
+    assert_eq!(d["artists"]["in_lidarr"], 0);
+    let (status, job) = r
+        .post("/api/lidarr/discover/add-artists", json!(null))
+        .await?;
+    assert_eq!(status, 202, "{job}");
+    assert_eq!(job["total"], 2);
+    let d = r
+        .discover(|v| v["job"]["running"] == false && v["job"]["done"] == 2)
+        .await?;
+    assert_eq!(d["job"]["added"], 1, "{d}");
+    assert_eq!(d["job"]["not_matched"], json!(["Sample Quartet"]));
+    let posts: Vec<Value> = r
+        .lidarr
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(m, p, _)| m == "POST" && p == "/api/v1/artist")
+        .map(|(_, _, b)| serde_json::from_str(b).unwrap())
+        .collect();
+    assert_eq!(posts.len(), 1);
+    assert_eq!(
+        posts[0],
+        json!({
+            "artistName": "the example band", "foreignArtistId": BAND, "images": [],
+            "qualityProfileId": 2, "metadataProfileId": 3, "rootFolderPath": "/music",
+            "monitored": false, "monitorNewItems": "none",
+            "addOptions": {"monitor": "none", "searchForMissingAlbums": false}
+        })
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn covers_come_only_from_listed_hosts_within_the_size_cap_and_are_kept() -> TestResult {
+    let recent = days_ago_iso(30);
+    let r = rig(
+        vec![artist(1, "The Example Band", BAND)],
+        vec![
+            with_cover(
+                album(10, COVER_OK, "A", &recent, 1),
+                "http://coverartarchive.org/ok.png",
+            ),
+            with_cover(
+                album(11, COVER_BIG, "B", &recent, 1),
+                "http://assets.fanart.tv/big.png",
+            ),
+            with_cover(
+                album(12, COVER_EVIL, "C", &recent, 1),
+                "http://evil.example.com/x.png",
+            ),
+        ],
+        |_| json!([]),
+        json!([]),
+    )
+    .await?;
+    r.discover(library_ready).await?;
+    let got = http_get(r.web.addr, &format!("/api/lidarr/cover/{COVER_OK}")).await?;
+    assert_eq!(got.status, 200);
+    assert!(got.body.starts_with(b"\x89PNG"));
+    let hits = r.other.lock().unwrap().len();
+    assert_eq!(hits, 1);
+    let again = http_get(r.web.addr, &format!("/api/lidarr/cover/{COVER_OK}")).await?;
+    assert_eq!(again.status, 200);
+    assert_eq!(r.other.lock().unwrap().len(), hits, "kept on disk");
+    for id in [COVER_BIG, COVER_EVIL, UNKNOWN_ALBUM, "not-an-id"] {
+        let gone = http_get(r.web.addr, &format!("/api/lidarr/cover/{id}")).await?;
+        assert_eq!(gone.status, 404, "{id}");
+    }
+    assert_eq!(
+        r.other.lock().unwrap().len(),
+        hits + 1,
+        "only the oversized one was fetched"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn suggestions_are_opt_in_and_leave_out_what_the_user_has() -> TestResult {
+    let r = rig(
+        vec![
+            artist(1, "The Example Band", BAND),
+            artist(2, "Stranger Danger", STRANGER),
+        ],
+        vec![],
+        |_| json!([]),
+        json!([
+            {"artist_mbid": STRANGER, "name": "Stranger Danger", "comment": "", "score": 99},
+            {"artist_mbid": SUGGESTED, "name": "Brand New", "comment": "band from Leeds", "score": 5},
+            {"artist_mbid": mbid(77), "name": "Sample Quartet", "comment": "", "score": 4}
+        ]),
+    )
+    .await?;
+    r.discover(library_ready).await?;
+    assert!(r.other.lock().unwrap().is_empty());
+    r.settings.set("discover.similar", "on")?;
+    let d = r
+        .discover(|v| v["similar"].as_array().is_some_and(|a| !a.is_empty()))
+        .await?;
+    assert_eq!(d["similar"].as_array().unwrap().len(), 1, "{d}");
+    assert_eq!(d["similar"][0]["id"], SUGGESTED);
+    assert_eq!(d["similar"][0]["similar_to"], json!(["The Example Band"]));
+    let asked = r.other.lock().unwrap().clone();
+    assert!(asked[0].1.contains(&format!("artist_mbids={BAND}")));
+    assert!(asked[0].1.contains("algorithm=session_based_days_1825"));
+    Ok(())
+}

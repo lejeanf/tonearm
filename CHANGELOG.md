@@ -8,7 +8,17 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Added
+- **Requests, Discover**: above *In progress*, **New from your artists** (recent and coming
+  releases by artists in both your library and Lidarr, with **Request**), **Add the others to
+  Lidarr...** (adds your library's other artists to Lidarr unmonitored, after a confirmation;
+  also in Settings, Requests), and, only if you switch it on, **You might like** from
+  ListenBrainz (sends the MusicBrainz ids of your artists to labs.api.listenbrainz.org, off
+  by default). Album covers from Lidarr show as small pictures where one exists, through a
+  server proxy limited to a few image hosts.
+
 ### Changed
+- Buttons that are links (such as **Open in Lidarr**) are no longer underlined.
 - **Requests**, redesigned: results are grouped (Artists, Albums, Singles & EPs) and capped
   with **Show all**, artist rows open the artist page, no letter tiles, plain stage words
   (*Looking for a source*, *Downloading · 40 %*, *Waiting for Lidarr to import*), a clear

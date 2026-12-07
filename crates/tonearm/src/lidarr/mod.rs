@@ -14,6 +14,7 @@
 //!   import by hand: an import it sees (every track has a file) triggers one library rescan.
 
 pub mod client;
+pub mod discover;
 pub mod model;
 pub mod store;
 
@@ -107,6 +108,11 @@ pub struct LidarrConfig {
     /// Tests only: how often a download is looked at (the default is [`FAST`]).
     #[doc(hidden)]
     pub poll: Option<Duration>,
+    /// Tests only: where the cover and ListenBrainz fetches connect, and ListenBrainz's address.
+    #[doc(hidden)]
+    pub connect_to: Option<std::net::SocketAddr>,
+    #[doc(hidden)]
+    pub listenbrainz_url: Option<String>,
 }
 
 /// What the last look at Lidarr said about one request.
@@ -143,6 +149,7 @@ struct Inner {
     error: Mutex<Option<Problem>>,
     state: watch::Sender<LidarrState>,
     kick: Notify,
+    discover: discover::Discover,
 }
 
 #[derive(Clone)]
@@ -176,6 +183,11 @@ impl Lidarr {
             error: Mutex::new(None),
             state,
             kick: Notify::new(),
+            discover: discover::Discover::new(
+                cfg.state_dir.as_deref(),
+                cfg.connect_to,
+                cfg.listenbrainz_url,
+            ),
             fast,
             slow: fast * 6,
             add_after: fast * 2,
@@ -521,6 +533,7 @@ fn album_hit(a: &Album, owner: Option<&Artist>, tracked: &HashSet<String>) -> Op
         kind: a.kind(),
         tracks: a.statistics.map_or(0, |s| s.tracks()),
         presence,
+        cover: a.cover_url().is_some(),
     })
 }
 

@@ -13,7 +13,7 @@ let lidarr: Awaited<ReturnType<typeof launchFakeLidarr>>;
 test.describe.configure({ mode: "serial" });
 test.beforeAll(async () => {
   lidarr = await launchFakeLidarr();
-  target = await startServer();
+  target = await startServer({ library: "demo" });
 });
 test.afterAll(async () => {
   await target?.stop();
@@ -63,6 +63,43 @@ test("requests: requesting an album moves it to In progress", async ({ page }) =
   await expect(progress.getByText("Single 1", { exact: false })).toBeVisible();
   await expect(progress.getByText(/Looking for a source|No source found yet|Adding to Lidarr/).first()).toBeVisible();
   await expect(page.getByRole("button", { name: "Requested: Single 1" })).toBeDisabled();
+});
+
+test("requests: Discover lists new releases and confirms before adding artists", async ({ page }) => {
+  await connect(page, lidarr.url);
+  await page.goto(`${target.url}/#/music/requests`);
+  const fresh = page.getByRole("region", { name: "New from your artists" });
+  await expect(fresh.getByText("Fresh Release")).toBeVisible();
+  await expect(fresh.getByText("Coming Later")).toBeVisible();
+  await expect(fresh.getByText(/out \d+ [A-Z][a-z]+/)).toBeVisible();
+  await expect(fresh.getByText("First Light")).toHaveCount(0);
+  await expect(fresh.getByText("Studio Album 1")).toHaveCount(0);
+  await expect(fresh.locator("img.rowcv.ok")).toHaveCount(0);
+  await expect(page.getByText("1 of your 2 library artists are in Lidarr")).toBeVisible();
+  // A search replaces Discover.
+  await page.getByRole("searchbox").first().fill("example");
+  await expect(page.getByTestId("discover")).toHaveCount(0);
+  await page.getByRole("searchbox").first().fill("");
+  await expect(page.getByTestId("discover")).toBeVisible();
+
+  await page.getByRole("button", { name: "Add the others to Lidarr" }).click();
+  const dialog = page.getByRole("dialog", { name: "Add artists to Lidarr" });
+  await expect(dialog.getByText("Adds 1 artists to Lidarr, unmonitored: nothing downloads. They will appear in Lidarr's artist list.")).toBeVisible();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toBeHidden();
+  expect(lidarr.posted).toHaveLength(0);
+
+  await page.getByRole("button", { name: "Add the others to Lidarr" }).click();
+  await dialog.getByRole("button", { name: "Add 1 artists" }).click();
+  await expect(page.getByText("Added 1 \u00b7 already there 0 \u00b7 not matched 0")).toBeVisible();
+  expect(lidarr.posted).toHaveLength(1);
+  expect(lidarr.posted[0]).toMatchObject({
+    artistName: "Sample Quartet",
+    monitored: false,
+    monitorNewItems: "none",
+    addOptions: { monitor: "none", searchForMissingAlbums: false },
+  });
+  await expect(page.getByText("2 of your 2 library artists are in Lidarr")).toBeVisible();
 });
 
 test("requests: a Lidarr that nobody answers for is named", async ({ page }) => {

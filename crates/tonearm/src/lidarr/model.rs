@@ -123,6 +123,17 @@ pub struct Album {
     pub statistics: Option<Stats>,
     #[serde(default, deserialize_with = "nz")]
     pub last_search_time: Option<String>,
+    #[serde(default, deserialize_with = "nz")]
+    pub images: Vec<Image>,
+}
+
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Image {
+    #[serde(default, deserialize_with = "nz")]
+    pub cover_type: String,
+    #[serde(default, deserialize_with = "nz")]
+    pub remote_url: String,
 }
 
 impl Album {
@@ -145,6 +156,14 @@ impl Album {
 
     pub fn complete(&self) -> bool {
         self.statistics.is_some_and(|s| s.complete())
+    }
+
+    /// The address of the album's cover picture, as Lidarr knows it.
+    pub fn cover_url(&self) -> Option<&str> {
+        self.images
+            .iter()
+            .find(|i| i.cover_type.eq_ignore_ascii_case("cover") && !i.remote_url.is_empty())
+            .map(|i| i.remote_url.as_str())
     }
 }
 

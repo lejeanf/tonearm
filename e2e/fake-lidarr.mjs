@@ -1,11 +1,16 @@
 // A fake Lidarr (API v1, the few calls Tonearm makes) for the Requests tests: one artist that
-// Lidarr already holds, eight albums and two singles. Nothing is ever downloaded: a requested
+// Lidarr already holds, eight albums and two singles, and "The Example Band" (also in the demo
+// library) with a fresh and an upcoming release for Discover; "Sample Quartet" is in the demo
+// library but not in Lidarr, and Lidarr's lookup knows it (artists added are kept in `posted`). Nothing is ever downloaded: a requested
 // album is monitored and searched for, and stays "requested".
 //
 //   import { launchFakeLidarr } from "./fake-lidarr.mjs"  -> { url, stop, albums }
 import http from "node:http";
 
 export const ARTIST = "11111111-aaaa-4bbb-8ccc-000000000001";
+export const BAND = "11111111-aaaa-4bbb-8ccc-000000000002";
+const QUARTET = "11111111-aaaa-4bbb-8ccc-000000000003";
+const day = (n) => new Date(Date.now() + n * 86400000).toISOString().slice(0, 10) + "T00:00:00Z";
 const mbid = (n) => `22222222-aaaa-4bbb-8ccc-${String(n).padStart(12, "0")}`;
 
 const artist = (id) => ({
@@ -18,7 +23,19 @@ const artist = (id) => ({
   images: [],
 });
 
+const band = {
+  id: 8,
+  artistName: "The Example Band",
+  disambiguation: "",
+  foreignArtistId: BAND,
+  monitored: true,
+  monitorNewItems: "none",
+  images: [],
+};
+
 export function launchFakeLidarr() {
+  const posted = [];
+  const extra = [...[band]];
   const albums = [];
   for (let i = 1; i <= 10; i++) {
     albums.push({
@@ -31,6 +48,12 @@ export function launchFakeLidarr() {
       lastSearchTime: null,
     });
   }
+  albums.push(
+    { id: 31, mbid: mbid(31), title: "Fresh Release", type: "Album", date: day(-20), owner: band },
+    { id: 32, mbid: mbid(32), title: "Coming Later", type: "EP", date: day(40), owner: band },
+    { id: 33, mbid: mbid(33), title: "First Light", type: "Album", date: day(-10), owner: band },
+  );
+  for (const a of albums) Object.assign(a, { monitored: false, lastSearchTime: null });
   const json = (a, listed) => ({
     id: listed ? a.id : 0,
     title: a.title,
@@ -39,8 +62,8 @@ export function launchFakeLidarr() {
     secondaryTypes: [],
     releaseDate: a.date,
     monitored: a.monitored,
-    artistId: listed ? 7 : 0,
-    artist: artist(listed ? 7 : 0),
+    artistId: a.owner ? a.owner.id : listed ? 7 : 0,
+    artist: a.owner ?? artist(listed ? 7 : 0),
     lastSearchTime: a.lastSearchTime,
     statistics: { trackFileCount: 0, trackCount: 10, totalTrackCount: 10, sizeOnDisk: 0, percentOfTracks: 0 },
     images: [],
@@ -51,9 +74,19 @@ export function launchFakeLidarr() {
     const q = u.searchParams;
     if (method === "GET" && p === "/system/status") return { version: "3.0.0" };
     if (method === "GET" && p === "/search") {
-      return [{ artist: artist(7) }, ...albums.map((a) => ({ album: json(a, false) }))];
+      return [{ artist: artist(7) }, ...albums.filter((a) => !a.owner).map((a) => ({ album: json(a, false) }))];
     }
-    if (method === "GET" && p === "/artist") return [artist(7)];
+    if (method === "GET" && p === "/artist") return [artist(7), ...extra];
+    if (method === "GET" && p === "/artist/lookup") {
+      return (q.get("term") ?? "").includes("Sample Quartet")
+        ? [{ artistName: "Sample Quartet", foreignArtistId: QUARTET, images: [] }]
+        : [];
+    }
+    if (method === "POST" && p === "/artist") {
+      posted.push(body);
+      extra.push({ id: 40 + posted.length, ...body });
+      return { id: 40 + posted.length };
+    }
     if (method === "GET" && p === "/artist/7") return artist(7);
     if (method === "GET" && p === "/album/lookup") {
       const term = q.get("term") ?? "";
@@ -98,6 +131,7 @@ export function launchFakeLidarr() {
       resolve({
         url: `http://127.0.0.1:${port}`,
         albums,
+        posted,
         stop: async () => {
           server.closeAllConnections();
           server.close();

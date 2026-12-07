@@ -409,6 +409,50 @@ version can extend.
   folder. A path outside the chosen root folder skips the folder match (the rescan still
   happens).
 
+### Discover (Requests)
+
+`lidarr/discover.rs`, above "In progress" on the Requests page while nothing is searched.
+`GET /api/lidarr/discover[?refresh=1]` answers with the three parts.
+
+- **New from your artists.** Lidarr's `GET /artist` and `GET /album` (all albums, two calls)
+  are kept in memory for 6 hours (or until `?refresh=1`, or until the add job ends). On every
+  call the list is worked out from them, the library index and the followed requests: albums
+  by a Lidarr artist whose folded name is a library album artist, released in the last 365
+  days or still ahead, of type Album, EP or Single, with files for fewer than all tracks,
+  not monitored in Lidarr, not followed by Tonearm and not in the library (folded artist and
+  title; the library index carries no MusicBrainz release group). At most 60, newest first.
+  Requesting one is the ordinary `POST /api/lidarr/request`.
+- **Adding library artists.** `POST /api/lidarr/discover/add-artists` starts one background
+  job (a second start is refused while it runs) over the library's album artists that Lidarr
+  lacks ("Various Artists" and artists with only compilations are skipped). For each, one at
+  a time with a 300 ms pause, `GET /artist/lookup?term=<name>`; only a result whose
+  `artistName` equals the name case-insensitively is taken (else the name is reported as not
+  matched), and it is posted to `POST /artist` with the settings' root folder and profiles,
+  `monitored: false`, `monitorNewItems: "none"` and `addOptions {monitor: "none",
+  searchForMissingAlbums: false}`: Lidarr downloads nothing. The progress (done, added,
+  already there, not matched names) is in the `job` of the Discover answer, which the page
+  polls every 2 s while it runs. A Lidarr that stops answering ends the job with its words.
+- **You might like.** Only when `discover.similar` is `on` (default `off`, Settings >
+  Requests). Seeds are up to 20 library artists that Lidarr also holds (largest first), by
+  Lidarr's `foreignArtistId`. For each, one `GET
+  https://labs.api.listenbrainz.org/similar-artists/json?artist_mbids=<mbid>&algorithm=…`
+  (the 1825-day session-based algorithm), at most one request per second, through the
+  guarded fetcher restricted to that host over https (a size cap of 512 KB, 20 s). Scores are
+  added up per artist; the top 60 are kept 24 hours in `listenbrainz-similar.json` in the
+  state directory; the page shows the top 12 that are in neither the library nor Lidarr. The
+  fetch runs in the background, so the first answer after switching it on is empty. Two
+  failures in a row stop the run (logged, nothing is shown, no error banner). Nothing but
+  MusicBrainz artist ids leaves the machine.
+- **Album covers.** `GET /api/lidarr/cover/{release-group id}` looks up the address Lidarr
+  gives the album (`images`, `coverType: cover`, `remoteUrl`; an `http` address is upgraded to
+  `https`) and fetches it through a fetcher restricted to `coverartarchive.org`,
+  `archive.org` (and its sub-domains, where the Cover Art Archive redirects), `assets.fanart.tv`
+  and `imagecache.lidarr.audio`, checked on every redirect, https only, at most 2 MB, PNG,
+  JPEG or WebP by content. It is kept in `lidarr-covers/` in the state directory (the folder
+  is trimmed to 40 MB, oldest first) and served with a long cache header; a failure is
+  remembered for 15 minutes. The interface shows a 40 px picture only for rows whose album
+  has one, and only once it has loaded.
+
 ## Deployment
 
 One binary, one hardened systemd unit, a config file and a state directory. The first
@@ -485,7 +529,7 @@ The budgets are enforced in CI (`make budgets`): headless Chromium with a 4x CPU
 and a 20 Mbit/s, 20 ms network, on a generated library of 3,000 albums and 40,000 tracks.
 The WASM size budget is a measured baseline plus 15 percent (brotli). The design preview
 builds every screen into one bundle (about 337 KB), so `e2e/budgets.json` holds a
-temporary limit next to the 121.5 KB target: 563 KB since the Lidarr requests landed
+temporary limit next to the 121.5 KB target: 583.9 KB since Requests Discover landed (563 KB before it, since the Lidarr requests landed)
 (546.3 KB measured plus 3 percent; `e2e/budgets.json` keeps the history). It is temporary
 until the M3 lazy split: rarely used screens (the cover finder and the automations editor
 among them) move into lazy chunks, and the target comes back. Trunk cannot build those

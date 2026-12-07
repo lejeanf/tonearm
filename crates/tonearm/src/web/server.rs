@@ -116,6 +116,11 @@ pub struct WebConfig {
     /// Tests only: how often Lidarr is polled while a download is in flight.
     #[doc(hidden)]
     pub lidarr_poll: Option<Duration>,
+    /// Tests only: the cover and ListenBrainz fetches connect here; ListenBrainz's address.
+    #[doc(hidden)]
+    pub discover_connect_to: Option<SocketAddr>,
+    #[doc(hidden)]
+    pub listenbrainz_url: Option<String>,
     /// Settings changed from the interface (and the room link that follows them).
     pub settings: Arc<Settings>,
     /// The updater; `None` in tests that do not need one (the interface then shows the
@@ -156,6 +161,8 @@ impl Default for WebConfig {
             cover_urls: crate::covers::sources::SourceUrls::default(),
             covers_connect_to: None,
             lidarr_poll: None,
+            discover_connect_to: None,
+            listenbrainz_url: None,
             settings: Settings::in_memory(Values::new()),
             updater: None,
             shelly_allow_loopback: false,
@@ -195,6 +202,8 @@ impl WebConfig {
             cover_urls: crate::covers::sources::SourceUrls::default(),
             covers_connect_to: None,
             lidarr_poll: None,
+            discover_connect_to: None,
+            listenbrainz_url: None,
             settings,
             updater: None,
             shelly_allow_loopback: false,
@@ -292,6 +301,8 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         library: cfg.library.clone(),
         music_root: cfg.music_root.clone(),
         poll: cfg.lidarr_poll,
+        connect_to: cfg.discover_connect_to,
+        listenbrainz_url: cfg.listenbrainz_url.clone(),
     });
     let state = AppState {
         room,

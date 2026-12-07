@@ -28,6 +28,9 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/api/lidarr/search", get(search))
         .route("/api/lidarr/artist/{id}", get(artist))
         .route("/api/lidarr/artist/{id}/add", post(add_artist))
+        .route("/api/lidarr/discover", get(discover))
+        .route("/api/lidarr/discover/add-artists", post(add_artists))
+        .route("/api/lidarr/cover/{id}", get(cover))
         .route("/api/lidarr/request", post(request))
         .route("/api/lidarr/retry", post(retry))
         .route("/api/lidarr/dismiss", post(dismiss))
@@ -196,4 +199,52 @@ async fn dismiss(
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => error(e),
     }
+}
+
+/// `GET /api/lidarr/discover[?refresh=1]`: new releases, library artists in Lidarr,
+/// suggestions, and the state of the add job.
+async fn discover(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+) -> Response {
+    if let Err(r) = gate(&app, peer, req.headers()) {
+        return r;
+    }
+    let refresh = query_param(req.uri(), "refresh").is_some_and(|v| v == "1");
+    answer(app.lidarr.discover(refresh).await)
+}
+
+/// `POST /api/lidarr/discover/add-artists`: adds the library artists Lidarr lacks, unmonitored.
+async fn add_artists(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+) -> Response {
+    if let Err(r) = gate(&app, peer, req.headers()) {
+        return r;
+    }
+    match app.lidarr.add_library_artists().await {
+        Ok(job) => no_store((StatusCode::ACCEPTED, Json(job)).into_response()),
+        Err(e) => error(e),
+    }
+}
+
+/// `GET /api/lidarr/cover/{id}`: the cover of an album (a MusicBrainz release group id).
+async fn cover(State(app): State<AppState>, Path(id): Path<String>) -> Response {
+    let Some((kind, bytes)) = app.lidarr.cover(&id).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    (
+        [
+            (axum::http::header::CONTENT_TYPE, kind.content_type()),
+            (
+                axum::http::header::CACHE_CONTROL,
+                "public, max-age=2592000, immutable",
+            ),
+            (axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        bytes,
+    )
+        .into_response()
 }

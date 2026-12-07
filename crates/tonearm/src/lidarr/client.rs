@@ -88,7 +88,10 @@ impl Client {
             }
             None => None,
         };
-        let limit = if path.starts_with("/search") || path.starts_with("/album/lookup") {
+        let limit = if path.starts_with("/search")
+            || path.starts_with("/album/lookup")
+            || path.starts_with("/artist/lookup")
+        {
             self.long_timeout
         } else {
             self.timeout

@@ -171,6 +171,9 @@ pub struct Fetcher {
     connect_to: Option<SocketAddr>,
     /// Host name -> the earliest time the next request may start.
     next_slot: Mutex<HashMap<String, Instant>>,
+    /// `Some`: only these host names (and their sub-domains) are contacted, on every hop,
+    /// and only over `https` (unless `connect_to` is set, in tests).
+    hosts: Option<&'static [&'static str]>,
 }
 
 impl Fetcher {
@@ -178,7 +181,41 @@ impl Fetcher {
         Arc::new(Self {
             connect_to,
             next_slot: Mutex::new(HashMap::new()),
+            hosts: None,
         })
+    }
+
+    /// A fetcher that contacts only `hosts` (and their sub-domains), over `https`, on the
+    /// first request and on every redirect.
+    pub fn restricted(connect_to: Option<SocketAddr>, hosts: &'static [&'static str]) -> Arc<Self> {
+        Arc::new(Self {
+            connect_to,
+            next_slot: Mutex::new(HashMap::new()),
+            hosts: Some(hosts),
+        })
+    }
+
+    /// Whether a restricted fetcher would contact `url` (its text only).
+    pub fn allows(&self, url: &str) -> bool {
+        ssrf::parse_url(url, true).is_ok_and(|p| self.host_allowed(&p).is_ok())
+    }
+
+    fn host_allowed(&self, parsed: &ssrf::ParsedUrl) -> Result<(), String> {
+        let Some(hosts) = self.hosts else {
+            return Ok(());
+        };
+        if !parsed.https && self.connect_to.is_none() {
+            return Err("only https addresses are fetched here".into());
+        }
+        let host = parsed.host.trim_end_matches('.');
+        let ok = hosts
+            .iter()
+            .any(|h| host == *h || host.strip_suffix(h).is_some_and(|p| p.ends_with('.')));
+        if ok {
+            Ok(())
+        } else {
+            Err("that host is not on the list of hosts fetched from".into())
+        }
     }
 
     /// Fetches `req.url`, following at most `req.redirects` redirects. The `Err` text says
@@ -189,6 +226,7 @@ impl Fetcher {
         let redirects = if req.trusted { 0 } else { req.redirects };
         loop {
             let parsed = ssrf::parse_url(&url, !req.trusted)?;
+            self.host_allowed(&parsed)?;
             if let Some(gap) = req.pace {
                 self.pace(&parsed.host, gap).await;
             }

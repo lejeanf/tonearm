@@ -25,11 +25,12 @@ pub type Values = BTreeMap<String, String>;
 pub use tonearm_proto::validate::cuemix_url_syntax as validate_cuemix_url;
 
 /// Every key the server knows and its built-in default, so a snapshot always lists them all.
-const KNOWN: [(&str, &str); 8] = [
+const KNOWN: [(&str, &str); 9] = [
     (setting::LIDARR_URL, ""),
     (setting::LIDARR_ROOT_FOLDER, ""),
     (setting::LIDARR_QUALITY_PROFILE, ""),
     (setting::LIDARR_METADATA_PROFILE, ""),
+    (setting::DISCOVER_SIMILAR, "off"),
     (setting::ROOM_CUEMIX_URL, ""),
     (setting::UPDATE_CHECK, "on"),
     (setting::UPDATE_INTERVAL_H, "24"),
@@ -60,7 +61,9 @@ pub fn validate(key: &str, value: &str, allow_local: bool) -> Result<String, Str
         setting::ROOM_CUEMIX_URL => {
             tonearm_proto::validate::cuemix_url(value).map_err(str::to_owned)
         }
-        setting::UPDATE_CHECK | setting::UPDATE_AUTO_INSTALL => on_off(value),
+        setting::UPDATE_CHECK | setting::UPDATE_AUTO_INSTALL | setting::DISCOVER_SIMILAR => {
+            on_off(value)
+        }
         setting::UPDATE_INTERVAL_H if setting::UPDATE_INTERVALS.contains(&value) => {
             Ok(value.to_owned())
         }
