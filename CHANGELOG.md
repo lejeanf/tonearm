@@ -14,6 +14,10 @@ means nothing has been released yet.
   check and install settings are folded into **Update settings**. The restart warning appears
   after the first tap on **Install** or **Roll back**.
 
+### Fixed
+- A failed install no longer shows its steps as done: only the reason is shown. A rolled-back
+  one marks the check that failed.
+
 ## [0.1.4] - 2026-12-07
 
 ### Added

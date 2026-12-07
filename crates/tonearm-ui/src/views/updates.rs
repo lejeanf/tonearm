@@ -453,7 +453,7 @@ fn update_sheet(conn: Conn, open: RwSignal<bool>) -> impl IntoView {
 }
 
 /// The steps of the job and, once it finished, why it stopped (if it failed or was rolled
-/// back) and a Close button.
+/// back) and a Close button. A failed job shows no steps.
 fn progress(
     job: Signal<Option<Job>>,
     close: impl Fn(leptos::ev::MouseEvent) + Clone + Send + Sync + 'static,
@@ -461,9 +461,19 @@ fn progress(
     view! {
         <ol class="prog" role="status">
             {move || {
-                let Some(j) = job.get() else { return Vec::new() };
-                let at = step_index(j.stage);
-                let ok = j.stage == Stage::Done;
+                // A failed job does not say where it stopped: no steps, only why.
+                let Some(j) = job.get().filter(|j| j.stage != Stage::Failed) else {
+                    return Vec::new();
+                };
+                // Steps before `at` are ticked; a rollback means the health check failed.
+                let (at, failed) = match j.stage {
+                    Stage::Done => (STEPS.len(), None),
+                    Stage::RolledBack => {
+                        let check = step_index(Stage::HealthCheck);
+                        (check, Some(check))
+                    }
+                    stage => (step_index(stage), None),
+                };
                 STEPS
                     .iter()
                     .enumerate()
@@ -476,8 +486,10 @@ fn progress(
                         } else {
                             (*label).to_owned()
                         };
-                        let class = if n < at || ok {
+                        let class = if n < at {
                             "done"
+                        } else if failed == Some(n) {
+                            "fail"
                         } else if n > at {
                             "muted"
                         } else {

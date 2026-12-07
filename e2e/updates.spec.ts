@@ -145,10 +145,11 @@ test("install asks for a second tap, then shows its progress and why it stopped"
   await page.getByRole("button", { name: "Install 9.0.0" }).click();
   await page.getByRole("button", { name: "Tap again to install 9.0.0" }).click();
   const sheet = page.getByRole("dialog", { name: "Install 9.0.0" });
-  await expect(sheet.getByRole("status")).toContainText("Downloading");
   // Unsigned files (and no release key on a test build): nothing is installed.
   await expect(sheet.getByRole("alert")).toContainText("Not installed", { timeout: 10_000 });
   await expect(sheet.getByRole("alert")).toContainText(/release key|signature/);
+  // A failed job lists no steps, so none is ticked that never happened.
+  await expect(sheet.getByRole("listitem")).toHaveCount(0);
   await sheet.locator("button.btn", { hasText: "Close" }).click();
   await expect(sheet).toBeHidden();
   await expect(page.getByRole("button", { name: "Install 9.0.0" })).toBeVisible();
