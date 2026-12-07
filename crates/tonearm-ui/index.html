@@ -29,7 +29,8 @@ html{background:var(--bg);overscroll-behavior:none;-webkit-text-size-adjust:100%
 body{margin:0;background:var(--bg);color:var(--text);font:17px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
 .sprite{position:absolute;width:0;height:0;overflow:hidden}
 .ic{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
-.shell{min-height:100vh;min-height:100dvh;padding-left:var(--rail)}
+html,body{height:100%;overflow:hidden}
+.shell{position:fixed;inset:0;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding-left:var(--rail)}
 .top{display:flex;align-items:center;justify-content:space-between;height:calc(var(--top) + var(--sat));max-width:720px;margin:0 auto;padding:var(--sat) max(16px,var(--sar)) 0 max(16px,var(--sal))}
 .top h1{margin:0;font-size:1.75rem;font-weight:700;letter-spacing:-.02em;line-height:1.1}
 .dot{width:10px;height:10px;border-radius:50%;background:var(--dim)}
@@ -39,7 +40,7 @@ body{margin:0;background:var(--bg);color:var(--text);font:17px/1.4 -apple-system
 .list-frame{position:relative;min-height:320px;background:var(--surface);border-radius:var(--r2)}
 .np{position:fixed;left:var(--rail);right:0;bottom:calc(var(--tab) + var(--safe));height:var(--np);display:flex;align-items:center;gap:8px;padding:0 8px 0 12px;background:var(--surface)}
 .cover{position:relative;overflow:hidden;flex:none;width:44px;height:44px;border-radius:var(--r1);background:var(--field)}
-.cover .logo{position:absolute;inset:0;width:100%;height:100%;box-sizing:border-box;padding:3px;object-fit:contain;background:#e6e8ec;opacity:0}.cover .logo.on{opacity:1}
+.cover .logo{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#e6e8ec;opacity:0}.cover .logo.on{opacity:1}.cover.fill .logo{padding:0;object-fit:cover;background:none}
 .np-open{flex:1;min-width:0;display:flex;align-items:center;gap:8px;color:inherit;text-decoration:none}
 a.btn-ic{text-decoration:none}
 .np-text{flex:1;min-width:0;margin-left:4px}
@@ -80,10 +81,10 @@ a:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline-off
 <symbol id="i-radio" viewBox="0 0 24 24"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></symbol>
 <symbol id="i-disc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M6 12c0-1.7.7-3.2 1.8-4.2"/><circle cx="12" cy="12" r="2"/><path d="M18 12c0 1.7-.7 3.2-1.8 4.2"/></symbol>
 <symbol id="i-settings" viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></symbol>
-<symbol id="i-play" viewBox="0 0 24 24"><polygon points="6 3 20 12 6 21 6 3"/></symbol>
-<symbol id="i-next" viewBox="0 0 24 24"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" x2="19" y1="5" y2="19"/></symbol>
-<symbol id="i-pause" viewBox="0 0 24 24"><rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/></symbol>
-<symbol id="i-prev" viewBox="0 0 24 24"><polygon points="19 20 9 12 19 4 19 20"/><line x1="5" x2="5" y1="19" y2="5"/></symbol>
+<symbol id="i-play" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M7 4.2v15.6c0 .8.9 1.3 1.6.9l12-7.8c.6-.4.6-1.4 0-1.8l-12-7.8C7.9 2.9 7 3.4 7 4.2z"/></symbol>
+<symbol id="i-next" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M4 6v12c0 .8.9 1.3 1.6.8l8.4-6c.6-.4.6-1.2 0-1.6l-8.4-6C4.9 4.7 4 5.2 4 6z"/><rect fill="currentColor" stroke="none" x="16.5" y="5" width="3" height="14" rx="1.2"/></symbol>
+<symbol id="i-pause" viewBox="0 0 24 24"><rect fill="currentColor" stroke="none" x="6" y="4" width="4.5" height="16" rx="1.3"/><rect fill="currentColor" stroke="none" x="13.5" y="4" width="4.5" height="16" rx="1.3"/></symbol>
+<symbol id="i-prev" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M20 6v12c0 .8-.9 1.3-1.6.8l-8.4-6c-.6-.4-.6-1.2 0-1.6l8.4-6c.7-.5 1.6 0 1.6.8z"/><rect fill="currentColor" stroke="none" x="4.5" y="5" width="3" height="14" rx="1.2"/></symbol>
 <symbol id="i-repeat" viewBox="0 0 24 24"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></symbol>
 <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
 <symbol id="i-plug" viewBox="0 0 24 24"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></symbol>

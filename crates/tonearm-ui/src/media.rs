@@ -59,7 +59,7 @@ pub struct Shown {
     pub title: String,
     pub artist: String,
     pub album: String,
-    /// A station's logo on this server; `None` for the app icon.
+    /// A station's logo or the album's cover on this server; `None` for the app icon.
     pub logo: Option<String>,
 }
 
@@ -242,7 +242,8 @@ fn app_artwork() -> String {
 }
 
 /// Show `player` on the lock screen. Call when the player state or the favourites change.
-pub fn update(player: &Player, mpd_up: bool, radios: Option<&[Station]>) {
+/// `cover`: the playing album's cover on this server, shown on the lock screen instead of the app icon.
+pub fn update(player: &Player, mpd_up: bool, radios: Option<&[Station]>, cover: Option<String>) {
     let playing = mpd_up && player.state == PlayState::Play;
     set_audio(playing);
     let Some(ms) = session() else { return };
@@ -260,7 +261,10 @@ pub fn update(player: &Player, mpd_up: bool, radios: Option<&[Station]>) {
         return;
     };
     let fav = radios.and_then(|r| station::find(r, &track.uri));
-    let shown = describe(track, fav);
+    let mut shown = describe(track, fav);
+    if shown.logo.is_none() && !station::is_stream(track) {
+        shown.logo = cover;
+    }
     if SHOWN.with(|s| s.borrow().as_ref() != Some(&shown)) {
         let init = Object::new();
         set(&init, "title", shown.title.as_str());

@@ -6,13 +6,16 @@ use std::time::Duration;
 
 use leptos::prelude::*;
 use tonearm_proto::Command;
+use tonearm_proto::covers::CoverAlbum;
 use tonearm_proto::library::{
     CoverFlag, IndexAlbum, IndexArtist, LibItem, LibTrack, THUMB_LARGE, THUMB_SMALL, TrackHit,
 };
 use wasm_bindgen::JsCast;
 use web_sys::{HtmlElement, PointerEvent};
 
+use super::covers::CoverFinder;
 use super::requests::Requests;
+use crate::http;
 use crate::library::{self, Catalog, RAIL, cover_url, fmt_ms, fmt_total, lib};
 use crate::preview::{self, CoverState};
 use crate::route::Route;
@@ -161,14 +164,11 @@ pub fn ib(icon: &'static str, label: String, on: impl Fn() + 'static) -> impl In
 
 /// Play next / Add to queue, inline on a track row.
 fn track_actions(conn: Conn, st: Store, t: &LibTrack) -> impl IntoView + use<> {
-    let (u1, u2) = (t.uri.clone(), t.uri.clone());
+    let uri = t.uri.clone();
     view! {
         <div class="tact">
-            {ib("next", format!("Play {} next", t.title), move || {
-                enqueue(conn, st, LibItem::Track { uri: u1.clone() }, true)
-            })}
             {ib("plus", format!("Add {} to queue", t.title), move || {
-                enqueue(conn, st, LibItem::Track { uri: u2.clone() }, false)
+                enqueue(conn, st, LibItem::Track { uri: uri.clone() }, false)
             })}
         </div>
     }
@@ -527,6 +527,17 @@ pub fn AlbumPage(id: u32) -> impl IntoView {
     let st = store();
     let conn = expect_context::<Conn>();
     let lib = lib();
+    let finding = RwSignal::new(None::<CoverAlbum>);
+    let find_cover = move || {
+        leptos::task::spawn_local(async move {
+            match http::get::<CoverAlbum>(&format!("/api/covers/album/{id}")).await {
+                Ok(a) => {
+                    finding.try_set(Some(a));
+                }
+                Err(e) => st.tell(&e.text),
+            }
+        });
+    };
     // The tracks of this album for the index in hand: (hash, result).
     let tracks = RwSignal::new(None::<(String, Result<Vec<LibTrack>, String>)>);
     Effect::new(move |_| {
@@ -545,7 +556,7 @@ pub fn AlbumPage(id: u32) -> impl IntoView {
             tracks.set(Some((hash, r)));
         });
     });
-    move || {
+    let page = move || {
         let Some(c) = lib.catalog.get() else {
             return waiting(conn).into_any();
         };
@@ -569,7 +580,18 @@ pub fn AlbumPage(id: u32) -> impl IntoView {
         facts.push(fmt_total(album.secs));
         view! {
             <section class="head" aria-labelledby="h-alb">
-                <div class="hcv">{album_cover(album, false, true)}</div>
+                <div class="hcv">
+                    {album_cover(album, false, true)}
+                    {matches!(album.cover, CoverFlag::Missing | CoverFlag::LowRes)
+                        .then(|| {
+                            view! {
+                                <button class="findcv" type="button" on:click=move |_| find_cover()>
+                                    <Ic n="search"/>
+                                    "Find cover"
+                                </button>
+                            }
+                        })}
+                </div>
                 <div class="htxt">
                     <h2 id="h-alb">{album.title.clone()}</h2>
                     <p>
@@ -604,6 +626,10 @@ pub fn AlbumPage(id: u32) -> impl IntoView {
             }}
         }
         .into_any()
+    };
+    view! {
+        {page}
+        <CoverFinder sel=finding/>
     }
 }
 
@@ -617,6 +643,7 @@ fn track_list(conn: Conn, st: Store, album: u32, list: &[LibTrack]) -> impl Into
         }
     }
     let several = discs.len() > 1;
+    let live = crate::live::live();
     discs
         .into_iter()
         .map(|(disc, ts)| {
@@ -627,10 +654,18 @@ fn track_list(conn: Conn, st: Store, album: u32, list: &[LibTrack]) -> impl Into
                         .into_iter()
                         .map(|t| {
                             let uri = t.uri.clone();
+                            let mine = t.uri.clone();
+                            let now = Memo::new(move |_| {
+                                live
+                                    .player
+                                    .with(|p| p.current.as_ref().is_some_and(|c| c.uri == mine))
+                            });
                             view! {
                                 <li class="split">
                                     <button
                                         class="row"
+                                        class:now=move || now.get()
+                                        aria-current=move || now.get().then_some("true")
                                         type="button"
                                         on:click=move |_| play(conn, st, LibItem::Album { id: album }, false, Some(uri.clone()))
                                     >
