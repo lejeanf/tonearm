@@ -271,6 +271,56 @@ a revision the page refetches on) and `cover_search` (candidates as they arrive)
   credentials, write-only toward clients (`GET /api/covers/keys` says only whether each is
   set), sent in headers where the service allows it and redacted from every error text.
 
+## Tags and names
+
+`tidy/` finds what the library's tags are missing, suggests values, and works out the renames
+one naming convention would make; `web/tidy_api.rs` is its HTTP face (`/api/tidy…`). **It does
+not write to the library.** Writing tags and renaming files are a later step.
+
+- **Scan.** On request it reads MPD's database (`library::scan::read_all`, the same windows the
+  index uses) and keeps the result until MPD's `db_update` changes. No audio is read.
+- **Albums** are one folder (disc folders joined) and one album tag, not the index's grouping:
+  problems such as a mixed album artist only show inside a folder.
+- **Problems:** no title, artist, album artist, album, track or disc number, year, genre or
+  MusicBrainz id; mixed album artist or year; placeholder names ("Unknown Album", "Track 01");
+  an artist spelled several ways (same name without case, accents, punctuation, "The" and
+  "&"/"and"; the most used spelling counts as right).
+- **Suggestions,** only on request: by the tagged MusicBrainz release id; else a release search
+  by name and track count, reading the best three. Without that, values are read from the file
+  and folder names. A candidate fills what is missing or inconsistent and leaves good values
+  alone. It is **confident** only when every file matches a track whose length is within 3 s
+  (a search match also needs the same track count), and no other confident release would give
+  different values. Requests go through the cover finder's `net::Fetcher`, so MusicBrainz is
+  paced once for both; `cover_sources = false` switches them off. Results are kept in
+  `<state>/tidy-lookups.json` and dropped when the album's tags change.
+
+### The naming convention
+
+`Album Artist/Year - Album/NN - Title.ext`
+
+| Case | Rule |
+|---|---|
+| No year known | `Album Artist/Album/…` |
+| Several discs | one folder, `1-01 - Title` |
+| Compilation (album artist "Various Artists") | `Various Artists/Year - Album/NN - Artist - Title` |
+| Featured artists | not in folder names; whatever the title tag says stays in the file name |
+| "The" | kept as written (sorting already ignores it) |
+| Case | as tagged, never re-capitalised; the extension is lowercased |
+| `:` | `": "` becomes `" - "`, a bare `:` becomes `-` |
+| `\ /` · `?` · `*` · `< > \| "` | `+` · `!` · `-` · removed |
+| Repeated spaces, dots, dashes, underscores | collapsed to one |
+| Leading dots and spaces; trailing dots, spaces, dashes | removed |
+| `CON`, `NUL`, `COM1`… | an `_` is added |
+| Length | each name at most 120 characters and 220 bytes |
+
+The character rules follow Lidarr's, so the two agree. An album is **left alone** (and listed
+with the reason) when a title, track number, disc number or album tag is missing, names are
+placeholders, the album artist is mixed or unknown, the artist spelling differs from the usual
+one, it comes from a CUE sheet, or two files would get the same name (compared without case,
+as an SMB share does). The page also shows Lidarr's naming and tag-writing settings next to the
+ones that match; it does not change them. Lidarr has one format for all artists, so it cannot
+add the track artist for compilations, and writes "Unknown" for a missing year.
+
 ## Station directory
 
 Radios > Discover searches [radio-browser.info](https://www.radio-browser.info). The browser

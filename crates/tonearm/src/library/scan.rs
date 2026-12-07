@@ -139,6 +139,8 @@ pub fn parse_db_songs(r: &Response) -> Vec<DbSong> {
             }
             "format" => first(&mut s.format, v),
             "musicbrainz_albumid" => first(&mut s.mb_album, v),
+            "musicbrainz_albumartistid" => first(&mut s.mb_album_artist, v),
+            "genre" => first(&mut s.genre, v),
             "musicbrainz_trackid" => first(&mut s.mb_track, v),
             "last-modified" => first(&mut s.modified, v),
             _ => {}

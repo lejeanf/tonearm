@@ -249,6 +249,17 @@ impl Lidarr {
         }
     }
 
+    /// The naming and tag-writing settings, as Lidarr sends them. `None` when not set up.
+    pub async fn naming(&self) -> Result<Option<(Value, Value)>, LidarrError> {
+        if !self.inner.configured() {
+            return Ok(None);
+        }
+        let client = self.inner.client()?;
+        let naming = client.get("/config/naming").await?;
+        let tags = client.get("/config/metadataprovider").await?;
+        Ok(Some((naming, tags)))
+    }
+
     pub async fn options(&self) -> Result<Options, LidarrError> {
         let client = self.inner.client()?;
         let roots: Vec<model::RootFolder> = client.get("/rootfolder").await?;

@@ -219,6 +219,23 @@ keeps a release added this way, and a later refresh of the artist does not remov
 Lidarr refuses it, the request shows as failed with a note naming the metadata profile; pick
 another one in Settings, Requests.
 
+### Tags & names
+
+**Music > Artists > Tags & names** checks the whole library. **This version only shows what it
+would do: nothing in your music files is changed.**
+
+- **Tags** lists the albums with something missing or inconsistent. Filter by problem; albums
+  that only lack a MusicBrainz id come last. Tap an album to see suggested values (before →
+  after). **Look up on MusicBrainz** asks about that album, **Look up all on MusicBrainz** about
+  every album in the list, one request a second. "Confident match" means the track count and
+  every track length agree; otherwise choose the release yourself. Values read from file and
+  folder names are shown too, and are never counted as confident.
+- **File names** is a dry run of one convention for the whole library:
+  `Album Artist/Year - Album/01 - Title`, with `1-01` for several discs and
+  `01 - Artist - Title` in compilations. It counts and lists every rename, and lists the albums
+  it would leave alone until their tags are fixed. With Lidarr set up, it also shows which of
+  Lidarr's naming settings differ.
+
 ## Queue and player
 
 ![The queue](images/queue.png)

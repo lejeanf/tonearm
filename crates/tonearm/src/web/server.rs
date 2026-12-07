@@ -102,6 +102,8 @@ pub struct WebConfig {
     pub music_root: std::path::PathBuf,
     /// `[library] cover_sources`: whether the cover finder may ask online sources.
     pub cover_sources: bool,
+    /// The player, for the tag scan, which reads its database.
+    pub mpd: Option<crate::mpd::Client>,
     /// Tests: the album source the cover finder works on, in place of `library` (with neither,
     /// it scans the folders of `music_root`).
     pub albums: Option<crate::covers::Library>,
@@ -151,6 +153,7 @@ impl Default for WebConfig {
             playlists: None,
             music_root: std::path::PathBuf::from("/srv/music"),
             cover_sources: true,
+            mpd: None,
             albums: None,
             secrets: None,
             cover_urls: crate::covers::sources::SourceUrls::default(),
@@ -190,6 +193,7 @@ impl WebConfig {
             playlists: None,
             music_root: cfg.library.music_root.clone(),
             cover_sources: cfg.library.cover_sources,
+            mpd: None,
             albums: None,
             secrets: None,
             cover_urls: crate::covers::sources::SourceUrls::default(),
@@ -225,6 +229,7 @@ pub(super) struct AppState {
     pub(super) covers: Arc<crate::covers::Covers>,
     pub(super) automations: crate::automation::Automations,
     pub(super) lidarr: crate::lidarr::Lidarr,
+    pub(super) tidy: Arc<crate::tidy::Tidy>,
 }
 
 /// How the station directory is reached: the test servers, else the configured mirror, else
@@ -259,11 +264,21 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
             cfg.music_root.clone(),
         ))),
     };
+    // One client for the cover finder and the tag lookups, so MusicBrainz is paced once.
+    let http = crate::net::Fetcher::new(cfg.covers_connect_to);
+    let tidy = crate::tidy::Tidy::new(crate::tidy::Config {
+        mpd: cfg.mpd.clone(),
+        music_root: Some(cfg.music_root.clone()),
+        state_dir: cfg.state_dir.clone(),
+        http: http.clone(),
+        musicbrainz: cfg.cover_urls.musicbrainz.clone(),
+        online: cfg.cover_sources,
+    });
     let covers = crate::covers::Covers::start(crate::covers::CoversConfig {
         music_root: cfg.music_root.clone(),
         state_dir: cfg.state_dir.clone(),
         library,
-        http: crate::net::Fetcher::new(cfg.covers_connect_to),
+        http,
         urls: cfg.cover_urls.clone(),
         online: cfg.cover_sources,
         secrets: cfg.secrets.clone(),
@@ -298,6 +313,7 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         automations,
         covers,
         lidarr,
+        tidy,
         cfg: Arc::new(cfg),
         assets,
         started: tokio::time::Instant::now(),
@@ -339,6 +355,7 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         )
         .merge(super::covers_api::routes())
         .merge(super::lidarr_api::routes())
+        .merge(super::tidy_api::routes())
         .fallback(get(static_handler))
         // Inside the host guard, so a 408 carries the security headers too.
         .layer(axum::middleware::from_fn_with_state(

@@ -181,6 +181,11 @@ jobs:
           TONEARM_BIN: ${{ github.workspace }}/bin/tonearm
           TONEARM_FAKE_MPD: ${{ github.workspace }}/bin/fake_mpd
         run: npm --prefix e2e run covers
+      - name: Tags and names (scan list and rename dry run; no online sources)
+        env:
+          TONEARM_BIN: ${{ github.workspace }}/bin/tonearm
+          TONEARM_FAKE_MPD: ${{ github.workspace }}/bin/fake_mpd
+        run: npm --prefix e2e run tidy
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:

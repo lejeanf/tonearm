@@ -279,6 +279,7 @@ async fn main() -> Result<()> {
         state_dir: Some(config.storage.state_dir.clone()),
         music_root: Some(config.library.music_root.clone()),
     });
+    let mpd = client.clone();
     let playlists = tonearm::playlists::spawn(tonearm::playlists::PlaylistsConfig {
         client,
         player: player.clone(),
@@ -309,6 +310,7 @@ async fn main() -> Result<()> {
     web_cfg.updater = Some(updater);
     web_cfg.library = Some(library);
     web_cfg.playlists = Some(playlists);
+    web_cfg.mpd = Some(mpd);
     // The optional cover-source keys are saved from the interface into secrets.json.
     web_cfg.secrets = Some(std::sync::Arc::new(std::sync::Mutex::new(secrets)));
     server::serve(listener, web_cfg, assets::embedded(), async {

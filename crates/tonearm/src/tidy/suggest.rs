@@ -1,0 +1,581 @@
+//! Values to fill in: from MusicBrainz (by release id, else by name, track count and track
+//! lengths), else from the file and folder names. Nothing here writes.
+
+use std::time::Duration;
+
+use serde_json::Value;
+use tonearm_proto::library::fold;
+use tonearm_proto::tidy::{Change, FixCandidate, Issue};
+
+use super::analyze::{Group, is_placeholder, spelling_key};
+use crate::covers::sources::{PACE, is_mbid, lucene_escape, search_names};
+use crate::library::model::DbSong;
+use crate::net::Fetcher;
+use crate::net::fetch::{Request, encode};
+
+pub const BY_ID: &str = "MusicBrainz id";
+pub const BY_SEARCH: &str = "MusicBrainz search";
+pub const BY_NAMES: &str = "File and folder names";
+
+const MAX_JSON: usize = 4 * 1024 * 1024;
+const TIMEOUT: Duration = Duration::from_secs(20);
+/// Releases read in full after a search.
+const DETAILS: usize = 3;
+/// A track length this close (in seconds) is the same recording.
+const SAME_MS: u32 = 3_000;
+
+#[derive(Debug, Clone, Default)]
+pub struct MbTrack {
+    pub disc: u16,
+    pub no: u16,
+    pub title: String,
+    pub artist: String,
+    pub recording: String,
+    pub ms: u32,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct MbRelease {
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub artist_id: String,
+    pub year: Option<u16>,
+    pub genre: String,
+    pub discs: u16,
+    pub label: String,
+    pub tracks: Vec<MbTrack>,
+}
+
+fn text<'a>(v: &'a Value, key: &str) -> &'a str {
+    v.get(key).and_then(Value::as_str).unwrap_or_default()
+}
+
+fn list<'a>(v: &'a Value, key: &str) -> &'a [Value] {
+    v.get(key)
+        .and_then(Value::as_array)
+        .map_or(&[], Vec::as_slice)
+}
+
+fn number(v: &Value, key: &str) -> u32 {
+    v.get(key)
+        .and_then(Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok())
+        .unwrap_or(0)
+}
+
+fn credit(v: &Value) -> String {
+    list(v, "artist-credit")
+        .iter()
+        .map(|c| format!("{}{}", text(c, "name"), text(c, "joinphrase")))
+        .collect()
+}
+
+fn year_of(date: &str) -> Option<u16> {
+    date.get(..4)?.parse().ok()
+}
+
+fn top_genre(v: &Value) -> Option<String> {
+    list(v, "genres")
+        .iter()
+        .max_by_key(|g| number(g, "count"))
+        .map(|g| {
+            let mut c = text(g, "name").chars();
+            c.next()
+                .map(|f| f.to_uppercase().chain(c).collect())
+                .unwrap_or_default()
+        })
+        .filter(|s: &String| !s.is_empty())
+}
+
+pub fn parse_release(v: &Value) -> Option<MbRelease> {
+    let id = text(v, "id");
+    if !is_mbid(id) {
+        return None;
+    }
+    let group = v.get("release-group").cloned().unwrap_or_default();
+    let media = list(v, "media");
+    let mut tracks = Vec::new();
+    for m in media {
+        let disc = u16::try_from(number(m, "position")).unwrap_or(1);
+        for t in list(m, "tracks") {
+            let rec = t.get("recording").cloned().unwrap_or_default();
+            let ms = Some(number(t, "length"))
+                .filter(|n| *n > 0)
+                .unwrap_or_else(|| number(&rec, "length"));
+            let artist = Some(credit(t))
+                .filter(|a| !a.is_empty())
+                .unwrap_or_else(|| credit(&rec));
+            tracks.push(MbTrack {
+                disc,
+                no: u16::try_from(number(t, "position")).unwrap_or(0),
+                title: text(t, "title").to_owned(),
+                artist,
+                recording: text(&rec, "id").to_owned(),
+                ms,
+            });
+        }
+    }
+    let first = text(&group, "first-release-date");
+    let year = year_of(first).or_else(|| year_of(text(v, "date")));
+    let country = text(v, "country");
+    Some(MbRelease {
+        id: id.to_owned(),
+        title: text(v, "title").to_owned(),
+        artist: credit(v),
+        artist_id: list(v, "artist-credit")
+            .first()
+            .and_then(|c| c.get("artist"))
+            .map(|a| text(a, "id").to_owned())
+            .unwrap_or_default(),
+        year,
+        genre: top_genre(v)
+            .or_else(|| top_genre(&group))
+            .unwrap_or_default(),
+        discs: u16::try_from(media.len()).unwrap_or(1),
+        label: [
+            format!("{} · {}", credit(v), text(v, "title")),
+            text(v, "date").to_owned(),
+            country.to_owned(),
+            format!("{} tracks", tracks.len()),
+        ]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · "),
+        tracks,
+    })
+}
+
+fn close(a: u32, b: u32, within: u32) -> bool {
+    a > 0 && b > 0 && a.abs_diff(b) <= within
+}
+
+/// The release track a file is: by recording id, then by number, title or a unique length.
+fn match_track<'a>(s: &DbSong, r: &'a MbRelease) -> Option<&'a MbTrack> {
+    if !s.mb_track.is_empty()
+        && let Some(t) = r.tracks.iter().find(|t| t.recording == s.mb_track)
+    {
+        return Some(t);
+    }
+    if s.track > 0
+        && let Some(t) = r
+            .tracks
+            .iter()
+            .find(|t| t.disc == s.disc.max(1) && t.no == s.track)
+        && (t.ms == 0 || s.duration_ms == 0 || close(t.ms, s.duration_ms, 4 * SAME_MS))
+    {
+        return Some(t);
+    }
+    let title = fold(s.title.trim());
+    let only = |found: Vec<&'a MbTrack>| (found.len() == 1).then(|| found[0]);
+    if !title.is_empty()
+        && let Some(t) = only(
+            r.tracks
+                .iter()
+                .filter(|t| fold(&t.title) == title)
+                .collect(),
+        )
+    {
+        return Some(t);
+    }
+    only(
+        r.tracks
+            .iter()
+            .filter(|t| close(t.ms, s.duration_ms, SAME_MS))
+            .collect(),
+    )
+}
+
+pub(super) fn file_name(uri: &str) -> &str {
+    uri.rsplit('/').next().unwrap_or(uri)
+}
+
+fn bad(v: &str) -> bool {
+    v.trim().is_empty() || is_placeholder(v)
+}
+
+struct Changes(Vec<Change>);
+
+impl Changes {
+    fn set(&mut self, s: &DbSong, field: &str, old: &str, new: &str) {
+        if !new.is_empty() && old != new {
+            self.0.push(Change {
+                file: file_name(&s.uri).to_owned(),
+                field: field.to_owned(),
+                old: old.to_owned(),
+                new: new.to_owned(),
+            });
+        }
+    }
+}
+
+fn num(n: u16) -> String {
+    if n == 0 { String::new() } else { n.to_string() }
+}
+
+/// What a release would fill in or make consistent. Good values already there are kept.
+pub fn candidate(g: &Group, r: &MbRelease, source: &str) -> FixCandidate {
+    let mut out = Changes(Vec::new());
+    let mut exact = !g.songs.is_empty();
+    let mixed_artist = g.issues.contains(&Issue::MixedAlbumArtist);
+    let mixed_year = g.issues.contains(&Issue::MixedYear);
+    let respell = |old: &str, new: &str| {
+        old != new && g.issues.contains(&Issue::Spelling) && spelling_key(old) == spelling_key(new)
+    };
+    for s in &g.songs {
+        let Some(t) = match_track(s, r) else {
+            exact = false;
+            continue;
+        };
+        exact &= close(t.ms, s.duration_ms, SAME_MS);
+        if bad(&s.title) {
+            out.set(s, "Title", &s.title, &t.title);
+        }
+        if bad(&s.artist) || respell(&s.artist, &t.artist) {
+            out.set(s, "Artist", &s.artist, &t.artist);
+        }
+        if bad(&s.album_artist) || mixed_artist || respell(&s.album_artist, &r.artist) {
+            out.set(s, "Album artist", &s.album_artist, &r.artist);
+        }
+        if bad(&s.album) {
+            out.set(s, "Album", &s.album, &r.title);
+        }
+        if s.track == 0 {
+            out.set(s, "Track", "", &num(t.no));
+        }
+        if s.disc == 0 && r.discs > 1 {
+            out.set(s, "Disc", "", &num(t.disc));
+        }
+        let year = r.year.map(num).unwrap_or_default();
+        if s.year.is_none() || mixed_year {
+            out.set(s, "Year", &s.year.map(num).unwrap_or_default(), &year);
+        }
+        if s.genre.trim().is_empty() {
+            out.set(s, "Genre", "", &r.genre);
+        }
+        if s.mb_track.is_empty() {
+            out.set(s, "MusicBrainz track id", "", &t.recording);
+        }
+        if s.mb_album.is_empty() {
+            out.set(s, "MusicBrainz album id", "", &r.id);
+        }
+        if s.mb_album_artist.is_empty() {
+            out.set(s, "MusicBrainz artist id", "", &r.artist_id);
+        }
+    }
+    if source == BY_SEARCH {
+        exact &= r.tracks.len() == g.songs.len();
+    }
+    FixCandidate {
+        source: source.to_owned(),
+        label: r.label.clone(),
+        confident: exact,
+        changes: out.0,
+    }
+}
+
+/// Releases that agree with the files but not with each other are for the user to choose.
+pub fn settle(candidates: &mut [FixCandidate]) {
+    candidates.sort_by_key(|c| !c.confident);
+    let visible = |c: &FixCandidate| {
+        c.changes
+            .iter()
+            .filter(|ch| !ch.field.starts_with("MusicBrainz"))
+            .map(|ch| (ch.file.clone(), ch.field.clone(), ch.new.clone()))
+            .collect::<Vec<_>>()
+    };
+    let sure: Vec<_> = candidates
+        .iter()
+        .filter(|c| c.confident)
+        .map(visible)
+        .collect();
+    if sure.windows(2).any(|w| w[0] != w[1]) {
+        for c in candidates {
+            c.confident = false;
+        }
+    }
+}
+
+async fn json(http: &Fetcher, url: &str) -> Result<Value, String> {
+    let req = Request {
+        redirects: 3,
+        pace: Some(PACE),
+        ..Request::json(url, MAX_JSON, TIMEOUT)
+    };
+    let fetched = match http.get(&req).await {
+        Err(e) if e.contains(" 503 ") || e.contains(" 429 ") => {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            http.get(&req).await?
+        }
+        other => other?,
+    };
+    serde_json::from_slice(&fetched.body).map_err(|_| "the answer is not valid JSON".to_owned())
+}
+
+async fn release(http: &Fetcher, base: &str, id: &str) -> Result<Option<MbRelease>, String> {
+    let url = format!(
+        "{base}/ws/2/release/{id}?inc=recordings+artist-credits+release-groups+genres&fmt=json"
+    );
+    Ok(parse_release(&json(http, &url).await?))
+}
+
+async fn search(http: &Fetcher, base: &str, g: &Group) -> Result<Vec<String>, String> {
+    let (artist, album) = search_names(g.filing_artist(), &g.album);
+    if bad(&album) {
+        return Ok(Vec::new());
+    }
+    let mut query = format!("release:\"{}\"", lucene_escape(&album));
+    if !bad(&artist) && fold(&artist) != "various artists" {
+        query.push_str(&format!(" AND artist:\"{}\"", lucene_escape(&artist)));
+    }
+    for q in [format!("{query} AND tracks:{}", g.songs.len()), query] {
+        let url = format!(
+            "{base}/ws/2/release/?query={}&fmt=json&limit=10",
+            encode(&q)
+        );
+        let found = json(http, &url).await?;
+        let ids: Vec<String> = list(&found, "releases")
+            .iter()
+            .filter(|r| number(r, "score") >= 80 && is_mbid(text(r, "id")))
+            .take(DETAILS)
+            .map(|r| text(r, "id").to_owned())
+            .collect();
+        if !ids.is_empty() {
+            return Ok(ids);
+        }
+    }
+    Ok(Vec::new())
+}
+
+/// The MusicBrainz candidates for one album, best first.
+pub async fn online(http: &Fetcher, base: &str, g: &Group) -> Result<Vec<FixCandidate>, String> {
+    let tagged = g
+        .songs
+        .iter()
+        .map(|s| s.mb_album.as_str())
+        .find(|id| is_mbid(id));
+    if let Some(id) = tagged
+        && let Some(r) = release(http, base, id).await?
+    {
+        return Ok(vec![candidate(g, &r, BY_ID)]);
+    }
+    let mut out = Vec::new();
+    for id in search(http, base, g).await? {
+        if let Some(r) = release(http, base, &id).await? {
+            out.push(candidate(g, &r, BY_SEARCH));
+        }
+    }
+    settle(&mut out);
+    Ok(out)
+}
+
+/// `1-01 - Title`, `01. Title`, `01 Title`: the numbers and the rest.
+pub fn parse_file_name(stem: &str) -> (Option<u16>, Option<u16>, String) {
+    let digits = |s: &str| s.chars().take_while(char::is_ascii_digit).count();
+    let stem = stem.trim();
+    let n = digits(stem);
+    if n == 0 || n > 3 {
+        return (None, None, stem.replace('_', " "));
+    }
+    let (mut disc, mut track, mut rest) = (None, stem[..n].parse().ok(), &stem[n..]);
+    if n == 1
+        && let Some(after) = rest.strip_prefix(['-', '.'])
+        && digits(after) == 2
+    {
+        disc = track;
+        track = after[..2].parse().ok();
+        rest = &after[2..];
+    }
+    let title = rest.trim_start_matches([' ', '.', '-', '_', ')']);
+    if title.len() == rest.len() && !rest.is_empty() {
+        return (None, None, stem.replace('_', " "));
+    }
+    (disc, track, title.replace('_', " ").trim().to_owned())
+}
+
+/// `1999 - Album`, `Album (1999)`, `Album [1999]`: the year and the album.
+pub fn parse_folder_name(name: &str) -> (Option<u16>, String) {
+    let year = |s: &str| {
+        (s.len() == 4 && (s.starts_with("19") || s.starts_with("20")))
+            .then(|| s.parse::<u16>().ok())
+            .flatten()
+    };
+    let name = name.trim();
+    if let Some((head, rest)) = name.split_once(" - ")
+        && let Some(y) = year(head.trim())
+    {
+        return (Some(y), rest.trim().to_owned());
+    }
+    for (open, shut) in [('(', ')'), ('[', ']')] {
+        if let Some(inner) = name.strip_suffix(shut)
+            && let Some((head, y)) = inner.rsplit_once(open)
+            && let Some(y) = year(y)
+        {
+            return (Some(y), head.trim().to_owned());
+        }
+    }
+    (None, name.to_owned())
+}
+
+/// What the path says, for the tags that are missing. Never confident.
+pub fn from_names(g: &Group) -> Option<FixCandidate> {
+    let mut parts = g.dir.rsplit('/');
+    let folder = parts.next().unwrap_or_default();
+    let above = parts.next().unwrap_or_default();
+    let (year, mut album) = parse_folder_name(folder);
+    let mut artist = above.to_owned();
+    if artist.is_empty()
+        && let Some((a, b)) = album.clone().split_once(" - ")
+    {
+        artist = a.trim().to_owned();
+        album = b.trim().to_owned();
+    }
+    let mut out = Changes(Vec::new());
+    for s in &g.songs {
+        let file = file_name(&s.uri);
+        let stem = file.rsplit_once('.').map_or(file, |(s, _)| s);
+        let (disc, track, title) = parse_file_name(stem);
+        if bad(&s.title) && !bad(&title) {
+            out.set(s, "Title", &s.title, &title);
+        }
+        if bad(&s.artist) && !bad(&artist) {
+            out.set(s, "Artist", &s.artist, &artist);
+        }
+        let album_artist = [g.artist.as_str(), artist.as_str()]
+            .into_iter()
+            .find(|a| !bad(a))
+            .unwrap_or_default();
+        if bad(&s.album_artist) {
+            out.set(s, "Album artist", &s.album_artist, album_artist);
+        }
+        if bad(&s.album) && !bad(&album) {
+            out.set(s, "Album", &s.album, &album);
+        }
+        if s.track == 0 {
+            out.set(s, "Track", "", &track.map(num).unwrap_or_default());
+        }
+        if s.disc == 0 && g.multi_disc() {
+            out.set(s, "Disc", "", &disc.map(num).unwrap_or_default());
+        }
+        if s.year.is_none() {
+            out.set(s, "Year", "", &year.map(num).unwrap_or_default());
+        }
+    }
+    (!out.0.is_empty()).then(|| FixCandidate {
+        source: BY_NAMES.to_owned(),
+        label: g.dir.clone(),
+        confident: false,
+        changes: out.0,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tidy::analyze::{analyze, tests::song};
+    use serde_json::json;
+
+    const ID: &str = "0f5a2f3c-1b2a-4c3d-9e8f-0123456789ab";
+
+    #[test]
+    fn names_are_read() {
+        for (stem, disc, track, title) in [
+            ("01 - Title", None, Some(1), "Title"),
+            ("1-02 - Two", Some(1), Some(2), "Two"),
+            ("03. Three_words", None, Some(3), "Three words"),
+            ("99 Luftballons", None, Some(99), "Luftballons"),
+            ("1999", None, None, "1999"),
+            ("7th Sign", None, None, "7th Sign"),
+            ("Just a title", None, None, "Just a title"),
+        ] {
+            assert_eq!(
+                parse_file_name(stem),
+                (disc, track, title.to_owned()),
+                "{stem}"
+            );
+        }
+        assert_eq!(parse_folder_name("1989 - Disintegration").0, Some(1989));
+        assert_eq!(
+            parse_folder_name("Disintegration (1989)"),
+            (Some(1989), "Disintegration".into())
+        );
+        assert_eq!(parse_folder_name("Vol. 4"), (None, "Vol. 4".into()));
+    }
+
+    fn release_json() -> Value {
+        json!({
+            "id": ID, "title": "Record", "date": "2004-01-01", "country": "XE",
+            "release-group": {"first-release-date": "1999-02-03",
+                "genres": [{"name": "pop", "count": 1}, {"name": "rock", "count": 5}]},
+            "artist-credit": [{"name": "Band", "artist": {"id": ID}}],
+            "media": [{"position": 1, "tracks": [
+                {"position": 1, "title": "One", "length": 200_000, "recording": {"id": "r1"}},
+                {"position": 2, "title": "Two", "length": 100_000, "recording": {"id": "r2"}}
+            ]}]
+        })
+    }
+
+    fn untagged() -> Group {
+        let mut songs = Vec::new();
+        for (n, ms) in [(1u16, 201_000u32), (2, 99_000)] {
+            let mut s = song(&format!("Band/Record/{n:02}.flac"), "", "Record", 0, "");
+            s.duration_ms = ms;
+            s.year = None;
+            s.genre.clear();
+            s.mb_track.clear();
+            s.mb_album.clear();
+            songs.push(s);
+        }
+        analyze(songs).0.remove(0)
+    }
+
+    #[test]
+    fn a_release_fills_what_is_missing() {
+        let r = parse_release(&release_json()).expect("release");
+        assert_eq!((r.year, r.genre.as_str()), (Some(1999), "Rock"));
+        let c = candidate(&untagged(), &r, BY_SEARCH);
+        assert!(c.confident);
+        let titles: Vec<&str> = c
+            .changes
+            .iter()
+            .filter(|c| c.field == "Title")
+            .map(|c| c.new.as_str())
+            .collect();
+        assert_eq!(titles, ["One", "Two"], "matched by length");
+        assert!(!c.changes.iter().any(|c| c.field == "Album"), "kept");
+    }
+
+    #[test]
+    fn lengths_that_differ_are_not_confident() {
+        let r = parse_release(&release_json()).expect("release");
+        let mut g = untagged();
+        g.songs[0].duration_ms = 260_000;
+        assert!(!candidate(&g, &r, BY_SEARCH).confident);
+    }
+
+    #[test]
+    fn releases_that_disagree_are_left_to_the_user() {
+        let r = parse_release(&release_json()).expect("release");
+        let mut other = r.clone();
+        other.year = Some(2004);
+        let g = untagged();
+        let mut c = vec![
+            candidate(&g, &r, BY_SEARCH),
+            candidate(&g, &other, BY_SEARCH),
+        ];
+        settle(&mut c);
+        assert!(c.iter().all(|c| !c.confident));
+    }
+
+    #[test]
+    fn the_path_is_a_last_resort() {
+        let c = from_names(&untagged()).expect("something");
+        assert!(!c.confident);
+        assert!(
+            c.changes
+                .iter()
+                .any(|c| c.field == "Artist" && c.new == "Band")
+        );
+    }
+}

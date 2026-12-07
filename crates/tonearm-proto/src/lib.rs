@@ -32,6 +32,7 @@ pub mod automation;
 pub use automation::{AutomationReply, AutomationState, Readings};
 // Requests through Lidarr (M8).
 pub mod lidarr;
+pub mod tidy;
 pub use lidarr::LidarrState;
 
 /// Bumped on any incompatible change to the messages below. The interface

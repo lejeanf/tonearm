@@ -484,3 +484,7 @@ h2.gh,h3.gh{margin:20px 0 6px;font-size:1.25rem;font-weight:700;letter-spacing:-
 /* Playlists (M4): a file that left the library is dimmed. */
 li.miss>.row:disabled{opacity:.45}
 @media (max-width:420px){.hbtns{gap:6px}.hbtns .ib{width:36px}}
+.path{margin:8px 0;overflow-wrap:anywhere;font-size:.875rem}
+.path small,.path .to{display:block}
+.list>li.path{margin:0;padding:8px 0}
+.tidy .val{flex:none;font-size:.75rem}

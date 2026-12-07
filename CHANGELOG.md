@@ -8,6 +8,12 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Added
+- **Tags & names** (Music > Artists): lists albums with missing or inconsistent tags and
+  suggests values from MusicBrainz or from file and folder names, and previews every rename one
+  naming convention (`Album Artist/Year - Album/01 - Title`) would make, next to Lidarr's
+  naming settings. Preview only: nothing in the library is changed yet.
+
 ## [0.1.5] - 2026-12-07
 
 ### Added

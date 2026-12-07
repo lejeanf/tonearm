@@ -51,6 +51,8 @@ pub struct DbSong {
     pub format: String,
     pub mb_album: String,
     pub mb_track: String,
+    pub genre: String,
+    pub mb_album_artist: String,
     /// `Last-Modified` as MPD writes it (ISO 8601).
     pub modified: String,
 }

@@ -26,6 +26,7 @@ use crate::views::playlists::{AddToPlaylist, PlaylistPage};
 use crate::views::radios::Radios;
 use crate::views::requests::RequestArtist;
 use crate::views::settings::{SectionPage, Settings};
+use crate::views::tidy::Tidy;
 use crate::ws::{Conn, Status};
 
 // Not string literals on purpose: `view!` bakes literal-only elements into an HTML
@@ -342,6 +343,7 @@ pub fn App() -> impl IntoView {
                     Route::Album(id) => view! { <AlbumPage id=id/> }.into_any(),
                     Route::Playlist(id) => view! { <PlaylistPage id=id/> }.into_any(),
                     Route::Covers => view! { <Covers/> }.into_any(),
+                    Route::Tidy => view! { <Tidy/> }.into_any(),
                     Route::RequestArtist(id) => view! { <RequestArtist id=id/> }.into_any(),
                     Route::Queue => view! { <Queue/> }.into_any(),
                     Route::Settings => view! { <Settings/> }.into_any(),
@@ -474,6 +476,7 @@ fn shows_sample(r: Route) -> bool {
         | Route::Requests
         | Route::RequestArtist(_)
         | Route::Covers
+        | Route::Tidy
         | Route::Playlists
         | Route::Playlist(_)
         | Route::Device(_)
