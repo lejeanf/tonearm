@@ -139,7 +139,11 @@ scripts/beta-deploy.sh --build-only 42 # build only, deploy nothing
 
 It builds the commit the way a release is built (`trunk build --release`, then the static
 `x86_64-unknown-linux-musl` server with the interface embedded) in a temporary worktree of a
-mirror under `~/.cache/tonearm-beta`, with one cargo target directory for every build. It then
+mirror under `~/.cache/tonearm-beta`, with one cargo target directory for every build. The
+built interface is kept for the five latest versions of its sources (`crates/tonearm-ui`,
+`crates/tonearm-proto`, `Cargo.toml`, `Cargo.lock`), so a server-only change skips trunk.
+With a warm cache a build takes about 1.5 min, or 2.5 min when the interface changed: the
+release profile (LTO, one codegen unit) is most of it. The first build takes about 4 min. It then
 copies the binary to the beta, keeps the running one as `tonearm.prev`, restarts the service
 and checks `/api/health`. If the new build does not answer within 30 s, the previous one is
 put back. At the end it prints the version, the commit and the URL. It refuses a machine
