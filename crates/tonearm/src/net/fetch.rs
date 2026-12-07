@@ -7,6 +7,8 @@
 //! - an HTTP/1.0 request, so servers answer with a plain body: no `Content-Encoding`, no
 //!   chunked bodies; a size cap on the head and the body, and a time limit on each hop;
 //! - redirects only when the caller allows them, at most that many, each re-checked;
+//! - `truncate`: keep the first bytes of a long (live) body instead of refusing it, for looking
+//!   into a stream; `trusted`: an address the administrator configured, which may be local;
 //! - for images, the `Content-Type` must name an accepted format *and* the first bytes must
 //!   be one ([`Kind::sniff`]): the sniffed type is the one that counts;
 //! - optional pacing per host name, so a source's rate limit is respected whoever asks;
@@ -32,6 +34,8 @@ pub const USER_AGENT: &str = concat!(
 );
 /// Longest response head read.
 const MAX_HEAD: usize = 16 * 1024;
+/// How long a [`Request::truncate`] fetch waits for the body to fill up.
+const TRUNCATE_PATIENCE: Duration = Duration::from_secs(3);
 /// How long pacing entries are remembered once their slot has passed.
 const PACE_FORGET: Duration = Duration::from_secs(60);
 
@@ -96,6 +100,12 @@ pub struct Request<'a> {
     pub pace: Option<Duration>,
     /// Extra request headers (name, value); values must be plain ASCII without line breaks.
     pub headers: &'a [(&'a str, &'a str)],
+    /// Read at most `max_bytes` of the body and answer with what arrived (or with what came
+    /// in a few seconds), instead of refusing a longer one. For looking into a live stream.
+    pub truncate: bool,
+    /// The address was chosen by the administrator (a private directory mirror): the
+    /// local-network rule is skipped for it, and no redirect is followed.
+    pub trusted: bool,
 }
 
 impl<'a> Request<'a> {
@@ -110,6 +120,8 @@ impl<'a> Request<'a> {
             timeout,
             pace: None,
             headers: &[],
+            truncate: false,
+            trusted: false,
         }
     }
 
@@ -124,6 +136,8 @@ impl<'a> Request<'a> {
             timeout,
             pace: None,
             headers: &[],
+            truncate: false,
+            trusted: false,
         }
     }
 }
@@ -135,7 +149,19 @@ pub struct Fetched {
     pub url: String,
     /// The sniffed image kind for an image request.
     pub kind: Option<Kind>,
+    /// Response headers, names in lowercase.
+    pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+}
+
+impl Fetched {
+    /// A response header by (lowercase) name.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+    }
 }
 
 /// The client. Cheap to share; holds only the pacing table.
@@ -160,8 +186,9 @@ impl Fetcher {
     pub async fn get(&self, req: &Request<'_>) -> Result<Fetched, String> {
         let mut url = req.url.trim().to_owned();
         let mut hops = 0u8;
+        let redirects = if req.trusted { 0 } else { req.redirects };
         loop {
-            let parsed = ssrf::check_url(&url)?;
+            let parsed = ssrf::parse_url(&url, !req.trusted)?;
             if let Some(gap) = req.pace {
                 self.pace(&parsed.host, gap).await;
             }
@@ -171,8 +198,8 @@ impl Fetcher {
             match answer {
                 Hop::Done(fetched) => return Ok(fetched),
                 Hop::Redirect(location) => {
-                    if hops >= req.redirects {
-                        return Err(if req.redirects == 0 {
+                    if hops >= redirects {
+                        return Err(if redirects == 0 {
                             "the server answered with a redirect".into()
                         } else {
                             "too many redirects".into()
@@ -213,7 +240,7 @@ impl Fetcher {
         req: &Request<'_>,
     ) -> Result<Hop, String> {
         let port = parsed.port.unwrap_or(if parsed.https { 443 } else { 80 });
-        let target = self.resolve(&parsed.host, port).await?;
+        let target = self.resolve(&parsed.host, port, req.trusted).await?;
         let tcp = TcpStream::connect(target)
             .await
             .map_err(|e| format!("cannot connect: {e}"))?;
@@ -225,15 +252,15 @@ impl Fetcher {
                 .connect(name, tcp)
                 .await
                 .map_err(|e| format!("TLS failed: {e}"))?;
-            exchange(stream, &request, req.max_bytes).await?
+            exchange(stream, &request, req).await?
         } else {
-            exchange(tcp, &request, req.max_bytes).await?
+            exchange(tcp, &request, req).await?
         };
         judge(url, raw, req)
     }
 
     /// The address to connect to: one the name resolves to, after every answer was checked.
-    async fn resolve(&self, host: &str, port: u16) -> Result<SocketAddr, String> {
+    async fn resolve(&self, host: &str, port: u16, trusted: bool) -> Result<SocketAddr, String> {
         if let Some(addr) = self.connect_to {
             return Ok(addr);
         }
@@ -242,7 +269,9 @@ impl Fetcher {
             .map_err(|e| format!("cannot resolve the host name: {e}"))?
             .collect();
         let ips: Vec<IpAddr> = addrs.iter().map(SocketAddr::ip).collect();
-        ssrf::all_public(&ips)?;
+        if !trusted {
+            ssrf::all_public(&ips)?;
+        }
         addrs
             .first()
             .copied()
@@ -364,8 +393,9 @@ pub(crate) fn tls_config() -> Arc<rustls::ClientConfig> {
 async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     mut stream: S,
     request: &str,
-    max: usize,
+    req: &Request<'_>,
 ) -> Result<Raw, String> {
+    let max = req.max_bytes;
     stream
         .write_all(request.as_bytes())
         .await
@@ -390,14 +420,26 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     };
     let head = String::from_utf8_lossy(&raw[..head_end]).into_owned();
     // Refuse early what the head already rules out, before reading a big body.
-    check_head(&head, max)?;
+    check_head(&head, if req.truncate { usize::MAX } else { max })?;
     let mut body = raw[head_end + 4..].to_vec();
     let status = status_of(&head);
     if (300..400).contains(&status) {
         return Ok(Raw { head, body });
     }
+    let deadline = Instant::now() + TRUNCATE_PATIENCE;
     while body.len() <= max {
-        let n = match stream.read(&mut buf).await {
+        if req.truncate && body.len() >= max {
+            break;
+        }
+        let read = if req.truncate {
+            match tokio::time::timeout_at(deadline, stream.read(&mut buf)).await {
+                Ok(r) => r,
+                Err(_) => break,
+            }
+        } else {
+            stream.read(&mut buf).await
+        };
+        let n = match read {
             Ok(0) => break,
             Ok(n) => n,
             // TLS peers that close without close_notify: what was read is judged by its bytes.
@@ -405,6 +447,9 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
             Err(e) => return Err(format!("cannot read the body: {e}")),
         };
         body.extend_from_slice(&buf[..n]);
+    }
+    if req.truncate {
+        body.truncate(max);
     }
     Ok(Raw { head, body })
 }
@@ -422,6 +467,17 @@ fn header<'h>(head: &'h str, name: &str) -> Option<&'h str> {
         let (k, v) = line.split_once(':')?;
         k.trim().eq_ignore_ascii_case(name).then(|| v.trim())
     })
+}
+
+/// The header lines of a response head as (lowercase name, value) pairs.
+fn header_list(head: &str) -> Vec<(String, String)> {
+    head.lines()
+        .skip(1)
+        .filter_map(|line| {
+            let (k, v) = line.split_once(':')?;
+            Some((k.trim().to_ascii_lowercase(), clip(v.trim(), 500)))
+        })
+        .collect()
 }
 
 /// What the head alone rules out: encodings, chunking, a declared size over the cap.
@@ -451,7 +507,7 @@ fn judge(url: &str, raw: Raw, req: &Request<'_>) -> Result<Hop, String> {
         let line = raw.head.lines().next().unwrap_or_default();
         return Err(format!("the server answered \"{}\"", clip(line, 80)));
     }
-    if raw.body.len() > req.max_bytes {
+    if raw.body.len() > req.max_bytes && !req.truncate {
         return Err("the answer is too big".into());
     }
     let kind = match req.images {
@@ -468,6 +524,7 @@ fn judge(url: &str, raw: Raw, req: &Request<'_>) -> Result<Hop, String> {
     Ok(Hop::Done(Fetched {
         url: url.to_owned(),
         kind,
+        headers: header_list(&raw.head),
         body: raw.body,
     }))
 }
@@ -670,6 +727,52 @@ mod tests {
             let req = Request::image(url, ALL, 10, Duration::from_secs(2));
             assert!(f.get(&req).await.is_err(), "{url}");
         }
+    }
+
+    fn probe_req(max: usize) -> Request<'static> {
+        Request {
+            truncate: true,
+            ..Request::json("https://s.example.com/live", max, Duration::from_secs(1))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_long_body_is_cut_when_truncating_and_refused_otherwise() {
+        for (truncate, ok) in [(true, true), (false, false)] {
+            let (client, mut server) = tokio::io::duplex(1 << 20);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 256];
+                let _ = server.read(&mut buf).await;
+                let head =
+                    "HTTP/1.0 200 OK\r\nContent-Type: audio/mpeg\r\nicy-name: Glass Wave\r\n\r\n";
+                let _ = server.write_all(head.as_bytes()).await;
+                let _ = server.write_all(&vec![7u8; 100_000]).await;
+            });
+            let req = Request {
+                truncate,
+                ..probe_req(1000)
+            };
+            let raw = exchange(client, "GET / HTTP/1.0\r\n\r\n", &req)
+                .await
+                .unwrap();
+            match judge("u", raw, &req) {
+                Ok(Hop::Done(f)) if ok => {
+                    assert_eq!(f.body.len(), 1000);
+                    assert_eq!(f.header("content-type"), Some("audio/mpeg"));
+                    assert_eq!(f.header("icy-name"), Some("Glass Wave"));
+                    assert_eq!(f.header("nothing"), None);
+                }
+                Err(e) if !ok => assert!(e.contains("too big"), "{e}"),
+                _ => panic!("truncate={truncate}"),
+            }
+        }
+    }
+
+    #[test]
+    fn the_local_network_rule_can_only_be_lifted_for_a_configured_address() {
+        assert!(ssrf::parse_url("http://127.0.0.1:8080/x", false).is_ok());
+        assert!(ssrf::parse_url("http://127.0.0.1:8080/x", true).is_err());
+        assert!(ssrf::parse_url("ftp://127.0.0.1/x", false).is_err());
     }
 
     #[tokio::test(start_paused = true)]

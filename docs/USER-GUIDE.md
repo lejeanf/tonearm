@@ -4,9 +4,9 @@ How Tonearm looks and works, tab by tab. Tonearm is built for a phone held in on
 desktop the same pages sit in a wider column.
 
 > **Live and sample.** Radio favourites, the now-playing bar, the full player, the
-> **Queue** page, the room controls (cuemix-web), the radio import, your library (artists,
-> albums, tracks, search and covers), your playlists, the cover finder, Updates and About work
-> with your real server. Everything else (stations in Discover, requests, devices, automations) is
+> **Queue** page, the room controls (cuemix-web), the radio directory (Discover) and import,
+> your library (artists, albums, tracks, search and covers), your playlists, the cover finder,
+> Updates and About work with your real server. Everything else (requests, devices, automations) is
 > still made-up sample data, marked by the orange **Preview** pill at the top. A thin strip
 > "Reconnecting to player" appears when
 > the server cannot reach MPD. See the [roadmap](ROADMAP.md).
@@ -42,16 +42,30 @@ announces (when it announces one) or its genre and country underneath.
 
 ![Discover stations](images/radios-discover.png)
 
-**Discover** searches a public station directory, with filters for genre, country and
-language. You can also paste a stream address into the search box: Tonearm recognises it,
-tells you if the station is already known, and otherwise shows what it found about the
-stream. Tap a station to play it, or **+** to add it to your favourites.
+**Discover** searches [radio-browser.info](https://www.radio-browser.info), a public station
+directory, by name. The chips narrow the search by genre, country and language; their lists
+are the directory's most used values, and a long list has its own search field. Without a
+search, Discover shows the most listened stations. Stations you already have show a tick
+instead of a **+**. If the directory cannot be reached, Discover says so and offers
+**Try again**.
+
+You can also paste a stream or playlist address (`.m3u`, `.pls`, `.xspf`) into the search
+box. Tonearm looks it up for you: if the directory knows the station you get its details,
+otherwise Tonearm opens the address once to read what the stream announces (name, genre,
+bitrate, codec). A playlist is followed to its first working stream. Pasting an address while
+you are on Favourites takes you to Discover. If the server asks for a paired device, open the
+pairing link on this device first.
+
+Only what you type in the search box and the filters you pick is sent to the directory, by
+your Tonearm server and not by your browser. Nothing about what you play is ever sent.
 
 ![Add a station](images/radios-add-sheet.png)
 
-The **+** opens a short form with the name, stream address and details filled in where
-possible. Use **Test stream** before saving. Addresses on your local network are refused,
-and a station whose stream you already have is refused with the name of the existing one.
+The **+** (or a tap on the result) opens a short form with everything that will be saved,
+filled in where possible and editable: name, stream address, logo address, homepage, genre,
+country, language, codec and bitrate. Addresses on your local network are refused, and a
+station whose stream you already have is refused with the name of the existing one. The logo
+is fetched by Tonearm itself, once, after you add the station.
 
 ### Importing your stations from myMPD
 

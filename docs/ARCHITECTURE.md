@@ -17,7 +17,7 @@ the public overview; the code is the reference.
    covers/     embedded art and folder images -> thumbnails; online finder -> cover.jpg
    net/        the one guarded outbound HTTP client (logos, cover sources, pasted addresses)
    playlists/  MPD stored playlists: the list pushed to clients, tracks on request, edits
-   radio/      favourites, radio-browser directory, logo proxy
+   radio/      favourites, radio-browser directory search, pasted-address resolver, logo proxy
    requests/   Lidarr: requests, import gate, approval-based upgrades
    room/       cuemix-web link: one WebSocket mirror plus short HTTP commands (no token)
    automation/ triggers -> conditions -> actions
@@ -214,6 +214,59 @@ a revision the page refetches on) and `cover_search` (candidates as they arrive)
   credentials, write-only toward clients (`GET /api/covers/keys` says only whether each is
   set), sent in headers where the service allows it and redacted from every error text.
 
+## Station directory
+
+Radios > Discover searches [radio-browser.info](https://www.radio-browser.info). The browser
+only talks to Tonearm; the server does the rest (`radio/directory.rs`, `radio/resolve.rs`,
+`web/radio_api.rs`).
+
+- **Search.** `GET /api/radio/search?q=&tag=&country=&language=&limit=` calls radio-browser's
+  `/json/stations/search` with `hidebroken=true`, `order=clickcount`, `reverse=true` and a
+  `limit` of at most 50 (30 by default). Tag, country (ISO code, or name) and language are
+  exact matches; with nothing typed it lists the most listened stations. Each station becomes
+  a compact `RadioHit` (`tonearm-proto`): name, stream address (`url_resolved`), homepage,
+  logo address (`favicon`), codec, bitrate, country, language, tags and the station id. A
+  station without a name or without a stream address that passes the outbound guard is left
+  out, as are homepage and logo addresses that fail it. The logo is not fetched for a result:
+  it only becomes a `logo` of the favourite when the station is added, and from then on the
+  logo proxy serves it.
+- **Filters.** `GET /api/radio/filters` lists the top 150 genres, 250 countries and 150
+  languages by station count (`/json/tags`, `/json/countries`, `/json/languages`). The chips
+  of the interface use them; a long list gets a search field.
+- **Servers and failover.** radio-browser runs on several servers. The list comes from
+  `https://all.api.radio-browser.info/json/servers` (the HTTPS twin of the
+  `all.api.radio-browser.info` DNS records the project documents; Tonearm has no DNS client
+  for SRV records), is kept for a day, and only names under `radio-browser.info` are accepted.
+  If it cannot be fetched, three well-known mirrors stand in for ten minutes. Each request
+  starts at a random server and moves on to the next (at most three attempts, 8 s each) when
+  one fails, answers with an error or sends something that is not the expected JSON. When
+  none answers, the API says so with a plain 502 and the page offers "Try again".
+  `[radio] directory_url` (or `TONEARM_RADIO_DIRECTORY_URL`) points Tonearm at a mirror of
+  your own instead; that one address may be on the local network.
+- **Cache.** Search answers are kept in memory for 10 minutes (256 queries, keyed by the
+  lowercased query, filters and limit), the filter lists and the server list for a day.
+  Failures are never cached.
+- **Privacy.** What goes out is the search text and the chosen filters, in one HTTPS request
+  per search, with the client name `Tonearm/<version> ( project address )` and nothing about
+  the user. Nothing about what is played is ever sent: Tonearm does not report plays to
+  radio-browser.
+- **Pasted addresses.** When `q` looks like an address (`tonearm_proto::looks_like_url`), the
+  server resolves it and answers with at most one station. It needs a paired device when the
+  admin token is on, because it makes the server contact a host the user named. Order: the
+  address passes the SSRF guard (http/https only, no local network, user names refused);
+  radio-browser's `/json/stations/byurl` is asked about it; otherwise the address is opened
+  once through the guarded client (redirects re-checked at every hop, 10 s, only the first
+  16 KB read). A stream (`audio/*`, Ogg, an HLS playlist, or any answer with `icy-*` headers)
+  is described by what it announces (`icy-name`, `icy-genre`, `icy-br`, `icy-url`) and its
+  content type. A playlist (`.m3u`, `.m3u8`, `.pls`, `.xspf`, recognised by type or content)
+  gives its first streams, up to three, each opened the same way; a playlist inside a
+  playlist, a web page or anything else is refused with a sentence the page shows. The
+  directory is asked about the playlist's stream too. Two such lookups run at a time.
+- **Adding.** The + on a result opens the confirmation sheet with everything that will be
+  stored (name, stream, logo address, homepage, tags, country, language, codec, bitrate,
+  description), editable; saving sends the usual `radio_add`, which the server validates
+  again.
+
 ## Deployment
 
 One binary, one hardened systemd unit, a config file and a state directory. The first
@@ -315,7 +368,8 @@ Summary; the policy is in [SECURITY.md](../SECURITY.md).
   sources, Lidarr, cuemix-web). Pasted URLs pass an SSRF guard (http(s), no local
   addresses unless allowlisted, redirects checked at each hop) before anything uses them.
   Cover sources and pasted cover addresses go through the same client (`net/`, see Cover
-  finder), as do station logos. Station logos (`radio/logo.rs`): the
+  finder), as do the radio directory and pasted station addresses (see Station directory),
+  and station logos. Station logos (`radio/logo.rs`): the
   name is resolved, every answer must be public, the connection goes to that address, there
   are no redirects, a 10 s limit and a 512 KB cap, and only PNG, JPEG, WebP and GIF pass,
   judged by their first bytes. They are cached in `<state>/radio-logos/` and served from
