@@ -13,7 +13,7 @@
   "libraryReadyMs": 600,
   "libraryReadyMsNote": "Repeat visit, CI profile: from navigation start until the browser copy of the scale library (3,000 albums) is parsed and in memory (mark ta:library). 360 ms measured at M2.",
   "maxCls": 0.01,
-  "wasmBrotliBytes": 530000,
-  "wasmBrotliBytesNote": "Temporary until the M3 lazy split: the design preview bundles every screen (337 KB measured + 15%), raised to 410 KB when the player, room and radio code landed (396 KB measured), and to 460 KB when the M2 library and the M7 cover finder landed together (446.7 KB measured + 3%), and to 477.1 KB with the updater page (463.2 KB measured + 3%), and to 482.0 KB with the M4 playlists and the radio directory (480.3 KB measured; +11.5 KB for playlists), and to 530 KB with the M9 automations editor (514.6 KB measured with M4 + 3%; +34 KB for automations). The M0 target 121532 (wasmBrotliBytesTarget) comes back once rarely used screens are lazy chunks (M3).",
+  "wasmBrotliBytes": 534000,
+  "wasmBrotliBytesNote": "Temporary until the M3 lazy split: the design preview bundles every screen (337 KB measured + 15%), raised to 410 KB when the player, room and radio code landed (396 KB measured), and to 460 KB when the M2 library and the M7 cover finder landed together (446.7 KB measured + 3%), and to 477.1 KB with the updater page (463.2 KB measured + 3%), and to 482.0 KB with the M4 playlists and the radio directory (480.3 KB measured; +11.5 KB for playlists), and to 486.0 KB with the compact Updates page (484.2 KB measured; +2.9 KB), and to 534 KB with the M9 automations editor (518.1 KB measured + 3%; +33.9 KB for automations). The M0 target 121532 (wasmBrotliBytesTarget) comes back once rarely used screens are lazy chunks (M3).",
   "wasmBrotliBytesTarget": 121532
 }
