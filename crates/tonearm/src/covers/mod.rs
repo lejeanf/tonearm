@@ -98,6 +98,8 @@ pub enum CoverError {
     Exists,
     Busy(String),
     Failed(String),
+    /// The music folder cannot be written: no album will take a cover.
+    ReadOnly,
 }
 
 impl std::fmt::Display for CoverError {
@@ -107,6 +109,7 @@ impl std::fmt::Display for CoverError {
                 f.write_str(s)
             }
             Self::Exists => f.write_str(&write::WriteError::Exists.to_string()),
+            Self::ReadOnly => f.write_str(&write::WriteError::ReadOnly.to_string()),
         }
     }
 }
@@ -117,6 +120,7 @@ impl From<write::WriteError> for CoverError {
     fn from(e: write::WriteError) -> Self {
         match e {
             write::WriteError::Exists => Self::Exists,
+            write::WriteError::ReadOnly => Self::ReadOnly,
             write::WriteError::Changed => Self::Busy(e.to_string()),
             write::WriteError::Outside | write::WriteError::NotAFile => {
                 Self::Invalid(e.to_string())
@@ -1330,6 +1334,14 @@ impl Covers {
                 // Approving a low-res album's suggestion is the confirmation to replace it.
                 let replace = s.album.state == CoverState::LowRes;
                 let result = me.save(&s.album.id, &s.candidate.id, replace).await;
+                if matches!(result, Err(CoverError::ReadOnly)) {
+                    failed += 1;
+                    me.publish(|st| {
+                        st.bulk.failed =
+                            vec![format!("{}: nothing was written", CoverError::ReadOnly)];
+                    });
+                    break;
+                }
                 let why = result
                     .err()
                     .map(|e| format!("{} – {}: {e}", s.album.artist, s.album.title));

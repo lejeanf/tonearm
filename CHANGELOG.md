@@ -22,7 +22,8 @@ means nothing has been released yet.
 - Covers › Albums is a compact list instead of a grid: **Ready to fix** shows the cover found
   for each album with its size and source, with **Fix** per row and **Fix all**; **Needs you**
   holds the albums with several different covers (choose side by side) or none found. The
-  same artwork found at two sources is offered once.
+  same artwork found at two sources is offered once. A read-only music folder is reported
+  as such, once, instead of a failure per album.
 - The library index keeps MusicBrainz artist ids (the saved index is rebuilt once after the
   update).
 

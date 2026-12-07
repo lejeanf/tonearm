@@ -40,6 +40,8 @@ pub enum WriteError {
     BadImage,
     /// Undo: the cover changed since it was written.
     Changed,
+    /// The music folder cannot be written (a read-only mount, or no permission).
+    ReadOnly,
     Io(String),
 }
 
@@ -52,6 +54,9 @@ impl std::fmt::Display for WriteError {
             Self::NotAFile => "cover.jpg in the album folder is not a plain file",
             Self::BadImage => "the cover is not a valid image",
             Self::Changed => "the cover was changed since: nothing was undone",
+            Self::ReadOnly => {
+                "the music folder is read-only on this server: Tonearm cannot write cover.jpg"
+            }
             Self::Io(e) => return write!(f, "the cover could not be written: {e}"),
         })
     }
@@ -60,7 +65,12 @@ impl std::fmt::Display for WriteError {
 impl std::error::Error for WriteError {}
 
 fn io(e: std::io::Error) -> WriteError {
-    WriteError::Io(e.kind().to_string())
+    match e.kind() {
+        std::io::ErrorKind::ReadOnlyFilesystem | std::io::ErrorKind::PermissionDenied => {
+            WriteError::ReadOnly
+        }
+        kind => WriteError::Io(kind.to_string()),
+    }
 }
 
 /// What a write did.
@@ -324,6 +334,25 @@ mod tests {
         );
         // An absolute folder under the root works too.
         write_cover(&root, &root.join("Artist/Album"), &jpeg(), true).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cannot_be_written_says_so() {
+        use std::os::unix::fs::PermissionsExt as _;
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let root = temp("readonly");
+        let album = root.join("Artist/Album");
+        std::fs::create_dir_all(&album).unwrap();
+        std::fs::set_permissions(&album, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let r = write_cover(&root, Path::new("Artist/Album"), &jpeg(), false);
+        std::fs::set_permissions(&album, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(r.unwrap_err(), WriteError::ReadOnly);
+        assert!(WriteError::ReadOnly.to_string().contains("read-only"));
+        assert!(files(&album).is_empty());
         std::fs::remove_dir_all(root).unwrap();
     }
 

@@ -59,6 +59,7 @@ fn error(e: CoverError) -> Response {
         CoverError::Exists => StatusCode::CONFLICT,
         CoverError::Busy(_) => StatusCode::TOO_MANY_REQUESTS,
         CoverError::Failed(_) => StatusCode::BAD_GATEWAY,
+        CoverError::ReadOnly => StatusCode::FORBIDDEN,
     };
     no_store((status, e.to_string()).into_response())
 }

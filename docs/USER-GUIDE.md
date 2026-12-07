@@ -183,7 +183,9 @@ Pick one with a tap or the arrow keys and tap **Use this cover**.
 
 **Find covers** searches one album after another, with a progress bar and **Stop**. Covers
 are written in the background ("Writing the covers: N left"); a cover that cannot be written
-is listed with the reason and stays in its list. On a large library the search takes hours
+is listed with the reason and stays in its list. If the music folder is read-only for
+Tonearm (a read-only mount, or no permission), the first cover says so ("the music folder is
+read-only on this server") and the rest are not tried. On a large library the search takes hours
 (one request a second per source): what it found is kept across restarts and updates, so you
 can review it over several days.
 

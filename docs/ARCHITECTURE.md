@@ -270,6 +270,9 @@ a revision the page refetches on) and `cover_search` (candidates as they arrive)
   kept in full, the others as thumbnails with their source address; a chosen other is
   downloaded and re-encoded again (paced like every image fetch) when it is written.
   Choosing a new cover for a low-res album is the confirmation to replace its `cover.jpg`. A
+  write refused by the file system (read-only, or permission denied) is `WriteError::ReadOnly`
+  (HTTP 403, "the music folder is read-only on this server"); an approval stops at the first
+  one instead of trying every album. A
   suggestion whose kept picture is gone at start is dropped, as are choices whose thumbnail
   is gone. The suggestions are saved to
   `<state>/cover-suggestions.json` (with those addresses) two seconds after they last changed
