@@ -208,9 +208,10 @@ pub fn App() -> impl IntoView {
         Route::RadiosDiscover => Route::Radios,
         r => r,
     });
-    // A new page starts at the top.
+    // A new page starts at the top. (Read, not `track()`: a memo is only computed, and so
+    // only follows its sources, when its value is read.)
     Effect::new(move |_| {
-        key.track();
+        key.get();
         if let Some(shell) = document().query_selector(".shell").ok().flatten() {
             shell.scroll_to_with_x_and_y(0.0, 0.0);
         }

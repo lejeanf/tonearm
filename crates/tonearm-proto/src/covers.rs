@@ -40,6 +40,10 @@ pub struct CoverAlbum {
     /// A MusicBrainz release id is known (step 1 of the search can run).
     #[serde(default)]
     pub has_mbid: bool,
+    /// The artist and album name the finder searches for when these differ from the
+    /// library's ("Live (Deluxe) CD1" is searched as "Live"; an empty artist: any artist).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search: Option<(String, String)>,
 }
 
 /// How many albums are in each state that needs attention.
@@ -170,6 +174,14 @@ pub struct BulkJob {
     pub not_found: u32,
     /// Covers written from this job.
     pub written: u32,
+    /// Approved suggestions still being written (approving runs in the background: hundreds
+    /// of covers on a network share take longer than a request may).
+    #[serde(default)]
+    pub writing: u32,
+    /// Why the last approved covers that could not be written were refused (a few, newest
+    /// last); their suggestions stay in the list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

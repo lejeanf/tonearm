@@ -43,7 +43,7 @@ use crate::engine::activity::NewEntry;
 use crate::net::Fetcher;
 use crate::secrets::{Secret, Secrets};
 
-/// Candidates kept on disk (the bulk job keeps one per album).
+/// Candidates kept on disk (the bulk job and the weekly re-check keep one per album).
 const MAX_CANDIDATES_DISK: usize = 4000;
 /// Candidates kept in memory when there is no state directory.
 const MAX_CANDIDATES_MEMORY: usize = 64;
@@ -60,6 +60,8 @@ const RECHECK_AFTER: Duration = Duration::from_secs(7 * 24 * 3600);
 /// How often the re-check looks for due albums, and how many it takes each time.
 const RECHECK_EVERY: Duration = Duration::from_secs(6 * 3600);
 const RECHECK_BATCH: usize = 50;
+/// Reasons kept for approved covers that could not be written.
+const MAX_FAILED_SHOWN: usize = 5;
 /// The names of the optional keys in the secrets.
 const KEY_FANART: &str = "covers_fanart_tv";
 const KEY_DISCOGS: &str = "covers_discogs";
@@ -67,6 +69,13 @@ const KEY_LASTFM: &str = "covers_lastfm";
 /// Longest key accepted.
 const MAX_KEY_LEN: usize = 200;
 pub const CANDIDATE_DIR: &str = "cover-candidates";
+/// The bulk job's suggestions waiting for review, in the state directory.
+pub const SUGGESTIONS_FILE: &str = "cover-suggestions.json";
+/// Suggestions are saved this long after they last changed (an approval of hundreds changes
+/// them hundreds of times).
+const SAVE_SUGGESTIONS_AFTER: Duration = Duration::from_secs(2);
+/// Largest suggestions file read back.
+const MAX_SUGGESTIONS_FILE: u64 = 16 * 1024 * 1024;
 pub const BACKUP_DIR: &str = "cover-backups";
 
 /// What can go wrong, for the HTTP layer to turn into a status code.
@@ -172,19 +181,78 @@ struct Candidates {
 }
 
 impl Candidates {
-    fn new(state_dir: Option<&Path>) -> Self {
+    /// The candidates of the saved suggestions are kept (their files stay); the other files
+    /// of a previous run are removed, nothing refers to them.
+    fn new(state_dir: Option<&Path>, saved: &[Suggestion]) -> Self {
         let dir = state_dir.map(|d| d.join(CANDIDATE_DIR));
+        let mut map = HashMap::new();
+        let mut order = VecDeque::new();
         if let Some(d) = &dir {
-            // Nothing refers to the files of a previous run.
-            let _ = std::fs::remove_dir_all(d);
             if let Err(e) = std::fs::create_dir_all(d) {
                 tracing::warn!(error = %e, "cannot create the cover candidate folder");
+            }
+            for s in saved {
+                let id = &s.candidate.id;
+                if valid_candidate_id(id) && d.join(format!("{id}.jpg")).is_file() {
+                    let kept = Kept {
+                        album: s.album.id.clone(),
+                        cand: s.candidate.clone(),
+                        bytes: None,
+                    };
+                    if map.insert(id.clone(), kept).is_none() {
+                        order.push_back(id.clone());
+                    }
+                }
+            }
+            for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+                let name = e.file_name();
+                let id = name
+                    .to_str()
+                    .and_then(|n| n.split('.').next())
+                    .unwrap_or("");
+                if !map.contains_key(id) {
+                    let _ = std::fs::remove_file(e.path());
+                }
             }
         }
         Self {
             dir,
-            kept: Mutex::new((HashMap::new(), VecDeque::new())),
+            kept: Mutex::new((map, order)),
         }
+    }
+
+    /// Drops every candidate of `album` but `keep` (the bulk job keeps only what it suggests:
+    /// a library of thousands of albums would otherwise fill the store). Blocking.
+    fn keep_only(&self, album: &str, keep: Option<&str>) {
+        let gone: Vec<String> = {
+            let mut guard = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+            let (map, order) = &mut *guard;
+            let gone: Vec<String> = map
+                .iter()
+                .filter(|(id, k)| k.album == album && Some(id.as_str()) != keep)
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in &gone {
+                map.remove(id);
+            }
+            order.retain(|id| !gone.contains(id));
+            gone
+        };
+        for id in gone {
+            for thumb in [false, true] {
+                if let Some(f) = self.file(&id, thumb) {
+                    let _ = std::fs::remove_file(f);
+                }
+            }
+        }
+    }
+
+    fn has(&self, id: &str) -> bool {
+        self.kept
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .0
+            .contains_key(id)
     }
 
     fn file(&self, id: &str, thumb: bool) -> Option<PathBuf> {
@@ -285,6 +353,8 @@ pub struct Covers {
     /// Decoding is CPU and memory heavy: one picture at a time.
     decoding: Semaphore,
     bulk_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    /// Approved suggestions are being written.
+    approving: AtomicBool,
     /// Serialises writes into the library.
     writing: tokio::sync::Mutex<()>,
 }
@@ -316,6 +386,22 @@ impl Covers {
                 }
             }
         });
+        // The suggestions to review are kept across restarts (a bulk job over a large library
+        // takes hours; the review may take days). Saved a moment after they change.
+        if let Some(file) = me.state_dir.as_ref().map(|d| d.join(SUGGESTIONS_FILE)) {
+            let mut rx = me.status.subscribe();
+            tokio::spawn(async move {
+                let mut saved = rx.borrow_and_update().bulk.suggestions.clone();
+                while rx.changed().await.is_ok() {
+                    tokio::time::sleep(SAVE_SUGGESTIONS_AFTER).await;
+                    let now = rx.borrow_and_update().bulk.suggestions.clone();
+                    if now != saved {
+                        save_suggestions(&file, &now).await;
+                        saved = now;
+                    }
+                }
+            });
+        }
         let weak = Arc::downgrade(&me);
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(10 * 60)).await;
@@ -331,11 +417,24 @@ impl Covers {
 
     /// Builds the finder without background work (tests).
     pub fn new(cfg: CoversConfig) -> Arc<Self> {
-        let (status, _) = watch::channel(CoverStatus::default());
+        let saved = load_suggestions(cfg.state_dir.as_deref());
+        let candidates = Candidates::new(cfg.state_dir.as_deref(), &saved);
+        // A suggestion whose picture is gone cannot be approved: dropped.
+        let saved: Vec<Suggestion> = saved
+            .into_iter()
+            .filter(|s| candidates.has(&s.candidate.id))
+            .collect();
+        let (status, _) = watch::channel(CoverStatus {
+            bulk: BulkJob {
+                suggestions: saved,
+                ..BulkJob::default()
+            },
+            ..CoverStatus::default()
+        });
         let (searches, _) = broadcast::channel(64);
         let me = Arc::new(Self {
             root: cfg.music_root,
-            candidates: Arc::new(Candidates::new(cfg.state_dir.as_deref())),
+            candidates: Arc::new(candidates),
             marks: store::MarkStore::open(cfg.state_dir.as_deref()),
             state_dir: cfg.state_dir,
             library: cfg.library,
@@ -352,6 +451,7 @@ impl Covers {
             running_searches: Arc::new(Semaphore::new(MAX_RUNNING_SEARCHES)),
             decoding: Semaphore::new(1),
             bulk_cancel: Mutex::new(None),
+            approving: AtomicBool::new(false),
             writing: tokio::sync::Mutex::new(()),
         });
         me.publish(|_| {});
@@ -393,6 +493,8 @@ impl Covers {
                 CoverFlag::Missing => None,
             },
             has_mbid: a.mb_release_id.as_deref().is_some_and(sources::is_mbid),
+            search: Some(sources::search_names(&a.artist, &a.title))
+                .filter(|(artist, album)| *artist != a.artist || *album != a.title),
         }
     }
 
@@ -545,9 +647,11 @@ impl Covers {
             .as_deref()
             .map(|m| m.trim().to_ascii_lowercase())
             .filter(|m| sources::is_mbid(m));
+        // Typed words are searched as typed; the library's names without "CD1", "[FLAC]"...
+        let (artist, album) = sources::search_names(&a.artist, &a.title);
         Query {
-            artist: pick(&req.artist, &a.artist),
-            album: pick(&req.album, &a.title),
+            artist: pick(&req.artist, &artist),
+            album: pick(&req.album, &album),
             // A release id typed in wins; edited words drop the tags' ids (the user is
             // searching for something else).
             mb_release_id: mbid.clone().or_else(|| {
@@ -865,6 +969,20 @@ impl Covers {
         Ok(cand)
     }
 
+    /// Keeps only `best` of the album's candidates (background jobs), and forgets its last
+    /// search, whose other candidates are gone.
+    async fn forget_others(&self, album: &str, best: Option<&Candidate>) {
+        let store = self.candidates.clone();
+        let (album_id, keep) = (album.to_owned(), best.map(|c| c.id.clone()));
+        let _ =
+            tokio::task::spawn_blocking(move || store.keep_only(&album_id, keep.as_deref())).await;
+        let mut guard = self.latest.lock().unwrap_or_else(|e| e.into_inner());
+        let (map, order) = &mut *guard;
+        if map.remove(album).is_some() {
+            order.retain(|a| a != album);
+        }
+    }
+
     /// The review thumbnail of a candidate.
     pub async fn thumb(&self, id: &str) -> Option<Vec<u8>> {
         if !valid_candidate_id(id) {
@@ -1033,7 +1151,12 @@ impl Covers {
         }
     }
 
-    async fn approve(&self, pick: impl Fn(&Suggestion) -> bool) -> Result<(), CoverError> {
+    /// Writes the chosen suggestions in the background, one after the other; the status
+    /// counts them down (`bulk.writing`) and keeps the reasons of those that fail.
+    async fn approve(
+        self: &Arc<Self>,
+        pick: impl Fn(&Suggestion) -> bool,
+    ) -> Result<(), CoverError> {
         let chosen: Vec<Suggestion> = self
             .status
             .borrow()
@@ -1043,25 +1166,61 @@ impl Covers {
             .filter(|s| pick(s))
             .cloned()
             .collect();
-        let mut written = 0u32;
-        let mut failed: Vec<String> = Vec::new();
-        for s in chosen {
-            // Approving a low-res album's suggestion is the confirmation to replace it.
-            let replace = s.album.state == CoverState::LowRes;
-            match self.save(&s.album.id, &s.candidate.id, replace).await {
-                Ok(_) => written += 1,
-                Err(e) => failed.push(format!("{} – {}: {e}", s.album.artist, s.album.title)),
+        if chosen.is_empty() {
+            return Ok(());
+        }
+        if self.approving.swap(true, Ordering::AcqRel) {
+            return Err(CoverError::Busy(
+                "covers are being written: wait until it is done".into(),
+            ));
+        }
+        let n = u32::try_from(chosen.len()).unwrap_or(u32::MAX);
+        self.publish(|st| {
+            st.bulk.writing = n;
+            st.bulk.failed.clear();
+        });
+        let me = self.clone();
+        tokio::spawn(async move {
+            let (mut written, mut failed) = (0u32, 0u32);
+            for s in chosen {
+                // Approving a low-res album's suggestion is the confirmation to replace it.
+                let replace = s.album.state == CoverState::LowRes;
+                let result = me.save(&s.album.id, &s.candidate.id, replace).await;
+                let why = result
+                    .err()
+                    .map(|e| format!("{} – {}: {e}", s.album.artist, s.album.title));
+                match &why {
+                    None => written += 1,
+                    Some(w) => {
+                        failed += 1;
+                        tracing::warn!(album = %s.album.id, why = %w, "approved cover not written");
+                    }
+                }
+                me.publish(|st| {
+                    st.bulk.writing = st.bulk.writing.saturating_sub(1);
+                    if why.is_none() {
+                        st.bulk.written += 1;
+                    }
+                    if let Some(w) = why {
+                        st.bulk.failed.push(w);
+                        let extra = st.bulk.failed.len().saturating_sub(MAX_FAILED_SHOWN);
+                        st.bulk.failed.drain(..extra);
+                    }
+                });
             }
-        }
-        self.publish(|st| st.bulk.written += written);
-        match failed.first() {
-            None => Ok(()),
-            Some(first) => Err(CoverError::Failed(format!(
-                "{} cover(s) written, {} not: {first}",
-                written,
-                failed.len()
-            ))),
-        }
+            me.approving.store(false, Ordering::Release);
+            me.publish(|st| st.bulk.writing = 0);
+            let (severity, text) = if failed == 0 {
+                (Severity::Info, format!("{written} approved covers written"))
+            } else {
+                (
+                    Severity::Warn,
+                    format!("{written} approved covers written, {failed} not (see Music › Covers)"),
+                )
+            };
+            me.log(severity, "cover.approved", &text).await;
+        });
+        Ok(())
     }
 
     async fn run_bulk(self: Arc<Self>, low_res: bool, cancel: Arc<AtomicBool>) {
@@ -1082,6 +1241,7 @@ impl Covers {
                 running: true,
                 total,
                 suggestions: std::mem::take(&mut s.bulk.suggestions),
+                writing: s.bulk.writing,
                 ..BulkJob::default()
             };
         });
@@ -1106,6 +1266,7 @@ impl Covers {
             let best = cands
                 .into_iter()
                 .find(|c| c.source_width.min(c.source_height) >= LOW_RES_PX.max(floor + 1));
+            self.forget_others(&a.id, best.as_ref()).await;
             let view = self.view(&a, &self.marks.get());
             match best {
                 Some(candidate) => self.publish(|s| {
@@ -1119,6 +1280,8 @@ impl Covers {
                 None => {
                     if a.cover == CoverFlag::Missing {
                         self.marks.set_wanted(&a.id, now_ms());
+                        // Searched just now: the weekly re-check counts from here.
+                        self.marks.checked(&a.id, now_ms());
                     }
                     self.publish(|s| {
                         s.bulk.done += 1;
@@ -1159,30 +1322,45 @@ impl Covers {
             return;
         }
         let now = now_ms();
-        let due: Vec<String> = self
+        let mut due: Vec<(String, u64)> = self
             .marks
             .get()
             .wanted
             .iter()
             .filter(|(_, w)| now.saturating_sub(w.checked_ms) >= RECHECK_AFTER.as_millis() as u64)
-            .map(|(id, _)| id.clone())
-            .take(RECHECK_BATCH)
+            .map(|(id, w)| (id.clone(), w.checked_ms))
             .collect();
+        // The longest waiting first.
+        due.sort_by_key(|(_, checked)| *checked);
+        let ready = self.library.ready();
+        let mut searched = 0usize;
         let mut found = 0;
-        for id in &due {
+        for (id, _) in &due {
+            if searched >= RECHECK_BATCH {
+                break;
+            }
             let Some(a) = self.library.album(id) else {
+                // Gone from the library (once it is read): nothing to look for any more.
+                if ready {
+                    self.marks.clear(id);
+                }
                 continue;
             };
             if !a.cover.needs_cover() {
+                // It got a cover some other way: off the Wanted list. (Left there, it would
+                // stay due and take a place in every batch.)
+                self.marks.clear(id);
                 continue;
             }
+            searched += 1;
             let q = Self::query_of(&a, &SearchRequest::default());
             let (cands, _) = self.find(&a.id, &q, 0, |_, _| {}).await;
             self.marks.checked(id, now_ms());
-            if let Some(candidate) = cands
+            let best = cands
                 .into_iter()
-                .find(|c| c.source_width.min(c.source_height) >= LOW_RES_PX)
-            {
+                .find(|c| c.source_width.min(c.source_height) >= LOW_RES_PX);
+            self.forget_others(&a.id, best.as_ref()).await;
+            if let Some(candidate) = best {
                 found += 1;
                 let view = self.view(&a, &self.marks.get());
                 self.publish(|s| {
@@ -1194,17 +1372,60 @@ impl Covers {
                 });
             }
         }
-        if !due.is_empty() {
+        if due.is_empty() {
+            return;
+        }
+        self.publish(|_| {});
+        if searched > 0 {
             self.log(
                 Severity::Info,
                 "cover.recheck",
-                &format!(
-                    "Weekly cover re-check: {} wanted albums, {found} found",
-                    due.len()
-                ),
+                &format!("Weekly cover re-check: {searched} wanted albums, {found} found"),
             )
             .await;
         }
+    }
+}
+
+/// The suggestions saved by a previous run (none when there are none or they cannot be read).
+fn load_suggestions(state_dir: Option<&Path>) -> Vec<Suggestion> {
+    let Some(file) = state_dir.map(|d| d.join(SUGGESTIONS_FILE)) else {
+        return Vec::new();
+    };
+    let Ok(meta) = std::fs::metadata(&file) else {
+        return Vec::new();
+    };
+    if meta.len() > MAX_SUGGESTIONS_FILE {
+        tracing::warn!("cover-suggestions.json is too large: ignored");
+        return Vec::new();
+    }
+    let parsed = std::fs::read(&file)
+        .map_err(|e| e.to_string())
+        .and_then(|b| serde_json::from_slice::<Vec<Suggestion>>(&b).map_err(|e| e.to_string()));
+    match parsed {
+        Ok(v) => v
+            .into_iter()
+            .filter(|s| valid_album_id(&s.album.id) && valid_candidate_id(&s.candidate.id))
+            .collect(),
+        Err(e) => {
+            tracing::warn!(error = %e, "cannot read cover-suggestions.json");
+            Vec::new()
+        }
+    }
+}
+
+async fn save_suggestions(file: &Path, suggestions: &[Suggestion]) {
+    let json = match serde_json::to_vec(suggestions) {
+        Ok(j) => j,
+        Err(_) => return,
+    };
+    let file = file.to_path_buf();
+    let result = tokio::task::spawn_blocking(move || {
+        crate::secrets::write_private(&file, &json).map_err(|e| e.to_string())
+    })
+    .await;
+    if !matches!(result, Ok(Ok(()))) {
+        tracing::warn!("cannot save cover-suggestions.json");
     }
 }
 
@@ -1288,6 +1509,141 @@ mod tests {
             "Discovery"
         ));
         assert!(!label_names("", "Discovery"));
+    }
+
+    /// A library that only answers from a list.
+    struct Listed(Vec<AlbumInfo>);
+
+    impl AlbumSource for Listed {
+        fn album(&self, id: &str) -> Option<AlbumInfo> {
+            self.0.iter().find(|a| a.id == id).cloned()
+        }
+        fn albums_missing_covers(&self) -> Vec<AlbumInfo> {
+            self.0
+                .iter()
+                .filter(|a| a.cover.needs_cover())
+                .cloned()
+                .collect()
+        }
+        fn cover_changed(&self, _: &str) {}
+    }
+
+    fn listed(id: &str, cover: CoverFlag) -> AlbumInfo {
+        AlbumInfo {
+            id: id.into(),
+            artist: "Artist".into(),
+            title: format!("Album {id}"),
+            dir: PathBuf::from(id),
+            mb_release_id: None,
+            mb_release_group_id: None,
+            cover,
+        }
+    }
+
+    #[tokio::test]
+    async fn the_weekly_recheck_drops_albums_that_got_a_cover_and_reaches_the_others() {
+        // More Wanted albums that got a cover some other way than one batch holds, one that
+        // left the library, and one still missing: all due.
+        let mut albums: Vec<AlbumInfo> = (0..RECHECK_BATCH + 10)
+            .map(|i| listed(&format!("c{i}"), CoverFlag::Present { px: 600 }))
+            .collect();
+        albums.push(listed("missing", CoverFlag::Missing));
+        let ids: Vec<String> = albums.iter().map(|a| a.id.clone()).collect();
+        let covers = Covers::new(CoversConfig {
+            music_root: std::env::temp_dir(),
+            state_dir: None,
+            library: Arc::new(Listed(albums)),
+            http: Fetcher::new(None),
+            urls: SourceUrls::default(),
+            online: false,
+            secrets: None,
+            activity: None,
+        });
+        for id in ids.iter().map(String::as_str).chain(["gone"]) {
+            covers.marks.set_wanted(id, 0);
+        }
+        covers.recheck_wanted().await;
+        let marks = covers.marks.get();
+        let left: Vec<&String> = marks.wanted.keys().collect();
+        assert_eq!(left, ["missing"]);
+        assert!(marks.wanted["missing"].checked_ms > 0, "it was searched");
+    }
+
+    #[test]
+    fn the_overview_gives_the_names_searched_for_when_they_differ() {
+        let mut folder = listed("f", CoverFlag::Missing);
+        folder.artist = "Unknown artist".into();
+        folder.title = "Nicolas Jaar - Space Is Only Noise (2011) [FLAC]".into();
+        let covers = Covers::new(CoversConfig {
+            music_root: std::env::temp_dir(),
+            state_dir: None,
+            library: Arc::new(Listed(vec![listed("a", CoverFlag::Missing), folder])),
+            http: Fetcher::new(None),
+            urls: SourceUrls::default(),
+            online: false,
+            secrets: None,
+            activity: None,
+        });
+        let albums = covers.overview().albums;
+        let search = |id: &str| albums.iter().find(|a| a.id == id).unwrap().search.clone();
+        assert_eq!(search("a"), None);
+        assert_eq!(
+            search("f"),
+            Some(("Nicolas Jaar".to_owned(), "Space Is Only Noise".to_owned()))
+        );
+    }
+
+    #[tokio::test]
+    async fn suggestions_and_their_pictures_survive_a_restart() {
+        let dir = std::env::temp_dir().join(format!("tonearm-sugg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cfg = || CoversConfig {
+            music_root: std::env::temp_dir(),
+            state_dir: Some(dir.clone()),
+            library: Arc::new(Listed(vec![listed("a", CoverFlag::Missing)])),
+            http: Fetcher::new(None),
+            urls: SourceUrls::default(),
+            online: false,
+            secrets: None,
+            activity: None,
+        };
+        let png = crate::library::art::test_png(600, [10, 20, 30]);
+        let c = Covers::new(cfg());
+        let kept = |id: &str| {
+            let (c, png) = (c.clone(), png.clone());
+            let id = id.to_owned();
+            async move { c.keep("a", id, sources::DEEZER, false, "", png, None).await }
+        };
+        let best = kept("0123456789abcdef").await.expect("kept");
+        let other = kept("fedcba9876543210").await.expect("kept");
+        // The bulk job keeps only what it suggests.
+        c.forget_others("a", Some(&best)).await;
+        assert!(c.candidates.has(&best.id) && !c.candidates.has(&other.id));
+        let album = c.album("a").expect("album");
+        save_suggestions(
+            &dir.join(SUGGESTIONS_FILE),
+            &[Suggestion {
+                album,
+                candidate: best.clone(),
+            }],
+        )
+        .await;
+        drop(c);
+
+        let again = Covers::new(cfg());
+        let restored = again.subscribe_status().borrow().bulk.suggestions.clone();
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].candidate.id, best.id);
+        assert!(
+            again.thumb(&best.id).await.is_some(),
+            "its picture is still there"
+        );
+        assert!(
+            !dir.join(CANDIDATE_DIR)
+                .join(format!("{}.jpg", other.id))
+                .exists()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
