@@ -82,6 +82,7 @@ fn go_back(parent: Route) {
 
 /// Header text: data pages are named after what they show.
 fn page_title(store: Store, r: Route) -> String {
+    let auto = expect_context::<Conn>().auto;
     let cat = library::lib().catalog.get();
     match r {
         Route::Artist(id) => cat
@@ -99,12 +100,13 @@ fn page_title(store: Store, r: Route) -> String {
             .map_or("Album", |a| a.title.as_str())
             .to_owned(),
         Route::Playlist(id) => store.playlist(id).map_or("Playlist".to_owned(), |p| p.name),
-        Route::Device(id) => store
+        Route::Device(id) => auto
             .devices
             .with(|v| v.iter().find(|d| d.id == id).map(|d| d.name.clone()))
             .unwrap_or_else(|| "Device".to_owned()),
-        Route::Automation(id) => store
-            .automations
+        Route::Automation(0) => "New automation".to_owned(),
+        Route::Automation(id) => auto
+            .rules
             .with(|v| v.iter().find(|a| a.id == id).map(|a| a.name.clone()))
             .unwrap_or_else(|| "Automation".to_owned()),
         r => r.label().to_owned(),
@@ -416,10 +418,17 @@ fn shows_sample(r: Route) -> bool {
         | Route::Artists
         | Route::Artist(_)
         | Route::Album(_)
-        | Route::Covers => false,
+        | Route::Covers
+        | Route::Device(_)
+        | Route::Automation(_) => false,
         Route::Section(s) => !matches!(
             s,
-            Section::RoomAudio | Section::Radios | Section::Updates | Section::About
+            Section::RoomAudio
+                | Section::Radios
+                | Section::Updates
+                | Section::About
+                | Section::Devices
+                | Section::Automations
         ),
         _ => true,
     }

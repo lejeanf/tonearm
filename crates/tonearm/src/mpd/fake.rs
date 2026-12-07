@@ -310,6 +310,15 @@ impl Model {
             .map_or(0, |s| s.duration_ms)
     }
 
+    /// The stored playlist named by the first argument.
+    fn stored(&self, name: Option<&String>) -> Result<usize, Failure> {
+        let n = name.ok_or((2, "Name expected".to_owned()))?;
+        self.playlists
+            .iter()
+            .position(|(p, _)| p == n)
+            .ok_or((50, "No such playlist".to_owned()))
+    }
+
     fn bump(&mut self) -> u32 {
         self.version += 1;
         self.version
@@ -583,6 +592,12 @@ impl FakeMpd {
 
     pub fn saved_playlists(&self) -> Vec<(String, Vec<String>)> {
         self.lock().playlists.clone()
+    }
+
+    /// Start with these stored playlists (as files copied into MPD's playlist folder would).
+    pub fn with_playlists(self, lists: Vec<(String, Vec<String>)>) -> Self {
+        self.lock().playlists = lists;
+        self
     }
 
     /// Make playback report an error (as when the sound card cannot be opened).
@@ -1203,6 +1218,80 @@ impl FakeMpd {
             "crossfade" => {
                 m.xfade = u32::try_from(num(0)?).map_err(|_| (2, "too large".to_owned()))?;
                 events.push("options");
+            }
+            "listplaylists" => {
+                for (n, _) in &m.playlists {
+                    let _ = writeln!(out, "playlist: {n}");
+                    let _ = writeln!(out, "Last-Modified: 2026-01-01T00:00:00Z");
+                }
+            }
+            "listplaylist" | "playlistlength" => {
+                let i = m.stored(args.first())?;
+                let uris = m.playlists[i].1.clone();
+                if name == "listplaylist" {
+                    for u in &uris {
+                        let _ = writeln!(out, "file: {u}");
+                    }
+                } else {
+                    let secs: u32 = uris
+                        .iter()
+                        .filter_map(|u| m.library.iter().find(|s| s.uri == *u))
+                        .map(|s| s.duration_ms / 1000)
+                        .sum();
+                    let _ = writeln!(out, "songs: {}", uris.len());
+                    let _ = writeln!(out, "playtime: {secs}");
+                }
+            }
+            "load" => {
+                let i = m.stored(args.first())?;
+                let uris = m.playlists[i].1.clone();
+                let (from, to) = match args.get(1) {
+                    Some(r) => parse_range(r, uris.len())?,
+                    None => (0, uris.len()),
+                };
+                let at: Option<usize> = match args.get(2).map(String::as_str) {
+                    Some(p) if p.starts_with('+') => {
+                        let cur = m.current.ok_or((2, "No current song".to_owned()))?;
+                        let n: usize = p[1..]
+                            .parse()
+                            .map_err(|_| (2, "Integer expected".to_owned()))?;
+                        Some(cur + 1 + n)
+                    }
+                    Some(_) => Some(num(2)?),
+                    None => None,
+                };
+                for (k, u) in uris[from..to.min(uris.len())].iter().enumerate() {
+                    let song = match m.library.iter().position(|s| s.uri == *u) {
+                        Some(j) => j,
+                        None if u.contains("://") => {
+                            m.library.push(FakeSong::new(u, "", "", "", 0));
+                            m.library.len() - 1
+                        }
+                        // MPD skips what it cannot find.
+                        None => continue,
+                    };
+                    m.add(song, at.map(|a| a + k));
+                }
+                events.push("playlist");
+            }
+            "shuffle" => {
+                let n = m.queue.len();
+                if n > 1 {
+                    let mut order: Vec<usize> = (0..n).collect();
+                    crate::library::play::shuffle(&mut order, u64::from(m.version) + 1);
+                    let old = std::mem::take(&mut m.queue);
+                    let mut slots: Vec<Option<Entry>> = old.into_iter().map(Some).collect();
+                    let cur_id = m.current.and_then(|c| slots[c].as_ref().map(|e| e.id));
+                    let v = m.bump();
+                    for j in order {
+                        if let Some(mut e) = slots[j].take() {
+                            e.version = v;
+                            m.queue.push(e);
+                        }
+                    }
+                    m.current = cur_id.and_then(|id| m.queue.iter().position(|e| e.id == id));
+                }
+                events.push("playlist");
             }
             "save" => {
                 let n = args.first().ok_or((2, "Name expected".to_owned()))?.clone();

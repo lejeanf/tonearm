@@ -4,9 +4,9 @@ How Tonearm looks and works, tab by tab. Tonearm is built for a phone held in on
 desktop the same pages sit in a wider column.
 
 > **Live and sample.** Radio favourites, the now-playing bar, the full player, the
-> **Queue** page, the room controls (cuemix-web), the radio directory (Discover) and import, your library (artists,
-> albums, tracks, search and covers), the cover finder, Updates and About work with your real
-> server. Everything else (playlists, requests, devices, automations) is
+> **Queue** page, the room controls (cuemix-web), the radio directory (Discover) and import, your
+> library (artists, albums, tracks, search and covers), the cover finder, devices, automations,
+> Updates and About work with your real server. Everything else (playlists, requests) is
 > still made-up sample data, marked by the orange **Preview** pill at the top. A thin strip
 > "Reconnecting to player" appears when
 > the server cannot reach MPD. See the [roadmap](ROADMAP.md).
@@ -253,7 +253,13 @@ Security and About. A few worth knowing:
   only a small one (under 500 px). The library is also read again by itself whenever MPD's
   database changes.
 - **Radios**: import your favourites from myMPD (or from `.m3u` / `.pls` playlists) once.
-- **Devices**: your Shelly smart plugs, with a live power reading each.
+- **Devices**: your Shelly plugs (Gen2 or newer), with a live power reading each. **Add
+  device** asks for the plug's address on your network (the one the Shelly app shows), the
+  channel (a 2PM has two) and its password if you turned its login on, then **Test** reads it
+  once before you name it. A device page shows the power of the last 5 minutes, lets you
+  rename it, change its password or remove it (not while an automation uses it). Only
+  addresses on your local network are accepted. The password is kept on the server and never
+  shown again.
 
 - **Updates** shows the version that is running and keeps Tonearm up to date. **Check for
   updates automatically** (every 6 h, 12 h, day or week) looks for new releases; **Install
@@ -268,10 +274,27 @@ Security and About. A few worth knowing:
 ![Automations](images/automation-editor.png)
 
 - **Automations** are simple "when this, do that" rules, shown in plain English at the top
-  of each rule. A rule has a trigger (a time, or a Shelly plug drawing more than some power
-  for a while), optional conditions (hours, days, at most once a day) and a list of steps in
-  order: turn monitors on, play a playlist, fade out, stop. **Test now (dry run)** shows what
-  would happen without doing it. Switch a rule off with the toggle on the list.
+  of each rule. A rule has one trigger, optional conditions and a list of steps in order.
+  - **Triggers:** a plug drawing more (or less) than some power for some seconds, a plug
+    switching on or off, a time of day, playback starting or stopping. For a power trigger,
+    **Learn** watches the plug for 30 s while you switch the machine on and suggests a
+    threshold.
+  - **Conditions:** between two times, on weekdays or weekends, at most once a day, nothing
+    playing, monitors off.
+  - **Steps:** monitors or headphones on or off (on fades back to their last level), set the
+    monitor level, play a playlist (optionally shuffled), play a radio favourite, pause,
+    stop, wait.
+  - **New automation** starts from a template. **Coffee → morning music**: when the coffee
+    machine draws more than 300 W for 3 s, between 07:30 and 12:00, if nothing is playing and
+    at most once a day, the monitors come on and "Morning" plays shuffled.
+  - **Test now (dry run)** checks the rule as edited against the situation now: what the
+    trigger reads, which conditions pass and why the others fail, and the steps, flagging
+    one that would fail (no playlist by that name, room not reachable). It changes nothing.
+  - Each card says when the rule last fired and what came of it ("ran", or "skipped" with the
+    reason). Every run and every skip is also in the **Activity log**. Times are the
+    server's local time; the page shows its time zone.
+  - A plug that stays busy (a coffee machine reheating) does not fire again until it has been
+    clearly idle for 30 s.
 
 ## On a desktop
 
