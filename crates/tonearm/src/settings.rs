@@ -25,11 +25,13 @@ pub type Values = BTreeMap<String, String>;
 pub use tonearm_proto::validate::cuemix_url_syntax as validate_cuemix_url;
 
 /// Every key the server knows and its built-in default, so a snapshot always lists them all.
-const KNOWN: [(&str, &str); 8] = [
+const KNOWN: [(&str, &str); 10] = [
     (setting::LIDARR_URL, ""),
     (setting::LIDARR_ROOT_FOLDER, ""),
     (setting::LIDARR_QUALITY_PROFILE, ""),
     (setting::LIDARR_METADATA_PROFILE, ""),
+    (setting::DISCOVER_SIMILAR, "on"),
+    (setting::DISCOVER_RELATED, "on"),
     (setting::ROOM_CUEMIX_URL, ""),
     (setting::UPDATE_CHECK, "on"),
     (setting::UPDATE_INTERVAL_H, "24"),
@@ -60,7 +62,10 @@ pub fn validate(key: &str, value: &str, allow_local: bool) -> Result<String, Str
         setting::ROOM_CUEMIX_URL => {
             tonearm_proto::validate::cuemix_url(value).map_err(str::to_owned)
         }
-        setting::UPDATE_CHECK | setting::UPDATE_AUTO_INSTALL => on_off(value),
+        setting::UPDATE_CHECK
+        | setting::UPDATE_AUTO_INSTALL
+        | setting::DISCOVER_SIMILAR
+        | setting::DISCOVER_RELATED => on_off(value),
         setting::UPDATE_INTERVAL_H if setting::UPDATE_INTERVALS.contains(&value) => {
             Ok(value.to_owned())
         }
@@ -218,6 +223,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn both_suggestion_sources_are_on_by_default_and_can_be_switched_off() {
+        let s = Settings::in_memory(Values::new());
+        assert_eq!(s.get(setting::DISCOVER_SIMILAR), "on");
+        assert_eq!(s.get(setting::DISCOVER_RELATED), "on");
+        s.set(setting::DISCOVER_RELATED, "off").unwrap();
+        assert_eq!(s.get(setting::DISCOVER_RELATED), "off");
+        assert!(s.set(setting::DISCOVER_RELATED, "maybe").is_err());
     }
 
     #[test]

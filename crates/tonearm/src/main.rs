@@ -311,6 +311,7 @@ async fn main() -> Result<()> {
     web_cfg.playlists = Some(playlists);
     // The optional cover-source keys are saved from the interface into secrets.json.
     web_cfg.secrets = Some(std::sync::Arc::new(std::sync::Mutex::new(secrets)));
+    web_cfg.fetcher = Some(tonearm::net::Fetcher::new(None));
     server::serve(listener, web_cfg, assets::embedded(), async {
         termination().await;
         tracing::info!("shutdown requested");

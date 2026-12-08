@@ -42,8 +42,17 @@ pub struct RequestItem {
     /// Imported, and the library index already lists the album.
     #[serde(default)]
     pub in_library: bool,
+    /// Unix time (ms) of Lidarr's last search for the album, while `Requested`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_search_ms: Option<u64>,
     /// Unix time (ms) of the request.
     pub at_ms: u64,
+    /// Unix time (ms) the import was seen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_ms: Option<u64>,
+    /// Unix time (ms) the user removed it from the list; it is only kept as history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed_ms: Option<u64>,
 }
 
 /// Sent after `Welcome` and on every change.
@@ -85,8 +94,11 @@ pub enum Problem {
     Unreachable { address: String },
     /// The connection was made, but Lidarr did not answer in time (a long search).
     Slow,
-    /// Lidarr answered and refused the API key (401 or 403).
+    /// Lidarr answered 401: it refused the API key.
     Unauthorized,
+    /// The address answered with a refusal that is not Lidarr's (403, as a reverse proxy
+    /// that does not let this server in does).
+    Refused { status: u16 },
     /// Something answered, but it is not Lidarr's API v1.
     NotLidarr,
     /// Anything else, already worded.
@@ -100,13 +112,14 @@ impl Problem {
             Self::Unreachable { address } => format!(
                 "Tonearm can't reach Lidarr at {address}. A firewall may be blocking the connection, or the address or port is wrong (Lidarr's default port is 8686)."
             ),
-            Self::Slow => {
-                "Lidarr took too long to answer. Try again; long searches can be slow.".to_owned()
-            }
+            Self::Slow => "Lidarr took too long to answer: it was still asking MusicBrainz. Try again in a moment; once Lidarr has looked something up, it answers quickly.".to_owned(),
             Self::Unauthorized => {
                 "Lidarr refused the API key: copy it again from Lidarr, Settings, General"
                     .to_owned()
             }
+            Self::Refused { status } => format!(
+                "Lidarr's address refused this server ({status}). A proxy in front of Lidarr may be blocking it: use Lidarr's own address on your network, such as http://192.0.2.20:8686"
+            ),
             Self::NotLidarr => {
                 "That answer is not from Lidarr: check the address and its URL base".to_owned()
             }
@@ -185,6 +198,9 @@ pub struct AlbumHit {
     #[serde(default)]
     pub tracks: u32,
     pub presence: Presence,
+    /// Lidarr knows a picture for it (`GET /api/lidarr/cover/{id}`).
+    #[serde(default)]
+    pub cover: bool,
 }
 
 /// `GET /api/lidarr/search?q=`
@@ -192,6 +208,52 @@ pub struct AlbumHit {
 pub struct SearchResults {
     pub artists: Vec<ArtistHit>,
     pub albums: Vec<AlbumHit>,
+}
+
+/// An artist found on MusicBrainz (a project of a search hit, an artist of a label), and
+/// whether the user has it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkedArtist {
+    /// MusicBrainz artist id.
+    pub id: String,
+    pub name: String,
+    /// What it is to the artist searched for ("Band", "Alias", "Project"), or on a label how
+    /// many of the label's releases it is on ("12 releases").
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+    pub in_library: bool,
+    pub in_lidarr: bool,
+}
+
+/// `GET /api/lidarr/projects/{id}`: the bands, duos and aliases of an artist (MusicBrainz).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Projects {
+    pub projects: Vec<LinkedArtist>,
+}
+
+/// A record label found by name (MusicBrainz).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LabelHit {
+    /// MusicBrainz label id.
+    pub id: String,
+    pub name: String,
+    /// Type, country and disambiguation, as MusicBrainz gives them.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+}
+
+/// `GET /api/lidarr/labels?q=`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct LabelResults {
+    pub labels: Vec<LabelHit>,
+}
+
+/// `GET /api/lidarr/label/{id}`: a label and the artists of its releases, most releases first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LabelDetail {
+    pub id: String,
+    pub name: String,
+    pub artists: Vec<LinkedArtist>,
 }
 
 /// `GET /api/lidarr/artist/{id}` and its `POST …/add`: an artist and its releases. While the
@@ -227,6 +289,69 @@ pub enum RequestBody {
 #[serde(deny_unknown_fields)]
 pub struct FollowRequest {
     pub id: String,
+}
+
+/// A release by an artist of the library that the library does not have yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewRelease {
+    /// MusicBrainz release group id.
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    /// MusicBrainz artist id.
+    pub artist_id: String,
+    /// `YYYY-MM-DD`.
+    pub date: String,
+    /// The date is still ahead.
+    pub upcoming: bool,
+    pub kind: ReleaseKind,
+    pub cover: bool,
+}
+
+/// How many library artists Lidarr already has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct LibraryArtists {
+    pub total: u32,
+    pub in_lidarr: u32,
+}
+
+/// An artist the listener may like: related on MusicBrainz, similar on ListenBrainz, or both.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Suggestion {
+    /// MusicBrainz artist id.
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub comment: String,
+    /// Why it is suggested, most telling first: "Shares a member with Can (Holger Czukay)",
+    /// "Similar to Can, Neu!".
+    pub reasons: Vec<String>,
+}
+
+/// The background job that adds library artists to Lidarr (unmonitored).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AddJob {
+    /// A job ran or is running (the numbers below are its).
+    pub started: bool,
+    pub running: bool,
+    pub total: u32,
+    pub done: u32,
+    pub added: u32,
+    pub already: u32,
+    /// Names Lidarr's lookup did not match exactly.
+    pub not_matched: Vec<String>,
+    /// Why it stopped early (Lidarr unreachable, ...), in words.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub error: String,
+}
+
+/// `GET /api/lidarr/discover`
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DiscoverData {
+    pub releases: Vec<NewRelease>,
+    pub artists: LibraryArtists,
+    pub similar: Vec<Suggestion>,
+    pub job: AddJob,
 }
 
 /// A MusicBrainz id as the server accepts it from a client: 36 characters, hex and dashes.
@@ -274,6 +399,12 @@ mod tests {
         assert!(words.contains("firewall") && words.contains("8686"));
         assert!(Problem::Unauthorized.words().contains("API key"));
         assert!(Problem::Slow.words().contains("took too long"));
+        let refused = Problem::Refused { status: 403 }.words();
+        assert!(
+            refused.contains("(403)") && refused.contains("proxy"),
+            "{refused}"
+        );
+        assert!(!refused.contains("API key"));
         assert!(!Problem::Slow.words().contains("can't reach"));
         assert!(!Problem::Unauthorized.words().contains("can't reach"));
         assert!(!Problem::NotLidarr.words().contains("can't reach"));

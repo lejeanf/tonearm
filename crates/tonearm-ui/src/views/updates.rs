@@ -78,7 +78,7 @@ fn bound_interval(conn: Conn) -> RwSignal<usize> {
 }
 
 /// "Just now", "5 min ago", "3 h ago", "2 days ago".
-fn ago(unix_s: u64) -> String {
+pub(super) fn ago(unix_s: u64) -> String {
     let now = (js_sys::Date::now() / 1000.0) as u64;
     let s = now.saturating_sub(unix_s);
     let (n, unit) = match s {

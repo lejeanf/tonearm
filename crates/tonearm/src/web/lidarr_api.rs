@@ -19,6 +19,9 @@ use super::library_api::query_param;
 use super::server::AppState;
 use crate::lidarr::LidarrError;
 
+/// Largest request body on these routes.
+pub(super) const MAX_BODY: usize = 16 * 1024;
+
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/lidarr", get(state))
@@ -28,10 +31,16 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/api/lidarr/search", get(search))
         .route("/api/lidarr/artist/{id}", get(artist))
         .route("/api/lidarr/artist/{id}/add", post(add_artist))
+        .route("/api/lidarr/projects/{id}", get(projects))
+        .route("/api/lidarr/labels", get(labels))
+        .route("/api/lidarr/label/{id}", get(label))
+        .route("/api/lidarr/discover", get(discover))
+        .route("/api/lidarr/discover/add-artists", post(add_artists))
+        .route("/api/lidarr/cover/{id}", get(cover))
         .route("/api/lidarr/request", post(request))
         .route("/api/lidarr/retry", post(retry))
         .route("/api/lidarr/dismiss", post(dismiss))
-        .layer(DefaultBodyLimit::max(16 * 1024))
+        .layer(DefaultBodyLimit::max(MAX_BODY))
 }
 
 fn error(e: LidarrError) -> Response {
@@ -40,6 +49,7 @@ fn error(e: LidarrError) -> Response {
         LidarrError::Unreachable(_)
             | LidarrError::Slow
             | LidarrError::Unauthorized
+            | LidarrError::Refused(_)
             | LidarrError::NotLidarr
     ) {
         return no_store((StatusCode::BAD_GATEWAY, Json(e.problem())).into_response());
@@ -131,6 +141,45 @@ async fn artist(
     answer(app.lidarr.artist(&id).await)
 }
 
+/// `GET /api/lidarr/projects/{id}`: an artist's bands, duos and aliases (MusicBrainz).
+async fn projects(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(id): Path<String>,
+    req: Request,
+) -> Response {
+    if let Err(r) = gate(&app, peer, req.headers()) {
+        return r;
+    }
+    answer(app.lidarr.projects(&id).await)
+}
+
+/// `GET /api/lidarr/labels?q=`: record labels named like the search (MusicBrainz).
+async fn labels(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+) -> Response {
+    if let Err(r) = gate(&app, peer, req.headers()) {
+        return r;
+    }
+    let q = query_param(req.uri(), "q").unwrap_or_default();
+    answer(app.lidarr.labels(&q).await)
+}
+
+/// `GET /api/lidarr/label/{id}`: a label and the artists of its releases (MusicBrainz).
+async fn label(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(id): Path<String>,
+    req: Request,
+) -> Response {
+    if let Err(r) = gate(&app, peer, req.headers()) {
+        return r;
+    }
+    answer(app.lidarr.label(&id).await)
+}
+
 /// `POST /api/lidarr/artist/{id}/add`: puts the artist in Lidarr with nothing monitored.
 async fn add_artist(
     State(app): State<AppState>,
@@ -196,4 +245,52 @@ async fn dismiss(
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => error(e),
     }
+}
+
+/// `GET /api/lidarr/discover[?refresh=1]`: new releases, library artists in Lidarr,
+/// suggestions, and the state of the add job.
+async fn discover(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+) -> Response {
+    if let Err(r) = gate(&app, peer, req.headers()) {
+        return r;
+    }
+    let refresh = query_param(req.uri(), "refresh").is_some_and(|v| v == "1");
+    answer(app.lidarr.discover(refresh).await)
+}
+
+/// `POST /api/lidarr/discover/add-artists`: adds the library artists Lidarr lacks, unmonitored.
+async fn add_artists(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+) -> Response {
+    if let Err(r) = gate(&app, peer, req.headers()) {
+        return r;
+    }
+    match app.lidarr.add_library_artists().await {
+        Ok(job) => no_store((StatusCode::ACCEPTED, Json(job)).into_response()),
+        Err(e) => error(e),
+    }
+}
+
+/// `GET /api/lidarr/cover/{id}`: the cover of an album (a MusicBrainz release group id).
+async fn cover(State(app): State<AppState>, Path(id): Path<String>) -> Response {
+    let Some((kind, bytes)) = app.lidarr.cover(&id).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    (
+        [
+            (axum::http::header::CONTENT_TYPE, kind.content_type()),
+            (
+                axum::http::header::CACHE_CONTROL,
+                "public, max-age=2592000, immutable",
+            ),
+            (axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        bytes,
+    )
+        .into_response()
 }
