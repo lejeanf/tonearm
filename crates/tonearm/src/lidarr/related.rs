@@ -1,16 +1,18 @@
-//! "You might like", the related half: artists linked to the library's artists on
-//! MusicBrainz, the way an artist web is walked. From each seed (a library artist Lidarr knows
-//! by MusicBrainz id):
+//! "You might like", the MusicBrainz half: artists linked to the library's artists, the way an
+//! artist web is walked. From each seed (a library artist Lidarr knows by MusicBrainz id):
 //! - its members, and the other bands those members play in ("Shares a member with Can
 //!   (Holger Czukay)");
-//! - for a person, the bands they play in;
-//! - side projects (sub-groups), collaborations, and the musicians who played with it.
+//! - for a person, the bands they play in, and their aliases;
+//! - side projects (sub-groups), collaborations, and the musicians who played with it;
+//! - its label-mates: the other artists of the labels it releases most on ("On Other People
+//!   with Nicolas Jaar").
 //!
 //! A candidate scores, for each library artist it is linked to, the weight of the strongest
-//! link (one point; half for a member or a supporting musician, so one band's line-up does
-//! not fill the list), plus a twentieth of every link's weight: an artist reached from several
-//! of yours comes first. MusicBrainz is read through [`super::mb`] (paced, cached); a walk
-//! makes at most [`MAX_CALLS`] requests.
+//! path (one point; half for a member, a supporting musician or a label-mate, so one band's
+//! line-up or one label's roster does not fill the list), plus a twentieth of every path's
+//! weight, plus half a point for each further kind of path (a link and a label): an artist
+//! reached from several of yours, or in several ways, comes first. MusicBrainz is read through
+//! [`super::mb`] (paced, cached); a walk makes at most [`MAX_CALLS`] requests.
 
 use std::collections::{HashMap, HashSet};
 
@@ -19,10 +21,21 @@ use serde::{Deserialize, Serialize};
 use super::discover::Discover;
 use super::mb::{Budget, Link};
 
-/// MusicBrainz requests in one walk at most (about three minutes at one a second).
-const MAX_CALLS: usize = 180;
+/// MusicBrainz requests in one walk at most (about four and a half minutes at one a second;
+/// what is cached costs nothing).
+const MAX_CALLS: usize = 260;
 /// Members of a band whose other bands are looked up.
 const MEMBERS_PER_SEED: usize = 8;
+/// Labels of a seed whose artists are looked up: those it has the most releases on.
+const LABELS_PER_SEED: usize = 2;
+/// A label counts for a seed with at least this many of its releases.
+const LABEL_MIN_RELEASES: u32 = 2;
+/// A label with more releases than this says little about taste (a major, a distributor).
+const LABEL_MAX_RELEASES: u32 = 1000;
+/// Label-mates taken from one label, most releases first.
+const MATES_PER_LABEL: usize = 12;
+/// Added for each further kind of path to the same artist.
+const PATHS_BONUS: f64 = 0.5;
 /// Reasons kept per candidate.
 const REASONS: usize = 2;
 
@@ -34,6 +47,15 @@ pub(super) struct Related {
     pub comment: String,
     pub score: f64,
     pub reasons: Vec<String>,
+}
+
+/// How a candidate was reached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Path {
+    /// A relationship between artists (member, alias, side project...).
+    Link,
+    /// The same label.
+    Label,
 }
 
 /// What a seed's own link makes of the other artist: the reason, its weight, and whether
@@ -57,31 +79,43 @@ fn judge(link: &Link, seed: &str) -> Option<(String, f64, bool)> {
     })
 }
 
-/// Adds up the links walked: candidate id -> (the strongest link from each seed, the
-/// candidate).
+/// One candidate being tallied: the strongest path from each seed, the kinds of path, and
+/// the candidate.
+struct Entry {
+    seeds: HashMap<String, f64>,
+    paths: HashSet<Path>,
+    r: Related,
+}
+
+/// Adds up the paths walked, by candidate id.
 #[derive(Default)]
 pub(super) struct Tally {
-    found: HashMap<String, (HashMap<String, f64>, Related)>,
+    found: HashMap<String, Entry>,
 }
 
 impl Tally {
-    pub fn add(&mut self, seed_id: &str, link: &Link, reason: String, weight: f64) {
-        let (seeds, r) = self.found.entry(link.id.clone()).or_insert_with(|| {
-            (
-                HashMap::new(),
-                Related {
-                    id: link.id.clone(),
-                    name: link.name.clone(),
-                    comment: link.comment.clone(),
-                    ..Related::default()
-                },
-            )
+    pub fn add(&mut self, seed_id: &str, link: &Link, reason: String, weight: f64, path: Path) {
+        let e = self.found.entry(link.id.clone()).or_insert_with(|| Entry {
+            seeds: HashMap::new(),
+            paths: HashSet::new(),
+            r: Related {
+                id: link.id.clone(),
+                name: link.name.clone(),
+                comment: link.comment.clone(),
+                ..Related::default()
+            },
         });
-        let best = seeds.entry(seed_id.to_owned()).or_insert(0.0);
+        let best = e.seeds.entry(seed_id.to_owned()).or_insert(0.0);
         *best = best.max(weight);
-        r.score += weight / 20.0;
-        if r.reasons.len() < REASONS && !r.reasons.contains(&reason) {
-            r.reasons.push(reason);
+        e.r.score += weight / 20.0;
+        let new_kind = e.paths.insert(path);
+        if !e.r.reasons.contains(&reason) {
+            if e.r.reasons.len() < REASONS {
+                e.r.reasons.push(reason);
+            } else if new_kind {
+                // Each kind of path says itself before a second reason of the same kind.
+                e.r.reasons[REASONS - 1] = reason;
+            }
         }
     }
 
@@ -91,9 +125,10 @@ impl Tally {
             .found
             .into_iter()
             .filter(|(id, _)| !seeds.contains(id))
-            .map(|(_, (linked, mut r))| {
-                r.score += linked.values().sum::<f64>();
-                r
+            .map(|(_, mut e)| {
+                e.r.score += e.seeds.values().sum::<f64>();
+                e.r.score += PATHS_BONUS * e.paths.len().saturating_sub(1) as f64;
+                e.r
             })
             .collect();
         out.sort_by(|a, b| {
@@ -106,7 +141,8 @@ impl Tally {
     }
 }
 
-/// Walks the links of `seeds` (id, name); `None` when MusicBrainz answered nothing at all.
+/// Walks the links and labels of `seeds` (id, name); `None` when MusicBrainz answered
+/// nothing at all.
 pub(super) async fn walk(d: &Discover, seeds: &[(String, String)]) -> Option<Vec<Related>> {
     let mut budget = Budget::new(MAX_CALLS);
     let mut answered = false;
@@ -124,11 +160,14 @@ pub(super) async fn walk(d: &Discover, seeds: &[(String, String)]) -> Option<Vec
         let mut members: Vec<Link> = Vec::new();
         for link in &links {
             if let Some((reason, weight, member)) = judge(link, seed_name) {
-                tally.add(&seed_id, link, reason, weight);
+                tally.add(&seed_id, link, reason, weight, Path::Link);
                 if member && members.len() < MEMBERS_PER_SEED {
                     members.push(link.clone());
                 }
             }
+        }
+        if !label_mates(d, &mut budget, &mut tally, &seed_id, seed_name).await {
+            break;
         }
         for m in members {
             let Some(theirs) = d.links(&m.id, &mut budget).await else {
@@ -142,12 +181,67 @@ pub(super) async fn walk(d: &Discover, seeds: &[(String, String)]) -> Option<Vec
                 .filter(|l| l.kind == "member of band" && l.forward && l.id != seed_id)
             {
                 let reason = format!("Shares a member with {seed_name} ({})", m.name);
-                tally.add(&seed_id, band, reason, 1.0);
+                tally.add(&seed_id, band, reason, 1.0, Path::Link);
             }
         }
     }
     d.keep_cache(&mut budget);
     answered.then(|| tally.ranked(&seed_ids))
+}
+
+/// Adds the label-mates of one seed; false once the budget is spent.
+async fn label_mates(
+    d: &Discover,
+    budget: &mut Budget,
+    tally: &mut Tally,
+    seed_id: &str,
+    seed_name: &str,
+) -> bool {
+    let Some(uses) = d.labels_of(seed_id, budget).await else {
+        return !budget.spent();
+    };
+    for u in uses
+        .iter()
+        .filter(|u| u.releases >= LABEL_MIN_RELEASES)
+        .take(LABELS_PER_SEED)
+    {
+        let Some(label) = d.label(&u.id, budget).await else {
+            if budget.spent() {
+                return false;
+            }
+            continue;
+        };
+        if label.releases > LABEL_MAX_RELEASES {
+            continue;
+        }
+        let name = if label.name.is_empty() {
+            &u.name
+        } else {
+            &label.name
+        };
+        for a in label
+            .artists
+            .iter()
+            .filter(|a| a.id != seed_id)
+            .take(MATES_PER_LABEL)
+        {
+            let mate = Link {
+                kind: "label".into(),
+                forward: true,
+                id: a.id.clone(),
+                name: a.name.clone(),
+                comment: String::new(),
+            };
+            tally.add(
+                seed_id,
+                &mate,
+                format!("On {name} with {seed_name}"),
+                0.5,
+                Path::Label,
+            );
+        }
+    }
+    true
 }
 
 #[cfg(test)]
@@ -158,46 +252,75 @@ mod tests {
     const HOLGER: &str = "a48cce8c-8632-4e6f-b46f-40139be33ba0";
     const BISON: &str = "11111111-aaaa-4bbb-8ccc-000000000001";
 
+    fn to(id: &str, name: &str) -> Link {
+        Link {
+            kind: "member of band".into(),
+            forward: true,
+            id: id.into(),
+            name: name.into(),
+            comment: String::new(),
+        }
+    }
+
     #[test]
     fn a_shared_member_is_said_and_more_links_rank_first() {
         let mut t = Tally::default();
-        let bison = Link {
-            kind: "member of band".into(),
-            forward: true,
-            id: BISON.into(),
-            name: "Bison".into(),
-            comment: String::new(),
-        };
+        let bison = to(BISON, "Bison");
         let member = Link {
-            id: HOLGER.into(),
-            name: "Holger Czukay".into(),
             forward: false,
-            ..bison.clone()
+            ..to(HOLGER, "Holger Czukay")
         };
         let (why, weight, look_further) = judge(&member, "Can").unwrap();
         assert!(look_further);
-        t.add(CAN, &member, why, weight);
-        t.add(
-            CAN,
-            &bison,
-            "Shares a member with Can (Holger Czukay)".into(),
-            1.0,
-        );
-        t.add("other", &bison, "Shares a member with Neu! (X)".into(), 1.0);
+        t.add(CAN, &member, why, weight, Path::Link);
+        let shared = "Shares a member with Can (Holger Czukay)";
+        t.add(CAN, &bison, shared.into(), 1.0, Path::Link);
+        let neu = "Shares a member with Neu! (X)";
+        t.add("other", &bison, neu.into(), 1.0, Path::Link);
         let ranked = t.ranked(&HashSet::from([CAN.to_owned()]));
         assert_eq!(ranked[0].name, "Bison");
-        assert_eq!(
-            ranked[0].reasons,
-            vec![
-                "Shares a member with Can (Holger Czukay)".to_owned(),
-                "Shares a member with Neu! (X)".to_owned()
-            ]
-        );
+        assert_eq!(ranked[0].reasons, vec![shared.to_owned(), neu.to_owned()]);
         assert_eq!(ranked[1].reasons, vec!["Member of Can".to_owned()]);
         let married = Link {
             kind: "married".into(),
             ..member
         };
         assert!(judge(&married, "Can").is_none());
+    }
+
+    #[test]
+    fn an_artist_reached_both_by_a_link_and_a_label_comes_first_and_says_both() {
+        let mut t = Tally::default();
+        let both = to("1", "Both Ways");
+        let label_only = to("2", "Label Only");
+        let link_only = to("3", "Link Only");
+        t.add(CAN, &both, "Collaboration with Can".into(), 1.0, Path::Link);
+        t.add(CAN, &both, "Played with Can".into(), 0.5, Path::Link);
+        t.add("neu", &both, "On Brain with Neu!".into(), 0.5, Path::Label);
+        t.add(
+            CAN,
+            &label_only,
+            "On Spoon with Can".into(),
+            0.5,
+            Path::Label,
+        );
+        t.add(
+            "neu",
+            &label_only,
+            "On Brain with Neu!".into(),
+            0.5,
+            Path::Label,
+        );
+        t.add(CAN, &link_only, "Offshoot of Can".into(), 1.0, Path::Link);
+        let ranked = t.ranked(&HashSet::new());
+        let names: Vec<&str> = ranked.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["Both Ways", "Label Only", "Link Only"]);
+        assert_eq!(
+            ranked[0].reasons,
+            vec![
+                "Collaboration with Can".to_owned(),
+                "On Brain with Neu!".to_owned()
+            ]
+        );
     }
 }

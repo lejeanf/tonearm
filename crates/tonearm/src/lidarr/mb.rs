@@ -268,6 +268,32 @@ impl Discover {
         Some(label)
     }
 
+    /// The labels of an artist's releases, most releases first.
+    pub(super) async fn labels_of(&self, id: &str, budget: &mut Budget) -> Option<Vec<LabelUse>> {
+        let id = id.to_ascii_lowercase();
+        if let Some(v) = self.with_cache(|c| fresh(&c.labels_of, &id)) {
+            return Some(v);
+        }
+        let v = self
+            .ask(
+                &format!("release?artist={id}&inc=labels&limit={BROWSE}&fmt=json"),
+                budget,
+            )
+            .await?;
+        let labels = parse_labels_of(&v);
+        self.with_cache(|c| {
+            c.labels_of.insert(
+                id,
+                Timed {
+                    at_ms: now_ms(),
+                    v: labels.clone(),
+                },
+            );
+        });
+        budget.dirty = true;
+        Some(labels)
+    }
+
     /// Labels whose name is `q`, ignoring case, spaces and punctuation, or close to it.
     pub(super) async fn search_labels(
         &self,
@@ -337,6 +363,47 @@ fn releases(v: &Value) -> impl Iterator<Item = &Value> {
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
+}
+
+/// The labels of a browse of an artist's releases, most releases first.
+fn parse_labels_of(v: &Value) -> Vec<LabelUse> {
+    let mut by_id: HashMap<String, LabelUse> = HashMap::new();
+    for r in releases(v) {
+        let mut seen: Vec<&str> = Vec::new();
+        for li in r
+            .get("label-info")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let Some(l) = li.get("label") else { continue };
+            let (Some(id), Some(name)) = (
+                l.get("id").and_then(Value::as_str),
+                l.get("name").and_then(Value::as_str),
+            ) else {
+                continue;
+            };
+            if !valid_mbid(id) || special(id, name) || seen.contains(&id) {
+                continue;
+            }
+            seen.push(id);
+            by_id
+                .entry(id.to_ascii_lowercase())
+                .or_insert_with(|| LabelUse {
+                    id: id.to_ascii_lowercase(),
+                    name: clip(name, 120),
+                    releases: 0,
+                })
+                .releases += 1;
+        }
+    }
+    let mut out: Vec<LabelUse> = by_id.into_values().collect();
+    out.sort_by(|a, b| {
+        b.releases
+            .cmp(&a.releases)
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    out
 }
 
 /// A browse of a label's releases: its name, its release count and its artists.
@@ -525,6 +592,18 @@ mod tests {
     const B: &str = "11111111-aaaa-4bbb-8ccc-000000000002";
     const L1: &str = "22222222-aaaa-4bbb-8ccc-000000000001";
     const L2: &str = "22222222-aaaa-4bbb-8ccc-000000000002";
+
+    #[test]
+    fn an_artists_labels_are_counted_once_per_release() {
+        let v = json!({"releases": [
+            {"label-info": [{"label": {"id": L1, "name": "Sunday Tapes"}}, {"label": {"id": L1, "name": "Sunday Tapes"}}]},
+            {"label-info": [{"label": {"id": L1, "name": "Sunday Tapes"}}, {"label": {"id": L2, "name": "Other"}}]},
+            {"label-info": [{"label": {"id": "157afde4-4bf5-4039-8ad2-5a15acc85176", "name": "[no label]"}}]}
+        ]});
+        let got = parse_labels_of(&v);
+        assert_eq!(got.len(), 2);
+        assert_eq!((got[0].name.as_str(), got[0].releases), ("Sunday Tapes", 2));
+    }
 
     #[test]
     fn a_one_word_label_search_also_asks_for_it_split_in_two() {

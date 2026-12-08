@@ -534,6 +534,84 @@ async fn suggestions_merge_musicbrainz_links_and_listenbrainz_with_their_reasons
 }
 
 #[tokio::test]
+async fn label_mates_join_links_and_similar_artists_in_one_ranking() -> TestResult {
+    const LABEL: &str = "66666666-aaaa-4bbb-8ccc-000000000009";
+    const MATE: &str = "77777777-aaaa-4bbb-8ccc-000000000001";
+    let on_label = |artists: &[(&str, &str)]| {
+        json!({"label-info": [{"label": {"id": LABEL, "name": "Sunday Tapes"}}],
+               "artist-credit": artists.iter().map(|(i, n)| json!({"artist": {"id": i, "name": n}})).collect::<Vec<_>>()})
+    };
+    let r = rig(
+        vec![artist(1, "The Example Band", BAND)],
+        vec![],
+        |_| json!([]),
+        json!([{"artist_mbid": SIDE_BAND, "name": "Side Band", "comment": "", "score": 4}]),
+        vec![
+            // Before BAND: this address names BAND too.
+            (
+                "release?artist=",
+                json!({"releases": [on_label(&[]), on_label(&[])]}),
+            ),
+            (
+                "release?label=",
+                json!({"release-count": 4, "releases": [
+                    on_label(&[(BAND, "The Example Band")]),
+                    on_label(&[(MATE, "Label Mate")]),
+                    on_label(&[(MATE, "Label Mate")]),
+                    on_label(&[(SIDE_BAND, "Side Band")])
+                ]}),
+            ),
+            (
+                BAND,
+                json!({"relations": [{"type": "collaboration", "direction": "forward",
+                    "target-type": "artist", "artist": {"id": SIDE_BAND, "name": "Side Band"}}]}),
+            ),
+        ],
+    )
+    .await?;
+    r.discover(library_ready).await?;
+    r.settings.set("discover.similar", "on")?;
+    r.settings.set("discover.related", "on")?;
+    let d = r
+        .discover(|v| {
+            v["similar"].as_array().is_some_and(|a| {
+                a.len() == 2 && a[0]["reasons"].as_array().map(Vec::len) == Some(3)
+            })
+        })
+        .await?;
+    let s = &d["similar"];
+    // Linked, on the same label and similar; then on the same label only.
+    assert_eq!(s[0]["id"], SIDE_BAND, "{d}");
+    assert_eq!(
+        s[0]["reasons"],
+        json!([
+            "Collaboration with The Example Band",
+            "On Sunday Tapes with The Example Band",
+            "Similar to The Example Band"
+        ])
+    );
+    assert_eq!(s[1]["id"], MATE);
+    assert_eq!(
+        s[1]["reasons"],
+        json!(["On Sunday Tapes with The Example Band"])
+    );
+    let asked: Vec<String> = r
+        .other
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|x| x.1.clone())
+        .collect();
+    assert!(
+        asked
+            .iter()
+            .any(|t| t.starts_with(&format!("/ws/2/release?artist={BAND}&inc=labels"))),
+        "{asked:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn projects_and_labels_come_from_musicbrainz_saying_what_the_user_has() -> TestResult {
     const PERSON: &str = "55555555-aaaa-4bbb-8ccc-000000000001";
     const ALIAS: &str = "55555555-aaaa-4bbb-8ccc-000000000002";

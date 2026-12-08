@@ -221,9 +221,11 @@ reports how many were added, were already there, or were **not matched** (Lidarr
 artist with exactly that name; the names are under **Details**). The same action is in
 Settings, Requests. **You might like** lists artists you don't have yet, each with why:
 *Shares a member with Can (Holger Czukay)*, *Member of Can*, *Collaboration with...*,
-*Offshoot of...* (from the band members, side projects and collaborations MusicBrainz knows
-for your artists), or *Similar to Can, Neu!* (from ListenBrainz). An artist linked to
-several of yours comes first. **Request** opens the artist to choose albums. Suggestions
+*Offshoot of...* (from the band members, aliases, side projects and collaborations
+MusicBrainz knows for your artists), *On Other People with Nicolas Jaar* (another artist of a
+label your artist releases on most), or *Similar to Can, Neu!* (from ListenBrainz). An
+artist linked to several of yours, or found in several ways (a shared musician, a label, a
+similar sound), comes first and says each. **Request** opens the artist to choose albums. Suggestions
 start from your artists that Lidarr knows, and appear a few minutes after the first visit
 while they are looked up; they are refreshed once a day. Both sources are on by default and
 can be switched off in Settings, Requests: each sends only the MusicBrainz ids of your

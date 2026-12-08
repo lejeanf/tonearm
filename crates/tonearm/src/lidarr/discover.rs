@@ -837,6 +837,9 @@ impl Inner {
 /// scores up to one point per library artist linked to it (see [`super::related`]); a similar
 /// one up to one point (its ListenBrainz score against the best). An artist found by both adds
 /// both, reasons too.
+/// Added to an artist that both MusicBrainz and ListenBrainz suggest.
+const BOTH_SOURCES: f64 = 0.5;
+
 fn merge(
     similar: Vec<Candidate>,
     related: Vec<Related>,
@@ -866,6 +869,10 @@ fn merge(
                 comment: c.comment.clone(),
                 ..Related::default()
             });
+        // Found on MusicBrainz too: one more kind of path.
+        if e.score > 0.0 {
+            e.score += BOTH_SOURCES;
+        }
         if best > 0.0 {
             e.score += c.score / best;
         }

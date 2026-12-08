@@ -461,16 +461,23 @@ version can extend.
   MusicBrainz, `GET https://musicbrainz.org/ws/2/artist/<mbid>?inc=artist-rels&fmt=json` per
   artist, through the fetcher the cover finder uses (`WebConfig::fetcher`, one shared
   instance), so MusicBrainz's one request a second holds across both; a 503 or 429 is tried
-  once more after 3 s, three failures in a row end the walk, and a walk makes at most 180
-  requests. From each seed: its members (*Member of X*), then up to 8 members' other bands
-  (*Shares a member with X (member)*); for a person, their bands (*X is a member*);
-  sub-groups (*Offshoot of X*, *X came out of it*), collaborations and supporting musicians.
-  Other relationship types (rename, marriage, teacher...) are ignored. A candidate scores, per
-  seed linked to it, its strongest link's weight (1; 0.5 for a member or a supporting
-  musician, so one band's line-up does not fill the list), plus a twentieth of every link's
-  weight. What is read from MusicBrainz (an artist's links, a label's artists) is kept
-  30 days in `musicbrainz-cache.json` (3000 entries of each kind at most,
-  oldest dropped), the ranked top 200 for a day in `musicbrainz-related.json`.
+  once more after 3 s, three failures in a row end the walk, and a walk makes at most 260
+  requests (about four and a half minutes the first time; what is cached costs nothing).
+  From each seed: its members (*Member of X*), then up to 8 members' other bands (*Shares a
+  member with X (member)*); for a person, their bands (*X is a member*) and aliases (*Alias of
+  X*); sub-groups (*Offshoot of X*, *X came out of it*), collaborations and supporting
+  musicians. Other relationship types (rename, marriage, teacher...) are ignored.
+  Label-mates: the labels of the seed's releases (`release?artist=…&inc=labels`, one page of
+  100), the two it has the most releases on (two at least), each read as on the label page
+  unless MusicBrainz lists more than 1000 releases for it (a major says little), and up to 12
+  of their artists, most releases first (*On L with X*). A candidate scores, per seed linked
+  to it, its strongest path's weight (1; 0.5 for a member, a supporting musician or a
+  label-mate, so one band's line-up or one label's roster does not fill the list), plus a
+  twentieth of every path's weight, plus 0.5 for each further kind of path (a link and a
+  label); the reasons kept show each kind first. What is read from MusicBrainz (an artist's
+  links and labels, a label's artists) is kept 30 days in `musicbrainz-cache.json` (3000
+  entries of each kind at most, oldest dropped), the ranked top 200 for a day in
+  `musicbrainz-related.json`.
   Producers and engineers in common are not walked: they are linked to recordings and
   releases, not artists, which would take many more requests.
 - **Similar artists** (`discover.similar`): for each seed, one `GET
@@ -480,8 +487,8 @@ version can extend.
   added up per artist; the top 60 are kept 24 hours in `listenbrainz-similar.json` in the
   state directory. Two failures in a row stop the run (logged, nothing is shown, no error
   banner). In the merged list a similar artist scores up to one point (its score against the
-  best one's) and says *Similar to X, Y*; an artist found by both sources adds both scores
-  and both reasons.
+  best one's) and says *Similar to X, Y*; an artist found by both sources adds both scores,
+  0.5 more, and both reasons.
 - **Album covers.** `GET /api/lidarr/cover/{release-group id}` looks up the address Lidarr
   gives the album (`images`, `coverType: cover`, `remoteUrl`; an `http` address is upgraded to
   `https`) and fetches it through a fetcher restricted to `coverartarchive.org`,
