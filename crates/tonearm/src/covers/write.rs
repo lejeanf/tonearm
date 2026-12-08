@@ -272,7 +272,9 @@ pub fn undo(
         // The old file was a cover someone else made: it is put back byte for byte, but only
         // if it still looks like an image.
         Some(old) => {
-            if old.len() > super::image::MAX_INPUT_BYTES || Kind::sniff(old).is_none() {
+            if old.len() > super::image::MAX_INPUT_BYTES
+                || Kind::sniff(old).is_none_or(|k| k == Kind::Ico)
+            {
                 return Err(WriteError::BadImage);
             }
             folder.replace_cover(old)

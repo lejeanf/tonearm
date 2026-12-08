@@ -8,6 +8,14 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Fixed
+- Station logos that are a site icon now show: a logo address that redirects (such as
+  `http://` to `https://`, up to 3 times, each address checked again) is followed, and an
+  ICO file (`favicon.ico`) is turned into a PNG on the server. When the logo address gives
+  nothing usable, or only a tiny icon, the icon the station's homepage lists
+  (`apple-touch-icon`, `icon`, `og:image`) is used. Before, such stations showed only their
+  initials on a fresh install.
+
 ## [0.1.5] - 2026-12-07
 
 ### Added
