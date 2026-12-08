@@ -1,5 +1,6 @@
 //! The pages behind the routes. Parts of Music and Settings still show sample data (see `preview`).
 
+pub mod artist_pictures;
 pub mod automations;
 pub mod covers;
 pub mod discover;

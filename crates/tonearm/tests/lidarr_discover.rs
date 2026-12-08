@@ -219,6 +219,7 @@ async fn rig(
         client,
         state_dir: Some(state.clone()),
         music_root: None,
+        photos: None,
     });
     let settings = Settings::in_memory(Default::default());
     settings.set("lidarr.url", &format!("http://{lidarr_addr}"))?;

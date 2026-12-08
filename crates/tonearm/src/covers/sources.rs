@@ -133,7 +133,7 @@ impl Sources {
         self.http.get(&Self::image_request(url)).await
     }
 
-    async fn json(
+    pub(crate) async fn json(
         &self,
         url: &str,
         pace: Duration,
@@ -148,7 +148,7 @@ impl Sources {
         let fetched = match self.http.get(&req).await {
             // "Slow down" (MusicBrainz answers 503 when its rate limit is hit): once more,
             // after a pause. The pacing already booked the next slot.
-            Err(e) if e.contains(" 503 ") || e.contains(" 429 ") => {
+            Err(e) if matches!(crate::net::status_in(&e), Some(503 | 429)) => {
                 tokio::time::sleep(RETRY_AFTER).await;
                 self.http.get(&req).await?
             }

@@ -69,6 +69,8 @@ pub struct Artist {
     pub monitored: bool,
     #[serde(default, deserialize_with = "nz")]
     pub monitor_new_items: String,
+    #[serde(default, deserialize_with = "nz")]
+    pub images: Vec<Image>,
 }
 
 #[derive(Debug, Default, Clone, Copy, Deserialize)]
@@ -127,6 +129,7 @@ pub struct Album {
     pub images: Vec<Image>,
 }
 
+/// A picture Lidarr keeps for an artist or an album (`coverType`: poster, fanart, cover…).
 #[derive(Debug, Default, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Image {

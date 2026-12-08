@@ -27,7 +27,8 @@ well, and light enough to feel instant.
 - **Music**: artists, albums and playlists, with search and an A-Z rail; play, shuffle or
   queue a whole album or a single track.
 - **Queue and player**: the queue with history, a full player with previous and next.
-- **Covers**: a cover finder for albums that have none or a small one.
+- **Covers**: a cover finder for albums that have none or a small one, and a picture for
+  every artist (a photo when one is found, else an album cover).
 - **Requests**: ask for music through [Lidarr](https://lidarr.audio/), choosing the albums;
   browse an artist's projects and a label's artists; new releases by your artists and
   suggestions linked to them (shared musicians, labels, similar artists). Quality upgrades

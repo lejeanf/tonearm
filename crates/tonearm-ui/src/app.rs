@@ -218,14 +218,9 @@ pub fn App() -> impl IntoView {
     // The playing album's cover (lock screen and the bar's tile); none for streams.
     let album_cover = Memo::new(move |_| {
         live.player.with(|p| {
-            p.current.as_ref().and_then(|t| {
-                library::lib().catalog.with(|c| {
-                    c.as_ref()
-                        .and_then(|c| c.album_of_track(&t.album, &t.artist))
-                        .map(|al| library::cover_url(al, THUMB_LARGE))
-                        .filter(|u| !u.is_empty())
-                })
-            })
+            p.current
+                .as_ref()
+                .and_then(|t| library::track_cover(t, THUMB_LARGE))
         })
     });
     Effect::new(move |_| {
