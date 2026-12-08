@@ -1,10 +1,4 @@
-//! The client the engine uses: a small pool of command connections and one connection that
-//! only waits for changes (`idle`) and reports them.
-//!
-//! Pooled connections are opened on demand, reused, and dropped on any error that is not an
-//! MPD `ACK` (the connection may be out of step). A command that fails on a *reused*
-//! connection is retried once on a fresh one: MPD closes idle command connections after its
-//! `connection_timeout`, and that must not show up as an error.
+// See docs/ARCHITECTURE.md, "MPD connections".
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -15,10 +9,8 @@ use super::conn::{Conn, Endpoint, MpdError};
 use super::protocol::{Response, Subsystem};
 use crate::secrets::Secret;
 
-/// Command connections open at once.
 pub const POOL_SIZE: usize = 3;
-/// First and last wait between reconnect attempts of the idle connection. Capped low on
-/// purpose: after `systemctl restart mpd` the interface must be back within seconds.
+/// Capped low: after an MPD restart the interface must be back within seconds.
 pub const BACKOFF_FIRST: Duration = Duration::from_millis(200);
 pub const BACKOFF_MAX: Duration = Duration::from_secs(2);
 
@@ -58,15 +50,12 @@ impl Client {
         &self.inner.endpoint
     }
 
-    /// A fresh connection (not from the pool).
     pub async fn connect(&self) -> Result<Conn, MpdError> {
         Conn::connect(&self.inner.endpoint, self.inner.password.as_ref()).await
     }
 
-    /// Borrow a command connection; waits when all are in use.
     pub async fn lease(&self) -> Lease {
-        // The semaphore is never closed, so this cannot fail; on the impossible error the
-        // lease just has no permit.
+        // The semaphore is never closed, so this cannot fail.
         let permit = self.inner.slots.clone().acquire_owned().await.ok();
         let conn = self
             .inner
@@ -82,12 +71,10 @@ impl Client {
         }
     }
 
-    /// One command on a pooled connection.
     pub async fn run(&self, line: &str) -> Result<Response, MpdError> {
         self.lease().await.command(line).await
     }
 
-    /// Drop every pooled connection (after the daemon went away).
     pub fn forget_connections(&self) {
         self.inner
             .idle
@@ -97,11 +84,10 @@ impl Client {
     }
 }
 
-/// A borrowed command connection; goes back to the pool when dropped, unless it failed.
 pub struct Lease {
     client: Client,
     conn: Option<Conn>,
-    /// The connection came from the pool (so a failure may only mean it had gone stale).
+    /// From the pool, so a failure may only mean it had gone stale.
     reused: bool,
     _permit: Option<OwnedSemaphorePermit>,
 }
@@ -176,20 +162,16 @@ impl Drop for Lease {
     }
 }
 
-/// What the idle connection reports.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IdleEvent {
-    /// The connection is up (also after a reconnect): the engine must read everything again.
+    /// Also sent after a reconnect: the engine must read everything again.
     Connected,
-    /// MPD changed; the subsystems are named.
     Changed(Vec<Subsystem>),
-    /// The connection is lost; reconnecting.
     Disconnected(String),
-    /// The connection cannot be made (first failure of a streak, and a refused password).
+    /// Sent for the first failure of a streak, and for a refused password.
     Unreachable(String),
 }
 
-/// The next wait after `previous` (`None`: the first failure).
 pub fn next_backoff(previous: Option<Duration>) -> Duration {
     match previous {
         None => BACKOFF_FIRST,
@@ -197,8 +179,7 @@ pub fn next_backoff(previous: Option<Duration>) -> Duration {
     }
 }
 
-/// Start the idle connection. It reconnects forever with a short backoff and ends when the
-/// receiver is dropped.
+/// Reconnects forever; ends when the receiver is dropped.
 pub fn spawn_idle(client: Client) -> mpsc::Receiver<IdleEvent> {
     let (tx, rx) = mpsc::channel(32);
     tokio::spawn(async move {
@@ -230,7 +211,6 @@ pub fn spawn_idle(client: Client) -> mpsc::Receiver<IdleEvent> {
                     }
                 }
                 Err(e) => {
-                    // Report once per streak, not every 2 s.
                     if !reported_unreachable {
                         reported_unreachable = true;
                         if tx

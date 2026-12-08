@@ -1,6 +1,3 @@
-//! The automation state the server sends (devices, rules, last runs, live readings), and the
-//! pure helpers that read it.
-
 use std::collections::BTreeMap;
 
 use leptos::prelude::*;
@@ -8,10 +5,8 @@ use tonearm_proto::automation::{
     AutomationState, Device, HISTORY_LEN, LastRun, Outcome, Reading, Readings, Rule,
 };
 
-/// Reactive copy of the server's automation state, fed by the socket.
 #[derive(Clone, Copy)]
 pub struct Autos {
-    /// True once the server has sent the state at least once.
     pub loaded: RwSignal<bool>,
     pub devices: RwSignal<Vec<Device>>,
     pub rules: RwSignal<Vec<Rule>>,
@@ -20,7 +15,7 @@ pub struct Autos {
     pub readings: RwSignal<Vec<Reading>>,
     /// Power per device, oldest first, at most [`HISTORY_LEN`] samples.
     pub history: RwSignal<BTreeMap<u32, Vec<Option<u32>>>>,
-    /// A new automation that exists only in this page until it is saved (route id 0).
+    /// An unsaved automation that exists only in this page (route id 0).
     pub draft: RwSignal<Option<Rule>>,
 }
 
@@ -56,7 +51,6 @@ impl Autos {
             .with(|v| v.iter().find(|r| r.id == id).cloned())
     }
 
-    /// Watts now, `None` when the device is offline or unknown.
     pub fn watts(self, id: u32) -> Option<u32> {
         self.reading(id).filter(|r| r.online).and_then(|r| r.watts)
     }
@@ -67,8 +61,7 @@ impl Autos {
     }
 }
 
-/// The first message of a connection carries the past (it replaces what is kept); later ones
-/// add one sample per device.
+/// The first message of a connection carries the history; later ones add one sample per device.
 pub fn apply_readings(map: &mut BTreeMap<u32, Vec<Option<u32>>>, r: &Readings) {
     let first = !r.history.is_empty();
     for (i, rd) in r.readings.iter().enumerate() {
@@ -85,7 +78,6 @@ pub fn apply_readings(map: &mut BTreeMap<u32, Vec<Option<u32>>>, r: &Readings) {
     map.retain(|id, _| r.readings.iter().any(|x| x.id == *id));
 }
 
-/// (year, month 1-12, day) of a day count since 1970-01-01.
 fn civil(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -102,8 +94,7 @@ const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
-/// "Today 07:42", "Yesterday 23:00", "3 Dec 08:15" or "3 Dec 2025 08:15". The offsets are
-/// minutes east of UTC at `ts_ms` and at `now_ms`.
+/// The offsets are minutes east of UTC at `ts_ms` and at `now_ms`.
 pub fn when_text(ts_ms: u64, now_ms: u64, ts_off: i32, now_off: i32) -> String {
     const DAY: i64 = 86_400_000;
     let local = ts_ms as i64 + i64::from(ts_off) * 60_000;
@@ -121,7 +112,6 @@ pub fn when_text(ts_ms: u64, now_ms: u64, ts_off: i32, now_off: i32) -> String {
     }
 }
 
-/// The line under a rule: when it last fired and what came of it.
 pub fn last_run_line(run: Option<&LastRun>, now_ms: u64, ts_off: i32, now_off: i32) -> String {
     let Some(r) = run else {
         return "Never run".to_owned();
@@ -138,7 +128,7 @@ pub fn last_run_line(run: Option<&LastRun>, now_ms: u64, ts_off: i32, now_off: i
     }
 }
 
-/// Minutes east of UTC that the browser uses at `ms`.
+/// Minutes east of UTC.
 pub fn browser_offset(ms: u64) -> i32 {
     let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(ms as f64));
     -(d.get_timezone_offset() as i32)
@@ -148,7 +138,6 @@ pub fn now_ms() -> u64 {
     js_sys::Date::now() as u64
 }
 
-/// The device a trigger reads, if it reads one.
 pub fn trigger_device(t: &tonearm_proto::automation::Trigger) -> Option<u32> {
     use tonearm_proto::automation::Trigger::*;
     match t {
@@ -208,7 +197,6 @@ mod tests {
         assert!(!m.contains_key(&2), "removed devices are forgotten");
     }
 
-    // 2026-12-06 09:00 UTC
     const NOW: u64 = 1_796_547_600_000;
     const H: u64 = 3_600_000;
 

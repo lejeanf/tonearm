@@ -1,18 +1,5 @@
-//! Optional admin token (`[web] admin_token = true`, off by default).
-//!
-//! When it is on, only a *paired* device may use admin actions (later milestones: installing
-//! updates, changing settings that decide where the server sends requests). Playback and
-//! browsing stay open to the local network.
-//!
-//! - The token is 32 random bytes (64 hex characters), created on first start and kept in
-//!   `secrets.json` under `admin_token` (or provisioned as the systemd credential of that
-//!   name). It is never sent to a client that does not already hold it.
-//! - Pairing link: `http://<hostname>.local:<port>/#pair=<token>`, printed by `tonearm --pair-link`
-//!   (the log only says that a token exists: it never contains the token). The token is in the fragment, so
-//!   it never reaches a server log or a `Referer`. The page posts it to `POST /api/admin/pair`,
-//!   which answers with an `HttpOnly`, `SameSite=Strict` cookie.
-//! - Scripts can send `Authorization: Bearer <token>` instead of the cookie.
-//! - Comparisons run in constant time.
+//! Optional admin token (`[web] admin_token`, off by default).
+// See docs/ARCHITECTURE.md, "Admin token".
 
 use anyhow::{Context, Result};
 use axum::Json;
@@ -28,30 +15,23 @@ use super::body::{check_json_content_type, parse_json};
 use super::server::{AppState, WebConfig, last_value, origin_allowed};
 use crate::secrets::{Secret, Secrets};
 
-/// Cookie that carries the token on a paired device.
 pub const COOKIE: &str = "tonearm_admin";
-/// Name of the token in the secrets.
 pub const SECRET_NAME: &str = "admin_token";
-/// Random bytes in a token.
 const TOKEN_BYTES: usize = 32;
 /// Cookie lifetime (one year; pairing again renews it).
 const COOKIE_MAX_AGE: u32 = 365 * 24 * 3600;
-/// Largest body of `POST /api/admin/pair`.
 pub(super) const MAX_BODY_BYTES: usize = 256;
 
-/// At most one WARN about wrong pairing tokens per this long (a guessing script cannot flood
-/// the journal); the attempts in between are counted into the next one.
+/// A guessing script must not flood the journal.
 const FAILURE_LOG_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// Rate limit for the "wrong token" log line.
 #[derive(Debug, Default)]
 pub(super) struct FailureLog {
     state: std::sync::Mutex<(Option<std::time::Instant>, u32)>,
 }
 
 impl FailureLog {
-    /// Records a failure at `now`. `Some(n)` when it should be logged (the first one, then at
-    /// most once per window), with `n` the failures that were not logged since the last line.
+    /// `Some(n)` when this failure should be logged; `n` counts the unlogged ones before it.
     fn record(&self, now: std::time::Instant) -> Option<u32> {
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let (window_start, skipped) = &mut *state;
@@ -73,14 +53,12 @@ impl FailureLog {
 pub struct AdminToken(Secret);
 
 impl AdminToken {
-    /// A token as stored: exactly 64 lowercase hex characters.
     pub fn parse(text: &str) -> Option<Self> {
         let t = text.trim();
         (t.len() == TOKEN_BYTES * 2 && t.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
             .then(|| Self(Secret::new(t)))
     }
 
-    /// A fresh random token.
     fn generate() -> Result<Self> {
         let mut bytes = [0u8; TOKEN_BYTES];
         getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("no system randomness: {e}"))?;
@@ -99,7 +77,6 @@ impl AdminToken {
     }
 }
 
-/// The token in `secrets`; `Ok(None)` when there is none yet.
 pub fn read_token(secrets: &Secrets) -> Result<Option<AdminToken>> {
     secrets
         .get(SECRET_NAME)
@@ -111,8 +88,7 @@ pub fn read_token(secrets: &Secrets) -> Result<Option<AdminToken>> {
         .transpose()
 }
 
-/// The token in `secrets`, created and saved when missing. The flag says whether it was just
-/// created.
+/// Creates and saves the token when missing; the flag says it was just created.
 pub fn load_or_create(secrets: &mut Secrets) -> Result<(AdminToken, bool)> {
     if let Some(t) = read_token(secrets)? {
         return Ok((t, false));
@@ -122,7 +98,6 @@ pub fn load_or_create(secrets: &mut Secrets) -> Result<(AdminToken, bool)> {
     Ok((token, true))
 }
 
-/// The token a request carries: `Authorization: Bearer`, else the cookie.
 fn presented(headers: &HeaderMap) -> Option<&str> {
     if let Some(t) = headers
         .get(header::AUTHORIZATION)
@@ -178,7 +153,6 @@ struct PairBody {
     token: String,
 }
 
-/// `Set-Cookie` value: the token (or nothing, to unpair), `Secure` behind an HTTPS proxy.
 fn cookie(value: &str, max_age: u32, secure: bool) -> Option<HeaderValue> {
     let secure = if secure { "; Secure" } else { "" };
     HeaderValue::from_str(&format!(
@@ -196,7 +170,7 @@ fn behind_https(headers: &HeaderMap, trusted: bool) -> bool {
             .is_some_and(|p| last_value(p).eq_ignore_ascii_case("https"))
 }
 
-/// `POST /api/admin/pair` with `{"token":"…"}`: on a match, the cookie that pairs this device.
+/// On a matching token, sets the cookie that pairs this device.
 pub(super) async fn pair(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -242,7 +216,6 @@ pub(super) async fn pair(
     no_store(resp)
 }
 
-/// `POST /api/admin/unpair`: forget the cookie on this device.
 pub(super) async fn unpair(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -324,7 +297,6 @@ mod tests {
             &with(header::COOKIE, format!("x{COOKIE}={good}")),
             &cfg
         ));
-        // Off: everyone is admin.
         assert!(is_admin(&HeaderMap::new(), &WebConfig::default()));
     }
 
@@ -363,7 +335,6 @@ mod tests {
         assert!(read_token(&secrets).unwrap().is_none());
         let (first, created) = load_or_create(&mut secrets).unwrap();
         assert!(created);
-        // A fresh load (a restart) finds the same token.
         let (mut secrets, _) = Secrets::load(&dir, None).unwrap();
         let (again, created) = load_or_create(&mut secrets).unwrap();
         assert!(!created);

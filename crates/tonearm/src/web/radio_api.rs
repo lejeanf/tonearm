@@ -1,16 +1,4 @@
-//! Radio over HTTP.
-//!
-//! - `GET /api/radio/search` and `GET /api/radio/filters`: the radio-browser directory, and a
-//!   pasted address resolved to a station (see [`crate::radio::directory`] and
-//!   [`crate::radio::resolve`]).
-//! - `POST /api/radio/import/mympd` reads an uploaded file and answers with a *preview*
-//!   (nothing is saved); `POST /api/radio/import/commit` saves the stations the user ticked.
-//!   Both are admin actions when the admin token is on (they accept an upload and write the
-//!   state). The upload is the raw file as the request body, with its name in `?name=` (the
-//!   name picks the format and names an untitled playlist; the content is checked either way).
-//! - `GET /api/radio/logo/{id}`: a favourite's logo.
-//!
-//! Every route refuses cross-site requests like the other `/api` routes; bodies are capped.
+// See docs/ARCHITECTURE.md, "Radio HTTP routes".
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -28,10 +16,8 @@ use crate::radio::directory::SearchQuery;
 use crate::radio::store::RadioError;
 use crate::radio::{import, resolve};
 
-/// Largest request body of both routes.
 pub(super) const MAX_BODY_BYTES: usize = import::MAX_FILE_BYTES;
 
-/// Cross-site requests are refused.
 fn check_origin(app: &AppState, peer: SocketAddr, headers: &HeaderMap) -> Result<(), Response> {
     let trusted = app.cfg.trusts_forwarded_from(peer.ip());
     if origin_allowed(headers, &app.cfg, trusted) {
@@ -41,7 +27,6 @@ fn check_origin(app: &AppState, peer: SocketAddr, headers: &HeaderMap) -> Result
     }
 }
 
-/// Origin and admin checks shared by both import routes.
 fn gate(app: &AppState, peer: SocketAddr, headers: &HeaderMap) -> Result<(), Response> {
     check_origin(app, peer, headers)?;
     if !super::admin::is_admin(headers, &app.cfg) {
@@ -54,7 +39,6 @@ fn gate(app: &AppState, peer: SocketAddr, headers: &HeaderMap) -> Result<(), Res
     Ok(())
 }
 
-/// The `name` query parameter, percent-decoded and cut to a sane length.
 fn file_name(query: Option<&str>) -> String {
     let raw = query
         .unwrap_or_default()
@@ -105,7 +89,6 @@ async fn read_body(
     Ok((parts.headers, parts.uri.query().map(str::to_owned), bytes))
 }
 
-/// `POST /api/radio/import/mympd?name=<file name>`: the preview of an uploaded file.
 pub(super) async fn preview(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -132,7 +115,6 @@ pub(super) async fn preview(
     }
 }
 
-/// `POST /api/radio/import/commit` with `{"stations":[…]}`: saves what was ticked.
 pub(super) async fn commit(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -172,9 +154,7 @@ pub(super) async fn commit(
     }
 }
 
-/// `GET /api/radio/logo/{id}`: the station's logo, fetched and kept by the server. Anything
-/// that goes wrong is a plain 404 and the interface shows the initials instead. `?v=` only
-/// keys the browser's cache; the server ignores it.
+/// Any failure is a plain 404 (the UI shows initials); `?v=` only keys the browser cache.
 pub(super) async fn logo(State(app): State<AppState>, Path(id): Path<u32>) -> Response {
     let (url, homepage) = match app.radios.get(id) {
         Some(s) if !s.station.logo.is_empty() => (s.station.logo, s.station.homepage),
@@ -206,10 +186,7 @@ fn bad_gateway(message: &str) -> Response {
     refuse(StatusCode::BAD_GATEWAY, message).into_response()
 }
 
-/// `GET /api/radio/search?q=&tag=&country=&language=&limit=`: stations of the radio-browser
-/// directory. When `q` is an address, the server opens it (through the SSRF guard) and answers
-/// with the one station it is; that needs a paired device when the admin token is on, since it
-/// makes the server contact a host the user named.
+/// An address in `q` needs a paired device (token on): the server contacts a host the user named.
 pub(super) async fn search(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -257,7 +234,6 @@ pub(super) async fn search(
     }
 }
 
-/// `GET /api/radio/filters`: the most used genres, countries and languages.
 pub(super) async fn filters(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,

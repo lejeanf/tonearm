@@ -11,7 +11,6 @@ use crate::mpd::Conn;
 use crate::mpd::MpdError;
 use crate::mpd::protocol::{ProtoError, Response, quote};
 
-/// Songs per request.
 pub const WINDOW: usize = 1000;
 /// A library larger than this is refused (memory guard).
 pub const MAX_SONGS: usize = 500_000;
@@ -32,7 +31,6 @@ pub fn parse_stats(r: &Response) -> DbStats {
     }
 }
 
-/// Whether `status` says a database update is running.
 pub fn is_updating(r: &Response) -> bool {
     r.get("updating_db").is_some()
 }
@@ -151,7 +149,6 @@ pub fn parse_db_songs(r: &Response) -> Vec<DbSong> {
     out
 }
 
-/// The `find` line for one window.
 pub fn window_command(start: usize) -> String {
     // The filter is a constant: quoting cannot fail.
     let filter = quote("(modified-since '0')").unwrap_or_default();

@@ -1,4 +1,4 @@
-//! Playlists (M4) against the fake MPD: the MPD commands themselves, the list pushed to every
+//! Playlists against the fake MPD: the MPD commands themselves, the list pushed to every
 //! client, a round trip (create, add, reorder, play, rename, remove, delete), playlists with
 //! streams and with files the library does not have, and names that must never reach MPD.
 
@@ -505,7 +505,6 @@ async fn a_playlist_goes_from_creation_to_deletion_and_every_client_is_told() ->
     let again = send(&mut a, 14, undo()).await?;
     assert!(again.is_some_and(|e| e.contains("nothing to put back")));
 
-    // Delete.
     assert_eq!(
         send(
             &mut a,

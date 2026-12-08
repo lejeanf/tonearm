@@ -88,7 +88,6 @@ pub async fn harness() -> Result<Harness, Box<dyn std::error::Error>> {
     harness_with(None, fixture_assets()).await
 }
 
-/// The test server, optionally with an admin token and its own assets.
 pub async fn harness_with(
     admin_token: Option<AdminToken>,
     assets: &'static AssetSet,

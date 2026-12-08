@@ -1,28 +1,4 @@
-/**
- * Tonearm performance budgets (PLAN §7) and accessibility checks.
- *
- * Run (Node 22):
- *   TONEARM_BIN=/path/to/tonearm npm --prefix e2e ci
- *   npx --prefix e2e playwright install --with-deps chromium
- *   TONEARM_BIN=/path/to/tonearm npm --prefix e2e run budgets
- *
- * - Target: the Tonearm binary in TONEARM_BIN (temp state dir, config through TONEARM_*
- *   variables; see start-server.mjs, TONEARM_WSL for a Linux binary on a Windows host).
- *   Without TONEARM_BIN the built interface (crates/tonearm-ui/dist) is served by a static
- *   server instead; that mode has no /ws, so the connection test is skipped.
- * - CI profile: headless Chromium, 4x CPU slowdown, 20 Mbit/s, 20 ms RTT (CDP).
- * - Every timing is the median of 5 fresh runs, compared with budget x 1.2 (CI noise).
- * - Budgets live in budgets.json so later milestones adjust them in one place.
- * - Marks set by the app: ta:skeleton (inline script, after the skeleton painted),
- *   ta:swap-start / ta:mounted / measure ta:swap (skeleton -> app), ta:interactive.
- *   "Skeleton painted" is First Contentful Paint (the skeleton has text); it is also
- *   what the user sees when the WASM is faster than the skeleton's own paint.
- * - axe-core runs on the tabs, the Music and Settings sub-pages (sample-data previews, including the
- *   open cover finder; the real artist and album pages with the fake MPD) and fails on serious or
- *   critical violations.
- * - The fake MPD serves the scale library (3,000 albums, 40,000 tracks; TONEARM_LIBRARY): the
- *   app sets ta:library when its copy of the index is in memory.
- */
+// See docs/ARCHITECTURE.md, "Budget harness".
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
 import { request } from "node:http";
@@ -37,9 +13,7 @@ const P = budgets.profile;
 let target: Awaited<ReturnType<typeof startServer>>;
 let fakeDirectory: Awaited<ReturnType<typeof launchFakeRadioBrowser>> | undefined;
 test.beforeAll(async () => {
-  // A fake radio-browser for Discover: no test asks the real directory.
   fakeDirectory = process.env.TONEARM_BIN ? await launchFakeRadioBrowser() : undefined;
-  // One album without a cover for the Covers page; no online lookups.
   target = await startServer({
     music: ["Sample Artist/Sample Album/01 Track.flac"],
     env: {
@@ -68,7 +42,7 @@ async function throttle(page: Page) {
   });
 }
 
-/** Layout-shift tracking has to exist before the page's own scripts run. */
+/** Must exist before the page's own scripts run. */
 async function newPage(context: BrowserContext): Promise<Page> {
   const page = await context.newPage();
   await page.addInitScript(() => {
@@ -86,7 +60,7 @@ async function collect(page: Page): Promise<Metrics> {
       performance.getEntriesByName("ta:interactive").length > 0 &&
       performance.getEntriesByName("first-contentful-paint").length > 0,
   );
-  await page.waitForTimeout(400); // let late layout shifts report
+  await page.waitForTimeout(400);
   return page.evaluate(() => {
     const start = (n: string) => performance.getEntriesByName(n)[0]?.startTime ?? null;
     return {
@@ -101,7 +75,7 @@ async function collect(page: Page): Promise<Metrics> {
 }
 
 async function firstVisit(browser: Browser): Promise<Metrics> {
-  const context = await browser.newContext(); // empty cache, no service worker
+  const context = await browser.newContext();
   const page = await newPage(context);
   await throttle(page);
   await page.goto(target.url + "/");
@@ -114,7 +88,6 @@ async function repeatVisit(browser: Browser, then?: (page: Page) => Promise<void
   const context = await browser.newContext();
   const first = await context.newPage();
   await first.goto(target.url + "/");
-  // Wait until the worker controls the page and the precache is complete.
   await first.evaluate(async () => {
     await navigator.serviceWorker.ready;
     const keys = await caches.keys();
@@ -204,7 +177,7 @@ test.describe("budgets (CI profile)", () => {
         res.on("data", (c) => chunks.push(c));
         res.on("end", () => {
           const body = Buffer.concat(chunks);
-          // Guard against a server that does not compress: the budget is about the brotli size.
+          // The budget is about the brotli size.
           expect(res.headers["content-encoding"]).toBe("br");
           brotliDecompressSync(body);
           resolve(body.length);
@@ -221,7 +194,6 @@ test.describe("budgets (CI profile)", () => {
 test.describe("connection", () => {
   test("a new server version reloads the page onto a fresh shell, once", async ({ page }) => {
     test.skip(!target.hasServer, "needs the Tonearm binary (TONEARM_BIN)");
-    // The real server, whose `welcome` the test can rewrite to claim another version.
     let version: string | undefined;
     let drop = () => {};
     await page.routeWebSocket(/\/ws$/, (ws) => {
@@ -244,7 +216,6 @@ test.describe("connection", () => {
     drop();
     await expect.poll(() => loads, { timeout: 15_000 }).toBe(2);
     await expect.poll(() => page.evaluate(() => caches.keys().then((k) => k.includes("tonearm-shell-stale")))).toBe(false);
-    // Still the same build after the reload: no loop, a button instead.
     await expect(page.getByRole("button", { name: "New version: tap to reload" })).toBeVisible();
     await page.waitForTimeout(2500);
     expect(loads).toBe(2);
@@ -277,7 +248,7 @@ test.describe("shell", () => {
     const page = await context.newPage();
     await page.goto(target.url + "/");
     await page.evaluate(() => navigator.serviceWorker.ready);
-    await page.reload(); // now controlled by the worker
+    await page.reload();
     await context.setOffline(true);
     await page.reload();
     await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
@@ -406,14 +377,12 @@ test.describe("accessibility (axe-core)", () => {
   });
 });
 
-/** Wire helpers for the radio tests: a tiny MessagePack writer (enough for a favourites file)
- * and a WebSocket client that sets the favourites to a known state. */
 type MP = string | number | MP[] | { [k: string]: MP };
 
 function mp(v: MP, out: number[] = []): number[] {
   if (typeof v === "number") {
     if (v < 128) out.push(v);
-    else out.push(0xcd, v >> 8, v & 255); // uint16: enough for bitrates
+    else out.push(0xcd, v >> 8, v & 255);
   } else if (typeof v === "string") {
     const b = [...new TextEncoder().encode(v)];
     if (b.length < 32) out.push(0xa0 | b.length);
@@ -430,7 +399,6 @@ function mp(v: MP, out: number[] = []): number[] {
   return out;
 }
 
-/** A synthetic favourites file shaped like myMPD 26's export. */
 function mympdFile(): Buffer {
   const entry = (name: string, uri: string, extra: Record<string, MP> = {}): MP => ({
     Name: name,
@@ -460,7 +428,6 @@ async function axeSheet(page: Page) {
   expect(bad, JSON.stringify(bad.map((v) => [v.id, v.nodes.map((n) => n.target)]), null, 1)).toEqual([]);
 }
 
-/** Replaces the favourites on the server with `names` (one stream each), over /ws. */
 async function setFavourites(url: string, names: string[]): Promise<void> {
   const ws = new WebSocket(url.replace(/^http/, "ws") + "/ws");
   let list: { id: number }[] | null = null;
@@ -488,13 +455,12 @@ async function setFavourites(url: string, names: string[]): Promise<void> {
   ws.close();
 }
 
-/** The fake MPD back to its starting queue (playing a station replaces the queue). */
+/** Playing a station replaces the queue, so reset it. */
 async function freshMpd(): Promise<void> {
   await target.stopMpd();
   await target.startMpd();
 }
 
-/** The player's state and current song id as the server sees them (one snapshot over /ws). */
 async function playerNow(url: string): Promise<{ state: string; id: number | null }> {
   const ws = new WebSocket(url.replace(/^http/, "ws") + "/ws");
   const snap = await new Promise<any>((res, rej) => {
@@ -523,7 +489,7 @@ test.describe("music navigation (sample data)", () => {
     await expect(page.getByRole("searchbox")).toHaveValue("blue");
     await page.getByRole("navigation", { name: /sections$/ }).getByRole("link", { name: "Artists" }).click();
     await page.getByRole("searchbox").fill("");
-    if (!target.hasPlayer) return; // the artists come from the server's library
+    if (!target.hasPlayer) return;
     await page.locator(".al a.row").first().click({ timeout: 30_000 });
     await expect(page).toHaveURL(/#\/music\/artist\/\d+$/);
     await page.locator("a.back").click();
@@ -560,7 +526,6 @@ test.describe("music navigation (sample data)", () => {
     await setFavourites(target.url, []);
     await page.goto(`${target.url}/#/radios`);
     await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
-    // Empty: the way out is Discover, or the import.
     await expect(page.getByText("No favourites yet")).toBeVisible();
     await expect(page.getByText("No favourites yet").getByRole("link", { name: "Discover" })).toBeVisible();
     await page.getByRole("link", { name: /Settings → Radios/ }).click();
@@ -574,7 +539,6 @@ test.describe("music navigation (sample data)", () => {
     await expect(rows.nth(0)).toContainText("Zeta");
     await expect(rows.first().getByRole("button", { name: /up$/ })).toBeDisabled();
     await expect(rows.last().getByRole("button", { name: /down$/ })).toBeDisabled();
-    // Down on the first row: the server reorders and the list follows.
     await rows.nth(0).getByRole("button", { name: /^Move Zeta down/ }).click();
     await expect(rows.nth(0)).toContainText("Alpha");
     await expect(rows.nth(1)).toContainText("Zeta");
@@ -583,7 +547,6 @@ test.describe("music navigation (sample data)", () => {
     await expect(rows.nth(1)).toContainText("Zeta");
     await rows.nth(2).getByRole("button", { name: /^Move Mike up/ }).click();
     await expect(rows.nth(1)).toContainText("Mike");
-    // Remove takes two taps; the second one removes.
     await rows.nth(1).getByRole("button", { name: /^Remove Mike/ }).click();
     await expect(rows).toHaveCount(3);
     await rows.nth(1).getByRole("button", { name: /^Remove Mike/ }).click();
@@ -591,14 +554,11 @@ test.describe("music navigation (sample data)", () => {
     await page.reload();
     await expect(rows).toHaveCount(2);
     await expect(page.getByText("Mike")).toHaveCount(0);
-    // Filtering the list, and the way on to Discover.
     await page.getByRole("searchbox").fill("zzzz");
     await page.getByText("Search all stations for").click();
     await expect(page).toHaveURL(/#\/radios\/discover$/);
     await expect(page.getByRole("searchbox")).toHaveValue("zzzz");
     await page.getByRole("searchbox").fill("");
-    // Playing goes through the player (M1). Without an MPD the server says so; with the
-    // fake MPD the play is accepted and no error toast shows.
     await page.goto(`${target.url}/#/radios`);
     await rows.first().getByRole("button").first().click();
     if (target.hasPlayer) {
@@ -624,13 +584,12 @@ test.describe("music navigation (sample data)", () => {
     await expect(alpha).not.toHaveAttribute("aria-current", "true");
     expect(await zeta.locator(".rt").evaluate((e) => getComputedStyle(e).fontWeight)).toBe("700");
     expect(await alpha.locator(".rt").evaluate((e) => getComputedStyle(e).fontWeight)).not.toBe("700");
-    // The bar names the station, not its stream address.
     await expect(bar.locator("#np-title")).toHaveText("Zeta");
     await expect(bar.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
     const started = await playerNow(target.url);
     expect(started.state).toBe("play");
 
-    // Space pauses (the focused row is not pressed, so nothing is started over).
+    // The focused row must not be pressed by Space.
     await expect(zeta).toBeFocused();
     await page.keyboard.press("Space");
     await expect(bar.getByRole("button", { name: "Play", exact: true })).toBeVisible();
@@ -638,18 +597,15 @@ test.describe("music navigation (sample data)", () => {
     await expect(bar.getByRole("button", { name: "Play", exact: true })).toBeVisible();
     let now = await playerNow(target.url);
     expect(now).toEqual({ state: "pause", id: started.id });
-    // A held key and a key typed in a field do nothing extra.
     await page.getByRole("searchbox").focus();
     await page.keyboard.type("a b");
     await expect(page.getByRole("searchbox")).toHaveValue("a b");
     await page.getByRole("searchbox").fill("");
     expect((await playerNow(target.url)).state).toBe("pause");
-    // Space again resumes.
     await zeta.focus();
     await page.keyboard.press("Space");
     await expect(bar.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
 
-    // Tapping the playing station changes nothing; tapping it while paused resumes the same song.
     await zeta.click();
     await page.waitForTimeout(400);
     expect(await playerNow(target.url)).toEqual({ state: "play", id: started.id });
@@ -659,7 +615,6 @@ test.describe("music navigation (sample data)", () => {
     await expect(bar.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
     now = await playerNow(target.url);
     expect(now).toEqual({ state: "play", id: started.id });
-    // Another station takes over, and the bold follows.
     await alpha.click();
     await expect(alpha).toHaveAttribute("aria-current", "true");
     await expect(zeta).not.toHaveAttribute("aria-current", "true");
@@ -669,7 +624,6 @@ test.describe("music navigation (sample data)", () => {
 
   test("lock screen: next/previous change station, pause and play reach the server, also after the socket dropped", async ({ page }) => {
     test.skip(!target.hasPlayer, "needs the fake MPD (TONEARM_FAKE_MPD)");
-    // Keep the Media Session handlers and the app's sockets where the test can reach them.
     await page.addInitScript(() => {
       const w = window as any;
       w.__ms = {};
@@ -696,7 +650,7 @@ test.describe("music navigation (sample data)", () => {
     await page.locator("li.split").nth(0).locator("button.row").click();
     await expect(bar.locator("#np-title")).toHaveText("Zeta");
 
-    // iOS draws ±10 s instead of the track buttons when seek handlers exist: there are none.
+    // Seek handlers would make iOS draw +-10 s instead of the track buttons.
     const handlers = await page.evaluate(() => {
       const ms = (window as any).__ms;
       return Object.fromEntries(Object.entries(ms).map(([k, v]) => [k, typeof v]));
@@ -710,7 +664,6 @@ test.describe("music navigation (sample data)", () => {
       seekforward: "object",
       seekbackward: "object",
     });
-    // A radio cannot seek, and its picture is the app icon (no logo here), hashed by the build.
     expect(await page.evaluate(() => typeof (window as any).__ms.seekto)).not.toBe("function");
     const meta = await page.evaluate(() => {
       const m = navigator.mediaSession.metadata!;
@@ -720,14 +673,12 @@ test.describe("music navigation (sample data)", () => {
     expect(meta.art[0]).toMatch(/\/icon-512\.png\?v=[0-9a-f]{10}$/);
     expect((await page.request.get(meta.art[0])).headers()["content-type"]).toBe("image/png");
 
-    // Next and previous go through the favourites, around the end.
     await press("nexttrack");
     await expect(bar.locator("#np-title")).toHaveText("Alpha");
     await press("previoustrack");
     await expect(bar.locator("#np-title")).toHaveText("Zeta");
     await press("previoustrack");
     await expect(bar.locator("#np-title")).toHaveText("Mike");
-    // No stream title from the fake MPD: the station name is the title.
     await expect.poll(() => page.evaluate(() => navigator.mediaSession.metadata?.title)).toBe("Mike");
 
     await press("pause");
@@ -736,8 +687,7 @@ test.describe("music navigation (sample data)", () => {
     await press("play");
     await expect.poll(async () => (await playerNow(target.url)).state).toBe("play");
 
-    // A phone back from the lock screen: the socket is gone. The press reconnects at once
-    // and still reaches the server.
+    // A phone back from the lock screen has lost its socket.
     await page.evaluate(() => (window as any).__sockets.forEach((s: WebSocket) => s.close()));
     await page.waitForFunction(() => (window as any).__sockets.every((s: WebSocket) => s.readyState === WebSocket.CLOSED));
     await press("pause");
@@ -752,17 +702,14 @@ test.describe("music navigation (sample data)", () => {
     await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
     const field = page.getByRole("searchbox");
     await expect(field).toHaveAttribute("placeholder", "Search stations or paste a stream URL");
-    // No sample data: the Preview pill is gone, and the list is the directory's.
     await expect(page.getByRole("note")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Add Glass Wave to favourites" })).toBeVisible();
-    // Typing asks the server (after a short pause).
     await field.fill("bbc");
     await expect(page.getByRole("button", { name: "Add BBC Radio 1 to favourites" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Add Glass Wave to favourites" })).toHaveCount(0);
     await field.fill("zzzz");
     await expect(page.getByText("No station found for “zzzz”.")).toBeVisible();
     await field.fill("");
-    // A filter list comes from the directory; picking one narrows the search.
     await page.getByRole("button", { name: /^Genre/ }).click();
     await page.getByRole("button", { name: "jazz", exact: true }).click();
     await expect(page.getByRole("button", { name: /^Genre: jazz/ })).toBeVisible();
@@ -784,7 +731,6 @@ test.describe("music navigation (sample data)", () => {
     await page.goto(`${target.url}/#/radios/discover`);
     await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
     const field = page.getByRole("searchbox");
-    // The stream address of a directory station: its match, then the prefilled sheet.
     await field.fill("  https://stream.example.com/glass-wave  ");
     await expect(page.getByText("Matches this URL")).toBeVisible();
     await page.getByRole("button", { name: "Add Glass Wave to favourites" }).click();
@@ -802,19 +748,16 @@ test.describe("music navigation (sample data)", () => {
     await page.getByLabel("Bitrate (kbps)").fill("128");
     await page.getByRole("button", { name: "Add to favourites" }).click();
     await expect(page.getByRole("button", { name: "Undo" })).toBeVisible();
-    // It is a favourite now: the row shows a tick, not a +.
     await expect(page.getByRole("img", { name: "Glass Wave is in favourites" })).toBeVisible();
-    // A local address is refused by the server, with no sheet and no row.
     // Split so the private-address check skips this fixture.
     await field.fill("http://192." + "168.1.5/live");
     await expect(page.getByText("Local network addresses are refused.", { exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: /to favourites$/ })).toHaveCount(0);
     await field.fill("http://localhost:8000/live.mp3");
     await expect(page.getByText("Local network addresses are refused.", { exact: true })).toBeVisible();
-    // Pasting a stream address on Favourites switches to Discover.
     await page.getByRole("navigation", { name: /sections$/ }).getByRole("link", { name: "Favourites" }).click();
     await expect(page).toHaveURL(/#\/radios$/);
-    // Wait until the app itself has switched (not just the URL), or the paste below races it.
+    // Wait for the app, not just the URL, or the paste below races it.
     await expect(field).toHaveAttribute("placeholder", "Search your favourites");
     await field.fill("");
     await field.fill("https://stream.example.com/harbour-fm");
@@ -834,7 +777,6 @@ test.describe("music navigation (sample data)", () => {
     await expect(page.getByLabel("Stream URL", { exact: true })).toHaveValue(/^https:\/\/stream\.example\.com\//);
     await page.getByRole("button", { name: "Add to favourites" }).click();
     await expect(page.getByRole("img", { name: `${name} is in favourites` })).toBeVisible();
-    // Undo takes it out again: the row goes back to a +.
     await page.getByRole("button", { name: "Undo" }).click();
     await expect(page.getByRole("button", { name: `Add ${name} to favourites` })).toBeVisible();
     await page.getByRole("button", { name: `Add ${name} to favourites` }).click();
@@ -862,11 +804,9 @@ test.describe("music navigation (sample data)", () => {
     await expect(sheet.getByText(/SomaFM Groove\.pls · PLS playlist · 1 station/)).toBeVisible();
     await expect(sheet.getByRole("checkbox")).toHaveCount(3);
     await expect(sheet.getByRole("checkbox").first()).toBeChecked();
-    // The entry on the local network is listed as a problem, not offered.
     await expect(sheet.getByText("Import Local: ", { exact: false })).toBeVisible();
     await expect(sheet.getByText("local network addresses are refused", { exact: false })).toBeVisible();
     await axeSheet(page);
-    // Untick one, import the rest.
     await sheet.getByRole("checkbox", { name: /Import Bravo/ }).uncheck();
     await expect(sheet.getByRole("button", { name: "Import 2 stations" })).toBeEnabled();
     await sheet.getByRole("button", { name: "Import 2 stations" }).click();
@@ -879,7 +819,6 @@ test.describe("music navigation (sample data)", () => {
     await expect(rows.nth(0)).toContainText("Jazz");
     await expect(rows.nth(0)).toContainText("AAC 192 kbps");
     await expect(rows.nth(1)).toContainText("Groove E2E");
-    // The same file again: what is saved is marked and cannot be ticked.
     await page.goto(`${target.url}/#/settings/radios`);
     await page.locator('input[type="file"]').setInputFiles({ name: "webradio_favorites.mpack", mimeType: "application/octet-stream", buffer: mympdFile() });
     await expect(sheet).toBeVisible();
@@ -888,14 +827,12 @@ test.describe("music navigation (sample data)", () => {
     await expect(sheet.getByRole("checkbox", { name: /Import Bravo/ })).toBeChecked();
     await sheet.getByRole("button", { name: "Cancel" }).click();
     await expect(sheet).toBeHidden();
-    // A text file that is no station list: the sheet says why nothing can be imported.
     await page.locator('input[type="file"]').setInputFiles({ name: "notes.m3u", mimeType: "text/plain", buffer: Buffer.from("just some words\n") });
     await expect(sheet).toBeVisible();
     await expect(sheet.getByText("No importable station in this file.")).toBeVisible();
     await expect(sheet.getByText("stream address: ")).toBeVisible();
     await expect(sheet.getByRole("button", { name: "Nothing to import" })).toBeDisabled();
     await sheet.getByRole("button", { name: "Cancel" }).click();
-    // Something that is not a station file at all is refused with the server's reason.
     await page.locator('input[type="file"]').setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("just some words\n") });
     await expect(page.getByRole("alert").filter({ hasText: "notes.txt" })).toContainText("not a myMPD favourites file");
     await expect(sheet).toBeHidden();
@@ -913,8 +850,6 @@ test.describe("music navigation (sample data)", () => {
     await expect(page.getByRole("button", { name: "Test connection" })).toBeDisabled();
     await expect(page.getByText("(preview)")).toHaveCount(0);
   });
-
-  // The cover finder (search, upload, write, undo) is covered by covers.spec.ts.
 
   test("library: choose a root folder in the browser, confirm", async ({ page }) => {
     await page.goto(`${target.url}/#/settings/library`);
@@ -944,7 +879,6 @@ test.describe("music navigation (sample data)", () => {
     await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
     const card = page.getByRole("region", { name: "Installed version" });
     await expect(card.getByRole("heading")).toHaveText(/^(Tonearm \d+\.\d+\.\d+|Development build)/);
-    // The real list (updates.spec.ts drives it against a fake GitHub): nothing to list here.
     await expect(page.getByText("No releases yet")).toBeVisible();
     await expect(page.getByText("0.7.0")).toHaveCount(0);
     await expect(page.locator(".pill")).toHaveCount(0);
@@ -958,7 +892,6 @@ test.describe("music navigation (sample data)", () => {
     test.skip(!target.hasPlayer, "needs the fake MPD (TONEARM_FAKE_MPD)");
     await page.goto(`${target.url}/#/queue`);
     await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
-    // The fake MPD starts stopped with 8 queued tracks: all of them are still to come.
     await expect(page.locator("li.split")).toHaveCount(8);
     await page.locator("li.split > .row").nth(2).click();
     await expect(page.getByRole("button", { name: /^History · 2/ })).toBeVisible();
@@ -969,7 +902,6 @@ test.describe("music navigation (sample data)", () => {
     test.skip(!target.hasPlayer, "needs the fake MPD (TONEARM_FAKE_MPD)");
     await page.goto(`${target.url}/#/music`);
     await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
-    // Start something through the queue page so the player has a track to show.
     await page.goto(`${target.url}/#/queue`);
     await page.locator("li.split > .row").first().click();
     await page.goto(`${target.url}/#/music`);
@@ -1018,7 +950,6 @@ test.describe("music navigation (sample data)", () => {
   });
 
   test("without a room, Settings invites to connect one instead of showing dials", async ({ page }) => {
-    // The dials follow the real room and are covered by room.spec.ts.
     await page.goto(`${target.url}/#/settings`);
     await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
     await expect(page.getByRole("slider", { name: "Monitors" })).toHaveCount(0);
@@ -1035,7 +966,6 @@ test.describe("library (fake MPD, scale library)", () => {
 
   test("repeat visit: the index is in memory within budget, the Artists tab shows it within 50 ms", async ({ browser }) => {
     test.skip(!target.hasPlayer, "needs the fake MPD (TONEARM_FAKE_MPD)");
-    // Warm the HTTP cache and the server's index once.
     {
       const context = await browser.newContext();
       const page = await context.newPage();

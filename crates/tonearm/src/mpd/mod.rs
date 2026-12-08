@@ -1,6 +1,3 @@
-//! The MPD client: protocol parser ([`protocol`]), one connection ([`conn`]), the pool and the
-//! idle connection ([`client`]). [`fake`] is a scripted stand-in daemon for tests and demos.
-
 pub mod client;
 pub mod conn;
 pub mod fake;

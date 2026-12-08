@@ -1,8 +1,3 @@
-//! Playlists (M4): the list under Music, a playlist's page, and the small "Add to playlist"
-//! sheet that opens from anywhere (tracks, albums, artists, the queue, the player). The list comes
-//! from the server over the WebSocket and is pushed again on every change; a playlist's tracks
-//! are fetched when its page opens and again whenever the list moves.
-
 use leptos::prelude::*;
 use tonearm_proto::Command;
 use tonearm_proto::library::fold;
@@ -16,10 +11,8 @@ use crate::route::Route;
 use crate::ui::{Ic, Sheet, Store, go, store};
 use crate::ws::Conn;
 
-/// Rows drawn in one playlist; a longer one says how many more there are.
 const MAX_ROWS: usize = 1000;
 
-/// Send a command; `ok` is said when it worked (empty: nothing to say).
 fn send(conn: Conn, st: Store, cmd: Command, ok: &'static str) {
     conn.send(cmd, move |r| match r {
         Ok(()) if !ok.is_empty() => st.flash(ok),
@@ -32,7 +25,6 @@ fn plural(n: u32) -> String {
     format!("{n} {}", if n == 1 { "track" } else { "tracks" })
 }
 
-/// "12 tracks · 48 min", or "Empty".
 fn facts(p: &PlaylistInfo) -> String {
     if p.tracks == 0 {
         return "Empty".to_owned();
@@ -49,12 +41,11 @@ const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
-/// "2 Jan 2020" (UTC); empty when the time is unknown.
 fn fmt_date(secs: u64) -> String {
     if secs == 0 {
         return String::new();
     }
-    // Civil date from days since 1970 (Howard Hinnant's algorithm).
+    // Howard Hinnant's civil-from-days algorithm.
     let z = i64::try_from(secs / 86_400).unwrap_or(0) + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;
@@ -89,7 +80,6 @@ fn playlist_row(p: &PlaylistInfo) -> impl IntoView + use<> {
     }
 }
 
-/// A playlist name field and its button; `ok` gets the checked name.
 fn name_form(
     st: Store,
     name: RwSignal<String>,
@@ -122,8 +112,6 @@ fn name_form(
     }
     .into_any()
 }
-
-// ---------------------------------------------------------------- the list
 
 #[component]
 pub fn Playlists() -> impl IntoView {
@@ -176,8 +164,6 @@ pub fn Playlists() -> impl IntoView {
     }
 }
 
-// ---------------------------------------------------------------- one playlist
-
 async fn fetch_tracks(name: &str) -> Result<Vec<PlaylistTrack>, String> {
     let q: String = js_sys::encode_uri_component(name).into();
     let text = fetch_text(&format!("/api/playlists/tracks?name={q}")).await?;
@@ -186,7 +172,6 @@ async fn fetch_tracks(name: &str) -> Result<Vec<PlaylistTrack>, String> {
         .map_err(|_| "unreadable answer".to_owned())
 }
 
-/// What a row says under the title.
 fn row_sub(t: &PlaylistTrack) -> String {
     if t.missing {
         return "Missing from the library".to_owned();
@@ -313,8 +298,7 @@ pub fn PlaylistPage(id: u32) -> impl IntoView {
     let info = Memo::new(move |_| conn.playlists.with(|l| l.find(id).cloned()));
     let tracks = RwSignal::new(None::<Result<Vec<PlaylistTrack>, String>>);
     let seq = StoredValue::new(0u32);
-    // Read again whenever the server pushes the list: a change made on any device, a track
-    // moved inside this playlist, a rescan. A late answer to an older read is dropped.
+    // Re-read on every push (even a reorder or rescan); a late answer to an older read is dropped.
     Effect::new(move |_| {
         let Some(name) = conn.playlists.with(|l| l.find(id).map(|p| p.name.clone())) else {
             return;
@@ -331,7 +315,6 @@ pub fn PlaylistPage(id: u32) -> impl IntoView {
     let menu = RwSignal::new(false);
     let arm = RwSignal::new(false);
     let rename = RwSignal::new(String::new());
-    // After a rename the page follows the playlist to its new address once the list has it.
     let moved = RwSignal::new(None::<u32>);
     Effect::new(move |_| {
         if let Some(to) = moved.get()
@@ -466,9 +449,6 @@ pub fn PlaylistPage(id: u32) -> impl IntoView {
     }
 }
 
-// ---------------------------------------------------------------- add to a playlist
-
-/// The one "Add to playlist" sheet; [`Store::add_to_playlist`] opens it.
 #[component]
 pub fn AddToPlaylist() -> impl IntoView {
     let st = store();

@@ -16,9 +16,7 @@
 <!-- The lock screen's picture when no station logo applies (src/media.rs). The build adds ?v=. -->
 <meta name="ta-artwork" content="/icon-512.png">
 
-<!-- Critical CSS: everything the skeleton and the shell frame need, so the first
-     paint never waits for a stylesheet. The skeleton below and the Leptos app
-     (crates/tonearm-ui/src/app.rs) use the same classes and the same fixed boxes. -->
+<!-- Critical CSS for the skeleton; app.rs relies on the same classes and fixed boxes. -->
 <style>
 *{box-sizing:border-box}
 :root{color-scheme:dark;--bg:#121212;--surface:#1c1c1c;--field:#262626;--raised:#2f2f2f;--line:#2c2c2c;--line2:#4d4d4d;--text:#e8e6e1;--dim:#9c9a96;
@@ -120,7 +118,6 @@ a:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline-off
 <symbol id="i-ban" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/></symbol>
 </svg>
 
-<!-- The app replaces everything inside #app when the WASM has loaded. -->
 <div id="app">
 <div class="shell">
 <header class="top"><h1 id="page-title">Radios</h1><span class="dot"></span></header>
@@ -142,9 +139,6 @@ a:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline-off
 </div>
 </div>
 
-<!-- Runs before the WASM: highlights the current tab, draws the last known
-     now-playing text (saved by the app under "ta:np"), marks the skeleton paint
-     for the budget harness and registers the service worker. -->
 <script>
 (function () {
   var tabs = document.querySelectorAll(".tabs a");
@@ -160,8 +154,7 @@ a:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline-off
   requestAnimationFrame(function () {
     requestAnimationFrame(function () { performance.mark("ta:skeleton"); });
   });
-  // The server runs another version than this page: drop the cached shell and reload, once
-  // per version. False when that was already tried and the page is still the old one.
+  // False when a reload for this version was already tried.
   window.taRefresh = function (version) {
     if (window.taFor === version) return true;
     try {

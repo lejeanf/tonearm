@@ -21,8 +21,6 @@ use crate::views::music::track_list;
 use crate::views::seek::SeekBar;
 use crate::ws::Conn;
 
-/// Rows drawn per list. Real virtual lists arrive in M3; until then a huge queue shows its
-/// first rows and says how many more there are.
 const MAX_ROWS: usize = 300;
 
 fn repeat_label(mode: u8) -> &'static str {
@@ -363,7 +361,6 @@ fn ShowAlbum() -> impl IntoView {
 
 use crate::station::artist_album as subtitle;
 
-/// One tappable row: title, "Artist · Album", length.
 fn row(t: Track, on_tap: impl Fn() + 'static) -> impl IntoView {
     let dur = t.duration_ms.map(fmt_ms).unwrap_or_default();
     let sub = subtitle(&t);
@@ -385,7 +382,7 @@ pub fn Queue() -> impl IntoView {
     let (sh, rp) = shuffle_repeat(live, conn);
     let play_from = move |id: u32| conn.command(Command::PlayFrom { id }, None);
 
-    // (index of the current track, tracks before it newest first, tracks after it)
+    // (current index, earlier tracks newest first, later tracks)
     let split = move || {
         let cur = live.current_index();
         live.queue.with(|q| {

@@ -1,9 +1,3 @@
-//! Settings › Radios › Import: pick myMPD's `webradio_favorites.mpack` (or `.m3u` / `.pls`
-//! playlists), look at what the server found, tick the stations and import them.
-//!
-//! The server does all the reading and checking (`POST /api/radio/import/mympd` answers with
-//! a preview, `POST /api/radio/import/commit` saves the ticked ones); this view only shows it.
-
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use tonearm_proto::{ImportCommit, ImportPreview, ImportProblem, ImportResult, StationDraft};
@@ -16,16 +10,13 @@ use crate::http::fetch_text;
 use crate::route::Route;
 use crate::ui::{Ic, Sheet, store};
 
-/// One station of a file, with its tick.
 #[derive(Clone)]
 struct Entry {
     station: StationDraft,
-    /// Already a favourite (or repeated in the file): shown, not importable.
     duplicate: bool,
     ticked: RwSignal<bool>,
 }
 
-/// What one chosen file held.
 #[derive(Clone)]
 struct Found {
     file: String,
@@ -119,7 +110,6 @@ fn plural(n: usize) -> String {
     }
 }
 
-/// The Import group's content: the file button, the help text, and the preview sheet.
 #[component]
 pub fn RadioImport() -> impl IntoView {
     let st = store();
@@ -127,7 +117,6 @@ pub fn RadioImport() -> impl IntoView {
     let busy = RwSignal::new(false);
     let note = RwSignal::new(None::<(bool, String)>);
     let found = RwSignal::new(Vec::<Found>::new());
-    // An error inside the sheet (the commit failed); the sheet stays open.
     let sheet_error = RwSignal::new(None::<String>);
 
     let on_pick = move |e: leptos::ev::Event| {
