@@ -223,7 +223,7 @@ A pull request runs the heavy jobs only when their inputs changed
 | `config.example.toml` | yes | | |
 | release scripts, `scripts/check-version.sh` | | | yes |
 | `Cargo.toml`, `deploy/minisign.pub` | yes | yes | yes |
-| workflows, `scripts/ci-changes.sh`, any path no rule names | yes | yes | yes |
+| `.github/`, `scripts/ci-changes.sh`, `scripts/install-*`, any path no rule names | yes | yes | yes |
 
 Always run: format, actionlint, shell scripts, one version, no private network details, cargo
 audit and deny, npm audit, gitleaks, dependency review, CodeQL for workflows. CodeQL for
