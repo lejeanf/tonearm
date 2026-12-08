@@ -495,7 +495,6 @@ pub fn Knob(
     }
 }
 
-/// What the frame loop of one stereo meter needs.
 struct MeterLoop {
     conn: Conn,
     /// Index of the left channel in [`Conn::meters`].

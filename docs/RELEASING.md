@@ -4,10 +4,6 @@ A release is **one pull request and one approval**. The version bump goes throug
 PR. Merging it into `main` tags the release and builds it. The maintainer then approves the
 `release` environment, which lets the signing job read the key and the release be published.
 
-> Until the first release the pipeline only runs as a **dry run** (see below) and
-> `deploy/minisign.pub` is a placeholder. The real-release steps are written down here so
-> that the first one is not the first test of them.
-
 ## From a branch to a release
 
 1. **Work** on a branch, open its PR.

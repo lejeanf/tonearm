@@ -1853,7 +1853,6 @@ mod tests {
         assert_eq!((kept.candidate.id.as_str(), kept.others.len()), ("3", 0));
         let same = s(cand("1", sources::CAA), vec![cand("2", sources::FANART)]);
         assert_eq!(without_dropped_sources(same.clone(), &[]), Some(same));
-        // A source of that name the admin added on this server is theirs: kept.
         let mine: custom::CustomSource = serde_json::from_value(serde_json::json!({
             "name": "iTunes", "search": "https://images.example.com/?q={album}", "image": "/u"
         }))

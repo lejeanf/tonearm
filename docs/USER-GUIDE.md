@@ -43,8 +43,8 @@ announces (when it announces one) or its genre and country underneath.
 directory, by name. The chips narrow the search by genre, country and language; their lists
 are the directory's most used values, and a long list has its own search field. Without a
 search, Discover shows the most listened stations. Stations you already have show a tick
-instead of a **+**. If the directory cannot be reached, Discover says so and offers
-**Try again**.
+instead of a **+**. If the directory cannot be reached, or a chip's list cannot be loaded,
+Discover says so and offers **Try again**.
 
 You can also paste a stream or playlist address (`.m3u`, `.pls`, `.xspf`) into the search
 box. Tonearm looks it up for you: if the directory knows the station you get its details,
@@ -95,9 +95,10 @@ The Music tab has three sections: **Artists**, **Playlists** and **Requests**.
 ![Artists](images/music-artists.png)
 
 **Artists** lists everyone in your library, sorted the way a record shop would ("The Beatles"
-under B), with an A-Z rail: tap or drag along it to jump. Albums with several artists are
-filed under **Various Artists**. A line at the top tells you how many albums have no cover;
-tap it to open the cover overview.
+under B), with an A-Z rail: tap or drag along it to jump, and a big letter shows where you
+are while you drag. The letters of the artists on screen are lit as you scroll. Albums with
+several artists are filed under **Various Artists**. A line at the top tells you how many
+albums have no cover; tap it to open the cover overview.
 
 The **search** box finds artists and albums as you type, from the copy of the library your
 browser keeps, so it answers at once; tracks whose title matches follow a moment later.
@@ -138,8 +139,8 @@ The **Covers** page (Music › the "missing covers" line, or `#/music/covers`) h
 squares. The bar on top counts them (for example "504 missing · 331 low-res · 452 wanted"); tap
 a count to show only those albums, tap it again to show them all. Rows that can be fixed with
 one tap come first, then the ones with covers to choose from, then the rest. Each row shows
-the album, what is wrong ("missing", "200 px") and what was found ("1200 px · Cover Art
-Archive"), with one button:
+the album, what is wrong ("missing", "200 px") and, except on a narrow phone screen, what was
+found ("1200 px · Cover Art Archive"), with one button:
 
 - **Fix** writes the cover that was found; **Replace** when the album already has one (a
   low-res cover): that tap is the confirmation.
@@ -194,7 +195,7 @@ An album page's **Find cover** button opens the same finder in a sheet.
 
 **Find covers** searches one album after another, with a progress bar and **Stop**. Covers
 are written in the background ("Writing N…" in the bar on top); a cover that cannot be written
-shows the reason on its row and stays in the table. If the music folder is read-only for
+stays in the table. If the music folder is read-only for
 Tonearm (a read-only mount, or no permission), the first cover says so ("the music folder is
 read-only on this server") and the rest are not tried. On a large library the search takes hours
 (one request a second per source): what it found is kept across restarts and updates, so you
@@ -217,7 +218,8 @@ The admin of a server can add image sources of their own: a small JSON file per 
 `cover-sources` folder next to `config.toml` (see
 [ARCHITECTURE.md › Custom cover sources](ARCHITECTURE.md#custom-cover-sources)). Tonearm
 ships none; they are asked last, only when the others found nothing suitable, and their name
-shows on the covers they find.
+shows on the covers they find. Restart Tonearm after adding or changing a file; updates leave
+the folder alone.
 
 ![Playlists](images/music-playlists.png)
 
@@ -447,7 +449,8 @@ be reached later, a line says so and the dials are disabled until it answers aga
 
 **Advanced settings** opens a list of pages for everything else: Playback, Library,
 cuemix-web, Requests (Lidarr), Cover sources, Radios, Devices, Automations, Activity log, Updates,
-Security and About. A few worth knowing:
+Security and About. An orange **Preview** pill marks a page that still shows sample data in
+all or part. A few worth knowing:
 
 - **Playback**: **Crossfade** (Off, 2, 4 or 8 s; **2 s** unless you choose otherwise),
   **ReplayGain** (Off, Track or Album; Off by default), **Gapless albums** and the name of
@@ -461,7 +464,8 @@ Security and About. A few worth knowing:
   **Rescan** (asks MPD to look for new and changed files; the library follows on its own),
   and how many artists, albums and tracks it holds, with how many albums have no cover or
   only a small one (under 500 px). The library is also read again by itself whenever MPD's
-  database changes.
+  database changes. Choosing another music folder and **Auto-rescan** are still a preview and
+  change nothing.
 - **Requests (Lidarr)**: connects Tonearm to your [Lidarr](https://lidarr.audio/) (3.x). Set
   up Lidarr first: a **root folder** (Settings, Media Management) that is the same music
   folder Tonearm plays from (it may have another path in Lidarr, such as `/music`); a
@@ -497,6 +501,10 @@ Security and About. A few worth knowing:
   rename it, change its password or remove it (not while an automation uses it). Only
   addresses on your local network are accepted. The password is kept on the server and never
   shown again.
+
+- **Activity log**: compact rows (time, a coloured dot with the source, the message) under day
+  headings, with a filter by source. The page is still a **preview**: the entries shown are
+  made-up samples, not what your server did. **Security** is a preview too.
 
 ![Updates](images/settings-updates.png)
 
@@ -534,8 +542,9 @@ Security and About. A few worth knowing:
     trigger reads, which conditions pass and why the others fail, and the steps, flagging
     one that would fail (no playlist by that name, room not reachable). It changes nothing.
   - Each card says when the rule last fired and what came of it ("ran", or "skipped" with the
-    reason). Every run and every skip is also in the **Activity log**. Times are the
-    server's local time; the page shows its time zone.
+    reason). The server also records every run and every skip in its activity log, which the
+    **Activity log** page does not show yet. Times are the server's local time; the page
+    shows its time zone.
   - A plug that stays busy (a coffee machine reheating) does not fire again until it has been
     clearly idle for 30 s.
 

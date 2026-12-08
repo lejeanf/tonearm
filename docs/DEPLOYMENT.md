@@ -31,19 +31,21 @@ On the Proxmox host:
 
 To build the binary yourself (section 2) you also need, on a build machine (WSL or any
 Linux): Rust 1.89 or newer, `rustup target add wasm32-unknown-unknown
-x86_64-unknown-linux-musl`, `cargo install --locked trunk` and `musl-tools`.
+x86_64-unknown-linux-musl`, `cargo install --locked trunk`, `wasm-split-cli`
+(`sh scripts/install-wasm-split.sh`) and `musl-tools`.
 
 ## 2. Get the binary
 
 The server is one static x86_64 file with the web interface inside. Use **one** of:
 
-### Option A: build it (works today)
+### Option A: build it
 
-There is no release yet, so build it. In the repository checkout, in WSL or Linux:
+In the repository checkout, in WSL or Linux:
 
 ```sh
 rustup target add wasm32-unknown-unknown x86_64-unknown-linux-musl
 cargo install --locked trunk          # once
+sh scripts/install-wasm-split.sh      # once
 sudo apt install musl-tools           # once (Debian, Ubuntu, WSL Ubuntu)
 
 make musl
@@ -59,15 +61,14 @@ other build. Copy the result to the Proxmox host:
 scp target/x86_64-unknown-linux-musl/release/tonearm root@pve.example.lan:/root/tonearm.bin
 ```
 
-### Option B: download a release (once one exists)
+### Option B: download a release
 
 `proxmox-setup.sh --version vX.Y.Z` downloads
 `tonearm-vX.Y.Z-x86_64-unknown-linux-musl` and `SHA256SUMS` from the GitHub release of
 `lejeanf/tonearm` and checks the SHA-256 sum. It also checks the minisign signatures when
 `deploy/minisign.pub` holds the real release key **and** `minisign` is installed on the host
-(`apt install minisign`). Otherwise it warns, loudly, that only the sum was checked. Until
-the first release is published and the key is generated ([RELEASING.md](RELEASING.md)),
-use option A.
+(`apt install minisign`). Otherwise it warns, loudly, that only the sum was checked
+([RELEASING.md](RELEASING.md)).
 
 ## 3. Copy the repository to the host
 
@@ -525,6 +526,7 @@ set `MUSIC_CT_DIR` to that path. `deploy/linux-setup.sh --help` lists the flags.
 | `/usr/local/bin/tonearm` | The binary | root, 0755 |
 | `/etc/systemd/system/tonearm.service` | The hardened unit | root, 0644 |
 | `/etc/tonearm/config.toml` | Configuration, generated from `config.example.toml` | root:tonearm, 0640 (the service can read it, not rewrite it) |
+| `/etc/tonearm/cover-sources/` | Optional, made by you: [custom cover sources](ARCHITECTURE.md#custom-cover-sources), read at start | root:tonearm, 0750; files 0640 |
 | `/etc/tonearm/minisign.pub` | The release key, used only while the binary carries the placeholder | root, 0644 |
 | `/etc/systemd/system/tonearm-update.{path,service}` | The updater's root helper and its trigger (section 11a) | root, 0644 |
 | `/var/lib/tonearm-update/` | The kept binaries: `tonearm.previous` and its version | root, 0700 (created by systemd) |
@@ -535,7 +537,7 @@ set `MUSIC_CT_DIR` to that path. `deploy/linux-setup.sh --help` lists the flags.
 | `/etc/systemd/system/tonearm.service.d/10-mpd.conf` | The credential and the music share for the Tonearm service | root, 0644 |
 | `/run/tonearm-mpd/socket` | MPD's control socket (directory `mpd:tonearm`, 0750) | created by systemd |
 | `/var/lib/mpd/` | MPD's database, playlists, state and sticker file | mpd:audio, 0750 |
-| `/mnt/music` (`MUSIC_CT_DIR`) | The music share: read-write for `tonearm` (covers, and the changes asked for in Tags & names), read-only for MPD | the host's owner, mapped 1:1 |
+| `/mnt/music` (`MUSIC_CT_DIR`) | The music share: read-write for `tonearm` (covers, and the changes asked for in Tags & names and Duplicates), read-only for MPD | the host's owner, mapped 1:1 |
 
 The service runs as the `tonearm` system user with no capabilities, a read-only file system
 except its state directory, no devices and a system-call filter; the unit's comments explain

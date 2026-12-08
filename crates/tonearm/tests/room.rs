@@ -260,7 +260,6 @@ struct Client {
     room: Value,
     settings: Value,
     acks: HashMap<u64, Value>,
-    /// Every `room_meters` message received.
     meters: Vec<Value>,
     next: u32,
 }
@@ -314,7 +313,6 @@ impl Client {
         Ok(id)
     }
 
-    /// Reads whatever arrives for `time`.
     async fn listen(&mut self, time: Duration) {
         let _ = self.until_for(time).await;
     }

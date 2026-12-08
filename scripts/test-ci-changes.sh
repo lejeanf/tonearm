@@ -23,6 +23,7 @@ everything="server web javascript release"
 expect "" docs/USER-GUIDE.md docs/images/player.png README.md CHANGELOG.md
 expect "" scripts/beta-deploy.sh deploy/linux-setup.sh deny.toml fuzz/fuzz_targets/mpd_line.rs
 expect "web" crates/tonearm-ui/src/app.rs
+expect "web" crates/tonearm-ui/scripts/split-wasm.sh crates/tonearm-ui/Trunk.toml
 expect "web javascript" crates/tonearm-ui/sw/sw.js
 expect "web javascript" e2e/budgets.json
 expect "server web" crates/tonearm/src/main.rs
