@@ -314,7 +314,8 @@ jobs:
       - name: Tracked files
         run: scripts/check-private-ips.sh
 
-  # The one check to require on main. A job may be skipped only when `changes` said so.
+  # Required on main under this exact name (docs/DEVELOPMENT.md). A job may be skipped only
+  # when `changes` said so.
   ci-ok:
     name: CI passed
     if: always()
@@ -393,8 +394,7 @@ jobs:
           fi
           tag="v${VERSION}"
           # Any tag or release of that name means this version was already released (or a
-          # release is under way): never move a tag or publish twice. The "release tags"
-          # ruleset also refuses to update or delete v* tags.
+          # release is under way): never move a tag or publish twice.
           if gh api "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/${tag}" --jq '.[].ref' | grep -qx "refs/tags/${tag}"; then
             echo "::notice::${tag} already exists: nothing to release."
             exit 0
