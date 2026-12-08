@@ -403,6 +403,10 @@ fn Artists() -> impl IntoView {
             <Ic n="list"/>
             "Tags & names"
         </a>
+        <a class="chip" href=Route::Duplicates.href()>
+            <Ic n="copy"/>
+            "Duplicates"
+        </a>
         {move || {
             (missing() > 0)
                 .then(|| {

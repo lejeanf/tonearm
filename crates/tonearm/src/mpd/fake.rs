@@ -177,6 +177,35 @@ pub fn demo_library() -> Vec<FakeSong> {
     out
 }
 
+/// [`demo_library`] with duplicates: a second copy of one song in a downloads folder (the
+/// same file, for the duplicate finder), and a remastered MP3 of another on a compilation.
+pub fn duplicate_library() -> Vec<FakeSong> {
+    let mut out = demo_library();
+    out.push(
+        FakeSong::new(
+            "Downloads/The Example Band/First Light/01 Opening.flac",
+            "Opening",
+            "The Example Band",
+            "First Light",
+            200,
+        )
+        .track(1)
+        .date("2001"),
+    );
+    out.push(
+        FakeSong::new(
+            "The Example Band/Best Of/03 Paper Moon.mp3",
+            "Paper Moon (Remastered 2011)",
+            "The Example Band",
+            "Best Of",
+            235,
+        )
+        .track(3)
+        .date("2011"),
+    );
+    out
+}
+
 /// Made-up library for scale tests; few albums have a picture, so the cover pass stays cheap.
 pub fn generated_library(albums: usize, tracks: usize) -> Vec<FakeSong> {
     const A: [&str; 16] = [
