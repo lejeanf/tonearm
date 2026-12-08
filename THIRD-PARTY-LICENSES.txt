@@ -14,31 +14,31 @@ Source code of the MPL-2.0 components
 These are used unmodified, under the Mozilla Public License 2.0. Their source
 code is available from:
 
-- symphonia 0.5.5: https://crates.io/api/v1/crates/symphonia/0.5.5/download
+- symphonia 0.6.1: https://crates.io/api/v1/crates/symphonia/0.6.1/download
   repository: https://github.com/pdeljanov/Symphonia
-- symphonia-bundle-flac 0.5.5: https://crates.io/api/v1/crates/symphonia-bundle-flac/0.5.5/download
+- symphonia-bundle-flac 0.6.1: https://crates.io/api/v1/crates/symphonia-bundle-flac/0.6.1/download
   repository: https://github.com/pdeljanov/Symphonia
-- symphonia-bundle-mp3 0.5.5: https://crates.io/api/v1/crates/symphonia-bundle-mp3/0.5.5/download
+- symphonia-bundle-mp3 0.6.1: https://crates.io/api/v1/crates/symphonia-bundle-mp3/0.6.1/download
   repository: https://github.com/pdeljanov/Symphonia
-- symphonia-codec-aac 0.5.5: https://crates.io/api/v1/crates/symphonia-codec-aac/0.5.5/download
+- symphonia-codec-aac 0.6.1: https://crates.io/api/v1/crates/symphonia-codec-aac/0.6.1/download
   repository: https://github.com/pdeljanov/Symphonia
-- symphonia-codec-alac 0.5.5: https://crates.io/api/v1/crates/symphonia-codec-alac/0.5.5/download
+- symphonia-codec-alac 0.6.1: https://crates.io/api/v1/crates/symphonia-codec-alac/0.6.1/download
   repository: https://github.com/pdeljanov/Symphonia
-- symphonia-codec-pcm 0.5.5: https://crates.io/api/v1/crates/symphonia-codec-pcm/0.5.5/download
+- symphonia-codec-pcm 0.6.1: https://crates.io/api/v1/crates/symphonia-codec-pcm/0.6.1/download
   repository: https://github.com/pdeljanov/Symphonia
-- symphonia-codec-vorbis 0.5.5: https://crates.io/api/v1/crates/symphonia-codec-vorbis/0.5.5/download
+- symphonia-codec-vorbis 0.6.1: https://crates.io/api/v1/crates/symphonia-codec-vorbis/0.6.1/download
   repository: https://github.com/pdeljanov/Symphonia
-- symphonia-core 0.5.5: https://crates.io/api/v1/crates/symphonia-core/0.5.5/download
+- symphonia-common 0.6.1: https://crates.io/api/v1/crates/symphonia-common/0.6.1/download
   repository: https://github.com/pdeljanov/Symphonia
-- symphonia-format-isomp4 0.5.5: https://crates.io/api/v1/crates/symphonia-format-isomp4/0.5.5/download
+- symphonia-core 0.6.1: https://crates.io/api/v1/crates/symphonia-core/0.6.1/download
   repository: https://github.com/pdeljanov/Symphonia
-- symphonia-format-ogg 0.5.5: https://crates.io/api/v1/crates/symphonia-format-ogg/0.5.5/download
+- symphonia-format-isomp4 0.6.1: https://crates.io/api/v1/crates/symphonia-format-isomp4/0.6.1/download
   repository: https://github.com/pdeljanov/Symphonia
-- symphonia-format-riff 0.5.5: https://crates.io/api/v1/crates/symphonia-format-riff/0.5.5/download
+- symphonia-format-ogg 0.6.1: https://crates.io/api/v1/crates/symphonia-format-ogg/0.6.1/download
   repository: https://github.com/pdeljanov/Symphonia
-- symphonia-metadata 0.5.5: https://crates.io/api/v1/crates/symphonia-metadata/0.5.5/download
+- symphonia-format-riff 0.6.1: https://crates.io/api/v1/crates/symphonia-format-riff/0.6.1/download
   repository: https://github.com/pdeljanov/Symphonia
-- symphonia-utils-xiph 0.5.5: https://crates.io/api/v1/crates/symphonia-utils-xiph/0.5.5/download
+- symphonia-metadata 0.6.1: https://crates.io/api/v1/crates/symphonia-metadata/0.6.1/download
   repository: https://github.com/pdeljanov/Symphonia
 
 ==============================================================================
@@ -49,7 +49,6 @@ Rust crates
 - aho-corasick 1.1.5: Unlicense OR MIT (https://github.com/BurntSushi/aho-corasick)
 - any_spawner 0.3.0: MIT (https://github.com/leptos-rs/leptos)
 - anyhow 1.0.105: MIT OR Apache-2.0 (https://github.com/dtolnay/anyhow)
-- arrayvec 0.7.9: MIT OR Apache-2.0 (https://github.com/bluss/arrayvec)
 - async-lock 3.5.0: Apache-2.0 OR MIT (https://github.com/smol-rs/async-lock)
 - async-once-cell 0.5.4: MIT OR Apache-2.0 (https://github.com/danieldg/async-once-cell)
 - atomic-waker 1.1.2: Apache-2.0 OR MIT (https://github.com/smol-rs/atomic-waker)
@@ -59,7 +58,6 @@ Rust crates
 - base16 0.2.1: CC0-1.0 (https://github.com/thomcc/rust-base16)
 - base64 0.22.1: MIT OR Apache-2.0 (https://github.com/marshallpierce/rust-base64)
 - base64 0.23.1: MIT OR Apache-2.0 (https://github.com/marshallpierce/rust-base64)
-- bitflags 1.3.2: MIT/Apache-2.0 (https://github.com/bitflags/bitflags)
 - bitflags 2.13.2: MIT OR Apache-2.0 (https://github.com/bitflags/bitflags)
 - block-buffer 0.10.4: MIT OR Apache-2.0 (https://github.com/RustCrypto/utils)
 - block-buffer 0.12.1: MIT OR Apache-2.0 (https://github.com/RustCrypto/utils)
@@ -81,7 +79,6 @@ Rust crates
 - convert_case 0.11.0: MIT (https://github.com/rutrum/convert-case)
 - convert_case 0.6.0: MIT (https://github.com/rutrum/convert-case)
 - convert_case_extras 0.2.0: MIT (https://github.com/rutrum/convert-case-extras)
-- core_detect 1.0.0: MIT/Apache-2.0 (https://github.com/thomcc/core_detect)
 - cpufeatures 0.2.17: MIT OR Apache-2.0 (https://github.com/RustCrypto/utils)
 - cpufeatures 0.3.1: MIT OR Apache-2.0 (https://github.com/RustCrypto/utils)
 - crc32fast 1.5.6: MIT OR Apache-2.0 (https://github.com/srijs/rust-crc32fast)
@@ -93,7 +90,6 @@ Rust crates
 - drain_filter_polyfill 0.1.3: MIT OR Apache-2.0 (https://github.com/whentze/drain_filter_polyfill.git)
 - either 1.19.0: MIT OR Apache-2.0 (https://github.com/rayon-rs/either)
 - either_of 0.1.9: MIT (https://github.com/leptos-rs/leptos)
-- encoding_rs 0.8.44: (Apache-2.0 OR MIT) AND BSD-3-Clause (https://github.com/hsivonen/encoding_rs)
 - equivalent 1.0.3: Apache-2.0 OR MIT (https://github.com/indexmap-rs/equivalent)
 - erased 0.1.2: MIT (https://github.com/JonathanBrouwer/erased)
 - errno 0.3.15: MIT OR Apache-2.0 (https://github.com/lambda-fairy/rust-errno)
@@ -171,6 +167,7 @@ Rust crates
 - moxcms 0.8.1: BSD-3-Clause OR Apache-2.0 (https://github.com/awxkee/moxcms.git)
 - next_tuple 0.1.0: MIT (https://github.com/leptos-rs/leptos)
 - nu-ansi-term 0.50.3: MIT (https://github.com/nushell/nu-ansi-term)
+- num-complex 0.4.6: MIT OR Apache-2.0 (https://github.com/rust-num/num-complex)
 - num-traits 0.2.19: MIT OR Apache-2.0 (https://github.com/rust-num/num-traits)
 - oco_ref 0.2.1: MIT (https://github.com/leptos-rs/leptos)
 - ogg_pager 0.8.0: MIT OR Apache-2.0 (https://github.com/Serial-ATA/lofty-rs)
@@ -200,6 +197,7 @@ Rust crates
 - reactive_stores 0.4.4: MIT (https://github.com/leptos-rs/leptos)
 - regex 1.13.2: MIT OR Apache-2.0 (https://github.com/rust-lang/regex)
 - regex-automata 0.4.19: MIT OR Apache-2.0 (https://github.com/rust-lang/regex)
+- regex-lite 0.1.9: MIT OR Apache-2.0 (https://github.com/rust-lang/regex)
 - regex-syntax 0.8.12: MIT OR Apache-2.0 (https://github.com/rust-lang/regex)
 - ring 0.17.14: Apache-2.0 AND ISC (https://github.com/briansmith/ring)
 - rmp 0.8.15: MIT (https://github.com/3Hren/msgpack-rust)
@@ -210,7 +208,6 @@ Rust crates
 - rustls-pki-types 1.16.0: MIT OR Apache-2.0 (https://github.com/rustls/pki-types)
 - rustls-webpki 0.103.17: ISC (https://github.com/rustls/webpki)
 - same-file 1.0.6: Unlicense/MIT (https://github.com/BurntSushi/same-file)
-- scopeguard 1.2.0: MIT OR Apache-2.0 (https://github.com/bluss/scopeguard)
 - send_wrapper 0.6.0: MIT/Apache-2.0 (https://github.com/thk1/send_wrapper)
 - serde 1.0.229: MIT OR Apache-2.0 (https://github.com/serde-rs/serde)
 - serde_core 1.0.229: MIT OR Apache-2.0 (https://github.com/serde-rs/serde)
@@ -227,26 +224,25 @@ Rust crates
 - sharded-slab 0.1.7: MIT (https://github.com/hawkw/sharded-slab)
 - signal-hook-registry 1.4.9: MIT OR Apache-2.0 (https://github.com/vorner/signal-hook)
 - simd-adler32 0.3.10: MIT (https://github.com/mcountryman/simd-adler32)
-- simdutf8 0.1.5: MIT OR Apache-2.0 (https://github.com/rusticstuff/simdutf8)
 - slab 0.4.12: MIT (https://github.com/tokio-rs/slab)
 - slotmap 1.1.1: Zlib (https://github.com/orlp/slotmap)
 - smallvec 1.16.6: MIT OR Apache-2.0 (https://github.com/smallvec/smallvec)
 - socket2 0.6.5: MIT OR Apache-2.0 (https://github.com/rust-lang/socket2)
 - stable_deref_trait 1.2.1: MIT OR Apache-2.0 (https://github.com/storyyeller/stable_deref_trait)
 - subtle 2.6.1: BSD-3-Clause (https://github.com/dalek-cryptography/subtle)
-- symphonia 0.5.5: MPL-2.0 (https://github.com/pdeljanov/Symphonia)
-- symphonia-bundle-flac 0.5.5: MPL-2.0 (https://github.com/pdeljanov/Symphonia)
-- symphonia-bundle-mp3 0.5.5: MPL-2.0 (https://github.com/pdeljanov/Symphonia)
-- symphonia-codec-aac 0.5.5: MPL-2.0 (https://github.com/pdeljanov/Symphonia)
-- symphonia-codec-alac 0.5.5: MPL-2.0 (https://github.com/pdeljanov/Symphonia)
-- symphonia-codec-pcm 0.5.5: MPL-2.0 (https://github.com/pdeljanov/Symphonia)
-- symphonia-codec-vorbis 0.5.5: MPL-2.0 (https://github.com/pdeljanov/Symphonia)
-- symphonia-core 0.5.5: MPL-2.0 (https://github.com/pdeljanov/Symphonia)
-- symphonia-format-isomp4 0.5.5: MPL-2.0 (https://github.com/pdeljanov/Symphonia)
-- symphonia-format-ogg 0.5.5: MPL-2.0 (https://github.com/pdeljanov/Symphonia)
-- symphonia-format-riff 0.5.5: MPL-2.0 (https://github.com/pdeljanov/Symphonia)
-- symphonia-metadata 0.5.5: MPL-2.0 (https://github.com/pdeljanov/Symphonia)
-- symphonia-utils-xiph 0.5.5: MPL-2.0 (https://github.com/pdeljanov/Symphonia)
+- symphonia 0.6.1: MPL-2.0 (https://github.com/pdeljanov/Symphonia)
+- symphonia-bundle-flac 0.6.1: MPL-2.0 (https://github.com/pdeljanov/Symphonia)
+- symphonia-bundle-mp3 0.6.1: MPL-2.0 (https://github.com/pdeljanov/Symphonia)
+- symphonia-codec-aac 0.6.1: MPL-2.0 (https://github.com/pdeljanov/Symphonia)
+- symphonia-codec-alac 0.6.1: MPL-2.0 (https://github.com/pdeljanov/Symphonia)
+- symphonia-codec-pcm 0.6.1: MPL-2.0 (https://github.com/pdeljanov/Symphonia)
+- symphonia-codec-vorbis 0.6.1: MPL-2.0 (https://github.com/pdeljanov/Symphonia)
+- symphonia-common 0.6.1: MPL-2.0 (https://github.com/pdeljanov/Symphonia)
+- symphonia-core 0.6.1: MPL-2.0 (https://github.com/pdeljanov/Symphonia)
+- symphonia-format-isomp4 0.6.1: MPL-2.0 (https://github.com/pdeljanov/Symphonia)
+- symphonia-format-ogg 0.6.1: MPL-2.0 (https://github.com/pdeljanov/Symphonia)
+- symphonia-format-riff 0.6.1: MPL-2.0 (https://github.com/pdeljanov/Symphonia)
+- symphonia-metadata 0.6.1: MPL-2.0 (https://github.com/pdeljanov/Symphonia)
 - syn 2.0.119: MIT OR Apache-2.0 (https://github.com/dtolnay/syn)
 - syn 3.0.10: MIT OR Apache-2.0 (https://github.com/dtolnay/syn)
 - sync_wrapper 1.0.3: Apache-2.0 (https://github.com/Actyx/sync_wrapper)
@@ -651,7 +647,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-Applies to: anyhow 1.0.105, codee 0.3.5, fdeflate 0.3.7, image 0.25.10, image-webp 0.2.5, itoa 1.0.19, libc 0.2.191, miniz_oxide 0.8.9, miniz_oxide 0.9.1, pin-project 1.2.0, pin-project-lite 0.2.19, prettyplease 0.3.0, proc-macro2 1.0.107, proc-macro2-diagnostics 0.11.0, quote 1.0.47, rand 0.10.4, rand 0.9.5, rand_chacha 0.9.0, rustc-hash 2.1.4, serde 1.0.229, serde_core 1.0.229, serde_json 1.0.157, serde_path_to_error 0.1.20, serde_qs 0.15.0, simdutf8 0.1.5, syn 2.0.119, syn 3.0.10, sync_wrapper 1.0.3, thiserror 1.0.69, thiserror 2.0.21, unicode-ident 1.0.27, wasm-streams 0.5.0
+Applies to: anyhow 1.0.105, codee 0.3.5, fdeflate 0.3.7, image 0.25.10, image-webp 0.2.5, itoa 1.0.19, libc 0.2.191, miniz_oxide 0.8.9, miniz_oxide 0.9.1, pin-project 1.2.0, pin-project-lite 0.2.19, prettyplease 0.3.0, proc-macro2 1.0.107, proc-macro2-diagnostics 0.11.0, quote 1.0.47, rand 0.10.4, rand 0.9.5, rand_chacha 0.9.0, rustc-hash 2.1.4, serde 1.0.229, serde_core 1.0.229, serde_json 1.0.157, serde_path_to_error 0.1.20, serde_qs 0.15.0, syn 2.0.119, syn 3.0.10, sync_wrapper 1.0.3, thiserror 1.0.69, thiserror 2.0.21, unicode-ident 1.0.27, wasm-streams 0.5.0
 ------------------------------------------------------------------------------
 
                               Apache License
@@ -832,37 +828,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 END OF TERMS AND CONDITIONS
 
 ------------------------------------------------------------------------------
-Applies to: arrayvec 0.7.9
-------------------------------------------------------------------------------
-
-Copyright (c) Ulrik Sverdrup "bluss" 2015-2023
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-------------------------------------------------------------------------------
-Applies to: arrayvec 0.7.9, async-lock 3.5.0, atomic-waker 1.1.2, base64 0.22.1, base64 0.23.1, bitflags 1.3.2, bitflags 2.13.2, block-buffer 0.10.4, block-buffer 0.12.1, bumpalo 3.20.4, bytemuck 1.25.2, camino 1.2.6, cfg-if 1.0.5, chacha20 0.10.2, const-oid 0.10.3, core_detect 1.0.0, cpufeatures 0.2.17, cpufeatures 0.3.1, crypto-common 0.1.7, crypto-common 0.2.2, digest 0.10.7, digest 0.11.3, either 1.19.0, encoding_rs 0.8.44, equivalent 1.0.3, errno 0.3.15, event-listener 5.4.2, event-listener-strategy 0.5.4, flate2 1.1.11, form_urlencoded 1.2.3, getrandom 0.2.17, getrandom 0.3.4, getrandom 0.4.3, guardian 1.3.0, hashbrown 0.17.2, httparse 1.10.1, httpdate 1.0.3, hybrid-array 0.4.15, idna 1.1.0, idna_adapter 1.2.2, indexmap 2.14.2, itertools 0.14.0, js-sys 0.3.107, lazy_static 1.5.1, log 0.4.35, mime 0.3.18, num-traits 0.2.19, once_cell 1.21.4, percent-encoding 2.3.2, png 0.18.1, regex 1.13.2, regex-automata 0.4.19, regex-syntax 0.8.12, rustls 0.23.48, scopeguard 1.2.0, send_wrapper 0.6.0, sha1 0.10.7, sha1 0.11.0, sha2 0.10.9, sha2 0.11.3, signal-hook-registry 1.4.9, smallvec 1.16.6, socket2 0.6.5, stable_deref_trait 1.2.1, thread_local 1.1.10, tungstenite 0.29.0, tungstenite 0.30.0, typed-builder 0.23.2, unicode-segmentation 1.13.3, unicode-xid 0.2.6, url 2.5.9, utf8_iter 1.1.0, utf_types 1.0.0, uuid 1.26.1, wasm-bindgen 0.2.130, wasm-bindgen-futures 0.4.80, wasm-bindgen-macro-support 0.2.130, wasm-bindgen-shared 0.2.130, web-sys 0.3.107, zeroize 1.9.2, zune-core 0.5.4, zune-jpeg 0.5.15
+Applies to: async-lock 3.5.0, atomic-waker 1.1.2, base64 0.22.1, base64 0.23.1, bitflags 2.13.2, block-buffer 0.10.4, block-buffer 0.12.1, bumpalo 3.20.4, bytemuck 1.25.2, camino 1.2.6, cfg-if 1.0.5, chacha20 0.10.2, const-oid 0.10.3, cpufeatures 0.2.17, cpufeatures 0.3.1, crypto-common 0.1.7, crypto-common 0.2.2, digest 0.10.7, digest 0.11.3, either 1.19.0, equivalent 1.0.3, errno 0.3.15, event-listener 5.4.2, event-listener-strategy 0.5.4, flate2 1.1.11, form_urlencoded 1.2.3, getrandom 0.2.17, getrandom 0.3.4, getrandom 0.4.3, guardian 1.3.0, hashbrown 0.17.2, httparse 1.10.1, httpdate 1.0.3, hybrid-array 0.4.15, idna 1.1.0, idna_adapter 1.2.2, indexmap 2.14.2, itertools 0.14.0, js-sys 0.3.107, lazy_static 1.5.1, log 0.4.35, mime 0.3.18, num-complex 0.4.6, num-traits 0.2.19, once_cell 1.21.4, percent-encoding 2.3.2, png 0.18.1, regex 1.13.2, regex-automata 0.4.19, regex-lite 0.1.9, regex-syntax 0.8.12, rustls 0.23.48, send_wrapper 0.6.0, sha1 0.10.7, sha1 0.11.0, sha2 0.10.9, sha2 0.11.3, signal-hook-registry 1.4.9, smallvec 1.16.6, socket2 0.6.5, stable_deref_trait 1.2.1, thread_local 1.1.10, tungstenite 0.29.0, tungstenite 0.30.0, typed-builder 0.23.2, unicode-segmentation 1.13.3, unicode-xid 0.2.6, url 2.5.9, utf8_iter 1.1.0, utf_types 1.0.0, uuid 1.26.1, wasm-bindgen 0.2.130, wasm-bindgen-futures 0.4.80, wasm-bindgen-macro-support 0.2.130, wasm-bindgen-shared 0.2.130, web-sys 0.3.107, zeroize 1.9.2, zune-core 0.5.4, zune-jpeg 0.5.15
 ------------------------------------------------------------------------------
 
                               Apache License
@@ -1820,7 +1786,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-Applies to: bitflags 1.3.2, bitflags 2.13.2, log 0.4.35, num-traits 0.2.19, regex 1.13.2, regex-automata 0.4.19, regex-syntax 0.8.12
+Applies to: bitflags 2.13.2, log 0.4.35, num-complex 0.4.6, num-traits 0.2.19, regex 1.13.2, regex-automata 0.4.19, regex-lite 0.1.9, regex-syntax 0.8.12
 ------------------------------------------------------------------------------
 
 Copyright (c) 2014 The Rust Project Developers
@@ -2502,36 +2468,6 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-Applies to: core_detect 1.0.0
-------------------------------------------------------------------------------
-
-Copyright (c) 2017-2020 The Rust Project Developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-------------------------------------------------------------------------------
 Applies to: cpufeatures 0.2.17
 ------------------------------------------------------------------------------
 
@@ -2998,89 +2934,6 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-Applies to: encoding_rs 0.8.44
-------------------------------------------------------------------------------
-
-Copyright © WHATWG (Apple, Google, Mozilla, Microsoft).
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are met:
-
-1. Redistributions of source code must retain the above copyright notice, this
-   list of conditions and the following disclaimer.
-
-2. Redistributions in binary form must reproduce the above copyright notice,
-   this list of conditions and the following disclaimer in the documentation
-   and/or other materials provided with the distribution.
-
-3. Neither the name of the copyright holder nor the names of its
-   contributors may be used to endorse or promote products derived from
-   this software without specific prior written permission.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
-DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
-FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
-DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
-SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
-CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
-OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-
-------------------------------------------------------------------------------
-Applies to: encoding_rs 0.8.44
-------------------------------------------------------------------------------
-
-encoding_rs is copyright Mozilla Foundation.
-
-Licensed under the Apache License, Version 2.0
-<LICENSE-APACHE or
-https://www.apache.org/licenses/LICENSE-2.0> or the MIT
-license <LICENSE-MIT or https://opensource.org/licenses/MIT>,
-at your option. All files in the project carrying such
-notice may not be copied, modified, or distributed except
-according to those terms.
-
-This crate includes data derived from the data files supplied
-with the WHATWG Encoding Standard, which, when incorporated into
-source code, are licensed under the BSD 3-Clause License
-<LICENSE-WHATWG>.
-
-Test code within encoding_rs is dedicated to the Public Domain when so
-designated (see the individual files for PD/CC0-dedicated sections).
-
-------------------------------------------------------------------------------
-Applies to: encoding_rs 0.8.44, utf8_iter 1.1.0, utf_types 1.0.0
-------------------------------------------------------------------------------
-
-Copyright Mozilla Foundation
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-------------------------------------------------------------------------------
 Applies to: equivalent 1.0.3
 ------------------------------------------------------------------------------
 
@@ -3191,7 +3044,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-Applies to: fdeflate 0.3.7, image 0.25.10, image-webp 0.2.5, simdutf8 0.1.5
+Applies to: fdeflate 0.3.7, image 0.25.10, image-webp 0.2.5
 ------------------------------------------------------------------------------
 
 MIT License
@@ -6474,36 +6327,6 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-Applies to: scopeguard 1.2.0
-------------------------------------------------------------------------------
-
-Copyright (c) 2016-2019 Ulrik Sverdrup "bluss" and scopeguard developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-------------------------------------------------------------------------------
 Applies to: serde_qs 0.15.0
 ------------------------------------------------------------------------------
 
@@ -6831,7 +6654,7 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------------
-Applies to: symphonia 0.5.5, symphonia-bundle-flac 0.5.5, symphonia-bundle-mp3 0.5.5, symphonia-codec-aac 0.5.5, symphonia-codec-alac 0.5.5, symphonia-codec-pcm 0.5.5, symphonia-codec-vorbis 0.5.5, symphonia-core 0.5.5, symphonia-format-isomp4 0.5.5, symphonia-format-ogg 0.5.5, symphonia-format-riff 0.5.5, symphonia-metadata 0.5.5, symphonia-utils-xiph 0.5.5
+Applies to: symphonia 0.6.1, symphonia-bundle-flac 0.6.1, symphonia-bundle-mp3 0.6.1, symphonia-codec-aac 0.6.1, symphonia-codec-alac 0.6.1, symphonia-codec-pcm 0.6.1, symphonia-codec-vorbis 0.6.1, symphonia-common 0.6.1, symphonia-core 0.6.1, symphonia-format-isomp4 0.6.1, symphonia-format-ogg 0.6.1, symphonia-format-riff 0.6.1, symphonia-metadata 0.6.1
 ------------------------------------------------------------------------------
 
 Mozilla Public License Version 2.0
@@ -8010,6 +7833,36 @@ Except as otherwise noted (below and/or in individual files), Rust is
 licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
 <http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
 <LICENSE-MIT> or <http://opensource.org/licenses/MIT>, at your option.
+
+------------------------------------------------------------------------------
+Applies to: utf8_iter 1.1.0, utf_types 1.0.0
+------------------------------------------------------------------------------
+
+Copyright Mozilla Foundation
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
 Applies to: utf_types 1.0.0
