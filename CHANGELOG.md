@@ -8,6 +8,11 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Changed
+- **Each tab loads its own code.** Radios, Music and Settings are fetched separately: the app
+  starts with the tab you open and brings in the other two right after. Covers, Requests,
+  Duplicates and Tags & names are then fetched in the background, so they open without a wait.
+
 ## [0.1.7] - 2026-12-08
 
 ### Added

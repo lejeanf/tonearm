@@ -92,7 +92,7 @@ is sample data (the Activity log page entirely); `shows_sample` in
 |---|---|
 | `main.rs`, `app.rs` | Mounts over the skeleton of `index.html`; the shell (header, tabs, now-playing bar) and route switching. |
 | `route.rs` | Hash routes (no router crate). |
-| `lazy.rs` | The [on-demand screens](#on-demand-screens). |
+| `lazy.rs` | The [chunks](#chunks) and when each is fetched. |
 | `ws.rs` | The one WebSocket: reconnect, command delivery, dispatch of every `ServerMsg` into signals. |
 | `live.rs` | Player and queue state: snapshot, patches, optimistic changes. |
 | `library.rs` | The browser copy of the library. |
@@ -106,7 +106,7 @@ is sample data (the Activity log page entirely); `shows_sample` in
 
 Outside `src/`: `index.html` (critical CSS and skeleton), `style/app.css`,
 `sw/sw.template.js` (service worker, filled in by `scripts/gen-sw.sh`), `scripts/split-wasm.sh`
-(cuts out the on-demand screens), `public/`.
+(cuts out the chunks), `public/`.
 
 ### Shared types (`crates/tonearm-proto/src/`)
 
@@ -1108,23 +1108,31 @@ the TLS configuration and `User-Agent` of `net::Fetcher`, which accepts only a `
 
 The budgets are enforced in CI (`make budgets`): headless Chromium with a 4x CPU slowdown
 and a 20 Mbit/s, 20 ms network, on a generated library of 3,000 albums and 40,000 tracks.
-The WASM size budget (`e2e/budgets.json`) counts the first-load module, brotli-compressed:
-299.2 KB (290.4 KB measured plus 3 percent). The 121.5 KB goal of M0 is not reachable by
-splitting screens: Leptos, the decoding of every server message, Music, Radios and the player
+The WASM size budget (`e2e/budgets.json`) counts, brotli-compressed, what each of the three
+tabs downloads before its first frame: the first module, the code the chunks share and that
+tab's chunk. The limit is the heaviest tab (Music) plus 3 percent. The 121.5 KB goal of M0 is
+not reachable by splitting screens: Leptos, the decoding of every server message and the player
 are all needed first.
 
-### On-demand screens
+### Chunks
 
-The interface is one WASM module plus chunks that are fetched the first time a screen opens
-(`crates/tonearm-ui/src/lazy.rs`): `covers` (the Covers page, artist pictures and the cover
-finder), `tidy` (Tags & names), `duplicates` (Music > Duplicates), `requests` (Music > Requests and its artist and label pages),
-`settings` (the Settings sub-pages) and `automations` (devices and the automations editor).
-Code that several chunks share goes into numbered `chunk-N` files. Everything else, including
-the player, queue and playlists, is in the first load.
+The interface is a first module (shell, player, queue, now playing, the WebSocket and state)
+plus chunks (`crates/tonearm-ui/src/lazy.rs`). Code that several chunks share goes into
+numbered `chunk-N` files.
 
-- **Adding a screen to a chunk:** add a `Screen` variant and render it in that chunk's
-  function. Nothing outside `lazy.rs` may name the component, or its code stays in the first
-  load.
+| When it is fetched | Chunks |
+|---|---|
+| Before the app replaces the skeleton | the one the opening page needs |
+| Right after the first frame | the other tabs: `radios`, `music` (artists, albums, playlists, search), `settings` (the front page) |
+| Then, when the browser is idle (not when it asks to save data) | the tools: `covers` (Covers, artist pictures, the cover finder), `requests`, `duplicates`, `tidy` (Tags & names) |
+| On first use | `sections` (the Settings sub-pages), `automations` (devices and the automations editor) |
+
+A page whose chunk is here renders at once, so a tab tap does not wait for the network. Tapped
+earlier, it shows *Loading…* and appears when the chunk does.
+
+- **Adding a screen to a chunk:** add a `Screen` variant, give it its chunk in `Screen::chunk`
+  and `chunk_of`, and render it in that chunk's function. Nothing outside `lazy.rs` may name
+  the component, or its code stays in the first module.
 - **Build:** trunk cannot split, so its post-build hook `scripts/split-wasm.sh` replaces the
   WASM and JS it produced: cargo's linked module goes through `wasm-split-cli` (pinned; the
   `#[wasm_split]` macro is `wasm_split_helpers`), `wasm-bindgen` and `wasm-opt`. Every file of
@@ -1132,8 +1140,9 @@ the player, queue and playlists, is in the first load.
   `strip = false`; `.cargo/config.toml` also sets Leptos's `erase_components`, which makes the
   whole interface about a quarter smaller.
 - **Offline and updates:** the service worker precaches the chunks with the rest of the shell.
-  Without one (plain HTTP) a chunk is fetched when first needed. A chunk that cannot be
-  fetched, for instance on a page older than the server, shows a **Reload** button.
+  Without one (plain HTTP) they come over the network as in the table, and the content hash
+  in each name lets the browser keep them. A chunk that cannot be fetched, for instance on a
+  page older than the server, shows a **Reload** button; opening the page again retries.
 - The content security policy is unchanged: chunks are same-origin files.
 
 ## Security model
@@ -1280,7 +1289,7 @@ mixing, so both sides of a fade keep their own level.
 | A page or route | `route.rs`, `app.rs`, `views/` | `shows_sample` in `app.rs` |
 | Album grouping or sorting | `library/model.rs` | `tests/library.rs` |
 | A cover source | `covers/sources.rs` | `covers/mod.rs`, `tests/covers.rs` |
-| Which screens load on demand | `crates/tonearm-ui/src/lazy.rs` | [On-demand screens](#on-demand-screens) |
+| Which screens are in which chunk | `crates/tonearm-ui/src/lazy.rs` | [Chunks](#chunks) |
 | Which CI jobs a change runs | `scripts/ci-changes.sh` | `scripts/test-ci-changes.sh`, [DEVELOPMENT.md](DEVELOPMENT.md#continuous-integration) |
 | How duplicates are grouped or kept | `duplicates/detect.rs`, `duplicates/rank.rs` | `tests/duplicates.rs`, [Duplicates](#duplicates) |
 | The naming convention of Tags & names | `tidy/naming.rs` | `e2e/tidy.spec.ts`, [The naming convention](#the-naming-convention) |
