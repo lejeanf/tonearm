@@ -5,7 +5,8 @@
 // album is monitored and searched for, and stays "requested". `slowSearch(ms)` makes searches
 // and lookups take that long, like a Lidarr asking its metadata server about a new term.
 // It also plays MusicBrainz (`/ws/2/`, the server's `TONEARM_MUSICBRAINZ_URL`): Example Artist
-// has a duo and an alias, and the label "Sunday Tapes" releases the duo and Sample Quartet.
+// has a duo and an alias, and the label "Sunday Tapes" releases the duo, Sample Quartet
+// ("Night Trains", in the demo library) and Example Artist ("Studio Album 1").
 import http from "node:http";
 
 export const ARTIST = "11111111-aaaa-4bbb-8ccc-000000000001";
@@ -15,8 +16,10 @@ const DUO = "33333333-aaaa-4bbb-8ccc-000000000001";
 const ALIAS = "33333333-aaaa-4bbb-8ccc-000000000002";
 export const LABEL = "44444444-aaaa-4bbb-8ccc-000000000001";
 const rel = (type, direction, id, name) => ({ type, direction, "target-type": "artist", artist: { id, name } });
-const release = (...artists) => ({
+const group = (id, title, type, date) => ({ id, title, "primary-type": type, "first-release-date": date });
+const release = (rg, ...artists) => ({
   "label-info": [{ label: { id: LABEL, name: "Sunday Tapes" } }],
+  "release-group": rg,
   "artist-credit": artists.map(([id, name]) => ({ artist: { id, name } })),
 });
 
@@ -34,8 +37,13 @@ function musicbrainz(p, q) {
   }
   if (p === "/ws/2/release" && q.get("label") === LABEL) {
     return {
-      "release-count": 3,
-      releases: [release([DUO, "Example Duo"]), release([DUO, "Example Duo"]), release([QUARTET, "Sample Quartet"])],
+      "release-count": 4,
+      releases: [
+        release(group(mbid(41), "Duo EP", "EP", "2024-02-01"), [DUO, "Example Duo"]),
+        release(group(mbid(42), "Duo Album", "Album", "2022"), [DUO, "Example Duo"]),
+        release(group(mbid(43), "Night Trains", "Album", "2015"), [QUARTET, "Sample Quartet"]),
+        release(group(mbid(1), "Studio Album 1", "Album", "2011-05-03"), [ARTIST, "Example Artist"]),
+      ],
     };
   }
   return null;

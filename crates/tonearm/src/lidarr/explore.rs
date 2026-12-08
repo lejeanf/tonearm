@@ -4,10 +4,13 @@
 //! Each answer says which artists the user already has (in the library by name, in Lidarr by
 //! MusicBrainz id).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use tonearm_proto::library::fold;
-use tonearm_proto::lidarr::{LabelDetail, LabelResults, LinkedArtist, Projects, valid_mbid};
+use tonearm_proto::lidarr::{
+    AlbumHit, LabelDetail, LabelReleases, LabelResults, LinkedArtist, Presence, Projects,
+    ReleaseKind, valid_mbid,
+};
 
 use super::discover::library_artists;
 use super::mb::{self, Budget};
@@ -17,6 +20,10 @@ use super::{Lidarr, LidarrError, clip};
 const PROJECTS: usize = 12;
 /// Artists listed for a label, at most.
 const LABEL_ARTISTS: usize = 60;
+/// Browses of 100 releases read for a label page.
+const LABEL_PAGES: u8 = 3;
+/// Albums and EPs per page of a label's releases.
+const PER_PAGE: usize = 25;
 
 fn no_answer() -> LidarrError {
     LidarrError::Failed("MusicBrainz did not answer; try again in a moment".into())
@@ -107,13 +114,18 @@ impl Lidarr {
             return Err(LidarrError::Invalid("not a MusicBrainz label id".into()));
         }
         let d = &self.inner.discover;
-        let mut budget = Budget::new(1);
-        let label = d.label(id, &mut budget).await.ok_or_else(no_answer)?;
+        let mut budget = Budget::new(usize::from(LABEL_PAGES));
+        let label = d
+            .label(id, LABEL_PAGES, &mut budget)
+            .await
+            .ok_or_else(no_answer)?;
         d.keep_cache(&mut budget);
         let owned = self.owned().await;
         Ok(LabelDetail {
             id: id.to_ascii_lowercase(),
             name: label.name.clone(),
+            artist_count: u32::try_from(label.artists.len()).unwrap_or(u32::MAX),
+            releases: label.releases,
             artists: label
                 .artists
                 .iter()
@@ -127,6 +139,81 @@ impl Lidarr {
                     owned.artist(&a.id, &a.name, note)
                 })
                 .collect(),
+        })
+    }
+
+    /// A page of a label's albums and EPs, newest first, each saying whether the user has
+    /// it (in Lidarr by MusicBrainz id, in the library by artist and title) or asked for it.
+    pub async fn label_releases(&self, id: &str, page: u32) -> Result<LabelReleases, LidarrError> {
+        if !valid_mbid(id) {
+            return Err(LidarrError::Invalid("not a MusicBrainz label id".into()));
+        }
+        let d = &self.inner.discover;
+        let mut budget = Budget::new(usize::from(LABEL_PAGES));
+        let label = d
+            .label(id, LABEL_PAGES, &mut budget)
+            .await
+            .ok_or_else(no_answer)?;
+        d.keep_cache(&mut budget);
+        let total = label.groups.len();
+        let pages = total.div_ceil(PER_PAGE).max(1);
+        let page = (page as usize).min(pages - 1);
+        let snap = match self.inner.client() {
+            Ok(c) => self.inner.snapshot(&c, false).await.ok(),
+            Err(_) => None,
+        };
+        let lidarr: HashMap<String, &super::model::Album> = snap
+            .iter()
+            .flat_map(|s| s.albums.iter())
+            .map(|a| (a.foreign_album_id.to_ascii_lowercase(), a))
+            .collect();
+        let have: HashSet<(String, String)> = self
+            .inner
+            .library
+            .as_ref()
+            .map(crate::library::Handle::index)
+            .iter()
+            .flat_map(|i| i.albums.iter())
+            .map(|a| (fold(&a.artist_name), fold(&a.title)))
+            .collect();
+        let tracked = self.inner.tracked();
+        let releases = label
+            .groups
+            .iter()
+            .skip(page * PER_PAGE)
+            .take(PER_PAGE)
+            .map(|g| {
+                let known = lidarr.get(&g.id);
+                let presence = match known {
+                    Some(a) if a.complete() => Presence::InLibrary,
+                    _ if have.contains(&(fold(&g.artist), fold(&g.title))) => Presence::InLibrary,
+                    Some(a) if a.id > 0 && a.monitored => Presence::Requested,
+                    _ if tracked.contains(&g.id) => Presence::Requested,
+                    Some(a) if a.id > 0 => Presence::InLidarr,
+                    _ => Presence::New,
+                };
+                AlbumHit {
+                    id: g.id.clone(),
+                    title: g.title.clone(),
+                    artist: g.artist.clone(),
+                    artist_id: g.artist_id.clone(),
+                    year: g.date.get(..4).and_then(|y| y.parse().ok()),
+                    kind: if g.kind == "EP" {
+                        ReleaseKind::Ep
+                    } else {
+                        ReleaseKind::Album
+                    },
+                    tracks: 0,
+                    presence,
+                    cover: known.is_some_and(|a| a.cover_url().is_some()),
+                }
+            })
+            .collect();
+        Ok(LabelReleases {
+            releases,
+            page: u32::try_from(page).unwrap_or(0),
+            pages: u32::try_from(pages).unwrap_or(1),
+            total: u32::try_from(total).unwrap_or(u32::MAX),
         })
     }
 }
