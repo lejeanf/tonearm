@@ -1,33 +1,4 @@
-//! Axum HTTP + JSON WebSocket server.
-//!
-//! - `GET /ws` upgrades to a WebSocket carrying JSON text frames ([`super::ws`]).
-//! - `GET /api/health` returns [`tonearm_proto::Health`].
-//! - `/api/admin*`: the optional admin token ([`super::admin`]).
-//! - every other `GET` serves the embedded interface ([`crate::assets`]); unknown paths that
-//!   ask for HTML fall back to `index.html` (client-side routes), anything else is a 404.
-//!   Only embedded names are ever served, so path traversal is impossible.
-//! - the client IP used in logs and limits is the peer address, or the rightmost
-//!   `X-Forwarded-For` entry (appended by the proxy) when `trust_forwarded_headers` is on *and*
-//!   the TCP peer is in `trusted_proxies` ([`WebConfig::trusts_forwarded_from`]); the same
-//!   condition decides whether `X-Forwarded-Host` / `-Proto` count. A direct client's
-//!   forwarded headers are ignored.
-//! - every request must name a known host (DNS-rebinding guard, [`host_allowed`]): an IP
-//!   literal, `localhost`, a `.local` name, the configured hostname, or an entry of
-//!   `allowed_hosts` / `allowed_origins`. Anything else gets 421 before any route runs.
-//! - `GET /api/waveform?uri=` is the seek bar's peak envelope ([`super::waveform_api`]).
-//! - `/ws` and `/api/admin*` reject cross-site browser requests (403): an `Origin` header must
-//!   match the request host or an entry of `allowed_origins`.
-//! - every response carries a Content-Security-Policy (no framing, no inline code except the
-//!   hashed loader), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`,
-//!   `Referrer-Policy: no-referrer`, `Cross-Origin-Opener-Policy: same-origin` and
-//!   `Cross-Origin-Resource-Policy: same-origin` ([`security_headers`]).
-//! - a client gets [`HEADER_READ_TIMEOUT`] to send its request headers (slow-header attacks;
-//!   this also bounds an idle keep-alive connection) and [`REQUEST_TIMEOUT`] to deliver the
-//!   rest of a non-WebSocket request (slow-body attacks, answered 408); `/api/lidarr/*` reads its
-//!   body within that time too, then gets [`LIDARR_REQUEST_TIMEOUT`] to answer, because
-//!   Lidarr's searches and lookups ask its metadata server (up to 45 s each). At most
-//!   [`MAX_CONNECTIONS`] HTTP connections are served at once, and WebSockets are capped at
-//!   [`MAX_WS_TOTAL`], [`MAX_WS_PER_IP`] per client address (503 beyond).
+// See docs/ARCHITECTURE.md, "Web request guards".
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
@@ -48,22 +19,18 @@ use crate::config::Config;
 use crate::room::Room;
 use crate::settings::{Settings, Values};
 
-/// Time a client has to send a request's headers (also how long an idle keep-alive connection
-/// stays open).
+/// Also how long an idle keep-alive connection stays open.
 pub const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
-/// Time a request (body read and handler) may take once its headers are in; WebSocket upgrades
-/// are exempt (the upgraded socket is not a request).
+/// WebSocket upgrades are exempt.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 /// Time a `/api/lidarr/*` request may take once its body is read: longer than two of the
 /// Lidarr client's long calls (45 s each: an artist and an album lookup in one request).
 pub const LIDARR_REQUEST_TIMEOUT: Duration = Duration::from_secs(100);
 /// HTTP connections served at once (WebSockets are counted separately once upgraded).
 pub const MAX_CONNECTIONS: usize = 256;
-/// Open WebSockets, in total and per client address.
 pub const MAX_WS_TOTAL: usize = 64;
 pub const MAX_WS_PER_IP: usize = 16;
 
-/// Web server settings.
 #[derive(Debug, Clone)]
 pub struct WebConfig {
     /// Trust `X-Forwarded-For` / `X-Forwarded-Host` / `X-Forwarded-Proto` (behind a proxy), from
@@ -77,8 +44,6 @@ pub struct WebConfig {
     pub lidarr_request_timeout: Duration,
     /// Extra origins (`scheme://host[:port]`) allowed to open `/ws`.
     pub allowed_origins: Vec<String>,
-    /// Extra host names the interface is reached by, on top of IP literals, `localhost`,
-    /// `.local` names and [`Self::hostname`].
     pub allowed_hosts: Vec<String>,
     /// `[web] hostname` (accepted bare and as `<name>.local`).
     pub hostname: String,
@@ -86,9 +51,7 @@ pub struct WebConfig {
     pub admin_token: Option<super::admin::AdminToken>,
     /// Where `radios.json` lives; `None` keeps the favourites in memory only (tests).
     pub state_dir: Option<std::path::PathBuf>,
-    /// Tests only: the logo proxy connects here whatever the logo's host name resolves to (the
-    /// fake image server is on the loopback address, which the SSRF guard refuses). The
-    /// address text is still checked.
+    /// Tests only: logo fetches connect here (the guard refuses loopback); URL still checked.
     #[doc(hidden)]
     pub logo_connect_to: Option<SocketAddr>,
     /// `[radio] directory_url`: a radio-browser mirror of the administrator's choice (a
@@ -100,15 +63,14 @@ pub struct WebConfig {
     pub directory_servers: Vec<String>,
     #[doc(hidden)]
     pub directory_connect_to: Option<SocketAddr>,
-    /// The player engine (M1); `None` in tests that do not need one.
+    /// `None` in tests that do not need one.
     pub player: Option<crate::engine::Handle>,
-    /// The music library (M2); `None` in tests that do not need one.
+    /// `None` in tests that do not need one.
     pub library: Option<crate::library::Handle>,
-    /// The stored playlists (M4); `None` in tests that do not need them.
+    /// `None` in tests that do not need them.
     pub playlists: Option<crate::playlists::Handle>,
     /// `[library] music_root`: the only place `cover.jpg` is ever written.
     pub music_root: std::path::PathBuf,
-    /// `[library] cover_sources`: whether the cover finder may ask online sources.
     pub cover_sources: bool,
     /// The player, for the tag scan, which reads its database.
     pub mpd: Option<crate::mpd::Client>,
@@ -125,9 +87,8 @@ pub struct WebConfig {
     pub musicbrainz_mirror: String,
     #[doc(hidden)]
     pub covers_connect_to: Option<SocketAddr>,
-    /// The outbound fetcher shared by the cover finder, the artist photo pass and Discover's
-    /// MusicBrainz lookups, so its pacing (one request a second per host) holds across all
-    /// three. Unset: one made here.
+    /// Shared by covers, artist photos, Discover and Tags & names, so its per-host pacing holds
+    /// across all of them. Unset: one made here.
     pub fetcher: Option<Arc<crate::net::Fetcher>>,
     /// Tests only: how often Lidarr is polled while a download is in flight.
     #[doc(hidden)]
@@ -236,14 +197,11 @@ impl WebConfig {
         })
     }
 
-    /// Whether forwarded headers of a request whose TCP peer is `peer` are believed: the flag is
-    /// on and the peer is one of the configured proxies.
     pub fn trusts_forwarded_from(&self, peer: IpAddr) -> bool {
         self.trust_forwarded_headers && self.trusted_proxies.iter().any(|p| p.contains(peer))
     }
 }
 
-/// Shared by every handler. Later milestones add the player and library handles here.
 #[derive(Clone)]
 pub(super) struct AppState {
     pub(super) cfg: Arc<WebConfig>,
@@ -262,8 +220,6 @@ pub(super) struct AppState {
     pub(super) tidy: Arc<crate::tidy::Tidy>,
 }
 
-/// How the station directory is reached: the test servers, else the configured mirror, else
-/// radio-browser's own.
 fn directory_config(cfg: &WebConfig) -> crate::radio::directory::DirectoryConfig {
     let (servers, trusted) = if !cfg.directory_servers.is_empty() {
         (cfg.directory_servers.clone(), false)
@@ -285,8 +241,6 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
     let logos = crate::radio::logo::Logos::new(cfg.state_dir.as_deref(), cfg.logo_connect_to);
     let directory = crate::radio::directory::Directory::new(directory_config(&cfg));
     let room = Room::start(cfg.settings.clone());
-    // The cover finder works on the library index; without one (tests, no MPD), on a scan of
-    // the music root's folders.
     let library: Arc<dyn crate::covers::AlbumSource> = match (&cfg.albums, &cfg.library) {
         (Some(l), _) => l.0.clone(),
         (None, Some(lib)) => Arc::new(crate::covers::LibrarySource(lib.clone())),
@@ -442,7 +396,6 @@ pub async fn serve(
         "answering for these host names (others get 421; add yours to [web] allowed_hosts)"
     );
     let app = router(cfg, assets);
-    // Each connection task holds a receiver; closing the sender asks them to finish.
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(());
     let slots = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
     let mut shutdown = std::pin::pin!(shutdown);
@@ -477,8 +430,6 @@ pub async fn serve(
     Ok(())
 }
 
-/// One HTTP/1 connection: headers must arrive within [`HEADER_READ_TIMEOUT`], the peer address
-/// is passed to handlers as `ConnectInfo`, and a change on `stop` starts a graceful close.
 async fn serve_connection(
     stream: tokio::net::TcpStream,
     peer: SocketAddr,
@@ -588,8 +539,6 @@ async fn health(State(app): State<AppState>) -> Json<Health> {
     })
 }
 
-// ------------------------------------------------------------ host guard ---
-
 /// The host part of a `Host` / `X-Forwarded-Host` value (`name`, `name:port`, `[v6]:port`),
 /// lowercase, without a trailing dot. IPv6 literals keep their brackets. `None` when the value
 /// is not a plain authority.
@@ -623,10 +572,7 @@ pub(super) fn host_part(raw: &str) -> Option<String> {
     (!host.is_empty()).then_some(host)
 }
 
-/// Whether a request for `host` (from [`host_part`]) may be served. A DNS-rebinding page always
-/// names its own public domain, so only names an outside attacker cannot own are accepted: IP
-/// literals, `localhost`, `.local` names (mDNS, never served by public DNS), the configured
-/// hostname, and the names listed in `allowed_hosts` / `allowed_origins`.
+/// DNS-rebinding guard: only names an outside attacker cannot own are accepted.
 pub(super) fn host_allowed(host: &str, cfg: &WebConfig) -> bool {
     if host.starts_with('[') || host.parse::<Ipv4Addr>().is_ok() || host == "localhost" {
         return true;
@@ -641,7 +587,6 @@ pub(super) fn host_allowed(host: &str, cfg: &WebConfig) -> bool {
     extra_hosts(cfg).any(|h| h == host)
 }
 
-/// Host names listed in `allowed_hosts` and `allowed_origins`.
 fn extra_hosts(cfg: &WebConfig) -> impl Iterator<Item = String> + '_ {
     cfg.allowed_hosts.iter().filter_map(|h| host_part(h)).chain(
         cfg.allowed_origins
@@ -651,14 +596,11 @@ fn extra_hosts(cfg: &WebConfig) -> impl Iterator<Item = String> + '_ {
     )
 }
 
-/// The rightmost entry of a comma-separated forwarded header (the one our proxy appended),
-/// trimmed.
+/// The rightmost entry is the one our proxy appended.
 pub(super) fn last_value(v: &str) -> &str {
     v.rsplit(',').next().unwrap_or(v).trim()
 }
 
-/// The authority the client asked for: the rightmost `X-Forwarded-Host` when the request came
-/// through a trusted proxy (`trusted`), else `Host`, else the request URI's authority (HTTP/2).
 /// A header that is not text comes back as `"\0"`, which [`host_part`] refuses.
 fn requested_host<'a>(headers: &'a HeaderMap, uri: &'a Uri, trusted: bool) -> Option<&'a str> {
     let forwarded = trusted.then(|| headers.get("x-forwarded-host")).flatten();
@@ -668,7 +610,6 @@ fn requested_host<'a>(headers: &'a HeaderMap, uri: &'a Uri, trusted: bool) -> Op
     }
 }
 
-/// The accepted host names, for the startup log.
 fn accepted_hosts(cfg: &WebConfig) -> String {
     let mut names = vec![
         "IP addresses".to_owned(),
@@ -684,10 +625,7 @@ fn accepted_hosts(cfg: &WebConfig) -> String {
     names.join(", ")
 }
 
-/// The `Content-Security-Policy` value. `host` is the authority the client used (already
-/// checked by [`host_guard`]), so this server's own WebSocket is the only `connect-src` besides
-/// `'self'` (older Safari does not count `ws:` as `'self'`). The only inline code allowed is
-/// what `build.rs` hashed in `index.html`; there is no `'unsafe-inline'`.
+/// `host` passed [`host_guard`]; listed since older Safari does not count `ws:` as `'self'`.
 pub(super) fn content_security_policy(host: Option<&str>, assets: &AssetSet) -> String {
     let ws = host
         .filter(|h| {
@@ -707,7 +645,6 @@ pub(super) fn content_security_policy(host: Option<&str>, assets: &AssetSet) -> 
     )
 }
 
-/// Security headers of every response.
 pub(super) fn security_headers(headers: &mut HeaderMap, host: Option<&str>, assets: &AssetSet) {
     if let Ok(v) = HeaderValue::from_str(&content_security_policy(host, assets)) {
         headers.insert(header::CONTENT_SECURITY_POLICY, v);
@@ -732,7 +669,6 @@ pub(super) fn security_headers(headers: &mut HeaderMap, host: Option<&str>, asse
     );
 }
 
-/// Runs before every route: refuses unknown host names (421), then adds [`security_headers`].
 async fn host_guard(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -764,8 +700,6 @@ async fn host_guard(
     resp
 }
 
-// ---------------------------------------------------------------- static ---
-
 async fn static_handler(State(app): State<AppState>, uri: Uri, headers: HeaderMap) -> Response {
     let path = uri.path().trim_start_matches('/');
     let path = if path.is_empty() { "index.html" } else { path };
@@ -791,10 +725,6 @@ async fn static_handler(State(app): State<AppState>, uri: Uri, headers: HeaderMa
     StatusCode::NOT_FOUND.into_response()
 }
 
-// --------------------------------------------------------------- origins ---
-
-/// The client address: the rightmost `X-Forwarded-For` entry when `trusted` (the peer is a
-/// trusted proxy), else the TCP peer.
 pub(super) fn client_ip(peer: SocketAddr, headers: &HeaderMap, trusted: bool) -> IpAddr {
     if trusted
         && let Some(ip) = headers
@@ -807,7 +737,6 @@ pub(super) fn client_ip(peer: SocketAddr, headers: &HeaderMap, trusted: bool) ->
     peer.ip()
 }
 
-/// Canonical `(scheme, host, port)` of a strict `scheme://host[:port]` origin.
 fn parse_origin(raw: &str) -> Option<(String, String, u16)> {
     let (scheme, rest) = raw.split_once("://")?;
     let scheme = scheme.to_ascii_lowercase();
@@ -842,8 +771,6 @@ fn parse_origin(raw: &str) -> Option<(String, String, u16)> {
     Some((scheme, host, port))
 }
 
-/// Whether a request with these headers may proceed: no `Origin` (not a browser), the same
-/// origin as the request host, or one of `allowed_origins`.
 /// `trusted`: the request came through a trusted proxy ([`WebConfig::trusts_forwarded_from`]).
 pub(super) fn origin_allowed(headers: &HeaderMap, cfg: &WebConfig, trusted: bool) -> bool {
     let Some(origin) = headers.get(header::ORIGIN) else {
@@ -894,7 +821,6 @@ mod tests {
         };
         assert!(is_websocket_upgrade(&Method::GET, "/ws", &up("websocket")));
         assert!(is_websocket_upgrade(&Method::GET, "/ws", &up("WebSocket")));
-        // Any other Upgrade header, method or path keeps the slow-body timeout.
         assert!(!is_websocket_upgrade(&Method::GET, "/ws", &up("foo")));
         assert!(!is_websocket_upgrade(
             &Method::POST,
@@ -977,7 +903,6 @@ mod tests {
         assert!(!ok(&[("host", "x"), ("origin", "http://x/path")]));
         assert!(!ok(&[("host", "x"), ("origin", "ftp://x")]));
         assert!(!ok(&[("host", "x"), ("origin", "http://")]));
-        // X-Forwarded-Host is ignored unless trusted.
         let fwd = [
             ("host", "internal"),
             ("x-forwarded-host", "pub.example"),
@@ -989,7 +914,6 @@ mod tests {
             ..cfg
         };
         assert!(origin_allowed(&hm(&fwd), &trusted, true));
-        // The flag alone is not enough: the peer must be a trusted proxy.
         assert!(!origin_allowed(&hm(&fwd), &trusted, false));
     }
 
@@ -1061,7 +985,6 @@ mod tests {
             assert!(csp.contains(part), "{part} not in {csp}");
         }
         assert!(!csp.contains("unsafe-inline"), "{csp}");
-        // A strange value never reaches the policy.
         let csp = content_security_policy(Some("x; script-src *"), &FIXTURE);
         assert!(csp.contains("connect-src 'self';"), "{csp}");
         assert!(!csp.contains("script-src *"), "{csp}");
@@ -1088,7 +1011,6 @@ mod tests {
         assert!(on.trusts_forwarded_from(ip("::ffff:192.0.2.5")));
         assert!(!on.trusts_forwarded_from(ip("192.0.2.99")));
         assert!(!on.trusts_forwarded_from(ip("203.0.113.9")));
-        // Flag off, or no proxies listed: never.
         assert!(!cfg(false, &["192.0.2.0/28"]).trusts_forwarded_from(ip("192.0.2.5")));
         assert!(!cfg(true, &[]).trusts_forwarded_from(ip("192.0.2.5")));
     }

@@ -1,9 +1,5 @@
-//! Radio favourites: the stored list, the strict checks on what goes into it, the outbound
-//! address rules, and the importers (myMPD favourites, `.m3u`, `.pls`).
-//!
-//! What the server fetches: the directory's answers ([`directory`]), a pasted address once to
-//! see what it is ([`resolve`]), and a station's logo, by the proxy in [`logo`]; streams are fetched by
-//! MPD. The HTTP side is in [`crate::web::radio_api`], the commands in [`handle`].
+//! Radio favourites, the station directory, the pasted-address resolver and the logo proxy.
+//! Streams themselves are fetched by MPD.
 
 pub mod cli;
 pub mod directory;
@@ -27,8 +23,7 @@ pub fn handle(cmd: &Command, store: &RadioStore) -> Option<Result<(), String>> {
         Command::RadioRemove { id } => store.remove(*id),
         Command::RadioPlay { id } => match store.get(*id) {
             None => Err(RadioError::NotFound),
-            // Playing is done by the WebSocket session through the engine (`play_station` in
-            // web/ws.rs); this fallback only answers callers that have no player.
+            // The WebSocket session plays stations itself; this only answers callers with no player.
             Some(_) => return Some(Err("the player is not available yet".to_owned())),
         },
         _ => return None,

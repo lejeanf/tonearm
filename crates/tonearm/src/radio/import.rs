@@ -16,7 +16,6 @@ pub const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
 /// Most entries read from one file; the rest are reported as one problem.
 pub const MAX_ENTRIES: usize = 1000;
 
-/// What was found in a file, before checking.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Raw {
     pub draft: StationDraft,
@@ -39,7 +38,6 @@ impl Format {
     }
 }
 
-/// The result of reading a file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Parsed {
     pub format: Format,
@@ -81,7 +79,6 @@ pub fn parse(bytes: &[u8], file_name: &str) -> Result<Parsed, String> {
     }
 }
 
-/// The format of a file whose name did not say.
 fn sniff(bytes: &[u8]) -> Option<Format> {
     let text = std::str::from_utf8(bytes)
         .ok()
@@ -116,7 +113,6 @@ const MAX_DEPTH: usize = 8;
 fn check_depth(bytes: &[u8], max: usize) -> Result<(), String> {
     let bad = || "the file is not valid MessagePack".to_owned();
     let mut pos = 0usize;
-    // Items still to read in each open container.
     let mut open: Vec<u64> = Vec::new();
     let take = |pos: &mut usize, n: usize| -> Result<&[u8], String> {
         let end = pos
@@ -183,8 +179,6 @@ fn station_name_from_file(file_name: &str) -> String {
     let stem = base.rsplit_once('.').map_or(base, |(s, _)| s);
     stem.replace('_', " ").trim().to_owned()
 }
-
-// ---------------------------------------------------------------- myMPD ---
 
 /// myMPD 26 keeps the favourites as one MessagePack array of maps: `Name`, `Image`,
 /// `Homepage`, `Country`, `Region`, `Description`, `Genres[]`, `Languages[]` and `Streams[]`
@@ -342,9 +336,6 @@ fn mympd_entry(v: &Value) -> Result<StationDraft, (Option<String>, String)> {
     })
 }
 
-// ------------------------------------------------------------ playlists ---
-
-/// One address of a playlist with what the file said about it.
 #[derive(Debug, Default, Clone)]
 struct Item {
     url: String,
@@ -507,8 +498,6 @@ fn pls_items(text: &str) -> Vec<Item> {
         })
         .collect()
 }
-
-// -------------------------------------------------------------- preview ---
 
 /// Checks every entry and marks the ones the favourites (or an earlier entry) already have.
 /// Nothing is saved.
@@ -678,22 +667,17 @@ mod tests {
     #[test]
     fn broken_and_hostile_mpack_files_fail_cleanly() {
         let good = mympd_file();
-        // Truncated anywhere: an error, never a panic.
         for cut in [1, 5, 40, good.len() / 2, good.len() - 1] {
             assert!(parse(&good[..cut], "a.mpack").is_err(), "cut at {cut}");
         }
-        // A claimed length far beyond the data.
         assert!(parse(&[0xdd, 0xff, 0xff, 0xff, 0xff, 0x01], "a.mpack").is_err());
         assert!(parse(&[0xdb, 0xff, 0xff, 0xff, 0xff, b'a'], "a.mpack").is_err());
-        // Deep nesting.
         let deep = vec![0x91u8; 100_000];
         assert!(parse(&deep, "a.mpack").is_err());
-        // Wrong shapes: numbers, entries that are not maps, empty arrays.
         assert!(parse(&[0x01], "a.mpack").unwrap().entries.is_empty());
         assert!(parse(&[0x90], "a.mpack").is_err());
         let p = parse(&[0x92, 0x01, 0xa1, b'x'], "a.mpack").unwrap();
         assert_eq!(p.problems.len(), 2);
-        // Too big.
         let big = vec![0u8; MAX_FILE_BYTES + 1];
         assert!(parse(&big, "a.mpack").unwrap_err().contains("larger"));
     }

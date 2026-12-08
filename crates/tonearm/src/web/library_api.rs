@@ -1,18 +1,6 @@
-//! The library over HTTP (reads only; playing goes through the WebSocket commands).
-//!
-//! - `GET /api/library/index/{hash}`: the browser copy of the index (artists and albums), gzip
-//!   when the client accepts it. Only the current hash is served, so the response never
-//!   changes and is cached as immutable; any other hash is a 404 and the interface asks
-//!   again with the hash of the latest `Library` message.
-//! - `GET /api/library/album/{id}[?v=<hash>]`: an album's tracks. With the current index hash
-//!   in `v` the answer is immutable too.
-//! - `GET /api/library/search?q=`: tracks whose title matches (artists and albums are
-//!   searched in the browser).
-//! - `GET /api/cover/{album}/{size}/{v}`: a thumbnail made by the server (JPEG), immutable;
-//!   404 unless `v` is the album's current picture.
-//! - `GET /api/artist/{id}/{size}/{v}`: the same for an artist's photo, or for one of the
-//!   photos offered to choose from.
-//! - `GET /api/artists/pictures`: the artists without a photo (`ArtistPictures`).
+//! The library over HTTP (reads only; playing goes through the WebSocket commands). Answers
+//! named by the current index hash or picture version are immutable (docs/ARCHITECTURE.md,
+//! "Library HTTP caching").
 
 use std::io::Read as _;
 
@@ -196,7 +184,6 @@ fn jpeg(bytes: Vec<u8>) -> Response {
         .into_response()
 }
 
-/// `GET /api/artists/pictures`: the artists without a photo.
 pub(super) async fn artist_pictures(State(app): State<AppState>) -> Response {
     let Some(lib) = app.cfg.library.clone() else {
         return Json(ArtistPictures::default()).into_response();

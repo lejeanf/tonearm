@@ -1,6 +1,5 @@
-//! Requests segment: ask Lidarr for music that is not in the library yet, and follow each
-//! request from "requested" to "imported". Everything goes through the server (`/api/lidarr…`
-//! and the `Lidarr` WebSocket message); this page never talks to Lidarr itself.
+//! Requests segment. Everything goes through the server (`/api/lidarr…` and the `Lidarr`
+//! WebSocket message); this page never talks to Lidarr itself.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -25,7 +24,6 @@ const CAP: usize = 6;
 /// Artist hits whose bands, duos and aliases are looked up (MusicBrainz, one a second).
 const PROJECTS_FOR: usize = 3;
 
-/// Four segments, the finished ones filled, and the stage in plain words.
 #[component]
 fn Steps(step: u8, pct: u8, words: String) -> impl IntoView {
     view! {
@@ -72,7 +70,6 @@ fn stage_words(item: &RequestItem) -> String {
     }
 }
 
-/// The first line of a failed request, by what Lidarr said.
 fn headline(note: &str) -> &'static str {
     let n = note.to_ascii_lowercase();
     if n.contains("eligible for import")
@@ -575,7 +572,7 @@ fn hit_sub(hit: &AlbumHit, with_artist: bool) -> String {
 }
 
 #[component]
-fn AlbumRow(hit: AlbumHit) -> impl IntoView {
+pub(super) fn AlbumRow(hit: AlbumHit) -> impl IntoView {
     let st = store();
     let conn = expect_context::<Conn>();
     let busy = RwSignal::new(false);
@@ -656,11 +653,8 @@ fn load_artist(
     });
 }
 
-/// Pick individual albums of an artist instead of the whole discography. Lidarr lists an
-/// artist's releases only once it holds the artist, so an artist it does not know yet is
-/// first added with nothing monitored (an explicit step), then only the chosen albums are
-/// monitored and searched for, and "future releases" has Lidarr monitor what the artist
-/// releases next.
+/// Lidarr lists releases only for artists it holds, so an unknown artist is first added with
+/// nothing monitored (docs/ARCHITECTURE.md, "Requests (Lidarr)").
 #[component]
 pub fn RequestArtist(id: &'static str) -> impl IntoView {
     let st = store();

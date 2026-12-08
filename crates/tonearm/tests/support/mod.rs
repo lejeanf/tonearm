@@ -88,7 +88,6 @@ pub async fn harness() -> Result<Harness, Box<dyn std::error::Error>> {
     harness_with(None, fixture_assets()).await
 }
 
-/// The test server, optionally with an admin token and its own assets.
 pub async fn harness_with(
     admin_token: Option<AdminToken>,
     assets: &'static AssetSet,
@@ -204,6 +203,18 @@ pub async fn http_request_bytes(
     headers: &[(&str, &str)],
     body: Option<&[u8]>,
 ) -> Result<HttpResp, Box<dyn std::error::Error>> {
+    http_request_within(T, addr, method, path, headers, body).await
+}
+
+/// [`http_request_bytes`] for a server that may take up to `limit` to answer.
+pub async fn http_request_within(
+    limit: Duration,
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<&[u8]>,
+) -> Result<HttpResp, Box<dyn std::error::Error>> {
     let mut s = TcpStream::connect(addr).await?;
     let mut req = format!("{method} {path} HTTP/1.1\r\nConnection: close\r\n");
     // `Host: localhost` unless the test names its own.
@@ -220,7 +231,7 @@ pub async fn http_request_bytes(
     s.write_all(req.as_bytes()).await?;
     s.write_all(body.unwrap_or_default()).await?;
     let mut raw = Vec::new();
-    tokio::time::timeout(T, s.read_to_end(&mut raw)).await??;
+    tokio::time::timeout(limit, s.read_to_end(&mut raw)).await??;
     let split = raw
         .windows(4)
         .position(|w| w == b"\r\n\r\n")

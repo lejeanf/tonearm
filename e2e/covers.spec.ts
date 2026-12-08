@@ -30,10 +30,8 @@ test.beforeEach(() => {
   test.skip(!target.hasPlayer, "needs the Tonearm server and the fake MPD (TONEARM_BIN, TONEARM_FAKE_MPD)");
 });
 
-/** The album's Search button in the "Not looked for yet" list. */
 const row = (page: Page) => page.getByRole("button", { name: "Search: Night Trains" });
 
-/** Opens a folded list of the Covers page by its title. */
 const unfold = (page: Page, title: string) => page.getByRole("button", { name: new RegExp(`^${title} · `) }).click();
 
 async function open(page: Page, hash: string) {
@@ -41,7 +39,6 @@ async function open(page: Page, hash: string) {
   await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
 }
 
-/** A `w` × `h` RGB PNG with a diagonal gradient, made without any library. */
 function png(w: number, h: number): Buffer {
   const table = Array.from({ length: 256 }, (_, n) => {
     let c = n;
@@ -64,8 +61,8 @@ function png(w: number, h: number): Buffer {
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(w, 0);
   ihdr.writeUInt32BE(h, 4);
-  ihdr[8] = 8; // bit depth
-  ihdr[9] = 2; // RGB
+  ihdr[8] = 8;
+  ihdr[9] = 2;
   const raw = Buffer.alloc((w * 3 + 1) * h);
   for (let y = 0; y < h; y++) {
     const row = y * (w * 3 + 1);
@@ -101,7 +98,6 @@ test("an uploaded photo is framed, written as cover.jpg and undone", async ({ pa
   await sheet.getByRole("slider", { name: "Zoom" }).fill("1.5");
   await sheet.getByRole("button", { name: "Add to candidates" }).click();
 
-  // 900 × 600 framed at 1.5× is a 400 px square, kept at that size.
   const cand = sheet.getByRole("radio", { checked: true });
   await expect(cand).toContainText("400 × 400 · Your upload");
   await expect(cand.locator("img")).toHaveJSProperty("complete", true);
@@ -127,7 +123,7 @@ test("a picture that is not an image is refused before anything is written", asy
   const sheet = page.getByRole("dialog");
   await sheet.getByRole("button", { name: "Not here?" }).click();
   await sheet.getByRole("button", { name: "Upload a photo" }).click();
-  // Named and typed as a PNG, but it is text: the server looks at the bytes.
+  // The server must look at the bytes, not the name or type.
   await sheet.getByLabel(/Image file/).setInputFiles({ name: "fake.png", mimeType: "image/png", buffer: Buffer.from("not a picture at all") });
   await sheet.getByRole("button", { name: "Add to candidates" }).click();
   await expect(sheet.getByRole("alert")).toBeVisible();

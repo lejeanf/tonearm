@@ -1,23 +1,12 @@
-//! The embedded web interface: lookup, content negotiation, caching.
-//!
-//! `build.rs` precompresses every file of the trunk output (brotli and gzip, kept only when
-//! smaller) and generates [`EMBEDDED`]. Serving never compresses: it picks a variant.
-//!
-//! - `Accept-Encoding` decides the variant (br > gzip > identity); every answer says
-//!   `Vary: Accept-Encoding`.
-//! - Each variant has a strong `ETag`; `If-None-Match` gets a 304.
-//! - Files whose name carries a trunk content hash never change under that name, so they are
-//!   `immutable`; everything else (`index.html`, `sw.js`, the manifest) is `no-cache`, which
-//!   means "revalidate", and the ETag makes that cheap.
+//! Serves the embedded interface; variants are precompressed by `build.rs`.
+// See docs/ARCHITECTURE.md, "Embedded assets".
 
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
-/// One embedded file with its precompressed variants.
 #[derive(Debug, Clone, Copy)]
 pub struct Asset {
-    /// Path without the leading slash (`index.html`, `snippets/x.js`).
     pub path: &'static str,
     pub identity: &'static [u8],
     pub brotli: Option<&'static [u8]>,
@@ -26,7 +15,6 @@ pub struct Asset {
     pub digest: &'static str,
 }
 
-/// The files of the interface plus the CSP hashes of the inline elements of `index.html`.
 #[derive(Debug, Clone, Copy)]
 pub struct AssetSet {
     /// Sorted by `path`.
@@ -38,7 +26,6 @@ pub struct AssetSet {
 
 include!(concat!(env!("OUT_DIR"), "/embedded_assets.rs"));
 
-/// The interface compiled into this binary.
 pub fn embedded() -> &'static AssetSet {
     &EMBEDDED
 }
@@ -52,7 +39,6 @@ impl AssetSet {
     }
 }
 
-/// How a response body is encoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Encoding {
     Brotli,
@@ -78,7 +64,6 @@ impl Encoding {
     }
 }
 
-/// The best variant the client accepts and `asset` has: br, then gzip, then identity.
 /// `q=0` refuses a coding; `*` stands for the codings not named.
 pub fn negotiate(accept_encoding: Option<&str>, asset: &Asset) -> Encoding {
     let Some(header) = accept_encoding else {
@@ -113,10 +98,7 @@ pub fn negotiate(accept_encoding: Option<&str>, asset: &Asset) -> Encoding {
     }
 }
 
-/// Whether `name` (a path) carries a trunk content hash: `-<16 or more lower-case hex
-/// characters>` right before the first `.` of the file name, optionally followed by a suffix
-/// such as trunk's `_bg` (`tonearm-ui-0123456789abcdef_bg.wasm`). Such a name is never reused
-/// for other content.
+/// Matches trunk's `-<16+ lowercase hex>[_suffix].ext`: such a name is never reused.
 pub fn is_content_hashed(name: &str) -> bool {
     let file = name.rsplit('/').next().unwrap_or(name);
     let stem = file.split('.').next().unwrap_or_default();
@@ -131,7 +113,6 @@ pub fn is_content_hashed(name: &str) -> bool {
     (16..=64).contains(&hash.len()) && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// `Cache-Control` of an asset.
 pub fn cache_control(path: &str) -> &'static str {
     if is_content_hashed(path) {
         "public, max-age=31536000, immutable"
@@ -140,7 +121,6 @@ pub fn cache_control(path: &str) -> &'static str {
     }
 }
 
-/// `Content-Type` from the extension; text types say UTF-8.
 pub fn content_type(path: &str) -> &'static str {
     let ext = path
         .rsplit('/')
@@ -166,15 +146,13 @@ pub fn content_type(path: &str) -> &'static str {
     }
 }
 
-/// Whether an `If-None-Match` value matches `etag` (weak comparison, as RFC 9110 requires for
-/// this header; `*` matches anything).
+/// Weak comparison, as RFC 9110 requires for `If-None-Match`.
 fn none_match(value: &str, etag: &str) -> bool {
     value.split(',').map(str::trim).any(|candidate| {
         candidate == "*" || candidate.strip_prefix("W/").unwrap_or(candidate) == etag
     })
 }
 
-/// The response for `asset`: 304 when the client already has it, else the best variant.
 pub fn respond(asset: &Asset, request: &HeaderMap) -> Response {
     let encoding = negotiate(
         request
@@ -334,7 +312,6 @@ mod tests {
         assert_eq!(etag(&get("br", None)), "\"abc-br\"");
         assert_eq!(etag(&get("gzip", None)), "\"abc-gzip\"");
         assert_eq!(etag(&get("", None)), "\"abc\"");
-        // A validator of another variant does not match.
         assert_eq!(get("br", Some("\"abc-gzip\"")).status(), StatusCode::OK);
         let r = get("br", Some("\"abc-br\""));
         assert_eq!(r.status(), StatusCode::NOT_MODIFIED);
