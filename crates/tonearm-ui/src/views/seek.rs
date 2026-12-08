@@ -119,7 +119,6 @@ pub fn use_waveform(live: Live) -> ReadSignal<Vec<u8>> {
     peaks
 }
 
-/// Bars in a [`Wave`].
 const WAVE_BARS: usize = 120;
 
 /// The waveform of one library file, to compare copies; empty while it is computed or when

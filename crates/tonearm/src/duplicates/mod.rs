@@ -23,7 +23,6 @@ use crate::tidy::files;
 
 /// The folder, at the top of the music folder, that copies are set aside in.
 pub const ASIDE_DIR: &str = ".tonearm-removed";
-/// Most paths one request may carry.
 pub const MAX_PER_REQUEST: usize = 200;
 
 pub struct Config {
@@ -577,7 +576,6 @@ impl Duplicates {
         Ok(done)
     }
 
-    /// Moves copies set aside back where they were.
     pub async fn put_back(self: &Arc<Self>, paths: Vec<String>) -> Result<DupDone, DupError> {
         self.check_request(&paths)?;
         let _w = self.writing.lock().await;

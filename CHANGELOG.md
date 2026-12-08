@@ -49,7 +49,7 @@ means nothing has been released yet.
   When cuemix-web does not report the level, Tonearm remembers the one before the fade-out.
 - Settings, Activity log: compact rows (time, a coloured dot with the source, message) under
   **Today**, **Yesterday** and day headings, and smaller filters. One line per entry on a wide
-  screen, two short ones on a phone.
+  screen, two short ones on a phone. The page still shows sample entries.
 - **A-Z rail**: the letters of the artists on screen light up as you scroll, and the page no
   longer shows a scrollbar.
 

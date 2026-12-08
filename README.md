@@ -34,7 +34,7 @@ well, and light enough to feel instant.
   playback), hides the ones you flag, and moves exact copies to a hidden folder you can put
   back or empty.
 - **Requests**: ask for music through [Lidarr](https://lidarr.audio/), choosing the albums;
-  browse an artist's projects and a label's artists; new releases by your artists and
+  browse an artist's projects and a label's artists and releases; new releases by your artists and
   suggestions linked to them (shared musicians, labels, similar artists). Quality upgrades
   need an explicit approval before any file is replaced.
 - **Settings**: a simple room view (volume and on/off through

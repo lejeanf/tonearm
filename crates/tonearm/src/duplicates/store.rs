@@ -7,7 +7,6 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 
 pub const FILE_NAME: &str = "duplicates.json";
-/// Entries kept at most in each list.
 pub const MAX_ENTRIES: usize = 100_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -29,7 +28,6 @@ struct Data {
     dismissed: BTreeSet<String>,
 }
 
-/// Which list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum List {
     Flagged,
@@ -165,7 +163,6 @@ mod tests {
             ("a/2.mp3".to_owned(), entry("two")),
         ];
         assert_eq!(s.add(List::Flagged, two), Ok(2));
-        // Adding again keeps the first entry.
         assert_eq!(
             s.add(List::Flagged, vec![("a/1.mp3".into(), entry("changed"))]),
             Ok(0)
