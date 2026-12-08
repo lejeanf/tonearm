@@ -537,6 +537,14 @@ async fn suggestions_merge_musicbrainz_links_and_listenbrainz_with_their_reasons
 async fn label_mates_join_links_and_similar_artists_in_one_ranking() -> TestResult {
     const LABEL: &str = "66666666-aaaa-4bbb-8ccc-000000000009";
     const MATE: &str = "77777777-aaaa-4bbb-8ccc-000000000001";
+    // A collaboration of 30 artists, one of them the band: too big to say anything.
+    const MEGA: &str = "77777777-aaaa-4bbb-8ccc-000000000002";
+    let crowd: Vec<Value> = (0..30)
+        .map(|n| {
+            json!({"type": "collaboration", "direction": "backward", "target-type": "artist",
+                        "artist": {"id": mbid(200 + n), "name": format!("Artist {n}")}})
+        })
+        .collect();
     let on_label = |artists: &[(&str, &str)]| {
         json!({"label-info": [{"label": {"id": LABEL, "name": "Sunday Tapes"}}],
                "artist-credit": artists.iter().map(|(i, n)| json!({"artist": {"id": i, "name": n}})).collect::<Vec<_>>()})
@@ -563,9 +571,14 @@ async fn label_mates_join_links_and_similar_artists_in_one_ranking() -> TestResu
             ),
             (
                 BAND,
-                json!({"relations": [{"type": "collaboration", "direction": "forward",
-                    "target-type": "artist", "artist": {"id": SIDE_BAND, "name": "Side Band"}}]}),
+                json!({"relations": [
+                    {"type": "collaboration", "direction": "forward",
+                     "target-type": "artist", "artist": {"id": SIDE_BAND, "name": "Side Band"}},
+                    {"type": "collaboration", "direction": "forward",
+                     "target-type": "artist", "artist": {"id": MEGA, "name": "Everyone Together"}}
+                ]}),
             ),
+            (MEGA, json!({"relations": crowd})),
         ],
     )
     .await?;
@@ -580,6 +593,7 @@ async fn label_mates_join_links_and_similar_artists_in_one_ranking() -> TestResu
         })
         .await?;
     let s = &d["similar"];
+    assert!(!d.to_string().contains("Everyone Together"), "{d}");
     // Linked, on the same label and similar; then on the same label only.
     assert_eq!(s[0]["id"], SIDE_BAND, "{d}");
     assert_eq!(
@@ -694,6 +708,19 @@ async fn projects_and_labels_come_from_musicbrainz_saying_what_the_user_has() ->
         .unwrap();
     assert!(search.contains("sunday%20tapes"), "{search}");
     assert_eq!(r.get("/api/lidarr/labels?q=x").await?.0, 422);
+    // The same words, typed apart or together, are answered from memory for an hour.
+    let searches = |r: &Rig| {
+        r.other
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|x| x.1.starts_with("/ws/2/label/"))
+            .count()
+    };
+    let before = searches(&r);
+    assert_eq!(r.get("/api/lidarr/labels?q=Sunday%20Tapes").await?.0, 200);
+    assert_eq!(r.get("/api/lidarr/labels?q=sundaytapes").await?.1, l);
+    assert_eq!(searches(&r), before);
 
     let (status, d) = r.get(&format!("/api/lidarr/label/{LABEL}")).await?;
     assert_eq!(status, 200, "{d}");

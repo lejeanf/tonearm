@@ -27,7 +27,9 @@ means nothing has been released yet.
 - **You might like** also suggests label-mates (other artists of the labels your artists
   release on most: "On Other People with Nicolas Jaar") and ranks across all of it at once:
   an artist reached from several of yours, or in several ways (shared musicians, a label, a
-  similar sound), comes first and says each.
+  similar sound), comes first and says each. Collaborations of more than 25 artists are left
+  out. Label searches are kept for an hour and, when MusicBrainz is busy, the last answer is
+  used; otherwise the page says *Labels unavailable right now, try again*.
 - The installer can stream instead of playing on a sound card: `MPD_HTTPD_PORT` in
   `deploy/proxmox.env` makes MPD send what it plays as MP3 320k over HTTP. Also new:
   `MUSIC_READONLY` (a read-only music share), `HWADDR` and `TAGS`, and `--env FILE`.
