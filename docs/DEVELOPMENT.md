@@ -236,6 +236,12 @@ A push to `main`, the Monday run and a manual run do everything. To run everythi
 gh workflow run ci.yml --ref <branch>
 ```
 
-**CI passed** is the one check to require on `main`: it fails when a job fails, or is skipped
-without `ci-changes.sh` having said so. A new heavy job goes into its `needs` and its list of
-skippable jobs.
+The ruleset **main: CI must pass** (Settings, Rules, Rulesets) protects the default branch: it
+blocks deletion and force pushes, and requires one check, **CI passed**, from GitHub Actions. A
+branch need not be up to date to merge, and nobody can bypass the ruleset.
+
+**CI passed** must keep that exact name and report on every pull request, docs-only ones
+included: a required check that never reports blocks the merge, and a renamed one is never
+reported. So `ci.yml` has no `on.paths` filter. The job fails when a job fails, or is skipped
+without `ci-changes.sh` having said so; a new heavy job goes into its `needs` and its list of
+skippable jobs. The security jobs are not part of it.
