@@ -15,4 +15,6 @@ pub mod requests;
 pub mod seek;
 pub mod settings;
 pub mod tidy;
+mod tidy_albums;
+mod tidy_names;
 pub mod updates;

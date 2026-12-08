@@ -8,6 +8,15 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Changed
+- **Tags & names** has compact tables on separate **Albums** and **Artists** tabs. Certain
+  matches sit on top under **Ready to fix**, each row saying what it adds or replaces, and the
+  bulk fix writes exactly those. The rest has one action per row and a problem filter, and the
+  list keeps its place after a write. An album unfolds in place instead of opening a window,
+  with the matching releases side by side and one **Write** button. **File names** lists albums
+  by artist with a search, showing old and new folder and file names side by side, and **Changes**
+  has its **Undo** buttons in one column.
+
 ## [0.1.6] - 2026-12-08
 
 ### Added
