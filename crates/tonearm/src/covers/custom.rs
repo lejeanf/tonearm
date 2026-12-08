@@ -72,6 +72,13 @@ impl CustomSource {
         if !self.search.contains("{album}") && !self.search.contains("{artist}") {
             return Err("search: use {album} or {artist}".into());
         }
+        // The guard checks every request again; refusing here makes the mistake visible at start.
+        let sample = self.url(&Query {
+            artist: "a".into(),
+            album: "b".into(),
+            ..Query::default()
+        });
+        crate::radio::ssrf::check_url(&sample).map_err(|e| format!("search: {e}"))?;
         let pointer = |p: &str| p.is_empty() || p.starts_with('/');
         let all = [Some(&self.results), Some(&self.image)]
             .into_iter()
@@ -276,6 +283,46 @@ mod tests {
         assert!(warnings[0].contains("is taken"));
         assert!(warnings[1].contains("search"));
         assert!(warnings[2].contains("unknown field"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn private_search_addresses_and_broken_files_are_refused_with_a_reason() {
+        let dir = std::env::temp_dir().join(format!(
+            "tonearm-custom-ssrf-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hosts = [
+            "127.0.0.1",
+            "localhost",
+            "192.0.2.10",
+            "[::1]",
+            "198.51.100.7",
+        ];
+        for (i, host) in hosts.iter().enumerate() {
+            std::fs::write(
+                dir.join(format!("a{i}.json")),
+                format!(r#"{{"name":"Z{i}","search":"http://{host}/s?q={{album}}","image":"/u"}}"#),
+            )
+            .unwrap();
+        }
+        std::fs::write(dir.join("b.json"), "{ not json").unwrap();
+        std::fs::write(
+            dir.join("c.json"),
+            r#"{"name":"N","search":"https://images.example.com/{album}","image":"u"}"#,
+        )
+        .unwrap();
+        let (sources, warnings) = load(&dir);
+        assert!(sources.is_empty(), "{sources:?}");
+        assert_eq!(warnings.len(), 7, "{warnings:?}");
+        assert!(
+            warnings[..5].iter().all(|w| w.contains("search: ")),
+            "{warnings:?}"
+        );
+        assert!(warnings[5].contains("b.json"), "{warnings:?}");
+        assert!(warnings[6].contains("pointers"), "{warnings:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
