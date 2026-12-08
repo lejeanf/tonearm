@@ -10,6 +10,7 @@
     "covers": "playwright test covers.spec.ts",
     "waveform": "playwright test waveform.spec.ts",
     "requests": "playwright test requests.spec.ts",
+    "tidy": "playwright test tidy.spec.ts",
     "icons": "node scripts/gen-icons.mjs"
   },
   "devDependencies": {

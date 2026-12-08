@@ -301,6 +301,7 @@ async fn main() -> Result<()> {
         music_root: Some(config.library.music_root.clone()),
         photos,
     });
+    let mpd = client.clone();
     let playlists = tonearm::playlists::spawn(tonearm::playlists::PlaylistsConfig {
         client,
         player: player.clone(),
@@ -323,6 +324,7 @@ async fn main() -> Result<()> {
     web_cfg.playlists = Some(playlists);
     web_cfg.secrets = Some(secrets);
     web_cfg.fetcher = Some(fetcher);
+    web_cfg.mpd = Some(mpd);
     server::serve(listener, web_cfg, assets::embedded(), async {
         termination().await;
         tracing::info!("shutdown requested");

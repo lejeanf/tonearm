@@ -414,6 +414,10 @@ fn Artists() -> impl IntoView {
             .with(|l| l.as_ref().map_or(0, |l| l.covers.missing))
     };
     view! {
+        <a class="chip" href=Route::Tidy.href()>
+            <Ic n="list"/>
+            "Tags & names"
+        </a>
         {move || {
             (missing() > 0)
                 .then(|| {

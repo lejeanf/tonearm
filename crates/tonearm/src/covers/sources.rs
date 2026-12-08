@@ -348,20 +348,23 @@ pub fn is_mbid(s: &str) -> bool {
             .all(|(p, n)| p.len() == n && p.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
+/// `s` with MusicBrainz's query syntax escaped, for use inside a quoted phrase.
+pub(crate) fn lucene_escape(s: &str) -> String {
+    s.trim()
+        .chars()
+        .flat_map(|c| {
+            let special = "+-&|!(){}[]^\"~*?:\\/".contains(c);
+            special
+                .then_some('\\')
+                .into_iter()
+                .chain(std::iter::once(c))
+        })
+        .collect()
+}
+
 /// A Lucene query for MusicBrainz: quoted phrases, with the query syntax escaped.
 fn lucene(q: &Query) -> String {
-    let esc = |s: &str| {
-        s.trim()
-            .chars()
-            .flat_map(|c| {
-                let special = "+-&|!(){}[]^\"~*?:\\/".contains(c);
-                special
-                    .then_some('\\')
-                    .into_iter()
-                    .chain(std::iter::once(c))
-            })
-            .collect::<String>()
-    };
+    let esc = lucene_escape;
     let (album, artist) = (searchable(&q.album), searchable(&q.artist));
     if artist.is_empty() {
         format!("releasegroup:\"{}\"", esc(&album))

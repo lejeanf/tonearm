@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Writes a small tagged FLAC library for dev instances (see docs/DEVELOPMENT.md).
 
-Usage: dev-samples.py DIR
+Usage: dev-samples.py DIR [--messy]
+
+--messy adds albums with missing or inconsistent tags and badly named files, for the
+Tags & names page.
 
 Only the standard library is used. Audio is 8 kHz mono 16-bit sine tones stored in
 VERBATIM FLAC subframes; tags are Vorbis comments. Output is deterministic.
@@ -131,6 +134,29 @@ LIBRARY = [
 ]
 
 
+# (path, tags) for --messy: what the Tags & names page is there to find.
+def messy():
+    out = []
+    # Nothing but a placeholder album.
+    for n in (1, 2, 3):
+        out.append((f"unsorted/rip 2003/track{n:02d}.flac", {"ALBUM": "Unknown Album"}))
+    # No tags at all; the names say it.
+    for n, name in enumerate(("first_light", "slack_water"), 1):
+        out.append((f"Aurora Vale/Tides (2016)/{n:02d}_{name}.flac", {}))
+    # Two spellings of one artist, and a mixed album artist; no genre.
+    for n, aa in enumerate(("Marlowe and the Quiet Hours", "Marlowe & the Quiet Hours"), 1):
+        out.append((f"marlowe/short road/{n} short.flac", {
+            "TITLE": f"Short Road, Part {n}", "ARTIST": aa, "ALBUMARTIST": aa,
+            "ALBUM": "Short Road", "TRACKNUMBER": str(n), "DATE": "2017"}))
+    # Good tags, bad names, characters a share refuses.
+    for n, title in enumerate(("Signal/Noise?", "Who: Are You*", "Quiet <Again>"), 1):
+        out.append((f"downloads/kk-pulse/kk_pulse_{n}.flac", {
+            "TITLE": title, "ARTIST": "Kilo Kite", "ALBUMARTIST": "Kilo Kite",
+            "ALBUM": "Pulse: Live...", "TRACKNUMBER": str(n), "DATE": "2020",
+            "GENRE": "Electronic"}))
+    return out
+
+
 def safe(name):
     return "".join("_" if c in '/\:*?"<>|' else c for c in name).strip()
 
@@ -161,6 +187,13 @@ def main():
                 with open(path, "wb") as f:
                     f.write(flac(tone(freq), tags))
                 count += 1
+    if "--messy" in sys.argv[2:]:
+        for i, (rel, tags) in enumerate(messy()):
+            path = os.path.join(root, *rel.split("/"))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as f:
+                f.write(flac(tone(200 + 17 * i), list(tags.items())))
+            count += 1
     print(f"{count} tracks in {root}")
 
 

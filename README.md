@@ -30,6 +30,8 @@ well, and light enough to feel instant.
   a seek bar that shows the track's waveform while you scrub.
 - **Covers**: a cover finder for albums that have none or a small one, and a picture for
   every artist (a photo when one is found, else an album cover).
+- **Tags & names**: finds missing or inconsistent tags, and renames the library to one
+  convention after a preview; every change is confirmed first and can be undone.
 - **Requests**: ask for music through [Lidarr](https://lidarr.audio/), choosing the albums;
   browse an artist's projects and a label's artists; new releases by your artists and
   suggestions linked to them (shared musicians, labels, similar artists). Quality upgrades

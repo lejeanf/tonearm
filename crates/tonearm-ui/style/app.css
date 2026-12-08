@@ -561,3 +561,10 @@ a.row .chev{flex:none}
 a.row.now .rt::before,.tile.now .tt::before{content:"\25B6\FE0E\00A0";font-size:.75rem}
 .row.now .no{font-size:0}
 .row.now .no::before{content:"\25B6\FE0E";font-size:.75rem}
+.path{margin:8px 0;overflow-wrap:anywhere;font-size:.875rem}
+.path small,.path .to{display:block}
+.list>li.path{margin:0;padding:8px 0}
+.tidy .val{flex:none;font-size:.75rem}
+.list>li.split{display:flex;gap:8px;align-items:center;justify-content:space-between}
+.split>span{min-width:0}
+.split>.btn{flex:none}

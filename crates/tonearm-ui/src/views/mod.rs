@@ -14,4 +14,5 @@ pub mod radios;
 pub mod requests;
 pub mod seek;
 pub mod settings;
+pub mod tidy;
 pub mod updates;

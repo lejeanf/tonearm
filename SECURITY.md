@@ -28,6 +28,9 @@ internet, and it has no user accounts. What it defends against:
 - a cover write that escapes the music root (the album folder is canonicalised, opened
   without following symlinks and checked again once open; `cover.jpg` is replaced by an
   atomic rename and only ever holds a JPEG the server encoded itself);
+- a tag write or rename that leaves the music root or destroys music (paths are checked
+  against the canonical root, links to elsewhere are refused, nothing is overwritten or deleted,
+  and every batch is logged so it can be undone; the browser names albums, never paths);
 - server-side request forgery through pasted radio or cover URLs and the cover sources
   (http(s) only, local addresses refused unless allowlisted, redirects checked at every hop);
 - leaking who you are to outside services (cover and logo lookups go out from the server

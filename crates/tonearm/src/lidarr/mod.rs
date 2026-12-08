@@ -21,7 +21,7 @@ pub mod model;
 mod related;
 pub mod store;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -41,6 +41,7 @@ use self::store::{Entry, Store};
 use crate::net::fetch::encode;
 use crate::secrets::{Secret, Secrets};
 use crate::settings::Settings;
+use crate::tidy::journal::ArtistMove;
 
 /// Name of the API key in the secrets.
 pub const KEY_NAME: &str = "lidarr_api_key";
@@ -284,6 +285,134 @@ impl Lidarr {
                 problem: Some(e.problem()),
             },
         }
+    }
+
+    /// The naming and tag-writing settings, as Lidarr sends them. `None` when not set up.
+    pub async fn naming(&self) -> Result<Option<(Value, Value)>, LidarrError> {
+        if !self.inner.configured() {
+            return Ok(None);
+        }
+        let client = self.inner.client()?;
+        let naming = client.get("/config/naming").await?;
+        let tags = client
+            .get("/config/metadataprovider")
+            .await
+            .unwrap_or_default();
+        Ok(Some((naming, tags)))
+    }
+
+    /// Sets these naming settings, leaving every other one as Lidarr has it.
+    pub async fn set_naming(&self, values: Vec<(&str, Value)>) -> Result<(), LidarrError> {
+        let client = self.inner.client()?;
+        let mut naming: Value = client.get("/config/naming").await?;
+        let id = naming.get("id").and_then(Value::as_i64).unwrap_or(1);
+        let Some(object) = naming.as_object_mut() else {
+            return Err(LidarrError::Failed("unexpected answer from Lidarr".into()));
+        };
+        for (key, value) in values {
+            object.insert(key.to_owned(), value);
+        }
+        client.put(&format!("/config/naming/{id}"), &naming).await?;
+        Ok(())
+    }
+
+    async fn artists_by_folder(
+        &self,
+        client: &Client,
+    ) -> Result<(String, Vec<(i64, String)>), LidarrError> {
+        let (root, ..) = self.inner.defaults(client).await?;
+        let artists: Vec<Value> = client.get("/artist").await?;
+        let artists = artists
+            .iter()
+            .filter_map(|a| {
+                let id = a.get("id")?.as_i64()?;
+                let path = a.get("path")?.as_str()?;
+                Some((id, model::map_to_library(&root, path)?))
+            })
+            .collect();
+        Ok((root, artists))
+    }
+
+    pub async fn artist_folders(&self) -> Result<BTreeSet<String>, LidarrError> {
+        let client = self.inner.client()?;
+        let (_, artists) = self.artists_by_folder(&client).await?;
+        Ok(artists.into_iter().map(|(_, folder)| folder).collect())
+    }
+
+    async fn move_artist(&self, client: &Client, id: i64, path: &str) -> Result<(), LidarrError> {
+        let mut v: Value = client.get(&format!("/artist/{id}")).await?;
+        let Some(object) = v.as_object_mut() else {
+            return Err(LidarrError::Failed("unexpected answer from Lidarr".into()));
+        };
+        object.insert("path".into(), json!(path));
+        client
+            .put(&format!("/artist/{id}?moveFiles=false"), &v)
+            .await?;
+        Ok(())
+    }
+
+    async fn rescan_folders(client: &Client, folders: Vec<&str>) -> Result<(), LidarrError> {
+        if !folders.is_empty() {
+            client
+                .post(
+                    "/command",
+                    &json!({"name": "RescanFolders", "folders": folders}),
+                )
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// After files were renamed (`(from, to)` library paths): an artist whose whole folder
+    /// moved gets its new path, and Lidarr rescans the folders. Returns what was touched.
+    pub async fn follow_renames(
+        &self,
+        music_root: &std::path::Path,
+        renames: &[(String, String)],
+    ) -> Result<Vec<ArtistMove>, LidarrError> {
+        if !self.inner.configured() {
+            return Ok(Vec::new());
+        }
+        let client = self.inner.client()?;
+        let (root, artists) = self.artists_by_folder(&client).await?;
+        let root = root.trim_end_matches('/');
+        let mut touched = Vec::new();
+        for (id, folder) in artists {
+            let inside = format!("{folder}/");
+            let targets: BTreeSet<&str> = renames
+                .iter()
+                .filter(|(from, _)| from.starts_with(&inside))
+                .map(|(_, to)| to.split_once('/').map_or("", |(first, _)| first))
+                .collect();
+            let Some(first) = targets.first().copied() else {
+                continue;
+            };
+            let moved = targets.len() == 1 && first != folder && !music_root.join(&folder).exists();
+            let from = format!("{root}/{folder}");
+            let to = if moved {
+                format!("{root}/{first}")
+            } else {
+                from.clone()
+            };
+            if moved {
+                self.move_artist(&client, id, &to).await?;
+            }
+            touched.push(ArtistMove { id, from, to });
+        }
+        Self::rescan_folders(&client, touched.iter().map(|a| a.to.as_str()).collect()).await?;
+        Ok(touched)
+    }
+
+    /// The reverse of [`Self::follow_renames`], after the files are back.
+    pub async fn restore_folders(&self, touched: &[ArtistMove]) -> Result<(), LidarrError> {
+        if touched.is_empty() || !self.inner.configured() {
+            return Ok(());
+        }
+        let client = self.inner.client()?;
+        for a in touched.iter().filter(|a| a.from != a.to) {
+            self.move_artist(&client, a.id, &a.from).await?;
+        }
+        Self::rescan_folders(&client, touched.iter().map(|a| a.from.as_str()).collect()).await
     }
 
     pub async fn options(&self) -> Result<Options, LidarrError> {

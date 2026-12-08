@@ -42,6 +42,7 @@ and leaves MPD running.
 | `--cuemix URL` | Room address, for example `http://192.0.2.20:8080`. Remembered for the instance. |
 | `--httpd` | MPD plays to an HTTP stream (FLAC) at port + 1000 instead of the silent output, so you can listen. |
 | `--host ADDR` | Bind address, default `127.0.0.1`. |
+| `--messy` | Add sample albums with missing tags and bad names, for Tags & names (new sample libraries only). |
 | `--online-covers` | With `--music`: let the cover finder and the artist photos ask the online sources (off by default). |
 
 Instance data lives in `${XDG_STATE_HOME:-~/.local/state}/tonearm-dev/<name>/`: `mpd.conf`,

@@ -299,6 +299,7 @@ test.describe("accessibility (axe-core)", () => {
     "music/requests/artist/0f5a2f3c-1b2a-4c3d-9e8f-0123456789ab",
     "settings/requests",
     "music/covers",
+    "music/tags",
     "settings",
     "settings/playback",
     "settings/cover-sources",
