@@ -23,6 +23,10 @@ means nothing has been released yet.
   name matches the search (spaces and case aside: *otherpeople* finds *Other People*), and a
   label page listing the artists of its releases with **Request**. `[library]
   musicbrainz_url` points Requests at a MusicBrainz mirror.
+- **You might like** also suggests label-mates (other artists of the labels your artists
+  release on most: "On Other People with Nicolas Jaar") and ranks across all of it at once:
+  an artist reached from several of yours, or in several ways (shared musicians, a label, a
+  similar sound), comes first and says each.
 
 ### Fixed
 - A **Requests** search for something Lidarr had not looked up before (which can take half a
