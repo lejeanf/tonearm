@@ -251,9 +251,13 @@ Under the first three artists found, their other names and groups follow from Mu
 an alias (*Alias*), the bands and duos they play in (*Band*, *Project*), each with
 **Request** (to choose its albums) or *In your library*. When a record label's name matches
 the search, a **Labels** section lists it (spaces and case do not matter: *otherpeople* finds
-*Other People*); when MusicBrainz cannot answer and the search was not made before, it says
-*Labels unavailable right now, try again*. Opening a label lists the artists of its releases, most releases first, each
-with **Request**: Lidarr adds artists, not labels, so a label is a way to find them.
+*Other People*), with how many artists and releases it has once it has been looked up
+(*Label · 42 artists · 180 releases*); when MusicBrainz cannot answer and the search was not
+made before, it says *Labels unavailable right now, try again*. A label's page has two views. **Artists** lists the
+artists of its releases, most releases first, each with **Request** (to choose its albums).
+**Releases** lists its albums and EPs, newest first, 25 to a page (**Newer**, **Older**),
+each with **Request** or *In your library*, and a small cover where Lidarr has one. Lidarr adds
+artists and albums, not labels, so a label is a way to find them.
 
 Before you search, the top of the page is **Discover**. **New from your artists** lists
 recent releases (the last 12 months) and coming ones by artists you have in your library and
@@ -334,6 +338,27 @@ With Lidarr set up, the File names tab shows which of its naming settings differ
 **Apply to Lidarr**; renaming waits until they match, so Lidarr keeps finding your files.
 Lidarr's "write audio tags" stays as you have it. Try one artist first and check it in Lidarr
 before **Rename all**.
+
+### Duplicates
+
+**Music > Artists > Duplicates** lists the songs you have more than once: the same recording, the
+same file in another folder, or the same artist and title with the same length. On a server
+whose music is read-only the page says so and only previews.
+
+- **To review**: each song with how many copies and why they look alike. *Exact copies* hold
+  the same audio, whatever their tags say; *compare* means they differ (another format, a
+  remaster). Tap one to compare the copies: format, length, size, folder and waveform, and
+  **Play** to hear one now in the room (it replaces the queue). The best copy is chosen for
+  you (lossless first, then quality, then the complete album, then not in a downloads
+  folder); pick another if you like, then **Keep this one, flag the others**. **Not
+  duplicates** takes the song off the list.
+- **Set aside N exact copies** moves the extra exact copies, after you confirm, to a hidden
+  `.tonearm-removed` folder in your music folder; they leave the library. The copy that is kept
+  is never moved.
+- **Flagged** lists the copies you flagged. They are hidden from the library but stay on disk;
+  **Unflag** brings one back.
+- **Set aside** lists the moved copies: **Put back** returns one where it was, **Delete for
+  good** deletes them all after a confirmation. Nothing else is ever deleted.
 
 ## Queue and player
 

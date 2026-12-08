@@ -1,20 +1,6 @@
-//! Album thumbnails (the minimal cover support of M2; the cover *finder* lives elsewhere).
-//!
-//! For each album, the first picture found wins:
-//! 1. a folder image next to its files (`cover`, `folder` or `front`, `.jpg`/`.jpeg`/`.png`/
-//!    `.webp`, any case), read from `[library] music_root` when the server can see it (the
-//!    album folder first, then the folder of its first track);
-//! 2. MPD's `albumart` of its first track (MPD looks for `cover.*` in that folder);
-//! 3. MPD's `readpicture` of its first track (a picture embedded in the file).
-//!
-//! The picture is decoded (with size limits), cut to a square and re-encoded as JPEG in two
-//! sizes ([`THUMB_SMALL`], [`THUMB_LARGE`]) under `<state>/thumbs/<v>-<size>.jpg`, where `v`
-//! is a hash of the source bytes: the URL `/api/cover/{album}/{size}/{v}` never changes for a
-//! picture, so it is served immutable. What was found is remembered in
-//! `<state>/thumbs/covers.json` (keyed by album id, and redone when the album's files change),
-//! so a restart does not read every picture again. Nothing the browser gets comes from the
-//! share as is: the server always serves its own JPEG, and the page's `img-src 'self'`
-//! needs nothing else.
+//! Album thumbnails: a folder image, else MPD `albumart`, else `readpicture`, re-encoded by
+//! the server and named by a hash of the source, so their URLs are immutable
+//! (docs/ARCHITECTURE.md, "Library").
 
 use std::collections::HashMap;
 use std::io::Cursor;
@@ -28,11 +14,8 @@ use super::model::Album;
 use crate::mpd::protocol::quote;
 use crate::mpd::{Conn, MpdError};
 
-/// Largest picture read (from a file or from MPD).
 pub const MAX_PICTURE_BYTES: usize = 24 * 1024 * 1024;
-/// Largest picture decoded, in pixels per side.
 const MAX_SIDE: u32 = 12_000;
-/// Memory the decoder may use for one picture.
 const MAX_DECODE_ALLOC: u64 = 300 * 1024 * 1024;
 const JPEG_QUALITY: u8 = 82;
 const NAMES: [&str; 3] = ["cover", "folder", "front"];
@@ -53,14 +36,12 @@ pub enum CoverSource {
     Embedded,
 }
 
-/// What is known about one album's cover.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct CoverInfo {
     pub flag: CoverFlag,
     /// Hash of the source picture (the thumbnails' version); empty without one.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub v: String,
-    /// Size of the source picture.
     #[serde(default)]
     pub width: u32,
     #[serde(default)]
@@ -160,10 +141,8 @@ pub async fn read_binary(
     Ok((!out.is_empty()).then_some(out))
 }
 
-/// Bytes in a picture version.
 const VERSION_BYTES: usize = 8;
 
-/// A short hex hash of the picture (16 hex digits).
 pub fn version_of(bytes: &[u8]) -> String {
     let d = Sha256::digest(bytes);
     hex(&d[..VERSION_BYTES])
@@ -189,7 +168,6 @@ fn parse_version(v: &str) -> Option<[u8; VERSION_BYTES]> {
     Some(out)
 }
 
-/// A decoded picture: its size and the two JPEG thumbnails.
 #[derive(Clone)]
 pub struct Thumbs {
     pub width: u32,
@@ -232,7 +210,6 @@ pub fn thumbs_of(img: &image::DynamicImage) -> Result<Thumbs, String> {
     })
 }
 
-/// The flag of a picture of this size.
 pub fn flag_for(width: u32, height: u32) -> CoverFlag {
     if width.min(height) < LOW_RES_PX {
         CoverFlag::LowRes
@@ -267,7 +244,6 @@ impl Store {
         Some(self.dir.join(format!("{}-{size}.jpg", hex(&v))))
     }
 
-    /// Both thumbnails of `v` are on disk.
     pub fn has(&self, v: &str) -> bool {
         SIZES
             .iter()
@@ -314,7 +290,7 @@ impl Store {
     }
 }
 
-/// Look for an album's picture (see the module text) and make its thumbnails.
+/// Look for an album's picture and make its thumbnails.
 pub async fn check_album(
     conn: &mut Conn,
     store: &Store,

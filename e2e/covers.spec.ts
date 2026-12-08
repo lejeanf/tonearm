@@ -30,13 +30,10 @@ test.beforeEach(() => {
   test.skip(!target.hasPlayer, "needs the Tonearm server and the fake MPD (TONEARM_BIN, TONEARM_FAKE_MPD)");
 });
 
-/** The album's Search button in the table. */
 const row = (page: Page) => page.getByRole("button", { name: "Search a cover for Night Trains" });
 
-/** The unfolded row, where the finder is. */
 const fold = (page: Page) => page.locator("ul.ctbl > li.open");
 
-/** A count of the summary bar, like "1 missing" (a count of 0 is not shown). */
 const count = (page: Page, name: string | RegExp) => page.locator(".sumbar").getByRole("button", { name });
 
 async function open(page: Page, hash: string) {
@@ -44,7 +41,6 @@ async function open(page: Page, hash: string) {
   await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
 }
 
-/** A `w` × `h` RGB PNG with a diagonal gradient, made without any library. */
 function png(w: number, h: number): Buffer {
   const table = Array.from({ length: 256 }, (_, n) => {
     let c = n;
@@ -67,8 +63,8 @@ function png(w: number, h: number): Buffer {
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(w, 0);
   ihdr.writeUInt32BE(h, 4);
-  ihdr[8] = 8; // bit depth
-  ihdr[9] = 2; // RGB
+  ihdr[8] = 8;
+  ihdr[9] = 2;
   const raw = Buffer.alloc((w * 3 + 1) * h);
   for (let y = 0; y < h; y++) {
     const row = y * (w * 3 + 1);
@@ -101,7 +97,6 @@ test("an uploaded photo is framed, written as cover.jpg and undone", async ({ pa
   await sheet.getByRole("slider", { name: "Zoom" }).fill("1.5");
   await sheet.getByRole("button", { name: "Add to candidates" }).click();
 
-  // 900 × 600 framed at 1.5× is a 400 px square, kept at that size.
   const cand = sheet.getByRole("radio", { checked: true });
   await expect(cand).toContainText("400 × 400 · Your upload");
   await expect(cand.locator("img")).toHaveJSProperty("complete", true);

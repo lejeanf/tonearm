@@ -19,8 +19,6 @@ use tonearm_proto::{Health, HealthStatus, PROTOCOL_VERSION};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-// ------------------------------------------------------------------ API ---
-
 #[tokio::test]
 async fn health_reports_status_version_and_uptime() -> TestResult {
     let h = harness().await?;
@@ -34,13 +32,10 @@ async fn health_reports_status_version_and_uptime() -> TestResult {
     assert_eq!(health.status, HealthStatus::Ok);
     assert_eq!(health.version, env!("CARGO_PKG_VERSION"));
     assert!(health.uptime_s < 60);
-    // Wrong method.
     let r = http_request(h.addr, "POST", "/api/health", &[], Some("")).await?;
     assert_eq!(r.status, 405);
     Ok(())
 }
-
-// ------------------------------------------------------------ WebSocket ---
 
 #[tokio::test]
 async fn ws_sends_welcome_then_acknowledges_pings() -> TestResult {
@@ -159,8 +154,6 @@ async fn websockets_are_capped_per_client_address() -> TestResult {
     assert_eq!(status, 101);
     Ok(())
 }
-
-// ----------------------------------------------------------- hardening ---
 
 /// A client that never finishes its request headers is disconnected (slow-header attack).
 #[tokio::test]
@@ -295,7 +288,6 @@ async fn requests_for_an_unknown_host_name_are_refused_everywhere() -> TestResul
         assert_eq!(r.status, 421, "{method} {path}");
         assert_eq!(r.header("x-frame-options").as_deref(), Some("DENY"));
     }
-    // The WebSocket upgrade itself.
     let upgrade = [
         ("Host", "rebind.attacker.example"),
         ("Origin", "http://rebind.attacker.example"),
@@ -398,8 +390,6 @@ async fn every_response_carries_the_security_headers() -> TestResult {
     }
     Ok(())
 }
-
-// ------------------------------------------------------------ interface ---
 
 fn gunzip(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
@@ -593,8 +583,6 @@ async fn the_embedded_interface_is_served_without_a_trunk_build() -> TestResult 
     Ok(())
 }
 
-// ---------------------------------------------------------- admin token ---
-
 /// With the admin token on, pairing sets an HttpOnly cookie, the WebSocket learns it, and
 /// the hostile bodies of the pairing endpoint are refused by size, type and shape.
 #[tokio::test]
@@ -622,7 +610,6 @@ async fn admin_token_pairing_and_cookie_flow() -> TestResult {
     assert_eq!(r.status, 403);
     assert!(r.header("set-cookie").is_none());
 
-    // Hostile bodies.
     let big = format!(r#"{{"token":"{}"}}"#, "a".repeat(400));
     let r = http_request(h.addr, "POST", "/api/admin/pair", &[json], Some(&big)).await?;
     assert_eq!(r.status, 413);
@@ -730,7 +717,6 @@ async fn admin_token_pairing_and_cookie_flow() -> TestResult {
     let (mut paired, _) = tokio::time::timeout(T, connect_async(req)).await??;
     assert_eq!(next_json(&mut paired).await?["admin"], true);
 
-    // Unpair clears the cookie.
     let r = http_request(
         h.addr,
         "POST",

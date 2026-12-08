@@ -1,10 +1,4 @@
-//! Wire types shared by the Tonearm server and its web interface.
-//!
-//! JSON over one WebSocket (`/ws`): the server sends `Welcome`, then a
-//! `Snapshot`, then `Patch`es; the client sends `Command`s answered by `Ack`s.
-//! M0 carried the handshake and health; M1 adds the player (`Snapshot`, `Patch`, the
-//! playback and queue commands) and the Activity log; the room (Monitors and Headphones) and
-//! the settings have their own messages. M2 adds the library ([`library`]).
+//! Wire types: JSON over one WebSocket (`/ws`), shared by the server and the web interface.
 
 pub mod library;
 pub mod playlist;
@@ -14,92 +8,70 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-// Radio favourites: the station record and the import bodies live in their own file.
 pub mod radio;
 pub use radio::{
     FilterValue, ImportCommit, ImportItem, ImportPreview, ImportProblem, ImportResult,
     RadioFilters, RadioHit, RadioList, RadioSearch, Station, StationDraft, looks_like_url,
 };
 
-// The updater: releases, install and rollback progress, SemVer precedence.
 pub mod update;
 pub use update::UpdateState;
-// The cover finder (M7): its own file, so it merges cleanly with the other groups.
 pub mod covers;
+pub mod duplicates;
 pub use covers::{CoverSearch, CoverStatus};
-// Automations (M9): devices, rules, dry runs.
 pub mod automation;
 pub use automation::{AutomationReply, AutomationState, Readings};
-// Requests through Lidarr (M8).
 pub mod lidarr;
 pub mod tidy;
 pub use lidarr::LidarrState;
 
-/// Bumped on any incompatible change to the messages below. The interface
-/// shows a warning when the server reports a different protocol version (from M1 it reloads).
+/// Bump on any incompatible message change; the interface warns on a mismatch.
 pub const PROTOCOL_VERSION: u32 = 1;
 
-/// Server → client messages.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerMsg {
-    /// First message on every connection.
     Welcome(Welcome),
-    /// Reply to a [`ClientMsg::Command`].
     Ack(Ack),
-    // --- radio favourites (feat/radio-favourites) ---
-    /// The whole favourites list: sent after `Welcome` and after every change.
+    /// Sent after `Welcome` and after every change.
     Radios(RadioList),
-    // --- end radio favourites ---
-    // --- M1: player ---
-    /// The whole player state, sent after `Welcome` and on [`ClientMsg::Hello`].
+    /// Sent after `Welcome` and on [`ClientMsg::Hello`].
     Snapshot(Snapshot),
-    /// A partial update of the snapshot.
     Patch(Patch),
-    /// The room audio (Monitors and Headphones): sent after `Welcome` and on every change.
+    /// Sent after `Welcome` and on every change.
     Room(RoomState),
-    /// The settings in force (no secrets): sent after `Welcome` and on every change.
+    /// No secrets. Sent after `Welcome` and on every change.
     Settings(Settings),
-    /// The updater (releases, the install in progress): sent after `Welcome` and on change.
+    /// Sent after `Welcome` and on change.
     Update(UpdateState),
-    /// The music library (M2): sent after `Welcome` and whenever the index or a scan changes.
+    /// Sent after `Welcome` and whenever the index or a scan changes.
     Library(library::LibraryStatus),
-    /// The stored playlists (M4): sent after `Welcome` and on every MPD `stored_playlist` change.
+    /// Sent after `Welcome` and on every MPD `stored_playlist` change.
     Playlists(playlist::PlaylistList),
-    /// Cover finder counts and the bulk job: sent after `Welcome` and on every change.
+    /// Sent after `Welcome` and on every change.
     CoverStatus(CoverStatus),
-    /// Candidates for one album, as they are found.
     CoverSearch(CoverSearch),
-    // --- M9: automations ---
-    /// Devices, rules and last runs: sent after `Welcome` and on every change.
+    /// Sent after `Welcome` and on every change.
     Automations(AutomationState),
-    /// Live device readings: sent after `Welcome` (with history) and on every change.
+    /// Sent after `Welcome` (with history) and on every change.
     Readings(Readings),
-    /// The payload of an automation command, sent just before its `Ack`.
+    /// Sent just before the command's `Ack`.
     AutomationReply(AutomationReply),
-    /// Requests followed through Lidarr: sent after `Welcome` and on every change.
+    /// Sent after `Welcome` and on every change.
     Lidarr(LidarrState),
 }
 
-/// Client → server messages.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientMsg {
-    Command {
-        id: u32,
-        cmd: Command,
-    },
-    // --- M1: player ---
-    /// Ask for a fresh `Snapshot` (after a gap in the patches).
+    Command { id: u32, cmd: Command },
     Hello,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Welcome {
-    /// Server version (SemVer, from Cargo).
     pub version: String,
     pub protocol: u32,
-    /// True when an admin token is configured and this connection is paired.
     pub admin: bool,
     /// What a beta build was made from (`scripts/beta-deploy.sh`); absent on releases.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -112,14 +84,11 @@ pub struct Welcome {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum Command {
-    /// Round-trip check used by the interface and the tests.
     Ping,
-    // --- radio favourites (feat/radio-favourites) ---
-    /// Add the station from the confirmation sheet.
     RadioAdd {
         station: Box<StationDraft>,
     },
-    /// Move a favourite up (`delta` < 0) or down (> 0) by that many places.
+    /// `delta` < 0 moves up.
     RadioMove {
         id: u32,
         delta: i32,
@@ -127,29 +96,22 @@ pub enum Command {
     RadioRemove {
         id: u32,
     },
-    /// Play a favourite. Needs the player (M1): answered with an error until then.
     RadioPlay {
         id: u32,
     },
-    // --- end radio favourites ---
 
-    // --- M1: player commands (handled by the engine) ---
-    /// Start playing, or resume when paused.
     Play,
     Pause,
-    /// Play when paused or stopped, pause when playing.
     Toggle,
     Next,
     Previous,
-    /// Jump to a time in the current track.
     Seek {
         ms: u32,
     },
-    /// Play the queue entry with this song id ("play from here").
     PlayFrom {
         id: u32,
     },
-    /// Move the queue entry with this song id to a 0-based position.
+    /// 0-based target position.
     QueueMove {
         id: u32,
         to: u32,
@@ -158,11 +120,10 @@ pub enum Command {
         id: u32,
     },
     QueueClear,
-    /// Save the queue as a stored playlist.
     QueueSave {
         name: String,
     },
-    /// Change playback options; only the given ones change.
+    /// Only the given options change.
     SetOptions {
         #[serde(default)]
         repeat: Option<bool>,
@@ -175,40 +136,30 @@ pub enum Command {
         #[serde(default)]
         crossfade_s: Option<u32>,
     },
-    // --- end of the M1 player commands ---
-    /// Set a room channel's level, in whole dB. Knob drags may send many: the server keeps
-    /// the last value of a burst and acknowledges each with the real outcome.
+    /// Whole dB. The server keeps the last value of a burst and acknowledges each.
     RoomSet {
         channel: RoomChannel,
         db: i32,
     },
-    /// Switch a room channel on or off (a fade, run by the room controller).
     RoomPower {
         channel: RoomChannel,
         on: bool,
     },
-    /// While a channel is off: the level its next On fades back to (a drag on the off knob).
     RoomReturnLevel {
         channel: RoomChannel,
         db: i32,
     },
-    /// Change one setting; applied and saved at once. The `Ack` tells whether it was accepted.
     SetSetting {
         key: String,
         value: String,
     },
-    /// Look for new releases now (at most one check every 30 s; a click inside that window
-    /// gets the last answer).
+    /// At most one check every 30 s; a click inside that window gets the last answer.
     UpdateCheck,
-    /// Download, check and install this release (newer or older than the running one).
     UpdateInstall {
         version: String,
     },
-    /// Put back the version the installer helper kept.
     UpdateRollback,
-    // --- M2: library ---
-    /// Replace the queue with an artist, an album or a track and play it. `from` (a track of
-    /// the album) starts there; `shuffle` plays in random order.
+    /// `from` (a track of the album) starts there.
     LibraryPlay {
         item: library::LibItem,
         #[serde(default)]
@@ -216,17 +167,14 @@ pub enum Command {
         #[serde(default)]
         from: Option<String>,
     },
-    /// Add to the end of the queue, or right after the current track (`next`).
     LibraryQueue {
         item: library::LibItem,
         #[serde(default)]
         next: bool,
     },
-    /// Ask MPD to rescan the music folder (the index follows when it is done).
     LibraryRescan,
-    // --- M9: automations (admin actions when the admin token is on) ---
-    /// Add (`id` 0) or change a device. `password`: `None` keeps the saved one, `Some("")`
-    /// removes it. Answered with [`AutomationReply::Saved`].
+    // `DeviceSave` to `RuleDryRun` are admin actions when the admin token is on.
+    /// `id` 0 adds. `password`: `None` keeps the saved one, `Some("")` removes it.
     DeviceSave {
         device: automation::Device,
         #[serde(default)]
@@ -235,8 +183,7 @@ pub enum Command {
     DeviceRemove {
         id: u32,
     },
-    /// Read a device once, before saving it. `device`: an existing device whose saved password
-    /// is used when `password` is `None`. Answered with [`AutomationReply::Tested`].
+    /// `device`: whose saved password to use when `password` is `None`.
     DeviceTest {
         addr: String,
         #[serde(default)]
@@ -246,7 +193,7 @@ pub enum Command {
         #[serde(default)]
         device: Option<u32>,
     },
-    /// Add (`id` 0) or replace a rule. Answered with [`AutomationReply::Saved`].
+    /// `id` 0 adds.
     RuleSave {
         rule: automation::Rule,
     },
@@ -257,19 +204,15 @@ pub enum Command {
         id: u32,
         on: bool,
     },
-    /// What the rule (saved or not) would do if its trigger fired now. Answered with
-    /// [`AutomationReply::DryRun`]; nothing is changed.
+    /// The rule need not be saved; nothing is changed.
     RuleDryRun {
         rule: automation::Rule,
     },
-    // --- M4: playlists ---
-    /// Make an empty playlist (needs at least one track in the library).
+    /// Needs at least one track in the library.
     PlaylistCreate {
         name: String,
     },
-    /// Append to a playlist. Tracks already in it are skipped (the `Ack` note says so).
-    /// `create` makes a new playlist (refused when the name is taken); without it the
-    /// playlist must exist.
+    /// Tracks already present are skipped. `create` refuses a taken name; without it the playlist must exist.
     PlaylistAdd {
         name: String,
         #[serde(default)]
@@ -283,25 +226,22 @@ pub enum Command {
     PlaylistDelete {
         name: String,
     },
-    /// Remove the entry at `pos`; `uri` is what the client saw there (refused when the
-    /// playlist changed meanwhile).
+    /// `uri` is what the client saw at `pos`: refused when the playlist changed meanwhile.
     PlaylistRemove {
         name: String,
         pos: u32,
         uri: String,
     },
-    /// Put back the entry this playlist last lost to `PlaylistRemove` (Undo, for a minute).
+    /// Undo of the last `PlaylistRemove`, for a minute.
     PlaylistRestore {
         name: String,
     },
-    /// Move the entry at `from` (named by `uri`, as in `PlaylistRemove`) to `to`.
     PlaylistMove {
         name: String,
         from: u32,
         to: u32,
         uri: String,
     },
-    /// Replace the queue with the playlist and play it, shuffled or from the entry at `from`.
     PlaylistPlay {
         name: String,
         #[serde(default)]
@@ -309,41 +249,37 @@ pub enum Command {
         #[serde(default)]
         from: Option<u32>,
     },
-    /// Add the playlist to the end of the queue, or right after the current track.
     PlaylistQueue {
         name: String,
         #[serde(default)]
         next: bool,
     },
-    /// Change what an artist's picture is: an album cover, or a photo looked for again.
     LibraryArtistImage {
         id: u32,
         image: library::ArtistImage,
     },
 }
 
-/// Settings keys the server knows (see `SetSetting`).
 pub mod setting {
-    /// Address of the room controller: `http://host[:port]`, or empty for none.
+    /// `http://host[:port]`, or empty for none.
     pub const ROOM_CUEMIX_URL: &str = "room.cuemix_url";
-    /// Check for new releases on a schedule: `on` (default) or `off`.
+    /// `on` (default) or `off`.
     pub const UPDATE_CHECK: &str = "update.check";
-    /// Hours between checks: `6`, `12`, `24` (default) or `168`.
+    /// Hours: `6`, `12`, `24` (default) or `168`.
     pub const UPDATE_INTERVAL_H: &str = "update.interval_h";
     /// Install new stable releases by itself: `on` or `off` (default).
     pub const UPDATE_AUTO_INSTALL: &str = "update.auto_install";
     /// Look for artist photos (Lidarr's posters, and fanart.tv with a key): `on` (default) or
     /// `off` (album covers only).
     pub const ARTIST_PHOTOS: &str = "library.artist_photos";
-    /// The values [`UPDATE_INTERVAL_H`] accepts.
     pub const UPDATE_INTERVALS: [&str; 4] = ["6", "12", "24", "168"];
-    /// Address of the Lidarr server (`http://host:8686`, optionally with a URL base), or empty.
+    /// `http://host:8686`, optionally with a URL base, or empty.
     pub const LIDARR_URL: &str = "lidarr.url";
-    /// The root folder new artists go to, as Lidarr names it; empty = the first one.
+    /// As Lidarr names it; empty = the first one.
     pub const LIDARR_ROOT_FOLDER: &str = "lidarr.root_folder";
-    /// Lidarr quality profile id; empty = the first one.
+    /// Empty = the first one.
     pub const LIDARR_QUALITY_PROFILE: &str = "lidarr.quality_profile";
-    /// Lidarr metadata profile id; empty = the first one.
+    /// Empty = the first one.
     pub const LIDARR_METADATA_PROFILE: &str = "lidarr.metadata_profile";
     /// Suggest similar artists from ListenBrainz (sends MusicBrainz artist ids): `on`
     /// (default) or `off`.
@@ -353,16 +289,14 @@ pub mod setting {
     pub const DISCOVER_RELATED: &str = "discover.related";
 }
 
-/// The two room outputs. The JSON names are the room controller's own.
+/// The JSON names are the room controller's own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RoomChannel {
-    /// Monitors (speakers).
     Main,
     Phones,
 }
 
-/// A fade in progress.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RoomFade {
@@ -370,15 +304,14 @@ pub enum RoomFade {
     Out,
 }
 
-/// One room output, as the room controller reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomLevel {
-    /// Level in whole dB (-100 is silence).
+    /// Whole dB; -100 is silence.
     pub db: i32,
     /// Above the minimum, or fading in.
     pub on: bool,
     pub fading: Option<RoomFade>,
-    /// While off (or fading out): the whole dB the next On fades back to.
+    /// While off or fading out: the dB the next On returns to.
     #[serde(default)]
     pub return_db: Option<i32>,
 }
@@ -394,24 +327,19 @@ impl Default for RoomLevel {
     }
 }
 
-/// The room audio as the interface shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct RoomState {
-    /// An address is set; without one the room card invites the user to connect.
     pub configured: bool,
-    /// The link to the room controller is up and its state is current.
     pub connected: bool,
-    /// Version the room controller reports, when known.
     #[serde(default)]
     pub cuemix_version: Option<String>,
-    /// Why the link is down (for the user), when it is.
     #[serde(default)]
     pub error: Option<String>,
     pub main: RoomLevel,
     pub phones: RoomLevel,
 }
 
-/// The settings in force, key to value (see [`setting`]). Never holds a secret.
+/// Never holds a secret.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Settings {
     pub values: BTreeMap<String, String>,
@@ -422,18 +350,16 @@ pub struct Ack {
     pub id: u32,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub error: Option<String>,
-    /// On success, a short message for the user ("Added 9 tracks, 3 were already there").
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub note: Option<String>,
 }
 
-/// `GET /api/health`
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Health {
     pub status: HealthStatus,
     pub version: String,
     pub uptime_s: u64,
-    /// Whether the connection to MPD is up (M1); absent when the player is not running.
+    /// Absent when the player is not running.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mpd_connected: Option<bool>,
     /// What a beta build was made from; absent on releases.
@@ -448,13 +374,9 @@ pub enum HealthStatus {
     Degraded,
 }
 
-// ===================================================================== M1: player ===
-// Kept in one block so it merges cleanly with the other message groups.
-
-/// One entry of the queue (or the current song).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Track {
-    /// MPD's song id: stable while the track stays in the queue (positions shift).
+    /// Stable while queued, unlike the position.
     pub id: u32,
     /// Path relative to the music root, or a stream URL.
     pub uri: String,
@@ -462,7 +384,7 @@ pub struct Track {
     pub title: String,
     pub artist: String,
     pub album: String,
-    /// The `Name` tag: for a stream, the station's own name. Empty when absent.
+    /// The `Name` tag (a stream's station name), or empty.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -478,7 +400,6 @@ pub enum PlayState {
     Stop,
 }
 
-/// MPD's `single` mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Single {
@@ -498,50 +419,43 @@ pub struct Options {
     pub crossfade_s: u32,
 }
 
-/// Playback state. The elapsed time is the value at the moment the server read it; the
-/// interface extrapolates while `state` is `play`, and is corrected by the next event.
+/// The elapsed time is as the server read it; the interface extrapolates while playing.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Player {
     pub state: PlayState,
-    /// The current track (a queue entry), if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current: Option<Track>,
-    /// 0-based position of the current track in the queue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub elapsed_ms: Option<u32>,
     pub options: Options,
-    /// Audio format MPD reports while playing, e.g. `44100:16:2`.
+    /// As MPD reports it, e.g. `44100:16:2`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Queue {
-    /// MPD's playlist version: every change bumps it.
     pub version: u32,
     pub tracks: Vec<Track>,
 }
 
-/// Connection to the player daemon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct MpdState {
     pub connected: bool,
 }
 
-/// What `Snapshot` carries; the room and library groups of later milestones join it.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Snapshot {
     pub player: Player,
     pub queue: Queue,
     pub mpd: MpdState,
-    /// The latest Activity entries, oldest first.
+    /// Oldest first.
     pub activity: Vec<ActivityEntry>,
 }
 
-/// A change to the queue. A `Delta` applies only to the version `from`; a client that holds
-/// another version asks for a fresh snapshot.
+/// A `Delta` applies only to version `from`; otherwise the client asks for a new snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum QueuePatch {
@@ -551,9 +465,8 @@ pub enum QueuePatch {
     Delta {
         from: u32,
         to: u32,
-        /// The queue's length after the change (shorter than before: the tail is cut).
+        /// Length after the change; a shorter one cuts the tail.
         len: u32,
-        /// Entries that are new or moved, with their positions.
         changes: Vec<(u32, Track)>,
     },
 }
@@ -566,7 +479,7 @@ pub struct Patch {
     pub queue: Option<QueuePatch>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mpd: Option<MpdState>,
-    /// New or updated (merged) Activity entries, matched by `id`.
+    /// Matched by `id`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub activity: Vec<ActivityEntry>,
 }
@@ -581,7 +494,7 @@ impl Patch {
 }
 
 impl Queue {
-    /// Applies a patch; false when it does not fit this queue's version (ask for a snapshot).
+    /// False when the patch does not fit this queue's version.
     pub fn apply(&mut self, patch: &QueuePatch) -> bool {
         match patch {
             QueuePatch::Full { queue } => {
@@ -602,7 +515,7 @@ impl Queue {
                     return false;
                 }
                 self.tracks.truncate(len);
-                // Positions past the old end must all be named: they cannot be guessed.
+                // New positions cannot be guessed.
                 for i in self.tracks.len()..len {
                     match changes.iter().find(|(p, _)| *p as usize == i) {
                         Some((_, t)) => self.tracks.push(t.clone()),
@@ -619,7 +532,7 @@ impl Queue {
     }
 }
 
-/// MPD allows a million queue entries; the interface and the engine stop well before.
+/// Far below MPD's own limit of a million entries.
 pub const MAX_QUEUE_LEN: usize = 100_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -645,11 +558,9 @@ pub enum Source {
     System,
 }
 
-/// An Activity log entry (PLAN Appendix A).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActivityEntry {
     pub id: u64,
-    /// Unix time of the latest occurrence, in milliseconds.
     pub ts_ms: u64,
     pub severity: Severity,
     pub source: Source,
@@ -661,7 +572,7 @@ pub struct ActivityEntry {
     pub retriable: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<String>,
-    /// How many times in a row this happened (identical consecutive entries merge).
+    /// Identical consecutive entries merge.
     pub count: u32,
 }
 
@@ -742,7 +653,6 @@ mod tests {
             }],
         });
         let json = serde_json::to_string(&msg).unwrap();
-        // Flattened: the id sits next to the station's own fields; empty ones are left out.
         assert_eq!(
             json,
             r#"{"type":"radios","stations":[{"id":7,"name":"Glass Wave","streams":["https://stream.example.com/glass"],"bitrate":128,"tags":["jazz"]}]}"#
@@ -812,7 +722,6 @@ mod tests {
                 "{text}"
             );
         }
-        // A fractional or out-of-type level is not a command.
         assert!(
             serde_json::from_str::<Command>(r#"{"cmd":"room_set","channel":"main","db":-1.5}"#)
                 .is_err()
@@ -827,8 +736,6 @@ mod tests {
     fn unknown_fields_and_types_are_rejected_cleanly() {
         assert!(serde_json::from_str::<ClientMsg>(r#"{"type":"nope"}"#).is_err());
     }
-
-    // ----------------------------------------------------------------- M1: player ---
 
     fn track(id: u32) -> Track {
         Track {
@@ -903,7 +810,6 @@ mod tests {
             serde_json::from_str::<ServerMsg>(&json).unwrap(),
             ServerMsg::Snapshot(snap)
         );
-        // A patch names only what changed.
         let patch = Patch {
             mpd: Some(MpdState { connected: false }),
             ..Patch::default()
@@ -919,7 +825,6 @@ mod tests {
             version: 5,
             tracks: vec![track(1), track(2), track(3)],
         };
-        // Remove id 2: 3 moves up, the tail is cut.
         let del = QueuePatch::Delta {
             from: 5,
             to: 6,
@@ -929,9 +834,7 @@ mod tests {
         assert!(q.apply(&del));
         assert_eq!((q.version, q.tracks.len()), (6, 2));
         assert_eq!(q.tracks[1].id, 3);
-        // The same delta again no longer fits.
         assert!(!q.apply(&del));
-        // Append.
         let add = QueuePatch::Delta {
             from: 6,
             to: 7,
@@ -949,21 +852,18 @@ mod tests {
             tracks: vec![track(1)],
         };
         for bad in [
-            // Grows without naming the new position.
             QueuePatch::Delta {
                 from: 1,
                 to: 2,
                 len: 3,
                 changes: vec![(1, track(2))],
             },
-            // Names a position beyond the new length.
             QueuePatch::Delta {
                 from: 1,
                 to: 2,
                 len: 1,
                 changes: vec![(5, track(2))],
             },
-            // Absurd length.
             QueuePatch::Delta {
                 from: 1,
                 to: 2,
@@ -997,7 +897,7 @@ mod tests {
             serde_json::to_string(&h).unwrap(),
             r#"{"status":"ok","version":"1.0.0","uptime_s":1}"#
         );
-        // An M0 answer still parses.
+        // An answer without the newer fields still parses.
         let old: Health =
             serde_json::from_str(r#"{"status":"ok","version":"0.0.0","uptime_s":2}"#).unwrap();
         assert_eq!(old.mpd_connected, None);

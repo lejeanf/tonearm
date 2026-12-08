@@ -1,11 +1,5 @@
-//! Release verification: the minisign signatures of the binary and of `SHA256SUMS`, made by
-//! `scripts/sign-release.sh` with the trusted comment `tonearm <file name>`, and the binary's
-//! SHA-256 in `SHA256SUMS`. Both the server (before handing a release over) and the root
-//! helper (before installing it) run this; the helper's run is the one that counts.
-//!
-//! The trusted key is the one compiled in from `deploy/minisign.pub`. While that file is the
-//! placeholder (no release key generated yet), the key installed by the installer at
-//! [`INSTALLED_KEY`] is used instead; a real compiled-in key always wins over the file.
+//! Release verification, run by the server and again by the root helper (whose run counts).
+//! See docs/ARCHITECTURE.md, "Updater".
 
 use std::path::Path;
 
@@ -18,10 +12,8 @@ use super::{SUMS, asset_name};
 const EMBEDDED_KEY: &str = include_str!("../../../../deploy/minisign.pub");
 /// Where the installer puts `deploy/minisign.pub` (root-owned).
 pub const INSTALLED_KEY: &str = "/etc/tonearm/minisign.pub";
-/// Largest signature file accepted.
 pub const MAX_SIG_BYTES: usize = 4096;
 
-/// A key that signatures are checked against.
 #[derive(Clone)]
 pub struct TrustedKey(PublicKey);
 
@@ -52,7 +44,6 @@ impl TrustedKey {
     }
 }
 
-/// The four files of a release, as downloaded.
 #[derive(Debug, Clone, Default)]
 pub struct ReleaseFiles {
     pub binary: Vec<u8>,

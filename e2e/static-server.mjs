@@ -1,8 +1,4 @@
-// Minimal static file server for dist directories: brotli (precomputed once per
-// file, like the real server's embedded assets), immutable caching for hashed
-// files and no-cache for the entry points. Used for the spikes and as the
-// fallback target of the budget harness when no Tonearm binary is given.
-// It has no /ws endpoint: the app shows "Offline" against it.
+// No /ws endpoint: the app shows "Offline" against it.
 //
 //   node static-server.mjs <dir> [port]
 import http from "node:http";

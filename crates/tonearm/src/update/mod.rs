@@ -1,19 +1,5 @@
 //! The updater: signed releases from GitHub, installed by a small root helper.
-//!
-//! Privilege split (the same as cuemix-web's):
-//! - The **server** (unprivileged `tonearm` user, read-only file system) lists the releases of
-//!   `lejeanf/tonearm` ([`github`]), checks on a schedule, downloads the release the user picks
-//!   (or the newest stable one, with automatic installs on), checks its signatures and
-//!   checksum ([`verify`]), writes the four files to `<state>/update-staged/` and asks for the
-//!   install by writing `<state>/update-request` ([`service`]).
-//! - The **helper** (`tonearm-update.path` sees the request and starts
-//!   `tonearm-update.service`, which runs the *installed* binary as root:
-//!   `tonearm update-apply`, [`apply`]) treats the request and the staged files as untrusted:
-//!   it reads them without following links, checks the signatures again against its own key,
-//!   swaps `/usr/local/bin/tonearm` atomically, keeps the previous binary in its root-only
-//!   `/var/lib/tonearm-update`, restarts `tonearm.service`, waits for `/api/health` to report
-//!   the new version, and puts the previous binary back if it does not. It reports each step
-//!   in `<state>/update-status.json`, which the server reads and shows.
+//! See docs/ARCHITECTURE.md, "Updater".
 
 pub mod apply;
 pub mod github;
@@ -27,21 +13,15 @@ use tonearm_proto::update::Job;
 
 pub use service::{Updater, UpdaterConfig};
 
-/// The GitHub repository releases come from.
 pub const REPO: &str = "lejeanf/tonearm";
-/// The release list of [`REPO`].
 pub const DEFAULT_API_URL: &str = "https://api.github.com/repos/lejeanf/tonearm/releases";
-/// The checksum list of a release.
 pub const SUMS: &str = "SHA256SUMS";
 /// The request file (in the state directory) the helper's path unit watches.
 pub const REQUEST_FILE: &str = "update-request";
-/// The helper's report (in the state directory).
 pub const STATUS_FILE: &str = "update-status.json";
 /// Where the server leaves a verified release for the helper (in the state directory).
 pub const STAGED_DIR: &str = "update-staged";
-/// The largest binary accepted.
 pub const MAX_BINARY_BYTES: usize = 64 * 1024 * 1024;
-/// The largest checksum list accepted.
 pub const MAX_SUMS_BYTES: usize = 4096;
 
 /// The release file name of the server binary for `version` (`0.1.0`, no `v`).
@@ -114,7 +94,6 @@ impl Request {
     }
 }
 
-/// Unix time now, in seconds.
 pub fn now_s() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

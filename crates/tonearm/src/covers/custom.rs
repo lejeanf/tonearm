@@ -1,11 +1,5 @@
-//! Image sources the admin adds to one server: a JSON definition per source in
-//! `cover-sources/` next to `config.toml` (docs/ARCHITECTURE.md › Custom cover sources). None
-//! ships with Tonearm and none is on until a file is there.
-//!
-//! A definition is data, never code: a search address with `{artist}` and `{album}`, and JSON
-//! pointers to the parts of the answer. The search and every image go through the same guarded
-//! client as the built-in sources (public addresses only, size caps, one request per second
-//! per host), and every image is decoded and re-encoded before it is shown.
+//! Image sources an admin adds as JSON definitions in `cover-sources/` (docs/ARCHITECTURE.md,
+//! "Custom cover sources"). Data only, fetched through the guarded client like the built-ins.
 
 use std::path::{Path, PathBuf};
 
@@ -14,39 +8,25 @@ use serde_json::Value;
 
 use super::sources::{Found, Query, encode, label, matches, s as ptr, searchable, web_url};
 
-/// The folder of definitions, next to `config.toml`.
 pub const DIR: &str = "cover-sources";
-/// Definitions read at most.
 const MAX_FILES: usize = 8;
-/// Largest definition file.
 const MAX_FILE: u64 = 16 * 1024;
-/// Longest source name.
 const MAX_NAME: usize = 40;
 
-/// One source, as its file defines it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CustomSource {
-    /// Shown on its candidates ("1200 px · Name").
     pub name: String,
-    /// The search address, `http(s)://`; `{artist}` and `{album}` are replaced, encoded.
     pub search: String,
-    /// JSON pointer to the list of results; empty: the answer is the list.
     #[serde(default)]
     pub results: String,
-    /// Pointer, in one result, to the image address.
     pub image: String,
-    /// Pointers to the result's artist and album names: when set, only results whose names
-    /// match the album are kept.
     #[serde(default)]
     pub artist: Option<String>,
     #[serde(default)]
     pub album: Option<String>,
-    /// Pointer to the image's smaller side in pixels, when the answer says it: smaller
-    /// images are not downloaded.
     #[serde(default)]
     pub size: Option<String>,
-    /// Text replaced in each image address, such as a thumbnail size by a larger one.
     #[serde(default)]
     pub rewrite: Option<Rewrite>,
 }
@@ -59,7 +39,6 @@ pub struct Rewrite {
 }
 
 impl CustomSource {
-    /// Refuses a definition that could not work, with what is wrong.
     fn check(&self) -> Result<(), String> {
         let name = self.name.trim();
         if name.is_empty() || name.chars().count() > MAX_NAME || name.chars().any(char::is_control)
@@ -89,14 +68,12 @@ impl CustomSource {
         Ok(())
     }
 
-    /// The search address for `q`.
     pub fn url(&self, q: &Query) -> String {
         self.search
             .replace("{artist}", &encode(&searchable(&q.artist)))
             .replace("{album}", &encode(&searchable(&q.album)))
     }
 
-    /// The image addresses in an answer, best first as the source ordered them.
     pub fn parse(&self, v: &Value, q: &Query, min_px: u32, take: usize) -> Vec<Found> {
         let list = if self.results.is_empty() {
             v.as_array()
@@ -139,8 +116,7 @@ impl CustomSource {
     }
 }
 
-/// The definitions in `dir`, in file-name order, and what was wrong with the others (for the
-/// log). A missing folder is no source and no warning.
+/// A missing folder is the default (no source), not a warning.
 pub fn load(dir: &Path) -> (Vec<CustomSource>, Vec<String>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return (Vec::new(), Vec::new());
