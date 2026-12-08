@@ -368,6 +368,21 @@ version can extend.
 - **Search.** `GET /api/lidarr/search?q=` is Lidarr's `/api/v1/search`: artists and albums
   with the MusicBrainz ids. Each album says whether it is new, known to Lidarr, requested
   through Tonearm, or in the library (`trackFileCount` equals `totalTrackCount`).
+- **Projects and labels** (`lidarr/explore.rs`, read through `lidarr/mb.rs`). `GET
+  /api/lidarr/projects/{artist mbid}`: the artist's MusicBrainz links that are other names or
+  groups (*is person* both ways, *member of band* and *collaboration* forward), 12 at most;
+  the UI asks for the first three artist hits, after the hits show. `GET
+  /api/lidarr/labels?q=`: one MusicBrainz label search whose Lucene query ORs `label:` and
+  `alias:` for the words typed and, for a single word of 4 to 24 characters, every split of it
+  in two (so *otherpeople* also asks for *other people*); hits are kept when their name or an
+  alias equals the search once case, spaces and punctuation are dropped, contains it, or
+  scores 90 or more, 5 at most. `GET /api/lidarr/label/{label mbid}`: the label's releases
+  (`release?label=…&inc=artist-credits`, one page of 100) counted per credited artist,
+  Various Artists and bracketed placeholders left out, 60 at most. Each artist says whether
+  it is in the library (by folded name) or in Lidarr (by MusicBrainz id). A bad id is 422;
+  MusicBrainz not answering is 502 with its own words. `[library] musicbrainz_url` (or
+  `TONEARM_MUSICBRAINZ_URL`) points all of Requests' MusicBrainz reads at a mirror, which
+  may be on the local network; the end-to-end tests point it at their fake Lidarr.
 - **Requesting an album.** The artist is added when Lidarr lacks it, with
   `addOptions.monitor = none`, no search, and the chosen root folder and profiles: nothing is
   downloaded for it. The album is then monitored (`PUT /album/monitor`), the artist is made
@@ -453,8 +468,9 @@ version can extend.
   Other relationship types (rename, marriage, teacher...) are ignored. A candidate scores, per
   seed linked to it, its strongest link's weight (1; 0.5 for a member or a supporting
   musician, so one band's line-up does not fill the list), plus a twentieth of every link's
-  weight. Each artist's links are kept 30 days in `musicbrainz-artist-links.json` (3000
-  artists at most, oldest dropped), the ranked top 200 for a day in `musicbrainz-related.json`.
+  weight. What is read from MusicBrainz (an artist's links, a label's artists) is kept
+  30 days in `musicbrainz-cache.json` (3000 entries of each kind at most,
+  oldest dropped), the ranked top 200 for a day in `musicbrainz-related.json`.
   Producers and engineers in common are not walked: they are linked to recordings and
   releases, not artists, which would take many more requests.
 - **Similar artists** (`discover.similar`): for each seed, one `GET

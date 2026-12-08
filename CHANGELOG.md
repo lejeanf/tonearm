@@ -18,6 +18,11 @@ means nothing has been released yet.
   **Request** button. Both sources are on by default and can be switched off in Settings,
   Requests; each sends only the MusicBrainz ids of your artists. Album covers from Lidarr show as small pictures where one exists, through a
   server proxy limited to a few image hosts.
+- **Requests search, projects and labels**: under the first artists found, their aliases,
+  bands and duos from MusicBrainz, each with **Request**; a **Labels** section when a label's
+  name matches the search (spaces and case aside: *otherpeople* finds *Other People*), and a
+  label page listing the artists of its releases with **Request**. `[library]
+  musicbrainz_url` points Requests at a MusicBrainz mirror.
 
 ### Fixed
 - A **Requests** search for something Lidarr had not looked up before (which can take half a

@@ -15,6 +15,8 @@
 
 pub mod client;
 pub mod discover;
+mod explore;
+mod mb;
 pub mod model;
 mod related;
 pub mod store;
@@ -123,6 +125,9 @@ pub struct LidarrConfig {
     /// its pacing (one request a second) holds for all of them; and MusicBrainz's address.
     pub musicbrainz: Arc<crate::net::Fetcher>,
     pub musicbrainz_url: String,
+    /// `musicbrainz_url` is the administrator's mirror (`[library] musicbrainz_url`), which
+    /// may be on the local network.
+    pub musicbrainz_mirror: bool,
 }
 
 /// What the last look at Lidarr said about one request.
@@ -199,6 +204,7 @@ impl Lidarr {
                 cfg.listenbrainz_url,
                 cfg.musicbrainz,
                 cfg.musicbrainz_url,
+                cfg.musicbrainz_mirror,
             ),
             fast,
             slow: fast * 6,

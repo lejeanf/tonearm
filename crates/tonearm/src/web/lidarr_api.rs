@@ -31,6 +31,9 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/api/lidarr/search", get(search))
         .route("/api/lidarr/artist/{id}", get(artist))
         .route("/api/lidarr/artist/{id}/add", post(add_artist))
+        .route("/api/lidarr/projects/{id}", get(projects))
+        .route("/api/lidarr/labels", get(labels))
+        .route("/api/lidarr/label/{id}", get(label))
         .route("/api/lidarr/discover", get(discover))
         .route("/api/lidarr/discover/add-artists", post(add_artists))
         .route("/api/lidarr/cover/{id}", get(cover))
@@ -136,6 +139,45 @@ async fn artist(
         return r;
     }
     answer(app.lidarr.artist(&id).await)
+}
+
+/// `GET /api/lidarr/projects/{id}`: an artist's bands, duos and aliases (MusicBrainz).
+async fn projects(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(id): Path<String>,
+    req: Request,
+) -> Response {
+    if let Err(r) = gate(&app, peer, req.headers()) {
+        return r;
+    }
+    answer(app.lidarr.projects(&id).await)
+}
+
+/// `GET /api/lidarr/labels?q=`: record labels named like the search (MusicBrainz).
+async fn labels(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+) -> Response {
+    if let Err(r) = gate(&app, peer, req.headers()) {
+        return r;
+    }
+    let q = query_param(req.uri(), "q").unwrap_or_default();
+    answer(app.lidarr.labels(&q).await)
+}
+
+/// `GET /api/lidarr/label/{id}`: a label and the artists of its releases (MusicBrainz).
+async fn label(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(id): Path<String>,
+    req: Request,
+) -> Response {
+    if let Err(r) = gate(&app, peer, req.headers()) {
+        return r;
+    }
+    answer(app.lidarr.label(&id).await)
 }
 
 /// `POST /api/lidarr/artist/{id}/add`: puts the artist in Lidarr with nothing monitored.

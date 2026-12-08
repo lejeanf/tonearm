@@ -4,11 +4,43 @@
 // library but not in Lidarr, and Lidarr's lookup knows it (artists added are kept in `posted`). Nothing is ever downloaded: a requested
 // album is monitored and searched for, and stays "requested". `slowSearch(ms)` makes searches
 // and lookups take that long, like a Lidarr asking its metadata server about a new term.
+// It also plays MusicBrainz (`/ws/2/`, the server's `TONEARM_MUSICBRAINZ_URL`): Example Artist
+// has a duo and an alias, and the label "Sunday Tapes" releases the duo and Sample Quartet.
 import http from "node:http";
 
 export const ARTIST = "11111111-aaaa-4bbb-8ccc-000000000001";
 export const BAND = "11111111-aaaa-4bbb-8ccc-000000000002";
 const QUARTET = "11111111-aaaa-4bbb-8ccc-000000000003";
+const DUO = "33333333-aaaa-4bbb-8ccc-000000000001";
+const ALIAS = "33333333-aaaa-4bbb-8ccc-000000000002";
+export const LABEL = "44444444-aaaa-4bbb-8ccc-000000000001";
+const rel = (type, direction, id, name) => ({ type, direction, "target-type": "artist", artist: { id, name } });
+const release = (...artists) => ({
+  "label-info": [{ label: { id: LABEL, name: "Sunday Tapes" } }],
+  "artist-credit": artists.map(([id, name]) => ({ artist: { id, name } })),
+});
+
+// MusicBrainz's answers, or null.
+function musicbrainz(p, q) {
+  if (p === `/ws/2/artist/${ARTIST}`) {
+    return {
+      relations: [rel("member of band", "forward", DUO, "Example Duo"), rel("is person", "forward", ALIAS, "Ex Ample")],
+    };
+  }
+  if (p.startsWith("/ws/2/artist/")) return { relations: [] };
+  if (p === "/ws/2/label/" || p === "/ws/2/label") {
+    const asked = (q.get("query") ?? "").toLowerCase();
+    return { labels: asked.includes("sunday") ? [{ id: LABEL, name: "Sunday Tapes", score: 100 }] : [] };
+  }
+  if (p === "/ws/2/release" && q.get("label") === LABEL) {
+    return {
+      "release-count": 3,
+      releases: [release([DUO, "Example Duo"]), release([DUO, "Example Duo"]), release([QUARTET, "Sample Quartet"])],
+    };
+  }
+  return null;
+}
+
 const day = (n) => new Date(Date.now() + n * 86400000).toISOString().slice(0, 10) + "T00:00:00Z";
 const mbid = (n) => `22222222-aaaa-4bbb-8ccc-${String(n).padStart(12, "0")}`;
 
@@ -72,6 +104,7 @@ export function launchFakeLidarr() {
     const u = new URL(url, "http://x");
     const p = u.pathname.replace(/^\/api\/v1/, "");
     const q = u.searchParams;
+    if (u.pathname.startsWith("/ws/2/")) return musicbrainz(u.pathname, q);
     if (method === "GET" && p === "/system/status") return { version: "3.0.0" };
     if (method === "GET" && p === "/search") {
       return [{ artist: artist(7) }, ...albums.filter((a) => !a.owner).map((a) => ({ album: json(a, false) }))];
