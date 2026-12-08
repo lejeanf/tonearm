@@ -706,7 +706,8 @@ does what it does on the album page: the queue becomes the album, from that trac
   peaks are collected in 50 ms slots that are merged pairwise when there are 1200 of them, and
   resampled to 600 at the end.
 - **Decoding.** [symphonia](https://crates.io/crates/symphonia) (pure Rust) with only the
-  needed features: FLAC, MP3, AAC and ALAC in MP4/M4A, Vorbis in Ogg, WAV/PCM. Opus (and
+  needed features: FLAC, MP3, AAC and ALAC in MP4/M4A, Vorbis in Ogg, WAV/PCM, and ID3v2 so
+  that a tag with a large cover in front of the audio is skipped rather than searched. Opus (and
   anything else without a decoder) gets no waveform and the page keeps the plain bar. The
   file is opened read-only. A decode stops at 2 hours of audio at 48 kHz (decode bombs) or 60 s
   of wall time, and gives up after 200 undecodable packets in a row.
