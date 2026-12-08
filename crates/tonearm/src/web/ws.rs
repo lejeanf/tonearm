@@ -1,15 +1,5 @@
 //! `GET /ws`: the JSON WebSocket.
-//!
-//! On connect the server sends `Welcome`, then a `Snapshot` of the player and the patches that
-//! follow (a `Hello` asks for a fresh snapshot), then the room and the settings; the room and
-//! the settings are sent again whenever they change. The cover finder's status follows them
-//! and is sent on every change; cover search results are pushed as they arrive. Each `ClientMsg::Command` is answered
-//! with an `Ack` carrying the command's id; playback commands go to the engine, room and
-//! settings commands to the room link, library commands (M2) to the library, which plays through
-//! the engine. The library's status follows the settings and is sent again on every change, and so does the
-//! list of stored playlists (M4; its commands run like the library's). A frame that cannot be parsed gets an `Ack` with an `error` (id
-//! 0 when it has none) and the connection stays open, as in cuemix-web. Every write has a
-//! [`SEND_TIMEOUT`]: a client that stops reading is disconnected, so it can never pin memory.
+// See docs/ARCHITECTURE.md, "WebSocket session".
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -24,8 +14,8 @@ use futures_util::{Sink, SinkExt};
 use tokio::sync::{Semaphore, broadcast, mpsc};
 use tokio::time::Instant;
 use tonearm_proto::{
-    Ack, ClientMsg, Command, PROTOCOL_VERSION, RadioList, ServerMsg, Settings as SettingsMsg,
-    Welcome,
+    Ack, ClientMsg, Command, PROTOCOL_VERSION, RadioList, RoomMeters, ServerMsg,
+    Settings as SettingsMsg, Welcome,
 };
 
 use crate::engine::Handle as Player;
@@ -36,32 +26,25 @@ use crate::room::RoomCmd;
 
 use super::server::{AppState, MAX_WS_PER_IP, MAX_WS_TOTAL, client_ip, origin_allowed};
 
-/// Maximum inbound WebSocket message size.
 const MAX_MESSAGE_BYTES: usize = 64 * 1024;
-/// Keep-alive ping period.
 const PING_EVERY: Duration = Duration::from_secs(20);
-/// Maximum time a single WebSocket write may take before the client is dropped.
 const SEND_TIMEOUT: Duration = Duration::from_secs(2);
 /// Commands of one connection that may wait for their outcome at once (a knob drag is
 /// coalesced by the room, but its acknowledgements still wait).
 const MAX_IN_FLIGHT: usize = 256;
-/// The user is told this when a setting needs a paired device.
 pub(super) const NOT_PAIRED: &str = "This device isn't paired: open the pairing link first";
 
-/// Counts open WebSockets, in total and per client address.
 #[derive(Debug, Default)]
 pub(super) struct WsSlots {
     open: Mutex<HashMap<IpAddr, usize>>,
 }
 
-/// One open WebSocket; frees its slot when dropped.
 struct WsSlot {
     slots: Arc<WsSlots>,
     ip: IpAddr,
 }
 
 impl WsSlots {
-    /// A slot for `ip`, or `None` when the total or the per-address limit is reached.
     fn take(self: &Arc<Self>, ip: IpAddr) -> Option<WsSlot> {
         let mut open = self.open.lock().unwrap_or_else(|p| p.into_inner());
         let total: usize = open.values().sum();
@@ -121,8 +104,7 @@ pub(super) async fn handler(
         })
 }
 
-/// One text frame to a checked [`ClientMsg`]: size, no control characters (only JSON
-/// whitespace), then the typed parse. The error is the text of the `Ack`'s `error`.
+/// The error is the text of the `Ack`'s `error`.
 fn parse_client_msg(text: &str) -> Result<ClientMsg, String> {
     if text.len() > MAX_MESSAGE_BYTES {
         return Err(format!("message is larger than {MAX_MESSAGE_BYTES} bytes"));
@@ -142,18 +124,12 @@ fn salvage_id(text: &str) -> u32 {
         .unwrap_or(0)
 }
 
-/// What a text frame needs: an answer already known, or a command that takes time.
 enum Action {
     Done(Ack),
-    /// Send a fresh player snapshot.
     Hello,
-    Run {
-        id: u32,
-        cmd: Command,
-    },
+    Run { id: u32, cmd: Command },
 }
 
-/// A command for the player engine (MPD), as opposed to the room and the settings.
 fn is_player_command(cmd: &Command) -> bool {
     matches!(
         cmd,
@@ -172,7 +148,6 @@ fn is_player_command(cmd: &Command) -> bool {
     )
 }
 
-/// A library command (M2): handled by the session with the library and the engine.
 fn is_library_command(cmd: &Command) -> bool {
     matches!(
         cmd,
@@ -183,7 +158,6 @@ fn is_library_command(cmd: &Command) -> bool {
     )
 }
 
-/// A playlist command (M4), run by [`crate::playlists::Handle::run`].
 fn is_playlist_command(cmd: &Command) -> bool {
     matches!(
         cmd,
@@ -199,7 +173,6 @@ fn is_playlist_command(cmd: &Command) -> bool {
     )
 }
 
-/// A seed for the shuffle.
 fn seed() -> u64 {
     let mut b = [0u8; 8];
     let _ = getrandom::fill(&mut b);
@@ -275,7 +248,6 @@ async fn playlist_command(app: &AppState, cmd: Command) -> Result<Option<String>
     playlists.run(&cmd).await
 }
 
-/// The first reply to one text frame (see [`Action`]).
 fn classify(text: &str) -> Action {
     match parse_client_msg(text) {
         Ok(ClientMsg::Command {
@@ -296,17 +268,12 @@ fn classify(text: &str) -> Action {
     }
 }
 
-/// Where a command's outcome comes from.
 enum Outcome {
-    /// Already known (settings, and anything refused up front).
     Now(Result<(), String>),
-    /// Will arrive from the room link.
     Later(crate::room::Outcome),
 }
 
-/// Starts a room or settings command. This must not await: commands are queued in the order
-/// they arrived (a knob drag ends on its last value), and only the wait for the outcome runs
-/// on its own task.
+/// Must not await: commands are queued in arrival order; only the wait for the outcome is spawned.
 fn start_command(app: &AppState, admin: bool, cmd: Command) -> Outcome {
     let room = |cmd| match app.room.submit(cmd) {
         Ok(pending) => Outcome::Later(pending),
@@ -316,7 +283,6 @@ fn start_command(app: &AppState, admin: bool, cmd: Command) -> Outcome {
     if is_player_command(&cmd) {
         return Outcome::Now(Err("The player is not available".to_owned()));
     }
-    // Radio favourites: the list commands are immediate (playing is handled by the session).
     if let Some(result) = radio::handle(&cmd, &app.radios) {
         return Outcome::Now(result);
     }
@@ -351,7 +317,6 @@ fn start_command(app: &AppState, admin: bool, cmd: Command) -> Outcome {
                 }
             })
         }
-        // Player commands were handled above.
         _ => Outcome::Now(Err("The player is not available".to_owned())),
     }
 }
@@ -364,11 +329,9 @@ fn ack_of(id: u32, result: Result<(), String>) -> Ack {
     }
 }
 
-/// A WebSocket write failed or timed out; the session must end.
 #[derive(Debug, PartialEq, Eq)]
 struct SendFailed;
 
-/// Send one message, giving up after `limit` (client not reading).
 async fn send_msg<S>(sink: &mut S, msg: Message, limit: Duration) -> Result<(), SendFailed>
 where
     S: Sink<Message> + Unpin,
@@ -397,7 +360,6 @@ fn radios_msg(stations: Vec<tonearm_proto::Station>) -> ServerMsg {
     ServerMsg::Radios(RadioList { stations })
 }
 
-/// Plays a favourite: clears the queue, adds its stream and plays it (through the engine).
 async fn play_station(app: &AppState, player: Option<&Player>, id: u32) -> Result<(), String> {
     let station = app
         .radios
@@ -439,7 +401,17 @@ async fn next_playlists(
     }
 }
 
-/// A fresh snapshot and the patch stream that continues from it.
+/// The next meter reading of a client that asked for them (never ready for one that did not).
+async fn next_meters(watch: &mut Option<crate::room_meters::Watch>) -> Option<RoomMeters> {
+    match watch {
+        Some(w) => {
+            w.rx.changed().await.ok()?;
+            Some(*w.rx.borrow_and_update())
+        }
+        None => std::future::pending().await,
+    }
+}
+
 async fn resync(
     socket: &mut WebSocket,
     player: Option<&Player>,
@@ -510,8 +482,7 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
     let mut cover_status = app.covers.subscribe_status();
     let mut cover_searches = app.covers.subscribe_searches();
     let mut lidarr = app.lidarr.subscribe();
-    // The current room and settings come right after the greeting; marking them seen first
-    // means the next change (and only it) wakes the loop.
+    // Marked seen before sending, so only a later change wakes the loop.
     let first = [
         ServerMsg::Room(room.borrow_and_update().clone()),
         ServerMsg::Settings(SettingsMsg {
@@ -558,11 +529,12 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
             return;
         }
     }
-    // Commands that take time run on their own tasks and answer through here.
     let (ack_tx, mut acks) = mpsc::channel::<Ack>(MAX_IN_FLIGHT);
     let (reply_tx, mut replies) = mpsc::channel::<Vec<ServerMsg>>(MAX_IN_FLIGHT);
     let in_flight = Arc::new(Semaphore::new(MAX_IN_FLIGHT));
     let mut ping = tokio::time::interval_at(Instant::now() + PING_EVERY, PING_EVERY);
+    // Meters flow only after the client asked, and end with this connection (the guard drops).
+    let mut meters: Option<crate::room_meters::Watch> = None;
     loop {
         tokio::select! {
             incoming = socket.recv() => {
@@ -627,6 +599,28 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
                                 drop(permit);
                             });
                         }
+                        Action::Run { id, cmd: Command::RoomMeters { on } } => {
+                            let first = if !on {
+                                meters = None;
+                                None
+                            } else if meters.is_none() {
+                                let mut w = app.room.watch_meters();
+                                let now = *w.rx.borrow_and_update();
+                                meters = Some(w);
+                                Some(now)
+                            } else {
+                                None
+                            };
+                            let ack = ServerMsg::Ack(Ack { id, error: None, note: None });
+                            if send_server(&mut socket, &ack).await.is_err() {
+                                break;
+                            }
+                            if let Some(now) = first
+                                && send_server(&mut socket, &ServerMsg::RoomMeters(now)).await.is_err()
+                            {
+                                break;
+                            }
+                        }
                         Action::Run { id, cmd } => {
                             let Ok(permit) = in_flight.clone().try_acquire_owned() else {
                                 let ack = Ack { id, error: Some("Too many requests at once".into()), note: None };
@@ -662,7 +656,6 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
             patch = next_patch(&mut patches) => {
                 let sent = match patch {
                     Ok(msg) => send_server(&mut socket, &msg).await,
-                    // Too slow to keep up: start over from a snapshot.
                     Err(broadcast::error::RecvError::Lagged(_)) => {
                         resync(&mut socket, player.as_ref(), &mut patches).await
                     }
@@ -724,6 +717,15 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
                 }
                 let msg = ServerMsg::Room(room.borrow_and_update().clone());
                 if send_server(&mut socket, &msg).await.is_err() {
+                    break;
+                }
+            }
+            reading = next_meters(&mut meters) => {
+                let Some(reading) = reading else {
+                    meters = None;
+                    continue;
+                };
+                if send_server(&mut socket, &ServerMsg::RoomMeters(reading)).await.is_err() {
                     break;
                 }
             }
@@ -813,7 +815,6 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
 mod tests {
     use super::*;
 
-    /// A sink that never accepts anything, like a client that never reads.
     struct Stalled;
     impl Sink<Message> for Stalled {
         type Error = ();
@@ -852,7 +853,6 @@ mod tests {
         assert_eq!(r, Err(SendFailed));
     }
 
-    /// The answer to a frame that needs no room or settings work.
     fn reply(text: &str) -> Ack {
         match classify(text) {
             Action::Done(ack) => ack,
@@ -866,10 +866,10 @@ mod tests {
             r#"{"type":"command","id":3,"cmd":{"cmd":"room_set","channel":"main","db":-9}}"#,
             r#"{"type":"command","id":4,"cmd":{"cmd":"room_power","channel":"phones","on":true}}"#,
             r#"{"type":"command","id":5,"cmd":{"cmd":"set_setting","key":"room.cuemix_url","value":""}}"#,
+            r#"{"type":"command","id":7,"cmd":{"cmd":"room_meters","on":true}}"#,
         ] {
             assert!(matches!(classify(text), Action::Run { .. }), "{text}");
         }
-        // A level that is not a whole number is a malformed command.
         let bad =
             r#"{"type":"command","id":6,"cmd":{"cmd":"room_set","channel":"main","db":-9.5}}"#;
         assert_eq!(reply(bad).id, 6);
@@ -887,7 +887,6 @@ mod tests {
                 note: None
             }
         );
-        // JSON whitespace is fine.
         assert_eq!(
             reply("{\"type\":\"command\",\n\"id\":1,\"cmd\":{\"cmd\":\"ping\"}}").error,
             None

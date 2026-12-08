@@ -4,6 +4,7 @@ pub mod artist_pictures;
 pub mod automations;
 pub mod covers;
 pub mod discover;
+pub mod duplicates;
 pub mod explore;
 pub mod lidarr;
 pub mod music;

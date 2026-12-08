@@ -1,18 +1,13 @@
-//! Settings tab: the simple room-audio view first (live: it follows the room and sends its
-//! commands), then the Advanced pages. The room card, Advanced > cuemix-web and Advanced >
-//! Requests (Lidarr) are connected to the server; every other form is still a preview: the
-//! controls work locally and nothing is saved until the settings API exists.
-
 use leptos::prelude::*;
 use tonearm_proto::{Command, RoomChannel, setting};
 
-use super::automations::{Automations, Devices};
+use super::updates::{bound_choice, bound_switch};
 use std::time::Duration;
 
 use crate::preview;
 use crate::room;
 use crate::route::{Route, Section};
-use crate::ui::{Choice, Field, Ic, Info, Knob, Sheet, Submit, Toggle, fmt_db, store};
+use crate::ui::{Choice, Field, Ic, Info, Knob, Meter, Sheet, Submit, Toggle, fmt_db, store};
 use crate::ws::{Conn, Status};
 
 fn summary(s: Section, conn: Conn) -> String {
@@ -23,7 +18,6 @@ fn summary(s: Section, conn: Conn) -> String {
 }
 
 fn static_summary(s: Section) -> &'static str {
-    // Only what is true on a real install: the sample sections say nothing here.
     match s {
         Section::Radios => "myMPD import",
         _ => "",
@@ -40,7 +34,8 @@ pub fn Settings() -> impl IntoView {
         {move || {
             if configured.get() {
                 view! {
-                    <p class="muted pad" role="status" hidden=move || connected.get()>
+                    <p class="roomnote" role="status" hidden=move || connected.get()>
+                        <i></i>
                         {move || conn.room.with(|r| format!("The room isn't reachable: {}", room::status(r)))}
                     </p>
                     <section class="levels" aria-label="Room audio">
@@ -99,9 +94,7 @@ pub fn Settings() -> impl IntoView {
     }
 }
 
-/// One cuemix-style card: knob, value, name and an outlined On/Off button. It shows the room's
-/// real level and state; moving the knob or pressing the button sends the command and the
-/// card then follows what the room reports.
+/// An off channel is grey and keeps showing the level its next On returns to.
 #[component]
 fn Level(name: &'static str, icon: &'static str, channel: RoomChannel) -> impl IntoView {
     let conn = expect_context::<Conn>();
@@ -112,14 +105,14 @@ fn Level(name: &'static str, icon: &'static str, channel: RoomChannel) -> impl I
         })
     });
     let connected = Memo::new(move |_| conn.room.with(|r| r.connected));
-    let value = RwSignal::new(room::shown_db(&level.get_untracked()));
-    // While the user is turning the knob the room's older echoes must not pull it back.
+    let value = RwSignal::new(room::shown_db(&level.get_untracked(), -100));
+    // The room's older echoes must not pull the knob back while it is turned.
     let held = RwSignal::new(false);
     let grip = StoredValue::new(0u32);
     Effect::new(move |_| {
         let l = level.get();
         if !held.get() {
-            value.set(room::shown_db(&l));
+            value.set(room::shown_db(&l, value.get_untracked()));
         }
     });
     let throttle = room::Throttle::new();
@@ -146,10 +139,18 @@ fn Level(name: &'static str, icon: &'static str, channel: RoomChannel) -> impl I
         throttle.push(db, send);
     });
     let on = Memo::new(move |_| room::intent(&level.get()));
-    let dim = Memo::new(move |_| !on.get() && level.with(|l| l.fading.is_none()));
+    let grey = Memo::new(move |_| room::greyed(&level.get()));
+    let first = if channel == RoomChannel::Main { 0 } else { 2 };
     view! {
-        <div class="lvl" class:off=move || dim.get()>
-            <Knob value=value label=name disabled=Signal::derive(move || !connected.get()) on_input=on_input/>
+        <div class="lvl" class:off=move || grey.get()>
+            <Knob
+                value=value
+                label=name
+                disabled=Signal::derive(move || !connected.get())
+                grey=Signal::derive(move || grey.get())
+                on_input=on_input
+            />
+            <Meter first=first/>
             <div class="dbv">{move || fmt_db(value.get())}</div>
             <div class="lbl">{name}</div>
             <button
@@ -182,7 +183,6 @@ pub fn Group(title: &'static str, children: Children) -> impl IntoView {
     }
 }
 
-/// The page behind an Advanced row.
 #[component]
 pub fn SectionPage(section: Section) -> impl IntoView {
     match section {
@@ -192,23 +192,33 @@ pub fn SectionPage(section: Section) -> impl IntoView {
         Section::Requests => view! { <super::lidarr::LidarrSettings/> }.into_any(),
         Section::CoverSources => view! { <CoverSources/> }.into_any(),
         Section::Radios => view! { <RadiosPage/> }.into_any(),
-        Section::Devices => view! { <Devices/> }.into_any(),
-        Section::Automations => view! { <Automations/> }.into_any(),
         Section::Activity => view! { <Activity/> }.into_any(),
         Section::Updates => view! { <super::updates::Updates/> }.into_any(),
         Section::Security => view! { <Security/> }.into_any(),
         Section::About => view! { <About/> }.into_any(),
+        // Their own chunk: see `crate::lazy`.
+        Section::Devices | Section::Automations => ().into_any(),
     }
 }
 
 #[component]
 fn Playback() -> impl IntoView {
+    let conn = expect_context::<Conn>();
+    let crossfade = bound_choice(conn, setting::PLAYBACK_CROSSFADE, &setting::CROSSFADES, 1);
+    let replaygain = bound_choice(conn, setting::PLAYBACK_REPLAYGAIN, &setting::REPLAYGAINS, 0);
+    let gapless = bound_switch(conn, setting::PLAYBACK_GAPLESS);
+    let output = RwSignal::new(String::new());
+    leptos::task::spawn_local(async move {
+        if let Ok(names) = crate::http::get::<Vec<String>>("/api/outputs").await {
+            output.try_set(names.join(", "));
+        }
+    });
     view! {
         <Group title="Playback">
-            <Choice label="Crossfade" options=&["Off", "2 s", "4 s", "8 s"] value=RwSignal::new(0)/>
-            <Choice label="ReplayGain" options=&["Off", "Track", "Album"] value=RwSignal::new(2)/>
-            <Toggle label="Gapless playback" on=RwSignal::new(true) hint="Albums play without a pause"/>
-            <Info label="MPD output" value="Analog output"/>
+            <Choice label="Crossfade" options=&["Off", "2 s", "4 s", "8 s"] value=crossfade/>
+            <Choice label="ReplayGain" options=&["Off", "Track", "Album"] value=replaygain/>
+            <Toggle label="Gapless albums" on=gapless hint="No crossfade between the tracks of an album"/>
+            <Info label="MPD output" value=output/>
         </Group>
         <p class="muted pad">"The output is set on the server and shown here for reference."</p>
     }
@@ -289,12 +299,11 @@ fn url_check(v: &str) -> Option<&'static str> {
     tonearm_proto::validate::cuemix_url(v).err()
 }
 
-/// Advanced > cuemix-web: where the room is, and whether it answers.
 #[component]
 fn RoomAudio() -> impl IntoView {
     let conn = expect_context::<Conn>();
     let address = RwSignal::new(String::new());
-    // The address in force follows the server (another device may change it).
+    // Another device may change the address.
     Effect::new(move |_| {
         let v = conn
             .settings
@@ -350,7 +359,7 @@ fn RoomAudio() -> impl IntoView {
 #[component]
 fn CoverSources() -> impl IntoView {
     let conn = expect_context::<Conn>();
-    let photos = super::updates::bound_switch(conn, setting::ARTIST_PHOTOS);
+    let photos = bound_switch(conn, setting::ARTIST_PHOTOS);
     view! {
         <Group title="Artist photos">
             <Toggle
@@ -391,7 +400,7 @@ fn Activity() -> impl IntoView {
     // 0 = all, otherwise 1 + index into the sources.
     let filter = RwSignal::new(0usize);
     view! {
-        <div class="chips" role="group" aria-label="Filter by source">
+        <div class="chips mini" role="group" aria-label="Filter by source">
             {std::iter::once("All")
                 .chain(preview::SOURCES)
                 .enumerate()
@@ -409,24 +418,47 @@ fn Activity() -> impl IntoView {
                 })
                 .collect_view()}
         </div>
-        <ul class="list logs">
-            {move || {
-                let f = filter.get();
-                preview::ACTIVITY
-                    .iter()
-                    .filter(|(_, src, _)| f == 0 || preview::SOURCES[f - 1] == *src)
-                    .map(|(time, src, msg)| {
-                        view! {
-                            <li class="log">
-                                <span class="muted">{*time}</span>
-                                <span class="src">{*src}</span>
-                                <span class="msg">{*msg}</span>
-                            </li>
-                        }
-                    })
-                    .collect_view()
-            }}
-        </ul>
+        {move || {
+            let f = filter.get();
+            let shown: Vec<_> = preview::ACTIVITY
+                .iter()
+                .filter(|(_, _, src, _)| f == 0 || preview::SOURCES[f - 1] == *src)
+                .collect();
+            shown
+                .chunk_by(|a, b| a.0 == b.0)
+                .map(|day| {
+                    view! {
+                        <h2 class="ctbl-head day">{day[0].0}</h2>
+                        <ul class="ctbl logs" aria-label=day[0].0>
+                            {day
+                                .iter()
+                                .map(|(_, time, src, msg)| {
+                                    view! {
+                                        <li>
+                                            <div class="ctr">
+                                                <time>{*time}</time>
+                                                <span class="src" style:--h=source_hue(src)>{*src}</span>
+                                                <span class="c-main">{*msg}</span>
+                                            </div>
+                                        </li>
+                                    }
+                                })
+                                .collect_view()}
+                        </ul>
+                    }
+                })
+                .collect_view()
+        }}
+    }
+}
+
+fn source_hue(source: &str) -> &'static str {
+    match source {
+        "Player" => "40",
+        "Library" => "210",
+        "Requests" => "280",
+        "Automations" => "140",
+        _ => "350",
     }
 }
 
@@ -472,7 +504,7 @@ fn Security() -> impl IntoView {
     }
 }
 
-/// The M0 server card; the e2e harness relies on these element ids.
+/// The e2e harness relies on these element ids.
 #[component]
 fn About() -> impl IntoView {
     let conn = expect_context::<Conn>();
@@ -530,7 +562,6 @@ fn About() -> impl IntoView {
     }
 }
 
-/// Arr-style folder browser: type or paste a path, or walk the tree; then confirm.
 #[component]
 fn RootSheet(open: RwSignal<bool>) -> impl IntoView {
     let st = store();

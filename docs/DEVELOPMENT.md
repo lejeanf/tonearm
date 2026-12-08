@@ -10,8 +10,10 @@ installer, and releases.
 
 ## Requirements
 
-- Linux or WSL, Rust 1.89+, `trunk` (`cargo install trunk --locked`) and the
-  `wasm32-unknown-unknown` target.
+- Linux or WSL, Rust 1.89+, `trunk` (`cargo install trunk --locked`), `wasm-split-cli`
+  (`sh scripts/install-wasm-split.sh`: one pinned version, checked against its SHA-256) and the
+  `wasm32-unknown-unknown` target. A `RUSTFLAGS` variable in your environment breaks the
+  interface build: it replaces the flags of `.cargo/config.toml`.
 - `python3` and `curl`.
 - MPD 0.23 or newer. Either install it (`mpd` on `PATH`), or point `MPD_BIN` at a binary. For an
   extracted copy that is not installed, also set `MPD_LIBRARY_PATH` to the colon-separated
@@ -209,3 +211,39 @@ cd e2e && TONEARM_BIN=../target/release/tonearm \
 `scripts/test-dev-instance.sh [BINARY]` checks port derivation, argument handling and the sample
 generator. When MPD and a release binary are available it also runs a full cycle: `up
 --no-build`, health, a library search, `down`. CI runs the part that needs no MPD.
+
+## Continuous integration
+
+A pull request runs the heavy jobs only when their inputs changed
+(`scripts/ci-changes.sh`, tested by `scripts/test-ci-changes.sh`):
+
+| Changed | Server clippy, tests, MSRV | Interface, musl binary, browser tests | Release dry run |
+|---|---|---|---|
+| docs, other `scripts/` and `deploy/` files, `fuzz/` | | | |
+| `crates/tonearm-ui/`, `e2e/`, `THIRD-PARTY-LICENSES.txt` | | yes | |
+| `crates/tonearm/`, `crates/tonearm-proto/`, `Cargo.lock` | yes | yes | |
+| `config.example.toml` | yes | | |
+| release scripts, `scripts/check-version.sh` | | | yes |
+| `Cargo.toml`, `deploy/minisign.pub` | yes | yes | yes |
+| `.github/`, `scripts/ci-changes.sh`, `scripts/install-*`, any path no rule names | yes | yes | yes |
+
+Always run: format, actionlint, shell scripts, one version, no private network details, cargo
+audit and deny, npm audit, gitleaks, dependency review, CodeQL for workflows. CodeQL for
+JavaScript runs when JavaScript, TypeScript or HTML changed; CodeQL for Rust never runs on a
+pull request. `fuzz.yml` has its own path filter and a nightly run.
+
+A push to `main`, the Monday run and a manual run do everything. To run everything on a branch:
+
+```sh
+gh workflow run ci.yml --ref <branch>
+```
+
+The ruleset **main: CI must pass** (Settings, Rules, Rulesets) protects the default branch: it
+blocks deletion and force pushes, and requires one check, **CI passed**, from GitHub Actions. A
+branch need not be up to date to merge, and nobody can bypass the ruleset.
+
+**CI passed** must keep that exact name and report on every pull request, docs-only ones
+included: a required check that never reports blocks the merge, and a renamed one is never
+reported. So `ci.yml` has no `on.paths` filter. The job fails when a job fails, or is skipped
+without `ci-changes.sh` having said so; a new heavy job goes into its `needs` and its list of
+skippable jobs. The security jobs are not part of it.

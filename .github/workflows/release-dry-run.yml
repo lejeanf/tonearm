@@ -4,8 +4,8 @@ name: Release dry run
 # release.yml builds (same reusable workflow), signs it with an ephemeral minisign key pair
 # generated in the job, verifies the signatures and checksums with the ephemeral public key
 # (and checks that a tampered file is rejected), and uploads the files as an artifact.
-# Runs inside CI on pull requests that touch the release machinery (ci.yml decides, see its
-# `changes` job), and on demand.
+# Runs inside CI on pull requests that touch the release machinery (scripts/ci-changes.sh),
+# on main, weekly, and on demand.
 on:
   workflow_call:
   workflow_dispatch:

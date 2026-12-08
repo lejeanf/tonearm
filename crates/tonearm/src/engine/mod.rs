@@ -1,14 +1,5 @@
-//! The engine: one actor that mirrors MPD (player, current song, queue, options), tells every
-//! WebSocket client what changed, and runs the clients' playback commands.
-//!
-//! - MPD pushes changes over the idle connection ([`crate::mpd::spawn_idle`]); the actor reads
-//!   what changed (`status` and `plchanges` in one atomic command list) and sends a `Patch`.
-//! - A new client calls [`Handle::subscribe`]: it gets a `Snapshot` and the stream of patches
-//!   that follow, with nothing missed in between.
-//! - Commands run on the command pool, not inside the actor, so a slow MPD never delays the
-//!   fan-out. Their effect reaches clients as a normal MPD event; the interface may show it
-//!   at once (optimistically) and is corrected by that event.
-//! - Disconnects, refused commands and playback errors go to the Activity log.
+//! One actor mirrors MPD, fans patches out to WebSocket clients and runs their commands.
+// See docs/ARCHITECTURE.md, "Player engine".
 
 pub mod activity;
 pub mod state;
@@ -28,41 +19,34 @@ use self::state::{Mirror, NeedFull, QueueInput, activity_patch};
 use crate::mpd::protocol::{Status, Subsystem, parse_songs, quote};
 use crate::mpd::{Client, IdleEvent, MpdError, spawn_idle};
 
-/// Activity entries a new client gets with its snapshot.
 const SNAPSHOT_ACTIVITY: usize = 50;
 /// Patches buffered per client; a client that falls further behind gets a new snapshot.
 const FANOUT_CAPACITY: usize = 128;
-/// The activity log is written to disk at most this often.
 const FLUSH_EVERY: Duration = Duration::from_secs(2);
 /// Wait before trying again after a refresh failed on a live idle connection.
 const REFRESH_RETRY: Duration = Duration::from_secs(1);
 /// Previous restarts the track when it is further along than this.
 const RESTART_AFTER_MS: u32 = 3000;
-/// The longest crossfade accepted.
 const MAX_CROSSFADE_S: u32 = 60;
 
 enum Req {
     Subscribe(oneshot::Sender<(Snapshot, broadcast::Receiver<ServerMsg>)>),
-    /// The play state and elapsed time now (extrapolated).
     Player(oneshot::Sender<PlayerView>),
     Log(NewEntry),
 }
 
-/// What a command needs to know about the player.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlayerView {
     pub state: PlayState,
     pub elapsed_ms: u32,
 }
 
-/// What the engine needs to start.
 pub struct EngineConfig {
     pub client: Client,
     /// Where the Activity log is saved; `None` keeps it in memory only.
     pub state_dir: Option<PathBuf>,
 }
 
-/// A cheap handle to the engine, shared by every WebSocket session and the health endpoint.
 #[derive(Clone)]
 pub struct Handle {
     tx: mpsc::Sender<Req>,
@@ -76,7 +60,6 @@ impl std::fmt::Debug for Handle {
     }
 }
 
-/// Start the engine: the idle connection and the actor.
 pub fn spawn(cfg: EngineConfig) -> Handle {
     let (tx, rx) = mpsc::channel(64);
     let connected = Arc::new(AtomicBool::new(false));
@@ -108,7 +91,6 @@ pub fn spawn(cfg: EngineConfig) -> Handle {
 }
 
 impl Handle {
-    /// Whether the connection to MPD is up (for `/api/health`).
     pub fn mpd_connected(&self) -> bool {
         self.connected.load(Ordering::Relaxed)
     }
@@ -126,7 +108,6 @@ impl Handle {
         rx.await.ok()
     }
 
-    /// Adds an entry to the Activity log (from outside the engine: the cover finder).
     pub async fn log(&self, entry: NewEntry) {
         let _ = self.tx.send(Req::Log(entry)).await;
     }
@@ -148,8 +129,27 @@ impl Handle {
         result.map_err(|e| user_message(&e))
     }
 
-    /// Run MPD command lines (already quoted) as one atomic command list, for the library's
-    /// play and queue commands. An empty list does nothing.
+    /// The names of MPD's enabled outputs, empty when it cannot be asked.
+    pub async fn outputs(&self) -> Vec<String> {
+        if !self.mpd_connected() {
+            return Vec::new();
+        }
+        let Ok(r) = self.client.lease().await.command("outputs").await else {
+            return Vec::new();
+        };
+        let mut names = Vec::new();
+        let mut name = "";
+        for (k, v) in &r.pairs {
+            match k.as_str() {
+                "outputname" => name = v,
+                "outputenabled" if v == "1" => names.push(name.to_owned()),
+                _ => {}
+            }
+        }
+        names
+    }
+
+    /// Runs already-quoted MPD command lines as one atomic list; an empty list does nothing.
     pub async fn run_list(&self, lines: &[String]) -> Result<(), MpdError> {
         if lines.is_empty() {
             return Ok(());
@@ -217,7 +217,6 @@ impl Handle {
     }
 }
 
-/// The text of an `Ack` error: MPD's own words for a refused command, a general one otherwise.
 pub fn user_message(e: &MpdError) -> String {
     match e {
         MpdError::Ack(a) => {
@@ -232,7 +231,6 @@ pub fn user_message(e: &MpdError) -> String {
     }
 }
 
-/// The MPD command lines a client command turns into.
 fn plan(cmd: &Command, view: PlayerView) -> Result<Vec<String>, String> {
     Ok(match cmd {
         Command::Ping => vec![],
@@ -306,7 +304,6 @@ fn plan(cmd: &Command, view: PlayerView) -> Result<Vec<String>, String> {
             }
             v
         }
-        // Commands of other milestones are not the player's.
         #[allow(unreachable_patterns)]
         _ => return Err("This command is not available yet".into()),
     })
@@ -321,7 +318,6 @@ struct Actor {
     connected: Arc<AtomicBool>,
     /// The mirror holds a queue read from MPD (so `plchanges` has a base).
     have_queue: bool,
-    /// A refresh failed while the idle connection is up: try again soon.
     needs_refresh: bool,
     ever_connected: bool,
     was_down: bool,
@@ -466,8 +462,7 @@ impl Actor {
     async fn read(&mut self, full: bool) -> Result<Patch, MpdError> {
         let mut lease = self.client.lease().await;
         let mut want_full = full || !self.have_queue;
-        // A delta that does not fit is retried once as a full read; after that something is
-        // wrong with MPD's replies and the error stands.
+        // A delta that does not fit is retried once as a full read.
         for _ in 0..2 {
             let (status, input) = if want_full {
                 let parts = lease.command_list(&["status", "playlistinfo"]).await?;
@@ -520,7 +515,6 @@ impl Actor {
         ))
     }
 
-    /// `currentsong`, for a status that names a song the mirror does not know yet.
     async fn current_song(&self, lease: &mut crate::mpd::Lease) -> Result<Option<Track>, MpdError> {
         let r = lease.command("currentsong").await?;
         Ok(parse_songs(&r)?.first().and_then(|s| s.to_track()))
@@ -635,7 +629,6 @@ mod tests {
             lines(Command::Previous, view(PlayState::Stop, 0)),
             ["previous"]
         );
-        // Paused late in a track also restarts it.
         assert_eq!(
             lines(Command::Previous, view(PlayState::Pause, 4000)),
             ["seekcur 0"]

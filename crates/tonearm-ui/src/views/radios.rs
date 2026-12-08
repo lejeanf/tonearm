@@ -1,6 +1,3 @@
-//! Radios tab: the favourites, and Discover, which searches the radio-browser directory
-//! through the server (`/api/radio/search`, `/api/radio/filters`).
-
 use std::time::Duration;
 
 use leptos::prelude::*;
@@ -28,7 +25,6 @@ pub fn Radios(route: RwSignal<Route>) -> impl IntoView {
             "Search your favourites"
         }
     };
-    // Pasting a stream address while on Favourites jumps to Discover, keeping the query.
     Effect::new(move |_| {
         if looks_like_url(&st.radio_q.get()).is_some() && route.get_untracked() == Route::Radios {
             go(Route::RadiosDiscover);
@@ -71,18 +67,15 @@ fn tile(name: &str) -> impl IntoView + use<> {
     view! { <CoverArt title=name.to_owned() state=CoverState::Ok small=true/> }
 }
 
-/// A favourite's tile: its logo from this server over the initials.
 fn tile_of(s: &Station) -> impl IntoView + use<> {
     view! { <CoverArt title=s.station.name.clone() state=CoverState::Ok small=true logo=s.logo_src().unwrap_or_default()/> }
 }
 
-/// The line under a favourite's name: tags, country and the stream's codec and bitrate.
 fn meta_of(s: &Station) -> String {
     let st = &s.station;
     meta_line(&st.tags, &st.country, &st.codec, st.bitrate)
 }
 
-/// "jazz, live · Norway · AAC 128 kbps", leaving out what is unknown.
 fn meta_line(tags: &[String], country: &str, codec: &str, bitrate: u32) -> String {
     let quality = if bitrate > 0 {
         format!("{codec} {bitrate} kbps")
@@ -101,8 +94,7 @@ fn meta_line(tags: &[String], country: &str, codec: &str, bitrate: u32) -> Strin
     .join(" \u{b7} ")
 }
 
-/// Same stream address for the purposes of "already in favourites" (the server decides for
-/// real; this only flips the + to a tick).
+/// Only flips the + to a tick; the server decides for real.
 fn same_stream(a: &str, b: &str) -> bool {
     tonearm_proto::radio::stream_key(a) == tonearm_proto::radio::stream_key(b)
 }
@@ -112,10 +104,8 @@ fn Favourites() -> impl IntoView {
     let st = store();
     let conn = expect_context::<Conn>();
     let sure = RwSignal::new(None::<u32>);
-    // The favourite the player is on (playing or paused): bold, and a tap on it must not
-    // restart the stream.
+    // A tap on the current favourite must not restart the stream.
     let on_air = Memo::new(move |_| station::playing_id(conn));
-    // The server answers with the new list; only a refusal needs a word.
     let run = move |cmd: Command| {
         conn.send(cmd, move |r| {
             if let Err(why) = r {
@@ -181,7 +171,6 @@ fn Favourites() -> impl IntoView {
                                                 if on_air.get_untracked() != Some(id) {
                                                     run(Command::RadioPlay { id });
                                                 } else if !conn.live.is_playing() {
-                                                    // Paused on this station: carry on, do not start over.
                                                     conn.command(Command::Play, None);
                                                 }
                                             }
@@ -241,7 +230,6 @@ fn Favourites() -> impl IntoView {
     }
 }
 
-/// What the result area shows.
 #[derive(Clone)]
 enum Found {
     Loading,
@@ -249,13 +237,12 @@ enum Found {
     Failed(String),
 }
 
-/// How long the search box rests before the server is asked.
 const DEBOUNCE: Duration = Duration::from_millis(300);
 const COLS: [&str; 3] = ["Genre", "Country", "Language"];
-/// A filter list longer than this gets a search field.
 const LONG_LIST: usize = 12;
-/// Entries of a filter list drawn at once.
 const SHOWN: usize = 100;
+/// Longer than the server's three attempts at the directory.
+const LISTS_WAIT: Duration = Duration::from_secs(35);
 
 fn search_url(q: &str, picked: &[String; 3]) -> String {
     let mut url = format!("/api/radio/search?q={}", http::seg(q.trim()));
@@ -267,8 +254,6 @@ fn search_url(q: &str, picked: &[String; 3]) -> String {
     url
 }
 
-/// A directory result: a tap or the + opens the confirmation sheet, a tick shows it is
-/// already a favourite.
 fn station_row(hit: RadioHit, target: RwSignal<RadioHit>, adding: RwSignal<bool>) -> impl IntoView {
     let conn = expect_context::<Conn>();
     let name = hit.name.clone();
@@ -324,7 +309,6 @@ fn station_row(hit: RadioHit, target: RwSignal<RadioHit>, adding: RwSignal<bool>
     }
 }
 
-/// The results, or why there are none.
 fn results(
     found: Found,
     q: String,
@@ -385,20 +369,14 @@ fn Discover() -> impl IntoView {
         RwSignal::new(None),
     ];
     let lists = RwSignal::new(None::<Result<RadioFilters, String>>);
-    spawn_local(async move {
-        let got = http::get::<RadioFilters>("/api/radio/filters")
-            .await
-            .map_err(String::from);
-        lists.try_set(Some(got));
-    });
+    let asked = StoredValue::new(0u32);
+    load_lists(lists, asked);
     let picking = RwSignal::new(false);
     let col = RwSignal::new(0usize);
     let adding = RwSignal::new(false);
     let target = RwSignal::new(RadioHit::default());
     let found = RwSignal::new(Found::Loading);
     let retry = RwSignal::new(0u32);
-    // The text the server is asked about: the search box after it has rested, or at once when
-    // it holds an address (a paste).
     let query = RwSignal::new(st.radio_q.get_untracked());
     Effect::new(move |_| {
         let q = st.radio_q.get();
@@ -418,7 +396,7 @@ fn Discover() -> impl IntoView {
             DEBOUNCE,
         );
     });
-    // Each search supersedes the one before: its answer is dropped if it arrives late.
+    // A late answer to a superseded search is dropped.
     let latest = StoredValue::new(0u32);
     Effect::new(move |_| {
         let q = query.get();
@@ -464,32 +442,76 @@ fn Discover() -> impl IntoView {
         </div>
         {move || results(found.get(), query.get(), retry, target, adding)}
         <Sheet open=picking title=Signal::derive(move || COLS[col.get()].to_owned())>
-            {move || filter_list(col.get_untracked(), lists, filters, picking)}
+            {move || filter_list(col.get_untracked(), lists, asked, filters, picking)}
         </Sheet>
         <StationSheet open=adding target=target/>
     }
 }
 
-/// The values of one filter, searchable when there are many.
+type Lists = RwSignal<Option<Result<RadioFilters, String>>>;
+
+fn load_lists(lists: Lists, asked: StoredValue<u32>) {
+    let id = asked.try_get_value().unwrap_or_default().wrapping_add(1);
+    asked.try_set_value(id);
+    lists.try_set(None);
+    spawn_local(async move {
+        let got = http::get::<RadioFilters>("/api/radio/filters")
+            .await
+            .map_err(String::from);
+        if asked.try_get_value() == Some(id) {
+            lists.try_set(Some(got));
+        }
+    });
+    // `fetch` has no time limit of its own.
+    set_timeout(
+        move || {
+            if asked.try_get_value() == Some(id)
+                && lists.try_with_untracked(Option::is_none) == Some(true)
+            {
+                lists.try_set(Some(
+                    Err("The station directory did not answer.".to_owned()),
+                ));
+            }
+        },
+        LISTS_WAIT,
+    );
+}
+
+fn lists_retry(why: String, lists: Lists, asked: StoredValue<u32>) -> AnyView {
+    view! {
+        <p class="err-msg pad center" role="alert">{why}</p>
+        <div class="btns">
+            <button class="btn ghost" type="button" on:click=move |_| load_lists(lists, asked)>
+                "Try again"
+            </button>
+        </div>
+    }
+    .into_any()
+}
+
 fn filter_list(
     c: usize,
-    lists: RwSignal<Option<Result<RadioFilters, String>>>,
+    lists: Lists,
+    asked: StoredValue<u32>,
     filters: [RwSignal<Option<FilterValue>>; 3],
     picking: RwSignal<bool>,
 ) -> AnyView {
-    let all: Vec<FilterValue> = match lists.get_untracked() {
+    let all: Vec<FilterValue> = match lists.get() {
         None => {
             return view! { <p class="muted pad center" role="status">"Loading\u{2026}"</p> }
                 .into_any();
         }
-        Some(Err(why)) => {
-            return view! { <p class="err-msg pad center" role="alert">{why}</p> }.into_any();
-        }
+        Some(Err(why)) => return lists_retry(why, lists, asked),
         Some(Ok(l)) => [l.tags, l.countries, l.languages]
             .into_iter()
             .nth(c)
             .unwrap_or_default(),
     };
+    if all.is_empty() {
+        let none = ["genres", "countries", "languages"][c.min(2)];
+        let why = format!("The station directory listed no {none}.");
+        return lists_retry(why, lists, asked);
+    }
     let needle = RwSignal::new(String::new());
     let long = all.len() > LONG_LIST;
     view! {
@@ -579,8 +601,6 @@ fn text_row(
     }
 }
 
-/// The confirmation sheet: everything that will be saved, filled in from the result and
-/// editable before saving. The server checks it again.
 #[component]
 fn StationSheet(open: RwSignal<bool>, target: RwSignal<RadioHit>) -> impl IntoView {
     let st = store();
@@ -640,7 +660,6 @@ fn StationSheet(open: RwSignal<bool>, target: RwSignal<RadioHit>) -> impl IntoVi
                         }
                         Ok(()) => {
                             open.set(false);
-                            // Undo removes the station that now has this stream address.
                             st.say_undo(
                                 "Added to favourites",
                                 Callback::new(move |()| {

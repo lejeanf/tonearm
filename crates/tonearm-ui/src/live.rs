@@ -1,8 +1,4 @@
-//! The live player state: what the server last said (snapshot, then patches), the elapsed
-//! time between events, and the optimistic changes a tap makes before the server confirms.
-//!
-//! The server is always right: every patch replaces what a tap guessed, and a refused command
-//! asks for a fresh snapshot.
+//! The server is always right: every patch replaces what a tap guessed optimistically.
 
 use std::time::Duration;
 
@@ -13,25 +9,18 @@ use tonearm_proto::{
 
 use crate::perf;
 
-/// How often the elapsed time of a running track is recomputed.
 const TICK: Duration = Duration::from_millis(250);
-/// The Activity entries kept in the browser.
 const KEEP_ACTIVITY: usize = 100;
 
 #[derive(Clone, Copy)]
 pub struct Live {
     pub player: RwSignal<Player>,
     pub queue: RwSignal<Queue>,
-    /// MPD is reachable from the server.
     pub mpd_up: RwSignal<bool>,
-    /// A snapshot has arrived since the page loaded.
     pub ready: RwSignal<bool>,
-    /// The WebSocket is down: everything shown is the last known state.
     pub stale: RwSignal<bool>,
-    /// Milliseconds into the current track, moving while it plays.
     pub elapsed_ms: RwSignal<u32>,
     pub activity: RwSignal<Vec<ActivityEntry>>,
-    /// `(performance.now() when the elapsed time was known, the elapsed time then)`.
     anchor: StoredValue<(f64, u32)>,
 }
 
@@ -47,7 +36,7 @@ impl Live {
             activity: RwSignal::new(Vec::new()),
             anchor: StoredValue::new((0.0, 0)),
         };
-        // Lives as long as the page; the handle is dropped on purpose.
+        // Handle dropped on purpose: lives as long as the page.
         let _ = set_interval_with_handle(move || live.tick(), TICK);
         live
     }
@@ -87,7 +76,6 @@ impl Live {
         self.ready.set(true);
     }
 
-    /// Fold a patch in. `false` when the queue patch does not fit (ask for a snapshot).
     pub fn apply_patch(&self, p: Patch) -> bool {
         let mut fits = true;
         if let Some(q) = &p.queue {
@@ -106,12 +94,10 @@ impl Live {
         fits
     }
 
-    /// The WebSocket went away.
     pub fn mark_stale(&self) {
         self.stale.set(true);
     }
 
-    /// Show the effect of `cmd` at once; the next server event replaces it.
     pub fn optimistic(&self, cmd: &Command) {
         let before = self.player.get_untracked().state;
         self.player.update(|p| {
@@ -130,13 +116,11 @@ impl Live {
         self.elapsed_ms.set(base);
     }
 
-    // ------------------------------------------------------------- derived views ---
-
     pub fn current(&self) -> Option<Track> {
         self.player.with(|p| p.current.clone())
     }
 
-    /// Index of the current track in the queue, found by its id (positions shift).
+    /// By id: queue positions shift.
     pub fn current_index(&self) -> Option<usize> {
         let id = self.player.with(|p| p.current.as_ref().map(|t| t.id))?;
         self.queue
@@ -148,7 +132,6 @@ impl Live {
     }
 }
 
-/// The change a tap makes before the server answers.
 pub fn apply_optimistic(p: &mut Player, q: &mut Queue, cmd: &Command, elapsed_ms: u32) {
     match cmd {
         Command::Play => {
@@ -208,12 +191,11 @@ pub fn apply_optimistic(p: &mut Player, q: &mut Queue, cmd: &Command, elapsed_ms
                 o.crossfade_s = *v;
             }
         }
-        // Next, previous and play-from-here change the track: only the server knows which.
+        // Only the server knows which track comes next.
         _ => {}
     }
 }
 
-/// New entries append; a merged one (same id, higher count) replaces its older self.
 pub fn merge_activity(log: &mut Vec<ActivityEntry>, new: Vec<ActivityEntry>) {
     for e in new {
         match log.iter_mut().find(|x| x.id == e.id) {
@@ -227,7 +209,7 @@ pub fn merge_activity(log: &mut Vec<ActivityEntry>, new: Vec<ActivityEntry>) {
     }
 }
 
-/// The repeat button's three states: 0 off, 1 repeat all, 2 repeat one.
+/// 0 off, 1 repeat all, 2 repeat one.
 pub fn repeat_mode(o: &Options) -> u8 {
     match (o.repeat, o.single) {
         (true, Single::On) => 2,
@@ -236,7 +218,6 @@ pub fn repeat_mode(o: &Options) -> u8 {
     }
 }
 
-/// The command that moves the repeat button to its next state.
 pub fn next_repeat(o: &Options) -> Command {
     let (repeat, single) = match repeat_mode(o) {
         0 => (true, Single::Off),
@@ -252,7 +233,6 @@ pub fn next_repeat(o: &Options) -> Command {
     }
 }
 
-/// `3:07`, or `1:02:03` for an hour or more.
 pub fn fmt_ms(ms: u32) -> String {
     let s = ms / 1000;
     if s >= 3600 {
@@ -262,7 +242,6 @@ pub fn fmt_ms(ms: u32) -> String {
     }
 }
 
-/// "1 h 12 min" / "42 min".
 pub fn fmt_total(ms: u64) -> String {
     let m = (ms / 1000 + 30) / 60;
     if m >= 60 {
@@ -272,8 +251,7 @@ pub fn fmt_total(ms: u64) -> String {
     }
 }
 
-/// MPD's `rate:bits:channels` as people say it: `44.1 kHz · 16 bit`. `None` for anything
-/// that does not look like that (DSD and float formats carry letters).
+/// `None` unless numeric `rate:bits:channels` (DSD and float formats carry letters).
 pub fn fmt_audio(a: &str) -> Option<String> {
     let mut it = a.split(':');
     let rate: u32 = it.next()?.parse().ok()?;
@@ -290,7 +268,6 @@ pub fn fmt_audio(a: &str) -> Option<String> {
     Some(format!("{khz} kHz · {bits} bit"))
 }
 
-/// Progress of the current track in percent, for the bar's thin line.
 pub fn percent(elapsed_ms: u32, duration_ms: Option<u32>) -> u32 {
     match duration_ms {
         Some(d) if d > 0 => (u64::from(elapsed_ms.min(d)) * 100 / u64::from(d)) as u32,
@@ -350,7 +327,6 @@ mod tests {
         assert_eq!(p.elapsed_ms, Some(42_000), "the time it stopped at");
         apply_optimistic(&mut p, &mut q, &Command::Toggle, 42_000);
         assert_eq!(p.state, PlayState::Play);
-        // Stopped: the server decides what plays.
         let mut stopped = Player::default();
         apply_optimistic(&mut stopped, &mut q, &Command::Toggle, 0);
         assert_eq!(stopped.state, PlayState::Stop);
@@ -403,7 +379,6 @@ mod tests {
             seen.push(repeat_mode(&o));
         }
         assert_eq!(seen, [1, 2, 0]);
-        // `single` on its own (repeat off) is not "repeat one".
         let single_only = Options {
             single: Single::On,
             ..Options::default()

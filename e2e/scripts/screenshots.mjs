@@ -10,6 +10,7 @@ import { chromium } from "@playwright/test";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { startFakeCuemix } from "../fake-cuemix.mjs";
 import { startFakeGitHub } from "../fake-github.mjs";
 import { launchFakeLidarr } from "../fake-lidarr.mjs";
 import { startFakeRadioBrowser } from "../fake-radio-browser.mjs";
@@ -86,6 +87,8 @@ const files = {
   "update-status.json": JSON.stringify({ helper: 1, previous: "0.1.5", at: 0 }),
 };
 
+const cuemix = await startFakeCuemix();
+cuemix.room.meters = "still";
 const github = await startFakeGitHub();
 const radios = await startFakeRadioBrowser();
 const lidarr = await launchFakeLidarr();
@@ -99,6 +102,7 @@ const target = await startServer({
   },
   env: {
     TONEARM_COVER_SOURCES: "false",
+    TONEARM_CUEMIX_URL: cuemix.url,
     TONEARM_MUSICBRAINZ_URL: lidarr.url,
     TONEARM_RADIO_DIRECTORY_URL: radios.url ?? `http://127.0.0.1:${radios.port}`,
     TONEARM_UPDATE_API_URL: `${github.url}/repos/lejeanf/tonearm/releases`,
@@ -199,11 +203,8 @@ try {
     await p.locator("li.ver .vn").first().waitFor();
   });
   await shot("cover-finder", "/music/covers", async (p) => {
-    const row = p.getByRole("button", { name: "Search: Night Trains" });
-    if (!(await row.isVisible())) {
-      await p.getByRole("button", { name: /^Not looked for yet · / }).click();
-    }
-    await row.click();
+    await p.getByRole("button", { name: "Search a cover for Night Trains" }).click();
+    await p.locator("ul.ctbl > li.open").getByText("Nothing found.").waitFor();
   });
   await shot("automation-editor", "/settings/automations/1");
   await shot("tags-and-names", "/music/tags", (p) => p.getByText("Night Trains").first().waitFor());
@@ -214,6 +215,7 @@ try {
   await lidarr.stop();
   await radios.stop?.();
   await github.stop();
+  await cuemix.stop();
 }
 if (failed.length) {
   console.error("not captured:", failed.join(", "));

@@ -4,7 +4,9 @@
 target = "index.html"
 dist = "dist"
 
+# One hook: trunk runs the hooks of a stage in parallel, and the service worker must list the
+# split files.
 [[hooks]]
 stage = "post_build"
 command = "sh"
-command_arguments = ["scripts/gen-sw.sh"]
+command_arguments = ["-c", "sh scripts/split-wasm.sh && sh scripts/gen-sw.sh"]

@@ -4,13 +4,12 @@ use std::fs::File;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::{CODEC_TYPE_NULL, DecoderOptions};
+use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::errors::Error;
-use symphonia::core::formats::FormatOptions;
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::{FormatOptions, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
-use symphonia::core::probe::Hint;
 
 pub const BUCKETS: usize = 600;
 /// Fine slots kept while decoding (even, so pairs merge cleanly).
@@ -129,42 +128,45 @@ pub fn envelope(path: &Path, limits: &Limits) -> Result<Vec<u8>, DecodeError> {
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
         hint.with_extension(ext);
     }
-    let probed = symphonia::default::get_probe()
-        .format(
+    let mut format = symphonia::default::get_probe()
+        .probe(
             &hint,
             mss,
-            &FormatOptions::default(),
-            &MetadataOptions::default(),
+            FormatOptions::default(),
+            MetadataOptions::default(),
         )
         .map_err(|e| unsupported_or_failed(&e))?;
-    let mut format = probed.format;
     let (track_id, params) = {
         let track = format
-            .tracks()
-            .iter()
-            .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
+            .first_track_known_codec(TrackType::Audio)
             .ok_or(DecodeError::Unsupported)?;
-        (track.id, track.codec_params.clone())
+        let params = track
+            .codec_params
+            .as_ref()
+            .and_then(|p| p.audio())
+            .ok_or(DecodeError::Unsupported)?;
+        (track.id, params.clone())
     };
     let mut decoder = symphonia::default::get_codecs()
-        .make(&params, &DecoderOptions::default())
+        .make_audio_decoder(&params, &AudioDecoderOptions::default())
         .map_err(|e| unsupported_or_failed(&e))?;
 
     let mut slots = Slots::new(params.sample_rate.unwrap_or(44_100));
     let mut bad = 0u32;
-    let mut samples: Option<SampleBuffer<f32>> = None;
+    let mut samples: Vec<f32> = Vec::new();
     loop {
         if started.elapsed() >= limits.max_time || slots.frames() > limits.max_frames {
             return Err(DecodeError::Limit);
         }
         let packet = match format.next_packet() {
-            Ok(p) => p,
-            // The end of a file is an end-of-stream error.
+            Ok(Some(p)) => p,
+            Ok(None) => break,
+            // A file cut short still gets the envelope of what is there.
             Err(Error::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
             Err(Error::ResetRequired) => break,
             Err(_) => return Err(DecodeError::Failed),
         };
-        if packet.track_id() != track_id {
+        if packet.track_id != track_id {
             continue;
         }
         let decoded = match decoder.decode(&packet) {
@@ -181,22 +183,9 @@ pub fn envelope(path: &Path, limits: &Limits) -> Result<Vec<u8>, DecodeError> {
             }
             Err(_) => return Err(DecodeError::Failed),
         };
-        let channels = decoded.spec().channels.count().max(1);
-        let needed = decoded.capacity() as u64 * channels as u64;
-        if samples
-            .as_ref()
-            .is_none_or(|s| (s.capacity() as u64) < needed)
-        {
-            samples = Some(SampleBuffer::new(
-                decoded.capacity() as u64,
-                *decoded.spec(),
-            ));
-        }
-        let Some(buf) = samples.as_mut() else {
-            continue;
-        };
-        buf.copy_interleaved_ref(decoded);
-        for frame in buf.samples().chunks_exact(channels) {
+        let channels = decoded.spec().channels().count().max(1);
+        decoded.copy_to_vec_interleaved(&mut samples);
+        for frame in samples.chunks_exact(channels) {
             let peak = frame
                 .iter()
                 .map(|s| if s.is_finite() { s.abs() } else { 0.0 })
@@ -390,8 +379,7 @@ pub(crate) mod tests {
         assert!(env[2 * BUCKETS / 3 + 3..].iter().all(|&v| v < 10));
     }
 
-    /// Timing on real files: `TONEARM_WF_BENCH=a.flac:b.mp3 cargo test --release -- --ignored
-    /// --nocapture bench`.
+    /// Timing on real files: docs/ARCHITECTURE.md, "Seek bar and waveform".
     #[test]
     #[ignore = "needs files of your own"]
     fn bench_real_files() {

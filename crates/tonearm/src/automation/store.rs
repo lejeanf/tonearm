@@ -1,7 +1,5 @@
-//! Devices, rules and their last runs, saved in `automations.json` in the state directory
-//! (written to a private temp file and renamed). A file that can't be read is never
-//! overwritten: the store comes up empty and refuses changes, and the file stays for the
-//! operator to fix.
+//! `automations.json` in the state directory. An unreadable file is never overwritten:
+//! the store comes up empty and refuses changes.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -109,8 +107,7 @@ impl Store {
         })
     }
 
-    /// Adds (`id` 0) or changes a device; returns its id. Model and password flag are the
-    /// server's to set.
+    /// `id` 0 adds. Model and password flag are the server's to set.
     pub fn put_device(&mut self, mut d: Device, has_password: bool) -> Result<u32, String> {
         self.writable()?;
         let name = d.name.trim().to_owned();
