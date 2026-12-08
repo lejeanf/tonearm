@@ -378,6 +378,43 @@ With Lidarr set up, renaming is refused until its naming matches. An artist fold
 manages is renamed in one piece, or not at all when part of it is blocked; Tonearm then gives
 Lidarr the artist's new path (without moving files) and asks it to rescan.
 
+## Duplicates
+
+`duplicates/` finds copies of the same song, compares them and keeps the user's choice;
+`web/duplicates_api.rs` is its HTTP face (`/api/duplicates…`, changes gated like the cover
+finder's). Every change is refused when the music root cannot be written, which leaves the list
+and the comparison working.
+
+- **Groups** (`detect.rs`, `norm.rs`), over the library index whenever it is rebuilt: the same
+  MusicBrainz recording id; the same last three path parts (artist, album, file) under another
+  folder; or the same normalised artist and title (case, accents, punctuation, "feat.",
+  "Remastered" and the like set aside) with lengths within 2 s. High confidence when the album
+  matches too, medium when it does not, low when version marks differ (live against studio)
+  but the lengths agree. Clusters that share a track are one group.
+- **Exact copies** (`audio.rs`): copies that hold the same audio, tags aside. For FLAC the MD5
+  of the decoded audio in STREAMINFO (or, when it is zero, a hash of the frames after the
+  metadata blocks); for MP3 a hash without the ID3v2, APEv2 and ID3v1 tags; for anything else a
+  hash of the whole file. The key starts with the extension, so a FLAC and an MP3 of one master
+  never match. Members are read one at a time after each rebuild, and the keys are kept in
+  `<state>/duplicates-audio.json` by path, size and modification time.
+- **Keeper** (`rank.rs`): lossless, then sample rate and bit depth, then bit rate (in steps of
+  32 kbit/s), then the most complete album, then outside a downloads or incoming folder, then
+  the shorter path. In a set of exact copies the group's keeper stays, or the best of the set;
+  the others are **spare**.
+- **Flagged** copies are hidden from the library: the library keeps the full index for the
+  finder and serves one without those paths (`library::Handle::set_hidden`), so ids stay the
+  same. A group always keeps one copy. **Not duplicates** takes a group off the list until its
+  copies change (its id is a hash of their paths).
+- **Set aside** moves spare copies, and only those, to `.tonearm-removed/` at the top of the
+  music folder, keeping their paths; MPD skips folders whose name starts with a dot, so after one
+  `update` they leave the library. **Put back** moves one home unless a file took its place;
+  **Delete for good** deletes only the files listed as set aside, inside that folder. Empty
+  folders left behind are removed.
+- **State:** `<state>/duplicates.json` (flagged, set aside, dismissed; private, replaced
+  atomically).
+- **Compare** shows each copy's waveform (`/api/waveform`) and plays it on the room player
+  (`LibraryPlay`), which replaces the queue.
+
 ## Station directory
 
 Radios > Discover searches [radio-browser.info](https://www.radio-browser.info). The browser
@@ -824,8 +861,8 @@ The budgets are enforced in CI (`make budgets`): headless Chromium with a 4x CPU
 and a 20 Mbit/s, 20 ms network, on a generated library of 3,000 albums and 40,000 tracks.
 The WASM size budget is a measured baseline plus 15 percent (brotli). The design preview
 builds every screen into one bundle (about 337 KB), so `e2e/budgets.json` holds a
-temporary limit next to the 121.5 KB target: 683.5 KB since the seek bar and Tags & names
-landed (663.5 KB measured plus 3 percent; `e2e/budgets.json` keeps the history). It is temporary
+temporary limit next to the 121.5 KB target: 704.5 KB since Duplicates landed (683.9 KB
+measured plus 3 percent; `e2e/budgets.json` keeps the history). It is temporary
 until the M3 lazy split: rarely used screens (the cover finder and the automations editor
 among them) move into lazy chunks, and the target comes back. Trunk cannot build those
 chunks yet, so the split needs its own build step (see `docs/spikes/m0.md`, section 3).
@@ -905,7 +942,7 @@ Summary; the policy is in [SECURITY.md](../SECURITY.md).
 - Config: `/etc/tonearm/config.toml`, written once from an example and never overwritten;
   `TONEARM_*` environment variables override it.
 - State: `/var/lib/tonearm/` (settings, favourites, rules, secrets, activity log, index
-  snapshot, rebuildable thumbnail and waveform caches).
+  snapshot, duplicate flags, rebuildable thumbnail, waveform and audio-key caches).
 - Logs: `tracing` to journald, one structured line per event; `RUST_LOG` sets the level.
 - `/api/health` is used by the updater and by reverse proxies.
 
