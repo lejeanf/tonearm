@@ -18,9 +18,20 @@ means nothing has been released yet.
   restart of either, and the page shows MPD's real output.
 
 ### Added
+- **Duplicates** (Music > Artists): lists the songs you have more than once and compares the
+  copies (format, size, folder, waveform, play in the room). Keep one and flag the others to
+  hide them from the library. Copies with exactly the same audio can be moved together to a
+  hidden folder, then put back or deleted for good, each after a confirmation. A read-only
+  library is only previewed.
 - **Label releases**: a label's page has **Artists** and **Releases**: its albums and EPs,
   newest first, 25 to a page, each with **Request** or *In your library*. A label found by
   search says *Label · 42 artists · 180 releases*.
+
+### Changed
+- **Faster first load.** The app downloads less than half as much before it can be used
+  (about 290 KB of code instead of 664 KB, compressed). Covers, Tags & names, Duplicates,
+  Requests, the Settings sub-pages and automations are fetched the first time you open them.
+  Building from source now also needs `wasm-split-cli` (see the README).
 
 ## [0.1.6] - 2026-12-08
 

@@ -13,10 +13,9 @@ use tonearm_proto::{Command, setting};
 use wasm_bindgen::JsCast;
 use web_sys::{HtmlElement, PointerEvent};
 
-use super::covers::CoverFinder;
 use super::playlists::Playlists;
-use super::requests::Requests;
 use crate::http;
+use crate::lazy::{Screen, on_demand};
 use crate::library::{self, Catalog, RAIL, cover_url, fmt_ms, fmt_total, lib};
 use crate::preview::CoverState;
 use crate::route::Route;
@@ -75,7 +74,7 @@ pub fn Home(route: RwSignal<Route>) -> impl IntoView {
         </div>
         {move || match route.get() {
             Route::Playlists => view! { <Playlists/> }.into_any(),
-            Route::Requests => view! { <Requests/> }.into_any(),
+            Route::Requests => on_demand(Screen::Requests),
             // The artist list stays mounted (hidden) while searching: tearing down and
             // redrawing a thousand rows would cost more than the search itself.
             _ => {
@@ -403,6 +402,10 @@ fn Artists() -> impl IntoView {
             <Ic n="list"/>
             "Tags & names"
         </a>
+        <a class="chip" href=Route::Duplicates.href()>
+            <Ic n="copy"/>
+            "Duplicates"
+        </a>
         {move || {
             (missing() > 0)
                 .then(|| {
@@ -571,6 +574,10 @@ pub fn AlbumPage(id: u32) -> impl IntoView {
     let conn = expect_context::<Conn>();
     let lib = lib();
     let finding = RwSignal::new(None::<CoverAlbum>);
+    // The finder's chunk is fetched on first use; the sheet then stays, to close like any other.
+    let wanted = Memo::new(move |prev: Option<&bool>| {
+        prev.copied().unwrap_or(false) || finding.with(Option::is_some)
+    });
     let find_cover = move || {
         leptos::task::spawn_local(async move {
             match http::get::<CoverAlbum>(&format!("/api/covers/album/{id}")).await {
@@ -679,7 +686,7 @@ pub fn AlbumPage(id: u32) -> impl IntoView {
     };
     view! {
         {page}
-        <CoverFinder sel=finding/>
+        {move || wanted.get().then(|| on_demand(Screen::CoverFinder(finding)))}
     }
 }
 

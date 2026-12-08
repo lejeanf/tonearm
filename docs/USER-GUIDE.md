@@ -320,6 +320,27 @@ With Lidarr set up, the File names tab shows which of its naming settings differ
 Lidarr's "write audio tags" stays as you have it. Try one artist first and check it in Lidarr
 before **Rename all**.
 
+### Duplicates
+
+**Music > Artists > Duplicates** lists the songs you have more than once: the same recording, the
+same file in another folder, or the same artist and title with the same length. On a server
+whose music is read-only the page says so and only previews.
+
+- **To review**: each song with how many copies and why they look alike. *Exact copies* hold
+  the same audio, whatever their tags say; *compare* means they differ (another format, a
+  remaster). Tap one to compare the copies: format, length, size, folder and waveform, and
+  **Play** to hear one now in the room (it replaces the queue). The best copy is chosen for
+  you (lossless first, then quality, then the complete album, then not in a downloads
+  folder); pick another if you like, then **Keep this one, flag the others**. **Not
+  duplicates** takes the song off the list.
+- **Set aside N exact copies** moves the extra exact copies, after you confirm, to a hidden
+  `.tonearm-removed` folder in your music folder; they leave the library. The copy that is kept
+  is never moved.
+- **Flagged** lists the copies you flagged. They are hidden from the library but stay on disk;
+  **Unflag** brings one back.
+- **Set aside** lists the moved copies: **Put back** returns one where it was, **Delete for
+  good** deletes them all after a confirmation. Nothing else is ever deleted.
+
 ## Queue and player
 
 ![The queue](images/queue.png)

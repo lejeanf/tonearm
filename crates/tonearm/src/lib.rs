@@ -18,6 +18,7 @@ pub fn ui_build() -> Option<&'static str> {
 pub mod automation;
 pub mod config;
 pub mod covers;
+pub mod duplicates;
 pub mod engine;
 pub mod inline_hashes;
 pub mod library;

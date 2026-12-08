@@ -10,8 +10,10 @@ installer, and releases.
 
 ## Requirements
 
-- Linux or WSL, Rust 1.89+, `trunk` (`cargo install trunk --locked`) and the
-  `wasm32-unknown-unknown` target.
+- Linux or WSL, Rust 1.89+, `trunk` (`cargo install trunk --locked`), `wasm-split-cli`
+  (`sh scripts/install-wasm-split.sh`: one pinned version, checked against its SHA-256) and the
+  `wasm32-unknown-unknown` target. A `RUSTFLAGS` variable in your environment breaks the
+  interface build: it replaces the flags of `.cargo/config.toml`.
 - `python3` and `curl`.
 - MPD 0.23 or newer. Either install it (`mpd` on `PATH`), or point `MPD_BIN` at a binary. For an
   extracted copy that is not installed, also set `MPD_LIBRARY_PATH` to the colon-separated
