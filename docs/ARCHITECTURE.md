@@ -518,7 +518,8 @@ it unfolds the row), `.c-meta` (status), `.c-act` (the one action) and `.c-tog` 
 line (select all), `.ctbl-bar` the sticky bar for the selection, and `.sumbar` the one-line
 bar of counts above. At 520 px of width or less the meta column is hidden. The Covers page uses
 it, and the Activity log a tighter variant (`.ctbl.logs` rows under `.ctbl-head.day` headings);
-other lists should too rather than adding another table style.
+other lists should too rather than adding another table style. Tags & names adds the variants
+`.ctbl.cols` (albums in aligned columns), `.ctbl.paths` (file names) and `.ctbl.hist` (changes).
 
 ## Tags and names
 
@@ -542,6 +543,19 @@ face (`/api/tidy…`). Nothing is written without a confirmed request, and no fi
   different values. Requests go through the cover finder's `net::Fetcher`, so MusicBrainz is
   paced once for both; `cover_sources = false` switches them off. Results are kept in
   `<state>/tidy-lookups.json` and dropped when the album's tags change.
+- **The bulk fix** writes only what the page listed. A confident match that would change
+  something is sent with a summary (tags it adds, tags it replaces) and a version of the tags
+  and changes; `POST /api/tidy/apply-confident` takes those albums and versions and refuses the
+  whole request when one no longer matches.
+- **The page** keeps albums (certain ones apart from the rest), artist spellings and file names
+  on separate tabs, in the compact table (`.ctbl`; `.ctbl.cols` lines the rows up in columns from
+  700 px). An album row unfolds into one table of candidate releases with a column per written
+  field, on the album table's own column grid; there is no separate dialog besides the
+  confirmation of a write. The overview is read again in place after a write, so the list keeps
+  its place.
+- **The dry run** (`GET /api/tidy/names`) answers one summary per album to rename plus the
+  folders left alone; an album's old and new file names (`/api/tidy/names/{id}`) are read when
+  its row is unfolded.
 
 ### The naming convention
 
