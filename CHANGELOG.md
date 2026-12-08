@@ -8,6 +8,45 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Added
+- **Requests, Discover**: above *In progress*, **New from your artists** (recent and coming
+  releases by artists in both your library and Lidarr, with **Request**), **Add the others to
+  Lidarr...** (adds your library's other artists to Lidarr unmonitored, after a confirmation;
+  also in Settings, Requests), and **You might like**: artists linked to yours on
+  MusicBrainz (shared band members, side projects, collaborations) and similar ones from
+  ListenBrainz, each with its reason ("Shares a member with Can (Holger Czukay)") and a
+  **Request** button. Both sources are on by default and can be switched off in Settings,
+  Requests; each sends only the MusicBrainz ids of your artists. Album covers from Lidarr
+  show as small pictures where one exists, through a server proxy limited to a few image
+  hosts.
+- **Requests search, projects and labels**: under the first artists found, their aliases,
+  bands and duos from MusicBrainz, each with **Request**; a **Labels** section when a label's
+  name matches the search (spaces and case aside: *otherpeople* finds *Other People*), and a
+  label page listing the artists of its releases with **Request**. `[library]
+  musicbrainz_url` points Requests at a MusicBrainz mirror.
+- **You might like** also suggests label-mates (other artists of the labels your artists
+  release on most: "On Other People with Nicolas Jaar") and ranks across all of it at once:
+  an artist reached from several of yours, or in several ways (shared musicians, a label, a
+  similar sound), comes first and says each.
+
+### Fixed
+- A **Requests** search for something Lidarr had not looked up before (which can take half a
+  minute) no longer fails with "request timed out": Lidarr's routes now wait up to 100 s, the
+  page says *Still searching: Lidarr is asking MusicBrainz...* after a few seconds, and a
+  search that really times out says so in plain words and suggests trying again.
+- A reverse proxy in front of Lidarr that answers 403 (HAProxy not letting Tonearm in) is now
+  reported as "Address refused this server" with advice to use Lidarr's own address, instead
+  of "Wrong API key". Only Lidarr's 401 means a wrong key.
+
+### Changed
+- Buttons that are links (such as **Open in Lidarr**) are no longer underlined.
+- **Requests**, redesigned: results are grouped (Artists, Albums, Singles & EPs) and capped
+  with **Show all**, artist rows open the artist page, no letter tiles, plain stage words
+  (*Looking for a source*, *Downloading · 40 %*, *Waiting for Lidarr to import*), a clear
+  headline with **Details**, **Open in Lidarr** and **Remove from list** on requests that need
+  attention, a **Recently requested** history kept for 30 days, and the **Request albums** bar
+  no longer covers the last rows.
+
 ## [0.1.5] - 2026-12-07
 
 ### Added

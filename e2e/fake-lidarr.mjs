@@ -1,0 +1,191 @@
+// A fake Lidarr (API v1, the few calls Tonearm makes) for the Requests tests: one artist that
+// Lidarr already holds, eight albums and two singles, and "The Example Band" (also in the demo
+// library) with a fresh and an upcoming release for Discover; "Sample Quartet" is in the demo
+// library but not in Lidarr, and Lidarr's lookup knows it (artists added are kept in `posted`). Nothing is ever downloaded: a requested
+// album is monitored and searched for, and stays "requested". `slowSearch(ms)` makes searches
+// and lookups take that long, like a Lidarr asking its metadata server about a new term.
+// It also plays MusicBrainz (`/ws/2/`, the server's `TONEARM_MUSICBRAINZ_URL`): Example Artist
+// has a duo and an alias, and the label "Sunday Tapes" releases the duo and Sample Quartet.
+import http from "node:http";
+
+export const ARTIST = "11111111-aaaa-4bbb-8ccc-000000000001";
+export const BAND = "11111111-aaaa-4bbb-8ccc-000000000002";
+const QUARTET = "11111111-aaaa-4bbb-8ccc-000000000003";
+const DUO = "33333333-aaaa-4bbb-8ccc-000000000001";
+const ALIAS = "33333333-aaaa-4bbb-8ccc-000000000002";
+export const LABEL = "44444444-aaaa-4bbb-8ccc-000000000001";
+const rel = (type, direction, id, name) => ({ type, direction, "target-type": "artist", artist: { id, name } });
+const release = (...artists) => ({
+  "label-info": [{ label: { id: LABEL, name: "Sunday Tapes" } }],
+  "artist-credit": artists.map(([id, name]) => ({ artist: { id, name } })),
+});
+
+// MusicBrainz's answers, or null.
+function musicbrainz(p, q) {
+  if (p === `/ws/2/artist/${ARTIST}`) {
+    return {
+      relations: [rel("member of band", "forward", DUO, "Example Duo"), rel("is person", "forward", ALIAS, "Ex Ample")],
+    };
+  }
+  if (p.startsWith("/ws/2/artist/")) return { relations: [] };
+  if (p === "/ws/2/label/" || p === "/ws/2/label") {
+    const asked = (q.get("query") ?? "").toLowerCase();
+    return { labels: asked.includes("sunday") ? [{ id: LABEL, name: "Sunday Tapes", score: 100 }] : [] };
+  }
+  if (p === "/ws/2/release" && q.get("label") === LABEL) {
+    return {
+      "release-count": 3,
+      releases: [release([DUO, "Example Duo"]), release([DUO, "Example Duo"]), release([QUARTET, "Sample Quartet"])],
+    };
+  }
+  return null;
+}
+
+const day = (n) => new Date(Date.now() + n * 86400000).toISOString().slice(0, 10) + "T00:00:00Z";
+const mbid = (n) => `22222222-aaaa-4bbb-8ccc-${String(n).padStart(12, "0")}`;
+
+const artist = (id) => ({
+  id,
+  artistName: "Example Artist",
+  disambiguation: "",
+  foreignArtistId: ARTIST,
+  monitored: true,
+  monitorNewItems: "none",
+  images: [],
+});
+
+const band = {
+  id: 8,
+  artistName: "The Example Band",
+  disambiguation: "",
+  foreignArtistId: BAND,
+  monitored: true,
+  monitorNewItems: "none",
+  images: [],
+};
+
+export function launchFakeLidarr() {
+  const posted = [];
+  const extra = [...[band]];
+  const albums = [];
+  for (let i = 1; i <= 10; i++) {
+    albums.push({
+      id: 20 + i,
+      mbid: mbid(i),
+      title: i <= 8 ? `Studio Album ${i}` : `Single ${i - 8}`,
+      type: i <= 8 ? "Album" : "Single",
+      date: `${2010 + i}-05-03T00:00:00Z`,
+      monitored: false,
+      lastSearchTime: null,
+    });
+  }
+  albums.push(
+    { id: 31, mbid: mbid(31), title: "Fresh Release", type: "Album", date: day(-20), owner: band },
+    { id: 32, mbid: mbid(32), title: "Coming Later", type: "EP", date: day(40), owner: band },
+    { id: 33, mbid: mbid(33), title: "First Light", type: "Album", date: day(-10), owner: band },
+  );
+  for (const a of albums) Object.assign(a, { monitored: false, lastSearchTime: null });
+  const json = (a, listed) => ({
+    id: listed ? a.id : 0,
+    title: a.title,
+    foreignAlbumId: a.mbid,
+    albumType: a.type,
+    secondaryTypes: [],
+    releaseDate: a.date,
+    monitored: a.monitored,
+    artistId: a.owner ? a.owner.id : listed ? 7 : 0,
+    artist: a.owner ?? artist(listed ? 7 : 0),
+    lastSearchTime: a.lastSearchTime,
+    statistics: { trackFileCount: 0, trackCount: 10, totalTrackCount: 10, sizeOnDisk: 0, percentOfTracks: 0 },
+    images: [],
+  });
+  const state = { forbidden: false, slowMs: 0 };
+  const answer = (method, url, body) => {
+    const u = new URL(url, "http://x");
+    const p = u.pathname.replace(/^\/api\/v1/, "");
+    const q = u.searchParams;
+    if (u.pathname.startsWith("/ws/2/")) return musicbrainz(u.pathname, q);
+    if (method === "GET" && p === "/system/status") return { version: "3.0.0" };
+    if (method === "GET" && p === "/search") {
+      return [{ artist: artist(7) }, ...albums.filter((a) => !a.owner).map((a) => ({ album: json(a, false) }))];
+    }
+    if (method === "GET" && p === "/artist") return [artist(7), ...extra];
+    if (method === "GET" && p === "/artist/lookup") {
+      return (q.get("term") ?? "").includes("Sample Quartet")
+        ? [{ artistName: "Sample Quartet", foreignArtistId: QUARTET, images: [] }]
+        : [];
+    }
+    if (method === "POST" && p === "/artist") {
+      posted.push(body);
+      extra.push({ id: 40 + posted.length, ...body });
+      return { id: 40 + posted.length };
+    }
+    if (method === "GET" && p === "/artist/7") return artist(7);
+    if (method === "GET" && p === "/album/lookup") {
+      const term = q.get("term") ?? "";
+      return albums.filter((a) => term.includes(a.mbid)).map((a) => json(a, false));
+    }
+    if (method === "GET" && p === "/calendar") return albums.map((a) => json(a, true));
+    if (method === "GET" && p === "/album") {
+      const ids = q.getAll("albumIds").map(Number);
+      const one = q.get("foreignAlbumId");
+      return albums
+        .filter((a) => (one ? a.mbid === one : ids.length ? ids.includes(a.id) : true))
+        .map((a) => json(a, true));
+    }
+    if (method === "PUT" && p === "/album/monitor") {
+      for (const a of albums) if ((body.albumIds ?? []).includes(a.id)) a.monitored = true;
+      return [];
+    }
+    if (method === "POST" && p === "/command") {
+      for (const a of albums) if ((body.albumIds ?? []).includes(a.id)) a.lastSearchTime = new Date().toISOString();
+      return { id: 1 };
+    }
+    if (method === "GET" && p === "/queue") return { page: 1, pageSize: 200, totalRecords: 0, records: [] };
+    if (method === "GET" && p === "/rootfolder") return [{ id: 1, path: "/music" }];
+    if (method === "GET" && (p === "/qualityprofile" || p === "/metadataprofile")) return [{ id: 1, name: "Standard" }];
+    return null;
+  };
+  const server = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", () => {
+      let body = {};
+      try {
+        body = raw ? JSON.parse(raw) : {};
+      } catch {}
+      if (state.forbidden) {
+        res.writeHead(403, { "content-type": "text/plain" });
+        res.end("Forbidden");
+        return;
+      }
+      const out = answer(req.method ?? "GET", req.url ?? "/", body);
+      const path = new URL(req.url ?? "/", "http://x").pathname;
+      const slow = path === "/api/v1/search" || path.endsWith("/lookup") ? state.slowMs : 0;
+      setTimeout(() => {
+        res.writeHead(out === null ? 404 : 200, { "content-type": "application/json" });
+        res.end(JSON.stringify(out ?? {}));
+      }, slow);
+    });
+  });
+  return new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address();
+      resolve({
+        url: `http://127.0.0.1:${port}`,
+        albums,
+        posted,
+        forbid: (on = true) => {
+          state.forbidden = on;
+        },
+        slowSearch: (ms) => {
+          state.slowMs = ms;
+        },
+        stop: async () => {
+          server.closeAllConnections();
+          server.close();
+        },
+      });
+    });
+  });
+}

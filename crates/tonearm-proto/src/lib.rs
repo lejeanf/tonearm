@@ -330,6 +330,12 @@ pub mod setting {
     pub const LIDARR_QUALITY_PROFILE: &str = "lidarr.quality_profile";
     /// Lidarr metadata profile id; empty = the first one.
     pub const LIDARR_METADATA_PROFILE: &str = "lidarr.metadata_profile";
+    /// Suggest similar artists from ListenBrainz (sends MusicBrainz artist ids): `on`
+    /// (default) or `off`.
+    pub const DISCOVER_SIMILAR: &str = "discover.similar";
+    /// Suggest related artists (band members, side projects, collaborations) from
+    /// MusicBrainz (sends MusicBrainz artist ids): `on` (default) or `off`.
+    pub const DISCOVER_RELATED: &str = "discover.related";
 }
 
 /// The two room outputs. The JSON names are the room controller's own.

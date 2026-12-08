@@ -347,8 +347,12 @@ version can extend.
   multicast or unspecified address is refused, and a name is refused when any of its
   addresses is. Redirects are never followed (so the key cannot leave for another host), the
   key travels only in the `X-Api-Key` header, connecting has a 5 s limit, each call a 15 s limit
-  once connected (45 s for `/search` and `/album/lookup`, where Lidarr asks MusicBrainz), and
-  an answer is capped at 16 MB. Failures are classified in `client.rs` and travel as a typed
+  once connected (45 s for `/search`, `/album/lookup` and `/artist/lookup`, where Lidarr asks
+  MusicBrainz; a new term measured 30 s on a real Lidarr), and an answer is capped at 16 MB.
+  The web server's 15 s request limit would cut those short, so `/api/lidarr/*` reads its body
+  within the 15 s and then has 100 s to answer (`LIDARR_REQUEST_TIMEOUT`, two long calls and
+  a margin). The search box says *Still searching: Lidarr is asking MusicBrainz...* after 4 s,
+  and a 408 is worded as **slow**, never shown raw. Failures are classified in `client.rs` and travel as a typed
   `Problem` (`tonearm-proto`): **unreachable** (connection refused or timed out, no route, the
   name does not resolve; carries the saved address), **slow** (connected, but no answer
   within the call's limit), **unauthorized** (`401`/`403`), **not
@@ -364,6 +368,21 @@ version can extend.
 - **Search.** `GET /api/lidarr/search?q=` is Lidarr's `/api/v1/search`: artists and albums
   with the MusicBrainz ids. Each album says whether it is new, known to Lidarr, requested
   through Tonearm, or in the library (`trackFileCount` equals `totalTrackCount`).
+- **Projects and labels** (`lidarr/explore.rs`, read through `lidarr/mb.rs`). `GET
+  /api/lidarr/projects/{artist mbid}`: the artist's MusicBrainz links that are other names or
+  groups (*is person* both ways, *member of band* and *collaboration* forward), 12 at most;
+  the UI asks for the first three artist hits, after the hits show. `GET
+  /api/lidarr/labels?q=`: one MusicBrainz label search whose Lucene query ORs `label:` and
+  `alias:` for the words typed and, for a single word of 4 to 24 characters, every split of it
+  in two (so *otherpeople* also asks for *other people*); hits are kept when their name or an
+  alias equals the search once case, spaces and punctuation are dropped, contains it, or
+  scores 90 or more, 5 at most. `GET /api/lidarr/label/{label mbid}`: the label's releases
+  (`release?label=…&inc=artist-credits`, one page of 100) counted per credited artist,
+  Various Artists and bracketed placeholders left out, 60 at most. Each artist says whether
+  it is in the library (by folded name) or in Lidarr (by MusicBrainz id). A bad id is 422;
+  MusicBrainz not answering is 502 with its own words. `[library] musicbrainz_url` (or
+  `TONEARM_MUSICBRAINZ_URL`) points all of Requests' MusicBrainz reads at a mirror, which
+  may be on the local network; the end-to-end tests point it at their fake Lidarr.
 - **Requesting an album.** The artist is added when Lidarr lacks it, with
   `addOptions.monitor = none`, no search, and the chosen root folder and profiles: nothing is
   downloaded for it. The album is then monitored (`PUT /album/monitor`), the artist is made
@@ -408,6 +427,78 @@ version can extend.
   /srv/music.". The request shows "In your library" once the index lists an album in that
   folder. A path outside the chosen root folder skips the folder match (the rescan still
   happens).
+
+### Discover (Requests)
+
+`lidarr/discover.rs`, above "In progress" on the Requests page while nothing is searched.
+`GET /api/lidarr/discover[?refresh=1]` answers with the three parts.
+
+- **New from your artists.** Lidarr's `GET /artist` and `GET /calendar?start=&end=&unmonitored=true&includeArtist=true` (a year back to a year ahead, all artists; Lidarr's `/album` would list every album and is too big)
+  are kept in memory for 6 hours (or until `?refresh=1`, or until the add job ends). On every
+  call the list is worked out from them, the library index and the followed requests: albums
+  by a Lidarr artist whose folded name is a library album artist, released in the last 365
+  days or still ahead, of type Album, EP or Single, with files for fewer than all tracks,
+  not monitored in Lidarr, not followed by Tonearm and not in the library (folded artist and
+  title; the library index carries no MusicBrainz release group). At most 60, newest first.
+  Requesting one is the ordinary `POST /api/lidarr/request`.
+- **Adding library artists.** `POST /api/lidarr/discover/add-artists` starts one background
+  job (a second start is refused while it runs) over the library's album artists that Lidarr
+  lacks ("Various Artists" and artists with only compilations are skipped). For each, one at
+  a time with a 300 ms pause, `GET /artist/lookup?term=<name>`; only a result whose
+  `artistName` equals the name case-insensitively is taken (else the name is reported as not
+  matched), and it is posted to `POST /artist` with the settings' root folder and profiles,
+  `monitored: false`, `monitorNewItems: "none"` and `addOptions {monitor: "none",
+  searchForMissingAlbums: false}`: Lidarr downloads nothing. The progress (done, added,
+  already there, not matched names) is in the `job` of the Discover answer, which the page
+  polls every 2 s while it runs. A Lidarr that stops answering ends the job with its words.
+- **You might like.** Two sources, each with its setting (Settings > Requests), both `on` by
+  default; the page shows one list of the top 12 that are in neither the library nor Lidarr,
+  each with its reasons. Seeds are up to 20 library artists that Lidarr also holds (largest
+  first), by Lidarr's `foreignArtistId`; nothing but MusicBrainz artist ids leaves the
+  machine. Each source runs in the background and its result is kept 24 hours, so the first
+  answer after a start is empty or partial.
+- **Related artists** (`discover.related`, `lidarr/related.rs`): an artist web walked on
+  MusicBrainz, `GET https://musicbrainz.org/ws/2/artist/<mbid>?inc=artist-rels&fmt=json` per
+  artist, through the fetcher the cover finder uses (`WebConfig::fetcher`, one shared
+  instance), so MusicBrainz's one request a second holds across both; a 503 or 429 is tried
+  once more after 3 s, three failures in a row end the walk, and a walk makes at most 260
+  requests (about four and a half minutes the first time; what is cached costs nothing).
+  From each seed: its members (*Member of X*), then up to 8 members' other bands (*Shares a
+  member with X (member)*); for a person, their bands (*X is a member*) and aliases (*Alias of
+  X*); sub-groups (*Offshoot of X*, *X came out of it*), collaborations and supporting
+  musicians. Other relationship types (rename, marriage, teacher...) are ignored.
+  Label-mates: the labels of the seed's releases (`release?artist=…&inc=labels`, one page of
+  100), the two it has the most releases on (two at least), each read as on the label page
+  unless MusicBrainz lists more than 1000 releases for it (a major says little), and up to 12
+  of their artists, most releases first (*On L with X*). A candidate scores, per seed linked
+  to it, its strongest path's weight (1; 0.5 for a member, a supporting musician or a
+  label-mate, so one band's line-up or one label's roster does not fill the list), plus a
+  twentieth of every path's weight, plus 0.5 for each further kind of path (a link and a
+  label); the reasons kept show each kind first. What is read from MusicBrainz (an artist's
+  links and labels, a label's artists) is kept 30 days in `musicbrainz-cache.json` (3000
+  entries of each kind at most, oldest dropped), the ranked top 200 for a day in
+  `musicbrainz-related.json`, which records the walk's version: a ranking made by an older
+  version is redone at the next visit instead of being served for the rest of its day.
+  Producers and engineers in common are not walked: they are linked to recordings and
+  releases, not artists, which would take many more requests.
+- **Similar artists** (`discover.similar`): for each seed, one `GET
+  https://labs.api.listenbrainz.org/similar-artists/json?artist_mbids=<mbid>&algorithm=…`
+  (the 1825-day session-based algorithm), at most one request per second, through the
+  guarded fetcher restricted to that host over https (a size cap of 512 KB, 20 s). Scores are
+  added up per artist; the top 60 are kept 24 hours in `listenbrainz-similar.json` in the
+  state directory. Two failures in a row stop the run (logged, nothing is shown, no error
+  banner). In the merged list a similar artist scores up to one point (its score against the
+  best one's) and says *Similar to X, Y*; an artist found by both sources adds both scores,
+  0.5 more, and both reasons.
+- **Album covers.** `GET /api/lidarr/cover/{release-group id}` looks up the address Lidarr
+  gives the album (`images`, `coverType: cover`, `remoteUrl`; an `http` address is upgraded to
+  `https`) and fetches it through a fetcher restricted to `coverartarchive.org`,
+  `archive.org` (and its sub-domains, where the Cover Art Archive redirects), `assets.fanart.tv`,
+  `imagecache.lidarr.audio` and `images.lidarr.audio`, checked on every redirect, https only, at most 2 MB, PNG,
+  JPEG or WebP by content. It is kept in `lidarr-covers/` in the state directory (the folder
+  is trimmed to 40 MB, oldest first) and served with a long cache header; a failure is
+  remembered for 15 minutes. The interface shows a 40 px picture only for rows whose album
+  has one, and only once it has loaded.
 
 ## Deployment
 
@@ -485,7 +576,7 @@ The budgets are enforced in CI (`make budgets`): headless Chromium with a 4x CPU
 and a 20 Mbit/s, 20 ms network, on a generated library of 3,000 albums and 40,000 tracks.
 The WASM size budget is a measured baseline plus 15 percent (brotli). The design preview
 builds every screen into one bundle (about 337 KB), so `e2e/budgets.json` holds a
-temporary limit next to the 121.5 KB target: 563 KB since the Lidarr requests landed
+temporary limit next to the 121.5 KB target: 583.9 KB since Requests Discover landed (563 KB before it, since the Lidarr requests landed)
 (546.3 KB measured plus 3 percent; `e2e/budgets.json` keeps the history). It is temporary
 until the M3 lazy split: rarely used screens (the cover finder and the automations editor
 among them) move into lazy chunks, and the target comes back. Trunk cannot build those
@@ -512,7 +603,8 @@ Summary; the policy is in [SECURITY.md](../SECURITY.md).
   be JPEG, PNG or WebP both by content type and by their first bytes; the file name is never
   used.
 - **Outbound requests:** only to the services the features need (radio directory, cover
-  sources, Lidarr, cuemix-web, Shelly devices on the local network only, see Automations).
+  sources, Lidarr, cuemix-web, Shelly devices on the local network only, see Automations;
+  Discover's suggestions: MusicBrainz and ListenBrainz, see Requests).
   Pasted URLs pass an SSRF guard (http(s), no local
   addresses unless allowlisted, redirects checked at each hop) before anything uses them.
   Cover sources and pasted cover addresses go through the same client (`net/`, see Cover
