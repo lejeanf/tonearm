@@ -1,0 +1,471 @@
+//! The Duplicates page (Music › Duplicates): songs with more than one copy, the copies
+//! compared side by side, the flagged copies and those set aside.
+
+use std::time::Duration;
+
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use serde_json::{Value, json};
+use tonearm_proto::Command;
+use tonearm_proto::duplicates::{DupDone, DupGroup, DupList, DupOverview, fmt_bytes};
+use tonearm_proto::library::LibItem;
+
+use super::seek::Wave;
+use crate::http;
+use crate::live::fmt_ms;
+use crate::ui::{Ic, Sheet, store};
+use crate::ws::Conn;
+
+const PAGE: usize = 100;
+const POLL: Duration = Duration::from_millis(1500);
+
+fn bump(s: RwSignal<u32>) {
+    s.try_update(|t| *t = t.wrapping_add(1));
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// The folder of a path, for a row's second line.
+fn folder(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(d, _)| d)
+}
+
+#[derive(Clone)]
+struct Ask {
+    text: String,
+    button: &'static str,
+    url: &'static str,
+    body: Option<Value>,
+}
+
+/// Sends a write and says what failed; `then` runs after it.
+fn send(url: &'static str, body: Option<Value>, then: impl FnOnce() + 'static) {
+    let st = store();
+    spawn_local(async move {
+        let r = match &body {
+            Some(b) => http::post(url, b).await,
+            None => http::post_empty(url).await,
+        };
+        match r {
+            Ok(text) => {
+                if let Ok(d) = serde_json::from_str::<DupDone>(&text)
+                    && let Some(first) = d.failed.first()
+                {
+                    st.flash(&format!(
+                        "{} not done: {first}",
+                        plural(d.failed.len(), "file", "files")
+                    ));
+                }
+            }
+            Err(e) => st.flash(&e.text),
+        }
+        then();
+    });
+}
+
+#[component]
+pub fn Duplicates() -> impl IntoView {
+    let tab = RwSignal::new(0usize);
+    let rev = RwSignal::new(0u32);
+    let data = RwSignal::new(None::<Result<DupOverview, String>>);
+    let ask = RwSignal::new(None::<Ask>);
+    let sel = RwSignal::new(None::<DupGroup>);
+    Effect::new(move |_| {
+        rev.get();
+        spawn_local(async move {
+            let r = http::get::<DupOverview>("/api/duplicates")
+                .await
+                .map_err(|e| e.text);
+            let again = matches!(&r, Ok(o) if o.checking || !o.ready);
+            if data.try_set(Some(r)).is_some() && again {
+                set_timeout(move || bump(rev), POLL);
+            }
+        });
+    });
+    let writable = Signal::derive(move || data.with(|d| matches!(d, Some(Ok(o)) if o.writable)));
+    let seg = move |i: usize, text: &'static str| {
+        view! {
+            <button type="button" aria-pressed=move || (tab.get() == i).to_string() on:click=move |_| tab.set(i)>
+                {text}
+            </button>
+        }
+    };
+    view! {
+        <div class="seg" role="group" aria-label="Show" style:--n="3" style:--i=move || tab.get().to_string()>
+            {seg(0, "To review")}
+            {seg(1, "Flagged")}
+            {seg(2, "Set aside")}
+        </div>
+        {move || {
+            data.with(|d| match d {
+                Some(Ok(o)) if !o.writable => Some(view! { <p class="muted">{o.why.clone()}</p> }.into_any()),
+                Some(Ok(_)) => {
+                    Some(
+                        view! {
+                            <p class="muted">
+                                "Flagged copies are hidden from the library. Exact copies are moved to a hidden folder and can be put back. Nothing is deleted until you empty it."
+                            </p>
+                        }
+                            .into_any(),
+                    )
+                }
+                _ => None,
+            })
+        }}
+        {move || match tab.get() {
+            0 => view! { <Review data=data ask=ask sel=sel writable=writable/> }.into_any(),
+            1 => view! { <Listed url="/api/duplicates/flagged" rev=rev ask=ask writable=writable/> }.into_any(),
+            _ => view! { <Listed url="/api/duplicates/aside" rev=rev ask=ask writable=writable/> }.into_any(),
+        }}
+        <Compare sel=sel rev=rev writable=writable/>
+        <Confirm ask=ask rev=rev/>
+    }
+}
+
+#[component]
+fn Review(
+    data: RwSignal<Option<Result<DupOverview, String>>>,
+    ask: RwSignal<Option<Ask>>,
+    sel: RwSignal<Option<DupGroup>>,
+    writable: Signal<bool>,
+) -> impl IntoView {
+    let shown = RwSignal::new(PAGE);
+    move || match data.get() {
+        None => view! { <p class="muted" role="status">"Looking for duplicates…"</p> }.into_any(),
+        Some(Err(e)) => view! { <p class="err-msg" role="alert">{e}</p> }.into_any(),
+        Some(Ok(o)) if !o.ready => {
+            view! { <p class="muted" role="status">"Reading the library…"</p> }.into_any()
+        }
+        Some(Ok(o)) => {
+            let more = o.groups.len().saturating_sub(shown.get());
+            let spares = o.spares;
+            let set_aside = Ask {
+                text: format!(
+                    "Move {} ({}) to the hidden .tonearm-removed folder? They leave the library; Set aside lets you put them back, or delete them for good.",
+                    plural(spares as usize, "exact copy", "exact copies"),
+                    fmt_bytes(o.spare_bytes),
+                ),
+                button: "Set aside",
+                url: "/api/duplicates/set-aside",
+                body: None,
+            };
+            view! {
+                <h2 class="big-h">{plural(o.groups.len(), "song with copies", "songs with copies")}</h2>
+                {o
+                    .checking
+                    .then(|| {
+                        view! { <p role="status">{format!("Comparing the audio: {} of {} files", o.done, o.total)}</p> }
+                    })}
+                {(spares > 0)
+                    .then(|| {
+                        view! {
+                            <button
+                                class="btn"
+                                type="button"
+                                disabled=move || !writable.get()
+                                on:click=move |_| ask.set(Some(set_aside.clone()))
+                            >
+                                {format!("Set aside {} ({})", plural(spares as usize, "exact copy", "exact copies"), fmt_bytes(o.spare_bytes))}
+                            </button>
+                        }
+                    })}
+                {o.groups.is_empty().then(|| view! { <p class="muted">"No duplicates found."</p> })}
+                <ul class="list tidy">
+                    {o
+                        .groups
+                        .into_iter()
+                        .take(shown.get())
+                        .map(|g| {
+                            let open = g.copies.iter().filter(|c| !c.flagged).count();
+                            let what = format!(
+                                "{} \u{b7} {}",
+                                plural(open, "copy", "copies"),
+                                g.reasons.first().cloned().unwrap_or_default(),
+                            );
+                            let val = if g.all_same() { "exact copies" } else { "compare" };
+                            view! {
+                                <li>
+                                    <button class="row" type="button" on:click=move |_| sel.set(Some(g.clone()))>
+                                        <span class="rt">
+                                            {g.title.clone()}
+                                            {(!g.artist.is_empty())
+                                                .then(|| view! { <span class="muted">" \u{b7} " {g.artist.clone()}</span> })}
+                                            <small>{what}</small>
+                                        </span>
+                                        <span class="val">{val}</span>
+                                    </button>
+                                </li>
+                            }
+                        })
+                        .collect_view()}
+                </ul>
+                {(more > 0)
+                    .then(|| {
+                        view! {
+                            <button class="btn ghost" type="button" on:click=move |_| shown.update(|n| *n += PAGE)>
+                                {format!("Show more ({more})")}
+                            </button>
+                        }
+                    })}
+            }
+                .into_any()
+        }
+    }
+}
+
+/// One group's copies, side by side: the copy to keep, the others flagged.
+#[component]
+fn Compare(
+    sel: RwSignal<Option<DupGroup>>,
+    rev: RwSignal<u32>,
+    writable: Signal<bool>,
+) -> impl IntoView {
+    let conn = expect_context::<Conn>();
+    let open = RwSignal::new(false);
+    let keep = RwSignal::new(0usize);
+    Effect::new(move |_| {
+        let g = sel.get();
+        if let Some(g) = &g {
+            keep.set(g.keep);
+        }
+        open.set(g.is_some());
+    });
+    Effect::new(move |_| {
+        if !open.get() && sel.with_untracked(Option::is_some) {
+            sel.set(None);
+        }
+    });
+    let done = move || {
+        sel.set(None);
+        bump(rev);
+    };
+    view! {
+        <Sheet open=open title="Compare copies">
+            {move || {
+                sel.get()
+                    .map(|g| {
+                        let copies: Vec<(usize, tonearm_proto::duplicates::DupCopy)> = g
+                            .copies
+                            .iter()
+                            .cloned()
+                            .enumerate()
+                            .filter(|(_, c)| !c.flagged)
+                            .collect();
+                        let paths: Vec<String> = copies.iter().map(|(_, c)| c.path.clone()).collect();
+                        let id = g.id.clone();
+                        view! {
+                            <p class="rt">{format!("{} \u{b7} {}", g.title, g.artist)}</p>
+                            <p class="muted">{g.reasons.join(" \u{b7} ")}</p>
+                            <p class="muted">{g.keep_why.clone()}</p>
+                            <ul class="list dup">
+                                {copies
+                                    .into_iter()
+                                    .map(|(i, c)| {
+                                        let uri = c.path.clone();
+                                        let play = move |_| {
+                                            conn.command(
+                                                Command::LibraryPlay {
+                                                    item: LibItem::Track { uri: uri.clone() },
+                                                    shuffle: false,
+                                                    from: None,
+                                                },
+                                                None,
+                                            );
+                                        };
+                                        let mut facts = vec![c.format.clone(), fmt_ms(c.ms)];
+                                        if c.bytes > 0 {
+                                            facts.push(fmt_bytes(c.bytes));
+                                        }
+                                        if c.same > 0 {
+                                            facts.push("same audio".to_owned());
+                                        }
+                                        view! {
+                                            <li class="copy">
+                                                <label class="pick">
+                                                    <input
+                                                        type="radio"
+                                                        name="keep"
+                                                        prop:checked=move || keep.get() == i
+                                                        on:change=move |_| keep.set(i)
+                                                    />
+                                                    <span class="rt">
+                                                        {c.album.clone()}
+                                                        <small>{facts.join(" \u{b7} ")}</small>
+                                                        <small class="muted path">{folder(&c.path).to_owned()}</small>
+                                                    </span>
+                                                </label>
+                                                <button class="btn ghost sm" type="button" aria-label=format!("Play the copy in {}", c.album) on:click=play>
+                                                    <Ic n="play"/>
+                                                </button>
+                                                <Wave uri=c.path.clone()/>
+                                            </li>
+                                        }
+                                    })
+                                    .collect_view()}
+                            </ul>
+                            <p class="muted">"Play plays the copy now in the room. The copy you keep stays; the others are flagged and hidden from the library."</p>
+                            <div class="btns">
+                                <button
+                                    class="btn ghost"
+                                    type="button"
+                                    disabled=move || !writable.get()
+                                    on:click=move |_| send("/api/duplicates/dismiss", Some(json!({ "id": id.clone() })), done)
+                                >
+                                    "Not duplicates"
+                                </button>
+                                <button
+                                    class="btn"
+                                    type="button"
+                                    disabled=move || !writable.get()
+                                    on:click=move |_| {
+                                        let kept = g.copies.get(keep.get_untracked()).map(|c| c.path.clone());
+                                        let others: Vec<String> = paths
+                                            .iter()
+                                            .filter(|p| Some(*p) != kept.as_ref())
+                                            .cloned()
+                                            .collect();
+                                        send("/api/duplicates/flag", Some(json!({ "paths": others })), done);
+                                    }
+                                >
+                                    "Keep this one, flag the others"
+                                </button>
+                            </div>
+                        }
+                    })
+            }}
+        </Sheet>
+    }
+}
+
+/// The flagged copies (Unflag) or those set aside (Put back, Delete for good).
+#[component]
+fn Listed(
+    url: &'static str,
+    rev: RwSignal<u32>,
+    ask: RwSignal<Option<Ask>>,
+    writable: Signal<bool>,
+) -> impl IntoView {
+    let aside = url.ends_with("aside");
+    let list = RwSignal::new(None::<Result<DupList, String>>);
+    Effect::new(move |_| {
+        rev.get();
+        spawn_local(async move {
+            let r = http::get::<DupList>(url).await.map_err(|e| e.text);
+            list.try_set(Some(r));
+        });
+    });
+    let (verb, action) = if aside {
+        ("Put back", "/api/duplicates/put-back")
+    } else {
+        ("Unflag", "/api/duplicates/unflag")
+    };
+    move || match list.get() {
+        None => view! { <p class="muted" role="status">"Loading…"</p> }.into_any(),
+        Some(Err(e)) => view! { <p class="err-msg" role="alert">{e}</p> }.into_any(),
+        Some(Ok(l)) if l.items.is_empty() => {
+            let words = if aside {
+                "Nothing is set aside."
+            } else {
+                "No copy is flagged."
+            };
+            view! { <p class="muted">{words}</p> }.into_any()
+        }
+        Some(Ok(l)) => {
+            let n = l.items.len();
+            let empty = Ask {
+                text: format!(
+                    "Delete {} ({}) for good? This cannot be undone.",
+                    plural(n, "file set aside", "files set aside"),
+                    fmt_bytes(l.bytes),
+                ),
+                button: "Delete for good",
+                url: "/api/duplicates/empty",
+                body: None,
+            };
+            view! {
+                <h2 class="big-h">{format!("{} \u{b7} {}", plural(n, "copy", "copies"), fmt_bytes(l.bytes))}</h2>
+                {aside
+                    .then(|| {
+                        view! {
+                            <button
+                                class="btn"
+                                type="button"
+                                disabled=move || !writable.get()
+                                on:click=move |_| ask.set(Some(empty.clone()))
+                            >
+                                "Delete for good"
+                            </button>
+                        }
+                    })}
+                <ul class="list tidy">
+                    {l
+                        .items
+                        .into_iter()
+                        .map(|i| {
+                            let path = i.path.clone();
+                            view! {
+                                <li class="path split">
+                                    <span class="rt">
+                                        {i.title.clone()}
+                                        {(!i.artist.is_empty())
+                                            .then(|| view! { <span class="muted">" \u{b7} " {i.artist.clone()}</span> })}
+                                        <small class="muted">{i.path.clone()}</small>
+                                    </span>
+                                    <button
+                                        class="btn ghost sm"
+                                        type="button"
+                                        disabled=move || !writable.get()
+                                        on:click=move |_| {
+                                            send(action, Some(json!({ "paths": [path.clone()] })), move || bump(rev));
+                                        }
+                                    >
+                                        {verb}
+                                    </button>
+                                </li>
+                            }
+                        })
+                        .collect_view()}
+                </ul>
+            }
+                .into_any()
+        }
+    }
+}
+
+#[component]
+fn Confirm(ask: RwSignal<Option<Ask>>, rev: RwSignal<u32>) -> impl IntoView {
+    let open = RwSignal::new(false);
+    Effect::new(move |_| open.set(ask.with(Option::is_some)));
+    Effect::new(move |_| {
+        if !open.get() && ask.with_untracked(Option::is_some) {
+            ask.set(None);
+        }
+    });
+    let go = move || {
+        let Some(a) = ask.get_untracked() else { return };
+        ask.set(None);
+        send(a.url, a.body, move || bump(rev));
+    };
+    view! {
+        <Sheet open=open title="Please confirm">
+            {move || {
+                ask.get()
+                    .map(|a| {
+                        view! {
+                            <p>{a.text}</p>
+                            <div class="btns">
+                                <button class="btn ghost" type="button" on:click=move |_| ask.set(None)>
+                                    "Cancel"
+                                </button>
+                                <button class="btn" type="button" on:click=move |_| go()>
+                                    {a.button}
+                                </button>
+                            </div>
+                        }
+                    })
+            }}
+        </Sheet>
+    }
+}

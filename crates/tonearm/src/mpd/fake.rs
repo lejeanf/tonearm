@@ -195,6 +195,35 @@ pub fn demo_library() -> Vec<FakeSong> {
 /// A generated library of `albums` albums and `tracks` tracks, for the scale tests (3,000 and
 /// 40,000 in the budgets). Names are made up from word lists; every 25th album has a folder
 /// picture, the rest have none (so the cover pass stays cheap).
+/// [`demo_library`] with duplicates: a second copy of one song in a downloads folder (the
+/// same file, for the duplicate finder), and a remastered MP3 of another on a compilation.
+pub fn duplicate_library() -> Vec<FakeSong> {
+    let mut out = demo_library();
+    out.push(
+        FakeSong::new(
+            "Downloads/The Example Band/First Light/01 Opening.flac",
+            "Opening",
+            "The Example Band",
+            "First Light",
+            200,
+        )
+        .track(1)
+        .date("2001"),
+    );
+    out.push(
+        FakeSong::new(
+            "The Example Band/Best Of/03 Paper Moon.mp3",
+            "Paper Moon (Remastered 2011)",
+            "The Example Band",
+            "Best Of",
+            235,
+        )
+        .track(3)
+        .date("2011"),
+    );
+    out
+}
+
 pub fn generated_library(albums: usize, tracks: usize) -> Vec<FakeSong> {
     const A: [&str; 16] = [
         "Amber", "Blue", "Cedar", "Distant", "Ember", "Fable", "Glass", "Hollow", "Ivory",

@@ -146,6 +146,7 @@ pub enum Route {
     RequestLabel(&'static str),
     Covers,
     Tidy,
+    Duplicates,
     Settings,
     Section(Section),
     Device(u32),
@@ -182,6 +183,7 @@ impl Route {
             }
             ["music", "covers"] => Route::Covers,
             ["music", "tags"] => Route::Tidy,
+            ["music", "duplicates"] => Route::Duplicates,
             ["settings"] => Route::Settings,
             ["settings", "devices", n] => id(n).map_or(Route::Settings, Route::Device),
             ["settings", "automations", n] => id(n).map_or(Route::Settings, Route::Automation),
@@ -209,6 +211,7 @@ impl Route {
             Route::RequestLabel(n) => format!("#/music/requests/label/{n}"),
             Route::Covers => "#/music/covers".into(),
             Route::Tidy => "#/music/tags".into(),
+            Route::Duplicates => "#/music/duplicates".into(),
             Route::Settings => "#/settings".into(),
             Route::Section(s) => format!("#/settings/{}", s.slug()),
             Route::Device(n) => format!("#/settings/devices/{n}"),
@@ -229,9 +232,12 @@ impl Route {
     /// Where Back goes when there is no in-app history (a deep link or a reload).
     pub fn parent(self) -> Option<Route> {
         match self {
-            Route::Artist(_) | Route::Album(_) | Route::Covers | Route::Tidy | Route::Queue => {
-                Some(Route::Artists)
-            }
+            Route::Artist(_)
+            | Route::Album(_)
+            | Route::Covers
+            | Route::Tidy
+            | Route::Duplicates
+            | Route::Queue => Some(Route::Artists),
             Route::Playlist(_) => Some(Route::Playlists),
             Route::RequestArtist(_) | Route::RequestLabel(_) => Some(Route::Requests),
             Route::Section(_) => Some(Route::Settings),
@@ -253,6 +259,7 @@ impl Route {
             Route::Queue => "Queue",
             Route::Covers => "Covers",
             Route::Tidy => "Tags & names",
+            Route::Duplicates => "Duplicates",
             Route::RequestArtist(_) => "Choose albums",
             Route::RequestLabel(_) => "Label",
             Route::Settings => "Settings",
@@ -265,7 +272,11 @@ impl Route {
     /// Name of the page Back leads to, for the button text.
     pub fn parent_label(self) -> &'static str {
         match self {
-            Route::Artist(_) | Route::Album(_) | Route::Covers | Route::Tidy => "Artists",
+            Route::Artist(_)
+            | Route::Album(_)
+            | Route::Covers
+            | Route::Tidy
+            | Route::Duplicates => "Artists",
             Route::Queue => "Music",
             Route::RequestArtist(_) | Route::RequestLabel(_) => "Requests",
             Route::Playlist(_) => "Playlists",
@@ -315,6 +326,7 @@ mod tests {
             Route::RequestLabel(MBID),
             Route::Covers,
             Route::Tidy,
+            Route::Duplicates,
             Route::Settings,
             Route::Device(4),
             Route::Automation(9),

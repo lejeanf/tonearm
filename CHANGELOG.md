@@ -8,6 +8,13 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Added
+- **Duplicates** (Music > Artists): lists the songs you have more than once and compares the
+  copies (format, size, folder, waveform, play in the room). Keep one and flag the others to
+  hide them from the library. Copies with exactly the same audio can be moved together to a
+  hidden folder, then put back or deleted for good, each after a confirmation. A read-only
+  library is only previewed.
+
 ## [0.1.6] - 2026-12-08
 
 ### Added
