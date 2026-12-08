@@ -33,6 +33,23 @@ means nothing has been released yet.
 - The installer can stream instead of playing on a sound card: `MPD_HTTPD_PORT` in
   `deploy/proxmox.env` makes MPD send what it plays as MP3 320k over HTTP. Also new:
   `MUSIC_READONLY` (a read-only music share), `HWADDR` and `TAGS`, and `--env FILE`.
+- Artist pictures: every artist gets a round picture on the artist list and a large one on
+  the artist page. A photo is looked up in the background, on the server only (Lidarr's
+  picture first when Lidarr holds the artist, then Deezer, found by MusicBrainz id when the
+  tags have one or by exact name, namesakes told apart by their albums; fanart.tv too when a
+  key is set), re-encoded and cached with the album thumbnails (misses retried after 30
+  days). Otherwise the artist's newest album cover is used. Namesakes Tonearm cannot tell
+  apart are shown side by side under Covers › Artists for you to choose.
+  "Use album cover instead" and "Find photo again" fix a wrong photo. Settings > Cover sources
+  has "Artist photos from the internet", on by default; off sends no artist names anywhere
+  (**Turn on artist photos** under Covers › Artists switches it back on).
+- Covers › Albums is a compact list instead of a grid: **Ready to fix** shows the cover found
+  for each album with its size and source, with **Fix** per row and **Fix all**; **Needs you**
+  holds the albums with several different covers (choose side by side) or none found. The
+  same artwork found at two sources is offered once. A read-only music folder is reported
+  as such, once, instead of a failure per album.
+- The library index keeps MusicBrainz artist ids (the saved index is rebuilt once after the
+  update).
 
 ### Fixed
 - A **Requests** search for something Lidarr had not looked up before (which can take half a
@@ -49,6 +66,8 @@ means nothing has been released yet.
   nothing usable, or only a tiny icon, the icon the station's homepage lists
   (`apple-touch-icon`, `icon`, `og:image`) is used. Before, such stations showed only their
   initials on a fresh install.
+- The full player and the queue's Now playing showed the album's initials instead of its
+  cover (the bottom bar already showed it).
 
 ### Changed
 - Buttons that are links (such as **Open in Lidarr**) are no longer underlined.

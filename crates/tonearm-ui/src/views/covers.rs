@@ -1,5 +1,7 @@
-//! The cover finder: albums without a good cover, the finder sheet (search, pasted address,
-//! upload with crop, Wanted / No cover) and the bulk job.
+//! Music › Covers: the albums without a good cover in two sections (**Ready to fix**, one tap
+//! each or **Fix all**; **Needs you**, covers to choose from or nothing found), the search
+//! over every album, the chooser, and the finder sheet (search, pasted address, upload with
+//! crop, Wanted / No cover). The Artists tab is [`super::artist_pictures`].
 //!
 //! Everything goes through the server (`/api/covers…`): it searches the sources, downloads,
 //! checks and resizes every picture, and writes `cover.jpg`. This page only ever shows
@@ -9,9 +11,9 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde::Deserialize;
 use tonearm_proto::covers::{
-    BulkRequest, Candidate, CoverAlbum, CoverOverview, CoverSearch, CoverState as State,
+    BulkJob, BulkRequest, Candidate, CoverAlbum, CoverOverview, CoverSearch, CoverState as State,
     KEYED_SOURCES, KeysRequest, KeysStatus, Mark, MarkRequest, SaveRequest, SaveResult,
-    SearchRequest, UrlRequest,
+    SearchRequest, Suggestion, UrlRequest,
 };
 use wasm_bindgen::{JsCast, closure::Closure};
 use web_sys::{File, FileReader, HtmlInputElement};
@@ -20,13 +22,6 @@ use crate::http;
 use crate::preview::CoverState;
 use crate::ui::{CoverArt, Ic, Sheet, Toggle, store};
 use crate::ws::Conn;
-
-const FILTERS: [(State, &str); 4] = [
-    (State::Missing, "Missing"),
-    (State::LowRes, "Low-res"),
-    (State::Wanted, "Wanted"),
-    (State::NoCover, "No cover exists"),
-];
 
 /// The look of a cover tile for a server state.
 fn look(s: State) -> CoverState {
@@ -48,7 +43,9 @@ fn album_url(id: &str) -> String {
 }
 
 /// A sheet open while `sel` holds something; closing it clears `sel`.
-fn sheet_for<T: Clone + Send + Sync + 'static>(sel: RwSignal<Option<T>>) -> RwSignal<bool> {
+pub(super) fn sheet_for<T: Clone + Send + Sync + 'static>(
+    sel: RwSignal<Option<T>>,
+) -> RwSignal<bool> {
     let open = RwSignal::new(false);
     // Both directions only write on a real change: `set` always notifies, and two effects
     // that keep re-notifying each other would never stop.
@@ -66,11 +63,96 @@ fn sheet_for<T: Clone + Send + Sync + 'static>(sel: RwSignal<Option<T>>) -> RwSi
     open
 }
 
+/// Rows a section shows before **Show all**.
+const FIRST_ROWS: usize = 100;
+
+fn pressed(on: bool) -> &'static str {
+    if on { "true" } else { "false" }
+}
+
+/// Music › Covers: the albums without a good cover, and the artists without a photo.
 #[component]
 pub fn Covers() -> impl IntoView {
+    let tab = RwSignal::new(0usize);
+    view! {
+        <nav class="seg" aria-label="Pictures" style:--n="2" style:--i=move || tab.get().to_string()>
+            <button type="button" aria-pressed=move || pressed(tab.get() == 0) on:click=move |_| tab.set(0)>
+                "Albums"
+            </button>
+            <button type="button" aria-pressed=move || pressed(tab.get() == 1) on:click=move |_| tab.set(1)>
+                "Artists"
+            </button>
+        </nav>
+        {move || {
+            if tab.get() == 0 {
+                view! { <AlbumCovers/> }.into_any()
+            } else {
+                view! { <super::artist_pictures::ArtistPictures/> }.into_any()
+            }
+        }}
+    }
+}
+
+/// The albums sorted by what they need.
+#[derive(Clone, Default, PartialEq)]
+struct Lists {
+    /// One cover found: one tap writes it.
+    ready: Vec<Suggestion>,
+    /// Covers that look different were found: the user chooses.
+    choose: Vec<Suggestion>,
+    /// Nothing found (the weekly re-check keeps looking).
+    wanted: Vec<CoverAlbum>,
+    /// Not looked for yet.
+    unsearched: Vec<CoverAlbum>,
+    no_cover: Vec<CoverAlbum>,
+}
+
+fn lists(albums: Vec<CoverAlbum>, suggestions: &[Suggestion]) -> Lists {
+    let mut l = Lists::default();
+    for s in suggestions {
+        if s.others.is_empty() {
+            l.ready.push(s.clone());
+        } else {
+            l.choose.push(s.clone());
+        }
+    }
+    l.ready.sort_by_key(|s| !s.candidate.by_id);
+    for a in albums {
+        if suggestions.iter().any(|s| s.album.id == a.id) {
+            continue;
+        }
+        match a.state {
+            State::Wanted => l.wanted.push(a),
+            State::NoCover => l.no_cover.push(a),
+            State::Missing | State::LowRes => l.unsearched.push(a),
+            State::Ok => {}
+        }
+    }
+    l
+}
+
+/// "missing", "200 px": what is wrong with the album's cover now.
+fn status(a: &CoverAlbum) -> String {
+    match (a.state, a.px) {
+        (State::LowRes, Some(px)) => format!("{px} px"),
+        (State::LowRes, None) => "low-res".into(),
+        (State::NoCover, _) => "no cover exists".into(),
+        _ => "missing".into(),
+    }
+}
+
+/// "1200 px · iTunes", "1200 px · Cover Art Archive · by ID".
+fn found(c: &Candidate) -> String {
+    let by_id = if c.by_id { " · by ID" } else { "" };
+    format!("{} px · {}{by_id}", c.width.min(c.height), c.source)
+}
+
+#[component]
+fn AlbumCovers() -> impl IntoView {
     let conn = expect_context::<Conn>();
-    let filter = RwSignal::new(State::Missing);
+    let st = store();
     let sel = RwSignal::new(None::<CoverAlbum>);
+    let choosing = RwSignal::new(None::<Suggestion>);
     let overview = RwSignal::new(None::<Result<CoverOverview, String>>);
     // The list again whenever the server says it changed (a cover written, a mark, a rescan).
     let changed = Memo::new(move |_| conn.covers.with(|c| (c.counts, c.revision)));
@@ -89,88 +171,258 @@ pub fn Covers() -> impl IntoView {
             }
         });
     });
-    let count = move |s: State| {
-        conn.covers.with(|c| match s {
-            State::Missing => c.counts.missing,
-            State::LowRes => c.counts.low_res,
-            State::Wanted => c.counts.wanted,
-            State::NoCover => c.counts.no_cover,
-            State::Ok => 0,
+    let bulk = Memo::new(move |_| conn.covers.with(|c| c.bulk.clone()));
+    let all = Memo::new(move |_| {
+        let albums = overview.with(|o| match o {
+            Some(Ok(o)) if o.ready => o.albums.clone(),
+            _ => Vec::new(),
+        });
+        bulk.with(|b| lists(albums, &b.suggestions))
+    });
+    let send = move |req: BulkRequest| {
+        spawn_local(async move {
+            if let Err(e) = http::post("/api/covers/bulk", &req).await {
+                st.flash(&e.text);
+            }
+        });
+    };
+    let writing = move || bulk.with(|b| b.writing > 0);
+    let (all_ready, all_need) = (RwSignal::new(false), RwSignal::new(false));
+    let headline = move || {
+        conn.covers.with(|c| {
+            let n = c.counts;
+            let wanted = if n.wanted > 0 {
+                format!(" ({} wanted)", n.wanted)
+            } else {
+                String::new()
+            };
+            format!(
+                "{} without a cover{wanted} · {} low-res",
+                n.missing + n.wanted,
+                n.low_res
+            )
         })
     };
     view! {
-        <section aria-labelledby="h-cov">
-            <h2 id="h-cov" class="big-h">
-                {move || count(State::Missing)} " missing · " {move || count(State::LowRes)} " low-res · "
-                {move || count(State::Wanted)} " wanted"
-            </h2>
-            <p class="muted">"Tap an album to find a cover for it. Covers are written as cover.jpg in the album folder."</p>
-            <div class="chips" role="group" aria-label="Filter albums">
-                {FILTERS
-                    .into_iter()
-                    .map(|(s, name)| {
-                        view! {
-                            <button
-                                class="chip"
-                                type="button"
-                                aria-pressed=move || if filter.get() == s { "true" } else { "false" }
-                                on:click=move |_| filter.set(s)
-                            >
-                                {name} " · " {move || count(s)}
-                            </button>
-                        }
-                    })
-                    .collect_view()}
-            </div>
-        </section>
-        <Bulk/>
+        <h2 class="big-h" id="h-cov">{headline}</h2>
+        <p class="muted">"Covers are written as cover.jpg in the album folder."</p>
         {move || match overview.get() {
-            None => view! { <p class="muted" role="status">"Loading…"</p> }.into_any(),
-            Some(Err(e)) => view! { <p class="err-msg" role="alert">{e}</p> }.into_any(),
+            None => Some(view! { <p class="muted" role="status">"Loading…"</p> }.into_any()),
+            Some(Err(e)) => Some(view! { <p class="err-msg" role="alert">{e}</p> }.into_any()),
             Some(Ok(o)) if !o.ready => {
-                view! { <p class="muted" role="status">"Reading the music folder…"</p> }.into_any()
+                Some(view! { <p class="muted" role="status">"Reading the music folder…"</p> }.into_any())
             }
-            Some(Ok(o)) => {
-                let f = filter.get();
-                let list: Vec<CoverAlbum> = o.albums.into_iter().filter(|a| a.state == f).collect();
-                if list.is_empty() {
-                    return view! { <p class="muted">"No albums here."</p> }.into_any();
-                }
-                view! {
-                    <ul class="grid">
-                        {list
-                            .into_iter()
-                            .map(|a| {
-                                let (title, artist, state) = (a.title.clone(), a.artist.clone(), a.state);
-                                let px = a.px.map(|p| format!(" · {p} px"));
-                                view! {
-                                    <li class="tilebox">
-                                        <button
-                                            class="tile cover-tile"
-                                            type="button"
-                                            on:click=move |_| sel.set(Some(a.clone()))
-                                        >
-                                            <CoverArt title=title.clone() state=look(state) badge=true/>
-                                            <span class="tt">{title.clone()}</span>
-                                            <span class="muted">{artist.clone()} {px}</span>
-                                        </button>
-                                    </li>
-                                }
-                            })
-                            .collect_view()}
-                    </ul>
-                }
-                    .into_any()
+            Some(Ok(_)) => None,
+        }}
+        <FindCovers bulk unsearched=Signal::derive(move || all.with(|l| l.unsearched.len()))/>
+        {move || {
+            let (writing_n, failed) = bulk.with(|b| (b.writing, b.failed.clone()));
+            view! {
+                {(writing_n > 0)
+                    .then(|| {
+                        view! {
+                            <p class="muted" role="status">
+                                {format!("Writing the covers: {writing_n} left…")}
+                            </p>
+                        }
+                    })}
+                {(!failed.is_empty())
+                    .then(|| {
+                        view! {
+                            <div class="err-msg" role="alert">
+                                <p>"Not written (still in the list):"</p>
+                                <ul>{failed.into_iter().map(|f| view! { <li>{f}</li> }).collect_view()}</ul>
+                            </div>
+                        }
+                    })}
             }
         }}
+        {move || {
+            let ready = all.with(|l| l.ready.clone());
+            (!ready.is_empty())
+                .then(|| {
+                    let ids: Vec<String> = ready.iter().map(|s| s.album.id.clone()).collect();
+                    let n = ids.len();
+                    let rows = ready
+                        .into_iter()
+                        .take(cut(all_ready))
+                        .map(|s| {
+                            let (id, name) = (s.album.id.clone(), s.album.title.clone());
+                            let a = s.album.clone();
+                            view! {
+                                <li class="row cov">
+                                    <CoverArt title=name.clone() state=look(s.album.state) small=true/>
+                                    <span class="rt">
+                                        {name.clone()}
+                                        <small>{s.album.artist.clone()} " · " {status(&s.album)}</small>
+                                    </span>
+                                    <span class="sugg" title=found(&s.candidate)>
+                                        <CoverArt title=name.clone() state=CoverState::Ok small=true fill=true logo=thumb(&s.candidate)/>
+                                        <small>{found(&s.candidate)}</small>
+                                    </span>
+                                    <button
+                                        class="btn sm"
+                                        type="button"
+                                        disabled=writing
+                                        aria-label=format!("Use this cover for {name}")
+                                        on:click=move |_| send(BulkRequest::Approve { albums: vec![id.clone()] })
+                                    >
+                                        "Fix"
+                                    </button>
+                                    <button
+                                        class="btn-ic"
+                                        type="button"
+                                        aria-label=format!("Other choices for {name}")
+                                        on:click=move |_| sel.set(Some(a.clone()))
+                                    >
+                                        <Ic n="more"/>
+                                    </button>
+                                </li>
+                            }
+                        })
+                        .collect_view();
+                    view! {
+                        <div class="sect-h">
+                            <h3 class="gh">"Ready to fix · " {n}</h3>
+                            <button
+                                class="btn"
+                                type="button"
+                                disabled=writing
+                                on:click=move |_| send(BulkRequest::Approve { albums: ids.clone() })
+                            >
+                                {format!("Fix all {n}")}
+                            </button>
+                        </div>
+                        <ul class="list cov">{rows}</ul>
+                        {show_all(n, all_ready)}
+                    }
+                })
+        }}
+        {move || {
+            let (choose, wanted) = all.with(|l| (l.choose.clone(), l.wanted.clone()));
+            let n = choose.len() + wanted.len();
+            (n > 0)
+                .then(|| {
+                    let shown = cut(all_need);
+                    let wanted_shown = shown.saturating_sub(choose.len());
+                    let mut rows = choose
+                        .into_iter()
+                        .take(shown)
+                        .map(|s| {
+                            let name = s.album.title.clone();
+                            let k = s.others.len() + 1;
+                            let thumbs: Vec<String> = std::iter::once(&s.candidate)
+                                .chain(&s.others)
+                                .take(3)
+                                .map(thumb)
+                                .collect();
+                            let pick = s.clone();
+                            view! {
+                                <li class="row cov">
+                                    <CoverArt title=name.clone() state=look(s.album.state) small=true/>
+                                    <span class="rt">
+                                        {name.clone()}
+                                        <small>{s.album.artist.clone()} " · " {format!("{k} different covers")}</small>
+                                    </span>
+                                    <span class="thumbs" aria-hidden="true">
+                                        {thumbs
+                                            .into_iter()
+                                            .map(|t| view! { <CoverArt title=name.clone() state=CoverState::Ok small=true fill=true logo=t/> })
+                                            .collect_view()}
+                                    </span>
+                                    <button
+                                        class="btn sm"
+                                        type="button"
+                                        aria-label=format!("Choose a cover for {name}")
+                                        on:click=move |_| choosing.set(Some(pick.clone()))
+                                    >
+                                        "Choose"
+                                    </button>
+                                </li>
+                            }
+                                .into_any()
+                        })
+                        .collect::<Vec<_>>();
+                    rows.extend(wanted.into_iter().take(wanted_shown).map(|a| {
+                        let name = a.title.clone();
+                        let open = a.clone();
+                        view! {
+                            <li class="row cov">
+                                <CoverArt title=name.clone() state=look(a.state) small=true/>
+                                <span class="rt">
+                                    {name.clone()}
+                                    <small>{a.artist.clone()} " · not found, looked for weekly"</small>
+                                </span>
+                                <button
+                                    class="btn sm ghost"
+                                    type="button"
+                                    aria-label=format!("Find a cover for {name}")
+                                    on:click=move |_| sel.set(Some(open.clone()))
+                                >
+                                    "Search"
+                                </button>
+                            </li>
+                        }
+                            .into_any()
+                    }));
+                    view! {
+                        <div class="sect-h">
+                            <h3 class="gh">"Needs you · " {n}</h3>
+                        </div>
+                        <ul class="list cov">{rows}</ul>
+                        {show_all(n, all_need)}
+                    }
+                })
+        }}
+        <Folded
+            title="Not looked for yet"
+            albums=Signal::derive(move || all.with(|l| l.unsearched.clone()))
+            action="Search"
+            act=Callback::new(move |a: CoverAlbum| sel.set(Some(a)))
+        />
+        <Folded
+            title="No cover exists"
+            albums=Signal::derive(move || all.with(|l| l.no_cover.clone()))
+            action="Remove mark"
+            act=Callback::new(move |a: CoverAlbum| {
+                spawn_local(async move {
+                    let r = http::post(
+                        &format!("{}/mark", album_url(&a.id)),
+                        &MarkRequest { mark: Mark::Clear },
+                    )
+                    .await;
+                    match r {
+                        Ok(_) => st.flash("Mark removed"),
+                        Err(e) => st.flash(&e.text),
+                    }
+                });
+            })
+        />
+        <Chooser choosing sel/>
         <CoverFinder sel=sel/>
     }
 }
 
-/// The bulk job: start it, follow it, approve what it suggests.
+/// **Show all N** under a section cut at [`FIRST_ROWS`].
+fn show_all(n: usize, all: RwSignal<bool>) -> impl IntoView {
+    move || {
+        (n > FIRST_ROWS && !all.get()).then(|| {
+            view! {
+                <button class="btn ghost" type="button" on:click=move |_| all.set(true)>
+                    {format!("Show all {n}")}
+                </button>
+            }
+        })
+    }
+}
+
+fn cut(all: RwSignal<bool>) -> usize {
+    if all.get() { usize::MAX } else { FIRST_ROWS }
+}
+
+/// The search over every album: start it, follow it.
 #[component]
-fn Bulk() -> impl IntoView {
-    let conn = expect_context::<Conn>();
+fn FindCovers(bulk: Memo<BulkJob>, #[prop(into)] unsearched: Signal<usize>) -> impl IntoView {
     let st = store();
     let low_res = RwSignal::new(false);
     let send = move |req: BulkRequest| {
@@ -180,155 +432,202 @@ fn Bulk() -> impl IntoView {
             }
         });
     };
-    let bulk = Memo::new(move |_| conn.covers.with(|c| c.bulk.clone()));
-    view! {
-        <section class="bulk" aria-labelledby="h-bulk">
-            <h3 class="gh" id="h-bulk">"All albums at once"</h3>
-            {move || {
-                let b = bulk.get();
-                if b.running {
-                    let pct = (b.done * 100).checked_div(b.total).unwrap_or(0);
-                    view! {
-                        <div class="job" role="status">
-                            <p class="rt">{format!("Searching {} of {}", (b.done + 1).min(b.total), b.total)}</p>
-                            <div class="bar"><i style:width=format!("{pct}%")></i></div>
-                            <p class="muted">{b.current.clone().unwrap_or_default()}</p>
-                            <button class="btn ghost" type="button" on:click=move |_| send(BulkRequest::Cancel)>
-                                "Stop"
-                            </button>
-                        </div>
-                    }
-                        .into_any()
-                } else {
-                    let summary = (b.done > 0)
+    move || {
+        let b = bulk.get();
+        if b.running {
+            let pct = (b.done * 100).checked_div(b.total).unwrap_or(0);
+            view! {
+                <div class="job" role="status">
+                    <p class="rt">{format!("Looking for covers: {} of {}", (b.done + 1).min(b.total), b.total)}</p>
+                    <div class="bar"><i style:width=format!("{pct}%")></i></div>
+                    <p class="muted">{b.current.clone().unwrap_or_default()}</p>
+                    <button class="btn ghost" type="button" on:click=move |_| send(BulkRequest::Cancel)>
+                        "Stop"
+                    </button>
+                </div>
+            }
+                .into_any()
+        } else {
+            let n = unsearched.get();
+            let last = (b.done > 0).then(|| {
+                format!(
+                    "Last run: {} looked for · {} found · {} not found",
+                    b.done,
+                    b.done - b.not_found,
+                    b.not_found
+                )
+            });
+            view! {
+                <div class="job">
+                    <p class="muted">
+                        {if n == 0 {
+                            "Every album was looked for.".to_owned()
+                        } else {
+                            format!("{n} albums not looked for yet. Nothing is written until you tap Fix.")
+                        }}
+                    </p>
+                    <Toggle label="Also replace low-res covers" on=low_res quiet=true/>
+                    <button
+                        class="btn"
+                        type="button"
+                        on:click=move |_| send(BulkRequest::Start { low_res: low_res.get_untracked() })
+                    >
+                        "Find covers"
+                    </button>
+                    {last.map(|s| view! { <p class="muted" role="status">{s}</p> })}
+                </div>
+            }
+                .into_any()
+        }
+    }
+}
+
+/// A folded list of albums with one action each.
+#[component]
+fn Folded(
+    title: &'static str,
+    #[prop(into)] albums: Signal<Vec<CoverAlbum>>,
+    action: &'static str,
+    act: Callback<CoverAlbum>,
+) -> impl IntoView {
+    let open = RwSignal::new(false);
+    let all = RwSignal::new(false);
+    move || {
+        let list = albums.get();
+        let n = list.len();
+        (n > 0).then(|| {
+            view! {
+                <button class="disclose" type="button" aria-expanded=move || pressed(open.get()) on:click=move |_| open.update(|o| *o = !*o)>
+                    <span class="rt">{title} " · " {n}</span>
+                    {move || view! { <Ic n=if open.get() { "chevron-down" } else { "chevron-right" }/> }}
+                </button>
+                {move || {
+                    open.get()
                         .then(|| {
-                            format!(
-                                "Last run: {} searched · {} to review · {} added to Wanted · {} written",
-                                b.done,
-                                b.suggestions.len(),
-                                b.not_found,
-                                b.written,
-                            )
-                        });
-                    view! {
-                        <div class="job">
-                            <p class="muted">
-                                "Looks for a cover for every album that has none, one album at a time. Nothing is written until you approve it."
-                            </p>
-                            <Toggle label="Also replace low-res covers" on=low_res quiet=true/>
-                            <button
-                                class="btn"
-                                type="button"
-                                on:click=move |_| send(BulkRequest::Start { low_res: low_res.get_untracked() })
-                            >
-                                "Find covers"
-                            </button>
-                            {summary.map(|s| view! { <p class="muted" role="status">{s}</p> })}
-                        </div>
-                    }
-                        .into_any()
-                }
-            }}
-            {move || {
-                let (writing, failed) = bulk.with(|b| (b.writing, b.failed.clone()));
-                view! {
-                    {(writing > 0)
-                        .then(|| {
-                            view! {
-                                <p class="muted" role="status">
-                                    {format!("Writing the approved covers: {writing} left…")}
-                                </p>
-                            }
-                        })}
-                    {(!failed.is_empty())
-                        .then(|| {
-                            view! {
-                                <div class="err-msg" role="alert">
-                                    <p>"Not written (the suggestion stays in the list):"</p>
-                                    <ul>{failed.into_iter().map(|f| view! { <li>{f}</li> }).collect_view()}</ul>
-                                </div>
-                            }
-                        })}
-                }
-            }}
-            {move || {
-                let sug = bulk.with(|b| b.suggestions.clone());
-                (!sug.is_empty())
-                    .then(|| {
-                        let by_id = sug.iter().filter(|s| s.candidate.by_id).count();
-                        let all: Vec<String> = sug.iter().map(|s| s.album.id.clone()).collect();
-                        let n = all.len();
-                        view! {
-                            <h3 class="gh">"Suggestions to review"</h3>
-                            <div class="btns">
-                                <button
-                                    class="btn"
-                                    type="button"
-                                    disabled=move || bulk.with(|b| b.writing > 0)
-                                    on:click=move |_| send(BulkRequest::Approve { albums: all.clone() })
-                                >
-                                    {format!("Use all {n}")}
-                                </button>
-                                {(by_id > 0)
-                                    .then(|| {
-                                        view! {
+                            let rows = list
+                                .iter()
+                                .take(cut(all))
+                                .cloned()
+                                .map(|a| {
+                                    let name = a.title.clone();
+                                    view! {
+                                        <li class="row cov">
+                                            <CoverArt title=name.clone() state=look(a.state) small=true/>
+                                            <span class="rt">
+                                                {name.clone()}
+                                                <small>{a.artist.clone()} " · " {status(&a)}</small>
+                                            </span>
                                             <button
-                                                class="btn ghost"
+                                                class="btn sm ghost"
                                                 type="button"
-                                                on:click=move |_| send(BulkRequest::ApproveById)
+                                                aria-label=format!("{action}: {name}")
+                                                on:click=move |_| act.run(a.clone())
                                             >
-                                                {format!("Use the {by_id} MusicBrainz matches")}
+                                                {action}
                                             </button>
-                                        }
-                                    })}
-                            </div>
-                            <ul class="list sug">
-                                {sug
+                                        </li>
+                                    }
+                                })
+                                .collect_view();
+                            view! {
+                                <ul class="list cov">{rows}</ul>
+                                {show_all(n, all)}
+                            }
+                        })
+                }}
+            }
+        })
+    }
+}
+
+/// Covers that look different were found for one album: the user picks one, side by side.
+#[component]
+fn Chooser(
+    choosing: RwSignal<Option<Suggestion>>,
+    sel: RwSignal<Option<CoverAlbum>>,
+) -> impl IntoView {
+    let st = store();
+    let open = sheet_for(choosing);
+    let busy = RwSignal::new(None::<String>);
+    let error = RwSignal::new(None::<String>);
+    let pick = move |s: Suggestion, c: Candidate| {
+        busy.set(Some(c.id.clone()));
+        error.set(None);
+        spawn_local(async move {
+            let req = SaveRequest {
+                candidate: c.id.clone(),
+                replace: s.album.state == State::LowRes,
+            };
+            let r =
+                http::post_for::<_, SaveResult>(&format!("{}/save", album_url(&s.album.id)), &req)
+                    .await;
+            busy.try_set(None);
+            match r {
+                Ok(_) => {
+                    st.flash("Cover written");
+                    choosing.try_set(None);
+                }
+                Err(e) => {
+                    error.try_set(Some(e.text));
+                }
+            }
+        });
+    };
+    view! {
+        <Sheet open title="Choose a cover">
+            {move || {
+                choosing
+                    .get()
+                    .map(|s| {
+                        let cands: Vec<Candidate> = std::iter::once(s.candidate.clone()).chain(s.others.clone()).collect();
+                        let album = s.album.clone();
+                        view! {
+                            <p>
+                                <strong>{s.album.title.clone()}</strong>
+                                " · "
+                                {s.album.artist.clone()}
+                            </p>
+                            <ul class="grid cand">
+                                {cands
                                     .into_iter()
-                                    .map(|s| {
-                                        let id = s.album.id.clone();
-                                        let id2 = id.clone();
-                                        let c = &s.candidate;
-                                        let what = format!(
-                                            "{} × {} · {}{}",
-                                            c.width,
-                                            c.height,
-                                            c.source,
-                                            if c.by_id { " · MusicBrainz match" } else { "" },
-                                        );
-                                        let name = s.album.title.clone();
+                                    .map(|c| {
+                                        let (s2, c2) = (s.clone(), c.clone());
+                                        let id = c.id.clone();
+                                        let label = c.label.clone();
                                         view! {
-                                            <li class="row">
-                                                <CoverArt title=name.clone() state=CoverState::Ok small=true logo=thumb(c)/>
-                                                <span class="rt">
-                                                    {name.clone()} " · " {s.album.artist.clone()}
-                                                    <small>{what}</small>
-                                                </span>
+                                            <li>
                                                 <button
-                                                    class="btn-ic"
+                                                    class="tile"
                                                     type="button"
-                                                    aria-label=format!("Use this cover for {name}")
-                                                    on:click=move |_| send(BulkRequest::Approve { albums: vec![id.clone()] })
+                                                    disabled=move || busy.with(Option::is_some)
+                                                    on:click=move |_| pick(s2.clone(), c2.clone())
                                                 >
-                                                    <Ic n="check"/>
-                                                </button>
-                                                <button
-                                                    class="btn-ic"
-                                                    type="button"
-                                                    aria-label=format!("Skip {name}")
-                                                    on:click=move |_| send(BulkRequest::Dismiss { albums: vec![id2.clone()] })
-                                                >
-                                                    <Ic n="x"/>
+                                                    <CoverArt title=label.clone() state=CoverState::Ok fill=true logo=thumb(&c)/>
+                                                    <span class="muted">
+                                                        {move || if busy.with(|b| b.as_deref() == Some(id.as_str())) { "Writing…".to_owned() } else { found(&c) }}
+                                                        {(!label.is_empty()).then(|| view! { <br/> {label.clone()} })}
+                                                    </span>
                                                 </button>
                                             </li>
                                         }
                                     })
                                     .collect_view()}
                             </ul>
+                            {move || error.get().map(|e| view! { <p class="err-msg" role="alert">{e}</p> })}
+                            <button
+                                class="btn ghost"
+                                type="button"
+                                on:click=move |_| {
+                                    choosing.set(None);
+                                    sel.set(Some(album.clone()));
+                                }
+                            >
+                                "None of these"
+                            </button>
                         }
                     })
             }}
-        </section>
+        </Sheet>
     }
 }
 

@@ -54,6 +54,7 @@ impl Rig {
             client,
             state_dir: Some(dir.join("state")),
             music_root: None,
+            photos: None,
         });
         std::fs::create_dir_all(dir.join("state"))?;
         let (p, l) = (player.clone(), library.clone());
