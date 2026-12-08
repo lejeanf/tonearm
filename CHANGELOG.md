@@ -13,6 +13,9 @@ means nothing has been released yet.
   newest first, 25 to a page, each with **Request** or *In your library*. A label found by
   search says *Label · 42 artists · 180 releases*.
 
+### Fixed
+- Radios, Discover: the Genre, Country and Language sheets no longer stay on *Loading…* when opened before the lists arrived. A directory that fails or lists nothing now says so, with **Try again**, and the lists are fetched together, so they arrive sooner.
+
 ## [0.1.6] - 2026-12-08
 
 ### Added
