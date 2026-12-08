@@ -334,7 +334,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
       - name: Check the version
         id: version
         run: |
@@ -345,16 +344,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
           SHA: ${{ github.sha }}
-          BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
-          # Only a merge that changes Cargo.toml can change the version.
-          if git diff --quiet "${BEFORE}" "${SHA}" -- Cargo.toml 2>/dev/null; then
-            echo "::notice::Cargo.toml unchanged: nothing to release."
-            exit 0
-          fi
-          # 0.0.0 means nothing has been released yet; a Cargo.toml edit that leaves it
-          # alone (a new dependency, say) tags nothing.
+          # Every green push asks whether this version still lacks its tag, so a release
+          # held up by a failed run goes out with the fix. 0.0.0 is never released.
           if [[ "${VERSION}" == "0.0.0" ]]; then
             echo "::notice::version 0.0.0: nothing to release."
             exit 0

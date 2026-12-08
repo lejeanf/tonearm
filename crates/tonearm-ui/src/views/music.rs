@@ -436,11 +436,23 @@ fn Artists() -> impl IntoView {
             let present = c.letters();
             view! {
                 <div class="al">
-                    <ul class="list grow">
+                    // Several lists, so the browser skips the ones off screen (app.css).
+                    <div class="grow">
                         {move || {
-                            c.idx.artists.iter().take(shown.get()).map(|a| artist_row(&c, a)).collect_view()
+                            let n = shown.get().min(c.idx.artists.len());
+                            c.idx
+                                .artists[..n]
+                                .chunks(FIRST_ROWS)
+                                .map(|rows| {
+                                    view! {
+                                        <ul class="list">
+                                            {rows.iter().map(|a| artist_row(&c, a)).collect_view()}
+                                        </ul>
+                                    }
+                                })
+                                .collect_view()
                         }}
-                    </ul>
+                    </div>
                     <div
                         class="rail"
                         aria-hidden="true"

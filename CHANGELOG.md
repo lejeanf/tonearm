@@ -80,6 +80,7 @@ means nothing has been released yet.
   update).
 
 ### Fixed
+- Searching from a long artist list answers faster: rows off screen are no longer drawn.
 - A **Requests** search for something Lidarr had not looked up before (which can take half a
   minute) no longer fails with "request timed out": Lidarr's routes now wait up to 100 s, the
   page says *Still searching: Lidarr is asking MusicBrainz...* after a few seconds, and a
