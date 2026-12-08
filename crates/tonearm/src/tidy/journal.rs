@@ -78,6 +78,10 @@ impl Batch {
     }
 }
 
+fn read(file: &Path) -> Option<Batch> {
+    serde_json::from_slice(&std::fs::read(file).ok()?).ok()
+}
+
 #[derive(Debug, Clone)]
 pub struct Journal(PathBuf);
 
@@ -118,17 +122,24 @@ impl Journal {
             .map_err(|e| format!("the undo log cannot be written: {e}"))
     }
 
+    /// The listed file of a batch: `id` can come from a request, so it never builds a path.
+    fn file(&self, id: u64) -> Option<PathBuf> {
+        let name = format!("{id}.json");
+        std::fs::read_dir(&self.0)
+            .ok()?
+            .flatten()
+            .find(|e| e.file_name() == *name)
+            .map(|e| e.path())
+    }
+
     pub fn forget(&self, id: u64) {
-        let (Ok(dir), Ok(file)) = (self.0.canonicalize(), self.path(id).canonicalize()) else {
-            return;
-        };
-        if file.starts_with(dir) {
+        if let Some(file) = self.file(id) {
             let _ = std::fs::remove_file(file);
         }
     }
 
     pub fn load(&self, id: u64) -> Option<Batch> {
-        serde_json::from_slice(&std::fs::read(self.path(id)).ok()?).ok()
+        read(&self.file(id)?)
     }
 
     pub fn recent(&self) -> Vec<BatchInfo> {
@@ -136,7 +147,7 @@ impl Journal {
             .into_iter()
             .rev()
             .take(SHOWN)
-            .filter_map(|i| self.load(i).map(|b| b.info()))
+            .filter_map(|i| read(&self.path(i)).map(|b| b.info()))
             .collect()
     }
 
@@ -144,7 +155,7 @@ impl Journal {
     pub fn unsynced(&self) -> Vec<Batch> {
         self.ids()
             .into_iter()
-            .filter_map(|i| self.load(i))
+            .filter_map(|i| read(&self.path(i)))
             .filter(|b| !b.synced && !b.undone)
             .collect()
     }
@@ -155,7 +166,7 @@ impl Journal {
         self.ids()
             .into_iter()
             .filter(|i| *i > batch.id)
-            .filter_map(|i| self.load(i))
+            .filter_map(|i| read(&self.path(i)))
             .find(|b| !b.undone && b.paths().iter().any(|p| paths.contains(p)))
             .map(|b| b.info())
     }
