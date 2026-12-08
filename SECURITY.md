@@ -11,7 +11,7 @@ Include the version (`/api/health` reports it), what you did and what happened.
 
 ## Supported versions
 
-Tonearm has not been released yet. Once it has, the latest release is the supported one:
+The latest release is the supported one:
 fixes land there and are delivered through the signed updater.
 
 ## Threat model

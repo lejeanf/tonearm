@@ -191,6 +191,19 @@ Settings go in `~/.config/tonearm-beta.env`: `BETA_SSH` (default `tonearm-beta`,
 entry above), `BETA_URL` (the address printed at the end), `BETA_REPO` (default
 `lejeanf/tonearm`).
 
+## Screenshots
+
+`e2e/scripts/screenshots.mjs` rewrites every picture in `docs/images/` from a real server on
+the fake MPD's demo library, with fake Lidarr, station directory and release list. Build the
+interface, the server and the fake MPD, then on Linux:
+
+```sh
+(cd crates/tonearm-ui && trunk build --release)
+cargo build --release -p tonearm --bin tonearm --example fake_mpd
+cd e2e && TONEARM_BIN=../target/release/tonearm \
+  TONEARM_FAKE_MPD=../target/release/examples/fake_mpd node scripts/screenshots.mjs
+```
+
 ## Tests
 
 `scripts/test-dev-instance.sh [BINARY]` checks port derivation, argument handling and the sample

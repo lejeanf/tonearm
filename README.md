@@ -3,10 +3,8 @@
 A fast, self-hosted web interface for an [MPD](https://www.musicpd.org/)-based home music
 setup, written in Rust.
 
-> **Status: early development (milestone M1, nothing released yet).** The player and the
-> queue work against a real MPD (the installer sets it up). The Library, Radios and Settings
-> pages are still a design preview with sample data, marked by an orange "Preview" pill. See
-> [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Status: early releases.** Everything below works against a real MPD (the installer sets
+> it up). What is still to come: [docs/ROADMAP.md](docs/ROADMAP.md).
 
 <p>
   <img src="docs/images/radios-favourites.png" alt="Radio favourites" width="240">
@@ -14,7 +12,7 @@ setup, written in Rust.
   <img src="docs/images/player.png" alt="The full player" width="240">
 </p>
 
-The pictures show the preview with sample data. A tour of every screen is in the
+The pictures show made-up music. A tour of every screen is in the
 [user guide](docs/USER-GUIDE.md).
 
 ## What it is for
@@ -85,9 +83,8 @@ make deny      # licences, advisories (needs cargo-deny)
 `make help` lists every target. The static release binary is `make musl` (needs the
 `x86_64-unknown-linux-musl` target and `musl-tools`). The performance budgets
 (`make budgets`) run in headless Chromium through Playwright from `e2e/`. Rehearse a
-signed release locally with `make release-dry-run` (needs `minisign`). The screenshots in
-the docs are regenerated with `node scripts/screenshots.mjs` from `e2e/`, against a running
-preview.
+signed release locally with `make release-dry-run` (needs `minisign`). How the screenshots in
+the docs are regenerated: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
 ## Releases
 

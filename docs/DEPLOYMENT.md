@@ -3,13 +3,10 @@
 This guide installs Tonearm in a **new, separate, unprivileged Debian 13 container** on a
 Proxmox VE 8 or 9 host. It does not touch any existing container.
 
-> **What you get in this version (M1).** The server and the web interface, with MPD installed
-> in the same container: the **player, the queue and the Activity log are live**. The
-> Library, Radios and Settings pages still show **sample data** (orange "Preview" pill) until
-> M2 and later ([ROADMAP.md](ROADMAP.md)). A music share and a sound card are optional:
-> without them MPD runs with a silent output, which is enough to prove the container, the
-> hardened units, the network access and the install and upgrade path. Section 12 adds the
-> share and the sound card.
+> **What you get.** The server and the web interface, with MPD installed in the same
+> container. A music share and a sound card are optional: without them MPD runs with a
+> silent output, which is enough to prove the container, the hardened units, the network
+> access and the install and upgrade path. Section 12 adds the share and the sound card.
 
 > **When to use this container.** Test changes on a local instance first
 > ([DEVELOPMENT.md](DEVELOPMENT.md)); it is isolated per branch. Use the Proxmox container for
@@ -188,10 +185,8 @@ did not create.
 ## 7. Open the interface
 
 Open `http://<container address>:8080/` (for example `http://192.0.2.50:8080/`) in a
-browser on the same network. You should see the Tonearm interface. The now-playing bar, the
-player and the Queue page show MPD's real state (an empty queue at first); the other pages
-still show sample data. A thin strip "Reconnecting to player" means the server cannot reach
-MPD (section 10). `http://tonearm.local:8080/` works too when
+browser on the same network. You should see the Tonearm interface. A thin strip "Reconnecting to player" means the
+server cannot reach MPD (section 10). `http://tonearm.local:8080/` works too when
 mDNS (Bonjour, Avahi) is available on your devices; the container does not run an mDNS
 responder itself, so use the address if it does not resolve.
 

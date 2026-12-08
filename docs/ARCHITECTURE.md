@@ -28,11 +28,6 @@ the public overview; the code is the reference.
  mpd  (distribution package + hardening drop-in): reads the music share, plays through ALSA
 ```
 
-At the end of M0 the server has `web/` (hardening, admin token, health, the WebSocket
-hello) and serves the complete interface as a **design preview with sample data**, marked
-by an orange "Preview" pill. The rest of the server arrives milestone by milestone
-([ROADMAP.md](ROADMAP.md)) and replaces the sample data screen by screen.
-
 ## Interface
 
 - **Shell:** three tabs (Radios, Music, Settings), a now-playing bar (previous, play/pause,
