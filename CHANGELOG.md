@@ -8,6 +8,8 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-08
+
 ### Added
 - **Tags & names** (Music > Artists): lists albums with missing or inconsistent tags, suggests
   values from MusicBrainz or from file and folder names, and writes the ones you confirm.
