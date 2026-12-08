@@ -85,7 +85,10 @@ fn photo_versions(info: &PhotoInfo) -> impl Iterator<Item = &str> {
 /// The index, the covers and the browser copy, always replaced together.
 #[derive(Clone, Default)]
 struct Published {
+    /// What is served: the library without the hidden tracks.
     index: Arc<Index>,
+    /// Everything MPD has (the duplicate finder reads this).
+    raw: Arc<Index>,
     covers: Arc<HashMap<u32, CoverInfo>>,
     photos: Arc<HashMap<u32, PhotoInfo>>,
     browser: Arc<BrowserCopy>,
@@ -105,6 +108,7 @@ enum Req {
     Rescan(oneshot::Sender<Result<(), String>>),
     Recheck(u32),
     ArtistImage(u32, ArtistImage, oneshot::Sender<Result<(), String>>),
+    Hidden(Arc<HashSet<String>>),
 }
 
 /// A cheap handle to the library, shared by the web server and the WebSocket sessions.
@@ -222,6 +226,7 @@ pub fn spawn(cfg: LibraryConfig) -> Handle {
         client: cfg.client,
         state_dir: cfg.state_dir,
         music_root: cfg.music_root.filter(|p| p.is_dir()),
+        hidden: Arc::default(),
         mpd_updating: false,
         building: None,
         dirty: false,
@@ -246,6 +251,17 @@ impl Handle {
     /// The current index (empty until the first build or snapshot).
     pub fn index(&self) -> Arc<Index> {
         self.published().index
+    }
+
+    /// The whole library, hidden tracks included.
+    pub fn raw_index(&self) -> Arc<Index> {
+        self.published().raw
+    }
+
+    /// Keeps these paths out of what is served (browsing, search, play). The index is
+    /// filtered again at once; nothing is read from MPD.
+    pub fn set_hidden(&self, hidden: Arc<HashSet<String>>) {
+        let _ = self.tx.try_send(Req::Hidden(hidden));
     }
 
     /// Every album's cover state found so far (albums not looked at yet are absent).
@@ -390,6 +406,8 @@ struct Actor {
     client: Client,
     state_dir: Option<PathBuf>,
     music_root: Option<PathBuf>,
+    /// Paths left out of the served index (flagged duplicates).
+    hidden: Arc<HashSet<String>>,
     /// MPD says it is scanning (`updating_db`).
     mpd_updating: bool,
     building: Option<JoinHandle<Result<Index, String>>>,
@@ -590,16 +608,21 @@ impl Actor {
     }
 
     /// Replace what is served and tell the clients.
-    fn publish(&self, index: Arc<Index>, covers: Arc<HashMap<u32, CoverInfo>>) {
-        self.publish_all(index, covers, self.published().photos);
+    fn publish(&self, raw: Arc<Index>, covers: Arc<HashMap<u32, CoverInfo>>) {
+        self.publish_all(raw, covers, self.published().photos);
     }
 
     fn publish_all(
         &self,
-        index: Arc<Index>,
+        raw: Arc<Index>,
         covers: Arc<HashMap<u32, CoverInfo>>,
         photos: Arc<HashMap<u32, PhotoInfo>>,
     ) {
+        let index = if self.hidden.is_empty() {
+            raw.clone()
+        } else {
+            Arc::new(raw.without(&self.hidden))
+        };
         let on = self.shared.photos_on.load(Ordering::Relaxed);
         let browser = Arc::new(make_browser_copy(&index, &covers, on.then_some(&*photos)));
         *self
@@ -608,6 +631,7 @@ impl Actor {
             .write()
             .unwrap_or_else(|p| p.into_inner()) = Published {
             index,
+            raw,
             covers,
             photos,
             browser,
@@ -776,13 +800,20 @@ impl Actor {
                 };
                 let _ = reply.send(answer);
             }
+            Req::Hidden(hidden) => {
+                if *self.hidden != *hidden {
+                    self.hidden = hidden;
+                    let p = self.published();
+                    self.publish_all(p.raw, p.covers, p.photos);
+                }
+            }
             Req::Recheck(album) => {
                 pending.remove(&album);
                 let p = self.published();
                 if p.covers.contains_key(&album) {
                     let mut covers = (*p.covers).clone();
                     covers.remove(&album);
-                    self.publish(p.index, Arc::new(covers));
+                    self.publish(p.raw, Arc::new(covers));
                 }
                 self.start_covers();
             }
@@ -807,7 +838,7 @@ impl Actor {
             h.abort();
         }
         let p = self.published();
-        self.publish_all(p.index, p.covers, p.photos);
+        self.publish_all(p.raw, p.covers, p.photos);
     }
 
     /// Users' choice for one artist: an album cover for good, or a fresh look for a photo.
@@ -865,7 +896,7 @@ impl Actor {
             .map(str::to_owned);
         self.sweep_thumbs(gone.collect(), &photos, &p.covers);
         let photos = Arc::new(photos);
-        self.publish_all(p.index, p.covers, photos.clone());
+        self.publish_all(p.raw, p.covers, photos.clone());
         self.save_photos(photos);
         if image == ArtistImage::Photo {
             self.start_photos(Some(id));
@@ -928,7 +959,7 @@ impl Actor {
             .map(str::to_owned);
         self.sweep_thumbs(gone.chain(arrived).collect(), &photos, &p.covers);
         let photos = Arc::new(photos);
-        self.publish_all(p.index, p.covers, photos.clone());
+        self.publish_all(p.raw, p.covers, photos.clone());
         self.save_photos(photos);
     }
 
@@ -996,7 +1027,7 @@ impl Actor {
             .filter(|(_, c)| c.flag == CoverFlag::Ok)
             .map(|(k, v)| (*k, v.clone()))
             .collect();
-        self.publish(p.index, Arc::new(covers));
+        self.publish(p.raw, Arc::new(covers));
     }
 
     fn apply_covers(&mut self, pending: &mut HashMap<u32, CoverInfo>, done: bool) {
@@ -1004,7 +1035,7 @@ impl Actor {
         if !pending.is_empty() {
             let mut covers = (*p.covers).clone();
             covers.extend(pending.drain());
-            self.publish(p.index, Arc::new(covers));
+            self.publish(p.raw, Arc::new(covers));
         }
         if done && let Some(store) = self.shared.store.clone() {
             let covers = self.published().covers;

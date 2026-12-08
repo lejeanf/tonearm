@@ -27,7 +27,7 @@ use tonearm_proto::library::{
 
 /// Bumped when the snapshot's shape or the grouping rules change: an older snapshot is
 /// rebuilt instead of loaded.
-pub const FORMAT: u32 = 3;
+pub const FORMAT: u32 = 4;
 /// The album artist of a compilation without an `AlbumArtist` tag.
 pub const VARIOUS: &str = "Various Artists";
 pub const UNKNOWN_ARTIST: &str = "Unknown artist";
@@ -70,6 +70,9 @@ pub struct Track {
     pub ms: u32,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mb_track: String,
+    /// MPD's `Format` (`44100:16:2`), for the duplicate finder's quality ranking.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fmt: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -377,6 +380,7 @@ impl Index {
                         no: s.track,
                         ms: s.duration_ms,
                         mb_track: s.mb_track,
+                        fmt: s.format,
                         uri: s.uri,
                     })
                     .collect();
@@ -543,6 +547,55 @@ impl Index {
         let &(i, j) = self.lookup.track.get(uri)?;
         let al = &self.albums[i];
         Some((al, &al.tracks[j]))
+    }
+
+    /// The index without the tracks at `hidden` paths: albums left empty and artists left
+    /// without albums go too. Ids stay what they were.
+    pub fn without(&self, hidden: &std::collections::HashSet<String>) -> Index {
+        let albums: Vec<Album> = self
+            .albums
+            .iter()
+            .filter_map(|a| {
+                let tracks: Vec<Track> = a
+                    .tracks
+                    .iter()
+                    .filter(|t| !hidden.contains(&t.uri))
+                    .cloned()
+                    .collect();
+                (!tracks.is_empty()).then(|| Album {
+                    tracks,
+                    ..a.clone()
+                })
+            })
+            .collect();
+        let alive: std::collections::HashSet<u32> = albums.iter().map(|a| a.id).collect();
+        let artists: Vec<Artist> = self
+            .artists
+            .iter()
+            .filter_map(|a| {
+                let ids: Vec<u32> = a
+                    .albums
+                    .iter()
+                    .copied()
+                    .filter(|i| alive.contains(i))
+                    .collect();
+                (!ids.is_empty()).then(|| Artist {
+                    albums: ids,
+                    ..a.clone()
+                })
+            })
+            .collect();
+        let mut out = Index {
+            format: self.format,
+            db_update: self.db_update,
+            built_ms: self.built_ms,
+            build_ms: self.build_ms,
+            artists,
+            albums,
+            lookup: Lookup::default(),
+        };
+        out.relink();
+        out
     }
 
     pub fn track_count(&self) -> usize {
