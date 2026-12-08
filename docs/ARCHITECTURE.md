@@ -477,7 +477,8 @@ version can extend.
   label); the reasons kept show each kind first. What is read from MusicBrainz (an artist's
   links and labels, a label's artists) is kept 30 days in `musicbrainz-cache.json` (3000
   entries of each kind at most, oldest dropped), the ranked top 200 for a day in
-  `musicbrainz-related.json`.
+  `musicbrainz-related.json`, which records the walk's version: a ranking made by an older
+  version is redone at the next visit instead of being served for the rest of its day.
   Producers and engineers in common are not walked: they are linked to recordings and
   releases, not artists, which would take many more requests.
 - **Similar artists** (`discover.similar`): for each seed, one `GET
