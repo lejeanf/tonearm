@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use support::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tonearm::covers::album::folder_id;
+use tonearm::covers::custom::CustomSource;
 use tonearm::covers::sources::SourceUrls;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -109,6 +110,11 @@ async fn fake_sources() -> (SocketAddr, Arc<std::sync::Mutex<Vec<String>>>) {
                     ("200 OK", "image/png", reissue.to_vec(), String::new())
                 } else if path == "/pasted.jpg" {
                     ("200 OK", "image/jpeg", pasted.to_vec(), String::new())
+                } else if path.starts_with("/custom/search?q=Second") {
+                    json(json!({"hits": [
+                        {"who": "Someone Else", "what": "Second", "art": format!("http://img.example.net:{port}/thumb/pasted.jpg")},
+                        {"who": "Artist", "what": "Second", "art": format!("http://img.example.net:{port}/thumb/pasted.jpg")}
+                    ]}))
                 } else if path == "/fake.jpg" {
                     (
                         "200 OK",
@@ -152,6 +158,14 @@ static RIGS: AtomicUsize = AtomicUsize::new(0);
 async fn rig(
     admin: Option<tonearm::web::admin::AdminToken>,
 ) -> Result<Rig, Box<dyn std::error::Error>> {
+    rig_with(admin, |_| Vec::new()).await
+}
+
+/// [`rig`] with the custom sources `custom` makes from the fake's port.
+async fn rig_with(
+    admin: Option<tonearm::web::admin::AdminToken>,
+    custom: impl FnOnce(u16) -> Vec<CustomSource>,
+) -> Result<Rig, Box<dyn std::error::Error>> {
     let base = std::env::temp_dir().join(format!(
         "tonearm-covers-{}-{}",
         std::process::id(),
@@ -175,8 +189,9 @@ async fn rig(
         discogs: format!("http://discogs.example.com:{port}"),
         lastfm: format!("http://lastfm.example.com:{port}"),
     };
-    let (r, s) = (root.clone(), state.clone());
+    let (r, s, custom) = (root.clone(), state.clone(), custom(port));
     let h = harness_tuned(admin, fixture_assets(), move |c| {
+        c.custom_cover_sources = custom;
         c.music_root = r;
         c.state_dir = Some(s);
         c.cover_urls = urls;
@@ -341,6 +356,56 @@ async fn a_missing_cover_is_found_reviewed_saved_and_undone() -> TestResult {
     .await?;
     assert_eq!(undo.status, 204);
     assert_eq!(std::fs::read(cover_path(&r))?, written);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_source_the_admin_added_is_asked_when_the_others_find_nothing() -> TestResult {
+    let r = rig_with(None, |port| {
+        vec![
+            serde_json::from_value(json!({
+                "name": "Example Images",
+                "search": format!("http://images.example.net:{port}/custom/search?q={{album}}"),
+                "results": "/hits",
+                "image": "/art",
+                "artist": "/who",
+                "album": "/what",
+                "rewrite": {"from": "/thumb/", "to": "/"}
+            }))
+            .unwrap(),
+        ]
+    })
+    .await?;
+    let s = search(&r, json!({"album": "Second"})).await?;
+    let cands = s["candidates"].as_array().ok_or("no candidates")?;
+    assert_eq!(cands.len(), 1, "{s}");
+    assert_eq!(cands[0]["source"], "Example Images");
+    assert_eq!(cands[0]["label"], "Artist – Second");
+    assert_eq!(cands[0]["source_width"], 600);
+    let seen = r.seen.lock().unwrap().clone();
+    assert!(
+        seen.iter()
+            .any(|p| p.starts_with("images.example.net") && p.contains("/custom/search?q=Second")),
+        "{seen:?}"
+    );
+    // The address was rewritten before it was fetched.
+    assert!(
+        seen.iter()
+            .any(|p| p.ends_with("/pasted.jpg") && p.starts_with("img.example.net"))
+    );
+    assert!(!seen.iter().any(|p| p.contains("/thumb/")), "{seen:?}");
+
+    // Without a definition the source is never asked.
+    let plain = rig(None).await?;
+    search(&plain, json!({"album": "Second"})).await?;
+    assert!(
+        !plain
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| p.contains("/custom/"))
+    );
     Ok(())
 }
 
@@ -832,6 +897,7 @@ async fn real_sources() -> TestResult {
             library: Arc::new(OneAlbum(album)),
             http: http.clone(),
             urls: SourceUrls::default(),
+            custom: Vec::new(),
             online: true,
             secrets: None,
             activity: None,

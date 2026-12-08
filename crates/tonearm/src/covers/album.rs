@@ -56,6 +56,12 @@ pub trait AlbumSource: Send + Sync {
     /// `cover.jpg` of this album was written or put back: drop its thumbnails and read its
     /// cover again.
     fn cover_changed(&self, id: &str);
+    /// Whether the album's cover state was really looked at (a library still reading its
+    /// covers reports unchecked albums as having one). Saved suggestions are only dropped for
+    /// albums whose cover is known.
+    fn cover_known(&self, _id: &str) -> bool {
+        true
+    }
     /// False while the library has not been read yet (the overview says "still reading").
     fn ready(&self) -> bool {
         true
@@ -138,6 +144,14 @@ impl AlbumSource for LibrarySource {
 
     fn ready(&self) -> bool {
         !self.0.status().hash.is_empty()
+    }
+
+    fn cover_known(&self, id: &str) -> bool {
+        use tonearm_proto::library::CoverFlag as Lib;
+        id.parse::<u32>()
+            .ok()
+            .and_then(|n| self.0.cover(n))
+            .is_some_and(|c| c.flag != Lib::Unchecked)
     }
 
     fn version(&self) -> u64 {
