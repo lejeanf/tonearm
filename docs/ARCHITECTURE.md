@@ -978,6 +978,14 @@ client, fake MPD, tests), the position moves at once and the next server event c
 radio stream or a track without a duration is not seekable: no bar is shown.
 A seek never lands closer than 1 s to the end, which would start the next track.
 
+`Scrub` (same file) is the pointer gesture, used by the slider and by the whole now-playing
+bar. On the slider a press is a scrub at once. On the bar it becomes one only after 8 px of
+mostly sideways travel, so taps, and the click on whatever is under the pointer, are
+untouched; the click that ends a scrub is stopped in the capture phase. The bar is
+`touch-action: pan-y`, which leaves vertical swipes to the browser. Moves are applied once per
+animation frame. Esc, or 64 px above or below the starting point, drops the preview, and
+nothing is sought if released there. A track change during a scrub drops it too.
+
 At rest the slider is a thin line. While it is dragged the page draws the track's loudness as
 one bar per 3 px of the slider (one SVG path, the played part clipped in the accent colour,
 the rest in `--line2`), growing in and out over 180 ms (not under `prefers-reduced-motion`):
