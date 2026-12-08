@@ -48,8 +48,9 @@ the `release` approval are only used below.
    check the tag and the build, and click **Review deployments, Approve**. The files are
    then signed, checked against `deploy/minisign.pub`, and published.
 
-CI's release-tag job tags *any* push to `main` that changes `Cargo.toml` to a new version, so
-the gate against an unreviewed or broken commit is the PR review, the CI check above, and your
+CI's release-tag job tags *any* green push to `main` whose `Cargo.toml` version has no tag yet.
+If CI fails on the release merge, merging the fix releases that version, from the fixed commit.
+The gate against an unreviewed or broken commit is the PR review, the CI check above, and your
 approval of the `release` environment. Before approving, confirm that the tag points at the
 commit you meant and that CI is green on it (the build in the same run is not a substitute for
 the tests). A version is also refused when it is older than the newest tag by SemVer
