@@ -10,8 +10,8 @@ use super::protocol::{Response, Subsystem};
 use crate::secrets::Secret;
 
 pub const POOL_SIZE: usize = 3;
-/// Capped low: after an MPD restart the interface must be back within seconds.
 pub const BACKOFF_FIRST: Duration = Duration::from_millis(200);
+/// Capped low: after an MPD restart the interface must be back within seconds.
 pub const BACKOFF_MAX: Duration = Duration::from_secs(2);
 
 #[derive(Clone)]

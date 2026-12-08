@@ -302,7 +302,6 @@ mod tests {
             "http://0177.0.0.1/s".into(),
             "http://127.1/s".into(),
             "http://127.0.1/s".into(),
-            // IPv6.
             "http://[::1]/s".into(),
             "http://[::]/s".into(),
             "http://[fe80::1]/s".into(),

@@ -471,8 +471,7 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
     let mut cover_status = app.covers.subscribe_status();
     let mut cover_searches = app.covers.subscribe_searches();
     let mut lidarr = app.lidarr.subscribe();
-    // The current room and settings come right after the greeting; marking them seen first
-    // means the next change (and only it) wakes the loop.
+    // Marked seen before sending, so only a later change wakes the loop.
     let first = [
         ServerMsg::Room(room.borrow_and_update().clone()),
         ServerMsg::Settings(SettingsMsg {

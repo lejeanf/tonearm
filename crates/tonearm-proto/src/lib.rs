@@ -172,7 +172,7 @@ pub enum Command {
         next: bool,
     },
     LibraryRescan,
-    // Admin actions when the admin token is on.
+    // `DeviceSave` to `RuleDryRun` are admin actions when the admin token is on.
     /// `id` 0 adds. `password`: `None` keeps the saved one, `Some("")` removes it.
     DeviceSave {
         device: automation::Device,
@@ -253,7 +253,6 @@ pub enum Command {
         #[serde(default)]
         next: bool,
     },
-    /// Change what an artist's picture is: an album cover, or a photo looked for again.
     LibraryArtistImage {
         id: u32,
         image: library::ArtistImage,
@@ -272,7 +271,6 @@ pub mod setting {
     /// Look for artist photos (Lidarr's posters, and fanart.tv with a key): `on` (default) or
     /// `off` (album covers only).
     pub const ARTIST_PHOTOS: &str = "library.artist_photos";
-    /// The values [`UPDATE_INTERVAL_H`] accepts.
     pub const UPDATE_INTERVALS: [&str; 4] = ["6", "12", "24", "168"];
     /// `http://host:8686`, optionally with a URL base, or empty.
     pub const LIDARR_URL: &str = "lidarr.url";

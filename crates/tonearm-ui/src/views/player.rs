@@ -1,6 +1,5 @@
-//! The full player (a sheet over the current page) and the queue page, driven by the live
-//! player state the server pushes (`live.rs`). A tap shows its effect at once; the next event
-//! from the server corrects it.
+//! The full player and the queue page. A tap shows its effect at once; the next server event
+//! corrects it.
 
 use std::time::Duration;
 
@@ -79,7 +78,6 @@ fn shuffle_repeat(live: Live, conn: Conn) -> (impl IntoView, impl IntoView) {
     (sh, rp)
 }
 
-/// Full-height player. `on_close` goes back to the page underneath.
 #[component]
 pub fn Player(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
     let st = store();

@@ -1,10 +1,5 @@
-//! Reading MPD's database: the song list in windows, `stats` and the scan state.
-//!
-//! The whole database is read with `find "(modified-since '0')" window A:B`, a thousand songs
-//! at a time, on a connection of its own: one huge `listallinfo` would overflow MPD's output
-//! buffer (8 MiB by default) on a large library and would hold a connection for seconds,
-//! while windows keep each reply around a megabyte and leave the player's connections free.
-//! Needs MPD 0.21 or later (filter expressions and windows).
+//! Reading MPD's database in windows, on a connection of its own (docs/ARCHITECTURE.md,
+//! "Library"). Needs MPD 0.21 or later.
 
 use super::model::DbSong;
 use crate::mpd::Conn;
@@ -15,7 +10,6 @@ pub const WINDOW: usize = 1000;
 /// A library larger than this is refused (memory guard).
 pub const MAX_SONGS: usize = 500_000;
 
-/// What `stats` says about the database.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct DbStats {
     /// Unix time of the last database update.

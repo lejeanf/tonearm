@@ -30,10 +30,8 @@ test.beforeEach(() => {
   test.skip(!target.hasPlayer, "needs the Tonearm server and the fake MPD (TONEARM_BIN, TONEARM_FAKE_MPD)");
 });
 
-/** The album's Search button in the "Not looked for yet" list. */
 const row = (page: Page) => page.getByRole("button", { name: "Search: Night Trains" });
 
-/** Opens a folded list of the Covers page by its title. */
 const unfold = (page: Page, title: string) => page.getByRole("button", { name: new RegExp(`^${title} · `) }).click();
 
 async function open(page: Page, hash: string) {

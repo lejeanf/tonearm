@@ -10,7 +10,6 @@ use crate::http;
 use crate::route::{Route, intern};
 use crate::ui::{Ic, store};
 
-/// An artist found on MusicBrainz: name, what it is, and Request or "In your library".
 #[component]
 fn LinkedRow(a: LinkedArtist) -> impl IntoView {
     let href = Route::RequestArtist(intern(&a.id)).href();
@@ -40,8 +39,6 @@ fn LinkedRow(a: LinkedArtist) -> impl IntoView {
     }
 }
 
-/// The projects of an artist hit, read after the hits are shown, as a list inside its row;
-/// nothing when it has none.
 #[component]
 pub fn ProjectsOf(id: String, name: String) -> impl IntoView {
     let found = RwSignal::new(Vec::<LinkedArtist>::new());
@@ -64,7 +61,6 @@ pub fn ProjectsOf(id: String, name: String) -> impl IntoView {
     }
 }
 
-/// Labels named like the search, each opening its artists; nothing when there is none.
 #[component]
 pub fn Labels(q: String) -> impl IntoView {
     let found = RwSignal::new(Vec::<LabelHit>::new());
@@ -117,7 +113,7 @@ pub fn Labels(q: String) -> impl IntoView {
     }
 }
 
-/// A label's artists, most releases first. Lidarr adds artists, not labels.
+/// Lidarr adds artists, not labels.
 #[component]
 pub fn RequestLabel(id: &'static str) -> impl IntoView {
     let st = store();

@@ -151,10 +151,9 @@ fn page_build() -> Option<String> {
         .and_then(|m| m.get_attribute("content"))
 }
 
-/// An update, a rollback or a beta deploy leaves open pages on the old interface. Once the
-/// server answers with another version, or ships another interface build (a beta keeps the
-/// version number), and no job is running, `taRefresh` (index.html) reloads the page. The
-/// signal is true when a reload was already tried and did not bring that build.
+/// Reloads a page left on an older interface once no update job is running (docs/ARCHITECTURE.md,
+/// "Performance rules"). The signal is true when a reload was already tried and did not bring
+/// that build.
 fn follow_server_version(conn: Conn) -> RwSignal<bool> {
     let stale = RwSignal::new(false);
     let own_build = page_build();
@@ -212,7 +211,6 @@ pub fn App() -> impl IntoView {
             .with(|p| p.current.as_ref().and_then(|t| t.duration_ms))
     });
     let np_drag = RwSignal::new(None::<u32>);
-    // The playing album's cover (lock screen and the bar's tile); none for streams.
     let album_cover = Memo::new(move |_| {
         live.player.with(|p| {
             p.current

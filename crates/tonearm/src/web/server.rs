@@ -87,9 +87,8 @@ pub struct WebConfig {
     pub musicbrainz_mirror: String,
     #[doc(hidden)]
     pub covers_connect_to: Option<SocketAddr>,
-    /// The outbound fetcher shared by the cover finder, the artist photo pass and Discover's
-    /// MusicBrainz lookups, so its pacing (one request a second per host) holds across all
-    /// three. Unset: one made here.
+    /// Shared by covers, artist photos, Discover and Tags & names, so its per-host pacing holds
+    /// across all of them. Unset: one made here.
     pub fetcher: Option<Arc<crate::net::Fetcher>>,
     /// Tests only: how often Lidarr is polled while a download is in flight.
     #[doc(hidden)]

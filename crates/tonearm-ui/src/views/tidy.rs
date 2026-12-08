@@ -1,5 +1,3 @@
-//! The Tags & names page.
-
 use std::time::Duration;
 
 use leptos::prelude::*;

@@ -62,7 +62,6 @@ impl Target {
             .unwrap_or(if self.https { 443 } else { 80 })
     }
 
-    /// The `Host` header value.
     pub fn host_header(&self) -> String {
         let host = if self.host.contains(':') {
             format!("[{}]", self.host)

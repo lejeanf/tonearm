@@ -11,7 +11,6 @@ use crate::library::model::Index;
 use crate::library::play as lib_play;
 use crate::mpd::protocol::quote;
 
-/// A new playlist's name, trimmed and checked.
 pub fn new_name(raw: &str) -> Result<String, String> {
     clean_name(raw).map_err(str::to_owned)
 }
