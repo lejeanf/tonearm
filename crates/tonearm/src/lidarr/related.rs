@@ -38,6 +38,11 @@ const MATES_PER_LABEL: usize = 12;
 const PATHS_BONUS: f64 = 0.5;
 /// Reasons kept per candidate.
 const REASONS: usize = 2;
+/// Top candidates whose own links are read to leave out outsized groups.
+const CHECKED: usize = 40;
+/// A group with more members and collaborators than this ("1,000 UK Artists", a charity
+/// single) says nothing about taste.
+const MAX_MEMBERS: usize = 25;
 
 /// A related artist and why.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -185,8 +190,38 @@ pub(super) async fn walk(d: &Discover, seeds: &[(String, String)]) -> Option<Vec
             }
         }
     }
+    let ranked = if answered {
+        Some(drop_outsized(d, &mut budget, tally.ranked(&seed_ids)).await)
+    } else {
+        None
+    };
     d.keep_cache(&mut budget);
-    answered.then(|| tally.ranked(&seed_ids))
+    ranked
+}
+
+/// Whether an artist's links make it a group of more than [`MAX_MEMBERS`] people.
+pub(super) fn outsized(links: &[Link]) -> bool {
+    links
+        .iter()
+        .filter(|l| (l.kind == "member of band" && !l.forward) || l.kind == "collaboration")
+        .count()
+        > MAX_MEMBERS
+}
+
+/// Leaves out the outsized groups among the first [`CHECKED`] candidates (read through the
+/// cache; one not read for lack of budget stays).
+async fn drop_outsized(d: &Discover, budget: &mut Budget, ranked: Vec<Related>) -> Vec<Related> {
+    let mut out = Vec::with_capacity(ranked.len());
+    for (i, r) in ranked.into_iter().enumerate() {
+        if i < CHECKED
+            && let Some(links) = d.links(&r.id, budget).await
+            && outsized(&links)
+        {
+            continue;
+        }
+        out.push(r);
+    }
+    out
 }
 
 /// Adds the label-mates of one seed; false once the budget is spent.
@@ -260,6 +295,25 @@ mod tests {
             name: name.into(),
             comment: String::new(),
         }
+    }
+
+    #[test]
+    fn a_group_of_more_than_25_members_or_collaborators_is_outsized() {
+        let member = |n: usize| Link {
+            forward: false,
+            ..to(&format!("{n}"), "Someone")
+        };
+        let mut links: Vec<Link> = (0..20).map(member).collect();
+        links.extend((0..5).map(|n| Link {
+            kind: "collaboration".into(),
+            ..member(100 + n)
+        }));
+        assert!(!outsized(&links), "25 is still a group");
+        links.push(member(99));
+        assert!(outsized(&links));
+        // The bands a person plays in are not members.
+        let bands: Vec<Link> = (0..30).map(|n| to(&format!("{n}"), "Band")).collect();
+        assert!(!outsized(&bands));
     }
 
     #[test]

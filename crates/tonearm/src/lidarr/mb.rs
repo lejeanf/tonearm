@@ -295,19 +295,69 @@ impl Discover {
     }
 
     /// Labels whose name is `q`, ignoring case, spaces and punctuation, or close to it.
+    /// Kept for [`SEARCH_FRESH_MS`]; when MusicBrainz does not answer, the last answer for
+    /// the same words, however old.
     pub(super) async fn search_labels(
         &self,
         q: &str,
         budget: &mut Budget,
     ) -> Option<Vec<LabelHit>> {
         let query = label_query(q)?;
-        let v = self
+        let key = compact(q);
+        let now = now_ms();
+        if let Some(hits) = lock(&self.label_searches).fresh(&key, now) {
+            return Some(hits);
+        }
+        let asked = self
             .ask(
                 &format!("label/?query={}&limit=25&fmt=json", encode(&query)),
                 budget,
             )
-            .await?;
-        Some(rank_labels(&v, q))
+            .await;
+        let mut searches = lock(&self.label_searches);
+        match asked {
+            Some(v) => {
+                let hits = rank_labels(&v, q);
+                searches.put(key, now, hits.clone());
+                Some(hits)
+            }
+            None => searches.last(&key),
+        }
+    }
+}
+
+/// How long a label search is answered from memory.
+const SEARCH_FRESH_MS: u64 = 3600 * 1000;
+/// Label searches remembered.
+const SEARCHES_KEPT: usize = 200;
+
+/// Label searches by their compacted words: when, and what was found.
+#[derive(Debug, Default)]
+pub(super) struct LabelSearches(HashMap<String, (u64, Vec<LabelHit>)>);
+
+impl LabelSearches {
+    fn fresh(&self, key: &str, now: u64) -> Option<Vec<LabelHit>> {
+        self.0
+            .get(key)
+            .filter(|(at, _)| now.saturating_sub(*at) < SEARCH_FRESH_MS)
+            .map(|(_, h)| h.clone())
+    }
+
+    fn last(&self, key: &str) -> Option<Vec<LabelHit>> {
+        self.0.get(key).map(|(_, h)| h.clone())
+    }
+
+    fn put(&mut self, key: String, now: u64, hits: Vec<LabelHit>) {
+        self.0.insert(key, (now, hits));
+        if self.0.len() > SEARCHES_KEPT
+            && let Some(oldest) = self
+                .0
+                .iter()
+                .min_by_key(|(_, (at, _))| *at)
+                .map(|(k, _)| k.clone())
+        {
+            self.0.remove(&oldest);
+        }
     }
 }
 
@@ -592,6 +642,29 @@ mod tests {
     const B: &str = "11111111-aaaa-4bbb-8ccc-000000000002";
     const L1: &str = "22222222-aaaa-4bbb-8ccc-000000000001";
     const L2: &str = "22222222-aaaa-4bbb-8ccc-000000000002";
+
+    #[test]
+    fn a_label_search_is_kept_an_hour_and_its_last_answer_stays_for_bad_days() {
+        let hit = |name: &str| LabelHit {
+            id: L1.into(),
+            name: name.into(),
+            note: String::new(),
+        };
+        let mut s = LabelSearches::default();
+        s.put("othertapes".into(), 1000, vec![hit("Other Tapes")]);
+        assert_eq!(
+            s.fresh("othertapes", 1000 + SEARCH_FRESH_MS - 1).unwrap()[0].name,
+            "Other Tapes"
+        );
+        assert!(s.fresh("othertapes", 1000 + SEARCH_FRESH_MS).is_none());
+        assert_eq!(s.last("othertapes").unwrap()[0].name, "Other Tapes");
+        assert!(s.last("never").is_none());
+        for n in 0..SEARCHES_KEPT {
+            s.put(format!("q{n}"), 2000 + n as u64, Vec::new());
+        }
+        assert!(s.last("othertapes").is_none(), "the oldest goes first");
+        assert_eq!(s.0.len(), SEARCHES_KEPT);
+    }
 
     #[test]
     fn an_artists_labels_are_counted_once_per_release() {

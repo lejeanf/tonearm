@@ -206,7 +206,8 @@ Under the first three artists found, their other names and groups follow from Mu
 an alias (*Alias*), the bands and duos they play in (*Band*, *Project*), each with
 **Request** (to choose its albums) or *In your library*. When a record label's name matches
 the search, a **Labels** section lists it (spaces and case do not matter: *otherpeople* finds
-*Other People*). Opening a label lists the artists of its releases, most releases first, each
+*Other People*); when MusicBrainz cannot answer and the search was not made before, it says
+*Labels unavailable right now, try again*. Opening a label lists the artists of its releases, most releases first, each
 with **Request**: Lidarr adds artists, not labels, so a label is a way to find them.
 
 Before you search, the top of the page is **Discover**. **New from your artists** lists
@@ -225,7 +226,8 @@ Settings, Requests. **You might like** lists artists you don't have yet, each wi
 MusicBrainz knows for your artists), *On Other People with Nicolas Jaar* (another artist of a
 label your artist releases on most), or *Similar to Can, Neu!* (from ListenBrainz). An
 artist linked to several of yours, or found in several ways (a shared musician, a label, a
-similar sound), comes first and says each. **Request** opens the artist to choose albums. Suggestions
+similar sound), comes first and says each. Huge collaborations (more than 25 artists, such
+as a charity single) are left out: they say nothing about taste. **Request** opens the artist to choose albums. Suggestions
 start from your artists that Lidarr knows, and appear a few minutes after the first visit
 while they are looked up; they are refreshed once a day. Both sources are on by default and
 can be switched off in Settings, Requests: each sends only the MusicBrainz ids of your

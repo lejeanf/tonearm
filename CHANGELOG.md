@@ -26,7 +26,9 @@ means nothing has been released yet.
 - **You might like** also suggests label-mates (other artists of the labels your artists
   release on most: "On Other People with Nicolas Jaar") and ranks across all of it at once:
   an artist reached from several of yours, or in several ways (shared musicians, a label, a
-  similar sound), comes first and says each.
+  similar sound), comes first and says each. Collaborations of more than 25 artists are left
+  out. Label searches are kept for an hour and, when MusicBrainz is busy, the last answer is
+  used; otherwise the page says *Labels unavailable right now, try again*.
 
 ### Fixed
 - A **Requests** search for something Lidarr had not looked up before (which can take half a

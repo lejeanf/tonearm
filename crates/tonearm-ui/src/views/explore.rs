@@ -70,17 +70,29 @@ pub fn ProjectsOf(id: String, name: String) -> impl IntoView {
 #[component]
 pub fn Labels(q: String) -> impl IntoView {
     let found = RwSignal::new(Vec::<LabelHit>::new());
+    let unavailable = RwSignal::new(false);
     spawn_local(async move {
-        if let Ok(r) = http::get::<tonearm_proto::lidarr::LabelResults>(&format!(
+        match http::get::<tonearm_proto::lidarr::LabelResults>(&format!(
             "/api/lidarr/labels?q={}",
             http::seg(&q)
         ))
         .await
         {
-            found.try_set(r.labels);
+            Ok(r) => {
+                found.try_set(r.labels);
+            }
+            Err(_) => {
+                unavailable.try_set(true);
+            }
         }
     });
     move || {
+        if unavailable.get() {
+            return Some(
+                view! { <p class="muted pad" role="status">"Labels unavailable right now, try again."</p> }
+                    .into_any(),
+            );
+        }
         let list = found.get();
         let n = list.len();
         (n > 0).then(|| {
@@ -102,6 +114,7 @@ pub fn Labels(q: String) -> impl IntoView {
                         .collect_view()}
                 </Section>
             }
+            .into_any()
         })
     }
 }

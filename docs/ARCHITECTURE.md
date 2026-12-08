@@ -376,7 +376,10 @@ version can extend.
   `alias:` for the words typed and, for a single word of 4 to 24 characters, every split of it
   in two (so *otherpeople* also asks for *other people*); hits are kept when their name or an
   alias equals the search once case, spaces and punctuation are dropped, contains it, or
-  scores 90 or more, 5 at most. `GET /api/lidarr/label/{label mbid}`: the label's releases
+  scores 90 or more, 5 at most. A search is answered from memory for an hour (by its words
+  with case, spaces and punctuation dropped, 200 searches kept); when MusicBrainz does not
+  answer, the last answer for the same words is used however old, and with none the route
+  answers 502 and the page says *Labels unavailable right now, try again*. `GET /api/lidarr/label/{label mbid}`: the label's releases
   (`release?label=…&inc=artist-credits`, one page of 100) counted per credited artist,
   Various Artists and bracketed placeholders left out, 60 at most. Each artist says whether
   it is in the library (by folded name) or in Lidarr (by MusicBrainz id). A bad id is 422;
@@ -474,7 +477,9 @@ version can extend.
   to it, its strongest path's weight (1; 0.5 for a member, a supporting musician or a
   label-mate, so one band's line-up or one label's roster does not fill the list), plus a
   twentieth of every path's weight, plus 0.5 for each further kind of path (a link and a
-  label); the reasons kept show each kind first. What is read from MusicBrainz (an artist's
+  label); the reasons kept show each kind first. Then the links of the first 40 candidates
+  are read (cached) and a group with more than 25 members and collaborators is left out
+  (a charity single, "1,000 UK Artists"). What is read from MusicBrainz (an artist's
   links and labels, a label's artists) is kept 30 days in `musicbrainz-cache.json` (3000
   entries of each kind at most, oldest dropped), the ranked top 200 for a day in
   `musicbrainz-related.json`, which records the walk's version: a ranking made by an older

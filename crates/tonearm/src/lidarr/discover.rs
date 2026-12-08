@@ -104,7 +104,7 @@ struct SimilarCache {
 
 /// What the related walk finds changes with this number: a ranking kept by an older walk is
 /// redone at once, not served for the rest of its day.
-const RELATED_VERSION: u32 = 2;
+const RELATED_VERSION: u32 = 3;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct RelatedCache {
@@ -137,6 +137,7 @@ pub struct Discover {
     pub(super) mb_cache: Mutex<Option<super::mb::Cache>>,
     /// Held while the MusicBrainz cache file is written.
     pub(super) cache_file: Mutex<()>,
+    pub(super) label_searches: Mutex<super::mb::LabelSearches>,
     related: Mutex<Option<RelatedCache>>,
     related_busy: AtomicBool,
     snapshot: Mutex<Option<Arc<Snapshot>>>,
@@ -166,6 +167,7 @@ impl Discover {
             state_dir: state_dir.map(Path::to_path_buf),
             mb_cache: Mutex::new(None),
             cache_file: Mutex::new(()),
+            label_searches: Mutex::new(super::mb::LabelSearches::default()),
             related: Mutex::new(None),
             related_busy: AtomicBool::new(false),
             snapshot: Mutex::new(None),
