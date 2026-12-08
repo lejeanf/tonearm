@@ -96,6 +96,7 @@ means nothing has been released yet.
   cover (the bottom bar already showed it).
 
 ### Changed
+- Building from source needs Rust 1.89 or newer.
 - Buttons that are links (such as **Open in Lidarr**) are no longer underlined.
 - **Requests**, redesigned: results are grouped (Artists, Albums, Singles & EPs) and capped
   with **Show all**, artist rows open the artist page, no letter tiles, plain stage words

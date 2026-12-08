@@ -10,7 +10,7 @@ installer, and releases.
 
 ## Requirements
 
-- Linux or WSL, Rust 1.88+, `trunk` (`cargo install trunk --locked`) and the
+- Linux or WSL, Rust 1.89+, `trunk` (`cargo install trunk --locked`) and the
   `wasm32-unknown-unknown` target.
 - `python3` and `curl`.
 - MPD 0.23 or newer. Either install it (`mpd` on `PATH`), or point `MPD_BIN` at a binary. For an

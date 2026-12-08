@@ -30,7 +30,7 @@ On the Proxmox host:
 - A free container ID and, if you want a fixed address, a free IP address.
 
 To build the binary yourself (section 2) you also need, on a build machine (WSL or any
-Linux): Rust 1.88 or newer, `rustup target add wasm32-unknown-unknown
+Linux): Rust 1.89 or newer, `rustup target add wasm32-unknown-unknown
 x86_64-unknown-linux-musl`, `cargo install --locked trunk` and `musl-tools`.
 
 ## 2. Get the binary

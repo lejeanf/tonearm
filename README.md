@@ -67,7 +67,7 @@ More in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Building
 
-You need Rust 1.88 or newer, the `wasm32-unknown-unknown` target and trunk:
+You need Rust 1.89 or newer, the `wasm32-unknown-unknown` target and trunk:
 
 ```sh
 rustup target add wasm32-unknown-unknown
