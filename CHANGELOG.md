@@ -26,6 +26,10 @@ means nothing has been released yet.
 - **Label releases**: a label's page has **Artists** and **Releases**: its albums and EPs,
   newest first, 25 to a page, each with **Request** or *In your library*. A label found by
   search says *Label · 42 artists · 180 releases*.
+- **Your own cover sources** (admins): a small JSON file in a `cover-sources` folder next to
+  `config.toml` adds an image source to one server: a search address and where the image is
+  in the answer. Tonearm ships none and asks them last; they go through the same guarded
+  download as the others. See ARCHITECTURE.md › Custom cover sources.
 
 ### Changed
 - **Faster first load.** The app downloads less than half as much before it can be used
@@ -34,6 +38,18 @@ means nothing has been released yet.
   Building from source now also needs `wasm-split-cli` (see the README).
 ### Fixed
 - Radios, Discover: the Genre, Country and Language sheets no longer stay on *Loading…* when opened before the lists arrived. A directory that fails or lists nothing now says so, with **Try again**, and the lists are fetched together, so they arrive sooner.
+- **Covers is one compact table.** The tall header and the Ready to fix / Needs you sections
+  became a one-line bar of counts (tap one to filter) and one table, best rows first. A row
+  unfolds in place to choose or search, without a pop-up; its button reads **Fix**, or
+  **Replace** when the album has a cover. Tick several rows (or all) and tap **Fix
+  selection**. A cover that cannot be written says why on its own row.
+
+### Fixed
+- **Fix did nothing** on albums that got a cover since the last search ("the album already
+  has a cover.jpg"), and **⋯** found nothing there although the row showed a cover. Covers
+  found by an older search for albums that have a good cover now, or that come from sources
+  Tonearm no longer asks, are dropped; the finder shows what was found before searching again.
+
 
 ## [0.1.6] - 2026-12-08
 
