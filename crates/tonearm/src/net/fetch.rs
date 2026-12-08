@@ -176,6 +176,12 @@ pub struct Fetcher {
     hosts: Option<&'static [&'static str]>,
 }
 
+impl std::fmt::Debug for Fetcher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Fetcher").finish_non_exhaustive()
+    }
+}
+
 impl Fetcher {
     pub fn new(connect_to: Option<SocketAddr>) -> Arc<Self> {
         Arc::new(Self {

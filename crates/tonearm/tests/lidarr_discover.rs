@@ -1,6 +1,8 @@
 //! Discover against a mock Lidarr and a mock ListenBrainz / image host on the loopback
 //! address: new releases and their filtering, adding library artists unmonitored with the
-//! exact body, the poster proxy's allowlist and size cap, and the opt-in suggestions.
+//! exact body, the poster proxy's allowlist and size cap, and the suggestions (MusicBrainz
+//! links and ListenBrainz, merged with their reasons). The mock MusicBrainz answers on the
+//! same fake host as ListenBrainz and the image hosts.
 
 mod support;
 
@@ -29,6 +31,8 @@ const COVER_OK: &str = "22222222-aaaa-4bbb-8ccc-000000000001";
 const COVER_BIG: &str = "22222222-aaaa-4bbb-8ccc-000000000002";
 const COVER_EVIL: &str = "22222222-aaaa-4bbb-8ccc-000000000003";
 const UNKNOWN_ALBUM: &str = "22222222-aaaa-4bbb-8ccc-000000000004";
+const MEMBER: &str = "44444444-aaaa-4bbb-8ccc-000000000001";
+const SIDE_BAND: &str = "44444444-aaaa-4bbb-8ccc-000000000002";
 
 fn mbid(n: u32) -> String {
     format!("33333333-aaaa-4bbb-8ccc-{n:012}")
@@ -155,6 +159,7 @@ async fn rig(
     albums: Vec<Value>,
     lookup: impl Fn(&str) -> Value + Send + Sync + 'static,
     similar: Value,
+    links: Vec<(&'static str, Value)>,
 ) -> Result<Rig, Box<dyn std::error::Error>> {
     let dir = std::env::temp_dir().join(format!(
         "tonearm-discover-{}-{}",
@@ -188,6 +193,12 @@ async fn rig(
     let other_addr = serve(other.clone(), move |_, t| {
         if t.starts_with("/similar-artists/json") {
             (200, "application/json", similar.to_string().into_bytes())
+        } else if let Some(rest) = t.strip_prefix("/ws/2/artist/") {
+            let id = rest.split('?').next().unwrap_or_default();
+            match links.iter().find(|(i, _)| *i == id) {
+                Some((_, v)) => (200, "application/json", v.to_string().into_bytes()),
+                None => (404, "application/json", b"{}".to_vec()),
+            }
         } else if t.contains("big") {
             (200, "image/png", big.clone())
         } else {
@@ -210,6 +221,9 @@ async fn rig(
     });
     let settings = Settings::in_memory(Default::default());
     settings.set("lidarr.url", &format!("http://{lidarr_addr}"))?;
+    // On by default; off here so that only the tests about them ask the fake host.
+    settings.set("discover.similar", "off")?;
+    settings.set("discover.related", "off")?;
     let (st, se) = (state.clone(), settings.clone());
     let web = harness_tuned(None, fixture_assets(), move |cfg| {
         cfg.player = Some(player);
@@ -218,6 +232,8 @@ async fn rig(
         cfg.settings = se;
         cfg.discover_connect_to = Some(other_addr);
         cfg.listenbrainz_url = Some("http://labs.api.listenbrainz.org".to_owned());
+        cfg.covers_connect_to = Some(other_addr);
+        cfg.cover_urls.musicbrainz = "http://musicbrainz.org".to_owned();
     })
     .await?;
     let r = Rig {
@@ -312,6 +328,7 @@ async fn new_releases_are_the_recent_and_upcoming_ones_of_library_artists_only()
         ],
         |_| json!([]),
         json!([]),
+        vec![],
     )
     .await?;
     let d = r.discover(library_ready).await?;
@@ -327,7 +344,10 @@ async fn new_releases_are_the_recent_and_upcoming_ones_of_library_artists_only()
     assert_eq!(d["releases"][1]["cover"], true);
     assert_eq!(d["artists"]["in_lidarr"], 1);
     assert_eq!(d["similar"], json!([]));
-    assert!(r.other.lock().unwrap().is_empty(), "ListenBrainz is opt-in");
+    assert!(
+        r.other.lock().unwrap().is_empty(),
+        "suggestions switched off: nothing asked"
+    );
     Ok(())
 }
 
@@ -344,6 +364,7 @@ async fn library_artists_are_added_unmonitored_with_the_exact_body() -> TestResu
             }
         },
         json!([]),
+        vec![],
     )
     .await?;
     let d = r.discover(library_ready).await?;
@@ -400,6 +421,7 @@ async fn covers_come_only_from_listed_hosts_within_the_size_cap_and_are_kept() -
         ],
         |_| json!([]),
         json!([]),
+        vec![],
     )
     .await?;
     r.discover(library_ready).await?;
@@ -424,7 +446,11 @@ async fn covers_come_only_from_listed_hosts_within_the_size_cap_and_are_kept() -
 }
 
 #[tokio::test]
-async fn suggestions_are_opt_in_and_leave_out_what_the_user_has() -> TestResult {
+async fn suggestions_merge_musicbrainz_links_and_listenbrainz_with_their_reasons() -> TestResult {
+    let rel = |kind: &str, dir: &str, id: &str, name: &str| {
+        json!({"type": kind, "direction": dir, "target-type": "artist",
+               "artist": {"id": id, "name": name, "disambiguation": ""}})
+    };
     let r = rig(
         vec![
             artist(1, "The Example Band", BAND),
@@ -435,21 +461,73 @@ async fn suggestions_are_opt_in_and_leave_out_what_the_user_has() -> TestResult 
         json!([
             {"artist_mbid": STRANGER, "name": "Stranger Danger", "comment": "", "score": 99},
             {"artist_mbid": SUGGESTED, "name": "Brand New", "comment": "band from Leeds", "score": 5},
-            {"artist_mbid": mbid(77), "name": "Sample Quartet", "comment": "", "score": 4}
+            {"artist_mbid": SIDE_BAND, "name": "Side Band", "comment": "", "score": 4},
+            {"artist_mbid": mbid(77), "name": "Sample Quartet", "comment": "", "score": 3}
         ]),
+        vec![
+            (
+                BAND,
+                json!({"relations": [
+                    rel("member of band", "backward", MEMBER, "Pat Member"),
+                    rel("collaboration", "forward", STRANGER, "Stranger Danger"),
+                    {"type": "wikipedia", "target-type": "url", "url": {"resource": "x"}}
+                ]}),
+            ),
+            (
+                MEMBER,
+                json!({"relations": [
+                    rel("member of band", "forward", SIDE_BAND, "Side Band"),
+                    rel("member of band", "forward", BAND, "The Example Band")
+                ]}),
+            ),
+        ],
     )
     .await?;
     r.discover(library_ready).await?;
     assert!(r.other.lock().unwrap().is_empty());
     r.settings.set("discover.similar", "on")?;
+    r.settings.set("discover.related", "on")?;
     let d = r
-        .discover(|v| v["similar"].as_array().is_some_and(|a| !a.is_empty()))
+        .discover(|v| {
+            v["similar"].as_array().is_some_and(|a| {
+                a.len() == 3
+                    && a.iter()
+                        .any(|s| s["reasons"].as_array().map(Vec::len) == Some(2))
+            })
+        })
         .await?;
-    assert_eq!(d["similar"].as_array().unwrap().len(), 1, "{d}");
-    assert_eq!(d["similar"][0]["id"], SUGGESTED);
-    assert_eq!(d["similar"][0]["similar_to"], json!(["The Example Band"]));
-    let asked = r.other.lock().unwrap().clone();
-    assert!(asked[0].1.contains(&format!("artist_mbids={BAND}")));
-    assert!(asked[0].1.contains("algorithm=session_based_days_1825"));
+    let s = &d["similar"];
+    let ids: Vec<&str> = (0..3).filter_map(|i| s[i]["id"].as_str()).collect();
+    // Linked and similar; similar only; a member (half a point).
+    assert_eq!(ids, [SIDE_BAND, SUGGESTED, MEMBER], "{d}");
+    assert_eq!(
+        s[0]["reasons"],
+        json!([
+            "Shares a member with The Example Band (Pat Member)",
+            "Similar to The Example Band"
+        ])
+    );
+    assert_eq!(s[1]["reasons"], json!(["Similar to The Example Band"]));
+    assert_eq!(s[1]["comment"], "band from Leeds");
+    assert_eq!(s[2]["reasons"], json!(["Member of The Example Band"]));
+    let asked: Vec<String> = r
+        .other
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|x| x.1.clone())
+        .collect();
+    assert!(
+        asked
+            .iter()
+            .any(|t| t.contains(&format!("artist_mbids={BAND}"))
+                && t.contains("algorithm=session_based_days_1825"))
+    );
+    assert!(asked.contains(&format!("/ws/2/artist/{BAND}?inc=artist-rels&fmt=json")));
+    assert!(asked.contains(&format!("/ws/2/artist/{MEMBER}?inc=artist-rels&fmt=json")));
+    assert!(
+        r.dir.join("state/musicbrainz-artist-links.json").exists(),
+        "links kept"
+    );
     Ok(())
 }

@@ -210,10 +210,15 @@ Lidarr...** asks first, in plain words: it adds those artists to Lidarr **unmoni
 nothing downloads, and they appear in Lidarr's artist list. It runs in the background and
 reports how many were added, were already there, or were **not matched** (Lidarr found no
 artist with exactly that name; the names are under **Details**). The same action is in
-Settings, Requests. If you switch on **Suggest similar artists (ListenBrainz)** in
-Settings, Requests, **You might like** lists artists similar to ones you have (tap one to
-open it and request albums); that sends the MusicBrainz ids of your artists to ListenBrainz
-and nothing else, and it is off by default.
+Settings, Requests. **You might like** lists artists you don't have yet, each with why:
+*Shares a member with Can (Holger Czukay)*, *Member of Can*, *Collaboration with...*,
+*Offshoot of...* (from the band members, side projects and collaborations MusicBrainz knows
+for your artists), or *Similar to Can, Neu!* (from ListenBrainz). An artist linked to
+several of yours comes first. **Request** opens the artist to choose albums. Suggestions
+start from your artists that Lidarr knows, and appear a few minutes after the first visit
+while they are looked up; they are refreshed once a day. Both sources are on by default and
+can be switched off in Settings, Requests: each sends only the MusicBrainz ids of your
+artists.
 
 The page lists what is **in progress**, in plain words: *Looking for a source* (with when
 Lidarr last searched, and *No source found yet* when it found nothing), *Downloading* with a
@@ -328,9 +333,10 @@ Security and About. A few worth knowing:
   cannot reach Lidarr. Until an address is saved, a note says that nothing was saved from the
   earlier preview, so enter the address and key again. Then choose the **root folder**, **quality
   profile** and **metadata profile** new artists get; until you choose, the first of each in
-  Lidarr is used. **Discover** has the switch for **Suggest similar artists (ListenBrainz)**
-  (off by default; it sends the MusicBrainz ids of your artists to ListenBrainz and nothing
-  else) and the **Add the others to Lidarr...** action described under Requests. The root
+  Lidarr is used. **Discover** has the switches **Suggest related artists (MusicBrainz)** and
+  **Suggest similar artists (ListenBrainz)** (both on by default; each sends the MusicBrainz
+  ids of your artists to that service and nothing else) and the **Add the others to
+  Lidarr...** action described under Requests. The root
   folder you choose stands for Tonearm's music folder, even when
   the paths differ: a line under it reads, for example, "Lidarr's /music is Tonearm's
   /srv/music.", and what Lidarr imported under `/music` is looked for in the same place

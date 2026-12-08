@@ -16,6 +16,7 @@
 pub mod client;
 pub mod discover;
 pub mod model;
+mod related;
 pub mod store;
 
 use std::collections::{HashMap, HashSet};
@@ -118,6 +119,10 @@ pub struct LidarrConfig {
     pub connect_to: Option<std::net::SocketAddr>,
     #[doc(hidden)]
     pub listenbrainz_url: Option<String>,
+    /// The fetcher every MusicBrainz request goes through, shared with the cover finder so
+    /// its pacing (one request a second) holds for all of them; and MusicBrainz's address.
+    pub musicbrainz: Arc<crate::net::Fetcher>,
+    pub musicbrainz_url: String,
 }
 
 /// What the last look at Lidarr said about one request.
@@ -192,6 +197,8 @@ impl Lidarr {
                 cfg.state_dir.as_deref(),
                 cfg.connect_to,
                 cfg.listenbrainz_url,
+                cfg.musicbrainz,
+                cfg.musicbrainz_url,
             ),
             fast,
             slow: fast * 6,

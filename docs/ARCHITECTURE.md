@@ -432,17 +432,36 @@ version can extend.
   searchForMissingAlbums: false}`: Lidarr downloads nothing. The progress (done, added,
   already there, not matched names) is in the `job` of the Discover answer, which the page
   polls every 2 s while it runs. A Lidarr that stops answering ends the job with its words.
-- **You might like.** Only when `discover.similar` is `on` (default `off`, Settings >
-  Requests). Seeds are up to 20 library artists that Lidarr also holds (largest first), by
-  Lidarr's `foreignArtistId`. For each, one `GET
+- **You might like.** Two sources, each with its setting (Settings > Requests), both `on` by
+  default; the page shows one list of the top 12 that are in neither the library nor Lidarr,
+  each with its reasons. Seeds are up to 20 library artists that Lidarr also holds (largest
+  first), by Lidarr's `foreignArtistId`; nothing but MusicBrainz artist ids leaves the
+  machine. Each source runs in the background and its result is kept 24 hours, so the first
+  answer after a start is empty or partial.
+- **Related artists** (`discover.related`, `lidarr/related.rs`): an artist web walked on
+  MusicBrainz, `GET https://musicbrainz.org/ws/2/artist/<mbid>?inc=artist-rels&fmt=json` per
+  artist, through the fetcher the cover finder uses (`WebConfig::fetcher`, one shared
+  instance), so MusicBrainz's one request a second holds across both; a 503 or 429 is tried
+  once more after 3 s, three failures in a row end the walk, and a walk makes at most 180
+  requests. From each seed: its members (*Member of X*), then up to 8 members' other bands
+  (*Shares a member with X (member)*); for a person, their bands (*X is a member*);
+  sub-groups (*Offshoot of X*, *X came out of it*), collaborations and supporting musicians.
+  Other relationship types (rename, marriage, teacher...) are ignored. A candidate scores, per
+  seed linked to it, its strongest link's weight (1; 0.5 for a member or a supporting
+  musician, so one band's line-up does not fill the list), plus a twentieth of every link's
+  weight. Each artist's links are kept 30 days in `musicbrainz-artist-links.json` (3000
+  artists at most, oldest dropped), the ranked top 200 for a day in `musicbrainz-related.json`.
+  Producers and engineers in common are not walked: they are linked to recordings and
+  releases, not artists, which would take many more requests.
+- **Similar artists** (`discover.similar`): for each seed, one `GET
   https://labs.api.listenbrainz.org/similar-artists/json?artist_mbids=<mbid>&algorithm=…`
   (the 1825-day session-based algorithm), at most one request per second, through the
   guarded fetcher restricted to that host over https (a size cap of 512 KB, 20 s). Scores are
   added up per artist; the top 60 are kept 24 hours in `listenbrainz-similar.json` in the
-  state directory; the page shows the top 12 that are in neither the library nor Lidarr. The
-  fetch runs in the background, so the first answer after switching it on is empty. Two
-  failures in a row stop the run (logged, nothing is shown, no error banner). Nothing but
-  MusicBrainz artist ids leaves the machine.
+  state directory. Two failures in a row stop the run (logged, nothing is shown, no error
+  banner). In the merged list a similar artist scores up to one point (its score against the
+  best one's) and says *Similar to X, Y*; an artist found by both sources adds both scores
+  and both reasons.
 - **Album covers.** `GET /api/lidarr/cover/{release-group id}` looks up the address Lidarr
   gives the album (`images`, `coverType: cover`, `remoteUrl`; an `http` address is upgraded to
   `https`) and fetches it through a fetcher restricted to `coverartarchive.org`,
@@ -556,7 +575,8 @@ Summary; the policy is in [SECURITY.md](../SECURITY.md).
   be JPEG, PNG or WebP both by content type and by their first bytes; the file name is never
   used.
 - **Outbound requests:** only to the services the features need (radio directory, cover
-  sources, Lidarr, cuemix-web, Shelly devices on the local network only, see Automations).
+  sources, Lidarr, cuemix-web, Shelly devices on the local network only, see Automations;
+  Discover's suggestions: MusicBrainz and ListenBrainz, see Requests).
   Pasted URLs pass an SSRF guard (http(s), no local
   addresses unless allowlisted, redirects checked at each hop) before anything uses them.
   Cover sources and pasted cover addresses go through the same client (`net/`, see Cover
