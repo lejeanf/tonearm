@@ -19,6 +19,7 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tonearm_proto::validate::is_forbidden_ip;
 use tonearm_proto::{RoomChannel, RoomFade, RoomLevel, RoomState, setting};
 
+use crate::room_meters::{Hub, Tap, Watch};
 use crate::settings::{Settings, Values};
 
 /// Two writes of the same knob are at least this far apart (about 20 a second).
@@ -56,14 +57,26 @@ struct Request {
 pub struct Room {
     state: watch::Receiver<RoomState>,
     requests: mpsc::Sender<Request>,
+    meters: Arc<Hub>,
 }
 
 impl Room {
     pub fn start(settings: Arc<Settings>) -> Self {
         let (state_tx, state) = watch::channel(RoomState::default());
         let (requests, rx) = mpsc::channel(1024);
-        tokio::spawn(run(settings, state_tx, rx));
-        Self { state, requests }
+        let meters = Hub::new();
+        tokio::spawn(run(settings, state_tx, rx, meters.clone()));
+        Self {
+            state,
+            requests,
+            meters,
+        }
+    }
+
+    /// Asks for the output meters until the returned guard is dropped. Nothing is read from
+    /// the room controller's meter stream while nobody asked.
+    pub fn watch_meters(&self) -> Watch {
+        self.meters.watch()
     }
 
     pub fn current(&self) -> RoomState {
@@ -338,6 +351,9 @@ struct Mirror {
     state: RoomState,
     have_snapshot: bool,
     have_power: bool,
+    /// The last level each channel had while on and steady (main, phones): what an older room
+    /// controller, which sends no `return_db`, leaves us to show while the channel is off.
+    steady: [Option<i32>; 2],
 }
 
 impl Mirror {
@@ -345,6 +361,27 @@ impl Mirror {
         match ch {
             RoomChannel::Main => &mut self.state.main,
             RoomChannel::Phones => &mut self.state.phones,
+        }
+    }
+
+    /// Keeps the level to return to: the room controller's `return_db` when it sends one,
+    /// else the last steady level (on, not fading) from before the fade-out.
+    fn remember_steady_levels(&mut self) {
+        if !self.have_power {
+            return;
+        }
+        for (i, ch) in [RoomChannel::Main, RoomChannel::Phones]
+            .into_iter()
+            .enumerate()
+        {
+            let steady = self.steady[i];
+            let level = self.level_mut(ch);
+            if level.on && level.fading.is_none() {
+                let db = level.db;
+                self.steady[i] = Some(db);
+            } else if !level.on || level.fading == Some(RoomFade::Out) {
+                level.return_db = level.return_db.or(steady);
+            }
         }
     }
 
@@ -396,6 +433,7 @@ impl Mirror {
             }
             Event::Other => return false,
         }
+        self.remember_steady_levels();
         self.state.connected = self.have_snapshot && self.have_power;
         if self.state.connected {
             self.state.error = None;
@@ -605,6 +643,7 @@ struct Run {
     settings_rx: watch::Receiver<Values>,
     state: watch::Sender<RoomState>,
     requests: mpsc::Receiver<Request>,
+    meters: Arc<Hub>,
 }
 
 impl Run {
@@ -648,6 +687,7 @@ async fn run(
     settings: Arc<Settings>,
     state: watch::Sender<RoomState>,
     requests: mpsc::Receiver<Request>,
+    meters: Arc<Hub>,
 ) {
     let settings_rx = settings.subscribe();
     let mut me = Run {
@@ -655,6 +695,7 @@ async fn run(
         settings_rx,
         state,
         requests,
+        meters,
     };
     let mut attempt = 0u32;
     let mut reported = String::new();
@@ -772,6 +813,7 @@ async fn link(me: &mut Run, target: &Target) -> End {
     let mut ping = tokio::time::interval_at(Instant::now() + PING_EVERY, PING_EVERY);
     let mut last_rx = Instant::now();
     let mut was_up = false;
+    let mut tap = Tap::default();
 
     let end = loop {
         let wake = coalescer.next_due();
@@ -792,7 +834,9 @@ async fn link(me: &mut Run, target: &Target) -> End {
                 last_rx = Instant::now();
                 match frame {
                     Some(Ok(Message::Text(text))) => {
-                        if let Some(message) = room_error(text.as_str()) {
+                        if tap.handle(text.as_str(), &me.meters, Instant::now()) {
+                            // A meter or patch frame: nothing for the mirror.
+                        } else if let Some(message) = room_error(text.as_str()) {
                             tracing::warn!(%message, "the room refused a command");
                             if let Some((_, waiters)) = awaiting.pop_front() {
                                 for w in waiters {
@@ -895,6 +939,7 @@ async fn link(me: &mut Run, target: &Target) -> End {
         }
     }
     tasks.abort_all();
+    me.meters.reset();
     let _ = tokio::time::timeout(Duration::from_secs(1), sink.close()).await;
     end
 }
@@ -931,6 +976,31 @@ mod tests {
         // `return_db` may be missing (an older room controller).
         assert_eq!(m.state.phones.fading, Some(RoomFade::In));
         assert_eq!(m.state.phones.return_db, None);
+    }
+
+    #[test]
+    fn an_off_channel_keeps_the_level_it_had_when_the_room_sends_no_return_level() {
+        const FADING_OUT: &str = r#"{"event":"power","main":{"on":true,"fading":"out","plug":null},"phones":{"on":true,"fading":null,"plug":null}}"#;
+        const OFF: &str = r#"{"event":"power","main":{"on":false,"fading":null,"plug":null},"phones":{"on":true,"fading":null,"plug":null}}"#;
+        let mut m = Mirror::default();
+        m.apply_text(SNAPSHOT);
+        m.apply_text(POWER_ON);
+        // The fade-out lowers the live level; the level before it stays the one to return to.
+        assert!(m.apply_text(FADING_OUT));
+        assert_eq!(m.state.main.return_db, Some(-12));
+        assert!(m.apply_text(r#"{"event":"changed","params":[{"param":"main_vol","db":-60.0}]}"#));
+        assert_eq!(m.state.main.db, -60);
+        assert_eq!(m.state.main.return_db, Some(-12));
+        assert!(m.apply_text(r#"{"event":"changed","params":[{"param":"main_vol","db":-100.0}]}"#));
+        assert!(m.apply_text(OFF));
+        assert_eq!((m.state.main.db, m.state.main.return_db), (-100, Some(-12)));
+        // The other channel is untouched; On forgets the return level.
+        assert_eq!(m.state.phones.return_db, None);
+        assert!(m.apply_text(POWER_ON));
+        assert_eq!(m.state.main.return_db, None);
+        // A return level the room controller sends wins over the remembered one.
+        assert!(m.apply_text(POWER_OFF));
+        assert_eq!(m.state.main.return_db, Some(-18));
     }
 
     #[test]

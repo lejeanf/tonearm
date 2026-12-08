@@ -423,13 +423,23 @@ dialog, on a switch or a slider, and when Ctrl, Alt, Shift or Meta is held.
 
 ![Settings](images/settings.png)
 
-The top of Settings is the room: one dial and an on/off button for the monitors and one
-for the headphones. Volume and power go through
+The top of Settings is the room: a box for the monitors and one for the headphones, each with
+a level meter, a dial and an on/off button. Volume and power go through
 [cuemix-web](https://github.com/lejeanf/cuemix-web), so the dials also follow changes made
 on its own screen (and the other way round). Turn a dial to set the level; **On** and **Off**
 fade, and the monitors go through their speaker-plug sequence. When a channel is off, turning
-its dial chooses the level its next **On** fades back to. Changes apply immediately; there are
-no Save buttons.
+its dial chooses the level its next **On** fades back to. An off channel is grey and keeps
+showing that level; it does not fall with the fade. Changes apply immediately; there are no
+Save buttons.
+
+The two thin bars right of each dial are the **level meter** (left and right), as on CueMix 5:
+green for normal levels, yellow and orange as it gets loud and red at the very top. They follow
+the signal that really reaches that output, so the headphones show the monitors' signal
+unless you patched them differently in cuemix-web. It is measured **before the dial**, as in
+cuemix-web: turning the volume does not move it, and an off channel's meter still moves, in
+grey, while something is playing into it. The meters run only while this page is on screen,
+and step a few times a second instead of sweeping if your device asks for reduced motion. The meter positions are those of the
+MOTU UltraLite-mk5; with another interface the bars stay empty.
 
 Until a cuemix-web server is set up, the top of Settings shows a **Connect cuemix-web** row:
 tap it and type the server's address (Advanced settings, **cuemix-web**). If the server can't

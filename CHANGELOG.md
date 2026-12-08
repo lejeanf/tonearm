@@ -8,15 +8,6 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
-### Changed
-- **Crossfade is 2 s by default**, for new installs and wherever none was saved. **Gapless
-  albums** (on by default) keeps the tracks of one album joined without a fade.
-
-### Fixed
-- **Settings > Playback** now saves: Crossfade, ReplayGain and the gapless switch were a
-  preview that changed nothing. They are kept on the server and put back on MPD after a
-  restart of either, and the page shows MPD's real output.
-
 ### Added
 - **Duplicates** (Music > Artists): lists the songs you have more than once and compares the
   copies (format, size, folder, waveform, play in the room). Keep one and flag the others to
@@ -30,8 +21,17 @@ means nothing has been released yet.
   `config.toml` adds an image source to one server: a search address and where the image is
   in the answer. Tonearm ships none and asks them last; they go through the same guarded
   download as the others. See ARCHITECTURE.md › Custom cover sources.
+- Level meters on the Settings room card: a thin stereo bar right of the Monitors and Headphones
+  dials, as in CueMix 5. They follow the source patched to each output, with smooth decay and
+  a peak mark (still, in coarse steps, when reduced motion is on). The server reads them from
+  cuemix-web only while a page asks, sends at most about 16 updates a second and only when
+  they change, and nothing goes to pages that did not ask. They are measured before the
+  volume, so an off channel's meter still moves, in grey. UltraLite-mk5 layout; empty with
+  another interface.
 
 ### Changed
+- **Crossfade is 2 s by default**, for new installs and wherever none was saved. **Gapless
+  albums** (on by default) keeps the tracks of one album joined without a fade.
 - **Faster first load.** The app downloads less than half as much before it can be used
   (about 290 KB of code instead of 664 KB, compressed). Covers, Tags & names, Duplicates,
   Requests, the Settings sub-pages and automations are fetched the first time you open them.
@@ -43,8 +43,18 @@ means nothing has been released yet.
   unfolds in place to choose or search, without a pop-up; its button reads **Fix**, or
   **Replace** when the album has a cover. Tick several rows (or all) and tap **Fix
   selection**. A cover that cannot be written says why on its own row.
+- Settings, Activity log: compact rows (time, a coloured dot with the source, message) under **Today**, **Yesterday** and day headings, and smaller filters. One line per entry on a wide screen, two short ones on a phone.
+- Settings room card: On is an accent outline and tint, Off a grey outline, and a line in the
+  warning colours says when the room is unreachable. The two boxes are narrower on a
+  desktop.
+- An off channel (and one fading out) is drawn grey, arc and needle included, and keeps showing
+  the level its next On returns to instead of dropping to -100 dB. Dragging it sets that level.
+  When cuemix-web does not report the level, Tonearm remembers the one before the fade-out.
 
 ### Fixed
+- **Settings > Playback** now saves: Crossfade, ReplayGain and the gapless switch were a
+  preview that changed nothing. They are kept on the server and put back on MPD after a
+  restart of either, and the page shows MPD's real output.
 - **Fix did nothing** on albums that got a cover since the last search ("the album already
   has a cover.jpg"), and **⋯** found nothing there although the row showed a cover. Covers
   found by an older search for albums that have a good cover now, or that come from sources
@@ -53,6 +63,7 @@ means nothing has been released yet.
 
 ### Changed
 - Settings, Activity log: compact rows (time, a coloured dot with the source, message) under **Today**, **Yesterday** and day headings, and smaller filters. One line per entry on a wide screen, two short ones on a phone.
+- Radios, Discover: the Genre, Country and Language sheets no longer stay on *Loading…* when opened before the lists arrived. A directory that fails or lists nothing now says so, with **Try again**, and the lists are fetched together, so they arrive sooner.
 
 ## [0.1.6] - 2026-12-08
 

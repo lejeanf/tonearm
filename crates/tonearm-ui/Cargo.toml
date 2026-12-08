@@ -20,6 +20,7 @@ wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
 web-sys = { version = "0.3", features = [
     "Blob",
+    "CssStyleDeclaration",
     "CloseEvent",
     "DomRect",
     "Document",
@@ -35,6 +36,7 @@ web-sys = { version = "0.3", features = [
     "HtmlImageElement",
     "HtmlInputElement",
     "KeyboardEvent",
+    "MediaQueryList",
     "Location",
     "MessageEvent",
     "Navigator",
