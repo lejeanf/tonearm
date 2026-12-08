@@ -9,6 +9,7 @@
     "budgets": "playwright test budgets.spec.ts",
     "covers": "playwright test covers.spec.ts",
     "waveform": "playwright test waveform.spec.ts",
+    "playback": "playwright test playback.spec.ts",
     "requests": "playwright test requests.spec.ts",
     "tidy": "playwright test tidy.spec.ts",
     "duplicates": "playwright test duplicates.spec.ts",

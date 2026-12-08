@@ -13,7 +13,8 @@ use tonearm::engine::{self, EngineConfig};
 use tonearm::mpd::fake::{FakeMpd, Server, demo_library};
 use tonearm::mpd::{Client, Conn, Endpoint, MpdError};
 use tonearm::secrets::Secret;
-use tonearm_proto::{Command, PlayState, Queue, ServerMsg, Severity, Single, Snapshot};
+use tonearm::settings::Settings;
+use tonearm_proto::{Command, PlayState, Queue, ServerMsg, Severity, Single, Snapshot, setting};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -215,6 +216,8 @@ async fn options_are_set_and_reported() -> TestResult {
     let rig = Rig::start(2).await?;
     rig.wait_connected(true).await?;
     let (mut ws, _) = rig.client().await?;
+    // The saved crossfade lands first: it would otherwise overwrite the one set here.
+    told(&rig.mpd, &["crossfade 2", "replay_gain_mode off"]).await?;
     let cmd = Command::SetOptions {
         repeat: Some(true),
         random: None,
@@ -224,7 +227,11 @@ async fn options_are_set_and_reported() -> TestResult {
     };
     assert_eq!(send(&mut ws, 1, cmd).await?, None);
     let o = until(&mut ws, |m| match m {
-        ServerMsg::Patch(p) => p.player.clone().map(|p| p.options).filter(|o| o.repeat),
+        ServerMsg::Patch(p) => p
+            .player
+            .clone()
+            .map(|p| p.options)
+            .filter(|o| o.repeat && o.crossfade_s == 4),
         _ => None,
     })
     .await?;
@@ -698,5 +705,89 @@ async fn the_waveform_of_the_current_and_next_track_is_warmed() -> TestResult {
     let r = http_get(rig.web.addr, &format!("/api/waveform?uri={uri}")).await?;
     assert_eq!(r.status, 200);
     assert_eq!(r.body.len(), tonearm::waveform::BUCKETS);
+    Ok(())
+}
+
+/// Waits until this MPD has been sent every one of `lines`.
+async fn told(mpd: &FakeMpd, lines: &[&str]) -> TestResult {
+    let t0 = Instant::now();
+    loop {
+        let seen = mpd.commands_seen();
+        if lines.iter().all(|l| seen.iter().any(|s| s == l)) {
+            return Ok(());
+        }
+        if t0.elapsed() > Duration::from_secs(8) {
+            return Err(format!("MPD was not told {lines:?}: {seen:?}").into());
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn set(key: &str, value: &str) -> Command {
+    Command::SetSetting {
+        key: key.to_owned(),
+        value: value.to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn playback_settings_survive_restarts_of_mpd_and_of_tonearm() -> TestResult {
+    let dir = std::env::temp_dir().join(format!("tonearm-playback-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir)?;
+    let socket = dir.join("mpd.sock");
+
+    // One Tonearm process: an engine, the saved settings and the web server.
+    let start = || async {
+        let player = engine::spawn(EngineConfig {
+            client: Client::new(Endpoint::Unix(socket.clone()), None),
+            state_dir: None,
+        });
+        let (settings, _) = Settings::load(&dir, Default::default())?;
+        let handle = player.clone();
+        let web = harness_tuned(None, fixture_assets(), move |c| {
+            c.player = Some(handle);
+            c.settings = settings;
+        })
+        .await?;
+        Ok::<_, Box<dyn std::error::Error>>(web)
+    };
+
+    let first = FakeMpd::new(demo_library());
+    first.preload(5);
+    let server = first.serve_unix(&socket)?;
+    let web = start().await?;
+    // Nothing saved yet: the defaults reach MPD by themselves.
+    told(&first, &["crossfade 2", "replay_gain_mode off"]).await?;
+
+    let mut ws = connect(&web).await?;
+    next_msg(&mut ws).await?;
+    next_msg(&mut ws).await?;
+    // The next queue entry is the same album, so the fade is dropped for this join.
+    assert_eq!(send(&mut ws, 1, Command::Play).await?, None);
+    told(&first, &["crossfade 0"]).await?;
+    let gapless = set(setting::PLAYBACK_GAPLESS, "off");
+    assert_eq!(send(&mut ws, 2, gapless).await?, None);
+    let seconds = set(setting::PLAYBACK_CROSSFADE, "4");
+    assert_eq!(send(&mut ws, 3, seconds).await?, None);
+    let gain = set(setting::PLAYBACK_REPLAYGAIN, "album");
+    assert_eq!(send(&mut ws, 4, gain).await?, None);
+    told(&first, &["crossfade 4", "replay_gain_mode album"]).await?;
+    let wrong = set(setting::PLAYBACK_CROSSFADE, "3");
+    assert!(send(&mut ws, 5, wrong).await?.is_some());
+
+    // MPD restarts and has forgotten everything.
+    server.stop().await;
+    let second = FakeMpd::new(demo_library());
+    let server = second.serve_unix(&socket)?;
+    told(&second, &["crossfade 4", "replay_gain_mode album"]).await?;
+
+    // Tonearm restarts (and meets an MPD that knows nothing).
+    server.stop().await;
+    let third = FakeMpd::new(demo_library());
+    let _server = third.serve_unix(&socket)?;
+    let _web = start().await?;
+    told(&third, &["crossfade 4", "replay_gain_mode album"]).await?;
+    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
