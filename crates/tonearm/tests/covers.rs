@@ -148,6 +148,31 @@ impl Drop for Rig {
 
 static RIGS: AtomicUsize = AtomicUsize::new(0);
 
+/// The server's request timeout, and how long these tests wait for an answer. Fetching,
+/// pacing and re-encoding pictures in a debug build takes seconds on a busy runner, so the
+/// short default of the other tests does not fit.
+const PATIENCE: Duration = Duration::from_secs(20);
+
+async fn http_request_bytes(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<&[u8]>,
+) -> Result<HttpResp, Box<dyn std::error::Error>> {
+    http_request_within(PATIENCE, addr, method, path, headers, body).await
+}
+
+async fn http_request(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<&str>,
+) -> Result<HttpResp, Box<dyn std::error::Error>> {
+    http_request_bytes(addr, method, path, headers, body.map(str::as_bytes)).await
+}
+
 /// A server with a music root holding `Artist/Album` (no cover) and `Artist/Second`.
 async fn rig(
     admin: Option<tonearm::web::admin::AdminToken>,
@@ -181,7 +206,7 @@ async fn rig(
         c.state_dir = Some(s);
         c.cover_urls = urls;
         c.covers_connect_to = Some(fake);
-        c.request_timeout = Duration::from_secs(20);
+        c.request_timeout = PATIENCE;
     })
     .await?;
     let album = folder_id(Path::new("Artist/Album"));
@@ -236,7 +261,8 @@ async fn search(r: &Rig, body: Value) -> Result<Value, Box<dyn std::error::Error
     let resp = post_json(r, &format!("/api/covers/album/{}/search", r.album), body).await?;
     assert_eq!(resp.status, 202, "{}", String::from_utf8_lossy(&resp.body));
     let n = serde_json::from_slice::<Value>(&resp.body)?["search"].clone();
-    for _ in 0..300 {
+    let started = std::time::Instant::now();
+    while started.elapsed() < PATIENCE * 3 {
         let s = get_json(r, &format!("/api/covers/album/{}/search", r.album)).await?;
         if s["search"] == n && s["running"] == false {
             return Ok(s);
