@@ -108,10 +108,20 @@ latest release, then adds the beta-only parts. Run `--dry-run` first:
 deploy/beta-ct.sh --ctid 901 --ip 192.0.2.14/24 --gateway 192.0.2.1   --hwaddr BC:24:11:00:00:01 --pubkey 'ssh-ed25519 AAAA... deploy@laptop'   --music /srv/media/music --music-uid 1000 --music-gid 1000   --hosts tonearm-beta.example.lan --proxy 192.0.2.1   --copy-from 900 --prod-ctid 900 --dry-run
 ```
 
-`--copy-from` copies production's state once, at creation: Tonearm's settings (with the
-cuemix-web and Lidarr addresses, so the beta's room card and requests reach the real
-services), radios, playlists, play counts and ratings, the library database and the cover
-thumbnails. It never copies `secrets.json` (API keys) or the updater's files. `--prod-ctid`
+`--copy-from` copies production's state once, at creation: everything in `/var/lib/tonearm`
+and `/var/lib/mpd`, that is Tonearm's settings (with the cuemix-web and Lidarr addresses, so
+the beta's room card and requests reach the real services), radios, playlists, play counts
+and ratings, the library database and the caches (station logos, cover thumbnails). It never
+copies `secrets.json` (API keys) or the updater's files.
+
+Production keeps filling its caches after that copy, so a favourite whose logo production
+fetched later shows only its initials on the beta. To catch up without touching the beta's
+own settings, radios and playlists, add the cache files the beta lacks (`radio-logos`,
+`thumbs`, `lidarr-covers`, `waveform`; services keep running, safe to repeat):
+
+```bash
+deploy/beta-ct.sh --ctid 901 --copy-from 900 --copy-caches --prod-ctid 900
+``` `--prod-ctid`
 (or `PROD_CTID`) names production so the script refuses to act on it, a second guard next to
 the `tonearm-beta` tag. `--help` lists every option. A second run with the same arguments changes only what differs
 and keeps the deployed binary; `--copy-state` copies production's state again,

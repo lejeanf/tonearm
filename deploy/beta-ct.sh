@@ -16,6 +16,9 @@ TAG="tonearm-beta"
 MARKER_FILE="/etc/tonearm/beta"
 UPDATER_DROPIN="/etc/systemd/system/tonearm-update.service.d/beta.conf"
 SSHD_DROPIN="/etc/ssh/sshd_config.d/10-tonearm-beta.conf"
+# Caches under /var/lib/tonearm that only grow (fetched or computed files, named by content):
+# --copy-caches adds what the source has and the beta lacks, and leaves the beta's state alone.
+CACHE_DIRS=(radio-logos thumbs lidarr-covers waveform)
 
 DRY_RUN=0
 WORKDIR=""
@@ -37,6 +40,8 @@ Usage:
                     [options] [--dry-run]           create, or bring in line (idempotent)
   deploy/beta-ct.sh --ctid N --destroy             stop and delete the beta container
   deploy/beta-ct.sh --ctid N --reset ...           --destroy, then create it again
+  deploy/beta-ct.sh --ctid N --copy-from N --copy-caches
+                                                   add the caches the beta lacks, any time
 
 Required to create:
   --ctid N            Container ID; it must be free or a container this script created
@@ -57,13 +62,18 @@ Options:
   --proxy LIST        Reverse proxies to trust (trusted_proxies), comma separated.
   --hookscript ID     Proxmox hook script, e.g. local:snippets/wait-nas.sh.
   --copy-from N       Once, when the container is created (or with --copy-state): copy
-                      Tonearm's and MPD's state from container N: settings (with the
-                      cuemix-web and Lidarr addresses), radios, playlists, play counts and
-                      ratings, the library database, covers' thumbnails. Never secrets.json
-                      (API keys) or the updater's files.
+                      Tonearm's and MPD's state from container N: everything in
+                      /var/lib/tonearm and /var/lib/mpd (settings with the cuemix-web and
+                      Lidarr addresses, radios, playlists, play counts and ratings, the
+                      library database, the caches) except secrets.json (API keys) and the
+                      updater's files.
   --prod-ctid N       Production's container ID (or PROD_CTID in the environment): refuse
                       any action on it, as a second guard next to the tonearm-beta tag.
   --copy-state        Copy the state again now (needs --copy-from); the beta's own is replaced.
+  --copy-caches       Only add the cache files container N has and the beta lacks (station
+                      logos, thumbnails, Lidarr covers, waveforms), services running; the
+                      beta's settings, radios and playlists stay. Needs only --ctid and
+                      --copy-from. Safe to repeat.
   --version vX.Y.Z    Release to install when creating (default: the latest release).
   --binary PATH       A static binary to install instead of a release.
   -n, --dry-run       Print what would be done, change nothing.
@@ -83,6 +93,7 @@ parse_args() {
       --destroy) ACTION="destroy" ;;
       --reset) ACTION="reset" ;;
       --copy-state) COPY_NOW=1 ;;
+      --copy-caches) ACTION="copy-caches" ;;
       --ctid|--ip|--gateway|--dns|--hwaddr|--bridge|--storage|--memory|--stream-port|--music|--music-uid|--music-gid|--hosts|--proxy|--hookscript|--copy-from|--version|--binary|--pubkey|--prod-ctid)
         [[ $# -ge 2 ]] || die "${opt} needs a value"
         case "${opt}" in
@@ -103,13 +114,17 @@ parse_args() {
   [[ -z "${PROD_CTID}" || "${PROD_CTID}" =~ ^[1-9][0-9]{2,8}$ ]] || die "--prod-ctid must be a container ID"
   [[ "${CTID}" != "${PROD_CTID}" ]] || die "--ctid ${CTID} is production (--prod-ctid): refusing"
   [[ "${ACTION}" == "destroy" ]] && return 0
+  [[ -z "${COPY_FROM}" || "${COPY_FROM}" =~ ^[1-9][0-9]{2,8}$ ]] || die "--copy-from must be a container ID"
+  [[ "${COPY_FROM}" != "${CTID}" ]] || die "--copy-from must be another container"
+  if [[ "${ACTION}" == "copy-caches" ]]; then
+    [[ -n "${COPY_FROM}" ]] || die "--copy-caches needs --copy-from N"
+    return 0
+  fi
   is_ipv4_cidr "${IP}" || die "--ip must be a fixed address with its prefix, e.g. 192.0.2.14/24"
   is_ipv4 "${GATEWAY}" || die "--gateway must be an IPv4 address"
   DNS="${DNS:-${GATEWAY}}"
   [[ "${PUBKEY}" =~ ^(ssh-ed25519|ecdsa-sha2-nistp[0-9]+|ssh-rsa)\ [A-Za-z0-9+/=]+(\ [^[:cntrl:]]*)?$ ]] \
     || die "--pubkey must be one public key line, e.g. 'ssh-ed25519 AAAA... comment'"
-  [[ -z "${COPY_FROM}" || "${COPY_FROM}" =~ ^[1-9][0-9]{2,8}$ ]] || die "--copy-from must be a container ID"
-  [[ "${COPY_FROM}" != "${CTID}" ]] || die "--copy-from must be another container"
   [[ "${COPY_NOW}" -eq 0 || -n "${COPY_FROM}" ]] || die "--copy-state needs --copy-from N"
   [[ -z "${VERSION}" || -z "${BINARY}" ]] || die "give --version or --binary, not both"
   [[ "${STREAM_PORT}" =~ ^[1-9][0-9]{3,4}$ ]] || die "--stream-port must be a port from 1000 to 65535"
@@ -225,6 +240,28 @@ copy_state() {
   did "state copied from ${COPY_FROM}" "copy the state from ${COPY_FROM}"
 }
 
+# The cache folders of another container, merged in: files the beta has are kept, the rest is
+# added. thumbs/covers.json is the beta's own index of its library, not a cache.
+copy_caches() {
+  log_step "Copying caches from container ${COPY_FROM}"
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    log_info "would add the files of ${CACHE_DIRS[*]} (in /var/lib/tonearm) that container ${CTID} lacks"
+    return 0
+  fi
+  ct_exists "${CTID}" || die "no container ${CTID}"
+  ct_is_beta "${CTID}" || die "container ${CTID} is not tagged ${TAG}: refusing to write into it"
+  if ! ct_running "${CTID}" || ! ct_exists "${COPY_FROM}" || ! ct_running "${COPY_FROM}"; then
+    die "containers ${CTID} and ${COPY_FROM} must exist and run"
+  fi
+  # Only the folders the source has; an empty archive when it has none.
+  # shellcheck disable=SC2016 # expanded by the source container's shell
+  pct exec "${COPY_FROM}" -- sh -c 'cd /var/lib/tonearm && for d; do [ -d "$d" ] && printf "%s
+" "$d"; done | tar -cf - --exclude=./thumbs/covers.json --exclude=thumbs/covers.json -T -' sh "${CACHE_DIRS[@]}"     | pct exec "${CTID}" -- tar -C /var/lib/tonearm -xf - --no-same-owner --skip-old-files
+  # shellcheck disable=SC2016 # expanded by the beta's shell
+  pct exec "${CTID}" -- sh -c 'cd /var/lib/tonearm && for d; do [ -d "$d" ] || continue; chown -R tonearm:tonearm "$d"; echo "  $d: $(find "$d" -type f | wc -l) files"; done' sh "${CACHE_DIRS[@]}"
+  did "caches added from ${COPY_FROM}" "add the caches from ${COPY_FROM}"
+}
+
 report() {
   log_step "Done"
   [[ "${DRY_RUN}" -eq 0 ]] || { log_info "dry run: nothing was changed"; return 0; }
@@ -241,6 +278,7 @@ main() {
   preflight
   case "${ACTION}" in
     destroy) destroy; return 0 ;;
+    copy-caches) copy_caches; return 0 ;;
     reset) destroy ;;
   esac
   setup_container
