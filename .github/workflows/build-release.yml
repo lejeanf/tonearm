@@ -36,7 +36,7 @@ jobs:
         with:
           tool: trunk
       - name: wasm-split-cli (on-demand screens)
-        run: cargo install --locked wasm_split_cli_support@0.2.5 --features build-binary
+        run: scripts/install-wasm-split.sh
       - working-directory: crates/tonearm-ui
         run: trunk build --release
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

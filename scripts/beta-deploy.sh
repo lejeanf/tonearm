@@ -158,7 +158,7 @@ build() {
   if [[ -f "${HOME}/.cargo/env" ]]; then source "${HOME}/.cargo/env"; fi
   command -v cargo >/dev/null || die "cargo not found"
   command -v trunk >/dev/null || die "trunk not found (cargo install trunk --locked)"
-  command -v wasm-split-cli >/dev/null || die "wasm-split-cli not found (cargo install --locked wasm_split_cli_support@0.2.5 --features build-binary)"
+  command -v wasm-split-cli >/dev/null || die "wasm-split-cli not found (run: sh scripts/install-wasm-split.sh)"
   rustup target list --installed 2>/dev/null | grep -qx "${musl}" || die "missing Rust target: rustup target add ${musl}"
   command -v musl-gcc >/dev/null || die "missing musl-gcc: sudo apt-get install musl-tools"
 

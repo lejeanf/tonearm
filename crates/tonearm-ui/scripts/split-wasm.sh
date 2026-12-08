@@ -4,7 +4,7 @@
 # produced are replaced: cargo's linked module -> wasm-split-cli -> wasm-bindgen -> wasm-opt.
 # wasm-bindgen and wasm-opt are the ones trunk downloaded (or installed ones of that version).
 #
-#   cargo install --locked wasm_split_cli_support@0.2.5 --features build-binary
+# wasm-split-cli: sh scripts/install-wasm-split.sh (from the repository root).
 set -eu
 
 dir="${TRUNK_STAGING_DIR:?TRUNK_STAGING_DIR is not set; run this through trunk}"
@@ -13,7 +13,7 @@ root=$(cd "$ui/../.." && pwd)
 die() { echo "split-wasm: $*" >&2; exit 1; }
 
 command -v wasm-split-cli >/dev/null ||
-  die "wasm-split-cli not found: cargo install --locked wasm_split_cli_support@0.2.5 --features build-binary"
+  die "wasm-split-cli not found (run: sh scripts/install-wasm-split.sh)"
 
 cache="${XDG_CACHE_HOME:-$HOME/.cache}/trunk"
 [ -d "$cache" ] || cache="$HOME/Library/Caches/dev.trunkrs.trunk"
