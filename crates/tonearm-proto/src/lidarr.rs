@@ -240,6 +240,11 @@ pub struct LabelHit {
     /// Type, country and disambiguation, as MusicBrainz gives them.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
+    /// Artists and releases, once the label has been read (its page opened).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artists: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub releases: Option<u32>,
 }
 
 /// `GET /api/lidarr/labels?q=`.
@@ -254,6 +259,23 @@ pub struct LabelDetail {
     pub id: String,
     pub name: String,
     pub artists: Vec<LinkedArtist>,
+    /// All artists read, of which `artists` lists the first.
+    #[serde(default)]
+    pub artist_count: u32,
+    /// Releases MusicBrainz lists for the label.
+    #[serde(default)]
+    pub releases: u32,
+}
+
+/// `GET /api/lidarr/label/{id}/releases?page=`: a page of the label's albums and EPs,
+/// newest first.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct LabelReleases {
+    pub releases: Vec<AlbumHit>,
+    /// From 0.
+    pub page: u32,
+    pub pages: u32,
+    pub total: u32,
 }
 
 /// `GET /api/lidarr/artist/{id}` and its `POST …/add`: an artist and its releases. While the
