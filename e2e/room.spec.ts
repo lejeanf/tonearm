@@ -1,5 +1,6 @@
 // Needs TONEARM_BIN; the live tests also need E2E_CUEMIX_URL (a cuemix-web 0.10.x).
 import { expect, test, type Page } from "@playwright/test";
+import { startFakeCuemix } from "./fake-cuemix.mjs";
 import { startServer } from "./start-server.mjs";
 
 const live = process.env.E2E_CUEMIX_URL;
@@ -59,6 +60,25 @@ test.describe("without a room", () => {
     await expect(page.getByText(/The room isn't reachable/)).toBeVisible();
     await expect(page.getByRole("button", { name: "Monitors power" })).toBeDisabled();
 
+    // The boxes sit centred in the column; in each, the meter is right of the dial, then the
+    // level and the On/Off button follow underneath, big enough to touch.
+    const box = (sel: string) => page.locator(sel).first().evaluate((e) => {
+      const r = e.getBoundingClientRect();
+      return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, height: r.height };
+    });
+    const cards = await box(".levels");
+    const advanced = await box(".disclose");
+    expect(Math.abs(cards.left - advanced.left - (advanced.right - cards.right))).toBeLessThanOrEqual(1);
+    const [card, dial, meter, level, button] = await Promise.all(
+      [".lvl", ".lvl .dial", ".lvl .mtr", ".lvl .dbv", ".lvl .onoff"].map(box),
+    );
+    expect(meter.left).toBeGreaterThanOrEqual(dial.right);
+    expect(meter.right).toBeLessThanOrEqual(card.right);
+    expect(level.top).toBeGreaterThanOrEqual(dial.bottom);
+    expect(button.top).toBeGreaterThanOrEqual(level.bottom);
+    expect(button.height).toBeGreaterThanOrEqual(44);
+    await expect(page.locator(".lvl .mbar")).toHaveCount(4);
+
     await page.getByRole("button", { name: "Advanced settings" }).click();
     await page.getByRole("link", { name: /cuemix-web/ }).first().click();
     await page.getByLabel("Address").fill("");
@@ -89,7 +109,12 @@ test.describe("with a live cuemix-web", () => {
     const onoff = page.getByRole("button", { name: "Monitors power" });
     await onoff.click();
     await expect(onoff).toHaveAttribute("aria-pressed", "false");
+    // Grey at once, and the value keeps the level the next On returns to (it does not fall
+    // with the fade).
+    await expect(dial).toHaveClass(/grey/);
+    await expect(dial).toHaveAttribute("aria-valuenow", "-30");
     await expect.poll(async () => (await summary()).main.on, { timeout: 10_000 }).toBe(false);
+    await expect(dial).toHaveAttribute("aria-valuenow", "-30");
     await dial.focus();
     await dial.press("ArrowUp");
     await expect.poll(async () => (await summary()).main.return_db).not.toBeNull();
@@ -106,5 +131,48 @@ test.describe("with a live cuemix-web", () => {
     await expect(page.getByLabel("Address")).toHaveValue(live!);
     await expect(page.getByText("Connected", { exact: true })).toBeVisible();
     await expect(page.getByText(/^0\.\d+\.\d+/)).toBeVisible();
+  });
+});
+
+test.describe("with a fake room", () => {
+  let fake: Awaited<ReturnType<typeof startFakeCuemix>>;
+  let server: Awaited<ReturnType<typeof startServer>>;
+  test.beforeAll(async () => {
+    fake = await startFakeCuemix();
+    fake.room.meters = "still";
+    server = await startServer({ env: { TONEARM_CUEMIX_URL: fake.url } });
+  });
+  test.afterAll(async () => {
+    await server?.stop();
+    await fake?.stop();
+  });
+
+  /** How much of the channel's left bar is filled, 0..1. */
+  const fill = (page: Page, name: string) =>
+    page.getByRole("slider", { name }).locator("xpath=ancestor::div[contains(@class,'lvl')]").evaluate((box) => {
+      return Number((box.querySelector(".mbar") as HTMLElement).style.getPropertyValue("--l") || 0);
+    });
+
+  test("meters follow the signal, and an off channel turns grey", async ({ page }) => {
+    await page.goto(`${server.url}/#/settings`);
+    const monitors = page.getByRole("button", { name: "Monitors power" });
+    await expect(monitors).toHaveAttribute("aria-pressed", "true");
+    await expect.poll(() => fill(page, "Monitors")).toBeGreaterThan(0.5);
+
+    const bars = page.locator(".lvl").first().locator(".mbar").first();
+    await expect(bars).toHaveCSS("filter", "none");
+    const arc = page.getByRole("slider", { name: "Monitors" }).locator(".arc");
+    const colour = () => arc.evaluate((e) => getComputedStyle(e).stroke);
+    const accent = await colour();
+    await monitors.click();
+    await expect(monitors).toHaveAttribute("aria-pressed", "false");
+    await expect.poll(colour).not.toBe(accent);
+    await expect(page.getByRole("slider", { name: "Monitors" })).toHaveAttribute("aria-valuenow", "-33");
+    await expect(bars).toHaveCSS("filter", "grayscale(1)");
+    expect(await fill(page, "Monitors")).toBeGreaterThan(0.5);
+
+    fake.room.meters = "silent";
+    await expect.poll(() => fill(page, "Monitors")).toBeLessThan(0.05);
+    await expect.poll(() => fill(page, "Headphones")).toBeLessThan(0.05);
   });
 });
