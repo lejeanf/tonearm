@@ -17,6 +17,7 @@ use crate::station;
 use crate::ui::{Ic, Logo, Store, go};
 use crate::views::automations::{AutomationEditor, DevicePage};
 use crate::views::covers::Covers;
+use crate::views::duplicates::Duplicates;
 use crate::views::explore::RequestLabel;
 use crate::views::music::{AlbumPage, ArtistPage, Home};
 use crate::views::player::{Player, Queue};
@@ -364,6 +365,7 @@ pub fn App() -> impl IntoView {
                     Route::Playlist(id) => view! { <PlaylistPage id=id/> }.into_any(),
                     Route::Covers => view! { <Covers/> }.into_any(),
                     Route::Tidy => view! { <Tidy/> }.into_any(),
+                    Route::Duplicates => view! { <Duplicates/> }.into_any(),
                     Route::RequestArtist(id) => view! { <RequestArtist id=id/> }.into_any(),
                     Route::RequestLabel(id) => view! { <RequestLabel id=id/> }.into_any(),
                     Route::Queue => view! { <Queue/> }.into_any(),
@@ -497,6 +499,7 @@ fn shows_sample(r: Route) -> bool {
         | Route::RequestLabel(_)
         | Route::Covers
         | Route::Tidy
+        | Route::Duplicates
         | Route::Playlists
         | Route::Playlist(_)
         | Route::Device(_)
