@@ -43,6 +43,7 @@ Usage:
   deploy/proxmox-setup.sh --version vX.Y.Z      [--dry-run]
   deploy/proxmox-setup.sh --ctid N (--binary PATH | --version vX.Y.Z) [--dry-run]
   deploy/proxmox-setup.sh --ctid N --configure [--binary PATH | --version vX.Y.Z] [--dry-run]
+  Every form also takes --env FILE.
 
 The binary (exactly one of):
   --binary PATH     A tonearm binary built for x86_64-unknown-linux-musl, copied to this
@@ -63,6 +64,7 @@ Other options:
                     container is stopped for the change and started again. The binary is
                     optional: without one the installed binary is kept. Containers this
                     script did not create are refused. Check it first with --dry-run.
+  --env FILE        Read the settings from FILE instead of deploy/proxmox.env.
   -n, --dry-run     Print every action without changing anything. Works on a machine that
                     is not a Proxmox host too (the host checks are skipped).
   -h, --help        Show this help and exit.
@@ -89,6 +91,9 @@ parse_args() {
         [[ $# -ge 2 ]] || die "--ctid requires a container ID"
         CTID_ARG="$2"; shift ;;
       --configure) CONFIGURE=1 ;;
+      --env)
+        [[ $# -ge 2 ]] || die "--env requires a file"
+        ENV_FILE="$2"; shift ;;
       *) log_err "unknown option: $1"; usage >&2; exit 2 ;;
     esac
     shift
@@ -176,6 +181,8 @@ load_settings() {
   MEMORY_MB="${MEMORY_MB:-512}"
   ROOTFS_GB="${ROOTFS_GB:-4}"
   ONBOOT="${ONBOOT:-1}"
+  HWADDR="${HWADDR:-}"
+  TAGS="${TAGS:-tonearm}"
   SSH_KEY_FILE="${SSH_KEY_FILE:-}"
   HTTP_BIND="${HTTP_BIND:-0.0.0.0:8080}"
   EXTRA_ALLOWED_HOSTS="${EXTRA_ALLOWED_HOSTS:-}"
@@ -206,6 +213,8 @@ load_settings() {
   [[ "${MEMORY_MB}" =~ ^[1-9][0-9]{2,}$ && "${MEMORY_MB}" -ge 128 ]] || die "MEMORY_MB must be 128 or more"
   [[ "${ROOTFS_GB}" =~ ^[1-9][0-9]*$ ]] || die "ROOTFS_GB must be a whole number, 1 or more"
   [[ "${ONBOOT}" == "0" || "${ONBOOT}" == "1" ]] || die "ONBOOT must be 0 or 1"
+  [[ -z "${HWADDR}" || "${HWADDR}" =~ ^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$ ]] || die "HWADDR must look like BC:24:11:00:00:01 (got: ${HWADDR})"
+  [[ "${TAGS}" =~ ^[a-z0-9_-]+(\;[a-z0-9_-]+)*$ ]] || die "TAGS must be tags separated by ';', e.g. tonearm;beta (got: ${TAGS})"
   if [[ -n "${SSH_KEY_FILE}" ]]; then
     [[ -f "${SSH_KEY_FILE}" ]] || die "SSH_KEY_FILE not found: ${SSH_KEY_FILE}"
   fi
@@ -351,7 +360,14 @@ load_extras() {
   HOOKSCRIPT="${HOOKSCRIPT:-}"
   MPD_ALSA_DEVICE="${MPD_ALSA_DEVICE:-hw:0,0}"
   MPD_RELEASE_CARD="${MPD_RELEASE_CARD:-1}"
+  MUSIC_READONLY="${MUSIC_READONLY:-0}"
+  MPD_HTTPD_PORT="${MPD_HTTPD_PORT:-}"
 
+  [[ "${MUSIC_READONLY}" == "0" || "${MUSIC_READONLY}" == "1" ]] || die "MUSIC_READONLY must be 0 or 1 (got: ${MUSIC_READONLY})"
+  if [[ -n "${MPD_HTTPD_PORT}" ]]; then
+    [[ "${MPD_HTTPD_PORT}" =~ ^[1-9][0-9]{3,4}$ && "${MPD_HTTPD_PORT}" -le 65535 ]] || die "MPD_HTTPD_PORT must be a port from 1000 to 65535 (got: ${MPD_HTTPD_PORT})"
+    [[ "${SOUND:-0}" != "1" ]] || die "MPD_HTTPD_PORT and SOUND=1 exclude each other: MPD plays on one output"
+  fi
   is_abs_path "${MUSIC_CT_DIR}" || die "MUSIC_CT_DIR must be an absolute path of plain characters (got: ${MUSIC_CT_DIR})"
   if [[ -n "${MUSIC_HOST_DIR}" ]]; then
     is_abs_path "${MUSIC_HOST_DIR}" || die "MUSIC_HOST_DIR must be an absolute path of plain characters: letters, digits, . _ - and / (got: ${MUSIC_HOST_DIR})"
@@ -393,16 +409,18 @@ load_extras() {
 # --- the plan: what the container's config should contain ---------------------------------
 PLAN_MP_HOST=""          # bind mount source on the host ("" = no music share)
 PLAN_MP_CT=""            # ... and where it appears in the container
+PLAN_MP_OPTS=""          # ",ro=1" for a read-only share
 declare -a PLAN_LINES=() # lines for /etc/pve/lxc/<id>.conf that pct cannot set
 PLAN_HOOK=""
 declare -a PLAN_UIDS=() PLAN_GIDS=()
 
 build_plan() {
-  PLAN_MP_HOST="" PLAN_MP_CT="" PLAN_HOOK="" PLAN_LINES=() PLAN_UIDS=() PLAN_GIDS=()
+  PLAN_MP_HOST="" PLAN_MP_CT="" PLAN_MP_OPTS="" PLAN_HOOK="" PLAN_LINES=() PLAN_UIDS=() PLAN_GIDS=()
   local -a uids=() gids=()
   if [[ -n "${MUSIC_HOST_DIR}" ]]; then
     PLAN_MP_HOST="${MUSIC_HOST_DIR}"
     PLAN_MP_CT="${MUSIC_CT_DIR}"
+    [[ "${MUSIC_READONLY:-0}" != "1" ]] || PLAN_MP_OPTS=",ro=1"
     uids+=("${MUSIC_UID}")
     gids+=("${MUSIC_GID}")
   fi
@@ -540,7 +558,7 @@ show_changes() {
     return 1
   fi
   log_info "Changes to the config of container ${id} (/etc/pve/lxc/${id}.conf):"
-  [[ -z "${TODO_MP}" ]] || printf '    + mp%s: %s,mp=%s      (pct set %s -mp%s ...)\n' "${TODO_MP}" "${PLAN_MP_HOST}" "${PLAN_MP_CT}" "${id}" "${TODO_MP}"
+  [[ -z "${TODO_MP}" ]] || printf '    + mp%s: %s,mp=%s%s      (pct set %s -mp%s ...)\n' "${TODO_MP}" "${PLAN_MP_HOST}" "${PLAN_MP_CT}" "${PLAN_MP_OPTS}" "${id}" "${TODO_MP}"
   [[ -z "${TODO_HOOK}" ]] || printf '    + hookscript: %s      (pct set %s --hookscript ...)\n' "${TODO_HOOK}" "${id}"
   for line in "${TODO_LINES[@]}"; do printf '    + %s\n' "${line}"; done
   return 0
@@ -567,7 +585,7 @@ conf_add_lines() {
 apply_changes() {
   local id="$1"
   if [[ -n "${TODO_MP}" ]]; then
-    run pct set "${id}" "-mp${TODO_MP}" "${PLAN_MP_HOST},mp=${PLAN_MP_CT}"
+    run pct set "${id}" "-mp${TODO_MP}" "${PLAN_MP_HOST},mp=${PLAN_MP_CT}${PLAN_MP_OPTS}"
   fi
   if [[ -n "${TODO_HOOK}" ]]; then
     run pct set "${id}" --hookscript "${TODO_HOOK}"
@@ -657,6 +675,7 @@ create_container() {
   fi
 
   local net="name=eth0,bridge=${BRIDGE}"
+  [[ -z "${HWADDR}" ]] || net+=",hwaddr=${HWADDR}"
   if [[ "${IP}" == "dhcp" ]]; then net+=",ip=dhcp"; else net+=",ip=${IP},gw=${GATEWAY}"; fi
   local -a args=(
     --hostname "${CT_HOSTNAME}"
@@ -671,7 +690,7 @@ create_container() {
     --net0 "${net}"
     --onboot "${ONBOOT}"
     --start 0
-    --tags tonearm
+    --tags "${TAGS}"
     --description "${MARKER}: Tonearm music player web interface (unprivileged Debian 13)"
   )
   [[ -z "${DNS}" ]] || args+=(--nameserver "${DNS}")
@@ -747,8 +766,10 @@ push_and_install() {
   if [[ "${upgrade_only}" -eq 1 ]]; then
     run pct exec "${CTID}" -- "${setup[@]}"
   else
-    # No sound card passed through: MPD gets a null output, so the player runs (silently).
+    # Without a sound card MPD streams over HTTP (MPD_HTTPD_PORT), or gets a null output so
+    # the player runs silently.
     local mpd_output="null"
+    [[ -z "${MPD_HTTPD_PORT}" ]] || mpd_output="httpd"
     [[ "${SOUND}" != "1" ]] || mpd_output="alsa"
     # `env` hands the validated settings to the installer without any shell parsing them.
     run pct exec "${CTID}" -- env \
@@ -762,6 +783,7 @@ push_and_install() {
       "MPD_OUTPUT=${mpd_output}" \
       "MPD_ALSA_DEVICE=${MPD_ALSA_DEVICE}" \
       "MPD_RELEASE_CARD=${MPD_RELEASE_CARD}" \
+      "MPD_HTTPD_PORT=${MPD_HTTPD_PORT:-8000}" \
       "CUEMIX_URL=${CUEMIX_URL}" \
       "${setup[@]}"
   fi

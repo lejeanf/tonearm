@@ -72,7 +72,9 @@ Settings (environment variables; deploy/linux-setup.env is read when it exists):
   MUSIC_GID            group id that owns the music share (the group `music` is created
                        with it; `tonearm` may write, `mpd` only reads). Default: the group
                        of MUSIC_CT_DIR, else a system-chosen id
-  MPD_OUTPUT           alsa: play on the sound card; null: no sound (a test)  (default alsa)
+  MPD_OUTPUT           alsa: play on the sound card; httpd: an MP3 stream over HTTP, no
+                       sound card; null: no sound (a test)  (default alsa)
+  MPD_HTTPD_PORT       the stream's TCP port with MPD_OUTPUT=httpd (default 8000)
   MPD_ALSA_DEVICE      the ALSA device                       (default hw:0,0)
   MPD_RELEASE_CARD     1: MPD gives the sound card back when playback stops (default 1)
   CUEMIX_URL           address of your cuemix-web server, http://host[:port]; the room card
@@ -120,13 +122,15 @@ load_settings() {
   MUSIC_CT_DIR="${MUSIC_CT_DIR:-/mnt/music}"
   MUSIC_GID="${MUSIC_GID:-}"
   MPD_OUTPUT="${MPD_OUTPUT:-alsa}"
+  MPD_HTTPD_PORT="${MPD_HTTPD_PORT:-8000}"
   MPD_ALSA_DEVICE="${MPD_ALSA_DEVICE:-hw:0,0}"
   MPD_RELEASE_CARD="${MPD_RELEASE_CARD:-1}"
 
   [[ "${MPD}" == "0" || "${MPD}" == "1" ]] || die "MPD must be 0 or 1 (got: ${MPD})"
   is_abs_path "${MUSIC_CT_DIR}" || die "MUSIC_CT_DIR must be an absolute path of plain characters (got: ${MUSIC_CT_DIR})"
   [[ -z "${MUSIC_GID}" ]] || is_id "${MUSIC_GID}" || die "MUSIC_GID must be a group id from 1 to 65534 (got: ${MUSIC_GID})"
-  [[ "${MPD_OUTPUT}" == "alsa" || "${MPD_OUTPUT}" == "null" ]] || die "MPD_OUTPUT must be alsa or null (got: ${MPD_OUTPUT})"
+  [[ "${MPD_OUTPUT}" =~ ^(alsa|httpd|null)$ ]] || die "MPD_OUTPUT must be alsa, httpd or null (got: ${MPD_OUTPUT})"
+  [[ "${MPD_HTTPD_PORT}" =~ ^[1-9][0-9]{3,4}$ && "${MPD_HTTPD_PORT}" -le 65535 ]] || die "MPD_HTTPD_PORT must be a port from 1000 to 65535 (got: ${MPD_HTTPD_PORT})"
   [[ "${MPD_ALSA_DEVICE}" =~ ^[A-Za-z0-9_:,.=-]{1,64}$ ]] || die "MPD_ALSA_DEVICE is not a plain ALSA device name, e.g. hw:0,0 (got: ${MPD_ALSA_DEVICE})"
   [[ "${MPD_RELEASE_CARD}" == "0" || "${MPD_RELEASE_CARD}" == "1" ]] || die "MPD_RELEASE_CARD must be 0 or 1 (got: ${MPD_RELEASE_CARD})"
   CUEMIX_URL="${CUEMIX_URL:-}"
@@ -405,6 +409,9 @@ render_mpd_conf() {
   if [[ "${MPD_OUTPUT}" == "alsa" ]]; then
     printf 'audio_output {\n  type "alsa"\n  name "Tonearm"\n  device "%s"\n  # The volume is the amplifier'"'"'s: MPD does not touch the card'"'"'s mixer.\n  mixer_type "none"\n%s}\n' \
       "${MPD_ALSA_DEVICE}" "${release}"
+  elif [[ "${MPD_OUTPUT}" == "httpd" ]]; then
+    printf 'audio_output {\n  type "httpd"\n  name "Tonearm (HTTP stream)"\n  encoder "lame"\n  bitrate "320"\n  format "44100:16:2"\n  port "%s"\n  bind_to_address "0.0.0.0"\n  mixer_type "none"\n  # Listeners come and go: the stream stays up while MPD plays.\n  always_on "yes"\n  tags "yes"\n}\n' \
+      "${MPD_HTTPD_PORT}"
   else
     printf 'audio_output {\n  type "null"\n  name "Tonearm (no sound)"\n  mixer_type "none"\n  # Plays in real time without a sound card, for tests.\n  sync "yes"\n}\n'
   fi

@@ -55,6 +55,10 @@ impl Status {
 pub struct Conn {
     pub status: RwSignal<Status>,
     pub server_version: RwSignal<Option<String>>,
+    /// What the server's beta build was made from; `None` on a release.
+    pub server_beta: RwSignal<Option<String>>,
+    /// Build hash of the interface the server ships, compared with this page's.
+    pub server_ui_build: RwSignal<Option<String>>,
     /// False when the server speaks another protocol version than this build.
     pub protocol_ok: RwSignal<bool>,
     pub rtt_ms: RwSignal<Option<f64>>,
@@ -105,6 +109,8 @@ impl Conn {
         Self {
             status: RwSignal::new(Status::Connecting),
             server_version: RwSignal::new(None),
+            server_beta: RwSignal::new(None),
+            server_ui_build: RwSignal::new(None),
             protocol_ok: RwSignal::new(true),
             rtt_ms: RwSignal::new(None),
             live: Live::new(),
@@ -387,6 +393,8 @@ impl Conn {
             Some(ServerMsg::Welcome(w)) => {
                 self.attempt.set_value(0);
                 self.server_version.set(Some(w.version));
+                self.server_beta.set(w.beta);
+                self.server_ui_build.set(w.ui_build);
                 self.protocol_ok.set(w.protocol == PROTOCOL_VERSION);
                 self.status.set(Status::Connected);
                 self.flush_outbox();

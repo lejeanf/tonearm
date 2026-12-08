@@ -136,6 +136,14 @@ MUSIC_HOST_DIR="" SOUND=0 HOOKSCRIPT=""
 build_plan
 expect_eq "plan: nothing asked for, nothing planned" "0" "${#PLAN_LINES[@]}"
 
+# A read-only share (the beta container) mounts with ro=1; the default stays read-write.
+MUSIC_HOST_DIR=/srv/media/music MUSIC_READONLY=1
+build_plan
+expect_eq "plan: read-only share" ",ro=1" "${PLAN_MP_OPTS}"
+MUSIC_READONLY=0
+build_plan
+expect_eq "plan: read-write share by default" "" "${PLAN_MP_OPTS}"
+
 if [[ "${failures}" -gt 0 ]]; then
 	echo "${failures} test(s) failed"
 	exit 1
