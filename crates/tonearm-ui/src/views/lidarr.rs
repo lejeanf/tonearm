@@ -348,10 +348,11 @@ fn Pick(label: &'static str, key: &'static str, choices: Vec<(String, String)>) 
     }
 }
 
-/// Settings > Requests > Discover: the opt-in suggestions, and adding library artists.
+/// Settings > Requests > Discover: the two sources of suggestions, and adding library artists.
 #[component]
 fn DiscoverSettings() -> impl IntoView {
     let conn = expect_context::<Conn>();
+    let related = super::updates::bound_switch(conn, setting::DISCOVER_RELATED);
     let similar = super::updates::bound_switch(conn, setting::DISCOVER_SIMILAR);
     let data: super::discover::Data = RwSignal::new(None);
     super::discover::load(data, false);
@@ -359,9 +360,14 @@ fn DiscoverSettings() -> impl IntoView {
     view! {
         <Group title="Discover">
             <Toggle
+                label="Suggest related artists (MusicBrainz)"
+                on=related
+                hint="Band members, side projects and collaborations of your artists. Sends the MusicBrainz ids of your artists to MusicBrainz and nothing else."
+            />
+            <Toggle
                 label="Suggest similar artists (ListenBrainz)"
                 on=similar
-                hint="Sends the MusicBrainz ids of your artists to ListenBrainz and nothing else. Off by default."
+                hint="Sends the MusicBrainz ids of your artists to ListenBrainz and nothing else."
             />
         </Group>
         <super::discover::AddArtists data=data/>

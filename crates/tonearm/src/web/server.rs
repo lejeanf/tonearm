@@ -113,6 +113,9 @@ pub struct WebConfig {
     pub cover_urls: crate::covers::sources::SourceUrls,
     #[doc(hidden)]
     pub covers_connect_to: Option<SocketAddr>,
+    /// The outbound fetcher shared by the cover finder and Discover's MusicBrainz lookups, so
+    /// its pacing (one request a second per host) holds across both. Unset: one made here.
+    pub fetcher: Option<Arc<crate::net::Fetcher>>,
     /// Tests only: how often Lidarr is polled while a download is in flight.
     #[doc(hidden)]
     pub lidarr_poll: Option<Duration>,
@@ -160,6 +163,7 @@ impl Default for WebConfig {
             secrets: None,
             cover_urls: crate::covers::sources::SourceUrls::default(),
             covers_connect_to: None,
+            fetcher: None,
             lidarr_poll: None,
             discover_connect_to: None,
             listenbrainz_url: None,
@@ -201,6 +205,7 @@ impl WebConfig {
             secrets: None,
             cover_urls: crate::covers::sources::SourceUrls::default(),
             covers_connect_to: None,
+            fetcher: None,
             lidarr_poll: None,
             discover_connect_to: None,
             listenbrainz_url: None,
@@ -268,11 +273,15 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
             cfg.music_root.clone(),
         ))),
     };
+    let fetcher = cfg
+        .fetcher
+        .clone()
+        .unwrap_or_else(|| crate::net::Fetcher::new(cfg.covers_connect_to));
     let covers = crate::covers::Covers::start(crate::covers::CoversConfig {
         music_root: cfg.music_root.clone(),
         state_dir: cfg.state_dir.clone(),
         library,
-        http: crate::net::Fetcher::new(cfg.covers_connect_to),
+        http: fetcher.clone(),
         urls: cfg.cover_urls.clone(),
         online: cfg.cover_sources,
         secrets: cfg.secrets.clone(),
@@ -303,6 +312,8 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         poll: cfg.lidarr_poll,
         connect_to: cfg.discover_connect_to,
         listenbrainz_url: cfg.listenbrainz_url.clone(),
+        musicbrainz: fetcher,
+        musicbrainz_url: cfg.cover_urls.musicbrainz.clone(),
     });
     let state = AppState {
         room,

@@ -1,14 +1,18 @@
 //! Discover, on the Requests page: new releases by artists that are in the library and in
-//! Lidarr, the action that adds the library's other artists to Lidarr (unmonitored), the
-//! opt-in "you might like" list from ListenBrainz, and the proxy for album covers.
+//! Lidarr, the action that adds the library's other artists to Lidarr (unmonitored), "you
+//! might like" (related artists from MusicBrainz, similar ones from ListenBrainz), and the
+//! proxy for album covers.
 //!
 //! - Lidarr's artists and albums are read in two calls and kept for [`SNAPSHOT_TTL`]; what is
 //!   shown is worked out from them, the library and the followed requests on every call.
 //! - Adding artists runs as one background job, one artist at a time with a pause. Nothing is
 //!   monitored, so Lidarr downloads nothing.
-//! - ListenBrainz is asked only when the `discover.similar` setting is on, only with the
-//!   MusicBrainz ids of at most [`SEEDS`] artists, at most once a second, only on its own
-//!   host over https; the answer is kept for [`SIMILAR_TTL`].
+//! - Suggestions start from at most [`SEEDS`] library artists Lidarr knows by MusicBrainz id.
+//!   ListenBrainz (setting `discover.similar`) is asked with those ids only, at most once a
+//!   second, only on its own host over https. MusicBrainz (setting `discover.related`) is
+//!   walked from them through the shared fetcher (see [`super::related`]). Both are on by
+//!   default; each answer is kept for a day ([`SUGGESTIONS_TTL_MS`]). A suggestion found by
+//!   both says both reasons.
 //! - Covers come from the address Lidarr gives for the album; only a few image hosts are
 //!   fetched (see [`COVER_HOSTS`]), the picture is size-capped and kept on disk.
 
@@ -29,6 +33,7 @@ use tonearm_proto::setting;
 
 use super::client::Client;
 use super::model::{Album, Artist};
+use super::related::{self, Related};
 use super::{Inner, Lidarr, LidarrError, already_there, clip, lock, now_ms};
 use crate::net::fetch::encode;
 use crate::net::{Fetcher, Kind, Request};
@@ -48,13 +53,16 @@ const LISTENBRAINZ_URL: &str = "https://labs.api.listenbrainz.org";
 const ALGORITHM: &str =
     "session_based_days_1825_session_300_contribution_3_threshold_10_limit_100_filter_True_skip_30";
 const SEEDS: usize = 20;
-const SIMILAR_TTL_MS: u64 = 24 * 3600 * 1000;
+const SUGGESTIONS_TTL_MS: u64 = 24 * 3600 * 1000;
 const SIMILAR_SHOWN: usize = 12;
 const SIMILAR_KEPT: usize = 60;
 const PER_SEED: usize = 30;
 const LB_MAX_BODY: usize = 512 * 1024;
 const LB_TIMEOUT: Duration = Duration::from_secs(20);
 const SIMILAR_FILE: &str = "listenbrainz-similar.json";
+const RELATED_FILE: &str = "musicbrainz-related.json";
+/// Related artists kept from a walk (before what the user has is left out).
+const RELATED_KEPT: usize = 200;
 
 /// Where covers are fetched from: the Cover Art Archive and the Internet Archive it
 /// redirects to, fanart.tv and Lidarr's own image cache.
@@ -94,13 +102,26 @@ struct SimilarCache {
     candidates: Vec<Candidate>,
 }
 
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct RelatedCache {
+    at_ms: u64,
+    candidates: Vec<Related>,
+}
+
 pub struct Discover {
     covers: Arc<Fetcher>,
     lb: Arc<Fetcher>,
     lb_url: String,
     /// Tests only: plain http is fetched (the fetchers connect to a fake server).
     plain_ok: bool,
-    state_dir: Option<PathBuf>,
+    /// The fetcher shared with the cover finder: every MusicBrainz request goes through it.
+    pub(super) mb: Arc<Fetcher>,
+    pub(super) mb_url: String,
+    pub(super) state_dir: Option<PathBuf>,
+    /// Held while the MusicBrainz links file is written.
+    pub(super) links_file: Mutex<()>,
+    related: Mutex<Option<RelatedCache>>,
+    related_busy: AtomicBool,
     snapshot: Mutex<Option<Arc<Snapshot>>>,
     job: Mutex<AddJob>,
     similar: Mutex<Option<SimilarCache>>,
@@ -113,13 +134,20 @@ impl Discover {
         state_dir: Option<&Path>,
         connect_to: Option<SocketAddr>,
         listenbrainz_url: Option<String>,
+        mb: Arc<Fetcher>,
+        mb_url: String,
     ) -> Self {
         Self {
             covers: Fetcher::restricted(connect_to, COVER_HOSTS),
             lb: Fetcher::restricted(connect_to, &[LISTENBRAINZ_HOST]),
             plain_ok: connect_to.is_some(),
             lb_url: listenbrainz_url.unwrap_or_else(|| LISTENBRAINZ_URL.to_owned()),
+            mb,
+            mb_url: mb_url.trim_end_matches('/').to_owned(),
             state_dir: state_dir.map(Path::to_path_buf),
+            links_file: Mutex::new(()),
+            related: Mutex::new(None),
+            related_busy: AtomicBool::new(false),
             snapshot: Mutex::new(None),
             job: Mutex::new(AddJob::default()),
             similar: Mutex::new(None),
@@ -243,7 +271,9 @@ impl Lidarr {
                 .unwrap_or(u32::MAX),
         };
 
-        let similar = if self.inner.settings.get(setting::DISCOVER_SIMILAR) == "on" {
+        let want_similar = self.inner.settings.get(setting::DISCOVER_SIMILAR) == "on";
+        let want_related = self.inner.settings.get(setting::DISCOVER_RELATED) == "on";
+        let similar = if want_similar || want_related {
             let mut seeds: Vec<(String, String, usize)> = lib
                 .iter()
                 .filter_map(|(k, l)| {
@@ -259,11 +289,19 @@ impl Lidarr {
                 .iter()
                 .map(|a| a.foreign_artist_id.to_ascii_lowercase())
                 .collect();
-            self.inner.similar(
-                seeds.into_iter().map(|(id, n, _)| (id, n)).collect(),
-                &known_ids,
-                &lib,
-            )
+            let seeds: Vec<(String, String)> =
+                seeds.into_iter().map(|(id, n, _)| (id, n)).collect();
+            let lb = if want_similar {
+                self.inner.similar(seeds.clone())
+            } else {
+                Vec::new()
+            };
+            let mb = if want_related {
+                self.inner.related(seeds)
+            } else {
+                Vec::new()
+            };
+            merge(lb, mb, &known_ids, &lib)
         } else {
             Vec::new()
         };
@@ -614,14 +652,8 @@ impl Inner {
         }
     }
 
-    /// The suggestions kept, filtered against what the user has; starts a refresh when
-    /// they are older than a day.
-    fn similar(
-        self: &Arc<Self>,
-        seeds: Vec<(String, String)>,
-        known_ids: &HashSet<String>,
-        lib: &HashMap<String, LibArtist>,
-    ) -> Vec<Suggestion> {
+    /// The ListenBrainz suggestions kept; starts a refresh when they are older than a day.
+    fn similar(self: &Arc<Self>, seeds: Vec<(String, String)>) -> Vec<Candidate> {
         let d = &self.discover;
         let now = now_ms();
         let mut cache = lock(&d.similar);
@@ -634,7 +666,7 @@ impl Inner {
         }
         let stale = cache
             .as_ref()
-            .is_none_or(|c| now.saturating_sub(c.at_ms) > SIMILAR_TTL_MS);
+            .is_none_or(|c| now.saturating_sub(c.at_ms) > SUGGESTIONS_TTL_MS);
         if stale
             && !seeds.is_empty()
             && d.similar_busy
@@ -657,23 +689,52 @@ impl Inner {
         }
         cache
             .as_ref()
-            .map(|c| {
-                c.candidates
-                    .iter()
-                    .filter(|x| {
-                        valid_mbid(&x.id)
-                            && !known_ids.contains(&x.id.to_ascii_lowercase())
-                            && !lib.contains_key(&fold(&x.name))
-                    })
-                    .take(SIMILAR_SHOWN)
-                    .map(|x| Suggestion {
-                        id: x.id.clone(),
-                        name: clip(&x.name, 120),
-                        comment: clip(&x.comment, 120),
-                        similar_to: x.similar_to.iter().map(|n| clip(n, 120)).collect(),
-                    })
-                    .collect()
-            })
+            .map(|c| c.candidates.clone())
+            .unwrap_or_default()
+    }
+
+    /// The MusicBrainz related artists kept; starts a walk when they are older than a day.
+    fn related(self: &Arc<Self>, seeds: Vec<(String, String)>) -> Vec<Related> {
+        let d = &self.discover;
+        let now = now_ms();
+        let mut cache = lock(&d.related);
+        if cache.is_none() {
+            *cache = d
+                .state_dir
+                .as_ref()
+                .and_then(|s| std::fs::read(s.join(RELATED_FILE)).ok())
+                .and_then(|b| serde_json::from_slice(&b).ok());
+        }
+        let stale = cache
+            .as_ref()
+            .is_none_or(|c| now.saturating_sub(c.at_ms) > SUGGESTIONS_TTL_MS);
+        if stale
+            && !seeds.is_empty()
+            && d.related_busy
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+        {
+            let inner = self.clone();
+            tokio::spawn(async move {
+                if let Some(mut candidates) = related::walk(&inner.discover, &seeds).await {
+                    candidates.truncate(RELATED_KEPT);
+                    let c = RelatedCache {
+                        at_ms: now_ms(),
+                        candidates,
+                    };
+                    if let Some(dir) = &inner.discover.state_dir
+                        && let Ok(b) = serde_json::to_vec(&c)
+                    {
+                        let _ = std::fs::write(dir.join(RELATED_FILE), b);
+                    }
+                    *lock(&inner.discover.related) = Some(c);
+                }
+                inner.discover.related_busy.store(false, Ordering::SeqCst);
+            });
+        }
+        cache
+            .as_ref()
+            .map(|c| c.candidates.clone())
             .unwrap_or_default()
     }
 
@@ -759,6 +820,68 @@ impl Inner {
             candidates,
         })
     }
+}
+
+/// One list from both sources, best first, without what the user has: a related artist
+/// scores up to one point per library artist linked to it (see [`super::related`]); a similar
+/// one up to one point (its ListenBrainz score against the best). An artist found by both adds
+/// both, reasons too.
+fn merge(
+    similar: Vec<Candidate>,
+    related: Vec<Related>,
+    known_ids: &HashSet<String>,
+    lib: &HashMap<String, LibArtist>,
+) -> Vec<Suggestion> {
+    let new_to_user = |id: &str, name: &str| {
+        valid_mbid(id)
+            && !known_ids.contains(&id.to_ascii_lowercase())
+            && !lib.contains_key(&fold(name))
+    };
+    let similar: Vec<Candidate> = similar
+        .into_iter()
+        .filter(|c| new_to_user(&c.id, &c.name))
+        .collect();
+    let best = similar.iter().map(|c| c.score).fold(0.0_f64, f64::max);
+    let mut all: HashMap<String, Related> = HashMap::new();
+    for r in related.into_iter().filter(|r| new_to_user(&r.id, &r.name)) {
+        all.insert(r.id.to_ascii_lowercase(), r);
+    }
+    for c in similar {
+        let e = all
+            .entry(c.id.to_ascii_lowercase())
+            .or_insert_with(|| Related {
+                id: c.id.clone(),
+                name: c.name.clone(),
+                comment: c.comment.clone(),
+                ..Related::default()
+            });
+        if best > 0.0 {
+            e.score += c.score / best;
+        }
+        if !c.similar_to.is_empty() {
+            e.reasons
+                .push(format!("Similar to {}", c.similar_to.join(", ")));
+        }
+        if e.comment.is_empty() {
+            e.comment = c.comment;
+        }
+    }
+    let mut out: Vec<Related> = all.into_values().collect();
+    out.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    out.into_iter()
+        .take(SIMILAR_SHOWN)
+        .map(|x| Suggestion {
+            id: x.id,
+            name: clip(&x.name, 120),
+            comment: clip(&x.comment, 120),
+            reasons: x.reasons.iter().take(3).map(|r| clip(r, 160)).collect(),
+        })
+        .collect()
 }
 
 enum Added {

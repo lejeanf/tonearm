@@ -271,7 +271,7 @@ pub struct LibraryArtists {
     pub in_lidarr: u32,
 }
 
-/// An artist the listener may like (ListenBrainz, opt-in).
+/// An artist the listener may like: related on MusicBrainz, similar on ListenBrainz, or both.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Suggestion {
     /// MusicBrainz artist id.
@@ -279,8 +279,9 @@ pub struct Suggestion {
     pub name: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub comment: String,
-    /// Library artists it is similar to.
-    pub similar_to: Vec<String>,
+    /// Why it is suggested, most telling first: "Shares a member with Can (Holger Czukay)",
+    /// "Similar to Can, Neu!".
+    pub reasons: Vec<String>,
 }
 
 /// The background job that adds library artists to Lidarr (unmonitored).

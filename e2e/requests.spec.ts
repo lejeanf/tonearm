@@ -14,7 +14,9 @@ let lidarr: Awaited<ReturnType<typeof launchFakeLidarr>>;
 test.describe.configure({ mode: "serial" });
 test.beforeAll(async () => {
   lidarr = await launchFakeLidarr();
-  target = await startServer({ library: "demo" });
+  // Suggestions are on by default and would ask the real MusicBrainz and ListenBrainz.
+  const settings = { "discover.similar": "off", "discover.related": "off" };
+  target = await startServer({ library: "demo", files: { "settings.json": JSON.stringify(settings) } });
 });
 test.afterAll(async () => {
   await target?.stop();
@@ -101,6 +103,17 @@ test("requests: Discover lists new releases and confirms before adding artists",
     addOptions: { monitor: "none", searchForMissingAlbums: false },
   });
   await expect(page.getByText("2 of your 2 library artists are in Lidarr")).toBeVisible();
+});
+
+test("requests: Settings has both suggestion sources, each saying what it sends", async ({ page }) => {
+  await connect(page, lidarr.url);
+  const related = page.getByRole("switch", { name: /Suggest related artists \(MusicBrainz\)/ });
+  const similar = page.getByRole("switch", { name: /Suggest similar artists \(ListenBrainz\)/ });
+  await expect(related).toContainText("Sends the MusicBrainz ids of your artists to MusicBrainz and nothing else.");
+  await expect(similar).toContainText("Sends the MusicBrainz ids of your artists to ListenBrainz and nothing else.");
+  // Switched off for this server (see beforeAll); on by default.
+  await expect(related).toHaveAttribute("aria-checked", "false");
+  await expect(similar).toHaveAttribute("aria-checked", "false");
 });
 
 test("requests: a proxy that answers 403 is not a wrong API key", async ({ page }) => {

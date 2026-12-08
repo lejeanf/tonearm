@@ -226,21 +226,19 @@ fn ReleaseRow(r: NewRelease, data: Data) -> impl IntoView {
     }
 }
 
+/// A suggested artist, why it is suggested, and Request (which opens its albums to choose).
 #[component]
 fn SuggestionRow(s: Suggestion) -> impl IntoView {
     let href = Route::RequestArtist(intern(&s.id)).href();
-    let mut sub = Vec::new();
+    let mut sub = s.reasons.clone();
     if !s.comment.is_empty() {
         sub.push(s.comment.clone());
     }
-    if !s.similar_to.is_empty() {
-        sub.push(format!("Similar to {}", s.similar_to.join(", ")));
-    }
     view! {
-        <li>
-            <a class="row" href=href>
-                <span class="rt">{s.name.clone()} <small>{sub.join(" \u{b7} ")}</small></span>
-                <span class="chev"><Ic n="chevron-right"/></span>
+        <li class="row">
+            <span class="rt">{s.name.clone()} <small>{sub.join(" \u{b7} ")}</small></span>
+            <a class="btn ghost sm" href=href aria-label=format!("Request {}", s.name)>
+                "Request"
             </a>
         </li>
     }
