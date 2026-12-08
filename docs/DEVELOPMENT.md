@@ -239,5 +239,3 @@ gh workflow run ci.yml --ref <branch>
 **CI passed** is the one check to require on `main`: it fails when a job fails, or is skipped
 without `ci-changes.sh` having said so. A new heavy job goes into its `needs` and its list of
 skippable jobs.
-
-CI probe: a docs-only change.
