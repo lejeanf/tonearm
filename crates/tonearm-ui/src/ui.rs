@@ -4,7 +4,10 @@ use std::time::Duration;
 
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
-use web_sys::{HtmlElement, KeyboardEvent, PointerEvent};
+use wasm_bindgen::closure::Closure;
+use web_sys::{
+    HtmlElement, IntersectionObserver, IntersectionObserverEntry, KeyboardEvent, PointerEvent,
+};
 
 use tonearm_proto::playlist::AddSource;
 
@@ -502,7 +505,8 @@ struct MeterLoop {
     last: f64,
     drawn: f64,
     calm: Option<web_sys::MediaQueryList>,
-    alive: StoredValue<bool>,
+    seen: StoredValue<bool>,
+    running: bool,
 }
 
 impl MeterLoop {
@@ -537,29 +541,43 @@ impl MeterLoop {
     }
 }
 
+/// With the wait for the next frame, 30 redraws a second: more is not visible on bars this
+/// small and costs a phone its battery.
+const METER_WAIT: Duration = Duration::from_millis(28);
+
 fn meter_frame(state: Rc<RefCell<MeterLoop>>) {
     request_animation_frame(move || {
-        if !state.borrow().alive.try_get_value().unwrap_or(false) {
+        if !state.borrow().seen.try_get_value().unwrap_or(false) {
+            state.borrow_mut().running = false;
             return;
         }
         state.borrow_mut().tick();
-        meter_frame(state);
+        set_timeout(move || meter_frame(state), METER_WAIT);
     });
 }
 
+type MeterWatch = (IntersectionObserver, Closure<dyn FnMut(js_sys::Array)>);
+
 /// A thin stereo bar meter for two of the room's output levels (`first`: 0 Monitors, 2
-/// Headphones). Two CSS-scaled bars, redrawn only when they move; the server streams the
-/// levels only while a meter is on screen.
+/// Headphones). Two CSS-scaled bars, redrawn only when they move; the loop runs and the server
+/// streams the levels only while a meter is on screen.
 #[component]
 pub fn Meter(first: usize) -> impl IntoView {
     let conn = expect_context::<Conn>();
     let left = NodeRef::<leptos::html::Span>::new();
     let right = NodeRef::<leptos::html::Span>::new();
-    let alive = StoredValue::new(true);
-    conn.watch_meters(true);
+    let seen = StoredValue::new(false);
+    let watch = StoredValue::new_local(None::<MeterWatch>);
     on_cleanup(move || {
-        alive.set_value(false);
-        conn.watch_meters(false);
+        watch.update_value(|w| {
+            if let Some((observer, _)) = w.take() {
+                observer.disconnect();
+            }
+        });
+        if seen.get_value() {
+            seen.set_value(false);
+            conn.watch_meters(false);
+        }
     });
     Effect::new(move |_| {
         let (Some(l), Some(r)) = (left.get(), right.get()) else {
@@ -570,7 +588,7 @@ pub fn Meter(first: usize) -> impl IntoView {
                 .ok()
                 .flatten()
         });
-        meter_frame(Rc::new(RefCell::new(MeterLoop {
+        let state = Rc::new(RefCell::new(MeterLoop {
             conn,
             first,
             els: [(*l).clone(), (*r).clone()],
@@ -578,8 +596,29 @@ pub fn Meter(first: usize) -> impl IntoView {
             last: perf::now(),
             drawn: 0.0,
             calm,
-            alive,
-        })));
+            seen,
+            running: false,
+        }));
+        let changed = Closure::new(move |entries: js_sys::Array| {
+            let on = entries
+                .pop()
+                .unchecked_into::<IntersectionObserverEntry>()
+                .is_intersecting();
+            if seen.try_get_value().is_none_or(|was| was == on) {
+                return;
+            }
+            seen.set_value(on);
+            conn.watch_meters(on);
+            if on && !state.borrow().running {
+                state.borrow_mut().running = true;
+                state.borrow_mut().last = perf::now();
+                meter_frame(state.clone());
+            }
+        });
+        if let Ok(observer) = IntersectionObserver::new(changed.as_ref().unchecked_ref()) {
+            observer.observe(&l);
+            watch.set_value(Some((observer, changed)));
+        }
     });
     view! {
         <div class="mtr" aria-hidden="true">

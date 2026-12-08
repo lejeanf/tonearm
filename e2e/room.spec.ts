@@ -175,4 +175,37 @@ test.describe("with a fake room", () => {
     await expect.poll(() => fill(page, "Monitors")).toBeLessThan(0.05);
     await expect.poll(() => fill(page, "Headphones")).toBeLessThan(0.05);
   });
+
+  test("the meter stream stops while the card is scrolled out of view", async ({ page }) => {
+    fake.room.meters = "music";
+    let readings = 0;
+    page.on("websocket", (ws) =>
+      ws.on("framereceived", (f) => String(f.payload).includes('"room_meters"') && readings++),
+    );
+    const inASecond = async () => {
+      const before = readings;
+      await page.waitForTimeout(1000);
+      return readings - before;
+    };
+    await page.setViewportSize({ width: 390, height: 240 });
+    await page.goto(`${server.url}/#/settings`);
+    const meter = page.locator(".mtr").first();
+    await expect.poll(inASecond).toBeGreaterThan(5);
+    const scrollTo = (top: number) =>
+      meter.evaluate((e, top) => {
+        let box: Element | null = e;
+        while (box && !(box.scrollHeight > box.clientHeight && /auto|scroll/.test(getComputedStyle(box).overflowY)))
+          box = box.parentElement;
+        (box ?? document.scrollingElement!).scrollTop = top;
+      }, top);
+
+    await scrollTo(100_000);
+    await expect(meter).not.toBeInViewport();
+    await expect.poll(inASecond).toBe(0);
+
+    await scrollTo(0);
+    await expect(meter).toBeInViewport();
+    await expect.poll(inASecond).toBeGreaterThan(5);
+    fake.room.meters = "still";
+  });
 });

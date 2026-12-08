@@ -209,7 +209,7 @@ down, why.
   point of the patch bus, level = −byte / 2 dBFS, 255 silence) and its patch table as `patch`.
   `room_meters` reads them without a JSON parse or an allocation: a frame is scanned once for
   the four bytes that matter, and only **while some client asked** (`RoomMeters { on }`, sent by
-  the interface while a room card is on screen and the page is visible; the request is dropped
+  the interface while a meter is on screen and the page is visible; the request is dropped
   with the connection). An output is metered at the source **patched to its destination**
   (Main 38/39, Phones 42/43, so Phones follow Main by default), falling back to the output's
   own point (46/47, 64/65) when the patch is unknown, as in cuemix-web's `meterMap.ts`. Those
@@ -218,7 +218,8 @@ down, why.
   changed**, each reading holding the loudest value since the last so a short peak survives
   the rate limit; clients that did not ask receive nothing, and the readings reset to silence
   when the link drops or the last watcher leaves. The browser keeps the decay: a
-  `requestAnimationFrame` loop moves two CSS-scaled bars (instant attack, 1.2 scale units a
+  `requestAnimationFrame` loop, 30 redraws a second at most and stopped while the card is
+  scrolled out of view (which also stops the stream), moves two CSS-scaled bars (instant attack, 1.2 scale units a
   second fall, a 1.5 s peak mark, marks at −40/−18/−6 dBFS on a −60..0 scale), writes the DOM
   only when a bar moved, and with `prefers-reduced-motion` follows the level in coarse steps
   without peak marks.
