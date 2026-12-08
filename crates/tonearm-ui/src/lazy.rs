@@ -18,6 +18,7 @@ pub enum Screen {
     /// The "Find cover" sheet of an album page.
     CoverFinder(RwSignal<Option<CoverAlbum>>),
     Tidy,
+    Duplicates,
     Requests,
     RequestArtist(&'static str),
     RequestLabel(&'static str),
@@ -52,6 +53,15 @@ fn load_tidy() -> Loaded {
 
 fn tidy(_: Screen) -> AnyView {
     view! { <crate::views::tidy::Tidy/> }.into_any()
+}
+
+#[wasm_split(duplicates, fallible)]
+fn load_duplicates() -> Loaded {
+    Ok(duplicates)
+}
+
+fn duplicates(_: Screen) -> AnyView {
+    view! { <crate::views::duplicates::Duplicates/> }.into_any()
 }
 
 #[wasm_split(requests, fallible)]
@@ -106,6 +116,7 @@ pub fn on_demand(screen: Screen) -> AnyView {
         let result = match screen {
             Screen::Covers | Screen::CoverFinder(_) => load_covers().await,
             Screen::Tidy => load_tidy().await,
+            Screen::Duplicates => load_duplicates().await,
             Screen::Requests | Screen::RequestArtist(_) | Screen::RequestLabel(_) => {
                 load_requests().await
             }

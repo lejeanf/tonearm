@@ -75,9 +75,7 @@ pub(super) struct LabelGroup {
     pub artist_id: String,
 }
 
-/// A label: its name, how many releases MusicBrainz lists for it, and, from the `pages`
-/// browses of [`BROWSE`] releases read, its artists (most releases first) and its albums and
-/// EPs (newest first).
+/// `releases` is MusicBrainz's total; `artists` and `groups` cover only the browses read.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub(super) struct Label {
     pub name: String,
@@ -261,7 +259,6 @@ impl Discover {
         Some(links)
     }
 
-    /// A label and the artists of its releases.
     /// A label from at least `pages` browses of its releases (fewer when it has no more).
     pub(super) async fn label(&self, id: &str, pages: u8, budget: &mut Budget) -> Option<Label> {
         let id = id.to_ascii_lowercase();
@@ -508,7 +505,6 @@ fn parse_labels_of(v: &Value) -> Vec<LabelUse> {
     out
 }
 
-/// A browse of a label's releases: its name, its release count and its artists.
 /// Albums and EPs kept per label.
 const GROUPS: usize = 300;
 
@@ -554,7 +550,6 @@ fn group_of(r: &Value) -> Option<LabelGroup> {
     })
 }
 
-/// A label from browses of its releases.
 fn parse_label(pages: &[Value], id: &str) -> Label {
     let mut name = String::new();
     let mut by_id: HashMap<String, LabelArtist> = HashMap::new();

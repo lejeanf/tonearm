@@ -1,6 +1,3 @@
-//! Shell: header, content, now-playing bar and tab bar. The markup and class
-//! names mirror the static skeleton in `index.html` exactly.
-
 use leptos::prelude::*;
 use tonearm_proto::library::THUMB_LARGE;
 use wasm_bindgen::{JsCast, JsValue};
@@ -27,15 +24,13 @@ use crate::views::seek::{Peaks, SeekBar, use_waveform};
 use crate::views::settings::Settings;
 use crate::ws::{Conn, Status};
 
-// Not string literals on purpose: `view!` bakes literal-only elements into an HTML
-// template, where the SVG `<use_>` would be parsed as an unknown HTML element.
+// Runtime strings: `view!` templates literal-only elements, which breaks SVG `<use_>`.
 const ICON_PLAY: &str = "#i-play";
 const ICON_PREV: &str = "#i-prev";
 const ICON_NEXT: &str = "#i-next";
 const ICON_PAUSE: &str = "#i-pause";
 const ICON_QUEUE: &str = "#i-list-music";
 
-/// Progress of the current track, for the bar's thin line.
 fn progress(live: Live) -> String {
     let dur = live
         .player
@@ -55,8 +50,7 @@ fn current_route() -> Route {
 }
 
 thread_local! {
-    /// In-app navigations since the page loaded: Back may use the browser history only
-    /// when there is some, otherwise (deep link, reload) it goes to the parent page.
+    /// Zero on a deep link or reload: Back then goes to the parent page, not browser history.
     static DEPTH: Cell<u32> = const { Cell::new(0) };
     static GOING_BACK: Cell<bool> = const { Cell::new(false) };
 }
@@ -80,7 +74,6 @@ fn go_back(parent: Route) {
     }
 }
 
-/// Header text: data pages are named after what they show.
 fn page_title(r: Route) -> String {
     let auto = expect_context::<Conn>().auto;
     let cat = library::lib().catalog.get();
@@ -120,7 +113,6 @@ fn page_title(r: Route) -> String {
     }
 }
 
-/// Where Back goes and what the button says. An album returns to its artist.
 fn back_of(r: Route) -> Option<(Route, String)> {
     let parent = r.parent()?;
     if let Route::Album(id) = r
@@ -135,11 +127,9 @@ fn back_of(r: Route) -> Option<(Route, String)> {
     Some((parent, r.parent_label().to_owned()))
 }
 
-/// The thin strip above the bar when live data is not live: the player is unreachable, or the
-/// server itself is.
 fn banner_text(live: Live, conn: Conn) -> Option<&'static str> {
     if conn.status.get() != Status::Connected {
-        // Only after the page has been connected once: the first connect is not an outage.
+        // The first connect is not an outage.
         return conn
             .server_version
             .with(Option::is_some)
@@ -157,10 +147,9 @@ fn page_build() -> Option<String> {
         .and_then(|m| m.get_attribute("content"))
 }
 
-/// An update, a rollback or a beta deploy leaves open pages on the old interface. Once the
-/// server answers with another version, or ships another interface build (a beta keeps the
-/// version number), and no job is running, `taRefresh` (index.html) reloads the page. The
-/// signal is true when a reload was already tried and did not bring that build.
+/// Reloads a page left on an older interface once no update job is running (docs/ARCHITECTURE.md,
+/// "Performance rules"). The signal is true when a reload was already tried and did not bring
+/// that build.
 fn follow_server_version(conn: Conn) -> RwSignal<bool> {
     let stale = RwSignal::new(false);
     let own_build = page_build();
@@ -203,7 +192,6 @@ pub fn App() -> impl IntoView {
 
     let store = Store::new();
     provide_context(store);
-    // A refused command is said in words, once.
     Effect::new(move |_| {
         if let Some(msg) = conn.refused.get() {
             store.flash(&msg);
@@ -219,7 +207,6 @@ pub fn App() -> impl IntoView {
             .with(|p| p.current.as_ref().and_then(|t| t.duration_ms))
     });
     let np_drag = RwSignal::new(None::<u32>);
-    // The playing album's cover (lock screen and the bar's tile); none for streams.
     let album_cover = Memo::new(move |_| {
         live.player.with(|p| {
             p.current
@@ -235,8 +222,7 @@ pub fn App() -> impl IntoView {
     });
 
     let route = RwSignal::new(current_route());
-    // The returned handle is dropped on purpose: the listener lives as long as the page.
-    // The page under the player: the player is an overlay, not a page.
+    // Handle dropped on purpose: the listener lives as long as the page.
     let start = route.get_untracked();
     let base = RwSignal::new(if start == Route::Player {
         Route::Artists
@@ -254,14 +240,12 @@ pub fn App() -> impl IntoView {
     Effect::new(move |_| {
         document().set_title(&format!("{} · Tonearm", page_title(base.get())));
     });
-    // Same view for the three Music segments and the two Radios ones: they stay mounted.
     let key = Memo::new(move |_| match base.get() {
         Route::Playlists | Route::Requests => Route::Artists,
         Route::RadiosDiscover => Route::Radios,
         r => r,
     });
-    // A new page starts at the top. (Read, not `track()`: a memo is only computed, and so
-    // only follows its sources, when its value is read.)
+    // Read, not `track()`: a memo only follows its sources when its value is read.
     Effect::new(move |_| {
         key.get();
         if let Some(shell) = document().query_selector(".shell").ok().flatten() {
@@ -275,8 +259,6 @@ pub fn App() -> impl IntoView {
             .and_then(|raw| NowPlaying::from_json(&raw))
             .unwrap_or_else(NowPlaying::idle),
     );
-    // The bar shows the real current track. Before the first snapshot it keeps the last
-    // known text (the page painted it from `localStorage`).
     Effect::new(move |_| {
         if live.ready.get() {
             np.set(
@@ -289,7 +271,6 @@ pub fn App() -> impl IntoView {
             );
         }
     });
-    // The station's logo in the bar's tile, while a favourite plays.
     let logo = Memo::new(move |_| {
         live.ready
             .get()
@@ -379,6 +360,7 @@ pub fn App() -> impl IntoView {
                     Route::Playlist(id) => view! { <PlaylistPage id=id/> }.into_any(),
                     Route::Covers => on_demand(Screen::Covers),
                     Route::Tidy => on_demand(Screen::Tidy),
+                    Route::Duplicates => on_demand(Screen::Duplicates),
                     Route::RequestArtist(id) => on_demand(Screen::RequestArtist(id)),
                     Route::RequestLabel(id) => on_demand(Screen::RequestLabel(id)),
                     Route::Queue => view! { <Queue/> }.into_any(),
@@ -499,9 +481,6 @@ pub fn App() -> impl IntoView {
     }
 }
 
-/// Pages that still show sample data, marked by the orange "Preview" pill. The rest talk to
-/// the server: radios, the library (artists, albums, search), playlists, the queue and player,
-/// the room, the radio directory and import, requests (Lidarr), updates and about.
 fn shows_sample(r: Route) -> bool {
     match r {
         Route::Radios
@@ -517,6 +496,7 @@ fn shows_sample(r: Route) -> bool {
         | Route::RequestLabel(_)
         | Route::Covers
         | Route::Tidy
+        | Route::Duplicates
         | Route::Playlists
         | Route::Playlist(_)
         | Route::Device(_)

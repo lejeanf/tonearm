@@ -189,7 +189,6 @@ pub fn ArtistPictures() -> impl IntoView {
     }
 }
 
-/// Namesakes side by side: the user picks the right one, or keeps the album cover.
 #[component]
 fn Chooser(
     choosing: RwSignal<Option<ArtistPicture>>,

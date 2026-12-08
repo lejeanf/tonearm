@@ -1,11 +1,5 @@
-//! Secrets: `secrets.json` in the state directory, plus systemd credentials.
-//!
-//! - `secrets.json` is a flat JSON object `{"name": "value"}`, created with mode 0600 and
-//!   replaced atomically (write a private temp file, then rename).
-//! - Credentials provisioned by systemd (`LoadCredential=name:/path`) are files in
-//!   `$CREDENTIALS_DIRECTORY`; they win over the file and are never written back to it.
-//! - A [`Secret`] never reveals its value through `Debug`, `Display` or `Serialize`; the only
-//!   way out is [`Secret::expose`], which the few places that really need the text call.
+//! `secrets.json` in the state directory, plus systemd credentials.
+// See docs/ARCHITECTURE.md, "Secrets file and credentials".
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -16,7 +10,6 @@ use serde::{Deserialize, Serialize, Serializer};
 
 pub const FILE_NAME: &str = "secrets.json";
 const REDACTED: &str = "<redacted>";
-/// A credential file larger than this is not a secret of ours.
 const MAX_CREDENTIAL_BYTES: u64 = 4096;
 
 /// A secret value. Deserialises from a plain string, but serialises (and prints) as
@@ -63,7 +56,6 @@ impl Serialize for Secret {
     }
 }
 
-/// A name usable for a secret and a credential file: `[a-z0-9_]`, 1 to 64 characters.
 pub fn valid_name(name: &str) -> bool {
     (1..=64).contains(&name.len())
         && name
@@ -71,7 +63,6 @@ pub fn valid_name(name: &str) -> bool {
             .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_'))
 }
 
-/// All secrets: those stored in `secrets.json` and those provisioned by systemd.
 #[derive(Debug, Default)]
 pub struct Secrets {
     path: PathBuf,
@@ -80,8 +71,7 @@ pub struct Secrets {
 }
 
 impl Secrets {
-    /// Load `<state_dir>/secrets.json` (absent = empty) and the credentials directory, if any.
-    /// Returns warnings for the log (loose file mode, ignored credential files).
+    /// The returned strings are warnings for the log.
     pub fn load(state_dir: &Path, credentials_dir: Option<&Path>) -> Result<(Self, Vec<String>)> {
         let path = state_dir.join(FILE_NAME);
         let mut warnings = Vec::new();
@@ -240,12 +230,10 @@ mod tests {
         assert_eq!(format!("{s:#?}"), "Secret(<redacted>)");
         assert_eq!(s.to_string(), "<redacted>");
         assert_eq!(serde_json::to_string(&s).unwrap(), "\"<redacted>\"");
-        // Nested in a struct and a map too.
         let m: BTreeMap<&str, Secret> = BTreeMap::from([("k", s.clone())]);
         for text in [format!("{m:?}"), serde_json::to_string(&m).unwrap()] {
             assert!(!text.contains("hunter2"), "{text}");
         }
-        // It still reads back from a file, and compares in constant time.
         let back: Secret = serde_json::from_str("\"hunter2-very-secret\"").unwrap();
         assert_eq!(back.expose(), "hunter2-very-secret");
         assert!(s.matches("hunter2-very-secret"));
@@ -323,7 +311,6 @@ mod tests {
         secrets.set("other", Secret::new("o")).unwrap();
         let text = std::fs::read_to_string(dir.join(FILE_NAME)).unwrap();
         assert!(!text.contains("from-credential"), "{text}");
-        // A missing credentials directory is fine.
         assert!(Secrets::load(&dir, Some(&dir.join("absent"))).is_ok());
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_dir_all(creds);

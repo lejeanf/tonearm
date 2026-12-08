@@ -1,17 +1,5 @@
 //! A pasted address in the Discover search box: what is it, and which station is it?
-//!
-//! In order: the address passes the outbound guard ([`ssrf`]); radio-browser is asked whether
-//! it lists a station under exactly this stream address; otherwise the address is opened once
-//! (headers and the first [`PROBE_BYTES`] only) and is either
-//! - a stream (`audio/*`, Ogg, an HLS playlist, or any answer with Icecast `icy-*` headers):
-//!   the station is described by what the stream announces (`icy-name`, `icy-genre`,
-//!   `icy-br`, `icy-url`) and its content type; or
-//! - a playlist (`.m3u`, `.pls`, `.xspf`): its first streams that open are taken instead, and
-//!   the directory is asked about them too.
-//!
-//! Every address the user typed or a playlist named goes through [`crate::net::Fetcher`]
-//! (http/https only, no local network, redirects re-checked, size and time limits). The
-//! browser never contacts the stream.
+//! See docs/ARCHITECTURE.md, "Station directory".
 
 use std::time::Duration;
 
@@ -29,7 +17,6 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_CANDIDATES: usize = 3;
 const REDIRECTS: u8 = 5;
 
-/// What an address turned out to be.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Content {
     /// A live stream (or an HLS playlist, which MPD plays as one).
@@ -101,7 +88,6 @@ async fn resolve_one(dir: &Directory, url: &str) -> Result<RadioHit, String> {
     }
 }
 
-/// A station radio-browser lists under this exact address, if it answers and has one.
 async fn known(dir: &Directory, url: &str) -> Option<RadioHit> {
     dir.by_url(url).await.ok()?.into_iter().next()
 }
@@ -144,8 +130,6 @@ async fn probe(http: &Fetcher, url: &str) -> Result<Fetched, String> {
     };
     http.get(&req).await
 }
-
-// ------------------------------------------------------------------- reading it ---
 
 fn content_type(f: &Fetched) -> String {
     f.header("content-type")
@@ -254,8 +238,6 @@ fn describe_stream(url: &str, f: &Fetched, host: &str, playlist: &str) -> RadioH
         ..RadioHit::default()
     }
 }
-
-// ------------------------------------------------------------------- playlists ---
 
 /// (stream address, title) of each entry, in order.
 fn playlist_entries(body: &[u8]) -> Vec<(String, String)> {

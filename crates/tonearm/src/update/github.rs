@@ -15,23 +15,17 @@ use tonearm_proto::update::{Release, Version};
 use super::{SUMS, asset_name};
 use crate::net::http::{self as net, Target};
 
-/// Redirects followed per request.
 pub const MAX_REDIRECTS: usize = 5;
-/// The largest release list accepted.
 pub const MAX_LIST_BYTES: usize = 2 * 1024 * 1024;
-/// Characters of release notes kept.
 pub const MAX_NOTES: usize = 1500;
-/// Releases listed (the newest).
 pub const PER_PAGE: usize = 30;
 
-/// A release and where its files are.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Listed {
     pub release: Release,
     pub assets: Option<Assets>,
 }
 
-/// The download addresses of the four release files.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Assets {
     pub binary: String,
@@ -126,16 +120,13 @@ pub fn parse_list(json: &[u8]) -> Result<Vec<Listed>, String> {
     Ok(out)
 }
 
-/// Where the client may connect.
 #[derive(Debug, Clone)]
 pub struct Client {
-    /// The release list address.
     pub api_url: String,
     /// Tests only: connect here whatever the host name.
     pub connect_to: Option<SocketAddr>,
 }
 
-/// An answer after redirects.
 pub struct Fetched {
     pub status: u16,
     pub etag: Option<String>,
@@ -149,7 +140,6 @@ impl Client {
         (t.host != "api.github.com").then(|| (t.https, t.host.clone(), t.port()))
     }
 
-    /// Whether `t` is a host this client may contact.
     fn allowed(&self, t: &Target) -> bool {
         if let Some((https, host, port)) = self.custom_origin()
             && t.https == https

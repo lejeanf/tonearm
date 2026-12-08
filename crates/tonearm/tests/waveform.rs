@@ -105,7 +105,6 @@ async fn an_envelope_is_computed_served_and_revalidated() -> TestResult {
             .is_some_and(|c| c.contains("max-age"))
     );
 
-    // Cached on disk under the state folder; a repeat is a cache hit with the same tag.
     let cached = std::fs::read_dir(r.dir.join("state/waveform"))?.count();
     assert_eq!(cached, 1);
     let again = http_get(r.web.addr, &format!("/api/waveform?uri={uri}")).await?;
@@ -149,7 +148,6 @@ async fn nothing_outside_the_music_root_or_audio_is_served() -> TestResult {
         assert!(resp.body.is_empty(), "{uri}");
     }
     assert_eq!(http_get(r.web.addr, "/api/waveform").await?.status, 404);
-    // None of the refusals started any work.
     assert!(!r.dir.join("state/waveform").exists());
     Ok(())
 }

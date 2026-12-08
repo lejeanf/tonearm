@@ -11,7 +11,6 @@ use crate::http;
 use crate::route::{Route, intern};
 use crate::ui::{Ic, store};
 
-/// An artist found on MusicBrainz: name, what it is, and Request or "In your library".
 #[component]
 fn LinkedRow(a: LinkedArtist) -> impl IntoView {
     let href = Route::RequestArtist(intern(&a.id)).href();
@@ -41,8 +40,6 @@ fn LinkedRow(a: LinkedArtist) -> impl IntoView {
     }
 }
 
-/// The projects of an artist hit, read after the hits are shown, as a list inside its row;
-/// nothing when it has none.
 #[component]
 pub fn ProjectsOf(id: String, name: String) -> impl IntoView {
     let found = RwSignal::new(Vec::<LinkedArtist>::new());
@@ -65,7 +62,6 @@ pub fn ProjectsOf(id: String, name: String) -> impl IntoView {
     }
 }
 
-/// Label hits whose counts are read when the search did not have them.
 const SUMMED: usize = 2;
 
 fn plural(n: u32, one: &str) -> String {
@@ -76,7 +72,6 @@ fn plural(n: u32, one: &str) -> String {
     }
 }
 
-/// "Label · 42 artists · 180 releases", or what MusicBrainz says of it until it is read.
 fn summary(l: &LabelHit) -> String {
     match (l.artists, l.releases) {
         (Some(a), Some(r)) => format!(
@@ -89,8 +84,6 @@ fn summary(l: &LabelHit) -> String {
     }
 }
 
-/// Labels named like the search, each opening its artists and releases; nothing when there
-/// is none.
 #[component]
 pub fn Labels(q: String) -> impl IntoView {
     let found = RwSignal::new(Vec::<LabelHit>::new());
@@ -168,8 +161,7 @@ pub fn Labels(q: String) -> impl IntoView {
     }
 }
 
-/// A label's artists (most releases first) or its albums and EPs (newest first). Lidarr
-/// adds artists and albums, not labels.
+/// Lidarr adds artists and albums, not labels.
 #[component]
 pub fn RequestLabel(id: &'static str) -> impl IntoView {
     let st = store();
@@ -223,7 +215,6 @@ pub fn RequestLabel(id: &'static str) -> impl IntoView {
     }
 }
 
-/// A label's albums and EPs, a page at a time, each with Request or "In your library".
 #[component]
 fn Releases(id: &'static str) -> impl IntoView {
     let page = RwSignal::new(0u32);

@@ -1,5 +1,5 @@
 //! Requests search beyond Lidarr, from MusicBrainz: an artist hit's projects, labels found by
-//! name, and a label's artists. See "Projects and labels" in docs/ARCHITECTURE.md.
+//! name, and a label's artists and releases. See "Projects and labels" in docs/ARCHITECTURE.md.
 
 use std::collections::{HashMap, HashSet};
 
@@ -139,8 +139,7 @@ impl Lidarr {
         })
     }
 
-    /// A page of a label's albums and EPs, newest first, each saying whether the user has
-    /// it (in Lidarr by MusicBrainz id, in the library by artist and title) or asked for it.
+    /// A page of a label's albums and EPs, newest first.
     pub async fn label_releases(&self, id: &str, page: u32) -> Result<LabelReleases, LidarrError> {
         if !valid_mbid(id) {
             return Err(LidarrError::Invalid("not a MusicBrainz label id".into()));

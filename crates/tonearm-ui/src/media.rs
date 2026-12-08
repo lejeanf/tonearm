@@ -1,30 +1,4 @@
-//! Media Session: the lock screen, notification shade and headset buttons show what plays
-//! and control it.
-//!
-//! The music plays on the server, not in the browser, and mobile browsers show media controls
-//! only for a page that is playing media. So while MPD plays, the page loops a second of
-//! silence (`/silence.wav`) in an `<audio>` element: that is what makes the controls appear
-//! (the browser may refuse until the first tap on the page; the next tap retries).
-//!
-//! The buttons:
-//! - play, pause, stop: the player's Play and Pause (MPD has no separate stop here: a stopped
-//!   radio would lose its place in the favourites).
-//! - next / previous track: the next or previous favourite while a favourite radio plays,
-//!   otherwise the queue's next or previous track.
-//! - No seekforward / seekbackward handlers: iOS draws ±10 s buttons instead of the track
-//!   buttons as soon as those exist, and a radio cannot seek. Library tracks still seek by
-//!   dragging the lock screen's progress bar (`seekto`).
-//!
-//! The commands go through [`Conn::deliver`]: a phone that was locked often hands the page
-//! back with a closed or dead socket, and a plain send would be lost.
-//!
-//! What the platform does not allow (see docs/USER-GUIDE.md, "Lock screen"): the Media
-//! Session API has a fixed list of actions, none for volume or for a custom button, so the
-//! room's volume and power cannot be on the lock screen; the volume slider there is the
-//! phone's own output volume, which a page can neither read nor follow.
-//!
-//! Written with `Reflect` calls instead of web-sys bindings: the Media Session types are still
-//! behind web-sys's unstable-API flag.
+//! See docs/ARCHITECTURE.md, "Lock screen (Media Session)".
 
 use std::cell::{Cell, RefCell};
 
@@ -37,29 +11,24 @@ use web_sys::HtmlAudioElement;
 use crate::station;
 use crate::ws::Conn;
 
-/// A Media Session action handler kept alive by this module.
 type Handler = Closure<dyn FnMut(JsValue)>;
 
 thread_local! {
-    /// Swallows the rejection of `play()` (one closure, not one per tap).
+    /// Swallows the rejection of `play()`.
     static IGNORE: Closure<dyn FnMut(JsValue)> = Closure::new(|_| {});
     static AUDIO: RefCell<Option<HtmlAudioElement>> = const { RefCell::new(None) };
-    /// What the lock screen shows now, to set the metadata only when it changes.
     static SHOWN: RefCell<Option<Shown>> = const { RefCell::new(None) };
-    /// The silent loop should be running (MPD is playing).
     static WANT_AUDIO: Cell<bool> = const { Cell::new(false) };
-    /// The `seekto` handler, registered while a track with a duration is current.
     static SEEK_TO: RefCell<Option<Handler>> = const { RefCell::new(None) };
     static SEEKABLE: Cell<bool> = const { Cell::new(false) };
 }
 
-/// The lock screen's text and picture.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shown {
     pub title: String,
     pub artist: String,
     pub album: String,
-    /// A station's logo or the album's cover on this server; `None` for the app icon.
+    /// `None` for the app icon.
     pub logo: Option<String>,
 }
 
@@ -85,8 +54,7 @@ fn set(obj: &JsValue, key: &str, value: impl Into<JsValue>) {
     let _ = Reflect::set(obj, &JsValue::from_str(key), &value.into());
 }
 
-/// `setActionHandler(action, handler)`; `None` removes the handler. Browsers throw for an
-/// action they do not know: that is ignored.
+/// Browsers throw for an action they do not know: ignored.
 fn handle(ms: &JsValue, action: &str, handler: Option<&JsValue>) {
     let _ = call(
         ms,
@@ -98,7 +66,7 @@ fn handle(ms: &JsValue, action: &str, handler: Option<&JsValue>) {
     );
 }
 
-/// Wire the lock screen and headset buttons to the player. Call once.
+/// Call once.
 pub fn install(conn: Conn) {
     if let Some(ms) = session() {
         let on = |action: &'static str, run: Box<dyn Fn()>| {
@@ -109,8 +77,7 @@ pub fn install(conn: Conn) {
         on(
             "play",
             Box::new(move || {
-                // Inside the button press the browser lets the silent loop start, which keeps
-                // the controls up; the server's answer would come too late for that.
+                // The silent loop can only start inside the button press, not after the server answers.
                 set_audio(true);
                 set_state("playing");
                 conn.deliver(Command::Play);
@@ -128,7 +95,7 @@ pub fn install(conn: Conn) {
         }
         on("nexttrack", Box::new(move || step(conn, true)));
         on("previoustrack", Box::new(move || step(conn, false)));
-        // With these, iOS shows ±10 s instead of the track buttons.
+        // With seek handlers iOS shows +-10 s instead of the track buttons.
         handle(&ms, "seekforward", None);
         handle(&ms, "seekbackward", None);
     }
@@ -144,7 +111,7 @@ pub fn install(conn: Conn) {
         }
     });
     SEEK_TO.with(|s| *s.borrow_mut() = Some(seek));
-    // The first tap anywhere lets the browser start the silent loop it refused before.
+    // A tap lets the browser start the silent loop it refused before.
     let tap = Closure::<dyn FnMut()>::new(kick);
     if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
         let _ = doc.add_event_listener_with_callback("pointerdown", tap.as_ref().unchecked_ref());
@@ -152,7 +119,6 @@ pub fn install(conn: Conn) {
     tap.forget();
 }
 
-/// Next or previous: the neighbouring favourite while one is current, else the queue.
 fn step(conn: Conn, forward: bool) {
     let player = conn.live.player.get_untracked();
     let radios = conn.radios.get_untracked();
@@ -162,7 +128,6 @@ fn step(conn: Conn, forward: bool) {
         Some(neighbour(&ids, current.id, forward))
     });
     match station {
-        // The only favourite: nothing to change to.
         Some(None) => {}
         Some(Some(id)) => conn.deliver(Command::RadioPlay { id }),
         None => conn.deliver(if forward {
@@ -173,8 +138,6 @@ fn step(conn: Conn, forward: bool) {
     }
 }
 
-/// The id after (or before) `current` in `ids`, wrapping around; `None` when there is no
-/// other one.
 fn neighbour(ids: &[u32], current: u32, forward: bool) -> Option<u32> {
     let at = ids.iter().position(|&id| id == current)?;
     if ids.len() < 2 {
@@ -195,8 +158,6 @@ fn set_state(state: &str) {
     }
 }
 
-/// What the lock screen shows for `t`. A radio shows the song (the stream's own title) over
-/// the station's name; a library track its title, artist and album.
 pub fn describe(t: &Track, fav: Option<&Station>) -> Shown {
     if !station::is_stream(t) {
         return Shown {
@@ -231,8 +192,7 @@ pub fn describe(t: &Track, fav: Option<&Station>) -> Shown {
     }
 }
 
-/// The app icon for the lock screen: `index.html`'s `ta-artwork` meta (the build adds a
-/// content hash to it), a full-bleed opaque square so iOS rounds it itself.
+/// Full-bleed opaque square so iOS rounds it itself; the build adds a content hash.
 fn app_artwork() -> String {
     web_sys::window()
         .and_then(|w| w.document())
@@ -241,8 +201,7 @@ fn app_artwork() -> String {
         .unwrap_or_else(|| "/icon-512.png".to_owned())
 }
 
-/// Show `player` on the lock screen. Call when the player state or the favourites change.
-/// `cover`: the playing album's cover on this server, shown on the lock screen instead of the app icon.
+/// Call when the player state or the favourites change.
 pub fn update(player: &Player, mpd_up: bool, radios: Option<&[Station]>, cover: Option<String>) {
     let playing = mpd_up && player.state == PlayState::Play;
     set_audio(playing);
@@ -296,12 +255,12 @@ pub fn update(player: &Player, mpd_up: bool, radios: Option<&[Station]>, cover: 
             set(&pos, "duration", f64::from(d) / 1000.0);
             set(&pos, "position", f64::from(e.min(d)) / 1000.0);
             set(&pos, "playbackRate", 1.0);
-            // Throws when the numbers are inconsistent for a moment; the next event fixes it.
+            // Throws while the numbers are momentarily inconsistent; the next event fixes it.
             let _ = call(&ms, "setPositionState", &[pos.into()]);
         }
         (Some(d), None) if d > 0 => set_seekable(&ms, true),
         _ => {
-            // A stream: no progress bar, nothing to seek (no arguments clears the position).
+            // No arguments clears the position (a stream cannot seek).
             set_seekable(&ms, false);
             let _ = call(&ms, "setPositionState", &[]);
         }
@@ -343,7 +302,6 @@ fn set_audio(on: bool) {
     }
 }
 
-/// Start the silent loop when it is wanted and not running.
 fn kick() {
     if !WANT_AUDIO.get() {
         return;
@@ -353,7 +311,7 @@ fn kick() {
         return;
     }
     if let Ok(promise) = el.play() {
-        // Refused before the first tap: not an error worth a console line.
+        // Refused before the first tap: not worth a console line.
         IGNORE.with(|ignore| {
             let _ = promise.catch(ignore);
         });
@@ -410,7 +368,6 @@ mod tests {
         assert_eq!(shown.artist, "Example House");
         assert_eq!(shown.album, "");
         assert_eq!(shown.logo, s.logo_src());
-        // Without a stream title: the station's name, then its genres.
         let shown = describe(&track(URL, URL), Some(&s));
         assert_eq!(shown.title, "Example House");
         assert_eq!(shown.artist, "House");

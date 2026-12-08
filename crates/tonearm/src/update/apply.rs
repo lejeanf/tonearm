@@ -1,13 +1,5 @@
-//! The root installer helper: `tonearm update-apply`, run by `tonearm-update.service` (see
-//! the module docs of [`super`]). Without a request it only (re)writes the status file, which
-//! is how the installer tells the server that the helper is set up.
-//!
-//! An install: read the staged release without following links, check it against the
-//! helper's own key, keep the running binary aside, swap the new one in with a rename,
-//! restart the service, wait for `/api/health` to report the new version, and on failure put
-//! the kept binary back and restart again. A rollback swaps the kept previous binary in the
-//! same way. The previous binary only changes after a healthy switch, so a failed install
-//! never loses the version to roll back to.
+//! The root installer helper, `tonearm update-apply`. Without a request it only writes the status
+//! file, which tells the server the helper is set up. See docs/ARCHITECTURE.md, "Updater".
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -25,18 +17,14 @@ use crate::net::http as net;
 
 /// The helper's own directory: the kept binary and its version (root only).
 pub const KEEP_DIR: &str = "/var/lib/tonearm-update";
-/// The installed server binary.
 pub const BIN: &str = "/usr/local/bin/tonearm";
 const PREVIOUS: &str = "tonearm.previous";
 const PREVIOUS_VERSION: &str = "previous-version";
 /// The running binary while a switch is checked.
 const ASIDE: &str = "tonearm.aside";
-/// How long the new version has to answer healthy.
 pub const HEALTH_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// What the helper works on.
 pub struct Helper {
-    /// The installed binary (`/usr/local/bin/tonearm`).
     pub bin: PathBuf,
     /// Root-only: the kept binary.
     pub keep_dir: PathBuf,
@@ -46,7 +34,6 @@ pub struct Helper {
     pub current: String,
     /// The release key; `None` refuses every install (a rollback needs none).
     pub key: Option<TrustedKey>,
-    /// `/api/health` of the service.
     pub health: SocketAddr,
     pub health_timeout: Duration,
     /// Restarts the service (`systemctl restart tonearm.service`).
@@ -63,7 +50,6 @@ pub fn health_addr(bind: SocketAddr) -> SocketAddr {
     SocketAddr::new(ip, bind.port())
 }
 
-/// `systemctl restart tonearm.service`.
 pub fn systemctl_restart() -> Result<(), String> {
     let status = std::process::Command::new("systemctl")
         .args(["restart", "--no-block", "tonearm.service"])
@@ -588,10 +574,8 @@ mod tests {
     #[tokio::test]
     async fn a_rollback_swaps_the_two_versions() {
         let e = env("rollback").await;
-        // Nothing to roll back to yet.
         std::fs::write(e.helper.state_dir.join(REQUEST_FILE), "rollback\n").unwrap();
         assert!(e.helper.run().await.is_err());
-        // Install 0.2.0 (0.1.0 kept), then run the 0.2.0 helper's rollback.
         stage(&e, "v0.2.0", "0.2.0");
         e.helper.run().await.unwrap();
         let helper = Helper {

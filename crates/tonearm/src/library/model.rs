@@ -1,21 +1,5 @@
-//! The index itself, built from MPD's song list. Pure: no I/O, so the grouping rules are
-//! unit-tested on made-up songs.
-//!
-//! Rules:
-//! - **Albums** are grouped by MusicBrainz release id when the files have one; otherwise by
-//!   the `Album` tag *and* the album folder (a disc folder such as `CD2` or `Disc 2` counts as
-//!   its parent), so the discs of one album join while two albums of the same name in
-//!   different folders stay apart. A file without an `Album` tag is grouped by its folder.
-//! - The **album artist** is the most common `AlbumArtist` tag; without one it is the
-//!   `Artist` when all tracks agree, else "Various Artists" (a compilation). An album artist
-//!   named "Various Artists" (or "Various") also marks a compilation.
-//! - **Ids** are stable across rebuilds and restarts: an album's is a hash of its
-//!   MusicBrainz release id, or of its folded album artist and title (a second album of the
-//!   same artist and title adds its folder to the hash); an artist's is a hash of the folded
-//!   name, so "Björk" and "Bjork" are one artist. Hash collisions are resolved by probing in a
-//!   fixed order.
-//! - **Sort names**: the `AlbumArtistSort` / `ArtistSort` tag when present, else the folded
-//!   name with a leading "The" moved away.
+//! The index built from MPD's song list. Pure (no I/O). Grouping, id and sort rules:
+//! docs/ARCHITECTURE.md, "Library".
 
 use std::collections::HashMap;
 
@@ -27,7 +11,7 @@ use tonearm_proto::library::{
 
 /// Bumped when the snapshot's shape or the grouping rules change: an older snapshot is
 /// rebuilt instead of loaded.
-pub const FORMAT: u32 = 3;
+pub const FORMAT: u32 = 4;
 /// The album artist of a compilation without an `AlbumArtist` tag.
 pub const VARIOUS: &str = "Various Artists";
 pub const UNKNOWN_ARTIST: &str = "Unknown artist";
@@ -70,6 +54,9 @@ pub struct Track {
     pub ms: u32,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mb_track: String,
+    /// MPD's `Format` (`44100:16:2`), for the duplicate finder's quality ranking.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fmt: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -250,7 +237,6 @@ fn most_common<'a>(values: impl Iterator<Item = &'a str>) -> Option<&'a str> {
     counts.into_iter().find(|(_, n)| *n == best).map(|(v, _)| v)
 }
 
-/// Resolve `want` against `taken` by probing, in a fixed order.
 fn claim(want: u32, taken: &mut HashMap<u32, ()>) -> u32 {
     let mut id = want;
     while taken.contains_key(&id) {
@@ -263,7 +249,6 @@ fn claim(want: u32, taken: &mut HashMap<u32, ()>) -> u32 {
 impl Index {
     /// Build the index from MPD's songs (any order).
     pub fn build(songs: Vec<DbSong>, db_update: u64, built_ms: u64) -> Self {
-        // 1. Group into albums.
         let mut groups: Vec<Vec<DbSong>> = Vec::new();
         let mut by_key: HashMap<String, usize> = HashMap::new();
         for s in songs {
@@ -285,7 +270,6 @@ impl Index {
             groups[i].push(s);
         }
 
-        // 2. Each group becomes an album (ids are given below).
         struct Draft {
             base: u32,
             base_text: String,
@@ -377,6 +361,7 @@ impl Index {
                         no: s.track,
                         ms: s.duration_ms,
                         mb_track: s.mb_track,
+                        fmt: s.format,
                         uri: s.uri,
                     })
                     .collect();
@@ -404,7 +389,7 @@ impl Index {
             })
             .collect();
 
-        // 3. Album ids: in a fixed order, so the same library always gets the same ids.
+        // A fixed order, so the same library always gets the same ids.
         drafts.sort_by(|a, b| (&a.base_text, &a.album.dir).cmp(&(&b.base_text, &b.album.dir)));
         let mut taken = HashMap::new();
         let mut prev_text: Option<String> = None;
@@ -419,7 +404,6 @@ impl Index {
             d.album.id = claim(want, &mut taken);
         }
 
-        // 4. Artists (album artists), merged by folded name.
         let mut artists: Vec<Artist> = Vec::new();
         let mut artist_of: HashMap<String, usize> = HashMap::new();
         let mut taken = HashMap::new();
@@ -476,8 +460,7 @@ impl Index {
             })
             .collect();
 
-        // 5. Order: artists in rail order (A-Z, then `#` for names that do not start with a
-        // letter), albums by artist then year then title.
+        // Rail order: names that do not start with a letter go last, under `#`.
         artists.sort_by_cached_key(|a| {
             (
                 letter_rank(bucket(&a.sort)),
@@ -538,18 +521,65 @@ impl Index {
         self.lookup.artist.get(&id).map(|&i| &self.artists[i])
     }
 
-    /// The album and track of a path.
     pub fn track(&self, uri: &str) -> Option<(&Album, &Track)> {
         let &(i, j) = self.lookup.track.get(uri)?;
         let al = &self.albums[i];
         Some((al, &al.tracks[j]))
     }
 
+    /// The index without the tracks at `hidden` paths: albums left empty and artists left
+    /// without albums go too. Ids stay what they were.
+    pub fn without(&self, hidden: &std::collections::HashSet<String>) -> Index {
+        let albums: Vec<Album> = self
+            .albums
+            .iter()
+            .filter_map(|a| {
+                let tracks: Vec<Track> = a
+                    .tracks
+                    .iter()
+                    .filter(|t| !hidden.contains(&t.uri))
+                    .cloned()
+                    .collect();
+                (!tracks.is_empty()).then(|| Album {
+                    tracks,
+                    ..a.clone()
+                })
+            })
+            .collect();
+        let alive: std::collections::HashSet<u32> = albums.iter().map(|a| a.id).collect();
+        let artists: Vec<Artist> = self
+            .artists
+            .iter()
+            .filter_map(|a| {
+                let ids: Vec<u32> = a
+                    .albums
+                    .iter()
+                    .copied()
+                    .filter(|i| alive.contains(i))
+                    .collect();
+                (!ids.is_empty()).then(|| Artist {
+                    albums: ids,
+                    ..a.clone()
+                })
+            })
+            .collect();
+        let mut out = Index {
+            format: self.format,
+            db_update: self.db_update,
+            built_ms: self.built_ms,
+            build_ms: self.build_ms,
+            artists,
+            albums,
+            lookup: Lookup::default(),
+        };
+        out.relink();
+        out
+    }
+
     pub fn track_count(&self) -> usize {
         self.lookup.track.len()
     }
 
-    /// The tracks of an album as the browser gets them.
     pub fn album_tracks(&self, id: u32) -> Option<AlbumTracks> {
         let al = self.album(id)?;
         Some(AlbumTracks {
@@ -558,7 +588,6 @@ impl Index {
         })
     }
 
-    /// Tracks whose folded title contains the folded query, at most `limit`.
     pub fn search_tracks(&self, q: &str, limit: usize) -> Vec<(u32, LibTrack)> {
         let q = fold(q.trim());
         if q.is_empty() {
@@ -660,7 +689,6 @@ fn lib_track(al: &Album, t: &Track) -> LibTrack {
     }
 }
 
-/// File name without folders and extension.
 fn file_stem(uri: &str) -> &str {
     let name = uri.rsplit('/').next().unwrap_or(uri);
     match name.rsplit_once('.') {
@@ -765,10 +793,8 @@ mod tests {
         assert_eq!(idx.albums[0].artist_name, "DJ Example");
         assert!(!idx.albums[0].compilation);
         let tracks = idx.album_tracks(idx.albums[0].id).unwrap();
-        // Each track names its own artist, since it is not the album artist.
         assert_eq!(tracks.tracks[0].artist, "Singer");
 
-        // No album artist, several artists: a compilation.
         let idx = Index::build(
             vec![
                 song("v/01.flac", "One", "Hits", 1),
@@ -780,7 +806,6 @@ mod tests {
         assert_eq!(idx.albums[0].artist_name, VARIOUS);
         assert!(idx.albums[0].compilation);
 
-        // "Various" as album artist is a compilation too, and merges with "Various Artists".
         let mut c = song("w/01.flac", "Three", "More", 1);
         c.album_artist = "various artists".into();
         let idx = Index::build(
@@ -845,7 +870,6 @@ mod tests {
             0,
         );
         let names: Vec<&str> = idx.artists.iter().map(|a| a.name.as_str()).collect();
-        // Rail order: names that do not start with a letter come last, under `#`.
         assert_eq!(names, ["The Beatles", "Björk", "David Bowie", "10cc"]);
         assert_eq!(idx.artists[1].albums.len(), 2);
         let copy = idx.browser_copy(|_| (CoverFlag::Unchecked, String::new()), |_| String::new());
@@ -864,7 +888,6 @@ mod tests {
             pick(vec![(1, Some(1999), 12), (2, Some(2015), 8), (3, None, 30)]),
             Some(2)
         );
-        // Same year: the album with more tracks; still tied: the lower id.
         assert_eq!(
             pick(vec![
                 (5, Some(2001), 9),
@@ -873,7 +896,6 @@ mod tests {
             ]),
             Some(6)
         );
-        // An album without a year is the oldest.
         assert_eq!(pick(vec![(1, None, 40), (2, Some(1970), 3)]), Some(2));
     }
 
@@ -908,7 +930,6 @@ mod tests {
         );
         let by = |n: &str| copy.artists.iter().find(|a| a.name == n).unwrap().clone();
         assert_eq!((by("A").photo.as_str(), by("A").fallback), ("", Some(new)));
-        // A photo wins; the fallback is left out. (C's only album has no picture anyway.)
         assert_eq!(
             (by("C").photo.as_str(), by("C").fallback),
             ("fedcba9876543210", None)
