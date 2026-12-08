@@ -193,6 +193,13 @@ Settings go in `~/.config/tonearm-beta.env`: `BETA_SSH` (default `tonearm-beta`,
 entry above), `BETA_URL` (the address printed at the end), `BETA_REPO` (default
 `lejeanf/tonearm`).
 
+## Interface chunks
+
+`trunk build` cuts the interface into a first module and chunks
+([ARCHITECTURE.md](ARCHITECTURE.md#chunks)). A browser test that needs a later chunk to be in
+place waits for the performance mark `ta:tabs` (the three tabs) or `ta:prefetched` (the tools
+as well). `npm --prefix e2e run budgets` prints what each tab downloads before its first frame.
+
 ## Screenshots
 
 `e2e/scripts/screenshots.mjs` rewrites every picture in `docs/images/` from a real server on

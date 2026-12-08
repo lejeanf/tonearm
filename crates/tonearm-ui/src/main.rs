@@ -16,6 +16,8 @@ mod ui;
 mod views;
 mod ws;
 
+use std::time::Duration;
+
 use leptos::mount::mount_to;
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
@@ -29,15 +31,23 @@ fn main() {
         return;
     };
 
-    // Clear and mount in the same task so the browser never paints the gap.
-    perf::mark("ta:swap-start");
-    root.set_inner_html("");
-    mount_to(root, app::App).forget();
-    perf::mark("ta:mounted");
-    measure_swap();
+    // The skeleton stays until the opening page's code is here, so nothing is painted half built.
+    wasm_bindgen_futures::spawn_local(async move {
+        lazy::load_for(app::entry_route()).await;
 
-    // Interactive means after the first frame.
-    request_animation_frame(|| perf::mark("ta:interactive"));
+        // Clear and mount in the same task so the browser never paints the gap.
+        perf::mark("ta:swap-start");
+        root.set_inner_html("");
+        mount_to(root, app::App).forget();
+        perf::mark("ta:mounted");
+        measure_swap();
+
+        // Interactive means after the first frame.
+        request_animation_frame(|| {
+            perf::mark("ta:interactive");
+            set_timeout(lazy::prefetch, Duration::ZERO);
+        });
+    });
 }
 
 fn measure_swap() {
