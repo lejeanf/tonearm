@@ -11,6 +11,7 @@ use tonearm_proto::library::{
 use tonearm_proto::playlist::AddSource;
 use tonearm_proto::{Command, setting};
 use wasm_bindgen::JsCast;
+use wasm_bindgen::closure::Closure;
 use web_sys::{HtmlElement, PointerEvent};
 
 use super::playlists::Playlists;
@@ -367,6 +368,93 @@ fn Artists() -> impl IntoView {
     let shown = RwSignal::new(FIRST_ROWS);
     set_timeout(move || shown.set(usize::MAX), Duration::from_millis(80));
     let bubble = RwSignal::new(None::<char>);
+    // The rail letters of the first and last rows on screen.
+    let range = RwSignal::new(None::<(usize, usize)>);
+    let queued = StoredValue::new(false);
+    let rail = NodeRef::<leptos::html::Div>::new();
+    // Returns whether a row was found; a miss (rows not laid out yet) keeps the last range.
+    let measure = move || -> bool {
+        let Some(el) = rail.get_untracked() else {
+            return false;
+        };
+        let r = el.get_bounding_client_rect();
+        let x = (r.left() - 40.0) as f32;
+        let letter = |y: f64| {
+            document()
+                .element_from_point(x, y as f32)
+                .and_then(|e| e.closest("a[id^='ar-']").ok().flatten())
+                .and_then(|e| e.id().strip_prefix("ar-")?.parse::<u32>().ok())
+                .and_then(|id| lib.catalog.with_untracked(|c| c.as_ref()?.letter_of(id)))
+        };
+        let bottom = window()
+            .inner_height()
+            .ok()
+            .and_then(|h| h.as_f64())
+            .unwrap_or(r.bottom());
+        let first = (0..8).find_map(|i| letter(r.top() + 4.0 + f64::from(i) * 40.0));
+        let last = (0..8).find_map(|i| letter(bottom - 8.0 - f64::from(i) * 40.0));
+        let now = match (first, last) {
+            (Some(a), Some(b)) => (a.min(b), a.max(b)),
+            (a, b) => match a.or(b) {
+                Some(l) => (l, l),
+                None => return false,
+            },
+        };
+        if range.get_untracked() != Some(now) {
+            range.set(Some(now));
+        }
+        true
+    };
+    // The list scrolls inside `.shell`; scroll does not bubble, so listen in the capture phase.
+    let scrolled = Closure::<dyn FnMut()>::new(move || {
+        if queued.get_value() {
+            return;
+        }
+        queued.set_value(true);
+        // Once per frame, and after that frame's paint, so a tab switch never waits on it.
+        request_animation_frame(move || {
+            set_timeout(
+                move || {
+                    if queued.try_update_value(|q| *q = false).is_some() {
+                        let _ = measure();
+                    }
+                },
+                Duration::ZERO,
+            );
+        });
+    });
+    let _ = document().add_event_listener_with_callback_and_bool(
+        "scroll",
+        scrolled.as_ref().unchecked_ref(),
+        true,
+    );
+    let scrolled = StoredValue::new_local(Some(scrolled));
+    on_cleanup(move || {
+        if let Some(f) = scrolled.try_update_value(Option::take).flatten() {
+            let _ = document().remove_event_listener_with_callback_and_bool(
+                "scroll",
+                f.as_ref().unchecked_ref(),
+                true,
+            );
+        }
+    });
+    // Measure once the rows are drawn, after the tab has shown (not on the tap-to-view path).
+    fn settle(measure: impl Fn() -> bool + Copy + 'static, alive: StoredValue<bool>, tries: u8) {
+        request_animation_frame(move || {
+            if alive.try_get_value().is_some() && !measure() && tries > 1 {
+                settle(measure, alive, tries - 1);
+            }
+        });
+    }
+    Effect::new(move |_| {
+        shown.track();
+        if rail.get().is_some() && lib.catalog.with(Option::is_some) {
+            set_timeout(
+                move || settle(measure, queued, 30),
+                Duration::from_millis(150),
+            );
+        }
+    });
     let jump = move |e: &PointerEvent| {
         let Some(el) = e
             .current_target()
@@ -443,6 +531,7 @@ fn Artists() -> impl IntoView {
                     </div>
                     <div
                         class="rail"
+                        node_ref=rail
                         aria-hidden="true"
                         on:pointerdown=move |e| {
                             if let Some(el) = e.current_target().and_then(|t| t.dyn_into::<HtmlElement>().ok()) {
@@ -461,7 +550,11 @@ fn Artists() -> impl IntoView {
                         {RAIL
                             .iter()
                             .zip(present)
-                            .map(|(l, p)| view! { <span class:dim=!p>{l.to_string()}</span> })
+                            .enumerate()
+                            .map(|(i, (l, p))| {
+                                let on = move || range.get().is_some_and(|(lo, hi)| (lo..=hi).contains(&i));
+                                view! { <span class:dim=!p class:on=on>{l.to_string()}</span> }
+                            })
                             .collect_view()}
                     </div>
                     {move || bubble.get().map(|c| view! { <div class="bubble" aria-hidden="true">{c.to_string()}</div> })}

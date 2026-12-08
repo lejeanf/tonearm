@@ -65,6 +65,10 @@ means nothing has been released yet.
 - Settings, Activity log: compact rows (time, a coloured dot with the source, message) under **Today**, **Yesterday** and day headings, and smaller filters. One line per entry on a wide screen, two short ones on a phone.
 - Radios, Discover: the Genre, Country and Language sheets no longer stay on *Loading…* when opened before the lists arrived. A directory that fails or lists nothing now says so, with **Try again**, and the lists are fetched together, so they arrive sooner.
 
+### Changed
+- **A-Z rail**: the letters of the artists on screen light up as you scroll, and the page no
+  longer shows a scrollbar.
+
 ## [0.1.6] - 2026-12-08
 
 ### Added

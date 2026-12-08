@@ -96,6 +96,9 @@ a.chip{margin:4px 0 12px}
 .al .list{margin:0;content-visibility:auto;contain-intrinsic-size:auto 2080px}
 .rail{position:sticky;top:176px;flex:none;display:flex;flex-direction:column;align-items:center;justify-content:space-between;width:24px;height:calc(100dvh - 176px - var(--tab) - var(--np) - var(--safe) - 16px);min-height:300px;max-height:460px;color:var(--text);font-size:.6875rem;font-weight:600;touch-action:none;user-select:none;-webkit-user-select:none;cursor:pointer}
 .rail .dim{color:var(--dim);font-weight:400}
+.rail .on{color:var(--accent)}
+.shell,.sheet,.player{scrollbar-width:none}
+.shell::-webkit-scrollbar,.sheet::-webkit-scrollbar,.player::-webkit-scrollbar{display:none}
 .bubble{position:fixed;left:50%;top:40%;z-index:30;display:grid;place-items:center;width:72px;height:72px;border-radius:16px;background:#000c;color:#e6e8ec;font-size:2rem;font-weight:700;transform:translate(-50%,-50%);pointer-events:none}
 [id^=ar-]{scroll-margin-top:176px}
 
