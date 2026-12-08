@@ -236,7 +236,8 @@ a revision the page refetches on) and `cover_search` (candidates as they arrive)
   release group. Step 2, by name: a MusicBrainz release-group search (Lucene-escaped, results
   filtered by name). Deezer and iTunes are not asked: their terms do not allow keeping copies
   of their pictures. Step 3, only with a key: fanart.tv (needs the release
-  group), Discogs, Last.fm. A step runs only when the previous ones found nothing of at least
+  group), Discogs, Last.fm. Step 4, only when the admin added one: the custom sources (below).
+  A step runs only when the previous ones found nothing of at least
   500 px that beats the current cover. Results are ranked: by id, exact title, size, source.
 - **Fetching.** `net::Fetcher` is the client for every third-party fetch (the updater has
   its own, see Updater): every hop is checked by the SSRF guard
@@ -261,15 +262,24 @@ a revision the page refetches on) and `cover_search` (candidates as they arrive)
   picture gets a difference hash (dHash, 64 bits of a 9 x 8 greyscale copy) and two pictures
   whose hashes differ in at most 10 bits are the same artwork, of which only the better is
   kept. When the best is an exact MusicBrainz match, only exact matches are offered beside it.
-  One suggestion goes to Ready to fix, several to Needs you (`Suggestion.others`). The best is
+  The page lists one row per album in one table (`.ctbl`, below), suggestions first
+  (`Suggestion.others` empty: **Fix**; several: **Choose**, which unfolds the finder in the row
+  with the suggestion's candidates first). The best is
   kept in full, the others as thumbnails with their source address; a chosen other is
   downloaded and re-encoded again (paced like every image fetch) when it is written.
-  Choosing a new cover for a low-res album is the confirmation to replace its `cover.jpg`. A
+  Choosing a new cover for a low-res album is the confirmation to replace its `cover.jpg`
+  (the page's **Replace** sends `replace: true`; a `409` for a `cover.jpg` the list did not
+  know about turns the button into an explicit **Replace**). A
   write refused by the file system (read-only, or permission denied) is `WriteError::ReadOnly`
   (HTTP 403, "the music folder is read-only on this server"); an approval stops at the first
-  one instead of trying every album. A
+  one instead of trying every album. The reason a write failed is kept per album in
+  `bulk.errors` and shown on its row. A
   suggestion whose kept picture is gone at start is dropped, as are choices whose thumbnail
-  is gone. The suggestions are saved to
+  is gone and choices from a source Tonearm no longer asks (Deezer, iTunes) unless the admin
+  added a source of that name. Once the library is read, and whenever it changes, suggestions
+  for an album that left the library or has a good cover by now (checked, not a guess) are
+  dropped: without that, a suggestion saved by an older run would offer a cover for an album
+  that has one, and **Fix** would fail on the existing `cover.jpg`. The suggestions are saved to
   `<state>/cover-suggestions.json` (with those addresses) two seconds after they last changed
   and read back at start with their pictures (other files of `<state>/cover-candidates/` are
   removed then). Approving runs in a background task, one
@@ -279,6 +289,58 @@ a revision the page refetches on) and `cover_search` (candidates as they arrive)
 - **Keys** (fanart.tv, Discogs, Last.fm) are secrets: `secrets.json` (0600) or systemd
   credentials, write-only toward clients (`GET /api/covers/keys` says only whether each is
   set), sent in headers where the service allows it and redacted from every error text.
+
+### Custom cover sources
+
+The admin of one server can add image sources without a release: one JSON file per source in
+`cover-sources/` next to `config.toml` (`/etc/tonearm/cover-sources/` by default), read at
+start (`covers/custom.rs`). No file, no source: the hook is off unless the admin turns it on,
+and Tonearm ships no definition. A definition is data, never code (unknown fields are
+refused), at most 16 KiB, eight files at most, each name once:
+
+```json
+{
+  "name": "Example Images",
+  "search": "https://images.example.com/search?artist={artist}&album={album}",
+  "results": "/data",
+  "image": "/cover/url",
+  "artist": "/artist",
+  "album": "/title",
+  "size": "/cover/px",
+  "rewrite": { "from": "/200x200/", "to": "/1200x1200/" }
+}
+```
+
+- `search`: an `http(s)` address with `{artist}` and/or `{album}`, replaced by the search names,
+  URL-encoded.
+- `results`: a JSON pointer to the list of results (empty: the answer is the list); `image`:
+  the pointer, in one result, to the image address.
+- `artist`, `album` (optional): pointers to the result's names; when set, only results whose
+  names match the album (the same loose comparison as the other sources) are kept, and they
+  label the candidate.
+- `size` (optional): pointer to the picture's smaller side in pixels; smaller than 500 px is
+  not downloaded.
+- `rewrite` (optional): text replaced in each image address (a thumbnail size by a larger one).
+
+The sources are step 4 of the search, asked only when the built-in ones found nothing suitable.
+The search and every image go through `net::Fetcher` like the built-in sources (SSRF guard,
+size caps, one request a second per host) and every picture is re-encoded, so the CSP does not
+change; an image address in an answer that points inside the network is refused like a pasted
+one. A search address on the server's own network (loopback, private, link-local) is refused
+when the file is read. A file that cannot be used (not JSON, an unknown key, a bad pointer, a
+refused address) is skipped with a warning in the log naming the file and the reason; a source
+that fails during a search shows its error as a note in the finder.
+
+### The compact table (`.ctbl`)
+
+`crates/tonearm-ui/style/app.css` has one shared style for dense lists that unfold in place:
+`ul.ctbl > li` rows (`.open` when unfolded), each a `.ctr` grid of cells `.c-sel` (checkbox),
+`.c-art` (thumbnail), `.c-main` (a button with the name in a `span` and a `small` second line;
+it unfolds the row), `.c-meta` (status), `.c-act` (the one action) and `.c-tog` (chevron), then
+`.c-err` (an error on that row) and `.c-more` (the unfolded part). `.ctbl-head` is the header
+line (select all), `.ctbl-bar` the sticky bar for the selection, and `.sumbar` the one-line
+bar of counts above. On a phone the meta column wraps under the name. The Covers page uses it;
+other lists should too rather than adding another table style.
 
 ## Tags and names
 
