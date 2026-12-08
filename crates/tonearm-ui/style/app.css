@@ -545,3 +545,31 @@ a.row.now .rt::before,.tile.now .tt::before{content:"\25B6\FE0E\00A0";font-size:
 .list.dup .pick{display:flex;gap:10px;align-items:center;min-width:0}
 .list.dup .pick .rt small{display:block}
 .list.dup .wave{grid-column:1/-1;width:100%;height:28px;stroke:var(--dim);stroke-width:2;fill:none}
+
+/* Compact table shared by list pages (docs/ARCHITECTURE.md, "The compact table") */
+.ctbl{margin:0 0 12px;padding:0;list-style:none}
+.ctbl>li{border-bottom:.5px solid var(--line)}
+.ctr{display:flex;align-items:center;gap:10px;min-height:52px;padding:4px 0}
+.ctr .c-sel,.ctbl-head .c-sel{flex:none;width:20px;height:20px;margin:0 2px;accent-color:var(--accent)}
+.ctr .c-art{flex:none;width:40px;height:40px}
+.ctr .c-main{display:flex;flex:1;flex-direction:column;min-width:0;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.ctr .c-main>*{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.ctr .c-main small,.ctr .c-meta{font-size:.8125rem;color:var(--dim)}
+.ctr .c-meta{flex:none;max-width:32%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;text-align:right}
+.ctr .c-act{display:flex;flex:none;align-items:center;gap:6px}
+.ctr .c-act .btn,.ctbl-bar .btn{min-height:34px;padding:0 14px;font-size:.875rem}
+.ctr .c-tog{display:grid;flex:none;place-items:center;width:34px;height:34px;padding:0;border:0;border-radius:8px;background:none;color:var(--dim);cursor:pointer}
+.ctr .c-tog .ic{transition:transform .2s ease}
+.ctbl>li.open .c-tog .ic{transform:rotate(90deg)}
+.ctbl .c-more{padding:4px 0 14px 34px}
+.ctbl .c-more .cand{grid-template-columns:repeat(auto-fill,minmax(120px,150px));margin-bottom:10px}
+.ctbl .c-more .btns{justify-content:flex-start}
+.ctbl .c-more .btns .btn{flex:0 0 auto;width:auto}
+.ctbl .c-err{margin:0 0 6px 34px;font-size:.8125rem;color:var(--err);overflow-wrap:anywhere}
+.ctbl-head{display:flex;align-items:center;gap:10px;min-height:36px;border-bottom:.5px solid var(--line);font-size:.8125rem;color:var(--dim)}
+.ctbl-head .grow{flex:1}
+.ctbl-bar .grow{flex:1;white-space:nowrap}
+.ctbl-bar{position:sticky;bottom:calc(var(--tab) + var(--np) + var(--safe) + 8px);z-index:5;display:flex;align-items:center;gap:10px;margin:8px 0;padding:8px 12px;border-radius:var(--r2);background:var(--raised);box-shadow:0 4px 16px #0006}
+@media (max-width:520px){.ctr .c-meta{display:none}.ctbl .c-more,.ctbl .c-err{padding-left:0;margin-left:0}}
+.sumbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:8px 0}
+.sumbar .chip{min-height:32px;padding:0 12px}

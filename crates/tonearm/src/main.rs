@@ -143,6 +143,23 @@ fn load_secrets(config: &Config) -> Result<(Secrets, Vec<String>)> {
     Secrets::load(&config.storage.state_dir, credentials.as_deref())
 }
 
+fn custom_cover_sources(config: &Path) -> Vec<tonearm::covers::custom::CustomSource> {
+    let Some(dir) = config
+        .parent()
+        .map(|d| d.join(tonearm::covers::custom::DIR))
+    else {
+        return Vec::new();
+    };
+    let (sources, warnings) = tonearm::covers::custom::load(&dir);
+    for w in warnings {
+        tracing::warn!("custom cover source ignored: {w}");
+    }
+    for s in &sources {
+        tracing::info!(name = %s.name.trim(), "custom cover source added");
+    }
+    sources
+}
+
 async fn update_apply(config: &Config) -> Result<()> {
     use tonearm::update::apply::{self, Helper};
     use tonearm::update::verify::{INSTALLED_KEY, TrustedKey};
@@ -314,6 +331,7 @@ async fn main() -> Result<()> {
     web_cfg.secrets = Some(secrets);
     web_cfg.fetcher = Some(fetcher);
     web_cfg.mpd = Some(mpd);
+    web_cfg.custom_cover_sources = custom_cover_sources(&path);
     server::serve(listener, web_cfg, assets::embedded(), async {
         termination().await;
         tracing::info!("shutdown requested");
