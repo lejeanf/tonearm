@@ -520,9 +520,15 @@ Summary; the policy is in [SECURITY.md](../SECURITY.md).
   Cover sources and pasted cover addresses go through the same client (`net/`, see Cover
   finder), as do the radio directory and pasted station addresses (see Station directory),
   and station logos. Station logos (`radio/logo.rs`): the
-  name is resolved, every answer must be public, the connection goes to that address, there
-  are no redirects, a 10 s limit and a 512 KB cap, and only PNG, JPEG, WebP and GIF pass,
-  judged by their first bytes. They are cached in `<state>/radio-logos/` and served from
+  name is resolved, every answer must be public, the connection goes to that address, at
+  most 3 redirects (each checked the same way, never `https` to `http`), a 10 s limit per
+  fetch and a 512 KB cap, and only PNG, JPEG, WebP, GIF and ICO pass, judged by their first
+  bytes and the `Content-Type`. An ICO (`favicon.ico`) is decoded (at most 512 pixels a side)
+  and kept as a PNG of its largest picture. When the logo address gives nothing usable, or a
+  picture under 96 pixels, the station's homepage (or the site of the logo address) is read,
+  256 KB at most, for the icons its `<head>` lists (`apple-touch-icon`, `icon` links by size,
+  then `og:image`, never SVG), and the first one that passes the same checks is kept, all
+  within 25 s. They are cached in `<state>/radio-logos/` under the logo address and served from
   `/api/radio/logo/{id}` (`nosniff`, long cache keyed by `?v=`), so the page's
   `img-src 'self' data:` never needs a third party. `net::Fetcher` is the guarded HTTPS
   client for all of these. The updater talks only to `api.github.com` and follows downloads
