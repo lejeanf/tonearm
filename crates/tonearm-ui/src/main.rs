@@ -2,6 +2,7 @@ mod app;
 mod auto;
 mod http;
 mod keys;
+mod lazy;
 mod library;
 mod live;
 mod media;

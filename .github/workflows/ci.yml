@@ -55,6 +55,8 @@ jobs:
       - uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2
         with:
           tool: trunk
+      - name: wasm-split-cli (on-demand screens)
+        run: scripts/install-wasm-split.sh
       - name: Clippy (wasm32)
         run: cargo clippy --locked -p tonearm-ui --all-targets --target wasm32-unknown-unknown -- -D warnings
       - name: Build
@@ -290,7 +292,7 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          if git diff --name-only "${BASE}" HEAD | grep -qE '^(\.github/workflows/(release[^/]*|build-release)\.yml|scripts/[^/]*release[^/]*\.sh|scripts/check-version\.sh|deploy/minisign\.pub|Cargo\.(toml|lock))$'; then
+          if git diff --name-only "${BASE}" HEAD | grep -qE '^(\.github/workflows/(release[^/]*|build-release)\.yml|scripts/[^/]*release[^/]*\.sh|scripts/check-version\.sh|scripts/install-wasm-split\.sh|deploy/minisign\.pub|Cargo\.(toml|lock))$'; then
             echo "release=true" >> "$GITHUB_OUTPUT"
           else
             echo "release=false" >> "$GITHUB_OUTPUT"

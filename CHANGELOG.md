@@ -18,6 +18,12 @@ means nothing has been released yet.
   newest first, 25 to a page, each with **Request** or *In your library*. A label found by
   search says *Label · 42 artists · 180 releases*.
 
+### Changed
+- **Faster first load.** The app downloads less than half as much before it can be used
+  (about 290 KB of code instead of 664 KB, compressed). Covers, Tags & names, Duplicates,
+  Requests, the Settings sub-pages and automations are fetched the first time you open them.
+  Building from source now also needs `wasm-split-cli` (see the README).
+
 ## [0.1.6] - 2026-12-08
 
 ### Added
