@@ -117,6 +117,8 @@ default. The example file explains every variable too; this is the same list:
 | `MEMORY_MB` | Memory in MiB, at least 128. The server idles far below that; the unit caps it at 256 MiB. | `512` | `512` |
 | `ROOTFS_GB` | Root disk size in GiB. | `4` | `4` |
 | `ONBOOT` | `1`: start with the host, `0`: do not. | `1` | `1` |
+| `HWADDR` | Fixed MAC address of the container's network card, so the router can reserve its address before it exists. Empty: Proxmox picks one. | empty | `BC:24:11:00:00:01` |
+| `TAGS` | Proxmox tags, separated by `;`. | `tonearm` | `tonearm;beta` |
 | `SSH_KEY_FILE` | Public key file on the host added to the container's root, for SSH. Empty: none (use `pct enter`). | empty | `/root/.ssh/id_ed25519.pub` |
 | `HTTP_BIND` | `address:port` the server listens on inside the container. Port 1024 or higher. | `0.0.0.0:8080` | `0.0.0.0:8080` |
 | `EXTRA_ALLOWED_HOSTS` | More names you will type in the browser, comma separated (section 10, "421"). The host name, IP addresses, `localhost` and `*.local` need no entry. | empty | `tonearm.example.lan` |
@@ -125,7 +127,9 @@ default. The example file explains every variable too; this is the same list:
 | `MUSIC_HOST_DIR` | Directory on the host with the music, bind-mounted into the container (section 12). Empty: no share. | empty | `/srv/media/music` |
 | `MUSIC_CT_DIR` | Where the share appears in the container. Keep the old player's path so stickers carry over. | `/mnt/music` | `/mnt/music` |
 | `MUSIC_UID`, `MUSIC_GID` | Numeric owner of the music files on the host (`stat -c '%u %g' DIR`), mapped 1:1 into the container. Required with `MUSIC_HOST_DIR`; `/etc/subuid` and `/etc/subgid` need `root:<id>:1`. | empty | `1000`, `1000` |
-| `SOUND` | `1`: pass the host's sound card through. `0`: MPD gets a silent null output. | `0` | `1` |
+| `MUSIC_READONLY` | `1`: mount the share read-only (`ro=1`); Tonearm can then not write covers or downloads into it. | `0` | `1` |
+| `SOUND` | `1`: pass the host's sound card through. `0`: MPD gets a silent null output (or the HTTP stream below). | `0` | `1` |
+| `MPD_HTTPD_PORT` | With `SOUND=0`: MPD streams what it plays as MP3 320k over HTTP on this port (`http://<container>:<port>/`) instead of the null output. Empty: no stream. | empty | `8000` |
 | `MPD_ALSA_DEVICE` | The ALSA device MPD plays on (`aplay -L`). | `hw:0,0` | `hw:0,0` |
 | `MPD_RELEASE_CARD` | `1`: MPD gives the card back when playback stops. | `1` | `1` |
 | `HOST_AUDIO_GID` | Group id of the host's `audio` group (`getent group audio`), mapped 1:1 with `SOUND=1`. | `29` | `29` |
@@ -383,7 +387,7 @@ Inside the container (`deploy/linux-setup.sh`, run for you):
   `auto_update "no"`, the ffmpeg decoder, an ALSA output on `MPD_ALSA_DEVICE` with
   `mixer_type "none"` (the volume is your amplifier's), and `always_on "no"` so that MPD
   releases the card when playback stops. Without a sound card (`SOUND=0`) the output is a
-  null output: the player runs, silently.
+  null output: the player runs, silently; with `MPD_HTTPD_PORT` it is an MP3 stream instead.
 - masks Debian's own `mpd.socket`, and hardens `mpd.service` with a drop-in: the socket
   directory is owned by the group `tonearm` (0750), the whole file system is read-only for
   MPD except `/var/lib/mpd`, and the **music share is read-only for MPD** (`ReadOnlyPaths`).
