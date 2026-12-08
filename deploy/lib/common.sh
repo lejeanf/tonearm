@@ -5,9 +5,6 @@
 # The sourcing script defines DRY_RUN (0 or 1) and WORKDIR (a temp directory it created, or
 # empty) before using run() or exiting.
 
-# ---------------------------------------------------------------------------
-# Logging (colours only on an interactive terminal, honours NO_COLOR)
-# ---------------------------------------------------------------------------
 if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
   C_RED=$'\033[31m'; C_GREEN=$'\033[32m'; C_YELLOW=$'\033[33m'
   C_BOLD=$'\033[1m'; C_RESET=$'\033[0m'
@@ -60,10 +57,8 @@ install_if_changed() {
   return 0
 }
 
-# ---------------------------------------------------------------------------
 # Validators: every value that ends up in a config file or a command line is checked first,
 # so none of them can carry quotes, spaces or shell syntax.
-# ---------------------------------------------------------------------------
 is_ipv4() { [[ "$1" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; }
 is_ipv4_cidr() { [[ "$1" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/([0-9]|[12][0-9]|3[0-2])$ ]]; }
 is_hostname() { [[ "$1" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]]; }

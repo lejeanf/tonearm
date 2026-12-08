@@ -1,21 +1,6 @@
-//! The station-logo proxy: the server fetches a station's logo once, checks it, keeps it in
-//! the state directory and serves it from there, so the browser never contacts the logo's
-//! host (the content security policy allows `img-src 'self' data:` and stays that way).
-//!
-//! The fetch goes through the guarded client in [`crate::net::fetch`] (SSRF checks on the text
-//! and on the resolved addresses of every hop, HTTP/1.0 with no encodings, a time limit), with
-//! the logo's own limits:
-//! - at most [`REDIRECTS`] redirects (`http` to `https`, a CDN), each one checked again, and
-//!   never from `https` back to `http`;
-//! - a size cap ([`MAX_BYTES`]);
-//! - the bytes must be a PNG, JPEG, WebP, GIF or ICO by their first bytes (SVG can carry script
-//!   and is refused) and the `Content-Type` must name one of them; the type served is the
-//!   sniffed one. An ICO (`favicon.ico`) is decoded and kept as a PNG of its largest picture;
-//! - when the logo address gives nothing usable, or only a small picture (a favicon), the
-//!   station's home page (or the site of the logo address) is read for the icons it lists:
-//!   `apple-touch-icon`, `icon` links, then `og:image`; the first one that passes the same
-//!   checks is kept, under the logo address (the small picture when none does);
-//! - a failed fetch is remembered for a while, so a dead logo address is not hammered.
+//! Station-logo proxy: fetched by the server once, so the browser never contacts the logo's host
+//! and the CSP stays `img-src 'self' data:`. SVG is refused because it can carry script.
+//! Redirects, limits and the home page fallback: docs/ARCHITECTURE.md.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -30,7 +15,6 @@ pub use crate::net::Kind;
 use crate::net::fetch::{join_url, origin};
 use crate::net::{Fetcher, Request};
 
-/// Largest logo accepted.
 pub const MAX_BYTES: usize = 512 * 1024;
 /// One fetch: connecting, the TLS handshake, the request and the whole body together.
 pub const TIMEOUT: Duration = Duration::from_secs(10);
@@ -51,27 +35,20 @@ const ICO_SIDE: u32 = 512;
 const PARALLEL: usize = 4;
 /// How long a failed address is not tried again.
 const RETRY_AFTER: Duration = Duration::from_secs(15 * 60);
-/// Failed addresses remembered.
 const MAX_FAILED: usize = 1024;
-/// Folder inside the state directory.
 pub const DIR_NAME: &str = "radio-logos";
-/// The formats a logo may be.
 const KINDS: &[Kind] = &[Kind::Png, Kind::Jpeg, Kind::Webp, Kind::Gif, Kind::Ico];
-/// The `Accept` header of a logo fetch.
 const ACCEPT: &str = "image/png, image/jpeg, image/webp, image/gif, image/x-icon";
 
-/// A checked logo.
 #[derive(Debug, Clone)]
 pub struct Logo {
     pub kind: Kind,
     pub bytes: Vec<u8>,
 }
 
-/// The fetcher and its cache.
 pub struct Logos {
     /// `<state>/radio-logos`; `None` fetches every time and keeps nothing (tests).
     dir: Option<PathBuf>,
-    /// The guarded client (see [`crate::net::fetch`]).
     http: Arc<Fetcher>,
     slots: Semaphore,
     failed: Mutex<HashMap<String, Instant>>,

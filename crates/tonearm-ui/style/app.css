@@ -1,4 +1,4 @@
-/* Styles for the tab views. The shell frame is in the critical CSS inside index.html. */
+/* The shell frame is in the critical CSS inside index.html. */
 .empty{position:absolute;inset:0;margin:0;display:grid;place-items:center;padding:16px;text-align:center;color:var(--dim)}
 .card{background:var(--surface);border-radius:var(--r3);padding:16px}
 .card h2{margin:0 0 12px;font-size:1rem;font-weight:600}
@@ -11,7 +11,6 @@
 .btn:active{background:var(--accent-lo)}
 .btn:disabled{background:var(--field);color:var(--dim);cursor:default}
 
-/* ---- shell additions: back button, Preview pill, toast ---- */
 .top{position:sticky;top:0;z-index:20;gap:8px;background:var(--bg)}
 .top h1{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .back{display:flex;align-items:center;min-height:44px;max-width:40%;margin-left:-12px;padding:0 8px 0 4px;color:var(--accent);text-decoration:none;flex:none}
@@ -22,7 +21,6 @@
 .toast.show{opacity:1}
 [tabindex]:focus-visible,.inp:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:8px}
 
-/* ---- text helpers ---- */
 .muted{color:var(--dim)}
 .note{margin:8px 16px 0;color:var(--dim);font-size:13px;line-height:1.4}
 p.muted{margin:4px 0}
@@ -34,7 +32,6 @@ h2.gh,h3.gh{margin:20px 4px 8px;font-size:.8125rem;font-weight:600;letter-spacin
 .big-h{margin:8px 0 4px;font-size:1.25rem;font-weight:600}
 .ok-msg{display:flex;align-items:center;gap:8px;margin:8px 0;color:var(--ok)}
 
-/* ---- buttons and chips ---- */
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:8px}
 a.btn{text-decoration:none}
 .btn.ghost{background:var(--field);color:var(--text)}
@@ -53,7 +50,6 @@ a.btn{text-decoration:none}
 .chip[aria-pressed=true] .ic{color:var(--accent)}
 a.chip{margin:4px 0 12px}
 
-/* ---- search and segmented control ---- */
 .msticky{position:sticky;top:56px;z-index:15;padding-bottom:8px;background:var(--bg)}
 .search{display:flex;align-items:center;gap:8px;height:48px;margin-bottom:8px;padding:0 12px;border-radius:var(--r2);background:var(--field)}
 .search:focus-within{box-shadow:0 0 0 2px var(--accent)}
@@ -65,7 +61,6 @@ a.chip{margin:4px 0 12px}
 .seg>[aria-current=page],.seg>[aria-pressed=true]{background:var(--raised);color:var(--text);font-weight:600}
 .group .seg{background:var(--field)}
 
-/* ---- lists and rows (fixed heights, so nothing shifts) ---- */
 .list{margin:0 0 16px;padding:0;list-style:none;overflow:hidden;border-radius:var(--r2);background:var(--surface)}
 .list.gap{margin-top:16px}
 .list>li+li{border-top:1px solid var(--line)}
@@ -96,18 +91,19 @@ a.chip{margin:4px 0 12px}
 .bar{height:6px;margin:6px 0 4px;overflow:hidden;border-radius:3px;background:var(--field)}
 .bar i{display:block;height:100%;background:var(--accent)}
 
-/* A-Z rail: sticky beside the list, so it follows the list on wide screens too. */
 .al{position:relative;display:flex;align-items:flex-start;gap:6px}
 .al>.grow{margin-bottom:16px}
 .al .list{margin:0;content-visibility:auto;contain-intrinsic-size:auto 2080px}
 .rail{position:sticky;top:176px;flex:none;display:flex;flex-direction:column;align-items:center;justify-content:space-between;width:24px;height:calc(100dvh - 176px - var(--tab) - var(--np) - var(--safe) - 16px);min-height:300px;max-height:460px;color:var(--text);font-size:.6875rem;font-weight:600;touch-action:none;user-select:none;-webkit-user-select:none;cursor:pointer}
 .rail .dim{color:var(--dim);font-weight:400}
+.rail .on{color:var(--accent)}
+.shell,.sheet,.player{scrollbar-width:none}
+.shell::-webkit-scrollbar,.sheet::-webkit-scrollbar,.player::-webkit-scrollbar{display:none}
 .bubble{position:fixed;left:50%;top:40%;z-index:30;display:grid;place-items:center;width:72px;height:72px;border-radius:16px;background:#000c;color:#e6e8ec;font-size:2rem;font-weight:700;transform:translate(-50%,-50%);pointer-events:none}
 [id^=ar-]{scroll-margin-top:176px}
 
-/* ---- covers, grids, artist and album pages ---- */
 .cv{position:relative;display:grid;place-items:center;flex:none;width:100%;aspect-ratio:1;overflow:hidden;border-radius:8px;color:#e6e8ec;font-size:1.75rem;font-weight:700}
-/* A station logo over the initials: invisible until loaded, same fixed tile, no jump. */
+/* Logo over the initials: invisible until loaded, so no jump. */
 .logo{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#e6e8ec;opacity:0}
 .logo.on{opacity:1}
 .cv .gone{visibility:hidden}
@@ -140,7 +136,6 @@ a.chip{margin:4px 0 12px}
 @media (min-width:560px){.grid{grid-template-columns:repeat(3,minmax(0,1fr))}.big-cv{width:180px}}
 @media (min-width:900px){.grid{grid-template-columns:repeat(5,minmax(0,1fr))}.cand{grid-template-columns:repeat(3,minmax(0,1fr))}.big-cv{width:200px}}
 
-/* ---- bottom sheet ---- */
 .sheet{width:100%;max-width:520px;max-height:85dvh;margin:auto auto 0;padding:0;overflow:auto;border:0;border-radius:var(--r3) var(--r3) 0 0;background:var(--surface);color:var(--text)}
 .sheet::backdrop{background:#0009}
 .sheet-in{padding:0 16px 24px}
@@ -151,20 +146,38 @@ a.chip{margin:4px 0 12px}
 .act{display:flex;align-items:center;gap:12px;width:100%;min-height:48px;padding:0 12px;border:0;border-radius:var(--r2);background:none;color:var(--text);font:inherit;text-align:left;cursor:pointer}
 @media (min-width:900px){.sheet{margin:auto;border-radius:var(--r3)}}
 
-/* ---- settings: simple view, groups, form rows ---- */
-.levels{display:grid;grid-template-columns:1fr 1fr;gap:16px;max-width:560px;margin:16px auto 8px}
-.lvl{display:flex;flex-direction:column;align-items:center;gap:4px;padding:16px 12px 12px;border-radius:var(--r3);background:var(--surface)}
-.dial{width:112px;height:112px;border-radius:50%;cursor:ns-resize;touch-action:none;user-select:none;-webkit-user-select:none}
+/* ---- room card (simple view): dial with its meter, level, name, On/Off ---- */
+.roomnote{display:flex;align-items:center;gap:8px;max-width:560px;margin:8px auto;padding:10px 12px;border-radius:var(--r2);background:var(--warn-bg);color:var(--warn);font-size:.9375rem}
+.roomnote[hidden]{display:none}
+.roomnote i{flex:none;width:8px;height:8px;border-radius:50%;background:currentColor}
+.levels{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;max-width:560px;margin:8px auto}
+.lvl{display:grid;grid-template-columns:1fr auto 1fr;grid-template-areas:". dial mtr" "dbv dbv dbv" "lbl lbl lbl" "onoff onoff onoff";justify-items:center;align-items:center;row-gap:4px;padding:12px 10px 10px;border-radius:var(--r3);background:var(--surface)}
+.mtr{grid-area:mtr;justify-self:start;align-self:stretch;display:flex;gap:3px;margin-left:4px;padding:4px 0}
+.mbar{--l:0;--p:0;position:relative;display:block;width:6px;border-radius:3px;overflow:hidden;background:linear-gradient(to top,var(--ok) 0 70%,var(--accent) 70% 90%,var(--warn) 90% 99%,var(--err) 99% 100%)}
+.mbar i{position:absolute;inset:0;background:var(--field);transform-origin:50% 0;transform:scaleY(calc(1 - var(--l)))}
+.mbar b{position:absolute;left:0;right:0;height:2px;bottom:calc(var(--p) * 100% - 1px);background:var(--text);opacity:min(1,calc(var(--p) * 30))}
+/* Marks at -40, -18 and -6 dBFS of the -60..0 scale. */
+.mbar::after{content:"";position:absolute;inset:0;background:linear-gradient(rgba(18,18,18,.7),rgba(18,18,18,.7)) 0 66.7%/100% 1px no-repeat,linear-gradient(rgba(18,18,18,.7),rgba(18,18,18,.7)) 0 30%/100% 1px no-repeat,linear-gradient(rgba(18,18,18,.7),rgba(18,18,18,.7)) 0 10%/100% 1px no-repeat}
+/* Off: what comes in still moves, in grey: it is not being heard. */
+.lvl.off .mbar{filter:grayscale(1);opacity:.7}
+.dial{grid-area:dial;width:104px;height:104px;border-radius:50%;cursor:ns-resize;touch-action:none;user-select:none;-webkit-user-select:none}
 .dial svg{width:100%;height:100%;fill:none;stroke-linecap:round}
 .dial .track{stroke:var(--field);stroke-width:4}
 .dial .arc{stroke:var(--accent);stroke-width:4}
 .dial .needle{stroke:var(--text);stroke-width:2.2}
+/* Off: the arc and the needle turn grey (not just fainter); the value stays. Unreachable: faint. */
+.dial.grey .arc{stroke:var(--dim)}
+.dial.grey .needle{stroke:var(--dim)}
 .dial.off{opacity:.4;cursor:default}
-.dbv{margin-top:8px;font-size:1.25rem;font-weight:700;font-variant-numeric:tabular-nums}
-.lbl{font-size:.875rem;color:var(--dim)}
-.onoff{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;min-height:48px;margin-top:8px;border:0;border-radius:var(--r2);background:var(--accent-bg);color:var(--accent);font:inherit;font-weight:600;cursor:pointer}
-.lvl.off .onoff{background:var(--field);color:var(--dim)}
+.dbv{grid-area:dbv;margin-top:4px;font-size:1.25rem;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
+.lbl{grid-area:lbl;font-size:.875rem;color:var(--dim)}
+.onoff{grid-area:onoff;justify-self:stretch;display:flex;align-items:center;justify-content:center;gap:8px;min-height:44px;margin-top:6px;border:1.5px solid var(--accent);border-radius:var(--r2);background:var(--accent-bg);color:var(--accent);font:inherit;font-weight:600;cursor:pointer}
+.lvl.off .onoff{border-color:var(--line2);background:none;color:var(--dim)}
 .lvl.off .dbv{color:var(--dim)}
+.onoff:disabled{opacity:.5;cursor:default}
+@media (max-width:359px){.dial{width:92px;height:92px}}
+@media (min-width:700px){.levels{max-width:374px}}
+@media (prefers-reduced-motion:no-preference){.dial .arc,.dial .needle{transition:stroke .2s}}
 .gsec{margin:0 0 8px}
 .group{overflow:hidden;border-radius:var(--r2);background:var(--surface)}
 .plain{margin:0;padding:0;list-style:none}
@@ -183,12 +196,16 @@ a.chip{margin:4px 0 12px}
 .foot{display:flex;align-items:center;gap:12px;margin:16px 0}
 .code{display:block;padding:8px;border-radius:var(--r1);background:var(--field);font:.8125rem ui-monospace,monospace;overflow-wrap:anywhere}
 .rule{margin:0;line-height:1.5}
-.log{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;padding:10px 16px}
-.log .muted{font-size:.8125rem}
-.src{padding:1px 8px;border-radius:999px;background:var(--field);font-size:.75rem}
-.log .msg{flex-basis:100%}
+.src{display:flex;align-items:center;gap:6px;color:var(--dim);font-size:.75rem}
+.src::before{content:"";width:7px;height:7px;border-radius:50%;background:hsl(var(--h) 55% 62%)}
+.ctbl.logs .ctr{min-height:0;padding:5px 0;font-size:.875rem;line-height:1.35}
+.ctbl.logs time{flex:none;width:2.75rem;color:var(--dim);font-size:.75rem;font-variant-numeric:tabular-nums}
+.ctbl.logs .src{flex:none;width:7rem}
+.ctbl.logs .c-main{overflow-wrap:anywhere;cursor:auto}
+.ctbl-head.day{min-height:28px;margin:8px 0 0;font-weight:600}
+@media (max-width:599px){.ctbl.logs .ctr{flex-wrap:wrap;row-gap:0}.ctbl.logs .src{width:auto}.ctbl.logs .c-main{flex-basis:100%}}
 
-/* ================= Apple-friendly polish and density (later rules win) ================= */
+/* Later rules win: these override the ones above. */
 :root{--row-h:44px;--row-h2:52px;--row-pad:8px;--gap:12px}
 *{-webkit-tap-highlight-color:transparent}
 a,button,input,select,summary,label{touch-action:manipulation}
@@ -197,7 +214,6 @@ a,button,input,select,summary,label{touch-action:manipulation}
 .list{-webkit-overflow-scrolling:touch}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 
-/* header: large title on top-level pages, compact centred title on sub-pages */
 .top{-webkit-backdrop-filter:blur(20px);backdrop-filter:blur(20px);background:rgba(18,18,18,.92)}
 .top .pill{margin-left:auto}
 .top .pill+.pill{margin-left:0}
@@ -208,13 +224,12 @@ a,button,input,select,summary,label{touch-action:manipulation}
 .top.sub>.pill+.dot{margin-left:0}
 .top.sub>.back,.top.sub>.pill,.top.sub>.dot{position:relative;z-index:1}
 .back{max-width:45%}
-/* The centred title owns the middle: a long back label is cut short instead of running under it. */
+/* A long back label is cut short instead of running under the centred title. */
 @media (max-width:599px){.top.sub>.back{max-width:108px}}
 .back span{min-width:0}
 .top.sub h1{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .msticky{top:calc(var(--top) + var(--sat));padding-bottom:6px}
 
-/* inset grouped lists */
 .list,.group{margin:0 0 var(--gap)}
 .list>li+li,.group>*+*,.plain>li+li{border-top:0;background-image:linear-gradient(var(--line),var(--line));background-repeat:no-repeat;background-position:16px 0;background-size:calc(100% - 16px) .5px}
 .list>li:has(>.row>.ico,>.row>.cv)+li{background-position:64px 0;background-size:calc(100% - 64px) .5px}
@@ -239,10 +254,12 @@ h2.gh,h3.gh{margin:14px 16px 6px;font-size:.8125rem}
 .grid{gap:var(--gap);margin-bottom:var(--gap)}
 .chips{margin:8px 0;gap:6px}
 .chip{min-height:36px;padding:0 12px}
+.chips.mini{gap:10px 6px}
+.mini .chip{position:relative;min-height:28px;padding:0 10px;font-size:.8125rem}
+.mini .chip::after{content:"";position:absolute;inset:-8px -3px}
 a.chip{margin:2px 0 8px}
 .rt small{font-size:.8125rem}
 
-/* inline track actions */
 li.split{display:flex;align-items:center}
 li.split>.row{flex:1;width:auto;min-width:0}
 .tact{display:flex;flex:none;padding-right:8px}
@@ -255,7 +272,6 @@ li.split>.row{flex:1;width:auto;min-width:0}
 .hbtns .ib{width:40px;height:40px;border-radius:var(--r2);background:var(--field);color:var(--text)}
 .no{width:22px}
 
-/* compact headers: cover or avatar left, text and buttons right */
 .head{display:flex;align-items:flex-start;gap:14px;margin:4px 0 8px}
 .hcv{flex:none;width:120px}
 .htxt{flex:1;min-width:0}
@@ -268,7 +284,6 @@ li.split>.row{flex:1;width:auto;min-width:0}
 .danger-ghost{color:var(--err)!important}
 @media (min-width:600px){.hcv{width:160px}}
 
-/* iOS switch and segmented control with a sliding thumb */
 .sw{width:51px;height:31px;border-radius:16px;background:var(--raised);box-shadow:none}
 .sw i{top:2px;left:2px;width:27px;height:27px;background:#f4f3ef;box-shadow:0 2px 4px #0006}
 button.sw{padding:0;border:0;flex:none;cursor:pointer}
@@ -281,12 +296,10 @@ button.sw{padding:0;border:0;flex:none;cursor:pointer}
 .search{height:40px;margin-bottom:6px}
 .search input{font-size:1rem;height:36px}
 
-/* disclosure row */
 .disclose{display:flex;align-items:center;gap:8px;width:100%;min-height:var(--row-h);margin:var(--gap) 0 6px;padding:0 16px;border:0;border-radius:var(--r2);background:var(--surface);color:var(--text);font:inherit;font-weight:500;text-align:left;cursor:pointer}
 .chev{display:grid;color:var(--dim);transition:transform .2s ease}
 .disclose[aria-expanded=true] .chev{transform:rotate(90deg)}
 
-/* sheets: grabber, action rows */
 .grab{width:36px;height:5px;margin:8px auto 0;border-radius:3px;background:var(--line2)}
 .sheet{overscroll-behavior:contain;padding-bottom:var(--safe)}
 .sheet-head{padding-top:2px}
@@ -298,14 +311,6 @@ button.sw{padding:0;border:0;flex:none;cursor:pointer}
 .setrow>.inp.num,.setrow>select.inp{width:auto;max-width:55%;min-height:36px;text-align:right}
 .sheet-in .group{margin-bottom:0}
 
-/* settings simple view */
-.levels{gap:12px;margin:8px auto}
-.lvl{padding:12px 10px 10px}
-.dial{width:104px;height:104px}
-.onoff{min-height:44px;margin-top:6px}
-.dbv{margin-top:4px}
-
-/* devices and automations */
 .sd{display:inline-block;flex:none;width:9px;height:9px;border-radius:50%;background:var(--dim)}
 .sd.on{background:var(--ok)}
 .bigw{margin:2px 0;font-size:1.75rem;font-weight:700}
@@ -328,7 +333,6 @@ button.link-row{padding:0;border:0;background:none;font:inherit;cursor:pointer}
 .steps-list{margin:8px 0;padding-left:20px}
 .err-msg{margin:0;color:var(--err);overflow-wrap:anywhere}
 
-/* full player */
 .player{position:fixed;inset:0;z-index:50;display:flex;flex-direction:column;align-items:center;overflow:auto;padding:calc(var(--sat) + 4px) 24px calc(var(--safe) + 16px);background:var(--bg);animation:rise .28s ease-out}
 @keyframes rise{from{transform:translateY(100%)}to{transform:none}}
 .p-top{display:flex;align-items:center;justify-content:space-between;width:100%;max-width:420px}
@@ -350,7 +354,6 @@ button.link-row{padding:0;border:0;background:none;font:inherit;cursor:pointer}
 
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 
-/* A-Z rail follows the new header height */
 .rail{top:calc(var(--sat) + 160px);height:calc(100dvh - var(--sat) - 160px - var(--tab) - var(--np) - var(--safe) - 16px)}
 [id^=ar-]{scroll-margin-top:calc(var(--sat) + 160px)}
 
@@ -375,7 +378,6 @@ button.link-row{padding:0;border:0;background:none;font:inherit;cursor:pointer}
 .setrow>.inp.fld{flex:1;min-width:0;max-width:62%;min-height:36px;text-align:right;font-size:1rem}
 .list.match{outline:1.5px solid var(--accent);outline-offset:-1px}
 
-/* find / replace cover overlay on cover placeholders */
 .hcv,.tilebox{position:relative}
 .cand .tile{position:relative}
 .cand .chk{position:absolute;top:6px;right:6px;background:#0008}
@@ -384,7 +386,6 @@ button.link-row{padding:0;border:0;background:none;font:inherit;cursor:pointer}
 .ic-wrap.spin{animation:spin 1s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
 
-/* updates: the installed version, then one line per release */
 .upd{display:flex;align-items:center;gap:12px;margin:8px 0 0;padding:12px 16px;border-radius:var(--r3);background:var(--surface)}
 .upd h2{margin:0;font-size:1.5rem;font-weight:700;letter-spacing:-.02em;line-height:1.2}
 .upd p{margin:2px 0 0;font-size:.8125rem;color:var(--dim);overflow-wrap:anywhere}
@@ -412,7 +413,6 @@ button.link-row{padding:0;border:0;background:none;font:inherit;cursor:pointer}
 .ver.cur .vn{font-weight:800;color:var(--accent)}
 .vnotes{margin:0;padding:0 0 10px;color:var(--dim);font-size:.9375rem;white-space:pre-wrap;overflow-wrap:anywhere}
 .vhint{flex-basis:100%;margin:0 0 8px;color:var(--dim);font-size:.8125rem}
-/* App Store style pills: compact, all the same width and height, right edges aligned */
 .vbtn,.vcur{flex:none;display:inline-flex;align-items:center;justify-content:center;width:92px;height:30px;margin-top:calc((var(--row-h) - 30px)/2);padding:0;border:0;border-radius:15px;font:inherit;font-size:.8125rem;font-weight:600}
 .vbtn{position:relative;cursor:pointer}
 .vbtn::after{content:"";position:absolute;inset:-7px -4px}
@@ -438,7 +438,7 @@ ol.prog~.btn{display:flex;margin:12px auto 0}
 .saved .ic{width:16px;height:16px}
 .sw-row .saved{margin:0 8px 0 0}
 .err-msg.setrow{min-height:0;padding-top:0;margin:0}
-/* Radio import: the file button is a label around the real (invisible) input, so the whole button is the target and keyboard focus still lands on the input. */
+/* The label wraps the invisible file input: whole button is the target, keyboard focus works. */
 .filebtn{position:relative;flex:none;cursor:pointer}
 .filebtn input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
 .filebtn:focus-within{outline:2px solid var(--accent);outline-offset:2px}
@@ -448,14 +448,12 @@ ol.prog~.btn{display:flex;margin:12px auto 0}
 .probs{margin:0;padding:0 4px;list-style:none;font-size:.8125rem}
 .setrow code{font-size:.8125rem;overflow-wrap:anywhere}
 
-/* ---- live data not live: a thin strip above the now-playing bar ---- */
 .np{position:fixed}
 .np-banner{position:absolute;left:0;right:0;bottom:100%;height:24px;display:flex;align-items:center;justify-content:center;background:var(--warn-bg);color:var(--warn);font-size:.8125rem}
 
 button.np-banner{width:100%;border:0;font-family:inherit;font-weight:600;cursor:pointer}
 button.np-banner::before{content:"";position:absolute;inset:-20px 0 0}
 
-/* ---- Flat lists, artist circles, big bold section titles ---- */
 .row>.av{width:44px;height:44px;font-size:.9375rem}
 .list{background:none;border-radius:0;overflow:visible}
 .list>li+li{background-position:0 0;background-size:100% .5px}
@@ -487,12 +485,10 @@ h2.gh,h3.gh{margin:20px 0 6px;font-size:1.25rem;font-weight:700;letter-spacing:-
 .qhead .hbtns .danger-ghost{flex:none}
 @media (min-width:600px){.hbtns .btn{flex:none;padding:0 18px}}
 
-/* Album page: Find cover over a missing or low-res cover; always shown on touch, on hover with a mouse. */
 .findcv{position:absolute;left:50%;bottom:8px;display:inline-flex;align-items:center;gap:6px;min-height:36px;padding:0 12px;border:0;border-radius:999px;background:#000c;color:#e6e8ec;font:inherit;font-size:.8125rem;font-weight:600;white-space:nowrap;transform:translateX(-50%);cursor:pointer}
 .findcv .ic{width:16px;height:16px}
 .hcv .cv .badge{display:none}
 @media (hover:hover) and (pointer:fine){.findcv{opacity:0;transition:opacity .12s}.hcv:hover .findcv,.findcv:focus-visible{opacity:1}.hcv .cv .badge{display:block}.hcv:hover .cv .badge{display:none}}
-/* Playlists (M4): a file that left the library is dimmed. */
 li.miss>.row:disabled{opacity:.45}
 @media (max-width:420px){.hbtns{gap:6px}.hbtns .ib{width:36px}}
 
@@ -512,7 +508,6 @@ a.row .chev{flex:none}
 
 .rowcv{width:0;height:0;opacity:0;flex:none}
 .rowcv.ok{width:40px;height:40px;opacity:1;border-radius:6px;object-fit:cover}
-/* Covers › Albums and Artists: compact fixed-height rows; the suggestion and its size sit beside the actions. */
 .list>li.row.cov{height:64px;padding:0;cursor:default}
 .list>li.row.cov+li{background-position:56px 0;background-size:calc(100% - 56px) .5px}
 .row.cov .btn.sm{flex:none;min-height:36px;padding:0 14px}
@@ -529,7 +524,6 @@ a.row .chev{flex:none}
 .cand img.round{width:100%;aspect-ratio:1;border-radius:50%;object-fit:cover;background:var(--surface)}
 @media (max-width:420px){.sugg small{display:none}}
 
-/* ===== Waveform seek bar (views/seek.rs) ===== */
 .seek{--p:0%;position:relative;flex:none;width:100%;max-width:420px;height:56px;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent;cursor:pointer}
 .seek::before,.seek::after{content:"";position:absolute;left:0;top:26px;height:4px;border-radius:2px}
 .seek::before{right:0;background:var(--line2)}
@@ -552,7 +546,6 @@ a.row .chev{flex:none}
 .np:has(.seek.drag) .np-artist{color:var(--text)}
 .seek.mini.wf.drag .thumb{display:block;top:12px;height:var(--np);z-index:-1;box-shadow:none}
 .seek.mini .seek-tip{bottom:24px}
-/* Full player: button labels, the album list, the playing row */
 .p-act [data-tip]{position:relative;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 .p-act [data-tip]::after{content:attr(data-tip);position:absolute;top:calc(100% + 4px);right:0;z-index:5;display:none;padding:6px 10px;border:1px solid var(--line2);border-radius:8px;background:var(--surface);color:var(--text);font-size:.8125rem;white-space:nowrap;pointer-events:none}
 .p-act [data-tip][data-held]::after,.p-act [data-tip]:focus-visible::after{display:block}
@@ -570,3 +563,36 @@ a.row.now .rt::before,.tile.now .tt::before{content:"\25B6\FE0E\00A0";font-size:
 .list>li.split{display:flex;gap:8px;align-items:center;justify-content:space-between}
 .split>span{min-width:0}
 .split>.btn{flex:none}
+/* Duplicates: one copy per row, its waveform underneath */
+.list.dup>li.copy{display:grid;grid-template-columns:1fr auto;align-items:center;gap:4px 8px;padding:8px 0}
+.list.dup .pick{display:flex;gap:10px;align-items:center;min-width:0}
+.list.dup .pick .rt small{display:block}
+.list.dup .wave{grid-column:1/-1;width:100%;height:28px;stroke:var(--dim);stroke-width:2;fill:none}
+
+/* Compact table shared by list pages (docs/ARCHITECTURE.md, "The compact table") */
+.ctbl{margin:0 0 12px;padding:0;list-style:none}
+.ctbl>li{border-bottom:.5px solid var(--line)}
+.ctr{display:flex;align-items:center;gap:10px;min-height:52px;padding:4px 0}
+.ctr .c-sel,.ctbl-head .c-sel{flex:none;width:20px;height:20px;margin:0 2px;accent-color:var(--accent)}
+.ctr .c-art{flex:none;width:40px;height:40px}
+.ctr .c-main{display:flex;flex:1;flex-direction:column;min-width:0;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.ctr .c-main>*{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.ctr .c-main small,.ctr .c-meta{font-size:.8125rem;color:var(--dim)}
+.ctr .c-meta{flex:none;max-width:32%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;text-align:right}
+.ctr .c-act{display:flex;flex:none;align-items:center;gap:6px}
+.ctr .c-act .btn,.ctbl-bar .btn{min-height:34px;padding:0 14px;font-size:.875rem}
+.ctr .c-tog{display:grid;flex:none;place-items:center;width:34px;height:34px;padding:0;border:0;border-radius:8px;background:none;color:var(--dim);cursor:pointer}
+.ctr .c-tog .ic{transition:transform .2s ease}
+.ctbl>li.open .c-tog .ic{transform:rotate(90deg)}
+.ctbl .c-more{padding:4px 0 14px 34px}
+.ctbl .c-more .cand{grid-template-columns:repeat(auto-fill,minmax(120px,150px));margin-bottom:10px}
+.ctbl .c-more .btns{justify-content:flex-start}
+.ctbl .c-more .btns .btn{flex:0 0 auto;width:auto}
+.ctbl .c-err{margin:0 0 6px 34px;font-size:.8125rem;color:var(--err);overflow-wrap:anywhere}
+.ctbl-head{display:flex;align-items:center;gap:10px;min-height:36px;border-bottom:.5px solid var(--line);font-size:.8125rem;color:var(--dim)}
+.ctbl-head .grow{flex:1}
+.ctbl-bar .grow{flex:1;white-space:nowrap}
+.ctbl-bar{position:sticky;bottom:calc(var(--tab) + var(--np) + var(--safe) + 8px);z-index:5;display:flex;align-items:center;gap:10px;margin:8px 0;padding:8px 12px;border-radius:var(--r2);background:var(--raised);box-shadow:0 4px 16px #0006}
+@media (max-width:520px){.ctr .c-meta{display:none}.ctbl .c-more,.ctbl .c-err{padding-left:0;margin-left:0}}
+.sumbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:8px 0}
+.sumbar .chip{min-height:32px;padding:0 12px}

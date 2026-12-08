@@ -1,6 +1,3 @@
-//! `GET /api/playlists/tracks?name=`: the tracks of one stored playlist, matched with the
-//! library index (the list of playlists itself is pushed over the WebSocket).
-
 use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderValue, StatusCode, Uri, header};

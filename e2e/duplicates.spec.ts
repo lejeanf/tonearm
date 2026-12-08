@@ -1,0 +1,103 @@
+/**
+ * Duplicates on a real server and the fake MPD's `duplicates` library: the songs with copies
+ * are listed, two copies are compared and one is flagged, and an exact copy is set aside,
+ * put back, and deleted for good. The files are a few bytes: the two copies of "Opening" are
+ * the same bytes (exact copies), the two of "Paper Moon" are not.
+ *
+ * Needs TONEARM_BIN and TONEARM_FAKE_MPD.
+ */
+import AxeBuilder from "@axe-core/playwright";
+import { expect, test, type Page } from "@playwright/test";
+import { startServer } from "./start-server.mjs";
+
+const MAIN = "The Example Band/First Light/01 Opening.flac";
+const DOWNLOAD = "Downloads/The Example Band/First Light/01 Opening.flac";
+const ASIDE = `.tonearm-removed/${DOWNLOAD}`;
+
+let target: Awaited<ReturnType<typeof startServer>>;
+test.beforeAll(async () => {
+  target = await startServer({
+    library: "duplicates",
+    env: { TONEARM_COVER_SOURCES: "false" },
+    audio: {
+      [MAIN]: Buffer.from("same audio"),
+      [DOWNLOAD]: Buffer.from("same audio"),
+      "The Example Band/First Light/03 Paper Moon.flac": Buffer.from("the original"),
+      "The Example Band/Best Of/03 Paper Moon.mp3": Buffer.from("a remaster"),
+    },
+  });
+});
+test.afterAll(async () => {
+  await target?.stop();
+});
+test.beforeEach(() => {
+  test.skip(!target.hasPlayer, "needs the Tonearm server and the fake MPD (TONEARM_BIN, TONEARM_FAKE_MPD)");
+});
+
+async function open(page: Page) {
+  await page.goto(`${target.url}/#/music/duplicates`);
+  await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
+  await expect(page.getByText("2 songs with copies")).toBeVisible();
+}
+
+async function axe(page: Page) {
+  const results = await new AxeBuilder({ page }).analyze();
+  const bad = results.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
+  expect(bad, JSON.stringify(bad.map((v) => [v.id, v.nodes.map((n) => n.target)]), null, 1)).toEqual([]);
+}
+
+test("songs with copies are listed, exact copies apart from those to compare", async ({ page }) => {
+  await open(page);
+  await expect(page.getByRole("button", { name: /^Opening · The Example Band/ })).toContainText("exact copies");
+  await expect(page.getByRole("button", { name: /^Paper Moon · The Example Band/ })).toContainText("compare");
+  await axe(page);
+});
+
+test("two copies are compared and the one not kept is flagged, then unflagged", async ({ page }) => {
+  await open(page);
+  await page.getByRole("button", { name: /^Paper Moon · The Example Band/ }).click();
+  const sheet = page.getByRole("dialog", { name: "Compare copies" });
+  await expect(sheet.getByRole("radio")).toHaveCount(2);
+  await expect(sheet.getByRole("radio").nth(1)).toBeChecked();
+  await expect(sheet.getByRole("button", { name: /^Play the copy in/ })).toHaveCount(2);
+  await axe(page);
+  await sheet.getByRole("button", { name: "Keep this one, flag the others" }).click();
+  await expect(page.getByText("1 song with copies")).toBeVisible();
+  await page.getByRole("button", { name: "Flagged", exact: true }).click();
+  const row = page.locator("li", { hasText: "Paper Moon (Remastered 2011)" });
+  await expect(row).toContainText("The Example Band/Best Of/03 Paper Moon.mp3");
+  await row.getByRole("button", { name: "Unflag" }).click();
+  await expect(page.getByText("No copy is flagged.")).toBeVisible();
+});
+
+test("an exact copy is set aside after a confirmation, put back, and deleted for good", async ({ page }) => {
+  await open(page);
+  await page.getByRole("button", { name: /^Set aside 1 exact copy/ }).click();
+  const confirm = page.getByRole("dialog", { name: "Please confirm" });
+  await expect(confirm).toContainText(".tonearm-removed");
+  await confirm.getByRole("button", { name: "Cancel" }).click();
+  expect(target.musicFile(DOWNLOAD)).toBe(true);
+
+  await page.getByRole("button", { name: /^Set aside 1 exact copy/ }).click();
+  await confirm.getByRole("button", { name: "Set aside" }).click();
+  await expect.poll(() => target.musicFile(DOWNLOAD)).toBe(false);
+  expect(target.musicFile(ASIDE)).toBe(true);
+  expect(target.musicFile(MAIN)).toBe(true);
+
+  await page.getByRole("button", { name: "Set aside", exact: true }).click();
+  await page.locator("li", { hasText: DOWNLOAD }).getByRole("button", { name: "Put back" }).click();
+  await expect.poll(() => target.musicFile(DOWNLOAD)).toBe(true);
+  await expect(page.getByText("Nothing is set aside.")).toBeVisible();
+
+  await page.getByRole("button", { name: "To review" }).click();
+  await page.getByRole("button", { name: /^Set aside 1 exact copy/ }).click();
+  await confirm.getByRole("button", { name: "Set aside" }).click();
+  await expect.poll(() => target.musicFile(ASIDE)).toBe(true);
+  await page.getByRole("button", { name: "Set aside", exact: true }).click();
+  await page.getByRole("button", { name: "Delete for good" }).click();
+  await axe(page);
+  await confirm.getByRole("button", { name: "Delete for good" }).click();
+  await expect.poll(() => target.musicFile(ASIDE)).toBe(false);
+  expect(target.musicFile(DOWNLOAD)).toBe(false);
+  expect(target.musicFile(MAIN)).toBe(true);
+});

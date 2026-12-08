@@ -4,10 +4,6 @@ A release is **one pull request and one approval**. The version bump goes throug
 PR. Merging it into `main` tags the release and builds it. The maintainer then approves the
 `release` environment, which lets the signing job read the key and the release be published.
 
-> Until the first release the pipeline only runs as a **dry run** (see below) and
-> `deploy/minisign.pub` is a placeholder. The real-release steps are written down here so
-> that the first one is not the first test of them.
-
 ## From a branch to a release
 
 1. **Work** on a branch, open its PR.
@@ -123,6 +119,9 @@ Locally (needs `minisign`): `make release-dry-run`.
 - **Least privilege.** Build jobs have a read-only token and no cache; only `publish` can
   write the release. Every action is pinned by commit SHA; no workflow uses
   `pull_request_target`.
+- **Pinned build tools.** The interface build splits the WASM with `wasm-split-cli`.
+  `scripts/install-wasm-split.sh` pins its version and the SHA-256 of the crate, for CI, the
+  release build and development machines alike; update both values together.
 - **One build path.** The dry run and the release share `build-release.yml` and the
   packaging and signing scripts, so a change that breaks the release breaks the dry run.
 

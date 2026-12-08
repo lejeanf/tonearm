@@ -1,4 +1,4 @@
-//! Cover coverage dry run (PLAN M2/M7): which online source would find a cover for each album
+//! Cover coverage dry run: which online source would find a cover for each album
 //! that needs one. Read-only: it asks the public sources (steps 1 and 2 of the finder, the same
 //! code) and fetches the best image of each source to check its size; it writes nothing into
 //! any library.
@@ -60,11 +60,14 @@ async fn main() {
         let step = src.by_name(&q).await;
         let mut best: BTreeMap<&str, u32> = BTreeMap::new();
         for f in &step.found {
-            if best.get(f.source).is_some_and(|px| *px >= LOW_RES_PX) {
+            if best
+                .get(f.source.as_ref())
+                .is_some_and(|px| *px >= LOW_RES_PX)
+            {
                 continue;
             }
             let px = size_of(&src, f).await;
-            let e = best.entry(f.source).or_insert(0);
+            let e = best.entry(f.source.as_ref()).or_insert(0);
             *e = (*e).max(px);
         }
         let ok = |s: &str| {

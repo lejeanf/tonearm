@@ -1,5 +1,4 @@
-//! `performance.mark` helpers. The budget harness in `e2e/` reads these marks:
-//! `ta:skeleton` (set by the inline script), `ta:mounted` and `ta:interactive`.
+//! The budget harness in `e2e/` reads these marks.
 
 pub fn mark(name: &str) {
     if let Some(p) = web_sys::window().and_then(|w| w.performance()) {

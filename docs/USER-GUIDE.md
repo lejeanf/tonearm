@@ -43,8 +43,8 @@ announces (when it announces one) or its genre and country underneath.
 directory, by name. The chips narrow the search by genre, country and language; their lists
 are the directory's most used values, and a long list has its own search field. Without a
 search, Discover shows the most listened stations. Stations you already have show a tick
-instead of a **+**. If the directory cannot be reached, Discover says so and offers
-**Try again**.
+instead of a **+**. If the directory cannot be reached, or a chip's list cannot be loaded,
+Discover says so and offers **Try again**.
 
 You can also paste a stream or playlist address (`.m3u`, `.pls`, `.xspf`) into the search
 box. Tonearm looks it up for you: if the directory knows the station you get its details,
@@ -95,9 +95,10 @@ The Music tab has three sections: **Artists**, **Playlists** and **Requests**.
 ![Artists](images/music-artists.png)
 
 **Artists** lists everyone in your library, sorted the way a record shop would ("The Beatles"
-under B), with an A-Z rail: tap or drag along it to jump. Albums with several artists are
-filed under **Various Artists**. A line at the top tells you how many albums have no cover;
-tap it to open the cover overview.
+under B), with an A-Z rail: tap or drag along it to jump, and a big letter shows where you
+are while you drag. The letters of the artists on screen are lit as you scroll. Albums with
+several artists are filed under **Various Artists**. A line at the top tells you how many
+albums have no cover; tap it to open the cover overview.
 
 The **search** box finds artists and albums as you type, from the copy of the library your
 browser keeps, so it answers at once; tracks whose title matches follow a moment later.
@@ -134,22 +135,30 @@ cover (always shown on a phone, on hover with a mouse) opens the cover finder fo
 
 The **Covers** page (Music › the "missing covers" line, or `#/music/covers`) has two tabs.
 
-**Albums** lists only the albums that need attention, one compact row each, never a grid of
-empty squares. The heading counts the albums without a cover (those on the Wanted list
-included, in brackets) and the low-res ones, for example "956 without a cover (452 wanted) ·
-331 low-res". Tap **Find covers** to look for every missing album (tick **Also replace
-low-res covers** for the albums whose best picture is under 500 px); nothing is looked for
-until you do, and nothing is written until you tap **Fix**. Then:
+**Albums** is one compact table of the albums that need attention, never a grid of empty
+squares. The bar on top counts them (for example "504 missing · 331 low-res · 452 wanted"); tap
+a count to show only those albums, tap it again to show them all. Rows that can be fixed with
+one tap come first, then the ones with covers to choose from, then the rest. Each row shows
+the album, what is wrong ("missing", "200 px") and, except on a narrow phone screen, what was
+found ("1200 px · Cover Art Archive"), with one button:
 
-- **Ready to fix**: one suitable cover was found. The row shows it with its size and source;
-  **Fix** writes it, **Fix all N** writes every one, and **⋯** opens the cover finder instead.
-- **Needs you**: covers that look different were found (up to four, best first: tap
-  **Choose** and pick one side by side, or **None of these** for the finder), or nothing was
-  found (**Search** opens the finder; Tonearm also looks again every week).
-- **Not looked for yet** and **No cover exists** are folded at the bottom. **Remove mark**
-  puts an album back.
+- **Fix** writes the cover that was found; **Replace** when the album already has one (a
+  low-res cover): that tap is the confirmation.
+- **Choose** when several covers were found, **Search** when nothing was looked for or found:
+  the row unfolds in place with the finder (below). Tap the album or the arrow to unfold any
+  row; tap again to fold it.
+- **Remove mark** on an album marked "no cover exists" puts it back.
 
-The same picture found at two sources counts once; only the larger copy is offered.
+Tick rows (or the box above the table for every row shown) and tap **Fix selection** in the bar
+at the bottom to write the cover found for each of them at once (rows with nothing found yet
+are left out: the button then says how many it will fix). If a cover cannot be written,
+the reason shows on its row.
+
+Below the table, **Find covers** looks for every missing album (tick **Also look for low-res
+covers** for the albums whose best picture is under 500 px); nothing is looked for until you do,
+and nothing is written until you tap **Fix**. What it found earlier for an album that has a good
+cover by now is forgotten. The same picture found at two sources counts once; only the larger
+copy is offered.
 
 **Artists** lists the artists that have no photo: namesakes Tonearm could not tell apart
 under **Needs you** (tap **Choose**, or keep an album cover), and the others with **Look
@@ -157,31 +166,36 @@ again**.
 
 ![The cover finder](images/cover-finder.png)
 
-The finder searches for you and shows the candidates as they arrive, best first: a match by
-the album's MusicBrainz id comes before a match by name, an exact title before a deluxe or
-live edition, a large picture before a small one. Each one shows the size it will be written
-at, the size the source had, and where it comes from (Cover Art Archive, fanart.tv, ...).
-Pick one with a tap or the arrow keys and tap **Use this cover**.
+The finder shows first what **Find covers** found for that album, then searches again if it
+had found nothing, and shows the candidates as they arrive, best first: a match by the album's
+MusicBrainz id comes before a match by name, an exact title before a deluxe or live edition, a
+large picture before a small one. Each one shows the size it will be written at, the size the
+source had, and where it comes from (Cover Art Archive, fanart.tv, ...). Pick one with a tap or
+the arrow keys and tap **Fix with this cover** (**Replace with this cover** when the album has
+one).
 
 - Tonearm writes the picture as **cover.jpg** in the album's folder, at most 1500 px and
   4 MB, as a JPEG it made itself (never the downloaded file as is).
-- If the folder already has a `cover.jpg`, you are asked before it is replaced. The old one is
-  kept: **Undo** in the message that follows puts it back (or removes the new one).
-- **Not here?** opens more ways:
-  - **Search with different words**: other artist or album words, or a MusicBrainz release
-    id to look up directly.
-  - **Paste image address**: Tonearm downloads the picture itself (your phone never contacts
-    that site) and adds it to the candidates. Addresses on your own network are refused.
-  - **Upload a photo**: a JPEG, PNG or WebP of up to 15 MB, for example a photo of the
-    sleeve. Move the square with the sliders and zoom in; the server cuts exactly that
-    square. A file that is not really a picture is refused, whatever its name.
-  - **Add to Wanted**: Tonearm looks again every week; what it finds waits under
-    **Ready to fix** or **Needs you** on the Covers page.
-  - **No cover exists**: the album leaves the lists for good (**Remove the mark** undoes it).
+- If the folder has a `cover.jpg` the list did not know about, the button turns into
+  **Replace** with a line saying so: tap it to replace. The old one is kept: **Undo** in the
+  message that follows puts it back (or removes the new one).
+- The buttons below the candidates give more ways:
+  - **Other words**: other artist or album words, or a MusicBrainz release id to look up
+    directly.
+  - **Image address**: Tonearm downloads the picture itself (your phone never contacts that
+    site) and adds it to the candidates. Addresses on your own network are refused.
+  - **Upload**: a JPEG, PNG or WebP of up to 15 MB, for example a photo of the sleeve. Move
+    the square with the sliders and zoom in; the server cuts exactly that square. A file that
+    is not really a picture is refused, whatever its name.
+  - **Wanted**: Tonearm looks again every week; what it finds shows on the album's row.
+  - **No cover exists**: the album is marked and leaves the counts of missing covers
+    (**Remove the mark** undoes it).
+
+An album page's **Find cover** button opens the same finder in a sheet.
 
 **Find covers** searches one album after another, with a progress bar and **Stop**. Covers
-are written in the background ("Writing the covers: N left"); a cover that cannot be written
-is listed with the reason and stays in its list. If the music folder is read-only for
+are written in the background ("Writing N…" in the bar on top); a cover that cannot be written
+stays in the table. If the music folder is read-only for
 Tonearm (a read-only mount, or no permission), the first cover says so ("the music folder is
 read-only on this server") and the rest are not tried. On a large library the search takes hours
 (one request a second per source): what it found is kept across restarts and updates, so you
@@ -190,8 +204,8 @@ can review it over several days.
 The finder searches with the album's names cleaned of what only a folder or a ripper adds
 ("CD1", "(Disc 2)", "[FLAC]", "(Deluxe Edition)", a year in brackets). An album without
 tags, named "Artist - Album" after its folder, is searched as that artist and album. An album
-called "Unknown Album" is not searched for: type the words with **Search with different
-words**, or upload a photo.
+called "Unknown Album" is not searched for: type the words with **Other words**, or upload a
+photo.
 
 Where the covers come from: MusicBrainz and the Cover Art Archive, and fanart.tv, Discogs and
 Last.fm if you add a key for them in **Settings ›
@@ -199,6 +213,13 @@ Advanced › Cover sources** (keys are write-only: the page shows "Set", never t
 server asks them at a polite pace (one request a second per source) and sends no personal
 details. To keep Tonearm from asking anyone, set `cover_sources = false` under `[library]`
 in the configuration; uploads still work.
+
+The admin of a server can add image sources of their own: a small JSON file per source in a
+`cover-sources` folder next to `config.toml` (see
+[ARCHITECTURE.md › Custom cover sources](ARCHITECTURE.md#custom-cover-sources)). Tonearm
+ships none; they are asked last, only when the others found nothing suitable, and their name
+shows on the covers they find. Restart Tonearm after adding or changing a file; updates leave
+the folder alone.
 
 ![Playlists](images/music-playlists.png)
 
@@ -232,9 +253,13 @@ Under the first three artists found, their other names and groups follow from Mu
 an alias (*Alias*), the bands and duos they play in (*Band*, *Project*), each with
 **Request** (to choose its albums) or *In your library*. When a record label's name matches
 the search, a **Labels** section lists it (spaces and case do not matter: *otherpeople* finds
-*Other People*); when MusicBrainz cannot answer and the search was not made before, it says
-*Labels unavailable right now, try again*. Opening a label lists the artists of its releases, most releases first, each
-with **Request**: Lidarr adds artists, not labels, so a label is a way to find them.
+*Other People*), with how many artists and releases it has once it has been looked up
+(*Label · 42 artists · 180 releases*); when MusicBrainz cannot answer and the search was not
+made before, it says *Labels unavailable right now, try again*. A label's page has two views. **Artists** lists the
+artists of its releases, most releases first, each with **Request** (to choose its albums).
+**Releases** lists its albums and EPs, newest first, 25 to a page (**Newer**, **Older**),
+each with **Request** or *In your library*, and a small cover where Lidarr has one. Lidarr adds
+artists and albums, not labels, so a label is a way to find them.
 
 Before you search, the top of the page is **Discover**. **New from your artists** lists
 recent releases (the last 12 months) and coming ones by artists you have in your library and
@@ -316,6 +341,27 @@ With Lidarr set up, the File names tab shows which of its naming settings differ
 Lidarr's "write audio tags" stays as you have it. Try one artist first and check it in Lidarr
 before **Rename all**.
 
+### Duplicates
+
+**Music > Artists > Duplicates** lists the songs you have more than once: the same recording, the
+same file in another folder, or the same artist and title with the same length. On a server
+whose music is read-only the page says so and only previews.
+
+- **To review**: each song with how many copies and why they look alike. *Exact copies* hold
+  the same audio, whatever their tags say; *compare* means they differ (another format, a
+  remaster). Tap one to compare the copies: format, length, size, folder and waveform, and
+  **Play** to hear one now in the room (it replaces the queue). The best copy is chosen for
+  you (lossless first, then quality, then the complete album, then not in a downloads
+  folder); pick another if you like, then **Keep this one, flag the others**. **Not
+  duplicates** takes the song off the list.
+- **Set aside N exact copies** moves the extra exact copies, after you confirm, to a hidden
+  `.tonearm-removed` folder in your music folder; they leave the library. The copy that is kept
+  is never moved.
+- **Flagged** lists the copies you flagged. They are hidden from the library but stay on disk;
+  **Unflag** brings one back.
+- **Set aside** lists the moved copies: **Put back** returns one where it was, **Delete for
+  good** deletes them all after a confirmation. Nothing else is ever deleted.
+
 ## Queue and player
 
 ![The queue](images/queue.png)
@@ -379,13 +425,23 @@ dialog, on a switch or a slider, and when Ctrl, Alt, Shift or Meta is held.
 
 ![Settings](images/settings.png)
 
-The top of Settings is the room: one dial and an on/off button for the monitors and one
-for the headphones. Volume and power go through
+The top of Settings is the room: a box for the monitors and one for the headphones, each with
+a level meter, a dial and an on/off button. Volume and power go through
 [cuemix-web](https://github.com/lejeanf/cuemix-web), so the dials also follow changes made
 on its own screen (and the other way round). Turn a dial to set the level; **On** and **Off**
 fade, and the monitors go through their speaker-plug sequence. When a channel is off, turning
-its dial chooses the level its next **On** fades back to. Changes apply immediately; there are
-no Save buttons.
+its dial chooses the level its next **On** fades back to. An off channel is grey and keeps
+showing that level; it does not fall with the fade. Changes apply immediately; there are no
+Save buttons.
+
+The two thin bars right of each dial are the **level meter** (left and right), as on CueMix 5:
+green for normal levels, yellow and orange as it gets loud and red at the very top. They follow
+the signal that really reaches that output, so the headphones show the monitors' signal
+unless you patched them differently in cuemix-web. It is measured **before the dial**, as in
+cuemix-web: turning the volume does not move it, and an off channel's meter still moves, in
+grey, while something is playing into it. The meters run only while this page is on screen,
+and step a few times a second instead of sweeping if your device asks for reduced motion. The meter positions are those of the
+MOTU UltraLite-mk5; with another interface the bars stay empty.
 
 Until a cuemix-web server is set up, the top of Settings shows a **Connect cuemix-web** row:
 tap it and type the server's address (Advanced settings, **cuemix-web**). If the server can't
@@ -393,13 +449,23 @@ be reached later, a line says so and the dials are disabled until it answers aga
 
 **Advanced settings** opens a list of pages for everything else: Playback, Library,
 cuemix-web, Requests (Lidarr), Cover sources, Radios, Devices, Automations, Activity log, Updates,
-Security and About. A few worth knowing:
+Security and About. An orange **Preview** pill marks a page that still shows sample data in
+all or part. A few worth knowing:
 
+- **Playback**: **Crossfade** (Off, 2, 4 or 8 s; **2 s** unless you choose otherwise),
+  **ReplayGain** (Off, Track or Album; Off by default), **Gapless albums** and the name of
+  the output MPD plays to. The server keeps your choices and puts them back on MPD after a
+  restart of either one. With **Gapless albums** on (the default) there is no fade between
+  two tracks of the same album played in order, so a live record or a continuous mix runs on
+  as pressed; with it off, the fade applies there too. With shuffle on, every change of track
+  fades. ReplayGain evens out loudness using the tags in your files, and each side of a fade
+  keeps its own level; untagged files play as they are. A radio stream is never faded.
 - **Library**: the music folder, when the library was last read and how long it took,
   **Rescan** (asks MPD to look for new and changed files; the library follows on its own),
   and how many artists, albums and tracks it holds, with how many albums have no cover or
   only a small one (under 500 px). The library is also read again by itself whenever MPD's
-  database changes.
+  database changes. Choosing another music folder and **Auto-rescan** are still a preview and
+  change nothing.
 - **Requests (Lidarr)**: connects Tonearm to your [Lidarr](https://lidarr.audio/) (3.x). Set
   up Lidarr first: a **root folder** (Settings, Media Management) that is the same music
   folder Tonearm plays from (it may have another path in Lidarr, such as `/music`); a
@@ -435,6 +501,10 @@ Security and About. A few worth knowing:
   rename it, change its password or remove it (not while an automation uses it). Only
   addresses on your local network are accepted. The password is kept on the server and never
   shown again.
+
+- **Activity log**: compact rows (time, a coloured dot with the source, the message) under day
+  headings, with a filter by source. The page is still a **preview**: the entries shown are
+  made-up samples, not what your server did. **Security** is a preview too.
 
 ![Updates](images/settings-updates.png)
 
@@ -472,8 +542,9 @@ Security and About. A few worth knowing:
     trigger reads, which conditions pass and why the others fail, and the steps, flagging
     one that would fail (no playlist by that name, room not reachable). It changes nothing.
   - Each card says when the rule last fired and what came of it ("ran", or "skipped" with the
-    reason). Every run and every skip is also in the **Activity log**. Times are the
-    server's local time; the page shows its time zone.
+    reason). The server also records every run and every skip in its activity log, which the
+    **Activity log** page does not show yet. Times are the server's local time; the page
+    shows its time zone.
   - A plug that stays busy (a coffee machine reheating) does not fire again until it has been
     clearly idle for 30 s.
 
