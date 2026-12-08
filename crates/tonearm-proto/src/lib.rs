@@ -272,6 +272,14 @@ pub mod setting {
     /// `off` (album covers only).
     pub const ARTIST_PHOTOS: &str = "library.artist_photos";
     pub const UPDATE_INTERVALS: [&str; 4] = ["6", "12", "24", "168"];
+    /// Seconds, one of [`CROSSFADES`]; `2` by default.
+    pub const PLAYBACK_CROSSFADE: &str = "playback.crossfade";
+    pub const CROSSFADES: [&str; 4] = ["0", "2", "4", "8"];
+    /// One of [`REPLAYGAINS`]; `off` by default.
+    pub const PLAYBACK_REPLAYGAIN: &str = "playback.replaygain";
+    pub const REPLAYGAINS: [&str; 3] = ["off", "track", "album"];
+    /// `on` (default): no crossfade between the tracks of an album.
+    pub const PLAYBACK_GAPLESS: &str = "playback.gapless_albums";
     /// `http://host:8686`, optionally with a URL base, or empty.
     pub const LIDARR_URL: &str = "lidarr.url";
     /// As Lidarr names it; empty = the first one.

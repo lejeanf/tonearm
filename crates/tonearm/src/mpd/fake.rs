@@ -1251,6 +1251,19 @@ impl FakeMpd {
                 };
                 events.push("options");
             }
+            "replay_gain_mode" => {
+                if !matches!(
+                    args.first().map(String::as_str),
+                    Some("off" | "track" | "album" | "auto")
+                ) {
+                    return Err((2, "Unrecognized replay gain mode".into()));
+                }
+                events.push("options");
+            }
+            "outputs" => {
+                out = "outputid: 0\noutputname: Fake output\nplugin: null\noutputenabled: 1\n"
+                    .to_owned()
+            }
             "crossfade" => {
                 m.xfade = u32::try_from(num(0)?).map_err(|_| (2, "too large".to_owned()))?;
                 events.push("options");

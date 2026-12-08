@@ -503,7 +503,8 @@ fn shows_sample(r: Route) -> bool {
         | Route::Automation(_) => false,
         Route::Section(s) => !matches!(
             s,
-            Section::RoomAudio
+            Section::Playback
+                | Section::RoomAudio
                 | Section::Radios
                 | Section::Requests
                 | Section::Updates
