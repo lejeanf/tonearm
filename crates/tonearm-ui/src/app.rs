@@ -371,7 +371,7 @@ pub fn App() -> impl IntoView {
                     title=move || conn.status.get().label()
                 ></span>
             </header>
-            <main id="main" class="content" inert=move || route.get() == Route::Player>
+            <main id="main" class="content" class:setpg=move || matches!(base.get(), Route::Settings | Route::Section(_) | Route::Device(_) | Route::Automation(_)) inert=move || route.get() == Route::Player>
                 {move || match key.get() {
                     Route::Radios | Route::RadiosDiscover => view! { <Radios route=base/> }.into_any(),
                     Route::Artists | Route::Playlists | Route::Requests => view! { <Home route=base/> }.into_any(),
