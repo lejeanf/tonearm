@@ -20,6 +20,7 @@ use crate::station;
 use crate::ui::{Ic, Logo, Store, go};
 use crate::views::automations::{AutomationEditor, DevicePage};
 use crate::views::covers::Covers;
+use crate::views::explore::RequestLabel;
 use crate::views::music::{AlbumPage, ArtistPage, Home};
 use crate::views::player::{Player, Queue};
 use crate::views::playlists::{AddToPlaylist, PlaylistPage};
@@ -91,10 +92,10 @@ fn page_title(r: Route) -> String {
             .and_then(|c| c.artist(id))
             .map_or("Artist", |a| a.name.as_str())
             .to_owned(),
-        Route::RequestArtist(_) => {
+        Route::RequestArtist(_) | Route::RequestLabel(_) => {
             let name = crate::ui::store().artist_title.get();
             if name.is_empty() {
-                "Choose albums".to_owned()
+                r.label().to_owned()
             } else {
                 name
             }
@@ -379,6 +380,7 @@ pub fn App() -> impl IntoView {
                     Route::Playlist(id) => view! { <PlaylistPage id=id/> }.into_any(),
                     Route::Covers => view! { <Covers/> }.into_any(),
                     Route::RequestArtist(id) => view! { <RequestArtist id=id/> }.into_any(),
+                    Route::RequestLabel(id) => view! { <RequestLabel id=id/> }.into_any(),
                     Route::Queue => view! { <Queue/> }.into_any(),
                     Route::Settings => view! { <Settings/> }.into_any(),
                     Route::Section(s) => view! { <SectionPage section=s/> }.into_any(),
@@ -509,6 +511,7 @@ fn shows_sample(r: Route) -> bool {
         | Route::Album(_)
         | Route::Requests
         | Route::RequestArtist(_)
+        | Route::RequestLabel(_)
         | Route::Covers
         | Route::Playlists
         | Route::Playlist(_)

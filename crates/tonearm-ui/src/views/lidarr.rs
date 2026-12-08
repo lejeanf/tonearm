@@ -9,11 +9,15 @@ use tonearm_proto::{Command, setting};
 
 use super::settings::Group;
 use crate::http;
-use crate::ui::{Field, Submit, store};
+use crate::ui::{Field, Submit, Toggle, store};
 use crate::ws::Conn;
 
 /// The words for a failed `/api/lidarr/…` call.
 pub fn lidarr_words(f: http::Failure) -> String {
+    if f.status == 408 {
+        // Tonearm's own time limit ran out before Lidarr answered: the same as Lidarr being slow.
+        return Problem::Slow.words();
+    }
     serde_json::from_str::<Problem>(&f.text).map_or(f.text, |p| p.words())
 }
 
@@ -93,6 +97,7 @@ pub fn LidarrSettings() -> impl IntoView {
             Some(Problem::Unreachable { .. }) => "Can't reach Lidarr".to_owned(),
             Some(Problem::Slow) => "Lidarr is slow".to_owned(),
             Some(Problem::Unauthorized) => "Wrong API key".to_owned(),
+            Some(Problem::Refused { .. }) => "Address refused this server".to_owned(),
             Some(Problem::NotLidarr) => "Not Lidarr".to_owned(),
             Some(Problem::Other { .. }) | None => "Error".to_owned(),
         },
@@ -149,7 +154,10 @@ pub fn LidarrSettings() -> impl IntoView {
             configured
                 .get()
                 .then(|| {
-                    view! { <Folders options=options/> }
+                    view! {
+                        <Folders options=options/>
+                        <DiscoverSettings/>
+                    }
                 })
         }}
     }
@@ -341,5 +349,31 @@ fn Pick(label: &'static str, key: &'static str, choices: Vec<(String, String)>) 
                     .collect_view()}
             </select>
         </label>
+    }
+}
+
+/// Settings > Requests > Discover: the two sources of suggestions, and adding library artists.
+#[component]
+fn DiscoverSettings() -> impl IntoView {
+    let conn = expect_context::<Conn>();
+    let related = super::updates::bound_switch(conn, setting::DISCOVER_RELATED);
+    let similar = super::updates::bound_switch(conn, setting::DISCOVER_SIMILAR);
+    let data: super::discover::Data = RwSignal::new(None);
+    super::discover::load(data, false);
+    super::discover::poll_while_running(data);
+    view! {
+        <Group title="Discover">
+            <Toggle
+                label="Suggest related artists (MusicBrainz)"
+                on=related
+                hint="Band members, side projects and collaborations of your artists. Sends the MusicBrainz ids of your artists to MusicBrainz and nothing else."
+            />
+            <Toggle
+                label="Suggest similar artists (ListenBrainz)"
+                on=similar
+                hint="Sends the MusicBrainz ids of your artists to ListenBrainz and nothing else."
+            />
+        </Group>
+        <super::discover::AddArtists data=data/>
     }
 }

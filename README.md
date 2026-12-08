@@ -29,7 +29,9 @@ well, and light enough to feel instant.
 - **Queue and player**: the queue with history, a full player with previous and next.
 - **Covers**: a cover finder for albums that have none or a small one.
 - **Requests**: ask for music through [Lidarr](https://lidarr.audio/), choosing the albums;
-  quality upgrades need an explicit approval before any file is replaced.
+  browse an artist's projects and a label's artists; new releases by your artists and
+  suggestions linked to them (shared musicians, labels, similar artists). Quality upgrades
+  need an explicit approval before any file is replaced.
 - **Settings**: a simple room view (volume and on/off through
   [cuemix-web](https://github.com/lejeanf/cuemix-web)), with everything else under
   Advanced; changes apply instantly. Updates can be checked automatically, installed and

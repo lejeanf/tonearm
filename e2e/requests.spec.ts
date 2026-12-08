@@ -1,0 +1,194 @@
+/**
+ * Requests (Lidarr) on a real server against a fake Lidarr (fake-lidarr.mjs): the search results
+ * are grouped (Albums, Singles & EPs) and capped with "Show all", an album request moves to
+ * In progress in plain words, a slow Lidarr search says it is still searching and then answers,
+ * the projects of an artist hit and a label's artists come from MusicBrainz (the fake Lidarr plays
+ * it too), and a Lidarr nobody answers for is named in the page.
+ * Needs the Tonearm binary (TONEARM_BIN).
+ */
+import { expect, test, type Page } from "@playwright/test";
+import net from "node:net";
+import { LABEL, launchFakeLidarr } from "./fake-lidarr.mjs";
+import { startServer } from "./start-server.mjs";
+
+let target: Awaited<ReturnType<typeof startServer>>;
+let lidarr: Awaited<ReturnType<typeof launchFakeLidarr>>;
+test.describe.configure({ mode: "serial" });
+test.beforeAll(async () => {
+  lidarr = await launchFakeLidarr();
+  // Suggestions are on by default and would ask the real MusicBrainz and ListenBrainz.
+  const settings = { "discover.similar": "off", "discover.related": "off" };
+  target = await startServer({
+    library: "demo",
+    env: { TONEARM_MUSICBRAINZ_URL: lidarr.url },
+    files: { "settings.json": JSON.stringify(settings) },
+  });
+});
+test.afterAll(async () => {
+  await target?.stop();
+  await lidarr?.stop();
+});
+test.beforeEach(() => {
+  test.skip(!target.hasServer, "needs the Tonearm server (TONEARM_BIN)");
+});
+
+async function connect(page: Page, address: string) {
+  await page.goto(`${target.url}/#/settings/requests`);
+  await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
+  const field = page.getByLabel("Address");
+  await field.fill(address);
+  await field.press("Enter");
+  if (await page.getByRole("button", { name: "Add key" }).isVisible()) {
+    await page.getByRole("button", { name: "Add key" }).click();
+    await page.getByLabel("Lidarr API key").fill("0123456789abcdef0123456789abcdef");
+    await page.getByRole("button", { name: "Done" }).click();
+  }
+  await expect(page.getByRole("button", { name: "Test connection" })).toBeEnabled();
+}
+
+test("requests: results are grouped, capped at six, and Show all expands them", async ({ page }) => {
+  await connect(page, lidarr.url);
+  await page.goto(`${target.url}/#/music/requests`);
+  await page.getByRole("searchbox").first().fill("example");
+  const albums = page.getByRole("region", { name: "Albums" });
+  await expect(albums).toBeVisible();
+  const rows = albums.getByRole("listitem");
+  await expect(rows.filter({ visible: true })).toHaveCount(6);
+  await albums.getByRole("button", { name: "Show all (8)" }).click();
+  await expect(rows.filter({ visible: true })).toHaveCount(8);
+  const singles = page.getByRole("region", { name: "Singles & EPs" });
+  await expect(singles.getByText("Single 1")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Artists" }).getByRole("link", { name: /Example Artist/ })).toBeVisible();
+  await expect(page.getByText("Choose albums")).toHaveCount(0);
+});
+
+test("requests: an artist hit lists its projects, and a label lists its artists", async ({ page }) => {
+  await connect(page, lidarr.url);
+  await page.goto(`${target.url}/#/music/requests`);
+  // Typed as one word: the label is found all the same.
+  await page.getByRole("searchbox").first().fill("SundayTapes");
+  const projects = page.getByRole("list", { name: "Projects of Example Artist" });
+  await expect(projects.getByText("Example Duo")).toBeVisible();
+  await expect(projects.getByText("Ex Ample")).toBeVisible();
+  await expect(projects.getByRole("link", { name: "Request Example Duo" })).toBeVisible();
+  const labels = page.getByRole("region", { name: "Labels" });
+  await labels.getByRole("link", { name: /Sunday Tapes/ }).click();
+  await expect(page).toHaveURL(new RegExp(`#/music/requests/label/${LABEL}$`));
+  const artists = page.getByRole("region", { name: "Artists" });
+  await expect(artists.getByText("Example Duo")).toBeVisible();
+  await expect(artists.getByText("2 releases")).toBeVisible();
+  await expect(artists.getByText("Sample Quartet")).toBeVisible();
+  await expect(artists.getByText("In your library")).toBeVisible();
+});
+
+test("requests: when MusicBrainz cannot search labels, the page says so", async ({ page }) => {
+  await connect(page, lidarr.url);
+  await page.goto(`${target.url}/#/music/requests`);
+  await page.getByRole("searchbox").first().fill("outage");
+  await expect(page.getByRole("status").filter({ hasText: "Labels unavailable right now, try again." })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Labels" })).toHaveCount(0);
+});
+
+test("requests: a slow Lidarr search says it is still searching, then shows the results", async ({ page }) => {
+  // Outlasting the server's 15 s general limit is covered by tests/lidarr.rs; this checks the words.
+  await connect(page, lidarr.url);
+  lidarr.slowSearch(6000);
+  try {
+    await page.goto(`${target.url}/#/music/requests`);
+    await page.getByRole("searchbox").first().fill("example");
+    await expect(page.getByRole("status").filter({ hasText: "Still searching: Lidarr is asking MusicBrainz" })).toBeVisible({ timeout: 8000 });
+    const albums = page.getByRole("region", { name: "Albums" });
+    await expect(albums).toBeVisible({ timeout: 10000 });
+    await expect(page.getByText("Still searching")).toHaveCount(0);
+    await expect(page.getByText("timed out")).toHaveCount(0);
+  } finally {
+    lidarr.slowSearch(0);
+  }
+});
+
+test("requests: requesting an album moves it to In progress", async ({ page }) => {
+  await connect(page, lidarr.url);
+  await page.goto(`${target.url}/#/music/requests`);
+  await expect(page.getByText("Search for an artist or album to request it.")).toBeVisible();
+  await page.getByRole("searchbox").first().fill("example");
+  await page.getByRole("button", { name: "Request Single 1" }).click();
+  const progress = page.getByRole("region", { name: "In progress" });
+  await expect(progress.getByText("Single 1", { exact: false })).toBeVisible();
+  await expect(progress.getByText(/^(Looking for a source|No source found yet)/).first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "Requested: Single 1" })).toBeDisabled();
+});
+
+test("requests: Discover lists new releases and confirms before adding artists", async ({ page }) => {
+  await connect(page, lidarr.url);
+  await page.goto(`${target.url}/#/music/requests`);
+  const fresh = page.getByRole("region", { name: "New from your artists" });
+  await expect(fresh.getByText("Fresh Release")).toBeVisible();
+  await expect(fresh.getByText("Coming Later")).toBeVisible();
+  await expect(fresh.getByText(/out \d+ [A-Z][a-z]+/)).toBeVisible();
+  await expect(fresh.getByText("First Light")).toHaveCount(0);
+  await expect(fresh.getByText("Studio Album 1")).toHaveCount(0);
+  await expect(fresh.locator("img.rowcv.ok")).toHaveCount(0);
+  await expect(page.getByText("1 of your 2 library artists are in Lidarr")).toBeVisible();
+  // A search replaces Discover.
+  await page.getByRole("searchbox").first().fill("example");
+  await expect(page.getByTestId("discover")).toHaveCount(0);
+  await page.getByRole("searchbox").first().fill("");
+  await expect(page.getByTestId("discover")).toBeVisible();
+
+  await page.getByRole("button", { name: "Add the others to Lidarr" }).click();
+  const dialog = page.getByRole("dialog", { name: "Add artists to Lidarr" });
+  await expect(dialog.getByText("Adds 1 artists to Lidarr, unmonitored: nothing downloads. They will appear in Lidarr's artist list.")).toBeVisible();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toBeHidden();
+  expect(lidarr.posted).toHaveLength(0);
+
+  await page.getByRole("button", { name: "Add the others to Lidarr" }).click();
+  await dialog.getByRole("button", { name: "Add 1 artists" }).click();
+  await expect(page.getByText("Added 1 \u00b7 already there 0 \u00b7 not matched 0")).toBeVisible();
+  expect(lidarr.posted).toHaveLength(1);
+  expect(lidarr.posted[0]).toMatchObject({
+    artistName: "Sample Quartet",
+    monitored: false,
+    monitorNewItems: "none",
+    addOptions: { monitor: "none", searchForMissingAlbums: false },
+  });
+  await expect(page.getByText("2 of your 2 library artists are in Lidarr")).toBeVisible();
+});
+
+test("requests: Settings has both suggestion sources, each saying what it sends", async ({ page }) => {
+  await connect(page, lidarr.url);
+  const related = page.getByRole("switch", { name: /Suggest related artists \(MusicBrainz\)/ });
+  const similar = page.getByRole("switch", { name: /Suggest similar artists \(ListenBrainz\)/ });
+  await expect(related).toContainText("Sends the MusicBrainz ids of your artists to MusicBrainz and nothing else.");
+  await expect(similar).toContainText("Sends the MusicBrainz ids of your artists to ListenBrainz and nothing else.");
+  // Switched off for this server (see beforeAll); on by default.
+  await expect(related).toHaveAttribute("aria-checked", "false");
+  await expect(similar).toHaveAttribute("aria-checked", "false");
+});
+
+test("requests: a proxy that answers 403 is not a wrong API key", async ({ page }) => {
+  lidarr.forbid(true);
+  try {
+    await connect(page, lidarr.url);
+    await page.getByRole("button", { name: "Test connection" }).click();
+    await expect(page.getByRole("status").filter({ hasText: "Address refused this server" })).toBeVisible();
+    await expect(page.getByRole("alert").filter({ hasText: "A proxy in front of Lidarr may be blocking it" }).first()).toBeVisible();
+    await expect(page.getByText("Wrong API key")).toHaveCount(0);
+  } finally {
+    lidarr.forbid(false);
+  }
+});
+
+test("requests: a Lidarr that nobody answers for is named", async ({ page }) => {
+  const closed = await new Promise<number>((resolve) => {
+    const s = net.createServer();
+    s.listen(0, "127.0.0.1", () => {
+      const { port } = s.address() as net.AddressInfo;
+      s.close(() => resolve(port));
+    });
+  });
+  await connect(page, `http://127.0.0.1:${closed}`);
+  await page.getByRole("button", { name: "Test connection" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Can't reach Lidarr" })).toBeVisible();
+  await expect(page.getByRole("alert").filter({ hasText: `reach Lidarr at http://127.0.0.1:${closed}` }).first()).toBeVisible();
+});

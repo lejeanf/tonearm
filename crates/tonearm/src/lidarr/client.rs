@@ -64,16 +64,25 @@ impl Client {
     }
 
     pub async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, LidarrError> {
-        let body = self.call("GET", path, None).await?;
+        self.get_max(path, MAX_RESPONSE).await
+    }
+
+    /// [`Self::get`] with a larger answer allowed for this one call.
+    pub async fn get_max<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        max: usize,
+    ) -> Result<T, LidarrError> {
+        let body = self.call("GET", path, None, max).await?;
         model::parse(&body).map_err(|_| LidarrError::NotLidarr)
     }
 
     pub async fn post(&self, path: &str, body: &Value) -> Result<Vec<u8>, LidarrError> {
-        self.call("POST", path, Some(body)).await
+        self.call("POST", path, Some(body), MAX_RESPONSE).await
     }
 
     pub async fn put(&self, path: &str, body: &Value) -> Result<Vec<u8>, LidarrError> {
-        self.call("PUT", path, Some(body)).await
+        self.call("PUT", path, Some(body), MAX_RESPONSE).await
     }
 
     async fn call(
@@ -81,6 +90,7 @@ impl Client {
         method: &str,
         path: &str,
         body: Option<&Value>,
+        max: usize,
     ) -> Result<Vec<u8>, LidarrError> {
         let bytes = match body {
             Some(v) => {
@@ -88,12 +98,15 @@ impl Client {
             }
             None => None,
         };
-        let limit = if path.starts_with("/search") || path.starts_with("/album/lookup") {
+        let limit = if path.starts_with("/search")
+            || path.starts_with("/album/lookup")
+            || path.starts_with("/artist/lookup")
+        {
             self.long_timeout
         } else {
             self.timeout
         };
-        tokio::time::timeout(limit, self.exchange(method, path, bytes.as_deref()))
+        tokio::time::timeout(limit, self.exchange(method, path, bytes.as_deref(), max))
             .await
             .map_err(|_| LidarrError::Slow)?
     }
@@ -103,6 +116,7 @@ impl Client {
         method: &str,
         path: &str,
         body: Option<&[u8]>,
+        max: usize,
     ) -> Result<Vec<u8>, LidarrError> {
         let mut target = self.target.clone();
         target.path = format!("{}/api/v1{path}", self.base);
@@ -125,12 +139,13 @@ impl Client {
             })?;
         let status = head.status;
         let bytes = response
-            .read(MAX_RESPONSE, |_| {})
+            .read(max, |_| {})
             .await
             .map_err(|e| LidarrError::Failed(format!("Lidarr: {e}")))?;
         match status {
             200..=299 => Ok(bytes),
-            401 | 403 => Err(LidarrError::Unauthorized),
+            401 => Err(LidarrError::Unauthorized),
+            403 => Err(LidarrError::Refused(403)),
             300..=399 => Err(LidarrError::Failed(
                 "Lidarr redirected the request: use the address it answers on (http or https, and its URL base)"
                     .into(),
@@ -217,6 +232,47 @@ mod tests {
             .unwrap_err();
         assert_eq!(e, LidarrError::Slow);
         assert!(e.to_string().contains("took too long"));
+    }
+
+    async fn answer_once(reply: &'static str) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            while let Ok((mut s, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let _ = s.read(&mut buf).await;
+                let _ = s.write_all(reply.as_bytes()).await;
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn lidarrs_401_is_a_wrong_key_and_a_proxys_403_is_a_refusal() {
+        let key = Secret::new("test-key".to_owned());
+        let lidarr = answer_once(
+            "HTTP/1.1 401 Unauthorized\r\nServer: Kestrel\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+        )
+        .await;
+        let e = Client::new(&lidarr, &key)
+            .unwrap()
+            .get::<serde_json::Value>("/system/status")
+            .await
+            .unwrap_err();
+        assert_eq!(e, LidarrError::Unauthorized);
+        let proxy = answer_once(
+            "HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\nConnection: close\r\n\r\nForbidden",
+        )
+        .await;
+        let e = Client::new(&proxy, &key)
+            .unwrap()
+            .get::<serde_json::Value>("/system/status")
+            .await
+            .unwrap_err();
+        assert_eq!(e, LidarrError::Refused(403));
+        assert!(e.to_string().contains("proxy"));
+        assert!(!e.to_string().contains("API key"));
     }
 
     #[tokio::test]
