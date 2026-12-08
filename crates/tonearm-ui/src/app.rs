@@ -11,6 +11,7 @@ use std::cell::Cell;
 use tonearm_proto::Command;
 
 use crate::keys;
+use crate::lazy::{Screen, on_demand};
 use crate::library;
 use crate::live::{self, Live};
 use crate::media;
@@ -18,17 +19,12 @@ use crate::now_playing::{NowPlaying, STORAGE_KEY};
 use crate::route::{Route, Section, Tab};
 use crate::station;
 use crate::ui::{Ic, Logo, Store, go};
-use crate::views::automations::{AutomationEditor, DevicePage};
-use crate::views::covers::Covers;
-use crate::views::explore::RequestLabel;
 use crate::views::music::{AlbumPage, ArtistPage, Home};
 use crate::views::player::{Player, Queue};
 use crate::views::playlists::{AddToPlaylist, PlaylistPage};
 use crate::views::radios::Radios;
-use crate::views::requests::RequestArtist;
 use crate::views::seek::{Peaks, SeekBar, use_waveform};
-use crate::views::settings::{SectionPage, Settings};
-use crate::views::tidy::Tidy;
+use crate::views::settings::Settings;
 use crate::ws::{Conn, Status};
 
 // Not string literals on purpose: `view!` bakes literal-only elements into an HTML
@@ -381,15 +377,17 @@ pub fn App() -> impl IntoView {
                     Route::Artist(id) => view! { <ArtistPage id=id/> }.into_any(),
                     Route::Album(id) => view! { <AlbumPage id=id/> }.into_any(),
                     Route::Playlist(id) => view! { <PlaylistPage id=id/> }.into_any(),
-                    Route::Covers => view! { <Covers/> }.into_any(),
-                    Route::Tidy => view! { <Tidy/> }.into_any(),
-                    Route::RequestArtist(id) => view! { <RequestArtist id=id/> }.into_any(),
-                    Route::RequestLabel(id) => view! { <RequestLabel id=id/> }.into_any(),
+                    Route::Covers => on_demand(Screen::Covers),
+                    Route::Tidy => on_demand(Screen::Tidy),
+                    Route::RequestArtist(id) => on_demand(Screen::RequestArtist(id)),
+                    Route::RequestLabel(id) => on_demand(Screen::RequestLabel(id)),
                     Route::Queue => view! { <Queue/> }.into_any(),
                     Route::Settings => view! { <Settings/> }.into_any(),
-                    Route::Section(s) => view! { <SectionPage section=s/> }.into_any(),
-                    Route::Device(id) => view! { <DevicePage id=id/> }.into_any(),
-                    Route::Automation(id) => view! { <AutomationEditor id=id/> }.into_any(),
+                    Route::Section(Section::Devices) => on_demand(Screen::Devices),
+                    Route::Section(Section::Automations) => on_demand(Screen::Automations),
+                    Route::Section(s) => on_demand(Screen::Settings(s)),
+                    Route::Device(id) => on_demand(Screen::Device(id)),
+                    Route::Automation(id) => on_demand(Screen::Automation(id)),
                     Route::Player => ().into_any(),
                 }}
             </main>

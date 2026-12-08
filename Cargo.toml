@@ -27,6 +27,8 @@ panic = "abort"
 # The interface is built by trunk with `--release`; optimise WASM for size.
 [profile.wasm-release]
 inherits = "release"
+# The splitter (crates/tonearm-ui/scripts/split-wasm.sh) needs the symbols; wasm-opt drops them.
+strip = false
 opt-level = "z"
 lto = true
 

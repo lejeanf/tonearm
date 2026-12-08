@@ -6,7 +6,6 @@
 use leptos::prelude::*;
 use tonearm_proto::{Command, RoomChannel, setting};
 
-use super::automations::{Automations, Devices};
 use std::time::Duration;
 
 use crate::preview;
@@ -192,12 +191,12 @@ pub fn SectionPage(section: Section) -> impl IntoView {
         Section::Requests => view! { <super::lidarr::LidarrSettings/> }.into_any(),
         Section::CoverSources => view! { <CoverSources/> }.into_any(),
         Section::Radios => view! { <RadiosPage/> }.into_any(),
-        Section::Devices => view! { <Devices/> }.into_any(),
-        Section::Automations => view! { <Automations/> }.into_any(),
         Section::Activity => view! { <Activity/> }.into_any(),
         Section::Updates => view! { <super::updates::Updates/> }.into_any(),
         Section::Security => view! { <Security/> }.into_any(),
         Section::About => view! { <About/> }.into_any(),
+        // Their own chunk: see `crate::lazy`.
+        Section::Devices | Section::Automations => ().into_any(),
     }
 }
 

@@ -67,11 +67,13 @@ More in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Building
 
-You need Rust 1.89 or newer, the `wasm32-unknown-unknown` target and trunk:
+You need Rust 1.89 or newer, the `wasm32-unknown-unknown` target, trunk and wasm-split-cli
+(the build splits rarely used screens into files of their own):
 
 ```sh
 rustup target add wasm32-unknown-unknown
 cargo install --locked trunk
+cargo install --locked wasm_split_cli_support@0.2.5 --features build-binary
 
 make ui        # build the interface into crates/tonearm-ui/dist
 make build     # build the server with the interface embedded
