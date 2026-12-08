@@ -113,6 +113,8 @@ async fn fake_sources() -> (SocketAddr, Arc<std::sync::Mutex<Vec<String>>>) {
                 } else if path.starts_with("/custom/search?q=Second") {
                     json(json!({"hits": [
                         {"who": "Someone Else", "what": "Second", "art": format!("http://img.example.net:{port}/thumb/pasted.jpg")},
+                        {"who": "Artist", "what": "Second", "art": "http://127.0.0.1/thumb/inside.jpg"},
+                        {"who": "Artist", "what": "Second", "art": "http://192.0.2.10/thumb/inside.jpg"},
                         {"who": "Artist", "what": "Second", "art": format!("http://img.example.net:{port}/thumb/pasted.jpg")}
                     ]}))
                 } else if path == "/fake.jpg" {
@@ -394,13 +396,14 @@ async fn a_source_the_admin_added_is_asked_when_the_others_find_nothing() -> Tes
             .any(|p| p.ends_with("/pasted.jpg") && p.starts_with("img.example.net"))
     );
     assert!(!seen.iter().any(|p| p.contains("/thumb/")), "{seen:?}");
+    // A result pointing inside the network is refused by the guard, never fetched.
+    assert!(!seen.iter().any(|p| p.contains("inside")), "{seen:?}");
 
-    // Without a definition the source is never asked.
-    let plain = rig(None).await?;
-    search(&plain, json!({"album": "Second"})).await?;
+    // It is asked last: when the built-in sources find a cover, never.
+    r.seen.lock().unwrap().clear();
+    search(&r, json!({})).await?;
     assert!(
-        !plain
-            .seen
+        !r.seen
             .lock()
             .unwrap()
             .iter()
