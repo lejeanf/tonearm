@@ -465,6 +465,12 @@ when the file is read. A file that cannot be used (not JSON, an unknown key, a b
 refused address) is skipped with a warning in the log naming the file and the reason; a source
 that fails during a search shows its error as a note in the finder.
 
+To add one on an installed server: create the folder `root:tonearm` mode `0750` and each file
+`root:tonearm` mode `0640` (like `config.toml`: the service reads them, never writes them), then
+restart Tonearm. The log then has `custom cover source added name=…` for each source. Updates
+replace only `/usr/local/bin/tonearm` (`tonearm-update.service` may write nothing else but its
+state directories), and the installer keeps what it finds in `/etc/tonearm`, so the folder stays.
+
 ### The compact table (`.ctbl`)
 
 `crates/tonearm-ui/style/app.css` has one shared style for dense lists that unfold in place:
