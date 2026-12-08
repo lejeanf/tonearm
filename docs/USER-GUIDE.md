@@ -36,8 +36,10 @@ second removes the station, so a slip does not delete it). The search box filter
 stations instead.
 
 Each station shows its logo when it has one. Tonearm fetches the logo itself, once, and
-serves it from its own state directory, so your browser never contacts the logo's host; if
-the logo cannot be fetched you see the station's initials instead. While a favourite plays,
+serves it from its own state directory, so your browser never contacts the logo's host. A
+site icon (`favicon.ico`) works too, and when the logo address gives nothing usable or only a
+tiny icon, Tonearm uses the icon the station's homepage lists. If none of that works you see
+the station's initials instead. While a favourite plays,
 the now-playing bar and the full player show the station's name, with the track the station
 announces (when it announces one) or its genre and country underneath.
 

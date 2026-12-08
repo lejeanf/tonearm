@@ -427,9 +427,26 @@ async fn import_needs_a_paired_device_when_the_admin_token_is_on() -> TestResult
 
 const PNG_BYTES: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01";
 
+/// A two-picture ICO (16 and 32 pixels), like a site's `favicon.ico`.
+fn ico_bytes() -> Vec<u8> {
+    use image::codecs::ico::{IcoEncoder, IcoFrame};
+    let frame = |side: u32| {
+        let rgba = image::RgbaImage::from_pixel(side, side, image::Rgba([10, 10, 10, 255]));
+        IcoFrame::as_png(rgba.as_raw(), side, side, image::ExtendedColorType::Rgba8).unwrap()
+    };
+    let mut out = Vec::new();
+    IcoEncoder::new(&mut out)
+        .encode_images(&[frame(16), frame(32)])
+        .unwrap();
+    out
+}
+
 /// A fake image server on the loopback address. Paths: `/ok.png` (a PNG), `/lie.png` (HTML
 /// sent as `image/png`), `/vector.svg` (SVG), `/huge.png` (a PNG over the size cap),
-/// `/moved.png` (a redirect). Counts the requests it answers.
+/// `/moved.png` (a redirect without an address), `/old/favicon.ico` (a 301 to `/favicon.ico`
+/// on another name of the same site), `/favicon.ico` (an ICO), `/home` (a page listing
+/// `/touch.png` as its `apple-touch-icon`), `/touch.png` (a PNG). Counts the requests it
+/// answers.
 async fn image_server() -> (
     std::net::SocketAddr,
     std::sync::Arc<std::sync::atomic::AtomicUsize>,
@@ -451,6 +468,7 @@ async fn image_server() -> (
                 let n = s.read(&mut buf).await.unwrap_or(0);
                 let req = String::from_utf8_lossy(&buf[..n]).into_owned();
                 let path = req.split_whitespace().nth(1).unwrap_or("/").to_owned();
+                let mut extra = String::new();
                 let (status, ctype, body): (&str, &str, Vec<u8>) = match path.as_str() {
                     "/ok.png" => ("200 OK", "image/png", PNG_BYTES.to_vec()),
                     "/lie.png" => ("200 OK", "image/png", b"<html>no</html>".to_vec()),
@@ -461,10 +479,27 @@ async fn image_server() -> (
                         ("200 OK", "image/png", b)
                     }
                     "/moved.png" => ("302 Found", "image/png", Vec::new()),
+                    "/old/favicon.ico" => {
+                        extra = format!(
+                            "Location: http://www.logos.example.com:{}/favicon.ico\r\n",
+                            addr.port()
+                        );
+                        ("301 Moved Permanently", "text/html", b"moved".to_vec())
+                    }
+                    "/favicon.ico" => ("200 OK", "image/x-icon", ico_bytes()),
+                    "/home" => (
+                        "200 OK",
+                        "text/html; charset=utf-8",
+                        b"<html><head><link rel=\"mask-icon\" href=\"/pin.svg\">\
+                          <link rel=\"apple-touch-icon\" sizes=\"180x180\" href=\"/touch.png\">\
+                          </head><body>radio</body></html>"
+                            .to_vec(),
+                    ),
+                    "/touch.png" => ("200 OK", "image/png", PNG_BYTES.to_vec()),
                     _ => ("404 Not Found", "text/plain", b"no".to_vec()),
                 };
                 let head = format!(
-                    "HTTP/1.0 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\n\r\n",
+                    "HTTP/1.0 {status}\r\nContent-Type: {ctype}\r\n{extra}Content-Length: {}\r\n\r\n",
                     body.len()
                 );
                 let _ = s.write_all(head.as_bytes()).await;
@@ -568,6 +603,63 @@ async fn a_logo_is_fetched_checked_cached_and_served_from_here() -> TestResult {
     )
     .await?;
     assert_eq!(r.status, 421);
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+/// Regression (beta review): a station whose logo is `http://.../favicon.ico` showed only its
+/// initials, because the address redirects and the file is an ICO.
+#[tokio::test]
+async fn a_redirected_favicon_ico_is_followed_and_kept_as_a_png() -> TestResult {
+    let (img, _) = image_server().await;
+    let dir = temp_dir("logo-ico");
+    let d = dir.clone();
+    let h = harness_tuned(None, fixture_assets(), move |c| {
+        c.state_dir = Some(d);
+        c.logo_connect_to = Some(img);
+    })
+    .await?;
+    let (mut ws, _) = client(&h).await?;
+    let port = img.port();
+    add_with_logo(
+        &mut ws,
+        1,
+        "ico",
+        &format!("http://logos.example.com:{port}/old/favicon.ico"),
+    )
+    .await?;
+    // A dead logo address, but the home page lists an icon.
+    let mut st = station("home");
+    st["logo"] = json!(format!("http://logos.example.com:{port}/gone.png"));
+    st["homepage"] = json!(format!("http://radio.example.com:{port}/home"));
+    ws.send(cmd(2, json!({"cmd":"radio_add","station":st})))
+        .await?;
+    let (ack, _) = ack_and_radios(&mut ws).await?;
+    assert!(ack.get("error").is_none(), "{ack}");
+    // A small favicon, and a home page with a bigger icon: the bigger one wins.
+    let mut st = station("both");
+    st["logo"] = json!(format!(
+        "http://www.logos.example.com:{port}/old/favicon.ico"
+    ));
+    st["homepage"] = json!(format!("http://radio.example.com:{port}/home"));
+    ws.send(cmd(3, json!({"cmd":"radio_add","station":st})))
+        .await?;
+    let (ack, _) = ack_and_radios(&mut ws).await?;
+    assert!(ack.get("error").is_none(), "{ack}");
+
+    let ico = http_get(h.addr, "/api/radio/logo/1").await?;
+    assert_eq!(ico.status, 200);
+    assert_eq!(ico.header("content-type").as_deref(), Some("image/png"));
+    assert!(ico.body.starts_with(b"\x89PNG\r\n\x1a\n"));
+    let picture = image::load_from_memory(&ico.body)?;
+    assert_eq!(picture.width(), 32, "the largest picture of the icon");
+
+    let home = http_get(h.addr, "/api/radio/logo/2").await?;
+    assert_eq!(home.status, 200);
+    assert_eq!(home.body, PNG_BYTES);
+    let both = http_get(h.addr, "/api/radio/logo/3").await?;
+    assert_eq!(both.body, PNG_BYTES);
+    assert_eq!(std::fs::read_dir(dir.join("radio-logos"))?.count(), 3);
     std::fs::remove_dir_all(dir)?;
     Ok(())
 }
