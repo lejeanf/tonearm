@@ -180,7 +180,7 @@ a.chip{margin:4px 0 12px}
 .foot{display:flex;align-items:center;gap:12px;margin:16px 0}
 .code{display:block;padding:8px;border-radius:var(--r1);background:var(--field);font:.8125rem ui-monospace,monospace;overflow-wrap:anywhere}
 .rule{margin:0;line-height:1.5}
-.log{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;padding:10px 12px}
+.log{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;padding:10px 16px}
 .log .muted{font-size:.8125rem}
 .src{padding:1px 8px;border-radius:999px;background:var(--field);font-size:.75rem}
 .log .msg{flex-basis:100%}
@@ -462,6 +462,7 @@ h2.gh,h3.gh{margin:20px 0 6px;font-size:1.25rem;font-weight:700;letter-spacing:-
 .ghbar{margin:20px 16px 6px}
 /* A heading over a card starts where the card's text does; over a flat list it stays at the edge, like the rows. */
 .gh:has(+.group),.gh:has(+.card){margin-left:16px;margin-right:16px}
+.setpg .pad:not(.center){padding-left:16px;padding-right:16px}
 .cv,.cv.sm,.tile .cv{border-radius:var(--r1)}
 .hcv .cv,.big-cv .cv,.p-cv{border-radius:8px}
 .tile .tt{font-weight:500}
