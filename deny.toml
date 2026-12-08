@@ -45,12 +45,12 @@ exceptions = [
     { allow = ["MPL-2.0"], crate = "symphonia-codec-alac" },
     { allow = ["MPL-2.0"], crate = "symphonia-codec-pcm" },
     { allow = ["MPL-2.0"], crate = "symphonia-codec-vorbis" },
+    { allow = ["MPL-2.0"], crate = "symphonia-common" },
     { allow = ["MPL-2.0"], crate = "symphonia-core" },
     { allow = ["MPL-2.0"], crate = "symphonia-format-isomp4" },
     { allow = ["MPL-2.0"], crate = "symphonia-format-ogg" },
     { allow = ["MPL-2.0"], crate = "symphonia-format-riff" },
     { allow = ["MPL-2.0"], crate = "symphonia-metadata" },
-    { allow = ["MPL-2.0"], crate = "symphonia-utils-xiph" },
 ]
 
 [bans]
