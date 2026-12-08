@@ -1,13 +1,19 @@
 //! Tags and names: what the library's tags are missing, what could fill them, and what the
-//! naming convention would rename. Read-only: no file in the library is touched.
+//! naming convention would rename. Nothing is written without being asked for.
 //!
 //! - [`analyze`]: albums and their problems, from MPD's song list.
 //! - [`suggest`]: values from MusicBrainz or from the path.
 //! - [`naming`]: the convention and the dry run.
+//! - [`work`]: the changes, with [`tags`], [`files`], [`sync`] and the undo [`journal`].
 
 pub mod analyze;
+pub mod files;
+pub mod journal;
 pub mod naming;
 pub mod suggest;
+pub mod sync;
+pub mod tags;
+mod work;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -17,7 +23,7 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 use tonearm_proto::tidy::{
     AlbumFix, FixCandidate, Issue, IssueCount, Job, Lookup, NamePlan, Overview, SpellingGroup,
-    TidyAlbum,
+    TidyAlbum, WorkStatus,
 };
 
 use self::analyze::Group;
@@ -31,12 +37,6 @@ const LOOKUPS_FILE: &str = "tidy-lookups.json";
 pub const PAGE: usize = 200;
 /// The bulk job saves what it found this often, in albums.
 const SAVE_EVERY: u32 = 10;
-/// File types that are music: they are renamed by their tags, not carried along.
-const AUDIO: [&str; 16] = [
-    "flac", "mp3", "m4a", "ogg", "opus", "wav", "wv", "ape", "aac", "aif", "aiff", "dsf", "dff",
-    "mpc", "wma", "mp4",
-];
-
 pub struct Config {
     pub mpd: Option<Client>,
     pub music_root: Option<PathBuf>,
@@ -45,6 +45,8 @@ pub struct Config {
     /// MusicBrainz's address (tests point it at a fake server).
     pub musicbrainz: String,
     pub online: bool,
+    /// Told about renames, and asked how it names files.
+    pub lidarr: Option<crate::lidarr::Lidarr>,
 }
 
 struct Scan {
@@ -69,6 +71,7 @@ pub struct Tidy {
     found: Mutex<HashMap<String, Found>>,
     job: Mutex<Job>,
     cancel: AtomicBool,
+    status: Mutex<WorkStatus>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,6 +79,8 @@ pub enum TidyError {
     NotFound,
     Unavailable(String),
     Busy(&'static str),
+    /// A change that must not happen, and why.
+    Refused(String),
 }
 
 impl std::fmt::Display for TidyError {
@@ -84,6 +89,7 @@ impl std::fmt::Display for TidyError {
             Self::NotFound => f.write_str("that album is not in the library"),
             Self::Unavailable(why) => write!(f, "the library cannot be read: {why}"),
             Self::Busy(what) => f.write_str(what),
+            Self::Refused(why) => f.write_str(why),
         }
     }
 }
@@ -131,6 +137,7 @@ impl Tidy {
             found: Mutex::new(found),
             job: Mutex::new(Job::default()),
             cancel: AtomicBool::new(false),
+            status: Mutex::new(WorkStatus::default()),
         })
     }
 
@@ -165,6 +172,11 @@ impl Tidy {
         });
         *kept = Some(s.clone());
         Ok(s)
+    }
+
+    /// Read MPD again next time (a change was made).
+    async fn forget_scan(&self) {
+        *self.scan.lock().await = None;
     }
 
     fn lookup_of(&self, g: &Group) -> Option<Found> {
@@ -231,6 +243,7 @@ impl Tidy {
         candidates.extend(suggest::from_names(g));
         Ok(AlbumFix {
             album: self.album_view(g),
+            version: Self::version(g, &candidates),
             candidates,
             note: found.and_then(|f| f.note),
         })
@@ -391,26 +404,19 @@ impl Tidy {
     }
 }
 
-/// Covers, booklets and the like in folders whose music all moves to one other folder.
+/// How many covers and the like would travel with their albums.
 fn other_files(root: &std::path::Path, plan: &naming::Plan) -> u32 {
-    let mut n = 0u32;
-    for (from, to) in plan.moves() {
-        if to.is_none_or(|to| to == from) || from.split('/').any(|p| p == "..") {
-            continue;
-        }
-        let Ok(entries) = std::fs::read_dir(root.join(from)) else {
-            continue;
-        };
-        for e in entries.flatten() {
-            let path = e.path();
-            let audio = path
-                .extension()
-                .and_then(|x| x.to_str())
-                .is_some_and(|x| AUDIO.contains(&x.to_ascii_lowercase().as_str()));
-            if !audio && e.file_type().is_ok_and(|t| t.is_file()) {
-                n = n.saturating_add(1);
-            }
-        }
+    let mut albums: BTreeMap<&str, Vec<(String, String)>> = BTreeMap::new();
+    for r in &plan.renames {
+        albums
+            .entry(&r.album)
+            .or_default()
+            .push((r.from.clone(), r.to.clone()));
     }
-    n
+    count(
+        albums
+            .values()
+            .map(|moves| files::companions(root, moves).len())
+            .sum(),
+    )
 }

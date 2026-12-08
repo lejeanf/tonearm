@@ -221,20 +221,31 @@ another one in Settings, Requests.
 
 ### Tags & names
 
-**Music > Artists > Tags & names** checks the whole library. **This version only shows what it
-would do: nothing in your music files is changed.**
+**Music > Artists > Tags & names** checks the whole library and fixes it when you ask. Every
+change asks you to confirm first, and no file is ever deleted. On a server whose music is
+read-only the page says so and only previews.
+
+Fix the tags first, then rename: files with missing tags are not renamed.
 
 - **Tags** lists the albums with something missing or inconsistent. Filter by problem; albums
   that only lack a MusicBrainz id come last. Tap an album to see suggested values (before →
-  after). **Look up on MusicBrainz** asks about that album, **Look up all on MusicBrainz** about
-  every album in the list, one request a second. "Confident match" means the track count and
-  every track length agree; otherwise choose the release yourself. Values read from file and
-  folder names are shown too, and are never counted as confident.
-- **File names** is a dry run of one convention for the whole library:
+  after), then **Write these tags** for the one you want. **Look up on MusicBrainz** asks about
+  that album, **Look up all on MusicBrainz** about every album in the list, one request a
+  second. "Confident match" means the track count and every track length agree, and **Fix all
+  confident ones** writes those. Otherwise choose the release yourself; values read from file
+  and folder names are never counted as confident. Under **Artist spelled several ways**,
+  **Use** writes one spelling over the others.
+- **File names** previews one convention for the whole library:
   `Album Artist/Year - Album/01 - Title`, with `1-01` for several discs and
-  `01 - Artist - Title` in compilations. It counts and lists every rename, and lists the albums
-  it would leave alone until their tags are fixed. With Lidarr set up, it also shows which of
-  Lidarr's naming settings differ.
+  `01 - Artist - Title` in compilations. **Rename** does one album, **Rename all** everything
+  listed. Covers and booklets move along, and your playlists, ratings, play counts and queue
+  follow. Albums it would leave alone are listed with the reason.
+- **Changes** lists what was done, in small batches, each with **Undo**.
+
+With Lidarr set up, the File names tab shows which of its naming settings differ and offers
+**Apply to Lidarr**; renaming waits until they match, so Lidarr keeps finding your files.
+Lidarr's "write audio tags" stays as you have it. Try one artist first and check it in Lidarr
+before **Rename all**.
 
 ## Queue and player
 

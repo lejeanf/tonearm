@@ -109,7 +109,7 @@ pub struct Overview {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Change {
-    /// The file name (not the whole path).
+    /// The path in the library.
     pub file: String,
     pub field: String,
     pub old: String,
@@ -129,6 +129,8 @@ pub struct FixCandidate {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AlbumFix {
     pub album: TidyAlbum,
+    /// Of the tags shown: a write is refused when they changed since.
+    pub version: String,
     pub candidates: Vec<FixCandidate>,
     pub note: Option<String>,
 }
@@ -147,6 +149,8 @@ pub struct BulkLookup {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rename {
+    /// The album it belongs to ([`TidyAlbum::id`]).
+    pub album: String,
     pub from: String,
     pub to: String,
 }
@@ -186,6 +190,59 @@ pub struct LidarrSetting {
 pub struct LidarrNaming {
     /// False when Lidarr is not set up.
     pub set_up: bool,
+    /// Lidarr names files as the convention does.
+    pub matches: bool,
     pub settings: Vec<LidarrSetting>,
+    /// Lidarr's "write audio tags", which Tonearm does not change.
+    pub write_tags: String,
     pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApplyFix {
+    pub version: String,
+    /// The suggestion's place in [`AlbumFix::candidates`].
+    pub candidate: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Respell {
+    /// The spelling to keep.
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenameRequest {
+    /// One album; none renames everything the dry run lists.
+    pub album: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkStatus {
+    pub running: bool,
+    pub what: String,
+    pub done: u32,
+    pub total: u32,
+    /// What did not work in the latest run.
+    pub failed: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BatchInfo {
+    pub id: u64,
+    pub label: String,
+    pub files: u32,
+    pub undone: bool,
+    /// Interrupted before MPD and the playlists followed.
+    pub unfinished: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Work {
+    pub writable: bool,
+    /// Why not, when the library cannot be written.
+    pub why: String,
+    pub status: WorkStatus,
+    /// Newest first.
+    pub batches: Vec<BatchInfo>,
 }

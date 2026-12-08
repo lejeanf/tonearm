@@ -1,6 +1,5 @@
 //! Tags and names over HTTP (`/api/tidy…`). Reading is open like the rest of the interface;
-//! asking MusicBrainz is gated like the cover finder's fetches. Nothing here writes to the
-//! library.
+//! asking MusicBrainz, writing, renaming and undoing are gated like the cover finder's.
 
 use std::net::SocketAddr;
 
@@ -9,7 +8,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use tonearm_proto::tidy::{BulkAction, BulkLookup};
+use tonearm_proto::tidy::{ApplyFix, BulkAction, BulkLookup, RenameRequest, Respell};
 
 use super::covers_api::{gate, json_body, no_store};
 use super::server::AppState;
@@ -23,6 +22,13 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/api/tidy/album/{id}/search", post(search))
         .route("/api/tidy/names/{offset}", get(names))
         .route("/api/tidy/lidarr", get(lidarr))
+        .route("/api/tidy/lidarr/apply", post(apply_lidarr))
+        .route("/api/tidy/work", get(work))
+        .route("/api/tidy/album/{id}/apply", post(apply))
+        .route("/api/tidy/apply-confident", post(apply_confident))
+        .route("/api/tidy/spelling", post(spelling))
+        .route("/api/tidy/rename", post(rename))
+        .route("/api/tidy/batch/{id}/undo", post(undo))
         .layer(DefaultBodyLimit::max(1024))
 }
 
@@ -30,7 +36,7 @@ fn error(e: TidyError) -> Response {
     let status = match &e {
         TidyError::NotFound => StatusCode::NOT_FOUND,
         TidyError::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
-        TidyError::Busy(_) => StatusCode::CONFLICT,
+        TidyError::Busy(_) | TidyError::Refused(_) => StatusCode::CONFLICT,
     };
     no_store((status, e.to_string()).into_response())
 }
@@ -98,4 +104,97 @@ async fn lidarr(State(app): State<AppState>) -> Response {
         ))
         .into_response(),
     )
+}
+
+fn done(r: Result<(), TidyError>) -> Response {
+    match r {
+        Ok(()) => no_store(StatusCode::NO_CONTENT.into_response()),
+        Err(e) => error(e),
+    }
+}
+
+async fn work(State(app): State<AppState>) -> Response {
+    let tidy = app.tidy.clone();
+    match tokio::task::spawn_blocking(move || tidy.work()).await {
+        Ok(w) => no_store(Json(w).into_response()),
+        Err(e) => error(TidyError::Unavailable(e.to_string())),
+    }
+}
+
+async fn apply(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(id): Path<String>,
+    req: Request,
+) -> Response {
+    let body: ApplyFix = match json_body(&app, peer, req, None).await {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    done(app.tidy.fix(&id, &body.version, body.candidate).await)
+}
+
+async fn apply_confident(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+) -> Response {
+    if let Err(r) = gate(&app, peer, req.headers()) {
+        return r;
+    }
+    done(app.tidy.fix_confident().await)
+}
+
+async fn spelling(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+) -> Response {
+    let body: Respell = match json_body(&app, peer, req, None).await {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    done(app.tidy.respell(&body.name).await)
+}
+
+async fn rename(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+) -> Response {
+    let body: RenameRequest = match json_body(&app, peer, req, None).await {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    done(app.tidy.rename(body.album.as_deref()).await)
+}
+
+async fn undo(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(id): Path<u64>,
+    req: Request,
+) -> Response {
+    if let Err(r) = gate(&app, peer, req.headers()) {
+        return r;
+    }
+    done(app.tidy.undo(id))
+}
+
+async fn apply_lidarr(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+) -> Response {
+    if let Err(r) = gate(&app, peer, req.headers()) {
+        return r;
+    }
+    match app
+        .lidarr
+        .set_naming(crate::tidy::naming::lidarr_values())
+        .await
+    {
+        Ok(()) => no_store(StatusCode::NO_CONTENT.into_response()),
+        Err(e) => no_store((StatusCode::BAD_GATEWAY, e.problem().words()).into_response()),
+    }
 }

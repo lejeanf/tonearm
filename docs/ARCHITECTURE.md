@@ -273,9 +273,9 @@ a revision the page refetches on) and `cover_search` (candidates as they arrive)
 
 ## Tags and names
 
-`tidy/` finds what the library's tags are missing, suggests values, and works out the renames
-one naming convention would make; `web/tidy_api.rs` is its HTTP face (`/api/tidy…`). **It does
-not write to the library.** Writing tags and renaming files are a later step.
+`tidy/` finds what the library's tags are missing, suggests values, works out the renames one
+naming convention would make, and carries out the ones asked for; `web/tidy_api.rs` is its HTTP
+face (`/api/tidy…`). Nothing is written without a confirmed request, and no file is deleted.
 
 - **Scan.** On request it reads MPD's database (`library::scan::read_all`, the same windows the
   index uses) and keeps the result until MPD's `db_update` changes. No audio is read.
@@ -317,9 +317,54 @@ The character rules follow Lidarr's, so the two agree. An album is **left alone*
 with the reason) when a title, track number, disc number or album tag is missing, names are
 placeholders, the album artist is mixed or unknown, the artist spelling differs from the usual
 one, it comes from a CUE sheet, or two files would get the same name (compared without case,
-as an SMB share does). The page also shows Lidarr's naming and tag-writing settings next to the
-ones that match; it does not change them. Lidarr has one format for all artists, so it cannot
-add the track artist for compilations, and writes "Unknown" for a missing year.
+as an SMB share does).
+
+### Writing
+
+One change runs at a time (`tidy/work.rs`), in batches (10 albums of tag fixes, or about 50
+files of renames). It is refused when the music root cannot be written ("read-only on this
+server"), which leaves every preview working.
+
+- **Undo log** (`tidy/journal.rs`): `<state>/tidy-journal/<id>.json`, written before the first
+  file of a batch is touched, with the old tag values or old paths and MPD's stickers. A batch
+  can be undone unless a later one still standing touched the same files. An undo that fails
+  partly stays open to be tried again.
+- **Tags** (`tidy/tags.rs`, with `lofty`): the file is copied beside itself, the copy edited and
+  checked, then renamed over the original, so a failure leaves the original. Tags the edit does
+  not name are kept, and ID3v2.3 files stay 2.3. The modification time always moves on by at
+  least a second, or MPD would not read the file again. A write is refused when the album's
+  tags or suggestions changed since they were shown.
+- **Renames** (`tidy/files.rs`): paths must stay inside the music root; nothing is overwritten;
+  an album whose target name is taken is left whole. Covers, booklets and scan folders move
+  with an album when all the music of their folder goes to one place. Only empty folders are
+  removed.
+- **What MPD keeps by path** (`tidy/sync.rs`): after one `update`, stored playlists are
+  rewritten in place, stickers (ratings, play counts) are set on the new paths, and moved songs
+  return to their place in the queue at the same position and play state. A batch interrupted
+  before this is finished with the next change.
+- **Limits.** A cover "wanted" mark follows the album's identity, so retagging an album can
+  drop it.
+
+### Lidarr
+
+Tags & names shows Lidarr's naming settings next to the ones that match the convention and
+applies them on request, changing nothing else:
+
+| Lidarr setting | Value |
+|---|---|
+| Rename tracks | on |
+| Replace illegal characters | on, colon: smart replace |
+| Artist folder format | `{Artist Name}` |
+| Standard track format | `{Release Year} - {Album Title}/{track:00} - {Track Title}` |
+| Multi-disc track format | `{Release Year} - {Album Title}/{medium:0}-{track:00} - {Track Title}` |
+
+**Write audio tags is left as it is** (re-linking after quality upgrades needs it), so Lidarr
+may rewrite tags on files it manages. Lidarr has one format for all artists: it cannot add the
+track artist for compilations, and writes "Unknown" for a missing year.
+
+With Lidarr set up, renaming is refused until its naming matches. An artist folder Lidarr
+manages is renamed in one piece, or not at all when part of it is blocked; Tonearm then gives
+Lidarr the artist's new path (without moving files) and asks it to rescan.
 
 ## Station directory
 

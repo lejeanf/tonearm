@@ -187,7 +187,7 @@ fn match_track<'a>(s: &DbSong, r: &'a MbRelease) -> Option<&'a MbTrack> {
     )
 }
 
-pub(super) fn file_name(uri: &str) -> &str {
+fn file_name(uri: &str) -> &str {
     uri.rsplit('/').next().unwrap_or(uri)
 }
 
@@ -201,7 +201,7 @@ impl Changes {
     fn set(&mut self, s: &DbSong, field: &str, old: &str, new: &str) {
         if !new.is_empty() && old != new {
             self.0.push(Change {
-                file: file_name(&s.uri).to_owned(),
+                file: s.uri.clone(),
                 field: field.to_owned(),
                 old: old.to_owned(),
                 new: new.to_owned(),
@@ -418,13 +418,29 @@ pub fn parse_folder_name(name: &str) -> (Option<u16>, String) {
     (None, name.to_owned())
 }
 
+/// Folders that sort files rather than name an artist.
+const SORTING_FOLDERS: [&str; 9] = [
+    "downloads",
+    "incoming",
+    "misc",
+    "music",
+    "new",
+    "rips",
+    "temp",
+    "unknown",
+    "unsorted",
+];
+
 /// What the path says, for the tags that are missing. Never confident.
 pub fn from_names(g: &Group) -> Option<FixCandidate> {
     let mut parts = g.dir.rsplit('/');
     let folder = parts.next().unwrap_or_default();
     let above = parts.next().unwrap_or_default();
     let (year, mut album) = parse_folder_name(folder);
-    let mut artist = above.to_owned();
+    let mut artist = match SORTING_FOLDERS.contains(&above.to_lowercase().as_str()) {
+        true => String::new(),
+        false => above.to_owned(),
+    };
     if artist.is_empty()
         && let Some((a, b)) = album.clone().split_once(" - ")
     {

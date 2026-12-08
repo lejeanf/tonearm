@@ -9,10 +9,11 @@ means nothing has been released yet.
 ## [Unreleased]
 
 ### Added
-- **Tags & names** (Music > Artists): lists albums with missing or inconsistent tags and
-  suggests values from MusicBrainz or from file and folder names, and previews every rename one
-  naming convention (`Album Artist/Year - Album/01 - Title`) would make, next to Lidarr's
-  naming settings. Preview only: nothing in the library is changed yet.
+- **Tags & names** (Music > Artists): lists albums with missing or inconsistent tags, suggests
+  values from MusicBrainz or from file and folder names, and writes the ones you confirm.
+  Renames the library to one convention (`Album Artist/Year - Album/01 - Title`) after a
+  preview; playlists, ratings, play counts and the queue follow, and every batch can be undone.
+  Can set Lidarr's naming to match. A read-only library is only previewed.
 
 ## [0.1.5] - 2026-12-07
 

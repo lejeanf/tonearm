@@ -488,3 +488,6 @@ li.miss>.row:disabled{opacity:.45}
 .path small,.path .to{display:block}
 .list>li.path{margin:0;padding:8px 0}
 .tidy .val{flex:none;font-size:.75rem}
+.list>li.split{display:flex;gap:8px;align-items:center;justify-content:space-between}
+.split>span{min-width:0}
+.split>.btn{flex:none}

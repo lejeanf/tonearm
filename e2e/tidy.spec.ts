@@ -1,6 +1,8 @@
 /**
  * Tags & names on a real server and the fake MPD's demo library: albums with something to
- * fix are listed, and the rename dry run shows before and after without touching a file.
+ * fix are listed, the rename dry run shows before and after without touching a file, and a
+ * confirmed rename can be undone. The music files here are empty, so tag writing is covered
+ * by the server's tests.
  *
  * Online lookups are off (TONEARM_COVER_SOURCES=false). Needs TONEARM_BIN and
  * TONEARM_FAKE_MPD.
@@ -56,7 +58,31 @@ test("the dry run shows every rename and changes nothing", async ({ page }) => {
   await expect(page.getByText(/\d+ files to rename/)).toBeVisible();
   const first = page.locator("ul.names li", { hasText: FILE });
   await expect(first).toContainText(/→ Sample Quartet\/(\d{4} - )?Night Trains\/01 - Platform\.flac/);
-  await expect(page.getByText("nothing in your music files is changed")).toBeVisible();
+  await expect(page.getByText("Nothing is written until you confirm it")).toBeVisible();
   await axe(page);
   expect(target.musicFile(FILE)).toBe(true);
+});
+
+test("an album is renamed after a confirmation, and the change is undone", async ({ page }) => {
+  await open(page);
+  await page.getByRole("button", { name: "File names" }).click();
+  const album = page.locator("ul.names li.split", { hasText: "Night Trains" });
+  await album.getByRole("button", { name: "Rename" }).click();
+  const confirm = page.getByRole("dialog", { name: "Please confirm" });
+  await expect(confirm).toContainText("Night Trains");
+  await axe(page);
+  await confirm.getByRole("button", { name: "Cancel" }).click();
+  expect(target.musicFile(FILE)).toBe(true);
+
+  await album.getByRole("button", { name: "Rename" }).click();
+  await confirm.getByRole("button", { name: "Rename" }).click();
+  await expect.poll(() => target.musicFile(FILE)).toBe(false);
+
+  await page.getByRole("button", { name: "Changes" }).click();
+  const change = page.locator("ul.changes li", { hasText: "Night Trains" });
+  await change.getByRole("button", { name: "Undo" }).click();
+  await confirm.getByRole("button", { name: "Undo" }).click();
+  await expect.poll(() => target.musicFile(FILE)).toBe(true);
+  await expect(change).toContainText("undone");
+  await axe(page);
 });

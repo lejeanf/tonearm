@@ -266,19 +266,11 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
     };
     // One client for the cover finder and the tag lookups, so MusicBrainz is paced once.
     let http = crate::net::Fetcher::new(cfg.covers_connect_to);
-    let tidy = crate::tidy::Tidy::new(crate::tidy::Config {
-        mpd: cfg.mpd.clone(),
-        music_root: Some(cfg.music_root.clone()),
-        state_dir: cfg.state_dir.clone(),
-        http: http.clone(),
-        musicbrainz: cfg.cover_urls.musicbrainz.clone(),
-        online: cfg.cover_sources,
-    });
     let covers = crate::covers::Covers::start(crate::covers::CoversConfig {
         music_root: cfg.music_root.clone(),
         state_dir: cfg.state_dir.clone(),
         library,
-        http,
+        http: http.clone(),
         urls: cfg.cover_urls.clone(),
         online: cfg.cover_sources,
         secrets: cfg.secrets.clone(),
@@ -307,6 +299,15 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         library: cfg.library.clone(),
         music_root: cfg.music_root.clone(),
         poll: cfg.lidarr_poll,
+    });
+    let tidy = crate::tidy::Tidy::new(crate::tidy::Config {
+        mpd: cfg.mpd.clone(),
+        music_root: Some(cfg.music_root.clone()),
+        state_dir: cfg.state_dir.clone(),
+        http,
+        musicbrainz: cfg.cover_urls.musicbrainz.clone(),
+        online: cfg.cover_sources,
+        lidarr: Some(lidarr.clone()),
     });
     let state = AppState {
         room,

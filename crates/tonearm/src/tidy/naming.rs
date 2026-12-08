@@ -227,7 +227,11 @@ pub fn plan(groups: &[Group]) -> Plan {
             if from == to {
                 plan.ok += 1;
             } else {
-                plan.renames.push(Rename { from, to });
+                plan.renames.push(Rename {
+                    album: g.id.clone(),
+                    from,
+                    to,
+                });
             }
         }
     }
@@ -237,7 +241,7 @@ pub fn plan(groups: &[Group]) -> Plan {
 }
 
 /// The same convention in Lidarr's terms: (setting, its name in Lidarr, value).
-const LIDARR_NAMING: [(&str, &str, &str); 6] = [
+pub(crate) const LIDARR_NAMING: [(&str, &str, &str); 6] = [
     ("renameTracks", "Rename tracks", "true"),
     (
         "replaceIllegalCharacters",
@@ -262,6 +266,21 @@ const LIDARR_NAMING: [(&str, &str, &str); 6] = [
     ),
 ];
 
+/// The values [`LIDARR_NAMING`] stands for, in Lidarr's types.
+pub fn lidarr_values() -> Vec<(&'static str, Value)> {
+    LIDARR_NAMING
+        .iter()
+        .map(|(key, _, v)| {
+            let value = match v.parse::<u8>() {
+                Ok(n) => Value::from(n),
+                Err(_) if *v == "true" => Value::from(true),
+                Err(_) => Value::from(*v),
+            };
+            (*key, value)
+        })
+        .collect()
+}
+
 fn shown(v: Option<&Value>) -> String {
     match v {
         Some(Value::String(s)) => s.clone(),
@@ -278,12 +297,12 @@ pub fn lidarr_naming(read: Result<Option<(Value, Value)>, LidarrError>) -> Lidar
         Err(e) => {
             return LidarrNaming {
                 set_up: true,
-                settings: Vec::new(),
                 error: Some(e.problem().words()),
+                ..LidarrNaming::default()
             };
         }
     };
-    let mut settings: Vec<LidarrSetting> = LIDARR_NAMING
+    let settings: Vec<LidarrSetting> = LIDARR_NAMING
         .iter()
         .map(|(key, name, wanted)| LidarrSetting {
             name: (*name).to_owned(),
@@ -291,14 +310,11 @@ pub fn lidarr_naming(read: Result<Option<(Value, Value)>, LidarrError>) -> Lidar
             wanted: (*wanted).to_owned(),
         })
         .collect();
-    settings.push(LidarrSetting {
-        name: "Write audio tags".into(),
-        current: shown(tags.get("writeAudioTags")),
-        wanted: "no".into(),
-    });
     LidarrNaming {
         set_up: true,
+        matches: settings.iter().all(|s| s.current == s.wanted),
         settings,
+        write_tags: shown(tags.get("writeAudioTags")),
         error: None,
     }
 }
