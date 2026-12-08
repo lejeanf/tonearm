@@ -1,6 +1,6 @@
 //! Discover against a mock Lidarr and a mock ListenBrainz / image host on the loopback
 //! address: new releases and their filtering, adding library artists unmonitored with the
-//! exact body, the poster proxy's allowlist and size cap, and the suggestions (MusicBrainz
+//! exact body, the cover proxy's allowlist and size cap, and the suggestions (MusicBrainz
 //! links and ListenBrainz, merged with their reasons). The mock MusicBrainz answers on the
 //! same fake host as ListenBrainz and the image hosts; it also serves the projects of an
 //! artist, label search and a label's artists.
@@ -798,7 +798,6 @@ async fn projects_and_labels_come_from_musicbrainz_saying_what_the_user_has() ->
     );
     assert_eq!(r.get("/api/lidarr/projects/nope").await?.0, 422);
 
-    // One word typed for two: the label is still found, named first.
     let (status, l) = r.get("/api/lidarr/labels?q=sundaytapes").await?;
     assert_eq!(status, 200, "{l}");
     let names: Vec<&str> = l["labels"]
@@ -821,7 +820,6 @@ async fn projects_and_labels_come_from_musicbrainz_saying_what_the_user_has() ->
         .unwrap();
     assert!(search.contains("sunday%20tapes"), "{search}");
     assert_eq!(r.get("/api/lidarr/labels?q=x").await?.0, 422);
-    // The same words, typed apart or together, are answered from memory for an hour.
     let searches = |r: &Rig| {
         r.other
             .lock()
@@ -845,7 +843,6 @@ async fn projects_and_labels_come_from_musicbrainz_saying_what_the_user_has() ->
             {"id": ALIAS, "name": "Ann Alias", "note": "1 release", "in_library": false, "in_lidarr": false}
         ])
     );
-    // Asked once: the second time comes from the cache.
     let before = r.other.lock().unwrap().len();
     assert_eq!(r.get(&format!("/api/lidarr/label/{LABEL}")).await?.0, 200);
     assert_eq!(

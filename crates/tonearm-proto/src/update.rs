@@ -1,70 +1,53 @@
-//! The updater: what Settings, Updates shows, and SemVer precedence for both sides.
-//!
-//! The server lists the signed releases of `lejeanf/tonearm` (GitHub), downloads and checks the
-//! one the user picks, and hands it to the root installer helper, which checks it again,
-//! swaps the binary, restarts the service and rolls back if the new version is unhealthy.
-//! [`UpdateState`] is sent after `Welcome` and on every change.
+//! The server and the root installer helper both check a release before it is installed.
 
 use std::cmp::Ordering;
 
 use serde::{Deserialize, Serialize};
 
-/// Everything the Updates page shows.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct UpdateState {
-    /// The running version.
     pub current: String,
-    /// The version the installer helper keeps for a rollback, when there is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous: Option<String>,
-    /// Published releases, newest first (stable and pre-releases; the page filters).
+    /// Newest first, pre-releases included.
     #[serde(default)]
     pub releases: Vec<Release>,
-    /// Unix time (seconds) of the last successful check.
+    /// Unix seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checked_at: Option<u64>,
-    /// A check is running.
     #[serde(default)]
     pub checking: bool,
-    /// Why the last check failed (for the user).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    /// The root installer helper is set up on this machine (installs and rollbacks need it).
     #[serde(default)]
     pub helper: bool,
-    /// The install or rollback in progress, or the outcome of the last one.
+    /// Or the outcome of the last one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job: Option<Job>,
 }
 
-/// One published release.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Release {
-    /// SemVer without the `v`.
+    /// Without the `v`.
     pub version: String,
-    /// Publication date, `YYYY-MM-DD`.
+    /// `YYYY-MM-DD`.
     pub date: String,
     pub prerelease: bool,
-    /// The release notes (Markdown as written, shortened).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub notes: String,
-    /// The release has the binary, the checksums and both signatures.
+    /// Binary, checksums and both signatures are all present.
     pub installable: bool,
 }
 
-/// An install or a rollback.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Job {
     pub action: JobAction,
-    /// The version being installed (or rolled back to).
     pub version: String,
     pub stage: Stage,
-    /// Bytes downloaded and expected, while downloading.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub done: u64,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub total: u64,
-    /// Why it failed or was rolled back (for the user).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
 }
@@ -80,31 +63,28 @@ pub enum JobAction {
     Rollback,
 }
 
-/// Where an install stands. The first three run in the server, the rest in the helper.
+/// The first three run in the server, the rest in the helper.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Stage {
     Downloading,
     Verifying,
-    /// Handed to the installer helper, which has not started yet.
     Waiting,
     Installing,
     Restarting,
     HealthCheck,
     Done,
-    /// The new version was unhealthy: the previous one is back.
     RolledBack,
     Failed,
 }
 
 impl Stage {
-    /// The job is over (done, rolled back or failed).
     pub fn finished(self) -> bool {
         matches!(self, Self::Done | Self::RolledBack | Self::Failed)
     }
 }
 
-/// A SemVer version: `MAJOR.MINOR.PATCH[-PRE]` (build metadata is not used by releases).
+/// Build metadata is not supported.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Version<'a> {
     pub core: [u64; 3],
@@ -112,8 +92,7 @@ pub struct Version<'a> {
 }
 
 impl<'a> Version<'a> {
-    /// Parses `1.2.3` or `1.2.3-rc.1`, with or without a leading `v`. Strict: no leading zeros,
-    /// no empty pre-release identifiers, ASCII only.
+    /// A leading `v` is accepted; otherwise strict.
     pub fn parse(text: &'a str) -> Option<Self> {
         let text = text.strip_prefix('v').unwrap_or(text);
         if text.len() > 64 {
@@ -148,8 +127,6 @@ impl<'a> Version<'a> {
         Some(Self { core: out, pre })
     }
 
-    /// SemVer precedence: a pre-release is older than its release; identifiers compare
-    /// numerically when both are numbers, else as text, and numbers are older than text.
     pub fn precedence(&self, other: &Self) -> Ordering {
         self.core
             .cmp(&other.core)
@@ -183,7 +160,7 @@ impl<'a> Version<'a> {
     }
 }
 
-/// `a` compared with `b` by SemVer precedence; `None` when either is not a version.
+/// `None` when either is not a version.
 pub fn compare(a: &str, b: &str) -> Option<Ordering> {
     Some(Version::parse(a)?.precedence(&Version::parse(b)?))
 }

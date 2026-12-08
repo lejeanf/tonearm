@@ -1,12 +1,5 @@
-//! CSP hashes of the inline `<script>` and `<style>` elements of an HTML page.
-//!
-//! The policy has no `'unsafe-inline'`, so every inline element the page needs (trunk's module
-//! loader, the skeleton's `<style>`) is allowed by the `sha256-…` of its exact text. `build.rs`
-//! includes this file (`#[path]`) to compute them at build time; the server crate compiles it
-//! too, so the same code is unit-tested and available to the tests.
-//!
-//! The scanner only has to understand the HTML that trunk and the skeleton produce, but it
-//! must not be fooled by quoted `>` in attributes, upper-case tags or commented-out elements.
+//! CSP hashes of inline `<script>` / `<style>` elements (the policy has no `'unsafe-inline'`).
+//! Also compiled into `build.rs` via `#[path]`.
 
 use base64::Engine as _;
 use sha2::{Digest, Sha256};
@@ -18,7 +11,6 @@ pub struct InlineHashes {
     pub styles: Vec<String>,
 }
 
-/// `sha256-<base64 of the SHA-256 of the exact text>`.
 pub fn csp_hash(text: &str) -> String {
     let digest = Sha256::digest(text.as_bytes());
     format!(
@@ -27,8 +19,7 @@ pub fn csp_hash(text: &str) -> String {
     )
 }
 
-/// Hashes of every inline `<script>` / `<style>` with a non-empty body, in document order,
-/// without duplicates. `<script src=…>` and anything inside an HTML comment is skipped.
+/// `<script src=…>` and anything inside an HTML comment is skipped.
 pub fn inline_hashes(html: &str) -> InlineHashes {
     let mut out = InlineHashes::default();
     let lower = html.to_ascii_lowercase();
@@ -138,7 +129,6 @@ window.wasmBindings = bindings;
 
     #[test]
     fn known_vector() {
-        // echo -n "" | sha256 is e3b0…; "abc" is a well-known vector.
         assert_eq!(
             csp_hash("abc"),
             "sha256-ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0="

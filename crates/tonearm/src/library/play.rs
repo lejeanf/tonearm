@@ -87,7 +87,6 @@ pub fn plan_play(
     Ok(lines)
 }
 
-/// Add to the end of the queue.
 pub fn plan_append(index: &Index, item: &LibItem) -> Result<Vec<String>, String> {
     uris(index, item)?
         .iter()

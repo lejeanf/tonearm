@@ -163,7 +163,6 @@ async fn the_index_is_served_by_hash_and_announced_on_the_websocket() -> TestRes
     assert_eq!((status.albums, status.tracks), (3, 13));
     assert_eq!(status.artists, 3);
 
-    // The WebSocket names the same hash after the greeting.
     let mut ws = connect(&rig.web).await?;
     let mut seen = None;
     for _ in 0..10 {
@@ -196,17 +195,14 @@ async fn the_index_is_served_by_hash_and_announced_on_the_websocket() -> TestRes
     assert_eq!(first.year, Some(2001));
     assert_eq!(first.format, "FLAC \u{b7} 44.1 kHz \u{b7} 16-bit");
 
-    // A stale hash is not served (and not cached).
     let r = http_get(rig.web.addr, "/api/library/index/0123456789abcdef").await?;
     assert_eq!(r.status, 404);
     assert_eq!(r.header("cache-control").as_deref(), Some("no-store"));
-    // Without gzip the JSON comes plain.
     let r = http_get(rig.web.addr, &format!("/api/library/index/{}", index.hash)).await?;
     assert_eq!(r.status, 200);
     assert!(r.header("content-encoding").is_none());
     assert_eq!(serde_json::from_slice::<LibraryIndex>(&r.body)?, index);
 
-    // An album's tracks, in disc order, with their own artists on a compilation.
     let r = http_get(
         rig.web.addr,
         &format!("/api/library/album/{}?v={}", mix.id, index.hash),
@@ -237,7 +233,6 @@ async fn the_index_is_served_by_hash_and_announced_on_the_websocket() -> TestRes
         404
     );
 
-    // Track search, folded.
     let r = http_get(rig.web.addr, "/api/library/search?q=MIDNIGHT%20exp").await?;
     let hits: TrackHits = serde_json::from_slice(&r.body)?;
     assert_eq!(hits.hits.len(), 1);
@@ -266,7 +261,6 @@ async fn covers_are_found_flagged_and_served_as_thumbnails() -> TestResult {
     let mix = by("Station Mix").ok_or("album")?;
     assert_eq!(mix.cover, CoverFlag::LowRes, "an embedded 300 px picture");
 
-    // The cover finder's view of it.
     let info = rig.library.cover(mix.id).ok_or("no cover info")?;
     assert_eq!((info.width, info.height), (300, 300));
 
@@ -283,7 +277,6 @@ async fn covers_are_found_flagged_and_served_as_thumbnails() -> TestResult {
             .contains("immutable")
     );
     assert_eq!(&r.body[..2], &[0xFF, 0xD8]);
-    // Another album's version, an odd size or a missing album: 404.
     for path in [
         format!("/api/cover/{}/{THUMB_SMALL}/{}", mix.id, first.cover_v),
         format!("/api/cover/{}/17/{}", first.id, first.cover_v),
@@ -346,7 +339,6 @@ async fn play_queue_and_play_next_use_only_indexed_paths() -> TestResult {
     assert_eq!(q[7], first.tracks[4].uri);
     assert_eq!(q[8], night.tracks[3].uri);
 
-    // Append one track at the end.
     let err = send(
         &mut ws,
         3,
@@ -361,7 +353,6 @@ async fn play_queue_and_play_next_use_only_indexed_paths() -> TestResult {
     assert_eq!(err, None);
     wait_queue(&rig.mpd, |q| q.len() == 11).await?;
 
-    // Shuffling an artist keeps every track.
     let err = send(
         &mut ws,
         4,
@@ -375,7 +366,6 @@ async fn play_queue_and_play_next_use_only_indexed_paths() -> TestResult {
     assert_eq!(err, None);
     wait_queue(&rig.mpd, |q| q.len() == 5).await?;
 
-    // Paths outside the index never reach MPD.
     let before = rig.mpd.commands_seen().len();
     let err = send(
         &mut ws,
@@ -395,7 +385,6 @@ async fn play_queue_and_play_next_use_only_indexed_paths() -> TestResult {
             .any(|c| c.contains("passwd"))
     );
 
-    // "Next" with nothing playing appends.
     send(&mut ws, 6, Command::QueueClear).await?;
     wait_queue(&rig.mpd, <[String]>::is_empty).await?;
     let err = send(
@@ -436,7 +425,6 @@ async fn a_database_change_rebuilds_and_a_rescan_asks_mpd() -> TestResult {
         .wait("rebuilt", |s| s.hash != first.hash && s.albums == 4)
         .await?;
     assert_eq!(second.artists, 4);
-    // The old hash is gone, the new one is served.
     assert_eq!(
         http_get(rig.web.addr, &format!("/api/library/index/{}", first.hash))
             .await?
@@ -478,7 +466,6 @@ async fn a_restart_starts_from_the_snapshot_without_reading_mpd_again() -> TestR
     };
     let before = finds(&mpd);
     let rig = Rig::start(mpd.clone(), dir).await?;
-    // Served before MPD is even asked, and still current after.
     let s = rig.wait("snapshot", |s| s.hash == hash).await?;
     assert_eq!(s.covers.unchecked, 0, "the covers came back too");
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -489,7 +476,6 @@ async fn a_restart_starts_from_the_snapshot_without_reading_mpd_again() -> TestR
 
 #[tokio::test]
 async fn a_scale_library_builds_within_budget() -> TestResult {
-    // The budget library: 3,000 albums and 40,000 tracks, read from the fake over the socket.
     let rig = Rig::start(
         FakeMpd::new(generated_library(3000, 40_000)),
         temp_dir("scale")?,
@@ -505,7 +491,6 @@ async fn a_scale_library_builds_within_budget() -> TestResult {
     };
     assert!(s.build_ms < budget, "build took {} ms", s.build_ms);
     let copy = rig.library.browser_copy();
-    // The browser copy stays small enough for one quick download (gzip).
     assert!(
         copy.gzip.len() < 250_000,
         "browser copy is {} bytes",

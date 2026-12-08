@@ -1,11 +1,9 @@
-//! The rule logic, free of I/O: when a trigger fires, and whether a rule's conditions let it
-//! run. Times are local wall-clock minutes; instants are monotonic.
+//! Rule logic, free of I/O. Times are local wall-clock minutes; instants are monotonic.
 
 use std::time::{Duration, Instant};
 
 use tonearm_proto::automation::{Check, Condition, Days, parse_hhmm};
 
-/// A local wall-clock moment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Local {
     /// Days since 1970-01-01 in the local calendar (only compared for equality).
@@ -16,7 +14,6 @@ pub struct Local {
     pub minute: u16,
 }
 
-/// What the conditions are checked against.
 #[derive(Debug, Clone, Copy)]
 pub struct Ctx {
     pub now: Local,
@@ -99,7 +96,6 @@ pub fn check(c: &Condition, ctx: &Ctx) -> Result<(), String> {
     }
 }
 
-/// Every condition, in order, with its outcome (the dry run shows them all).
 pub fn check_all(conditions: &[Condition], ctx: &Ctx) -> Vec<Check> {
     conditions
         .iter()
@@ -114,7 +110,6 @@ pub fn check_all(conditions: &[Condition], ctx: &Ctx) -> Vec<Check> {
         .collect()
 }
 
-/// The first failing condition's reason, if any.
 pub fn first_failure(conditions: &[Condition], ctx: &Ctx) -> Option<String> {
     conditions.iter().find_map(|c| check(c, ctx).err())
 }
@@ -342,13 +337,11 @@ mod tests {
     fn power_above_fires_after_the_hold_time_once_until_rearmed() {
         let t0 = Instant::now();
         let mut w = PowerWatch::new(true, 300, Duration::from_secs(3), Duration::from_secs(30));
-        // Idle long enough to arm.
         assert!(!w.feed(Some(2.0), t0));
         assert!(!w.feed(Some(2.0), secs(t0, 30)));
         // A short spike does not count.
         assert!(!w.feed(Some(1400.0), secs(t0, 32)));
         assert!(!w.feed(Some(3.0), secs(t0, 33)));
-        // A brew: fires once the hold time has passed.
         assert!(!w.feed(Some(1400.0), secs(t0, 40)));
         assert!(!w.feed(Some(1380.0), secs(t0, 42)));
         assert!(w.feed(Some(1390.0), secs(t0, 43)));

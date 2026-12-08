@@ -227,14 +227,11 @@ async fn photos_are_found_served_remembered_and_switched_off() -> TestResult {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
 
-    // Lidarr holds the artist: its poster.
     let quartet = artist(&i, "Sample Quartet");
     assert_eq!(quartet.fallback, None);
-    // No match: the artist's newest album with a picture stands in.
     let band = artist(&i, "The Example Band");
     assert_eq!(band.photo, "");
     assert_eq!(band.fallback, Some(album_id(&i, "First Light")));
-    // A compilation artist is never looked up, and still gets a cover.
     let various = artist(&i, "Various Artists");
     assert_eq!(various.photo, "");
     assert_eq!(various.fallback, Some(album_id(&i, "Station Mix")));
@@ -242,7 +239,6 @@ async fn photos_are_found_served_remembered_and_switched_off() -> TestResult {
     assert_eq!(asked.len(), 2, "{asked:?}");
     assert!(asked.iter().all(|p| !p.contains("Various")), "{asked:?}");
 
-    // The thumbnails: square JPEGs, immutable, same origin.
     for size in [THUMB_SMALL, THUMB_LARGE] {
         let r = http_get(
             rig.web.addr,
@@ -273,7 +269,6 @@ async fn photos_are_found_served_remembered_and_switched_off() -> TestResult {
         assert_eq!(http_get(rig.web.addr, &path).await?.status, 404, "{path}");
     }
 
-    // Misses are remembered: a rebuild with a new artist asks only about the new one.
     let mut songs = demo_library();
     songs.push(
         FakeSong::new(
@@ -300,7 +295,6 @@ async fn photos_are_found_served_remembered_and_switched_off() -> TestResult {
     assert_eq!(asked.len(), 3, "{asked:?}");
     assert!(asked[2].contains("Brand"), "{asked:?}");
 
-    // Off: the photos leave the index and the endpoint, and nothing is asked any more.
     rig.settings.set(setting::ARTIST_PHOTOS, "off")?;
     let i = rig.index_where("photos off", |i| !photo_of(i)).await?;
     assert_eq!(
@@ -325,7 +319,6 @@ async fn photos_are_found_served_remembered_and_switched_off() -> TestResult {
     tokio::time::sleep(Duration::from_millis(400)).await;
     assert_eq!(searches(&seen).len(), before, "nothing asked while off");
 
-    // On again: the cached photo is back at once, only the artist never looked at is asked.
     rig.settings.set(setting::ARTIST_PHOTOS, "on")?;
     rig.index_where("photos on", |i| photo_of(i)).await?;
     let t0 = Instant::now();
@@ -383,8 +376,6 @@ async fn namesakes_nothing_tells_apart_are_offered_and_the_users_pick_is_kept() 
         );
         tokio::time::sleep(Duration::from_millis(25)).await;
     };
-    // Both namesakes, in Lidarr's order with its description, each with its thumbnail served;
-    // the index keeps the album.
     assert_eq!(twin.choices.len(), 2);
     assert_eq!(twin.choices[0].label, "60s band");
     for c in &twin.choices {
@@ -420,7 +411,6 @@ async fn namesakes_nothing_tells_apart_are_offered_and_the_users_pick_is_kept() 
     };
     let before = jpegs();
 
-    // The user picks the second: it becomes the photo and the row leaves Needs you.
     let mut ws = connect(&rig.web).await?;
     let v = twin.choices[1].v.clone();
     let err = send(
@@ -438,9 +428,7 @@ async fn namesakes_nothing_tells_apart_are_offered_and_the_users_pick_is_kept() 
         .await?;
     assert_eq!(artist(&i, "Twin").photo, v);
     assert!(!pictures().await?.artists.iter().any(|a| a.name == "Twin"));
-    // The namesake not chosen leaves the disk (both sizes); the chosen one stays.
     assert_eq!(jpegs(), before - 2);
-    // A version that was never offered is refused.
     let err = send(
         &mut ws,
         2,
@@ -470,7 +458,6 @@ async fn the_user_can_pick_the_album_cover_or_ask_for_a_photo_again() -> TestRes
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
 
-    // The album cover instead: the photo is gone from the index, and stays gone.
     let err = send(
         &mut ws,
         1,
@@ -485,7 +472,6 @@ async fn the_user_can_pick_the_album_cover_or_ask_for_a_photo_again() -> TestRes
         artist(i, "Sample Quartet").photo.is_empty()
     })
     .await?;
-    // An artist that does not exist is refused.
     let err = send(
         &mut ws,
         2,
@@ -497,7 +483,6 @@ async fn the_user_can_pick_the_album_cover_or_ask_for_a_photo_again() -> TestRes
     .await?;
     assert!(err.is_some());
 
-    // Ask again: it looks (again) and the photo comes back at once.
     let before = searches(&seen).len();
     let err = send(
         &mut ws,
@@ -515,7 +500,6 @@ async fn the_user_can_pick_the_album_cover_or_ask_for_a_photo_again() -> TestRes
     .await?;
     assert_eq!(searches(&seen).len(), before + 1);
 
-    // With photos switched off, asking is refused.
     rig.settings.set(setting::ARTIST_PHOTOS, "off")?;
     let err = send(
         &mut ws,

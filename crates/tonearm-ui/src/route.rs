@@ -1,6 +1,4 @@
-//! Hash routing. A hash signal instead of `leptos_router`: the routes are few and flat,
-//! and hash URLs work without the server having to fall back to `index.html`.
-//! Ids in the Music routes are plain numbers (library ids; sample data until M2).
+//! Hash routing, not `leptos_router`: hash URLs need no server fallback to `index.html`.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
@@ -28,7 +26,6 @@ impl Tab {
         }
     }
 
-    /// Id of the `<symbol>` in the `index.html` sprite.
     pub fn icon(self) -> &'static str {
         match self {
             Tab::Radios => "#i-radio",
@@ -38,7 +35,6 @@ impl Tab {
     }
 }
 
-/// The Advanced pages under Settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
     Playback,
@@ -105,7 +101,7 @@ impl Section {
         }
     }
 
-    /// Sprite symbol (without the `#i-` prefix).
+    /// Sprite symbol without the `#i-` prefix.
     pub fn icon(self) -> &'static str {
         match self {
             Section::Playback => "play",
@@ -140,12 +136,13 @@ pub enum Route {
     Playlists,
     Playlist(u32),
     Requests,
-    /// Choose albums to request from the artist with this MusicBrainz id.
+    /// MusicBrainz artist id.
     RequestArtist(&'static str),
     /// The artists of the record label with this MusicBrainz id, to request from.
     RequestLabel(&'static str),
     Covers,
     Tidy,
+    Duplicates,
     Settings,
     Section(Section),
     Device(u32),
@@ -153,8 +150,6 @@ pub enum Route {
 }
 
 impl Route {
-    /// Unknown or malformed hashes fall back to the nearest sensible page (the first tab
-    /// for gibberish, the section list for a bad id).
     pub fn from_hash(hash: &str) -> Route {
         let path = hash.trim_start_matches('#').trim_start_matches('/');
         let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
@@ -182,6 +177,7 @@ impl Route {
             }
             ["music", "covers"] => Route::Covers,
             ["music", "tags"] => Route::Tidy,
+            ["music", "duplicates"] => Route::Duplicates,
             ["settings"] => Route::Settings,
             ["settings", "devices", n] => id(n).map_or(Route::Settings, Route::Device),
             ["settings", "automations", n] => id(n).map_or(Route::Settings, Route::Automation),
@@ -209,6 +205,7 @@ impl Route {
             Route::RequestLabel(n) => format!("#/music/requests/label/{n}"),
             Route::Covers => "#/music/covers".into(),
             Route::Tidy => "#/music/tags".into(),
+            Route::Duplicates => "#/music/duplicates".into(),
             Route::Settings => "#/settings".into(),
             Route::Section(s) => format!("#/settings/{}", s.slug()),
             Route::Device(n) => format!("#/settings/devices/{n}"),
@@ -226,12 +223,14 @@ impl Route {
         }
     }
 
-    /// Where Back goes when there is no in-app history (a deep link or a reload).
     pub fn parent(self) -> Option<Route> {
         match self {
-            Route::Artist(_) | Route::Album(_) | Route::Covers | Route::Tidy | Route::Queue => {
-                Some(Route::Artists)
-            }
+            Route::Artist(_)
+            | Route::Album(_)
+            | Route::Covers
+            | Route::Tidy
+            | Route::Duplicates
+            | Route::Queue => Some(Route::Artists),
             Route::Playlist(_) => Some(Route::Playlists),
             Route::RequestArtist(_) | Route::RequestLabel(_) => Some(Route::Requests),
             Route::Section(_) => Some(Route::Settings),
@@ -241,7 +240,6 @@ impl Route {
         }
     }
 
-    /// Fixed titles; pages named after data (artist, album, playlist) are titled by the app.
     pub fn label(self) -> &'static str {
         match self {
             Route::Radios | Route::RadiosDiscover => "Radios",
@@ -253,6 +251,7 @@ impl Route {
             Route::Queue => "Queue",
             Route::Covers => "Covers",
             Route::Tidy => "Tags & names",
+            Route::Duplicates => "Duplicates",
             Route::RequestArtist(_) => "Choose albums",
             Route::RequestLabel(_) => "Label",
             Route::Settings => "Settings",
@@ -262,10 +261,13 @@ impl Route {
         }
     }
 
-    /// Name of the page Back leads to, for the button text.
     pub fn parent_label(self) -> &'static str {
         match self {
-            Route::Artist(_) | Route::Album(_) | Route::Covers | Route::Tidy => "Artists",
+            Route::Artist(_)
+            | Route::Album(_)
+            | Route::Covers
+            | Route::Tidy
+            | Route::Duplicates => "Artists",
             Route::Queue => "Music",
             Route::RequestArtist(_) | Route::RequestLabel(_) => "Requests",
             Route::Playlist(_) => "Playlists",
@@ -277,8 +279,7 @@ impl Route {
     }
 }
 
-/// A MusicBrainz id kept for the life of the page, so a route can stay `Copy`. A page holds as
-/// many as the artists it has opened.
+/// Leaked for the life of the page so that `Route` can stay `Copy`.
 pub fn intern(s: &str) -> &'static str {
     use std::cell::RefCell;
     use std::collections::HashSet;
@@ -315,6 +316,7 @@ mod tests {
             Route::RequestLabel(MBID),
             Route::Covers,
             Route::Tidy,
+            Route::Duplicates,
             Route::Settings,
             Route::Device(4),
             Route::Automation(9),

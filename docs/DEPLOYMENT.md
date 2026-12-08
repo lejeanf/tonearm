@@ -466,9 +466,8 @@ in the checkout:
 6. Check: `pct config <CTID>` shows the `mp0`, the `lxc.idmap` lines and the sound lines;
    `pct exec <CTID> -- systemctl status mpd tonearm --no-pager`; the interface shows no
    "Reconnecting to player" strip.
-7. MPD builds its database the first time it starts. After that the interface does not scan
-   the library (M2), so use any MPD client (`mpc update`) when you add music: `auto_update`
-   is off by design. To keep the old play counts and ratings, copy the old sticker file
+7. MPD builds its database the first time it starts. `auto_update` is off by design: after
+   adding music, use **Rescan** in Tonearm (or `mpc update`). To keep the old play counts and ratings, copy the old sticker file
    (play counts and ratings) to `/var/lib/mpd/sticker.sql` **while MPD is stopped**
    (`systemctl stop mpd`; `chown mpd:audio`), then start MPD again.
 8. To undo: `pct stop <CTID>`, delete the `mp0`, `hookscript` and `lxc.*` lines that step 2

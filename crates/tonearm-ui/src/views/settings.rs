@@ -1,8 +1,3 @@
-//! Settings tab: the simple room-audio view first (live: it follows the room and sends its
-//! commands), then the Advanced pages. The room card, Advanced > cuemix-web and Advanced >
-//! Requests (Lidarr) are connected to the server; every other form is still a preview: the
-//! controls work locally and nothing is saved until the settings API exists.
-
 use leptos::prelude::*;
 use tonearm_proto::{Command, RoomChannel, setting};
 
@@ -22,7 +17,6 @@ fn summary(s: Section, conn: Conn) -> String {
 }
 
 fn static_summary(s: Section) -> &'static str {
-    // Only what is true on a real install: the sample sections say nothing here.
     match s {
         Section::Radios => "myMPD import",
         _ => "",
@@ -98,9 +92,6 @@ pub fn Settings() -> impl IntoView {
     }
 }
 
-/// One cuemix-style card: knob, value, name and an outlined On/Off button. It shows the room's
-/// real level and state; moving the knob or pressing the button sends the command and the
-/// card then follows what the room reports.
 #[component]
 fn Level(name: &'static str, icon: &'static str, channel: RoomChannel) -> impl IntoView {
     let conn = expect_context::<Conn>();
@@ -112,7 +103,7 @@ fn Level(name: &'static str, icon: &'static str, channel: RoomChannel) -> impl I
     });
     let connected = Memo::new(move |_| conn.room.with(|r| r.connected));
     let value = RwSignal::new(room::shown_db(&level.get_untracked()));
-    // While the user is turning the knob the room's older echoes must not pull it back.
+    // The room's older echoes must not pull the knob back while it is turned.
     let held = RwSignal::new(false);
     let grip = StoredValue::new(0u32);
     Effect::new(move |_| {
@@ -181,7 +172,6 @@ pub fn Group(title: &'static str, children: Children) -> impl IntoView {
     }
 }
 
-/// The page behind an Advanced row.
 #[component]
 pub fn SectionPage(section: Section) -> impl IntoView {
     match section {
@@ -288,12 +278,11 @@ fn url_check(v: &str) -> Option<&'static str> {
     tonearm_proto::validate::cuemix_url(v).err()
 }
 
-/// Advanced > cuemix-web: where the room is, and whether it answers.
 #[component]
 fn RoomAudio() -> impl IntoView {
     let conn = expect_context::<Conn>();
     let address = RwSignal::new(String::new());
-    // The address in force follows the server (another device may change it).
+    // Another device may change the address.
     Effect::new(move |_| {
         let v = conn
             .settings
@@ -471,7 +460,7 @@ fn Security() -> impl IntoView {
     }
 }
 
-/// The M0 server card; the e2e harness relies on these element ids.
+/// The e2e harness relies on these element ids.
 #[component]
 fn About() -> impl IntoView {
     let conn = expect_context::<Conn>();
@@ -529,7 +518,6 @@ fn About() -> impl IntoView {
     }
 }
 
-/// Arr-style folder browser: type or paste a path, or walk the tree; then confirm.
 #[component]
 fn RootSheet(open: RwSignal<bool>) -> impl IntoView {
     let st = store();

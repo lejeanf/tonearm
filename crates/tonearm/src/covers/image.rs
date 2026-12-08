@@ -1,15 +1,6 @@
-//! Pictures: every image the cover finder handles (a source's candidate, a pasted address, an
-//! upload) is decoded here and re-encoded as a JPEG made by Tonearm. Nothing a remote server or
-//! a browser sent is ever written as it came.
-//!
-//! The checks run in this order, the cheap ones first:
-//! 1. the byte size ([`MAX_INPUT_BYTES`]), before anything is parsed;
-//! 2. the format by magic bytes: JPEG, PNG or WebP, nothing else (no SVG, no GIF, no HEIC);
-//! 3. the dimensions read from the header, before decoding: at most [`MAX_PIXELS`] and
-//!    [`MAX_SIDE_IN`] on a side (decompression bombs);
-//! 4. the decode itself, under the decoder's own allocation limit;
-//! 5. the result: oriented as the camera said, cropped if asked, scaled down to at most
-//!    [`MAX_SIDE_OUT`], and encoded as a baseline JPEG under [`MAX_COVER_BYTES`].
+//! Every cover picture (candidate, pasted address, upload) is decoded here and re-encoded:
+//! nothing a remote server or a browser sent is written as it came (docs/ARCHITECTURE.md,
+//! "Cover finder").
 
 use std::io::Cursor;
 
@@ -19,21 +10,14 @@ use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 
 use crate::net::Kind;
 
-/// Largest image accepted, uploaded or fetched (PLAN §8: 15 MB).
 pub const MAX_INPUT_BYTES: usize = 15 * 1024 * 1024;
-/// Largest image accepted, in pixels (PLAN §8: 50 megapixels).
 pub const MAX_PIXELS: u64 = 50_000_000;
-/// Longest side accepted.
 pub const MAX_SIDE_IN: u32 = 20_000;
-/// The decoder may allocate at most this much.
 const MAX_ALLOC: u64 = 320 * 1024 * 1024;
 /// Longest side of a written cover; bigger images are scaled down.
 pub const MAX_SIDE_OUT: u32 = 1500;
-/// Largest `cover.jpg` written.
 pub const MAX_COVER_BYTES: usize = 4 * 1024 * 1024;
-/// Longest side of a review thumbnail.
 pub const THUMB_SIDE: u32 = 300;
-/// The formats accepted.
 pub const KINDS: &[Kind] = &[Kind::Jpeg, Kind::Png, Kind::Webp];
 
 /// A square crop: `zoom` 1 keeps the whole short side; `x` and `y` (0 to 1) place the square
@@ -69,10 +53,8 @@ impl Crop {
     }
 }
 
-/// A cover made by Tonearm.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Made {
-    /// The JPEG to write as `cover.jpg`.
     pub cover: Vec<u8>,
     pub width: u32,
     pub height: u32,
@@ -161,7 +143,8 @@ fn format_of(bytes: &[u8]) -> Result<ImageFormat, String> {
     }
 }
 
-/// Steps 1 to 4 of the module text; the picture is turned as its EXIF orientation says.
+/// Size, format and header dimensions are checked before decoding (decompression bombs);
+/// the picture is then turned as its EXIF orientation says.
 pub fn decode(bytes: &[u8]) -> Result<DynamicImage, String> {
     if bytes.len() > MAX_INPUT_BYTES {
         return Err(format!(
@@ -291,7 +274,6 @@ mod tests {
         ] {
             assert!(make(bad, None).is_err(), "{bad:?}");
         }
-        // A JPEG start followed by garbage is damaged, not accepted.
         assert!(make(b"\xff\xd8\xff\xe0garbage", None).is_err());
     }
 
@@ -345,7 +327,6 @@ mod tests {
         assert_eq!(c(1.0, 0.5, 1.0).rect(400, 200), (200, 0, 200));
         assert_eq!(c(0.5, 0.5, 2.0).rect(400, 200), (150, 50, 100));
         assert_eq!(c(1.0, 1.0, 2.0).rect(400, 200), (300, 100, 100));
-        // Out-of-range values are clamped; NaN is refused.
         assert_eq!(c(-3.0, 9.0, 100.0).rect(400, 200), (0, 175, 25));
         assert!(Crop::new(f32::NAN, 0.0, 1.0).is_none());
         let made = make(&sample(400, 200, ImageFormat::Png), Some(c(0.5, 0.5, 2.0))).unwrap();

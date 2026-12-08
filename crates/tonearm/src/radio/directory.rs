@@ -1,13 +1,5 @@
-//! The station directory: radio-browser.info searched by name, genre, country and language.
-//!
-//! Only what the user typed goes out (the search text and the chosen filters). Nothing about
-//! what is played is ever sent. The requests go through the guarded client in
-//! [`crate::net::fetch`], with a size cap and a time limit each.
-//!
-//! radio-browser runs on several servers. Their list comes from
-//! `all.api.radio-browser.info/json/servers` (the same list its DNS records give), is kept for
-//! a day, and every request is tried on up to [`ATTEMPTS`] of them, starting at a random one.
-//! Answers are cached in memory: searches for [`SEARCH_TTL`], the filter lists for a day.
+//! The radio-browser.info station directory. Only the search text and filters go out.
+//! See docs/ARCHITECTURE.md, "Station directory".
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -24,7 +16,6 @@ use super::ssrf;
 use crate::net::fetch::encode;
 use crate::net::{Fetcher, Request};
 
-/// Where the list of radio-browser servers is published.
 const SERVERS_URL: &str = "https://all.api.radio-browser.info/json/servers";
 /// Used when that list cannot be fetched.
 const FALLBACK_SERVERS: [&str; 3] = [
@@ -35,23 +26,18 @@ const FALLBACK_SERVERS: [&str; 3] = [
 /// A discovered server must be one of radio-browser's.
 const SERVER_SUFFIX: &str = "radio-browser.info";
 
-/// How long a search answer is reused.
 pub const SEARCH_TTL: Duration = Duration::from_secs(10 * 60);
 /// How long the server list and the filter lists are reused.
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long the fallback servers stand in for a list that could not be fetched.
 const FALLBACK_TTL: Duration = Duration::from_secs(10 * 60);
-/// Searches kept in memory.
 const MAX_CACHED: usize = 256;
-/// Servers tried for one request.
 pub const ATTEMPTS: usize = 3;
 /// Each attempt: connecting, the request and the whole body.
 const TIMEOUT: Duration = Duration::from_secs(8);
 /// Largest answer read (50 stations are about 50 KB; the lists are cut by `limit`).
 const MAX_BYTES: usize = 2 * 1024 * 1024;
-/// Requests running at once.
 const PARALLEL: usize = 4;
-/// Pasted addresses opened at once.
 const PROBES: usize = 2;
 
 pub const DEFAULT_LIMIT: usize = 30;
@@ -65,8 +51,6 @@ const MAX_NAME: usize = 100;
 const MAX_TAGS: usize = 10;
 const MAX_BITRATE: u64 = 10_000;
 
-// ------------------------------------------------------------------- the query ---
-
 /// What a search asks for. Every field is optional; with none, the most listened stations.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SearchQuery {
@@ -78,7 +62,6 @@ pub struct SearchQuery {
     pub limit: usize,
 }
 
-/// `s` without control characters, trimmed and cut to `max` characters.
 pub(super) fn clean(s: &str, max: usize) -> String {
     s.chars()
         .filter(|c| !c.is_control())
@@ -90,7 +73,6 @@ pub(super) fn clean(s: &str, max: usize) -> String {
 }
 
 impl SearchQuery {
-    /// Trimmed, free of control characters, cut to length, with the limit in range.
     pub fn cleaned(&self) -> Self {
         let limit = match self.limit {
             0 => DEFAULT_LIMIT,
@@ -116,7 +98,6 @@ impl SearchQuery {
         )
     }
 
-    /// The request path and query on a radio-browser server.
     fn path(&self) -> String {
         let mut p = format!(
             "/json/stations/search?hidebroken=true&order=clickcount&reverse=true&limit={}",
@@ -151,9 +132,6 @@ impl SearchQuery {
     }
 }
 
-// ------------------------------------------------------------------- the cache ---
-
-/// A small in-memory cache whose entries expire.
 pub struct TtlCache<V> {
     ttl: Duration,
     max: usize,
@@ -197,8 +175,6 @@ impl<V: Clone> TtlCache<V> {
         self.map.is_empty()
     }
 }
-
-// ------------------------------------------------------------------- the answers ---
 
 fn text_of(v: &Value, key: &str, max: usize) -> String {
     let raw = v.get(key).and_then(Value::as_str).unwrap_or_default();
@@ -365,9 +341,6 @@ pub fn parse_servers(body: &[u8]) -> Vec<String> {
     out
 }
 
-// ------------------------------------------------------------------- failover ---
-
-/// Calls `call` on each address in turn (at most `attempts`) until one answers.
 pub async fn first_ok<T, F, Fut>(
     bases: &[String],
     attempts: usize,
@@ -390,7 +363,6 @@ where
     Err(last)
 }
 
-/// `list` starting at element `start % len`, wrapping around.
 fn rotated(list: &[String], start: usize) -> Vec<String> {
     if list.is_empty() {
         return Vec::new();
@@ -405,13 +377,10 @@ fn random_index() -> usize {
     u32::from_le_bytes(b) as usize
 }
 
-// ------------------------------------------------------------------- the directory ---
-
-/// How to reach the directory.
 #[derive(Debug, Clone, Default)]
 pub struct DirectoryConfig {
     /// Fixed server addresses (`https://host`): a private mirror from `[radio] directory_url`
-    /// or a test's. Empty: radio-browser's own servers, found as described above.
+    /// or a test's. Empty: radio-browser's own published servers.
     pub servers: Vec<String>,
     /// The servers were chosen by the administrator, so the local-network rule is skipped for
     /// them (and for them alone).
@@ -455,12 +424,10 @@ impl Directory {
         &self.http
     }
 
-    /// A place in the queue of pasted addresses being opened ([`super::resolve`]).
     pub(super) async fn probe_slot(&self) -> Option<tokio::sync::SemaphorePermit<'_>> {
         self.probes.acquire().await.ok()
     }
 
-    /// The servers to try, the first one at random.
     async fn servers(&self) -> Vec<String> {
         if !self.fixed.is_empty() {
             return rotated(&self.fixed, random_index());
@@ -482,7 +449,6 @@ impl Directory {
         rotated(&list, random_index())
     }
 
-    /// The published server list; empty when it cannot be fetched.
     async fn discover(&self) -> Vec<String> {
         let req = Request {
             redirects: 2,
@@ -497,7 +463,6 @@ impl Directory {
         }
     }
 
-    /// `path` on the first server that answers with something `parse` accepts.
     async fn call<T>(
         &self,
         path: &str,
@@ -531,7 +496,6 @@ impl Directory {
         cache.put(key, answer.clone(), Instant::now());
     }
 
-    /// The stations matching `query`.
     pub async fn search(&self, query: &SearchQuery) -> Result<RadioSearch, String> {
         let query = query.cleaned();
         let key = query.key();
@@ -568,7 +532,6 @@ impl Directory {
         Ok(hits)
     }
 
-    /// The most used genres, countries and languages.
     pub async fn filters(&self) -> Result<Arc<RadioFilters>, String> {
         let mut held = self.filters.lock().await;
         if let Some((at, lists)) = held.as_ref()

@@ -198,7 +198,7 @@ test("requests: a label's releases are listed newest first, and an album can be 
   await page.goto(`${target.url}/#/music/requests`);
   await page.getByRole("searchbox").first().fill("Sunday Tapes");
   const hit = page.getByRole("region", { name: "Labels" }).getByRole("link", { name: /Sunday Tapes/ });
-  // Read once (its page was opened above, or now): the hit says what it holds.
+  // The counts appear once the label has been read.
   await expect(hit).toContainText("Label · 3 artists · 4 releases");
   await hit.click();
   await page.getByRole("button", { name: "Releases" }).click();
