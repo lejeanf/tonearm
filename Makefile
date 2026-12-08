@@ -43,6 +43,7 @@ checks: ## Version and private-address checks, and the tests of the scripts
 	scripts/test-cuemix-url.sh
 	scripts/test-check-private-ips.sh
 	scripts/check-private-ips.sh
+	scripts/test-ci-changes.sh
 
 budgets: musl ## Performance budgets against the musl binary (Playwright, needs e2e/)
 	npm --prefix e2e ci --ignore-scripts

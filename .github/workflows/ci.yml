@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "17 6 * * 1" # Mondays 06:17 UTC: every job, and advisories published since the merge
+  # Runs every job on any branch: gh workflow run ci.yml --ref <branch>
   workflow_dispatch:
 
 permissions:
@@ -24,6 +27,34 @@ env:
   TONEARM_UI_DIST: ${{ github.workspace }}/ui-dist
 
 jobs:
+  # A pull request runs the heavy jobs its changed paths need (scripts/ci-changes.sh); every
+  # other event runs them all. Never filter with `on.paths`: "CI passed" must always report.
+  changes:
+    name: Changed areas
+    runs-on: ubuntu-latest
+    outputs:
+      server: ${{ steps.areas.outputs.server }}
+      web: ${{ steps.areas.outputs.web }}
+      javascript: ${{ steps.areas.outputs.javascript }}
+      release: ${{ steps.areas.outputs.release }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: areas
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_EVENT_NAME}" == pull_request ]]; then
+            git diff --name-only --no-renames "${BASE}" HEAD | tee changed.txt
+            areas="$(scripts/ci-changes.sh < changed.txt)"
+          else
+            areas="$(scripts/ci-changes.sh --all)"
+          fi
+          echo "${areas}" | tee -a "$GITHUB_OUTPUT"
+
   fmt:
     name: Format
     runs-on: ubuntu-latest
@@ -39,6 +70,8 @@ jobs:
 
   ui:
     name: Interface (trunk build)
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -69,6 +102,8 @@ jobs:
 
   clippy:
     name: Clippy (server)
+    needs: changes
+    if: needs.changes.outputs.server == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -83,6 +118,8 @@ jobs:
 
   test:
     name: Test
+    needs: changes
+    if: needs.changes.outputs.server == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -97,6 +134,8 @@ jobs:
 
   msrv:
     name: MSRV (1.89)
+    needs: changes
+    if: needs.changes.outputs.server == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -229,6 +268,28 @@ jobs:
         run: scripts/test-cuemix-url.sh
       - name: Dev instance script (arguments, ports, sample library)
         run: scripts/test-dev-instance.sh
+      - name: Which CI jobs a change needs
+        run: scripts/test-ci-changes.sh
+
+  actionlint:
+    name: Workflows (actionlint)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: actionlint (pinned release)
+        env:
+          ACTIONLINT_VERSION: 1.7.12
+          # From the release's asset digest; change both together.
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          set -euo pipefail
+          curl -sSfL -o "${RUNNER_TEMP}/actionlint.tar.gz" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA256}  ${RUNNER_TEMP}/actionlint.tar.gz" | sha256sum -c -
+          tar -xzf "${RUNNER_TEMP}/actionlint.tar.gz" -C "${RUNNER_TEMP}" actionlint
+          "${RUNNER_TEMP}/actionlint" -color
 
   version-check:
     name: One version everywhere
@@ -253,48 +314,27 @@ jobs:
       - name: Tracked files
         run: scripts/check-private-ips.sh
 
-  # The required status checks of the branch ruleset: one name to maintain.
+  # Required on main under this exact name (docs/DEVELOPMENT.md). A job may be skipped only
+  # when `changes` said so.
   ci-ok:
     name: CI passed
     if: always()
-    needs: [fmt, ui, clippy, test, msrv, build-musl, budgets, shellcheck, version-check, private-ip-check]
+    needs: [changes, fmt, ui, clippy, test, msrv, build-musl, budgets, shellcheck, actionlint, version-check, private-ip-check]
     runs-on: ubuntu-latest
     steps:
-      - name: Every job succeeded
+      - name: Every job that had to run succeeded
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          NEEDS: ${{ toJSON(needs) }}
         run: |
-          echo "results: ${RESULTS}"
-          for r in ${RESULTS}; do [[ "$r" == success ]] || exit 1; done
-
-  # Pull requests only: which areas changed, to run the release rehearsal only when the
-  # release machinery or the version changed.
-  changes:
-    name: Changed areas
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    outputs:
-      release: ${{ steps.diff.outputs.release }}
-      rust: ${{ steps.diff.outputs.rust }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - id: diff
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          if git diff --name-only "${BASE}" HEAD | grep -qE '^(\.github/workflows/(release[^/]*|build-release)\.yml|scripts/[^/]*release[^/]*\.sh|scripts/check-version\.sh|deploy/minisign\.pub|Cargo\.(toml|lock))$'; then
-            echo "release=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "release=false" >> "$GITHUB_OUTPUT"
-          fi
-          if git diff --name-only "${BASE}" HEAD | grep -qE '(\.rs|(^|/)Cargo\.(toml|lock))$'; then
-            echo "rust=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "rust=false" >> "$GITHUB_OUTPUT"
-          fi
+          set -euo pipefail
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "${NEEDS}"
+          jq -e '
+            .changes.outputs as $areas
+            | {clippy: $areas.server, test: $areas.server, msrv: $areas.server,
+               ui: $areas.web, "build-musl": $areas.web, budgets: $areas.web} as $wanted
+            | .changes.result == "success"
+              and all(to_entries[]; .value.result == (if $wanted[.key] == "false" then "skipped" else "success" end))
+          ' <<< "${NEEDS}" > /dev/null
 
   security:
     name: Security
@@ -302,7 +342,7 @@ jobs:
     if: ${{ !cancelled() }}
     uses: ./.github/workflows/security.yml
     with:
-      rust: ${{ needs.changes.outputs.rust != 'false' }}
+      skip_javascript: ${{ needs.changes.outputs.javascript == 'false' }}
     permissions:
       contents: read
       pull-requests: write # dependency review comment
@@ -324,7 +364,7 @@ jobs:
   release-tag:
     name: Tag and start the release
     needs: ci-ok
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: ${{ !cancelled() && needs.ci-ok.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     # Runs no third-party code (no npm, no cargo): only git, awk and the gh CLI.
     permissions:
@@ -354,8 +394,7 @@ jobs:
           fi
           tag="v${VERSION}"
           # Any tag or release of that name means this version was already released (or a
-          # release is under way): never move a tag or publish twice. The "release tags"
-          # ruleset also refuses to update or delete v* tags.
+          # release is under way): never move a tag or publish twice.
           if gh api "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/${tag}" --jq '.[].ref' | grep -qx "refs/tags/${tag}"; then
             echo "::notice::${tag} already exists: nothing to release."
             exit 0

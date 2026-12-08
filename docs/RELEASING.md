@@ -37,7 +37,8 @@ the `release` approval are only used below.
    older than the current one, and a tag that already exists. Commit as
    `chore(release): 0.1.0` and open the PR.
 
-2. **Merge the PR** once CI is green. CI's *One version everywhere* job
+2. **Merge the PR** once CI is green; `main` requires the *CI passed* check
+   ([Continuous integration](DEVELOPMENT.md#continuous-integration)). CI's *One version everywhere* job
    (`scripts/check-version.sh`) fails a bump that misses a file or the CHANGELOG section.
    CI's *Release dry run* job also runs on this PR (it touches `Cargo.toml`).
 
@@ -74,8 +75,8 @@ sha256sum -c SHA256SUMS
 
 ## The dry run
 
-`release-dry-run.yml` runs as a job of CI on pull requests that touch the release files, and on demand
-(**Actions, Release dry run, Run workflow**). It needs no secrets and publishes nothing:
+`release-dry-run.yml` runs as a job of CI on pull requests that touch the release files, on every
+push to `main`, weekly, and on demand (**Actions, Release dry run, Run workflow**). It needs no secrets and publishes nothing:
 
 1. builds exactly what `release.yml` builds (both call `build-release.yml`);
 2. generates an **ephemeral** minisign key pair inside the job;
@@ -107,7 +108,9 @@ Locally (needs `minisign`): `make release-dry-run`.
    maintainer; deployment branches and tags limited to the tag pattern `v*`.
    Add two environment secrets: `MINISIGN_SECRET_KEY` (the whole content of
    `tonearm-release.key`) and `MINISIGN_PASSWORD`.
-3. **Add a ruleset "release tags"** that forbids updating and deleting `v*` tags.
+3. **Recommended: protect the release tags.** Add a tag ruleset (Settings, Rules, Rulesets)
+   named "release tags", targeting `v*`, that restricts updates and deletions, with an empty
+   bypass list. Leave creations allowed: CI creates the tags.
 4. Check with a pre-release such as `0.1.0-rc.1` before `0.1.0` if you want a full rehearsal.
 
 ## Why it is built this way
