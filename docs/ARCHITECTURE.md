@@ -797,7 +797,7 @@ the TLS configuration and `User-Agent` of `net::Fetcher`, which accepts only a `
 | Library index | Built from MPD's database; server memory is the source of truth | Instant search and browsing; start-up does not wait for a full MPD read. |
 | Browser copy of the index | Full compressed snapshot keyed by its hash, cached by the browser | A-Z browsing and artist/album search need no network. |
 | Wire format | JSON over WebSocket, types shared with the interface | Easy to debug. A binary format only if measurements call for it. |
-| Interface | Leptos CSR built with trunk, embedded | Small WASM; the same static-files-plus-WebSocket model as cuemix-web. |
+| Interface | Leptos CSR built with trunk (rarely used screens split off), embedded | Small WASM; the same static-files-plus-WebSocket model as cuemix-web. |
 | Release | One static x86_64 musl binary | No runtime dependencies on the target. |
 | Style | Dark only, system fonts, 44 px touch targets | Light, accessible, consistent with cuemix-web. |
 
@@ -822,13 +822,33 @@ the TLS configuration and `User-Agent` of `net::Fetcher`, which accepts only a `
 
 The budgets are enforced in CI (`make budgets`): headless Chromium with a 4x CPU slowdown
 and a 20 Mbit/s, 20 ms network, on a generated library of 3,000 albums and 40,000 tracks.
-The WASM size budget is a measured baseline plus 15 percent (brotli). The design preview
-builds every screen into one bundle (about 337 KB), so `e2e/budgets.json` holds a
-temporary limit next to the 121.5 KB target: 683.5 KB since the seek bar and Tags & names
-landed (663.5 KB measured plus 3 percent; `e2e/budgets.json` keeps the history). It is temporary
-until the M3 lazy split: rarely used screens (the cover finder and the automations editor
-among them) move into lazy chunks, and the target comes back. Trunk cannot build those
-chunks yet, so the split needs its own build step (see `docs/spikes/m0.md`, section 3).
+The WASM size budget (`e2e/budgets.json`) counts the first-load module, brotli-compressed:
+299.2 KB (290.4 KB measured plus 3 percent). The 121.5 KB goal of M0 is not reachable by
+splitting screens: Leptos, the decoding of every server message, Music, Radios and the player
+are all needed first.
+
+### On-demand screens
+
+The interface is one WASM module plus chunks that are fetched the first time a screen opens
+(`crates/tonearm-ui/src/lazy.rs`): `covers` (the Covers page, artist pictures and the cover
+finder), `tidy` (Tags & names), `requests` (Music > Requests and its artist and label pages),
+`settings` (the Settings sub-pages) and `automations` (devices and the automations editor).
+Code that several chunks share goes into numbered `chunk-N` files. Everything else, including
+the player, queue and playlists, is in the first load.
+
+- **Adding a screen to a chunk:** add a `Screen` variant and render it in that chunk's
+  function. Nothing outside `lazy.rs` may name the component, or its code stays in the first
+  load.
+- **Build:** trunk cannot split, so its post-build hook `scripts/split-wasm.sh` replaces the
+  WASM and JS it produced: cargo's linked module goes through `wasm-split-cli` (pinned; the
+  `#[wasm_split]` macro is `wasm_split_helpers`), `wasm-bindgen` and `wasm-opt`. Every file of
+  one build carries the same hash in its name. It needs `-Clink-args=--emit-relocs` and
+  `strip = false`; `.cargo/config.toml` also sets Leptos's `erase_components`, which makes the
+  whole interface about a quarter smaller.
+- **Offline and updates:** the service worker precaches the chunks with the rest of the shell.
+  Without one (plain HTTP) a chunk is fetched when first needed. A chunk that cannot be
+  fetched, for instance on a page older than the server, shows a **Reload** button.
+- The content security policy is unchanged: chunks are same-origin files.
 
 ## Security model
 

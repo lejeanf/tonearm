@@ -193,7 +193,7 @@ test.describe("budgets (CI profile)", () => {
     expect(median(taps)).toBeLessThan(limit(budgets.tapToViewMs));
   });
 
-  test("WASM size, brotli-compressed, within the M0 budget", async () => {
+  test("first-load WASM, brotli-compressed, within budget", async () => {
     test.skip(!budgets.wasmBrotliBytes, "wasmBrotliBytes not set in budgets.json");
     const html = await (await fetch(target.url + "/")).text();
     const wasm = html.match(/href="(\/[^"]+\.wasm)"/)?.[1];
@@ -283,6 +283,53 @@ test.describe("shell", () => {
     await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
     await expect(page.locator("nav.tabs a")).toHaveCount(3);
     await context.close();
+  });
+});
+
+test.describe("on-demand screens", () => {
+  // Without the service worker, which would fetch every chunk ahead.
+  test.use({ serviceWorkers: "block" });
+
+  const chunks = (page: Page) =>
+    page.evaluate(() =>
+      performance
+        .getEntriesByType("resource")
+        .map((e) => e.name.split("/").pop()!)
+        .filter((n) => n.endsWith(".wasm") && !n.startsWith("tonearm-ui-"))
+        .map((n) => n.replace(/-[0-9a-f]{16}\.wasm$/, "")),
+    );
+
+  test("the first load fetches no chunk; each screen loads its own, without errors", async ({ page }) => {
+    test.skip(!target.hasServer, "static mode has no /ws, which logs a connection error");
+    const problems: string[] = [];
+    page.on("console", (m) => m.type() === "error" && problems.push(m.text()));
+    page.on("pageerror", (e) => problems.push(e.message));
+    await page.goto(target.url + "/#/music/artists");
+    await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
+    expect(await chunks(page)).toEqual([]);
+    const screens: [string, string][] = [
+      ["music/covers", "covers"],
+      ["music/tags", "tidy"],
+      ["music/requests", "requests"],
+      ["settings/updates", "settings"],
+      ["settings/automations", "automations"],
+    ];
+    for (const [hash, chunk] of screens) {
+      await page.evaluate((h) => (location.hash = "#/" + h), hash);
+      await expect.poll(() => chunks(page), { message: hash }).toContain(chunk);
+      await expect(page.locator("#main")).not.toContainText("Loading…");
+      await expect(page.locator("#main")).not.toContainText("could not be loaded");
+    }
+    expect(problems).toEqual([]);
+  });
+
+  test("a chunk that cannot be fetched offers a reload, and the app goes on", async ({ page }) => {
+    await page.route(/\/tidy-[0-9a-f]{16}\.wasm$/, (route) => route.abort());
+    await page.goto(target.url + "/#/music/tags");
+    await expect(page.locator("#main")).toContainText("This page could not be loaded.");
+    await expect(page.getByRole("button", { name: "Reload" })).toBeVisible();
+    await page.locator("nav.tabs a", { hasText: "Settings" }).click();
+    await expect(page.locator("#page-title")).toHaveText("Settings");
   });
 });
 

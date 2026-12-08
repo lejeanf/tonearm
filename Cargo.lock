@@ -2630,6 +2630,7 @@ dependencies = [
  "tonearm-proto",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "wasm_split_helpers",
  "web-sys",
 ]
 
