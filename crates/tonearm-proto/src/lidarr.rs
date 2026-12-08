@@ -112,9 +112,7 @@ impl Problem {
             Self::Unreachable { address } => format!(
                 "Tonearm can't reach Lidarr at {address}. A firewall may be blocking the connection, or the address or port is wrong (Lidarr's default port is 8686)."
             ),
-            Self::Slow => {
-                "Lidarr took too long to answer. Try again; long searches can be slow.".to_owned()
-            }
+            Self::Slow => "Lidarr took too long to answer: it was still asking MusicBrainz. Try again in a moment; once Lidarr has looked something up, it answers quickly.".to_owned(),
             Self::Unauthorized => {
                 "Lidarr refused the API key: copy it again from Lidarr, Settings, General"
                     .to_owned()

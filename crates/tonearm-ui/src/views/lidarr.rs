@@ -14,6 +14,10 @@ use crate::ws::Conn;
 
 /// The words for a failed `/api/lidarr/…` call.
 pub fn lidarr_words(f: http::Failure) -> String {
+    if f.status == 408 {
+        // Tonearm's own time limit ran out before Lidarr answered: the same as Lidarr being slow.
+        return Problem::Slow.words();
+    }
     serde_json::from_str::<Problem>(&f.text).map_or(f.text, |p| p.words())
 }
 

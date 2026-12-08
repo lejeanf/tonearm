@@ -1,7 +1,8 @@
 /**
  * Requests (Lidarr) on a real server against a fake Lidarr (fake-lidarr.mjs): the search results
  * are grouped (Albums, Singles & EPs) and capped with "Show all", an album request moves to
- * In progress in plain words, and a Lidarr nobody answers for is named in the page.
+ * In progress in plain words, a slow Lidarr search says it is still searching and then answers,
+ * and a Lidarr nobody answers for is named in the page.
  * Needs the Tonearm binary (TONEARM_BIN).
  */
 import { expect, test, type Page } from "@playwright/test";
@@ -54,6 +55,23 @@ test("requests: results are grouped, capped at six, and Show all expands them", 
   await expect(singles.getByText("Single 1")).toBeVisible();
   await expect(page.getByRole("region", { name: "Artists" }).getByRole("link", { name: /Example Artist/ })).toBeVisible();
   await expect(page.getByText("Choose albums")).toHaveCount(0);
+});
+
+test("requests: a slow Lidarr search says it is still searching, then shows the results", async ({ page }) => {
+  // Outlasting the server's 15 s general limit is covered by tests/lidarr.rs; this checks the words.
+  await connect(page, lidarr.url);
+  lidarr.slowSearch(6000);
+  try {
+    await page.goto(`${target.url}/#/music/requests`);
+    await page.getByRole("searchbox").first().fill("example");
+    await expect(page.getByRole("status").filter({ hasText: "Still searching: Lidarr is asking MusicBrainz" })).toBeVisible({ timeout: 8000 });
+    const albums = page.getByRole("region", { name: "Albums" });
+    await expect(albums).toBeVisible({ timeout: 10000 });
+    await expect(page.getByText("Still searching")).toHaveCount(0);
+    await expect(page.getByText("timed out")).toHaveCount(0);
+  } finally {
+    lidarr.slowSearch(0);
+  }
 });
 
 test("requests: requesting an album moves it to In progress", async ({ page }) => {

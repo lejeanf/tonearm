@@ -2,7 +2,8 @@
 // Lidarr already holds, eight albums and two singles, and "The Example Band" (also in the demo
 // library) with a fresh and an upcoming release for Discover; "Sample Quartet" is in the demo
 // library but not in Lidarr, and Lidarr's lookup knows it (artists added are kept in `posted`). Nothing is ever downloaded: a requested
-// album is monitored and searched for, and stays "requested".
+// album is monitored and searched for, and stays "requested". `slowSearch(ms)` makes searches
+// and lookups take that long, like a Lidarr asking its metadata server about a new term.
 import http from "node:http";
 
 export const ARTIST = "11111111-aaaa-4bbb-8ccc-000000000001";
@@ -66,7 +67,7 @@ export function launchFakeLidarr() {
     statistics: { trackFileCount: 0, trackCount: 10, totalTrackCount: 10, sizeOnDisk: 0, percentOfTracks: 0 },
     images: [],
   });
-  const state = { forbidden: false };
+  const state = { forbidden: false, slowMs: 0 };
   const answer = (method, url, body) => {
     const u = new URL(url, "http://x");
     const p = u.pathname.replace(/^\/api\/v1/, "");
@@ -126,8 +127,12 @@ export function launchFakeLidarr() {
         return;
       }
       const out = answer(req.method ?? "GET", req.url ?? "/", body);
-      res.writeHead(out === null ? 404 : 200, { "content-type": "application/json" });
-      res.end(JSON.stringify(out ?? {}));
+      const path = new URL(req.url ?? "/", "http://x").pathname;
+      const slow = path === "/api/v1/search" || path.endsWith("/lookup") ? state.slowMs : 0;
+      setTimeout(() => {
+        res.writeHead(out === null ? 404 : 200, { "content-type": "application/json" });
+        res.end(JSON.stringify(out ?? {}));
+      }, slow);
     });
   });
   return new Promise((resolve) => {
@@ -139,6 +144,9 @@ export function launchFakeLidarr() {
         posted,
         forbid: (on = true) => {
           state.forbidden = on;
+        },
+        slowSearch: (ms) => {
+          state.slowMs = ms;
         },
         stop: async () => {
           server.closeAllConnections();

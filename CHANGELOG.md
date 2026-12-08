@@ -20,6 +20,10 @@ means nothing has been released yet.
   server proxy limited to a few image hosts.
 
 ### Fixed
+- A **Requests** search for something Lidarr had not looked up before (which can take half a
+  minute) no longer fails with "request timed out": Lidarr's routes now wait up to 100 s, the
+  page says *Still searching: Lidarr is asking MusicBrainz...* after a few seconds, and a
+  search that really times out says so in plain words and suggests trying again.
 - A reverse proxy in front of Lidarr that answers 403 (HAProxy not letting Tonearm in) is now
   reported as "Address refused this server" with advice to use Lidarr's own address, instead
   of "Wrong API key". Only Lidarr's 401 means a wrong key.

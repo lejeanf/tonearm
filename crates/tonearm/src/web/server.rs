@@ -22,7 +22,9 @@
 //!   `Cross-Origin-Resource-Policy: same-origin` ([`security_headers`]).
 //! - a client gets [`HEADER_READ_TIMEOUT`] to send its request headers (slow-header attacks;
 //!   this also bounds an idle keep-alive connection) and [`REQUEST_TIMEOUT`] to deliver the
-//!   rest of a non-WebSocket request (slow-body attacks, answered 408), at most
+//!   rest of a non-WebSocket request (slow-body attacks, answered 408); `/api/lidarr/*` reads its
+//!   body within that time too, then gets [`LIDARR_REQUEST_TIMEOUT`] to answer, because
+//!   Lidarr's searches and lookups ask its metadata server (up to 45 s each). At most
 //!   [`MAX_CONNECTIONS`] HTTP connections are served at once, and WebSockets are capped at
 //!   [`MAX_WS_TOTAL`], [`MAX_WS_PER_IP`] per client address (503 beyond).
 
@@ -51,6 +53,9 @@ pub const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
 /// Time a request (body read and handler) may take once its headers are in; WebSocket upgrades
 /// are exempt (the upgraded socket is not a request).
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+/// Time a `/api/lidarr/*` request may take once its body is read: longer than two of the
+/// Lidarr client's long calls (45 s each: an artist and an album lookup in one request).
+pub const LIDARR_REQUEST_TIMEOUT: Duration = Duration::from_secs(100);
 /// HTTP connections served at once (WebSockets are counted separately once upgraded).
 pub const MAX_CONNECTIONS: usize = 256;
 /// Open WebSockets, in total and per client address.
@@ -67,6 +72,8 @@ pub struct WebConfig {
     pub trusted_proxies: Vec<Cidr>,
     /// See [`REQUEST_TIMEOUT`] (a field so tests can shorten it).
     pub request_timeout: Duration,
+    /// See [`LIDARR_REQUEST_TIMEOUT`] (a field so tests can shorten it).
+    pub lidarr_request_timeout: Duration,
     /// Extra origins (`scheme://host[:port]`) allowed to open `/ws`.
     pub allowed_origins: Vec<String>,
     /// Extra host names the interface is reached by, on top of IP literals, `localhost`,
@@ -145,6 +152,7 @@ impl Default for WebConfig {
             trust_forwarded_headers: false,
             trusted_proxies: Vec::new(),
             request_timeout: REQUEST_TIMEOUT,
+            lidarr_request_timeout: LIDARR_REQUEST_TIMEOUT,
             allowed_origins: Vec::new(),
             allowed_hosts: Vec::new(),
             hostname: String::new(),
@@ -187,6 +195,7 @@ impl WebConfig {
             trust_forwarded_headers: cfg.web.trust_forwarded_headers,
             trusted_proxies: cfg.web.parse_trusted_proxies()?,
             request_timeout: REQUEST_TIMEOUT,
+            lidarr_request_timeout: LIDARR_REQUEST_TIMEOUT,
             allowed_origins: cfg.web.allowed_origins.clone(),
             allowed_hosts: cfg.web.allowed_hosts.clone(),
             hostname: cfg.web.hostname.clone(),
@@ -467,20 +476,42 @@ async fn serve_connection(
 /// inside `next`). On expiry: 408 and a closed connection, so a trickled body frees its slot.
 /// Only a WebSocket upgrade on `GET /ws` is exempt: any other `Upgrade` header must not
 /// switch the timeout off, or a trickled body could hold a connection slot for ever.
+/// `/api/lidarr/*` reads its body within that time, then gets
+/// [`WebConfig::lidarr_request_timeout`] to answer (Lidarr asks its metadata server).
 async fn request_timeout(State(app): State<AppState>, req: Request, next: Next) -> Response {
     if is_websocket_upgrade(req.method(), req.uri().path(), req.headers()) {
         return next.run(req).await;
     }
-    match tokio::time::timeout(app.cfg.request_timeout, next.run(req)).await {
-        Ok(resp) => resp,
-        Err(_) => {
-            tracing::debug!("request timed out");
-            let mut resp = (StatusCode::REQUEST_TIMEOUT, "request timed out").into_response();
-            resp.headers_mut()
-                .insert(header::CONNECTION, HeaderValue::from_static("close"));
-            resp
+    let (req, limit) = if is_lidarr(req.uri().path()) {
+        let (parts, body) = req.into_parts();
+        let read = axum::body::to_bytes(body, super::lidarr_api::MAX_BODY);
+        match tokio::time::timeout(app.cfg.request_timeout, read).await {
+            Ok(Ok(bytes)) => (
+                Request::from_parts(parts, axum::body::Body::from(bytes)),
+                app.cfg.lidarr_request_timeout,
+            ),
+            Ok(Err(_)) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+            Err(_) => return timed_out(),
         }
+    } else {
+        (req, app.cfg.request_timeout)
+    };
+    match tokio::time::timeout(limit, next.run(req)).await {
+        Ok(resp) => resp,
+        Err(_) => timed_out(),
     }
+}
+
+fn is_lidarr(path: &str) -> bool {
+    path.starts_with("/api/lidarr/")
+}
+
+fn timed_out() -> Response {
+    tracing::debug!("request timed out");
+    let mut resp = (StatusCode::REQUEST_TIMEOUT, "request timed out").into_response();
+    resp.headers_mut()
+        .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    resp
 }
 
 /// A WebSocket handshake: `GET /ws` with `Upgrade: websocket`. The WebSocket itself is

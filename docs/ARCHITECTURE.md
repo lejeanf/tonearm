@@ -347,8 +347,12 @@ version can extend.
   multicast or unspecified address is refused, and a name is refused when any of its
   addresses is. Redirects are never followed (so the key cannot leave for another host), the
   key travels only in the `X-Api-Key` header, connecting has a 5 s limit, each call a 15 s limit
-  once connected (45 s for `/search` and `/album/lookup`, where Lidarr asks MusicBrainz), and
-  an answer is capped at 16 MB. Failures are classified in `client.rs` and travel as a typed
+  once connected (45 s for `/search`, `/album/lookup` and `/artist/lookup`, where Lidarr asks
+  MusicBrainz; a new term measured 30 s on a real Lidarr), and an answer is capped at 16 MB.
+  The web server's 15 s request limit would cut those short, so `/api/lidarr/*` reads its body
+  within the 15 s and then has 100 s to answer (`LIDARR_REQUEST_TIMEOUT`, two long calls and
+  a margin). The search box says *Still searching: Lidarr is asking MusicBrainz...* after 4 s,
+  and a 408 is worded as **slow**, never shown raw. Failures are classified in `client.rs` and travel as a typed
   `Problem` (`tonearm-proto`): **unreachable** (connection refused or timed out, no route, the
   name does not resolve; carries the saved address), **slow** (connected, but no answer
   within the call's limit), **unauthorized** (`401`/`403`), **not
