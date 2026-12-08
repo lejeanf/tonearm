@@ -6,17 +6,19 @@
 //!    group.
 //! 2. **By name:** MusicBrainz release groups (then the Cover Art Archive). No key needed.
 //! 3. **With a key** (only when one is set): fanart.tv, Discogs, Last.fm.
+//! 4. **Added by the admin** (only when a definition is there): [`super::custom`].
 //!
 //! All of them go through the guarded client ([`crate::net::fetch`]) with pacing per host:
 //! one request per second at most ([`PACE`]). The client name is generic; keys never appear in
 //! errors or logs.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::net::fetch::encode;
+pub(crate) use crate::net::fetch::encode;
 use crate::net::{Fetcher, Request};
 
 /// At most one request per second to each host.
@@ -75,7 +77,7 @@ pub struct Query {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found {
     pub url: String,
-    pub source: &'static str,
+    pub source: Cow<'static, str>,
     pub by_id: bool,
     pub label: String,
 }
@@ -89,6 +91,8 @@ pub const LASTFM: &str = "Last.fm";
 pub struct Sources {
     http: Arc<Fetcher>,
     pub urls: SourceUrls,
+    /// The sources the admin added; none by default.
+    pub custom: Vec<super::custom::CustomSource>,
 }
 
 /// What a step found, and what went wrong on the way (for the user).
@@ -102,7 +106,15 @@ pub struct StepResult {
 
 impl Sources {
     pub fn new(http: Arc<Fetcher>, urls: SourceUrls) -> Self {
-        Self { http, urls }
+        Self {
+            http,
+            urls,
+            custom: Vec::new(),
+        }
+    }
+
+    pub fn with_custom(self, custom: Vec<super::custom::CustomSource>) -> Self {
+        Self { custom, ..self }
     }
 
     /// The image fetch used for every candidate: paced, redirects followed (the Cover Art
@@ -157,7 +169,7 @@ impl Sources {
         };
         out.found.push(Found {
             url: format!("{}/release/{release}/front-1200", self.urls.caa),
-            source: CAA,
+            source: CAA.into(),
             by_id: true,
             label: "MusicBrainz release".into(),
         });
@@ -184,7 +196,7 @@ impl Sources {
         if let Some(g) = group {
             out.found.push(Found {
                 url: format!("{}/release-group/{g}/front-1200", self.urls.caa),
-                source: CAA,
+                source: CAA.into(),
                 by_id: true,
                 label: "MusicBrainz release group".into(),
             });
@@ -216,7 +228,7 @@ impl Sources {
                         .take(PER_SOURCE)
                         .map(|(id, label)| Found {
                             url: format!("{}/release-group/{id}/front-1200", self.urls.caa),
-                            source: CAA,
+                            source: CAA.into(),
                             by_id: false,
                             label,
                         }),
@@ -273,6 +285,19 @@ impl Sources {
             match self.json(&url, PACE, &[]).await {
                 Ok(v) => out.found.extend(parse_lastfm(&v)),
                 Err(e) => out.notes.push(format!("Last.fm: {}", redact(&e, key))),
+            }
+        }
+        out
+    }
+
+    /// Step 4: the sources the admin added, each searched once; results smaller than
+    /// `min_px` are not downloaded.
+    pub async fn custom(&self, q: &Query, min_px: u32) -> StepResult {
+        let mut out = StepResult::default();
+        for c in &self.custom {
+            match self.json(&c.url(q), PACE, &[]).await {
+                Ok(v) => out.found.extend(c.parse(&v, q, min_px, PER_SOURCE)),
+                Err(e) => out.notes.push(format!("{}: {e}", c.name.trim())),
             }
         }
         out
@@ -599,21 +624,21 @@ pub fn searchable(s: &str) -> String {
     }
 }
 
-fn matches(q: &Query, artist: &str, album: &str) -> bool {
+pub(crate) fn matches(q: &Query, artist: &str, album: &str) -> bool {
     same_name(&q.album, album) && (q.artist.trim().is_empty() || same_name(&q.artist, artist))
 }
 
 /// An image address a source answered with: `https` in practice; `http` is accepted too
 /// (the fetch goes through the same guard either way).
-fn web_url(u: &str) -> bool {
+pub(crate) fn web_url(u: &str) -> bool {
     u.starts_with("https://") || u.starts_with("http://")
 }
 
-fn s<'a>(v: &'a Value, p: &str) -> &'a str {
+pub(crate) fn s<'a>(v: &'a Value, p: &str) -> &'a str {
     v.pointer(p).and_then(Value::as_str).unwrap_or_default()
 }
 
-fn label(artist: &str, album: &str, year: &str) -> String {
+pub(crate) fn label(artist: &str, album: &str, year: &str) -> String {
     let mut l = match (artist.is_empty(), album.is_empty()) {
         (false, false) => format!("{artist} – {album}"),
         (true, _) => album.to_owned(),
@@ -674,7 +699,7 @@ pub fn parse_fanart(v: &Value, group: &str) -> Vec<Found> {
             let url = s(c, "/url");
             web_url(url).then(|| Found {
                 url: url.to_owned(),
-                source: FANART,
+                source: FANART.into(),
                 by_id: false,
                 label: String::new(),
             })
@@ -700,7 +725,7 @@ pub fn parse_discogs(v: &Value, q: &Query) -> Vec<Found> {
             // A placeholder ("spacer.gif") is not a cover.
             (web_url(url) && !url.ends_with(".gif")).then(|| Found {
                 url: url.to_owned(),
-                source: DISCOGS,
+                source: DISCOGS.into(),
                 by_id: false,
                 label: label("", s(r, "/title"), s(r, "/year")),
             })
@@ -722,7 +747,7 @@ pub fn parse_lastfm(v: &Value) -> Vec<Found> {
         });
     pick.map(|i| Found {
         url: s(i, "/#text").to_owned(),
-        source: LASTFM,
+        source: LASTFM.into(),
         by_id: false,
         label: label(s(v, "/album/artist"), s(v, "/album/name"), ""),
     })

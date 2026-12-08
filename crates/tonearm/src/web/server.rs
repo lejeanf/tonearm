@@ -110,6 +110,8 @@ pub struct WebConfig {
     pub music_root: std::path::PathBuf,
     /// `[library] cover_sources`: whether the cover finder may ask online sources.
     pub cover_sources: bool,
+    /// The image sources the admin added (`cover-sources/` next to `config.toml`).
+    pub custom_cover_sources: Vec<crate::covers::custom::CustomSource>,
     /// The player, for the tag scan, which reads its database.
     pub mpd: Option<crate::mpd::Client>,
     /// Tests: the album source the cover finder works on, in place of `library` (with neither,
@@ -173,6 +175,7 @@ impl Default for WebConfig {
             playlists: None,
             music_root: std::path::PathBuf::from("/srv/music"),
             cover_sources: true,
+            custom_cover_sources: Vec::new(),
             mpd: None,
             albums: None,
             secrets: None,
@@ -218,6 +221,7 @@ impl WebConfig {
             playlists: None,
             music_root: cfg.library.music_root.clone(),
             cover_sources: cfg.library.cover_sources,
+            custom_cover_sources: Vec::new(),
             mpd: None,
             albums: None,
             secrets: None,
@@ -304,6 +308,7 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         library,
         http: fetcher.clone(),
         urls: cfg.cover_urls.clone(),
+        custom: cfg.custom_cover_sources.clone(),
         online: cfg.cover_sources,
         secrets: cfg.secrets.clone(),
         activity: cfg.player.clone(),
