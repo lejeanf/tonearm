@@ -74,8 +74,8 @@ sha256sum -c SHA256SUMS
 
 ## The dry run
 
-`release-dry-run.yml` runs as a job of CI on pull requests that touch the release files, and on demand
-(**Actions, Release dry run, Run workflow**). It needs no secrets and publishes nothing:
+`release-dry-run.yml` runs as a job of CI on pull requests that touch the release files, on every
+push to `main`, weekly, and on demand (**Actions, Release dry run, Run workflow**). It needs no secrets and publishes nothing:
 
 1. builds exactly what `release.yml` builds (both call `build-release.yml`);
 2. generates an **ephemeral** minisign key pair inside the job;

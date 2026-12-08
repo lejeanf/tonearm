@@ -209,3 +209,33 @@ cd e2e && TONEARM_BIN=../target/release/tonearm \
 `scripts/test-dev-instance.sh [BINARY]` checks port derivation, argument handling and the sample
 generator. When MPD and a release binary are available it also runs a full cycle: `up
 --no-build`, health, a library search, `down`. CI runs the part that needs no MPD.
+
+## Continuous integration
+
+A pull request runs the heavy jobs only when their inputs changed
+(`scripts/ci-changes.sh`, tested by `scripts/test-ci-changes.sh`):
+
+| Changed | Server clippy, tests, MSRV | Interface, musl binary, browser tests | Release dry run |
+|---|---|---|---|
+| docs, other `scripts/` and `deploy/` files, `fuzz/` | | | |
+| `crates/tonearm-ui/`, `e2e/`, `THIRD-PARTY-LICENSES.txt` | | yes | |
+| `crates/tonearm/`, `crates/tonearm-proto/`, `Cargo.lock` | yes | yes | |
+| `config.example.toml` | yes | | |
+| release scripts, `scripts/check-version.sh` | | | yes |
+| `Cargo.toml`, `deploy/minisign.pub` | yes | yes | yes |
+| workflows, `scripts/ci-changes.sh`, any path no rule names | yes | yes | yes |
+
+Always run: format, actionlint, shell scripts, one version, no private network details, cargo
+audit and deny, npm audit, gitleaks, dependency review, CodeQL for workflows. CodeQL for
+JavaScript runs when JavaScript, TypeScript or HTML changed; CodeQL for Rust never runs on a
+pull request. `fuzz.yml` has its own path filter and a nightly run.
+
+A push to `main`, the Monday run and a manual run do everything. To run everything on a branch:
+
+```sh
+gh workflow run ci.yml --ref <branch>
+```
+
+**CI passed** is the one check to require on `main`: it fails when a job fails, or is skipped
+without `ci-changes.sh` having said so. A new heavy job goes into its `needs` and its list of
+skippable jobs.
