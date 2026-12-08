@@ -78,6 +78,7 @@ make build     # build the server with the interface embedded
 make test      # tests of the server and the shared types
 make lint      # rustfmt, clippy, shellcheck
 make deny      # licences, advisories (needs cargo-deny)
+make licenses  # rewrite THIRD-PARTY-LICENSES.txt after changing dependencies
 ```
 
 `make help` lists every target. The static release binary is `make musl` (needs the
@@ -96,8 +97,38 @@ is `deploy/minisign.pub`. How a release is made: [docs/RELEASING.md](docs/RELEAS
 [CONTRIBUTING.md](CONTRIBUTING.md) is short. Report vulnerabilities privately, as
 described in [SECURITY.md](SECURITY.md).
 
+## Legal
+
+Tonearm hosts, provides and downloads no music. It plays the files you point it at, and a
+request is passed to **your own** Lidarr, which does whatever you configured it to do. Only
+download and share music you have the right to; what is allowed depends on where you live.
+
+Album covers, artist photos and station logos belong to their owners. Tonearm fetches them
+to show them in your own library, on your own server.
+
+Tonearm is not affiliated with, endorsed by or sponsored by MusicBrainz, the Cover Art
+Archive, ListenBrainz, radio-browser, Lidarr, fanart.tv, Discogs or Last.fm. Their names are
+theirs. When you add an API key for one of them, its terms apply to you.
+
+What the server sends to these services, and how to switch it off:
+[SECURITY.md](SECURITY.md#what-leaves-your-server).
+
+### Credits
+
+- [MusicBrainz](https://musicbrainz.org/): music data. Its core data is
+  [CC0](https://creativecommons.org/publicdomain/zero/1.0/); genres and tags, which **Tags &
+  names** can write into your files, are
+  [CC BY-NC-SA 3.0](https://creativecommons.org/licenses/by-nc-sa/3.0/) (non-commercial).
+- [Cover Art Archive](https://coverartarchive.org/): album covers.
+- [ListenBrainz](https://listenbrainz.org/): similar artists.
+- [radio-browser](https://www.radio-browser.info/): the station directory.
+- [fanart.tv](https://fanart.tv/), [Discogs](https://www.discogs.com/) and
+  [Last.fm](https://www.last.fm/): pictures, only with a key you add.
+- [Lucide](https://lucide.dev/): icons (ISC).
+
 ## Licence
 
 [MIT](LICENSE). Unless you state otherwise, any contribution you submit for inclusion is
-licensed the same way, without additional terms. Icons are from
-[Lucide](https://lucide.dev/) (ISC); the notice stays with them.
+licensed the same way, without additional terms. The binary also contains third-party
+software under its own licences: [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt), also
+attached to each release and served by the app (**Settings > Advanced > About**).

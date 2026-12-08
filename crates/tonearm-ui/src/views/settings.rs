@@ -523,6 +523,10 @@ fn About() -> impl IntoView {
                 "Ping server"
             </button>
         </section>
+        <p class="muted pad">
+            "Tonearm is MIT-licensed. "
+            <a class="link" href="/licenses.txt" target="_blank" rel="noopener">"Third-party licences"</a>
+        </p>
     }
 }
 

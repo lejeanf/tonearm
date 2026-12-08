@@ -11,6 +11,9 @@ means nothing has been released yet.
 ## [0.1.6] - 2026-12-08
 
 ### Added
+- **Third-party licences** ship with Tonearm: **Settings > About** links to them, and each
+  release carries `THIRD-PARTY-LICENSES.txt`. The README gained a Legal section and credits,
+  and SECURITY.md lists what your server sends to other services.
 - **Tags & names** (Music > Artists): lists albums with missing or inconsistent tags, suggests
   values from MusicBrainz or from file and folder names, and writes the ones you confirm.
   Renames the library to one convention (`Album Artist/Year - Album/01 - Title`) after a

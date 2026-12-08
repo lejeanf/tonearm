@@ -47,6 +47,29 @@ internet, and it has no user accounts. What it defends against:
 What it does not defend against: an attacker with access to the host, or anyone you give
 the admin token to. MPD is reached over a local unix socket only and is never exposed.
 
+## What leaves your server
+
+Tonearm has no accounts, no telemetry, and sends nothing to its authors. Your server does
+ask other services for some things; each of them sees your public IP address and the client
+name `Tonearm/<version>` with the project's address. Your browser talks only to your server.
+
+| When | Goes to | What is sent | Default and how to stop it |
+|---|---|---|---|
+| Checking for a new release | GitHub | A request for the list of releases; installing one downloads it | On, daily. **Settings > Advanced > Updates** |
+| Searching for album covers (when you ask, and a weekly retry of the Wanted list) | MusicBrainz, Cover Art Archive (Internet Archive) | Artist and album names, MusicBrainz ids | Only on request. `cover_sources = false` under `[library]` |
+| The same, with a key you added | fanart.tv, Discogs, Last.fm | Artist and album names or ids, your key | Off until you add a key |
+| Looking for artist photos (in the background) | Your Lidarr; fanart.tv with a key | Artist names to your Lidarr; MusicBrainz artist ids to fanart.tv | On. **Settings > Advanced > Cover sources**, or `cover_sources = false` |
+| Looking up tags (**Tags & names**) | MusicBrainz | Artist, album and track-list details of the albums you look up | Only on request |
+| Searching in **Requests** (needs Lidarr) | Your Lidarr; MusicBrainz | What you type, MusicBrainz ids of the artists and labels shown | Only when you search |
+| Album covers in **Requests** | Cover Art Archive, Internet Archive, fanart.tv, Lidarr's image cache | The cover's address | With Lidarr set up |
+| **You might like** (needs Lidarr) | MusicBrainz, ListenBrainz | MusicBrainz ids of your artists | On. Two switches under **Settings > Advanced > Requests (Lidarr)** |
+| Station search and pasted addresses | radio-browser; the host you pasted | The search text and filters, or the address | Only on request. Nothing about what you play is reported |
+| Station logos | The logo's host and the station's website | A request for the picture | For favourites that have a logo or website |
+| Playing a station | The station (MPD connects to it) | What any radio player sends | Only when you play it |
+
+Lidarr, cuemix-web and smart plugs are your own devices on your network; what Lidarr then
+asks the internet is set in Lidarr.
+
 ## Releases and supply chain
 
 - Release binaries are built in GitHub Actions from a tagged commit and signed in a

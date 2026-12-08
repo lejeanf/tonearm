@@ -5,6 +5,7 @@
 //! generates `$OUT_DIR/embedded_assets.rs`: a static table for `src/assets.rs`, plus the CSP
 //! hashes of the inline scripts and styles of `index.html`. Without a build of the interface
 //! a tiny placeholder page is embedded, so `cargo build` and `cargo test` work anywhere.
+//! `THIRD-PARTY-LICENSES.txt` of the repository is embedded next to it as `licenses.txt`.
 
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -53,6 +54,11 @@ fn main() {
         );
         files.push(("index.html".to_owned(), PLACEHOLDER.as_bytes().to_vec()));
     }
+    let licences = manifest.join("../../THIRD-PARTY-LICENSES.txt");
+    println!("cargo:rerun-if-changed={}", licences.display());
+    let text = std::fs::read(&licences)
+        .unwrap_or_else(|e| panic!("cannot read {}: {e}", licences.display()));
+    files.push(("licenses.txt".to_owned(), text));
     files.sort();
 
     let out = PathBuf::from(env("OUT_DIR"));
