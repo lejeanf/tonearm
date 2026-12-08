@@ -75,4 +75,3 @@ mod tests {
         assert!(!is_toggle_key("k", "KeyK"));
     }
 }
-// CI probe: an interface-only change.
