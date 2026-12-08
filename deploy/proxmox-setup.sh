@@ -153,9 +153,6 @@ preflight() {
   [[ -f "${REPO_DIR}/config.example.toml" ]] || die "missing ${REPO_DIR}/config.example.toml (run from a repository checkout)"
 }
 
-# ---------------------------------------------------------------------------
-# Settings
-# ---------------------------------------------------------------------------
 load_settings() {
   log_step "Settings"
   # Bash sets HOSTNAME itself, which is why the variable is CT_HOSTNAME.
@@ -242,9 +239,6 @@ load_settings() {
   fi
 }
 
-# ---------------------------------------------------------------------------
-# The binary
-# ---------------------------------------------------------------------------
 BINARY_FILE=""   # the file that will be pushed
 
 # verify_signature FILE NAME : the file is signed by the release key, for that very name.
@@ -308,12 +302,8 @@ prepare_binary() {
   log_info "using ${BINARY_FILE}"
 }
 
-# ---------------------------------------------------------------------------
-# Music share, sound card, hook script (M1)
-#
-# Everything here edits the container's Proxmox config. It is shown first, in full, and only
-# applied to a container that is stopped. Nothing is edited silently.
-# ---------------------------------------------------------------------------
+# Music share, sound card and hook script. Everything here edits the container's Proxmox config:
+# it is shown first, in full, and only applied to a container that is stopped.
 
 # The container ids Proxmox hands out start at 100000 on the host (the default subuid and
 # subgid range of root: root:100000:65536).
@@ -406,7 +396,7 @@ load_extras() {
   fi
 }
 
-# --- the plan: what the container's config should contain ---------------------------------
+# The plan: what the container's config should contain.
 PLAN_MP_HOST=""          # bind mount source on the host ("" = no music share)
 PLAN_MP_CT=""            # ... and where it appears in the container
 PLAN_MP_OPTS=""          # ",ro=1" for a read-only share
@@ -600,9 +590,6 @@ apply_changes() {
   did "container ${id} configured" "configure container ${id}"
 }
 
-# ---------------------------------------------------------------------------
-# Template and container
-# ---------------------------------------------------------------------------
 TEMPLATE_VOLID=""
 
 ensure_template() {
@@ -734,9 +721,6 @@ start_container() {
   die "container ${CTID} has no default route after 120 s; check the bridge (${BRIDGE}), the gateway and the DHCP server"
 }
 
-# ---------------------------------------------------------------------------
-# Install inside the container
-# ---------------------------------------------------------------------------
 # push_and_install MODE : 0 = new container, 1 = replace the binary only, 2 = --configure
 # (a full, repeatable install; without a binary of ours the installed one stays).
 push_and_install() {

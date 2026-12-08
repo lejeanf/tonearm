@@ -22,8 +22,6 @@ use tonearm_proto::setting::ROOM_CUEMIX_URL;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-// ----------------------------------------------------------- fake cuemix-web ---
-
 #[derive(Default)]
 struct Fake {
     /// Bodies of `POST /api/v1/command`.
@@ -256,8 +254,6 @@ async fn handle(
         .await;
 }
 
-// ------------------------------------------------------------ tonearm client ---
-
 /// A Tonearm WebSocket client that keeps the latest room, settings and acks it saw.
 struct Client {
     ws: Ws,
@@ -342,7 +338,6 @@ impl Client {
         }
     }
 
-    /// Sends a command and waits for its acknowledgement.
     async fn call(&mut self, cmd: Value) -> Result<Value, Box<dyn std::error::Error>> {
         let id = self.send(cmd).await?;
         self.until(|c| c.acks.contains_key(&u64::from(id))).await?;
@@ -359,8 +354,6 @@ async fn harness_with_room(url: &str) -> Result<Harness, Box<dyn std::error::Err
         Settings::in_memory(Values::from([(ROOM_CUEMIX_URL.to_owned(), url.to_owned())]));
     harness_tuned(None, fixture_assets(), move |cfg| cfg.settings = settings).await
 }
-
-// --------------------------------------------------------------------- tests ---
 
 #[tokio::test]
 async fn the_room_mirrors_cuemix_and_follows_its_changes_both_ways() -> TestResult {
@@ -405,7 +398,6 @@ async fn commands_are_forwarded_with_their_real_outcome() -> TestResult {
         fake.with(|f| f.posts.clone()),
         vec![json!({"cmd":"set","param":"main_vol","db":-20})]
     );
-    // The echo of the change comes back through the mirror.
     c.until(|c| c.room["main"]["db"] == -20).await?;
 
     let ack = c
@@ -461,7 +453,6 @@ async fn a_knob_drag_becomes_a_few_writes_ending_on_the_last_value() -> TestResu
     }
     c.until(|c| ids.iter().all(|id| c.acks.contains_key(&u64::from(*id))))
         .await?;
-    // Every command got its outcome, and it was a success.
     assert!(
         ids.iter()
             .all(|id| c.acks[&u64::from(*id)].get("error").is_none())

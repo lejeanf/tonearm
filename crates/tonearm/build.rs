@@ -1,11 +1,5 @@
-//! Embeds the web interface.
-//!
-//! Reads the trunk output (`crates/tonearm-ui/dist`, or `$TONEARM_UI_DIST`), stores every file
-//! as identity + brotli + gzip (a compressed variant is kept only when it is smaller) and
-//! generates `$OUT_DIR/embedded_assets.rs`: a static table for `src/assets.rs`, plus the CSP
-//! hashes of the inline scripts and styles of `index.html`. Without a build of the interface
-//! a tiny placeholder page is embedded, so `cargo build` and `cargo test` work anywhere.
-//! `THIRD-PARTY-LICENSES.txt` of the repository is embedded next to it as `licenses.txt`.
+//! Embeds the precompressed trunk output, the CSP hashes of `index.html` and the third-party
+//! licences. Without a UI build a placeholder page is embedded, so cargo works anywhere.
 
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -62,8 +56,7 @@ fn main() {
     files.sort();
 
     let out = PathBuf::from(env("OUT_DIR"));
-    // trunk's output is optimised once, in release builds; a debug build of the server must
-    // not spend minutes in brotli.
+    // Debug builds of the server must not spend minutes in brotli.
     let quality = if env("PROFILE") == "release" { 11 } else { 5 };
 
     let mut code = String::from("pub static EMBEDDED: AssetSet = AssetSet {\n    files: &[\n");
@@ -125,14 +118,12 @@ fn write(path: &Path, data: &[u8]) {
     std::fs::write(path, data).unwrap_or_else(|e| panic!("cannot write {}: {e}", path.display()));
 }
 
-/// Writes `data` into `OUT_DIR` and returns the path for `include_bytes!`.
 fn store(out: &Path, name: &str, data: &[u8]) -> String {
     let path = out.join(name);
     write(&path, data);
     path.to_string_lossy().into_owned()
 }
 
-/// Every file below `dir`, as (path relative to `root` with `/`, bytes).
 fn collect(root: &Path, dir: &Path, files: &mut Vec<(String, Vec<u8>)>) {
     let entries =
         std::fs::read_dir(dir).unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()));

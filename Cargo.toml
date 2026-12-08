@@ -2,7 +2,7 @@
 resolver = "3"
 members = ["crates/tonearm", "crates/tonearm-proto", "crates/tonearm-ui"]
 default-members = ["crates/tonearm", "crates/tonearm-proto"]
-# Throw-away M0 measurement apps; never shipped.
+# spikes/ holds throw-away measurement apps, never shipped.
 exclude = ["spikes", "fuzz"]
 
 [workspace.package]
@@ -27,6 +27,8 @@ panic = "abort"
 # The interface is built by trunk with `--release`; optimise WASM for size.
 [profile.wasm-release]
 inherits = "release"
+# The splitter (crates/tonearm-ui/scripts/split-wasm.sh) needs the symbols; wasm-opt drops them.
+strip = false
 opt-level = "z"
 lto = true
 

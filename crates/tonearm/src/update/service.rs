@@ -1,6 +1,4 @@
-//! The server side of the updater: the release list (cached, checked on a schedule), the
-//! downloads and checks before an install, and the helper's progress mirrored to the
-//! interface. See [`super`] for the privilege split.
+//! The server side of the updater. See [`super`] for the privilege split.
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -25,14 +23,12 @@ use crate::settings::Settings;
 pub const CACHE_FILE: &str = "update-cache.json";
 /// A "check now" inside this long after the last one reuses its answer.
 pub const CHECK_COOLDOWN: Duration = Duration::from_secs(30);
-/// The release list request.
 const LIST_TIMEOUT: Duration = Duration::from_secs(20);
 /// All four downloads of an install.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// How old a finished job reported by the helper may be and still be shown.
 const SHOW_FINISHED_FOR: u64 = 30 * 60;
 
-/// How the updater is set up.
 #[derive(Debug, Clone)]
 pub struct UpdaterConfig {
     /// Where the cache, the request, the staged release and the helper's status live;
@@ -40,11 +36,9 @@ pub struct UpdaterConfig {
     pub state_dir: Option<PathBuf>,
     /// The release list (`[update] api_url`, GitHub's by default).
     pub api_url: String,
-    /// Tests only: connect here whatever the host name.
     pub connect_to: Option<SocketAddr>,
     /// The release key; `None` refuses every install.
     pub key: Option<TrustedKey>,
-    /// The running version.
     pub current: String,
     /// Delay before the first scheduled check after a start.
     pub first_check_after: Duration,
@@ -87,7 +81,6 @@ struct Inner {
     waiting_since: Option<(Instant, u64)>,
 }
 
-/// The updater. Cheap to share (`Arc`).
 pub struct Updater {
     cfg: UpdaterConfig,
     client: Client,
@@ -256,7 +249,6 @@ impl Updater {
         }
     }
 
-    /// The newest installable stable release newer than the running version.
     fn newest_stable(&self) -> Option<String> {
         let s = self.state.borrow();
         s.releases
@@ -579,7 +571,6 @@ impl Updater {
     }
 }
 
-/// The schedule: a tick every `poll_every` while a job runs, else every few seconds.
 async fn schedule(updater: std::sync::Weak<Updater>) {
     let Some(first) = updater
         .upgrade()

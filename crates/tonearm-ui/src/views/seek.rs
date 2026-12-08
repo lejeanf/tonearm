@@ -119,6 +119,40 @@ pub fn use_waveform(live: Live) -> ReadSignal<Vec<u8>> {
     peaks
 }
 
+/// Bars in a [`Wave`].
+const WAVE_BARS: usize = 120;
+
+/// The waveform of one library file, to compare copies; empty while it is computed or when
+/// the server cannot decode it.
+#[component]
+pub fn Wave(uri: String) -> impl IntoView {
+    let (peaks, set_peaks) = signal(Vec::<u8>::new());
+    wasm_bindgen_futures::spawn_local(async move {
+        for _ in 0..TRIES {
+            match fetch(&uri).await {
+                Fetched::Ready(bytes) => {
+                    let _ = set_peaks.try_set(bytes);
+                    return;
+                }
+                Fetched::Gone => return,
+                Fetched::Wait => pause(2000).await,
+            }
+        }
+    });
+    move || {
+        peaks.with(|p| {
+            let bars = WAVE_BARS.min(p.len());
+            (bars > 0).then(|| {
+                view! {
+                    <svg class="wave" viewBox=format!("0 0 {} 48", bars * 4) preserveAspectRatio="none" aria-hidden="true">
+                        <path d=bars_path(p, bars)></path>
+                    </svg>
+                }
+            })
+        })
+    }
+}
+
 fn fraction(e: &PointerEvent) -> f64 {
     let Some(el) = e
         .current_target()

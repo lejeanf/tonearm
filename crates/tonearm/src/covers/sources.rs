@@ -1,31 +1,19 @@
-//! The online sources (PLAN › Missing covers), each an isolated adapter: it builds its
-//! request, and a pure function turns the answer into image addresses. A source that fails is
-//! skipped with a note; the next one is tried.
-//!
-//! 1. **By ID:** the Cover Art Archive for the album's MusicBrainz release, then its release
-//!    group.
-//! 2. **By name:** MusicBrainz release groups (then the Cover Art Archive). No key needed.
-//! 3. **With a key** (only when one is set): fanart.tv, Discogs, Last.fm.
-//!
-//! All of them go through the guarded client ([`crate::net::fetch`]) with pacing per host:
-//! one request per second at most ([`PACE`]). The client name is generic; keys never appear in
-//! errors or logs.
+//! The online sources, each an isolated adapter: it builds its request and a pure function
+//! turns the answer into image addresses. A failing source is skipped with a note; keys never
+//! appear in errors or logs. The search steps: docs/ARCHITECTURE.md, "Cover finder".
 
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::net::fetch::encode;
+pub(crate) use crate::net::fetch::encode;
 use crate::net::{Fetcher, Request};
 
-/// At most one request per second to each host.
 pub const PACE: Duration = Duration::from_secs(1);
-/// Largest API answer read.
 const MAX_JSON: usize = 2 * 1024 * 1024;
-/// One API call, all included.
 const TIMEOUT: Duration = Duration::from_secs(15);
-/// Candidates taken from one source.
 const PER_SOURCE: usize = 3;
 /// Wait before the one retry of an API call that was told to slow down.
 const RETRY_AFTER: Duration = Duration::from_secs(2);
@@ -54,7 +42,6 @@ impl Default for SourceUrls {
     }
 }
 
-/// The optional keys (from the secrets).
 #[derive(Clone, Default)]
 pub struct Keys {
     pub fanart_tv: Option<String>,
@@ -62,7 +49,6 @@ pub struct Keys {
     pub lastfm: Option<String>,
 }
 
-/// What to look for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Query {
     pub artist: String,
@@ -71,11 +57,10 @@ pub struct Query {
     pub mb_release_group_id: Option<String>,
 }
 
-/// An image address a source offered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found {
     pub url: String,
-    pub source: &'static str,
+    pub source: Cow<'static, str>,
     pub by_id: bool,
     pub label: String,
 }
@@ -85,10 +70,10 @@ pub const FANART: &str = "fanart.tv";
 pub const DISCOGS: &str = "Discogs";
 pub const LASTFM: &str = "Last.fm";
 
-/// The sources, sharing one client.
 pub struct Sources {
     http: Arc<Fetcher>,
     pub urls: SourceUrls,
+    pub custom: Vec<super::custom::CustomSource>,
 }
 
 /// What a step found, and what went wrong on the way (for the user).
@@ -102,7 +87,15 @@ pub struct StepResult {
 
 impl Sources {
     pub fn new(http: Arc<Fetcher>, urls: SourceUrls) -> Self {
-        Self { http, urls }
+        Self {
+            http,
+            urls,
+            custom: Vec::new(),
+        }
+    }
+
+    pub fn with_custom(self, custom: Vec<super::custom::CustomSource>) -> Self {
+        Self { custom, ..self }
     }
 
     /// The image fetch used for every candidate: paced, redirects followed (the Cover Art
@@ -157,7 +150,7 @@ impl Sources {
         };
         out.found.push(Found {
             url: format!("{}/release/{release}/front-1200", self.urls.caa),
-            source: CAA,
+            source: CAA.into(),
             by_id: true,
             label: "MusicBrainz release".into(),
         });
@@ -184,7 +177,7 @@ impl Sources {
         if let Some(g) = group {
             out.found.push(Found {
                 url: format!("{}/release-group/{g}/front-1200", self.urls.caa),
-                source: CAA,
+                source: CAA.into(),
                 by_id: true,
                 label: "MusicBrainz release group".into(),
             });
@@ -216,7 +209,7 @@ impl Sources {
                         .take(PER_SOURCE)
                         .map(|(id, label)| Found {
                             url: format!("{}/release-group/{id}/front-1200", self.urls.caa),
-                            source: CAA,
+                            source: CAA.into(),
                             by_id: false,
                             label,
                         }),
@@ -273,6 +266,17 @@ impl Sources {
             match self.json(&url, PACE, &[]).await {
                 Ok(v) => out.found.extend(parse_lastfm(&v)),
                 Err(e) => out.notes.push(format!("Last.fm: {}", redact(&e, key))),
+            }
+        }
+        out
+    }
+
+    pub async fn custom(&self, q: &Query, min_px: u32) -> StepResult {
+        let mut out = StepResult::default();
+        for c in &self.custom {
+            match self.json(&c.url(q), PACE, &[]).await {
+                Ok(v) => out.found.extend(c.parse(&v, q, min_px, PER_SOURCE)),
+                Err(e) => out.notes.push(format!("{}: {e}", c.name.trim())),
             }
         }
         out
@@ -366,7 +370,6 @@ pub fn search_title(artist: &str, title: &str) -> String {
     }
     loop {
         let before = t.clone();
-        // A trailing "(…)" or "[…]" that is noise.
         if let Some(close) = t.chars().last().filter(|c| matches!(c, ')' | ']')) {
             let open = if close == ')' { '(' } else { '[' };
             if let Some(i) = t.rfind(open) {
@@ -376,7 +379,6 @@ pub fn search_title(artist: &str, title: &str) -> String {
                 }
             }
         }
-        // A trailing bare marker: "CD1", "Disc 2", "WEB".
         let words: Vec<&str> = t.split(' ').collect();
         for n in [2usize, 1] {
             if words.len() > n && is_noise_word(&words[words.len() - n..].join(" ")) {
@@ -384,7 +386,6 @@ pub fn search_title(artist: &str, title: &str) -> String {
                 break;
             }
         }
-        // A leading "(2003) ".
         if let Some(rest) = t.strip_prefix('(')
             && let Some((year, rest)) = rest.split_once(')')
             && is_year(year)
@@ -599,21 +600,21 @@ pub fn searchable(s: &str) -> String {
     }
 }
 
-fn matches(q: &Query, artist: &str, album: &str) -> bool {
+pub(crate) fn matches(q: &Query, artist: &str, album: &str) -> bool {
     same_name(&q.album, album) && (q.artist.trim().is_empty() || same_name(&q.artist, artist))
 }
 
 /// An image address a source answered with: `https` in practice; `http` is accepted too
 /// (the fetch goes through the same guard either way).
-fn web_url(u: &str) -> bool {
+pub(crate) fn web_url(u: &str) -> bool {
     u.starts_with("https://") || u.starts_with("http://")
 }
 
-fn s<'a>(v: &'a Value, p: &str) -> &'a str {
+pub(crate) fn s<'a>(v: &'a Value, p: &str) -> &'a str {
     v.pointer(p).and_then(Value::as_str).unwrap_or_default()
 }
 
-fn label(artist: &str, album: &str, year: &str) -> String {
+pub(crate) fn label(artist: &str, album: &str, year: &str) -> String {
     let mut l = match (artist.is_empty(), album.is_empty()) {
         (false, false) => format!("{artist} – {album}"),
         (true, _) => album.to_owned(),
@@ -642,7 +643,6 @@ pub fn parse_mb_groups(v: &Value, q: &Query) -> Vec<(String, String)> {
         .filter(|g| g.get("score").and_then(Value::as_u64).unwrap_or(0) >= MIN_SCORE)
         .filter(|g| matches(q, s(g, "/artist-credit/0/name"), s(g, "/title")))
         .collect();
-    // Exact titles first; the order MusicBrainz gave otherwise.
     good.sort_by_key(|g| !exact(q, s(g, "/title")));
     good.into_iter()
         .filter_map(|g| {
@@ -674,7 +674,7 @@ pub fn parse_fanart(v: &Value, group: &str) -> Vec<Found> {
             let url = s(c, "/url");
             web_url(url).then(|| Found {
                 url: url.to_owned(),
-                source: FANART,
+                source: FANART.into(),
                 by_id: false,
                 label: String::new(),
             })
@@ -700,7 +700,7 @@ pub fn parse_discogs(v: &Value, q: &Query) -> Vec<Found> {
             // A placeholder ("spacer.gif") is not a cover.
             (web_url(url) && !url.ends_with(".gif")).then(|| Found {
                 url: url.to_owned(),
-                source: DISCOGS,
+                source: DISCOGS.into(),
                 by_id: false,
                 label: label("", s(r, "/title"), s(r, "/year")),
             })
@@ -722,7 +722,7 @@ pub fn parse_lastfm(v: &Value) -> Vec<Found> {
         });
     pick.map(|i| Found {
         url: s(i, "/#text").to_owned(),
-        source: LASTFM,
+        source: LASTFM.into(),
         by_id: false,
         label: label(s(v, "/album/artist"), s(v, "/album/name"), ""),
     })
@@ -789,7 +789,6 @@ mod tests {
             t("Ethiopiques, Vol. 13_Ethiopian Groove"),
             "Ethiopiques, Vol. 13 Ethiopian Groove"
         );
-        // What belongs to the name stays.
         assert_eq!(t("Street Bangerz Vol. 3"), "Street Bangerz Vol. 3");
         assert_eq!(t("Blade Runner 2049"), "Blade Runner 2049");
         assert_eq!(
@@ -803,7 +802,6 @@ mod tests {
         assert_eq!(t("1999"), "1999");
         assert_eq!(t("(1997)"), "(1997)");
         assert_eq!(t("CD1"), "CD1");
-        // No artist tag: the folder name holds both.
         assert_eq!(
             search_names("Unknown artist", "Nicolas Jaar - Cenizas"),
             ("Nicolas Jaar".to_owned(), "Cenizas".to_owned())

@@ -36,7 +36,7 @@ pub enum Lookup {
         bytes: Arc<[u8]>,
     },
     Computing,
-    /// No waveform for this path, now or ever (not audio, not under the root, no decoder).
+    /// No waveform for this path (not audio, not under the root, or it cannot be decoded).
     Unavailable,
     Busy,
 }

@@ -1,7 +1,3 @@
-//! Settings > Devices and Automations: Shelly devices that read power, and rules built from
-//! one trigger, optional conditions and ordered actions. The server keeps and runs them; this
-//! only edits them and shows what the server sends.
-
 use std::time::Duration;
 
 use leptos::prelude::*;
@@ -32,7 +28,6 @@ fn stations(conn: Conn) -> Vec<(u32, String)> {
     })
 }
 
-/// The sentence for a rule, with the real device and radio names.
 fn sentence(rule: &Rule) -> String {
     let conn = conn();
     let stations = stations(conn);
@@ -59,8 +54,6 @@ fn playlist_names(st: Store) -> Vec<String> {
 fn parse_password(p: &str) -> Option<Password> {
     (!p.is_empty()).then(|| Password(p.to_owned()))
 }
-
-// ---------------------------------------------------------------- devices
 
 fn status_dot(online: bool) -> impl IntoView {
     view! {
@@ -589,8 +582,6 @@ fn PasswordForm(id: u32, open: RwSignal<bool>) -> impl IntoView {
     }
 }
 
-// ---------------------------------------------------------------- automation list
-
 #[component]
 pub fn Automations() -> impl IntoView {
     let st = store();
@@ -704,8 +695,6 @@ pub fn Automations() -> impl IntoView {
     .into_any()
 }
 
-// ---------------------------------------------------------------- editor fields
-
 fn num_row(
     label: &'static str,
     get: impl Fn() -> i32 + Send + Sync + 'static,
@@ -790,7 +779,7 @@ fn days_of(s: &str) -> Days {
     Days::ALL[s.parse::<usize>().unwrap_or(0).min(2)]
 }
 
-/// The devices to choose from; a device the rule names that is gone shows as "Choose a device".
+/// A device the rule names that is gone shows as "Choose a device".
 fn device_options(auto: Autos, current: u32) -> Vec<(String, String)> {
     auto.devices.with(|v| {
         let mut o: Vec<(String, String)> = v
@@ -808,7 +797,7 @@ fn id_of(s: &str) -> u32 {
     s.parse().unwrap_or(0)
 }
 
-// (title, one-line description) of every option, in picker order; the index is the kind.
+// The index is the kind.
 const TRIGGER_KINDS: [(&str, &str); 7] = [
     (
         "Device power goes above\u{2026}",
@@ -1040,7 +1029,6 @@ fn trigger_fields(draft: RwSignal<Rule>, kind: usize) -> AnyView {
     }
 }
 
-/// Shows the live reading, and watches the machine for a while to suggest a threshold.
 #[component]
 fn Learn(draft: RwSignal<Rule>, #[prop(into)] dev: Signal<u32>) -> impl IntoView {
     let auto = conn().auto;
@@ -1320,8 +1308,6 @@ fn action_fields(draft: RwSignal<Rule>, i: usize, kind: usize) -> AnyView {
     }
 }
 
-// ---------------------------------------------------------------- editor
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pick {
     Trigger,
@@ -1439,7 +1425,6 @@ fn Editor(orig: Rule) -> impl IntoView {
         which.set(p);
         picking.set(true);
     };
-    // The draft as the server should see it, or the reason it cannot be sent.
     let checked = move || -> Option<Rule> {
         let mut d = draft.get_untracked();
         if id != 0

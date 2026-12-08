@@ -203,11 +203,8 @@ try {
     await p.locator("li.ver .vn").first().waitFor();
   });
   await shot("cover-finder", "/music/covers", async (p) => {
-    const row = p.getByRole("button", { name: "Search: Night Trains" });
-    if (!(await row.isVisible())) {
-      await p.getByRole("button", { name: /^Not looked for yet · / }).click();
-    }
-    await row.click();
+    await p.getByRole("button", { name: "Search a cover for Night Trains" }).click();
+    await p.locator("ul.ctbl > li.open").getByText("Nothing found.").waitFor();
   });
   await shot("automation-editor", "/settings/automations/1");
   await shot("tags-and-names", "/music/tags", (p) => p.getByText("Night Trains").first().waitFor());

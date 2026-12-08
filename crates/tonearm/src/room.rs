@@ -1,17 +1,5 @@
-//! The room: Monitors and Headphones, through the user's cuemix-web server.
-//!
-//! One long-lived WebSocket client mirrors the room controller's state (`/ws`, JSON events);
-//! commands go out as short HTTP requests (`POST /api/v1/command`), which answer with the
-//! real outcome, except the return level, which only exists on the WebSocket. Fades and the
-//! speaker plug sequence run on the room controller, not here.
-//!
-//! Outbound traffic goes to the configured host only: no redirects are followed (neither
-//! client does), every step has a time-out, and the address is validated before it is saved
-//! (see [`crate::settings`]). No token is needed: the room controller accepts requests
-//! without an `Origin` header (server-side clients) from an allowed host.
-//!
-//! Knob drags arrive as many [`RoomCmd::Set`]; [`Coalescer`] keeps the last value of a burst
-//! and writes at most [`MIN_WRITE_INTERVAL`] apart, and every caller gets the real outcome.
+//! The room (Monitors and Headphones) through the user's cuemix-web server.
+//! See docs/ARCHITECTURE.md, "Room link".
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt::Debug;
@@ -36,7 +24,6 @@ use crate::settings::{Settings, Values};
 
 /// Two writes of the same knob are at least this far apart (about 20 a second).
 pub const MIN_WRITE_INTERVAL: Duration = Duration::from_millis(50);
-/// Connecting, one HTTP exchange, one WebSocket write.
 const IO_TIMEOUT: Duration = Duration::from_secs(4);
 /// The link is dropped when nothing (not even a pong) arrives for this long.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(45);
@@ -52,9 +39,6 @@ const ERROR_WAIT: Duration = Duration::from_millis(300);
 /// other end answered) goes to the log only: a saved address must not become a probe.
 const UNREACHABLE: &str = "Can't reach it";
 
-// ------------------------------------------------------------------ commands ---
-
-/// What a client may ask of the room.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoomCmd {
     Set { channel: RoomChannel, db: i32 },
@@ -69,7 +53,6 @@ struct Request {
     reply: Reply,
 }
 
-/// The way in to the room, shared by every WebSocket session.
 #[derive(Clone)]
 pub struct Room {
     state: watch::Receiver<RoomState>,
@@ -78,7 +61,6 @@ pub struct Room {
 }
 
 impl Room {
-    /// Starts the room link. It follows `settings` (`room.cuemix_url`) live.
     pub fn start(settings: Arc<Settings>) -> Self {
         let (state_tx, state) = watch::channel(RoomState::default());
         let (requests, rx) = mpsc::channel(1024);
@@ -130,13 +112,11 @@ impl Room {
         Ok(Outcome(answer))
     }
 
-    /// [`Self::submit`] and wait for the outcome.
     pub async fn command(&self, cmd: RoomCmd) -> Result<(), String> {
         self.submit(cmd)?.wait().await
     }
 }
 
-/// The pending outcome of a queued command.
 pub struct Outcome(oneshot::Receiver<Result<(), String>>);
 
 impl Outcome {
@@ -146,8 +126,6 @@ impl Outcome {
             .unwrap_or_else(|_| Err("The room link was interrupted".to_owned()))
     }
 }
-
-// ------------------------------------------------------------------ coalescing ---
 
 /// Keeps the last value per key and releases it at most once per `interval`, one write in
 /// flight per key. Everyone who asked for a value that was overtaken waits for the write of
@@ -287,8 +265,6 @@ fn after(key: Slotted) -> Option<Slotted> {
     }
 }
 
-// ------------------------------------------------------------------ wire formats ---
-
 /// What matters in a room-controller WebSocket event. Everything else (meters, labels,
 /// presets, plug and OSC settings, ...) is ignored.
 #[derive(Debug, Deserialize)]
@@ -370,7 +346,6 @@ fn whole_db(v: f64) -> Option<i32> {
     v.is_finite().then(|| v.round().clamp(-100.0, 0.0) as i32)
 }
 
-/// The room as mirrored from the room controller's events.
 #[derive(Debug, Default)]
 struct Mirror {
     state: RoomState,
@@ -467,9 +442,7 @@ impl Mirror {
     }
 }
 
-// ------------------------------------------------------------------ the link ---
-
-/// `host:port` of a validated address (`http://host[:port]`), plus its `Host` header value.
+/// `host:port` of a validated address, plus its `Host` header value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Target {
     connect: String,
@@ -660,11 +633,8 @@ fn jitter() -> f64 {
 
 type Completed = (Option<Slotted>, Result<(), String>, Vec<Reply>);
 
-/// Why a link ended.
 enum End {
-    /// The address changed (or was cleared): reconnect at once.
     Settings,
-    /// Could not connect, or the link broke.
     Lost { was_up: bool, why: String },
 }
 
@@ -775,7 +745,6 @@ async fn run(
     }
 }
 
-/// One connection: the version, then the WebSocket until it ends.
 async fn link(me: &mut Run, target: &Target) -> End {
     let lost = |was_up, why: String| End::Lost { was_up, why };
 
@@ -828,16 +797,14 @@ async fn link(me: &mut Run, target: &Target) -> End {
         },
         ..Mirror::default()
     };
-    // Keep the levels (and the last error) of the previous link until a fresh state arrives:
-    // the card is disabled meanwhile.
+    // Keep the previous link's levels until a fresh state arrives; the card is disabled meanwhile.
     let old = me.state.borrow().clone();
     mirror.state.main = old.main;
     mirror.state.phones = old.phones;
     mirror.state.error = old.error;
     me.publish(|s| *s = mirror.state.clone());
 
-    // At most four writes are ever in flight (one per key), so no flood of clients can open
-    // more than four connections to the room controller.
+    // One write in flight per key bounds the connections clients can open to the room controller.
     let mut coalescer: Coalescer<Slotted, Reply> =
         Coalescer::new(MIN_WRITE_INTERVAL).with_after(after);
     let mut tasks: JoinSet<Completed> = JoinSet::new();
@@ -1000,7 +967,6 @@ mod tests {
 
         assert!(m.apply_text(CHANGED));
         assert_eq!((m.state.main.db, m.state.phones.db), (-15, -42));
-        // The same event again changes nothing.
         assert!(!m.apply_text(CHANGED));
 
         assert!(m.apply_text(POWER_OFF));
@@ -1134,7 +1100,6 @@ mod tests {
     fn a_burst_of_knob_values_becomes_one_write_with_the_last_value() {
         let t0 = Instant::now();
         let mut c: Coalescer<u8, u32> = Coalescer::new(Duration::from_millis(50));
-        // The first value goes at once.
         c.push(1, -20, 1);
         assert_eq!(c.due(t0), vec![(1, -20, vec![1])]);
         // A burst while it is in flight, and after it has landed but within the interval.

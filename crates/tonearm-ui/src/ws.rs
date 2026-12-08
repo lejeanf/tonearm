@@ -1,9 +1,4 @@
-//! The single WebSocket to the server: connect, read `Welcome`, feed the live player state
-//! (`Snapshot`, `Patch`), send commands, reconnect with backoff.
-//!
-//! A phone that was locked may hand the page back with its socket closed, or open but dead
-//! (the network went away under it). Commands from the lock screen and headset buttons go
-//! through [`Conn::deliver`], which reconnects at once in both cases and sends them again.
+//! See docs/ARCHITECTURE.md, "Commands from a woken phone".
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
@@ -24,13 +19,10 @@ use crate::auto::Autos;
 use crate::live::Live;
 use crate::perf;
 
-/// What a waiting command hears when the socket closes under it.
 const LOST: &str = "The connection was lost";
-/// A command [`Conn::deliver`] sent without an `Ack` after this long: the socket is taken
-/// for dead and replaced.
+/// No `Ack` within this long means the socket is dead.
 const ACK_TIMEOUT: Duration = Duration::from_millis(2_500);
-/// Commands queued for the next connection are dropped when they are older than this: a
-/// "pause" pressed a minute ago is no longer what anyone wants.
+/// A "pause" pressed long ago is no longer wanted.
 const OUTBOX_MAX_AGE_MS: f64 = 20_000.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,7 +42,6 @@ impl Status {
     }
 }
 
-/// Reactive connection state, shared through Leptos context.
 #[derive(Clone, Copy)]
 pub struct Conn {
     pub status: RwSignal<Status>,
@@ -62,11 +53,8 @@ pub struct Conn {
     /// False when the server speaks another protocol version than this build.
     pub protocol_ok: RwSignal<bool>,
     pub rtt_ms: RwSignal<Option<f64>>,
-    /// The live player state this socket feeds.
     pub live: Live,
-    /// The text of the latest refused command, for the interface to show (and clear).
     pub refused: RwSignal<Option<String>>,
-    /// The room (Monitors and Headphones) as the server last reported it.
     pub room: RwSignal<RoomState>,
     /// The latest meter bytes (main L/R, phones L/R); read by the meters' own frame loop, so
     /// not a signal. Fed only while some card asked for them ([`Conn::watch_meters`]).
@@ -74,40 +62,28 @@ pub struct Conn {
     /// How many cards want meters, and whether the server was asked for them.
     meter_watchers: StoredValue<u32>,
     meters_on: StoredValue<bool>,
-    /// The radio favourites as the server last sent them; `None` until the first list.
+    /// `None` until the first list.
     pub radios: RwSignal<Option<Vec<Station>>>,
-    /// The stored playlists as the server last sent them (`loaded` is false until the first).
     pub playlists: RwSignal<PlaylistList>,
-    /// The settings in force, key to value.
     pub settings: RwSignal<BTreeMap<String, String>>,
-    /// The updater (releases, the install in progress); `None` until the server sends it.
     pub update: RwSignal<Option<UpdateState>>,
-    /// The library as the server last reported it (the index itself is in [`crate::library`]).
     pub library: RwSignal<Option<LibraryStatus>>,
-    /// The cover finder: counts and the bulk job.
     pub covers: RwSignal<CoverStatus>,
-    /// The latest candidates pushed for some album (the finder keeps those of its own).
     pub cover_search: RwSignal<Option<CoverSearch>>,
-    /// Devices, rules and live readings (M9).
     pub auto: Autos,
-    /// Payloads that came just before the `Ack` of their command, by command id.
+    /// Payloads arrive just before the `Ack` of their command.
     replies: StoredValue<HashMap<u32, AutomationReply>, LocalStorage>,
-    /// The requests followed through Lidarr.
     pub lidarr: RwSignal<LidarrState>,
     socket: StoredValue<Option<WebSocket>, LocalStorage>,
-    /// `(id, sent_at)` of the ping in flight.
     pending: StoredValue<Option<(u32, f64)>>,
-    /// Commands waiting for their `Ack`, by id.
     waiting: StoredValue<HashMap<u32, AckFn>, LocalStorage>,
     next_id: StoredValue<u32>,
     attempt: StoredValue<u32>,
-    /// Commands for the next connection, with the time they were asked for ([`Conn::deliver`]).
     outbox: StoredValue<Vec<(Command, f64)>, LocalStorage>,
-    /// Bumped by an immediate reconnect, so the backoff timer it replaces does nothing.
+    /// Bumped by an immediate reconnect so the replaced backoff timer does nothing.
     retry_gen: StoredValue<u32>,
 }
 
-/// What to do with a command's outcome: `Err` carries the text for the user.
 type AckFn = Box<dyn FnOnce(Result<Option<String>, String>)>;
 
 impl Conn {
@@ -145,14 +121,12 @@ impl Conn {
         }
     }
 
-    /// Creates the state, opens the socket and provides it as context.
     pub fn start() -> Self {
         let conn = Self::new();
         provide_context(conn);
         provide_context(conn.live);
         connect(conn);
-        // Back from a locked phone or another app: reconnect now rather than at the end of
-        // the backoff.
+        // Back from a locked phone or another app: do not wait out the backoff.
         let wake = Closure::<dyn FnMut()>::new(move || {
             let visible = web_sys::window()
                 .and_then(|w| w.document())
@@ -237,9 +211,6 @@ impl Conn {
         id
     }
 
-    /// Send a player command. The effect shows at once (optimistically) and the server's
-    /// events correct it. `done` gets `None` when the server accepted the command, or the
-    /// reason it refused. Without a connection `done` hears of it at once.
     pub fn command(self, cmd: Command, done: Option<Callback<Option<String>>>) {
         let id = self.take_id();
         let msg = ClientMsg::Command {
@@ -251,7 +222,7 @@ impl Conn {
             .is_some_and(|t| self.send_text(&t));
         let outcome = move |result: Result<Option<String>, String>| {
             if result.is_err() {
-                // What a tap guessed may be wrong: take the server's word for it.
+                // What the tap guessed may be wrong.
                 self.hello();
             }
             match (done, result) {
@@ -270,10 +241,7 @@ impl Conn {
         });
     }
 
-    /// Send a command that must arrive although the page may have just woken up (the lock
-    /// screen, headset buttons). Sent now when the socket is open; when it is not, or when no
-    /// `Ack` comes back within [`ACK_TIMEOUT`], the socket is replaced at once and the command
-    /// is sent again after the next `Welcome`. A refusal shows in the toast.
+    /// For lock screen and headset buttons: survives a closed or dead socket.
     pub fn deliver(self, cmd: Command) {
         let id = self.take_id();
         let msg = ClientMsg::Command {
@@ -297,7 +265,6 @@ impl Conn {
                     heard.set(true);
                     match result {
                         Ok(_) => {}
-                        // The socket closed before the answer: try again on the next one.
                         Err(e) if e == LOST => self.queue(again),
                         Err(e) => {
                             self.hello();
@@ -312,7 +279,7 @@ impl Conn {
                 if answered.get() {
                     return;
                 }
-                // Open but dead: forget the waiter, send again on a fresh socket.
+                // Open but dead.
                 let _ = self.waiting.try_update_value(|w| w.remove(&id));
                 self.queue(cmd);
                 self.reconnect_now();
@@ -326,8 +293,7 @@ impl Conn {
         self.outbox.update_value(|o| o.push((cmd, now)));
     }
 
-    /// Replace the socket now: drop one that is open (it is taken for dead) and connect,
-    /// without waiting for the backoff. A socket still connecting is left to finish.
+    /// A socket still connecting is left to finish.
     fn reconnect_now(self) {
         let current = self
             .socket
@@ -349,7 +315,6 @@ impl Conn {
         connect(self);
     }
 
-    /// After a `Welcome`: send what [`Conn::deliver`] could not, unless it is stale.
     fn flush_outbox(self) {
         let queued = self
             .outbox
@@ -363,19 +328,16 @@ impl Conn {
         }
     }
 
-    /// Ask for a fresh snapshot (after a refusal or a patch that did not fit).
     fn hello(self) {
         if let Ok(text) = serde_json::to_string(&ClientMsg::Hello) {
             let _ = self.send_text(&text);
         }
     }
 
-    /// Sends a room or settings command; `done` gets the server's real outcome (or why it could not be sent).
     pub fn send(self, cmd: Command, done: impl FnOnce(Result<(), String>) + 'static) {
         self.send_note(cmd, move |r| done(r.map(|_| ())));
     }
 
-    /// Like [`Conn::send`], with the note a success may carry ("Added 9 tracks").
     pub fn send_note(
         self,
         cmd: Command,
@@ -393,8 +355,6 @@ impl Conn {
         }
     }
 
-    /// Sends an automation command: `done` gets the payload the server sent before its
-    /// `Ack` (if any), or the reason it failed.
     pub fn send_reply(
         self,
         cmd: Command,
@@ -418,9 +378,8 @@ impl Conn {
         });
     }
 
-    /// Fire and forget: a failure is shown in the toast.
     pub fn send_toast(self, cmd: Command) {
-        // The store is looked up now: the answer arrives outside any component.
+        // Looked up now: the answer arrives outside any component.
         let st = crate::ui::store();
         self.send(cmd, move |r| {
             if let Err(e) = r {
@@ -516,14 +475,12 @@ fn connect(conn: Conn) {
     });
     ws.set_onclose(Some(on_close.as_ref().unchecked_ref()));
 
-    // One socket lives for the whole page; leaking its handlers is the
-    // simplest correct ownership. A reconnect creates a fresh set.
+    // One socket per page: leaking its handlers is the simplest ownership.
     on_message.forget();
     on_close.forget();
     conn.socket.set_value(Some(ws));
 }
 
-/// The socket is gone: what waited on it hears so, and the shown state is marked stale.
 fn lost(conn: Conn) {
     conn.pending.set_value(None);
     conn.meters_on.set_value(false);
@@ -536,8 +493,7 @@ fn lost(conn: Conn) {
     for (_, done) in waiting {
         done(Err(LOST.to_owned()));
     }
-    // Tonearm's own link is down, so the room cannot be driven either: disable its card
-    // (the server sends the real state again after the reconnect).
+    // Without our link the room cannot be driven; the server resends its state on reconnect.
     conn.room.update(|r| {
         r.connected = false;
         r.error = Some("Not connected to Tonearm".to_owned());
@@ -551,7 +507,6 @@ fn schedule_retry(conn: Conn) {
     let generation = conn.retry_gen.get_value();
     set_timeout(
         move || {
-            // An immediate reconnect happened meanwhile.
             if conn.retry_gen.get_value() != generation || conn.socket.with_value(Option::is_some) {
                 return;
             }
@@ -567,7 +522,6 @@ fn ws_url() -> Option<String> {
     ws_url_for(&loc.protocol().ok()?, &loc.host().ok()?)
 }
 
-/// Same origin as the page: `wss` when the page is `https`.
 fn ws_url_for(page_protocol: &str, host: &str) -> Option<String> {
     let scheme = match page_protocol {
         "https:" => "wss",
@@ -577,8 +531,7 @@ fn ws_url_for(page_protocol: &str, host: &str) -> Option<String> {
     Some(format!("{scheme}://{host}/ws"))
 }
 
-/// Exponential backoff from 0.5 s, capped at 15 s, plus up to 25 % jitter
-/// (`jitter` in `0.0..1.0`) so that many clients do not reconnect in lockstep.
+/// Jitter (`0.0..1.0`, up to 25 %) keeps clients from reconnecting in lockstep.
 fn backoff_ms(attempt: u32, jitter: f64) -> u64 {
     let base = (500u64 << attempt.min(5)).min(15_000);
     base + (base as f64 * 0.25 * jitter.clamp(0.0, 1.0)) as u64
@@ -607,7 +560,7 @@ mod tests {
         let ms: Vec<u64> = (0..8).map(|a| backoff_ms(a, 0.0)).collect();
         assert_eq!(ms, [500, 1000, 2000, 4000, 8000, 15_000, 15_000, 15_000]);
         assert_eq!(backoff_ms(0, 1.0), 625);
-        assert_eq!(backoff_ms(99, 7.0), 18_750); // jitter is clamped too
+        assert_eq!(backoff_ms(99, 7.0), 18_750);
     }
 
     #[test]

@@ -1,13 +1,8 @@
-//! Requests through Lidarr (M8): the search results, an artist's releases, the requests being
-//! followed and the answers of `/api/lidarr/…`.
-//!
-//! HTTP carries the actions (search, request, test); the WebSocket pushes [`LidarrState`] on
-//! every change. The address and the chosen folder and profiles are ordinary settings (see
-//! [`crate::setting`]); the API key is write-only and never appears in any message.
+//! Lidarr request wire types. The API key is write-only and never appears in any message.
+//! See docs/ARCHITECTURE.md, "Requests (Lidarr)".
 
 use serde::{Deserialize, Serialize};
 
-/// Where a followed request stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Stage {
@@ -23,7 +18,6 @@ pub enum Stage {
     Failed,
 }
 
-/// One album being followed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestItem {
     /// The album's MusicBrainz release group id.
@@ -106,7 +100,6 @@ pub enum Problem {
 }
 
 impl Problem {
-    /// What to tell the user.
     pub fn words(&self) -> String {
         match self {
             Self::Unreachable { address } => format!(
@@ -161,7 +154,6 @@ pub enum ReleaseKind {
     Other,
 }
 
-/// Whether something is already known to Lidarr or the library.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Presence {
@@ -240,6 +232,11 @@ pub struct LabelHit {
     /// Type, country and disambiguation, as MusicBrainz gives them.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
+    /// Artists and releases, once the label has been read (its page opened).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artists: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub releases: Option<u32>,
 }
 
 /// `GET /api/lidarr/labels?q=`.
@@ -254,6 +251,23 @@ pub struct LabelDetail {
     pub id: String,
     pub name: String,
     pub artists: Vec<LinkedArtist>,
+    /// All artists read, of which `artists` lists the first.
+    #[serde(default)]
+    pub artist_count: u32,
+    /// Releases MusicBrainz lists for the label.
+    #[serde(default)]
+    pub releases: u32,
+}
+
+/// `GET /api/lidarr/label/{id}/releases?page=`: a page of the label's albums and EPs,
+/// newest first.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct LabelReleases {
+    pub releases: Vec<AlbumHit>,
+    /// From 0.
+    pub page: u32,
+    pub pages: u32,
+    pub total: u32,
 }
 
 /// `GET /api/lidarr/artist/{id}` and its `POST …/add`: an artist and its releases. While the
@@ -302,13 +316,11 @@ pub struct NewRelease {
     pub artist_id: String,
     /// `YYYY-MM-DD`.
     pub date: String,
-    /// The date is still ahead.
     pub upcoming: bool,
     pub kind: ReleaseKind,
     pub cover: bool,
 }
 
-/// How many library artists Lidarr already has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct LibraryArtists {
     pub total: u32,

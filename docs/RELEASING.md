@@ -123,6 +123,9 @@ Locally (needs `minisign`): `make release-dry-run`.
 - **Least privilege.** Build jobs have a read-only token and no cache; only `publish` can
   write the release. Every action is pinned by commit SHA; no workflow uses
   `pull_request_target`.
+- **Pinned build tools.** The interface build splits the WASM with `wasm-split-cli`.
+  `scripts/install-wasm-split.sh` pins its version and the SHA-256 of the crate, for CI, the
+  release build and development machines alike; update both values together.
 - **One build path.** The dry run and the release share `build-release.yml` and the
   packaging and signing scripts, so a change that breaks the release breaks the dry run.
 

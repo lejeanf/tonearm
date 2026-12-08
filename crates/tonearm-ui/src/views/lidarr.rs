@@ -1,6 +1,4 @@
-//! Settings > Requests (Lidarr): the address, the API key (write-only), a connection test,
-//! and the root folder and profiles Lidarr offers. Everything goes through the server, which
-//! is the only thing that talks to Lidarr.
+//! Settings > Requests (Lidarr). Only the server talks to Lidarr.
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -12,7 +10,6 @@ use crate::http;
 use crate::ui::{Field, Submit, Toggle, store};
 use crate::ws::Conn;
 
-/// The words for a failed `/api/lidarr/…` call.
 pub fn lidarr_words(f: http::Failure) -> String {
     if f.status == 408 {
         // Tonearm's own time limit ran out before Lidarr answered: the same as Lidarr being slow.
@@ -352,7 +349,6 @@ fn Pick(label: &'static str, key: &'static str, choices: Vec<(String, String)>) 
     }
 }
 
-/// Settings > Requests > Discover: the two sources of suggestions, and adding library artists.
 #[component]
 fn DiscoverSettings() -> impl IntoView {
     let conn = expect_context::<Conn>();
