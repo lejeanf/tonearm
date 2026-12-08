@@ -339,9 +339,11 @@ fn track_hit_row(
 
 fn artist_row(c: &Catalog, a: &IndexArtist) -> impl IntoView + use<> {
     let n = a.albums.len();
+    let (id, playing) = (a.id, lib().playing);
+    let on = move || playing.get().is_some_and(|p| p.1 == id);
     view! {
         <li>
-            <a class="row" id=format!("ar-{}", a.id) href=Route::Artist(a.id).href()>
+            <a class="row" class:now=on aria-current=move || on().then_some("true") id=format!("ar-{id}") href=Route::Artist(id).href()>
                 <Avatar name=a.name.clone() src=c.artist_pic(a, THUMB_SMALL)/>
                 <span class="rt">
                     {a.name.clone()}
@@ -353,10 +355,16 @@ fn artist_row(c: &Catalog, a: &IndexArtist) -> impl IntoView + use<> {
     }
 }
 
+fn album_on(id: u32) -> impl Fn() -> bool + Copy {
+    let playing = lib().playing;
+    move || playing.get().is_some_and(|p| p.0 == id)
+}
+
 fn album_row(c: &Catalog, al: &IndexAlbum) -> impl IntoView + use<> {
+    let on = album_on(al.id);
     view! {
         <li>
-            <a class="row" href=Route::Album(al.id).href()>
+            <a class="row" class:now=on aria-current=move || on().then_some("true") href=Route::Album(al.id).href()>
                 {album_cover(al, true, false)}
                 <span class="rt">{al.title.clone()}<small>{c.artist_name(al.artist).to_owned()}</small></span>
                 <Ic n="chevron-right"/>
@@ -406,6 +414,10 @@ fn Artists() -> impl IntoView {
             .with(|l| l.as_ref().map_or(0, |l| l.covers.missing))
     };
     view! {
+        <a class="chip" href=Route::Tidy.href()>
+            <Ic n="list"/>
+            "Tags & names"
+        </a>
         {move || {
             (missing() > 0)
                 .then(|| {
@@ -540,9 +552,10 @@ pub fn ArtistPage(id: u32) -> impl IntoView {
                 {albums
                     .into_iter()
                     .map(|al| {
+                        let on = album_on(al.id);
                         view! {
                             <li class="tilebox">
-                                <a class="tile" href=Route::Album(al.id).href()>
+                                <a class="tile" class:now=on aria-current=move || on().then_some("true") href=Route::Album(al.id).href()>
                                     {album_cover(al, false, true)}
                                     <span class="tt">{al.title.clone()}</span>
                                     <span class="muted">{al.year.map(|y| y.to_string()).unwrap_or_default()}</span>
@@ -678,7 +691,7 @@ pub fn AlbumPage(id: u32) -> impl IntoView {
 }
 
 /// The tracks, one list per disc (with a heading when there are several).
-fn track_list(conn: Conn, st: Store, album: u32, list: &[LibTrack]) -> impl IntoView + use<> {
+pub fn track_list(conn: Conn, st: Store, album: u32, list: &[LibTrack]) -> impl IntoView + use<> {
     let mut discs: Vec<(u16, Vec<&LibTrack>)> = Vec::new();
     for t in list {
         match discs.last_mut() {

@@ -3,7 +3,8 @@
 #
 #   scripts/package-release.sh BINARY OUT_DIR vX.Y.Z
 #
-# OUT_DIR gets tonearm-vX.Y.Z-x86_64-unknown-linux-musl and SHA256SUMS. Refuses a binary
+# OUT_DIR gets tonearm-vX.Y.Z-x86_64-unknown-linux-musl, SHA256SUMS and the licence notices
+# (THIRD-PARTY-LICENSES.txt, outside SHA256SUMS, which lists the binary). Refuses a binary
 # that is not statically linked: the target devices have no matching libc to rely on.
 # Needs bash, file and sha256sum.
 set -euo pipefail
@@ -22,4 +23,5 @@ name="tonearm-${tag}-x86_64-unknown-linux-musl"
 mkdir -p "${out}"
 install -m 0755 "${bin}" "${out}/${name}"
 (cd "${out}" && sha256sum "${name}" >SHA256SUMS)
+install -m 0644 "$(dirname "$0")/../THIRD-PARTY-LICENSES.txt" "${out}/THIRD-PARTY-LICENSES.txt"
 echo "packaged ${out}/${name}"

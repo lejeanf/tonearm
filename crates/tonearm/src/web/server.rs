@@ -14,6 +14,7 @@
 //! - every request must name a known host (DNS-rebinding guard, [`host_allowed`]): an IP
 //!   literal, `localhost`, a `.local` name, the configured hostname, or an entry of
 //!   `allowed_hosts` / `allowed_origins`. Anything else gets 421 before any route runs.
+//! - `GET /api/waveform?uri=` is the seek bar's peak envelope ([`super::waveform_api`]).
 //! - `/ws` and `/api/admin*` reject cross-site browser requests (403): an `Origin` header must
 //!   match the request host or an entry of `allowed_origins`.
 //! - every response carries a Content-Security-Policy (no framing, no inline code except the
@@ -109,6 +110,8 @@ pub struct WebConfig {
     pub music_root: std::path::PathBuf,
     /// `[library] cover_sources`: whether the cover finder may ask online sources.
     pub cover_sources: bool,
+    /// The player, for the tag scan, which reads its database.
+    pub mpd: Option<crate::mpd::Client>,
     /// Tests: the album source the cover finder works on, in place of `library` (with neither,
     /// it scans the folders of `music_root`).
     pub albums: Option<crate::covers::Library>,
@@ -170,6 +173,7 @@ impl Default for WebConfig {
             playlists: None,
             music_root: std::path::PathBuf::from("/srv/music"),
             cover_sources: true,
+            mpd: None,
             albums: None,
             secrets: None,
             cover_urls: crate::covers::sources::SourceUrls::default(),
@@ -214,6 +218,7 @@ impl WebConfig {
             playlists: None,
             music_root: cfg.library.music_root.clone(),
             cover_sources: cfg.library.cover_sources,
+            mpd: None,
             albums: None,
             secrets: None,
             cover_urls: crate::covers::sources::SourceUrls::default(),
@@ -253,6 +258,8 @@ pub(super) struct AppState {
     pub(super) covers: Arc<crate::covers::Covers>,
     pub(super) automations: crate::automation::Automations,
     pub(super) lidarr: crate::lidarr::Lidarr,
+    pub(super) waveforms: Arc<crate::waveform::Waveforms>,
+    pub(super) tidy: Arc<crate::tidy::Tidy>,
 }
 
 /// How the station directory is reached: the test servers, else the configured mirror, else
@@ -326,7 +333,7 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         poll: cfg.lidarr_poll,
         connect_to: cfg.discover_connect_to,
         listenbrainz_url: cfg.listenbrainz_url.clone(),
-        musicbrainz: fetcher,
+        musicbrainz: fetcher.clone(),
         musicbrainz_url: if cfg.musicbrainz_mirror.is_empty() {
             cfg.cover_urls.musicbrainz.clone()
         } else {
@@ -334,14 +341,30 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         },
         musicbrainz_mirror: !cfg.musicbrainz_mirror.is_empty(),
     });
+    let waveforms =
+        crate::waveform::Waveforms::new(cfg.music_root.clone(), cfg.state_dir.as_deref());
+    if let Some(player) = &cfg.player {
+        crate::waveform::spawn_prefetch(waveforms.clone(), player.clone());
+    }
     if let Some(library) = &cfg.library {
         library.use_artist_images(std::sync::Arc::new(lidarr.clone()));
     }
+    let tidy = crate::tidy::Tidy::new(crate::tidy::Config {
+        mpd: cfg.mpd.clone(),
+        music_root: Some(cfg.music_root.clone()),
+        state_dir: cfg.state_dir.clone(),
+        http: fetcher,
+        musicbrainz: cfg.cover_urls.musicbrainz.clone(),
+        online: cfg.cover_sources,
+        lidarr: Some(lidarr.clone()),
+    });
     let state = AppState {
         room,
         automations,
         covers,
         lidarr,
+        waveforms,
+        tidy,
         cfg: Arc::new(cfg),
         assets,
         started: tokio::time::Instant::now(),
@@ -381,6 +404,7 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
             "/api/cover/{album}/{size}/{v}",
             get(super::library_api::cover),
         )
+        .route("/api/waveform", get(super::waveform_api::waveform))
         .route(
             "/api/artist/{id}/{size}/{v}",
             get(super::library_api::artist_photo),
@@ -391,6 +415,7 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         )
         .merge(super::covers_api::routes())
         .merge(super::lidarr_api::routes())
+        .merge(super::tidy_api::routes())
         .fallback(get(static_handler))
         // Inside the host guard, so a 408 carries the security headers too.
         .layer(axum::middleware::from_fn_with_state(

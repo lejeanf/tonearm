@@ -140,7 +140,7 @@ impl Default for Mpd {
 pub struct Library {
     /// Root of the music files, as the server sees it.
     pub music_root: PathBuf,
-    /// Whether the cover finder may ask online sources (MusicBrainz, Deezer, ...).
+    /// Whether the cover finder may ask online sources (MusicBrainz, the Cover Art Archive, ...).
     pub cover_sources: bool,
     /// A MusicBrainz mirror of your own (`http://host[:port]`) for Requests (related artists,
     /// projects, labels); may be on the local network. Empty: musicbrainz.org. Covers keep

@@ -61,7 +61,8 @@ A version containing `-` (for example `1.0.0-rc.1`) is published as a pre-releas
 
 - `tonearm-vX.Y.Z-x86_64-unknown-linux-musl`: the static server binary, interface embedded
 - `SHA256SUMS`
-- a `.minisig` signature for each of the two (trusted comment `tonearm <file name>`)
+- `THIRD-PARTY-LICENSES.txt`: the notices of the software in the binary
+- a `.minisig` signature for each of the three (trusted comment `tonearm <file name>`)
 
 Verify by hand:
 
@@ -77,7 +78,7 @@ sha256sum -c SHA256SUMS
 
 1. builds exactly what `release.yml` builds (both call `build-release.yml`);
 2. generates an **ephemeral** minisign key pair inside the job;
-3. signs the binary and `SHA256SUMS` with it, verifies both signatures and the checksums
+3. signs the release files with it, verifies the signatures and the checksums
    with the ephemeral public key, and checks that a modified binary and a signature moved
    to another file name are rejected;
 4. uploads the files and the ephemeral public key as the `release-dry-run` artifact.

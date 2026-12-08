@@ -28,11 +28,6 @@ the public overview; the code is the reference.
  mpd  (distribution package + hardening drop-in): reads the music share, plays through ALSA
 ```
 
-At the end of M0 the server has `web/` (hardening, admin token, health, the WebSocket
-hello) and serves the complete interface as a **design preview with sample data**, marked
-by an orange "Preview" pill. The rest of the server arrives milestone by milestone
-([ROADMAP.md](ROADMAP.md)) and replaces the sample data screen by screen.
-
 ## Interface
 
 - **Shell:** three tabs (Radios, Music, Settings), a now-playing bar (previous, play/pause,
@@ -239,8 +234,8 @@ a revision the page refetches on) and `cover_search` (candidates as they arrive)
   character when results are compared.
 - **Search.** Step 1, by MusicBrainz release id: the Cover Art Archive's release, then its
   release group. Step 2, by name: a MusicBrainz release-group search (Lucene-escaped, results
-  filtered by name), Deezer (fielded, then plain words when that finds no matching album) and
-  iTunes. Step 3, only with a key: fanart.tv (needs the release
+  filtered by name). Deezer and iTunes are not asked: their terms do not allow keeping copies
+  of their pictures. Step 3, only with a key: fanart.tv (needs the release
   group), Discogs, Last.fm. A step runs only when the previous ones found nothing of at least
   500 px that beats the current cover. Results are ranked: by id, exact title, size, source.
 - **Fetching.** `net::Fetcher` is the client for every third-party fetch (the updater has
@@ -248,7 +243,7 @@ a revision the page refetches on) and `cover_search` (candidates as they arrive)
   (`radio/ssrf.rs`), the connection goes to the checked address, redirects are re-checked
   (and https never drops to http), bodies are capped, images are judged by their first bytes.
   Requests carry a generic `User-Agent` (product, version, project address; nothing about the
-  user) and are paced per host: one a second, three seconds for iTunes; a 503 or 429 is
+  user) and are paced per host: one a second; a 503 or 429 is
   retried once after two seconds.
 - **Images.** Every candidate is decoded and re-encoded by the server (`covers/image.rs`,
   the `image` crate with JPEG, PNG and WebP only): input at most 15 MB, 50 megapixels and
@@ -284,6 +279,104 @@ a revision the page refetches on) and `cover_search` (candidates as they arrive)
 - **Keys** (fanart.tv, Discogs, Last.fm) are secrets: `secrets.json` (0600) or systemd
   credentials, write-only toward clients (`GET /api/covers/keys` says only whether each is
   set), sent in headers where the service allows it and redacted from every error text.
+
+## Tags and names
+
+`tidy/` finds what the library's tags are missing, suggests values, works out the renames one
+naming convention would make, and carries out the ones asked for; `web/tidy_api.rs` is its HTTP
+face (`/api/tidy…`). Nothing is written without a confirmed request, and no file is deleted.
+
+- **Scan.** On request it reads MPD's database (`library::scan::read_all`, the same windows the
+  index uses) and keeps the result until MPD's `db_update` changes. No audio is read.
+- **Albums** are one folder (disc folders joined) and one album tag, not the index's grouping:
+  problems such as a mixed album artist only show inside a folder.
+- **Problems:** no title, artist, album artist, album, track or disc number, year, genre or
+  MusicBrainz id; mixed album artist or year; placeholder names ("Unknown Album", "Track 01");
+  an artist spelled several ways (same name without case, accents, punctuation, "The" and
+  "&"/"and"; the most used spelling counts as right).
+- **Suggestions,** only on request: by the tagged MusicBrainz release id; else a release search
+  by name and track count, reading the best three. Without that, values are read from the file
+  and folder names. A candidate fills what is missing or inconsistent and leaves good values
+  alone. It is **confident** only when every file matches a track whose length is within 3 s
+  (a search match also needs the same track count), and no other confident release would give
+  different values. Requests go through the cover finder's `net::Fetcher`, so MusicBrainz is
+  paced once for both; `cover_sources = false` switches them off. Results are kept in
+  `<state>/tidy-lookups.json` and dropped when the album's tags change.
+
+### The naming convention
+
+`Album Artist/Year - Album/NN - Title.ext`
+
+| Case | Rule |
+|---|---|
+| No year known | `Album Artist/Album/…` |
+| Several discs | one folder, `1-01 - Title` |
+| Compilation (album artist "Various Artists") | `Various Artists/Year - Album/NN - Artist - Title` |
+| Featured artists | not in folder names; whatever the title tag says stays in the file name |
+| "The" | kept as written (sorting already ignores it) |
+| Case | as tagged, never re-capitalised; the extension is lowercased |
+| `:` | `": "` becomes `" - "`, a bare `:` becomes `-` |
+| `\ /` · `?` · `*` · `< > \| "` | `+` · `!` · `-` · removed |
+| Repeated spaces, dots, dashes, underscores | collapsed to one |
+| Leading dots and spaces; trailing dots, spaces, dashes | removed |
+| `CON`, `NUL`, `COM1`… | an `_` is added |
+| Length | each name at most 120 characters and 220 bytes (SMB and ext4 stop at 255) |
+
+The character rules follow Lidarr's, so the two agree. An album is **left alone** (and listed
+with the reason) when a title, track number, disc number or album tag is missing, names are
+placeholders, the album artist is mixed or unknown, the artist spelling differs from the usual
+one, it comes from a CUE sheet, or two files would get the same name (compared without case,
+as an SMB share does).
+
+### Writing
+
+One change runs at a time (`tidy/work.rs`), in batches (10 albums of tag fixes, or about 50
+files of renames). It is refused when the music root cannot be written ("read-only on this
+server"), which leaves every preview working.
+
+- **Undo log** (`tidy/journal.rs`): `<state>/tidy-journal/<id>.json`, written before the first
+  file of a batch is touched, with the old tag values or old paths and MPD's stickers. A batch
+  can be undone unless a later one still standing touched the same files. An undo that fails
+  partly stays open to be tried again.
+- **Tags** (`tidy/tags.rs`, with `lofty`): the file is copied beside itself, the copy edited and
+  checked, then renamed over the original, so a failure leaves the original. Tags the edit does
+  not name are kept, and ID3v2.3 files stay 2.3. The modification time always moves on by at
+  least a second, or MPD would not read the file again. A write is refused when the album's
+  tags or suggestions changed since they were shown. In ID3v2 the release id is written as its
+  own user text frame, which `lofty` reads but does not write back by itself.
+- **Renames** (`tidy/files.rs`): paths must stay inside the music root; nothing is overwritten;
+  an album whose target name is taken is left whole. Covers, booklets and scan folders move
+  with an album when all the music of their folder goes to one place. Only empty folders are
+  removed. A change of case only goes through a temporary name, for shares that ignore case.
+- **What MPD keeps by path** (`tidy/sync.rs`): after one `update`, stored playlists are
+  rewritten in place, stickers (ratings, play counts) are set on the new paths, and moved songs
+  return to their place in the queue at the same position and play state. A batch interrupted
+  before this is finished with the next change. The queue is read before any file moves, because
+  a player that watches the folder drops moved songs at once; an undo carries the ratings and
+  counts as they are at that moment, not as they were at the rename.
+- **Limits.** A cover "wanted" mark follows the album's identity, so retagging an album can
+  drop it.
+
+### Lidarr
+
+Tags & names shows Lidarr's naming settings next to the ones that match the convention and
+applies them on request, changing nothing else:
+
+| Lidarr setting | Value |
+|---|---|
+| Rename tracks | on |
+| Replace illegal characters | on, colon: smart replace |
+| Artist folder format | `{Artist Name}` |
+| Standard track format | `{Release Year} - {Album Title}/{track:00} - {Track Title}` |
+| Multi-disc track format | `{Release Year} - {Album Title}/{medium:0}-{track:00} - {Track Title}` |
+
+**Write audio tags is left as it is** (re-linking after quality upgrades needs it), so Lidarr
+may rewrite tags on files it manages. Lidarr has one format for all artists: it cannot add the
+track artist for compilations, and writes "Unknown" for a missing year.
+
+With Lidarr set up, renaming is refused until its naming matches. An artist folder Lidarr
+manages is renamed in one piece, or not at all when part of it is blocked; Tonearm then gives
+Lidarr the artist's new path (without moving files) and asks it to rescan.
 
 ## Station directory
 
@@ -538,17 +631,17 @@ found, otherwise one of the artist's own album covers.
   URL.
 - **Photo (`library/photos.rs`):** a low-priority pass after the index is built, and for new
   artists after a rescan. One artist at a time, at most one request a second per host. When
-  Lidarr is set up and holds the artist (by MusicBrainz id, else by the only artist of that
-  normalised name), its poster (`/api/v1/mediacover/artist/{id}/poster.jpg`; the artist list
-  is cached ten minutes) comes first; Lidarr being down is no decision. With a
+  Lidarr is set up and holds the artist (by MusicBrainz id, else by normalised name: folded,
+  `&` as "and", punctuation and a leading "The" dropped), its poster
+  (`/api/v1/mediacover/artist/{id}/poster.jpg`; the artist list is cached ten minutes) comes
+  first; Lidarr being down is no decision. When Lidarr holds several artists of that name and
+  no MusicBrainz id settles it, up to four namesakes are kept as *choices* (thumbnails labelled
+  with Lidarr's disambiguation) for the user. Then, with a fanart.tv key set for covers and a
   MusicBrainz artist id in the tags (`MUSICBRAINZ_ALBUMARTISTID`, else `MUSICBRAINZ_ARTISTID`
-  of a single-artist album): MusicBrainz's link to the artist's Deezer page, then Deezer by id.
-  With a fanart.tv key set for covers and an id: fanart.tv's artist thumbnails. Otherwise
-  Deezer's artist search, accepting only a candidate whose normalised name (folded, `&` as
-  "and", punctuation and a leading "The" dropped) equals the artist's; with several equal
-  names, the one whose albums overlap the library's album titles; when none stands out, up to
-  four namesakes are kept as *choices* (thumbnails with "N albums · M fans") for the user. Deezer's
-  empty-picture placeholder is rejected. "Various Artists" and unknown artists are not looked up.
+  of a single-artist album): fanart.tv's artist thumbnails. Deezer is not asked (its terms do
+  not allow keeping copies); photos and choices kept from it by an earlier build are dropped at
+  start, their thumbnails deleted, and those artists looked up again. "Various Artists" and
+  unknown artists are not looked up.
 - **Pacing:** covers and photos share one `net::Fetcher`, whose per-host pacing (one request
   a second) therefore holds across a covers search and the photo pass. An error counts as "not
   found" only when the source answered 404 (`net::status_in`); a 503 or 429 is retried once
@@ -571,13 +664,87 @@ found, otherwise one of the artist's own album covers.
   namesake sends `ArtistImage::Pick` with its version. `GET /api/artists/pictures` lists the
   artists without a photo for Covers › Artists (namesakes to choose first, then not found and
   album chosen), with how many have a photo and how many are still to look up.
-- **Privacy:** the server sends artist names (and MusicBrainz ids) to Deezer, MusicBrainz,
-  the user's own Lidarr when set up and, with a key, fanart.tv; browsers never contact them.
+- **Privacy:** the server asks the user's own Lidarr (when set up) and, with a key, fanart.tv
+  (by MusicBrainz artist id); browsers never contact them.
   The Settings switch "Artist photos from the internet" (`library.artist_photos`, default on)
   says what is sent, and so does Covers › Artists, which can switch it back on; covers are
   looked up only when the user asks. The switch off, or
   `[library] cover_sources = false`, turns the online part off: no request is made, no photo is shown or served (cached files are
   kept), and artists show their album covers.
+
+## Seek bar and waveform
+
+The progress bar of the full player and the line on top of the now-playing bar are one slider
+component (`views/seek.rs`): tap or drag to a moment, arrow
+keys for 5 s, Home and End. It is a `role="slider"` with pointer capture, like the volume
+knob. While the thumb is down a bubble above it and the player show the target time; one `Seek` command goes out on
+release (`seekcur` in MPD, a path that already existed end to end: protocol, engine, MPD
+client, fake MPD, tests), the position moves at once and the next server event corrects it. A
+radio stream or a track without a duration is not seekable: no bar is shown.
+A seek never lands closer than 1 s to the end, which would start the next track.
+
+At rest the slider is a thin line. While it is dragged the page draws the track's loudness as
+one bar per 3 px of the slider (one SVG path, the played part clipped in the accent colour,
+the rest in `--line2`), growing in and out over 180 ms (not under `prefers-reduced-motion`):
+in place in the full player, and across the whole now-playing bar for the mini slider, whose
+touch target is 24 px high. There the SVG sits at `z-index: -1`, so it is painted above the
+bar's background and below its content. Nothing in the layout moves. The envelope is fetched
+once per track by the shell and shared by both.
+
+The envelope is computed by the server (`waveform/`), never in the browser, so the WASM size
+stays small.
+
+**What is playing** is one memo, `Lib::playing`: the (album, artist) of the current library
+track, found from its album and artist tags (`album_of_track`). It marks the album and artist
+links in lists and grids and gives the player its album.
+
+**Show album** in the full player reuses the album page's tracklist inline, and tapping a row
+does what it does on the album page: the queue becomes the album, from that track.
+
+- **Envelope.** 600 bytes: the loudest absolute sample of each 1/600 of the track across all
+  channels, scaled so the loudest slice is 255. The length of the track need not be known:
+  peaks are collected in 50 ms slots that are merged pairwise when there are 1200 of them, and
+  resampled to 600 at the end.
+- **Decoding.** [symphonia](https://crates.io/crates/symphonia) (pure Rust) with only the
+  needed features: FLAC, MP3, AAC and ALAC in MP4/M4A, Vorbis in Ogg, WAV/PCM. Opus (and
+  anything else without a decoder) gets no waveform and the page keeps the plain bar. The
+  file is opened read-only. A decode stops at 2 hours of audio at 48 kHz (decode bombs) or 60 s
+  of wall time, and gives up after 200 undecodable packets in a row.
+- **Scheduling.** One worker thread decodes one file at a time at the lowest CPU priority
+  (`setpriority` 19 on Linux); at most 16 files wait, then the endpoint answers 503. The
+  engine's state is followed (`spawn_prefetch`) to compute the current and the next queue
+  entry before they are asked for; anything else is computed on first request.
+- **Cache.** In memory (512 entries) and in `<state>/waveform/<key>.wf`, where the key is a
+  hash of the format version, the canonical path, the file size and its modification time, so a
+  retagged or replaced file is decoded again and nothing else is. A file with no decoder is
+  remembered as an empty `.wf`. At most 20 000 files are kept (about 12 MB of data); the
+  least recently used (by modification time, touched on every read) are removed first, checked
+  every 32 writes. The folder is rebuildable: delete it at will.
+- **Endpoint.** `GET /api/waveform?uri=<path relative to the music root>` (`web/waveform_api.rs`):
+  200 with the 600 bytes, `ETag` and `Cache-Control: private, max-age=86400` (a repeat with
+  `If-None-Match` gets 304); 202 with `Retry-After: 2` while computing (the page asks again every
+  2 s, 12 times); 404 for a path that is not an audio file under the root or has no decoder;
+  503 with `Retry-After` when the queue is full. It is behind the same host check as the
+  other reads.
+- **Paths.** The path is checked by `waveform::resolve` before anything is opened: no `..`,
+  root, prefix or `://` (the existing `library::art::under_root`), a known audio extension, the
+  canonical path must stay under the canonical music root (so a link out of it is refused), and
+  it must be a regular file of 1 byte to 4 GiB.
+
+Decode time (release build, one thread, WSL2 on a desktop PC that was running several other
+builds at the same time, so these are pessimistic; the worker also runs at the lowest priority):
+
+| File | Length | Size | Decode |
+|---|---|---|---|
+| MP3, 320 kbps, 44.1 kHz | 4 min 38 s | 11.2 MB | 3.8 s |
+| FLAC, stereo, WEB release | about 5 min | 34.9 MB | 3.2 s |
+
+That is roughly 70 to 90 times faster than real time on a loaded machine, so the waveform of the
+track now playing is normally ready within a few seconds and the next one before it starts.
+A much slower CPU takes proportionally longer; the 60 s cap bounds any one file.
+
+Measure on your own files with
+`TONEARM_WF_BENCH=a.flac:b.mp3 cargo test --release -p tonearm --lib bench_real_files -- --ignored --nocapture`.
 
 ## Deployment
 
@@ -657,8 +824,8 @@ The budgets are enforced in CI (`make budgets`): headless Chromium with a 4x CPU
 and a 20 Mbit/s, 20 ms network, on a generated library of 3,000 albums and 40,000 tracks.
 The WASM size budget is a measured baseline plus 15 percent (brotli). The design preview
 builds every screen into one bundle (about 337 KB), so `e2e/budgets.json` holds a
-temporary limit next to the 121.5 KB target: 624.1 KB since artist pictures and the Covers
-list landed (605.9 KB measured plus 3 percent; `e2e/budgets.json` keeps the history). It is temporary
+temporary limit next to the 121.5 KB target: 683.5 KB since the seek bar and Tags & names
+landed (663.5 KB measured plus 3 percent; `e2e/budgets.json` keeps the history). It is temporary
 until the M3 lazy split: rarely used screens (the cover finder and the automations editor
 among them) move into lazy chunks, and the target comes back. Trunk cannot build those
 chunks yet, so the split needs its own build step (see `docs/spikes/m0.md`, section 3).
@@ -713,6 +880,12 @@ Summary; the policy is in [SECURITY.md](../SECURITY.md).
   the root helper before installing, each against the pinned key. The server never gains a
   privilege: it can only ask, through a file, for a signed version to be installed or for
   the kept one to come back.
+- **Waveform reads** (`/api/waveform`) take a path from the request, so they are the one
+  place where a request names a file. Only `waveform::resolve` turns it into one: relative
+  components only, a known audio extension, canonicalised and strictly under the canonical
+  music root (links out of it refused), a regular file under 4 GiB, opened read-only. Decoding
+  is bounded in frames and in time, runs one file at a time at the lowest priority, and a
+  full queue answers 503. Nothing is written outside `<state>/waveform/`.
 - **Library reads over HTTP** (`/api/library/index/{hash}`, `/api/library/album/{id}`,
   `/api/library/search`, `/api/cover/{album}/{size}/{v}`) sit behind the same host and
   origin checks. They only read the in-memory index and the thumbnail cache: an unknown
@@ -732,11 +905,24 @@ Summary; the policy is in [SECURITY.md](../SECURITY.md).
 - Config: `/etc/tonearm/config.toml`, written once from an example and never overwritten;
   `TONEARM_*` environment variables override it.
 - State: `/var/lib/tonearm/` (settings, favourites, rules, secrets, activity log, index
-  snapshot, rebuildable thumbnail cache).
+  snapshot, rebuildable thumbnail and waveform caches).
 - Logs: `tracing` to journald, one structured line per event; `RUST_LOG` sets the level.
 - `/api/health` is used by the updater and by reverse proxies.
 
 ## Licences
 
 Tonearm is MIT licensed. MPD (GPL) is a separate program reached over a socket.
-Dependencies must be compatible with that; `deny.toml` enforces an allowlist of licences.
+Dependencies must be compatible with that; `deny.toml` enforces an allowlist of licences. The
+one exception is `symphonia` (waveform decoding, MPL-2.0, file-level copyleft), allowed per
+crate: Tonearm uses those crates unmodified, so MPL asks for their licence and for saying
+where their source is. Any other MPL-2.0 crate still fails `cargo deny check`.
+
+**Notices.** `THIRD-PARTY-LICENSES.txt` is generated by `scripts/third-party-licenses.py` from
+`cargo tree` (the musl server and the WASM interface; procedural macros left out) and the
+licence and NOTICE files each crate publishes; for a crate that publishes none, the stored
+text in `licenses/` is used. musl, the Rust standard library and the Lucide icons are added
+from `licenses/` and `crates/tonearm-ui/LICENSES/`. The file is committed, `build.rs` embeds
+it (served as `/licenses.txt`, linked from **Settings > About**), each release carries it as a
+signed asset, and CI fails when it no longer matches `Cargo.lock`
+(`scripts/third-party-licenses.py --check`). `licenses/musl.txt` is the copyright file of
+Debian's musl package.

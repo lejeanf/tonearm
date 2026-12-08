@@ -43,6 +43,8 @@ jobs:
         with:
           tool: cargo-deny
       - run: cargo deny --locked check
+      # The notices embedded in the binary and attached to a release match Cargo.lock.
+      - run: scripts/third-party-licenses.py --check
 
   npm-audit:
     name: End-to-end test dependencies (npm audit)
