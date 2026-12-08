@@ -19,6 +19,9 @@ use super::library_api::query_param;
 use super::server::AppState;
 use crate::lidarr::LidarrError;
 
+/// Largest request body on these routes.
+pub(super) const MAX_BODY: usize = 16 * 1024;
+
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/lidarr", get(state))
@@ -34,7 +37,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/api/lidarr/request", post(request))
         .route("/api/lidarr/retry", post(retry))
         .route("/api/lidarr/dismiss", post(dismiss))
-        .layer(DefaultBodyLimit::max(16 * 1024))
+        .layer(DefaultBodyLimit::max(MAX_BODY))
 }
 
 fn error(e: LidarrError) -> Response {

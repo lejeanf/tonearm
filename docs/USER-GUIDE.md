@@ -196,7 +196,9 @@ the playlist are not added twice; the message tells you how many were skipped.
 **Requests** is for music you do not have yet. Until [Lidarr](https://lidarr.audio/) is
 connected it says so and links to **Settings, Requests (Lidarr)** (see below). Once it is,
 type an artist or an album in the search field. Results are grouped as **Artists**,
-**Albums** and **Singles & EPs**, six of each, with **Show all** for the rest. Tap **Request**
+**Albums** and **Singles & EPs**, six of each, with **Show all** for the rest. A search Lidarr
+has not made before can take up to half a minute, because Lidarr asks MusicBrainz; after a
+few seconds the page says *Still searching*, and the same search is quick the next time. Tap **Request**
 on an album: Lidarr looks for it and downloads it. An album already in your library says
 **In your library** instead of a button.
 

@@ -158,17 +158,28 @@ fn Connected() -> impl IntoView {
     let state = conn.lidarr;
     let results = RwSignal::new(None::<Result<SearchResults, String>>);
     let searching = RwSignal::new(false);
+    // A search Lidarr has not made before can take half a minute: say why after a while.
+    let slow = RwSignal::new(false);
     let ticket = StoredValue::new(0u32);
     Effect::new(move |_| {
         let q = st.search.get().trim().to_owned();
         ticket.update_value(|t| *t += 1);
         let mine = ticket.get_value();
+        slow.set(false);
         if q.chars().count() < 2 {
             results.set(None);
             searching.set(false);
             return;
         }
         searching.set(true);
+        set_timeout(
+            move || {
+                if ticket.get_value() == mine {
+                    slow.try_set(true);
+                }
+            },
+            Duration::from_secs(4),
+        );
         set_timeout(
             move || {
                 if ticket.get_value() != mine {
@@ -180,6 +191,7 @@ fn Connected() -> impl IntoView {
                     if ticket.get_value() == mine {
                         results.try_set(Some(r));
                         searching.try_set(false);
+                        slow.try_set(false);
                     }
                 });
             },
@@ -192,7 +204,18 @@ fn Connected() -> impl IntoView {
                 .with(|s| s.problem.clone())
                 .map(|p| view! { <p class="err-msg pad" role="alert">{p.words()}</p> })
         }}
-        {move || searching.get().then(|| view! { <p class="muted pad" role="status">"Searching\u{2026}"</p> })}
+        {move || {
+            searching
+                .get()
+                .then(|| {
+                    let words = if slow.get() {
+                        "Still searching: Lidarr is asking MusicBrainz\u{2026}"
+                    } else {
+                        "Searching\u{2026}"
+                    };
+                    view! { <p class="muted pad" role="status">{words}</p> }
+                })
+        }}
         {move || {
             results
                 .get()
