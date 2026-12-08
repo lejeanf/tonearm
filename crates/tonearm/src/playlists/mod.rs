@@ -118,7 +118,6 @@ fn sorted(mut v: Vec<StoredPlaylist>) -> Vec<StoredPlaylist> {
     v
 }
 
-/// Count and total length of the tracks one `listplaylistinfo` returned.
 fn summary(songs: &[Song]) -> (u32, u32) {
     let ms: u64 = songs
         .iter()
@@ -269,7 +268,6 @@ impl Handle {
         Ok(())
     }
 
-    /// The tracks of one playlist, matched against `index`.
     pub async fn tracks(&self, name: &str, index: &Index) -> Result<PlaylistTracks, TracksError> {
         let line = format!(
             "listplaylistinfo {}",
@@ -473,7 +471,6 @@ impl Handle {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// The paths in a stored playlist.
     async fn entries(lease: &mut Lease, name: &str) -> Result<Vec<String>, String> {
         let q = quote(name).map_err(|_| "Invalid text".to_owned())?;
         lease

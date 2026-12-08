@@ -18,7 +18,6 @@ fn summary(s: Section, conn: Conn) -> String {
 }
 
 fn static_summary(s: Section) -> &'static str {
-    // The sample sections say nothing here.
     match s {
         Section::Radios => "myMPD import",
         _ => "",

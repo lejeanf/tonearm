@@ -256,10 +256,13 @@ the interface waits for MPD to answer a browsing question.
   sheet (MPD lists it under the sheet, `Album.cue/track0001`, or under a FLAC file with an
   embedded sheet) belongs to the sheet's folder. The album artist is the
   most common `AlbumArtist`, else the `Artist` when every track agrees, else
-  "Various Artists" (a compilation). Artist spellings that differ only in case or accents
+  "Various Artists" (a compilation; an album artist tagged "Various" or "Various Artists" marks
+  one too). A file without an `Album` tag is grouped by its folder. Artist spellings that differ only in case or accents
   are one artist. Sort names drop a leading "The" and honour `ArtistSort`/`AlbumArtistSort`.
 - **Ids** are 32-bit hashes of the MusicBrainz id or of the folded artist and title, so they
-  stay the same across rebuilds and restarts (deep links keep working).
+  stay the same across rebuilds and restarts (deep links keep working). A second album with the
+  same artist and title adds its folder to the hash. What the cover pass found is kept in
+  `<state>/thumbs/covers.json`, so a restart does not read every picture again.
 - **Rebuilds:** on MPD's `database` idle event and on **Rescan** (`LibraryRescan`, which
   sends `update` to MPD; it needs a paired device when the admin token is on). A gzip JSON
   snapshot in the state directory (`library.json.gz`) is used at start when MPD's
@@ -282,6 +285,9 @@ the interface waits for MPD to answer a browsing question.
   origin, immutable, `nosniff`), so the page's `img-src 'self' data:` is unchanged. Each
   album carries a flag: unchecked, ok, low-res (short side under 500 px) or missing; an
   album with no picture shows its initials.
+
+The interface remembers the last index hash in `localStorage`, so on a repeat visit it loads
+that copy from the HTTP cache before the WebSocket has answered.
 
 ## Playlists
 
@@ -339,14 +345,14 @@ broadcast as `ServerMsg::Settings` to every client.
 ## Cover finder
 
 `covers/` finds and writes album covers; `web/covers_api.rs` is its HTTP face
-(`/api/covers…`, admin-gated) and the WebSocket pushes `cover_status` (counts, the bulk job,
+(`/api/covers…`; fetching, writing and changing are admin-gated, reads are open) and the WebSocket pushes `cover_status` (counts, the bulk job,
 a revision the page refetches on) and `cover_search` (candidates as they arrive).
 
 - **Library interface.** The finder does not read the library itself: it asks an
   `AlbumSource` (`covers/album.rs`) for an album (`album(id)` with its folder relative to the
   music root, its tags, MusicBrainz ids and current cover size), for the albums that need a
   cover (`albums_missing_covers()`), and tells it when a cover changed (`cover_changed(id)`,
-  so the library can refresh its thumbnail). `LibrarySource` implements it over the M2 index:
+  so the library can refresh its thumbnail). `LibrarySource` implements it over the library index:
   album ids, folders, MusicBrainz release ids and the cover flags of `library/art.rs`; a write
   calls `recheck_cover` for every album that reads that folder (the discs of one release),
   and the finder recounts as soon as the library's status changes.
@@ -563,7 +569,8 @@ only talks to Tonearm; the server does the rest (`radio/directory.rs`, `radio/re
 
 `lidarr/` asks [Lidarr](https://lidarr.audio/) (API v1, Lidarr 3.x) for music
 that is not in the library and follows each request to the import. `web/lidarr_api.rs` is its
-HTTP face (`/api/lidarr…`, every route admin-gated: they all use the stored key); the
+HTTP face (`/api/lidarr…`; admin-gated except the `GET /api/lidarr` state and the album cover proxy
+`/api/lidarr/cover/{id}`); the
 WebSocket pushes `ServerMsg::Lidarr` (`LidarrState`: configured, key set, the last problem, the
 followed requests) on every change. Auto-importing is Lidarr's job (Completed Download
 Handling on): Tonearm builds no manual-import gate and no upgrades yet, only what a later
@@ -959,8 +966,9 @@ Summary; the policy is in [SECURITY.md](../SECURITY.md).
   JSON; an optional admin token (pairing link, HttpOnly SameSite=Strict cookie, constant-time
   comparison).
 - **File system:** the server runs as its own user under `ProtectSystem=strict`. It reads the
-  music root and writes only the state directory and, for covers, `cover.jpg` in album
-  folders. The album folder is canonicalised and must stay under the (canonical) music root;
+  music root and writes to it only `cover.jpg` in album folders and what
+  [Tags and names](#tags-and-names) changes (tags and file names), besides the state
+  directory. The album folder is canonicalised and must stay under the (canonical) music root;
   it is opened with `O_DIRECTORY|O_NOFOLLOW` and the open folder is checked again through
   `/proc/self/fd`, so a symlink swapped in between cannot lead out of the root. An existing
   `cover.jpg` that is a symlink or not a regular file is refused. The image is decoded and
@@ -993,8 +1001,8 @@ Summary; the policy is in [SECURITY.md](../SECURITY.md).
   progress) on the same TLS configuration (rustls with `ring`, root list compiled in).
 - **Lidarr:** the one outbound address the user configures, so it may be on the local network
   (unlike pasted URLs): `http(s)` only, never link-local or multicast, no redirects followed,
-  5 s connect, 15 s call (45 s for searches) and 16 MB limits, the API key only in an `X-Api-Key` header, every route behind the
-  admin and origin checks (see Requests (Lidarr)).
+  5 s connect, 15 s call (45 s for searches) and 16 MB limits, the API key only in an `X-Api-Key` header, routes behind the
+  admin and origin checks except the state and the album cover proxy (see Requests (Lidarr)).
 - **Updates:** signed with minisign and checked twice: by the server before staging and by
   the root helper before installing, each against the pinned key. The server never gains a
   privilege: it can only ask, through a file, for a signed version to be installed or for

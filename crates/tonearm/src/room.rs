@@ -333,7 +333,6 @@ fn whole_db(v: f64) -> Option<i32> {
     v.is_finite().then(|| v.round().clamp(-100.0, 0.0) as i32)
 }
 
-/// The room as mirrored from the room controller's events.
 #[derive(Debug, Default)]
 struct Mirror {
     state: RoomState,

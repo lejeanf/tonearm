@@ -124,7 +124,6 @@ impl ReadError {
     }
 }
 
-/// Reads power and relay state of `channel`.
 pub async fn status(
     addr: &Addr,
     channel: u8,

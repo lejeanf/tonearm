@@ -19,7 +19,7 @@ use crate::secrets::Secret;
 
 /// The whole call once connected: send, read. (Connecting has its own, shorter limit.)
 pub const TIMEOUT: Duration = Duration::from_secs(15);
-/// The same for `/search` and `/album/lookup`, where Lidarr asks MusicBrainz.
+/// For searches and lookups, where Lidarr asks MusicBrainz.
 pub const LONG_TIMEOUT: Duration = Duration::from_secs(45);
 /// The largest answer read (a big artist's albums with their releases).
 pub const MAX_RESPONSE: usize = 16 * 1024 * 1024;

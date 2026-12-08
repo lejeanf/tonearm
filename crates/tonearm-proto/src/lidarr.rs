@@ -1,13 +1,8 @@
-//! Requests through Lidarr (M8): the search results, an artist's releases, the requests being
-//! followed and the answers of `/api/lidarr/…`.
-//!
-//! HTTP carries the actions (search, request, test); the WebSocket pushes [`LidarrState`] on
-//! every change. The address and the chosen folder and profiles are ordinary settings (see
-//! [`crate::setting`]); the API key is write-only and never appears in any message.
+//! Lidarr request wire types. The API key is write-only and never appears in any message.
+//! See docs/ARCHITECTURE.md, "Requests (Lidarr)".
 
 use serde::{Deserialize, Serialize};
 
-/// Where a followed request stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Stage {
@@ -23,7 +18,6 @@ pub enum Stage {
     Failed,
 }
 
-/// One album being followed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestItem {
     /// The album's MusicBrainz release group id.
@@ -106,7 +100,6 @@ pub enum Problem {
 }
 
 impl Problem {
-    /// What to tell the user.
     pub fn words(&self) -> String {
         match self {
             Self::Unreachable { address } => format!(
@@ -161,7 +154,6 @@ pub enum ReleaseKind {
     Other,
 }
 
-/// Whether something is already known to Lidarr or the library.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Presence {
@@ -302,13 +294,11 @@ pub struct NewRelease {
     pub artist_id: String,
     /// `YYYY-MM-DD`.
     pub date: String,
-    /// The date is still ahead.
     pub upcoming: bool,
     pub kind: ReleaseKind,
     pub cover: bool,
 }
 
-/// How many library artists Lidarr already has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct LibraryArtists {
     pub total: u32,

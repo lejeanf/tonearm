@@ -1,9 +1,6 @@
-//! Requests through Lidarr over HTTP (`/api/lidarr…`).
-//!
-//! Every route talks to Lidarr with the stored key, so each one needs a paired device when the
-//! admin token is on and refuses cross-site requests. Bodies are small and strictly typed. The
-//! key is accepted once (`POST /api/lidarr/key`) and never sent back: the WebSocket's
-//! `LidarrState` only says whether one is set.
+//! Requests through Lidarr over HTTP (`/api/lidarr…`). All but the state and the album covers
+//! need a paired device when the admin token is on and refuse cross-site requests. The API key
+//! is write-only: it is never sent back.
 
 use std::net::SocketAddr;
 
@@ -19,7 +16,6 @@ use super::library_api::query_param;
 use super::server::AppState;
 use crate::lidarr::LidarrError;
 
-/// Largest request body on these routes.
 pub(super) const MAX_BODY: usize = 16 * 1024;
 
 pub(super) fn routes() -> Router<AppState> {
@@ -114,7 +110,6 @@ async fn options(
     answer(app.lidarr.options().await)
 }
 
-/// `GET /api/lidarr/search?q=`
 async fn search(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -128,7 +123,6 @@ async fn search(
     answer(app.lidarr.search(&q).await)
 }
 
-/// `GET /api/lidarr/artist/{id}`
 async fn artist(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
