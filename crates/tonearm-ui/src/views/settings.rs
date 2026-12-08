@@ -390,7 +390,7 @@ fn Activity() -> impl IntoView {
     // 0 = all, otherwise 1 + index into the sources.
     let filter = RwSignal::new(0usize);
     view! {
-        <div class="chips" role="group" aria-label="Filter by source">
+        <div class="chips mini" role="group" aria-label="Filter by source">
             {std::iter::once("All")
                 .chain(preview::SOURCES)
                 .enumerate()
@@ -408,24 +408,47 @@ fn Activity() -> impl IntoView {
                 })
                 .collect_view()}
         </div>
-        <ul class="list logs">
-            {move || {
-                let f = filter.get();
-                preview::ACTIVITY
-                    .iter()
-                    .filter(|(_, src, _)| f == 0 || preview::SOURCES[f - 1] == *src)
-                    .map(|(time, src, msg)| {
-                        view! {
-                            <li class="log">
-                                <span class="muted">{*time}</span>
-                                <span class="src">{*src}</span>
-                                <span class="msg">{*msg}</span>
-                            </li>
-                        }
-                    })
-                    .collect_view()
-            }}
-        </ul>
+        {move || {
+            let f = filter.get();
+            let shown: Vec<_> = preview::ACTIVITY
+                .iter()
+                .filter(|(_, _, src, _)| f == 0 || preview::SOURCES[f - 1] == *src)
+                .collect();
+            shown
+                .chunk_by(|a, b| a.0 == b.0)
+                .map(|day| {
+                    view! {
+                        <h2 class="ctbl-head day">{day[0].0}</h2>
+                        <ul class="ctbl logs" aria-label=day[0].0>
+                            {day
+                                .iter()
+                                .map(|(_, time, src, msg)| {
+                                    view! {
+                                        <li>
+                                            <div class="ctr">
+                                                <time>{*time}</time>
+                                                <span class="src" style:--h=source_hue(src)>{*src}</span>
+                                                <span class="c-main">{*msg}</span>
+                                            </div>
+                                        </li>
+                                    }
+                                })
+                                .collect_view()}
+                        </ul>
+                    }
+                })
+                .collect_view()
+        }}
+    }
+}
+
+fn source_hue(source: &str) -> &'static str {
+    match source {
+        "Player" => "40",
+        "Library" => "210",
+        "Requests" => "280",
+        "Automations" => "140",
+        _ => "350",
     }
 }
 

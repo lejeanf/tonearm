@@ -174,10 +174,14 @@ a.chip{margin:4px 0 12px}
 .foot{display:flex;align-items:center;gap:12px;margin:16px 0}
 .code{display:block;padding:8px;border-radius:var(--r1);background:var(--field);font:.8125rem ui-monospace,monospace;overflow-wrap:anywhere}
 .rule{margin:0;line-height:1.5}
-.log{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;padding:10px 16px}
-.log .muted{font-size:.8125rem}
-.src{padding:1px 8px;border-radius:999px;background:var(--field);font-size:.75rem}
-.log .msg{flex-basis:100%}
+.src{display:flex;align-items:center;gap:6px;color:var(--dim);font-size:.75rem}
+.src::before{content:"";width:7px;height:7px;border-radius:50%;background:hsl(var(--h) 55% 62%)}
+.ctbl.logs .ctr{min-height:0;padding:5px 0;font-size:.875rem;line-height:1.35}
+.ctbl.logs time{flex:none;width:2.75rem;color:var(--dim);font-size:.75rem;font-variant-numeric:tabular-nums}
+.ctbl.logs .src{flex:none;width:7rem}
+.ctbl.logs .c-main{overflow-wrap:anywhere;cursor:auto}
+.ctbl-head.day{min-height:28px;margin:8px 0 0;font-weight:600}
+@media (max-width:599px){.ctbl.logs .ctr{flex-wrap:wrap;row-gap:0}.ctbl.logs .src{width:auto}.ctbl.logs .c-main{flex-basis:100%}}
 
 /* Later rules win: these override the ones above. */
 :root{--row-h:44px;--row-h2:52px;--row-pad:8px;--gap:12px}
@@ -228,6 +232,9 @@ h2.gh,h3.gh{margin:14px 16px 6px;font-size:.8125rem}
 .grid{gap:var(--gap);margin-bottom:var(--gap)}
 .chips{margin:8px 0;gap:6px}
 .chip{min-height:36px;padding:0 12px}
+.chips.mini{gap:10px 6px}
+.mini .chip{position:relative;min-height:28px;padding:0 10px;font-size:.8125rem}
+.mini .chip::after{content:"";position:absolute;inset:-8px -3px}
 a.chip{margin:2px 0 8px}
 .rt small{font-size:.8125rem}
 
