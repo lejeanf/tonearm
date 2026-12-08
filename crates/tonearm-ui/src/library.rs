@@ -1,13 +1,4 @@
-//! The browser copy of the library: every artist and album, fetched once per index hash and
-//! kept in memory, so A-Z browsing and artist and album search need no network.
-//!
-//! - The server names the current hash in its `Library` message; the copy lives at
-//!   `/api/library/index/{hash}` and never changes, so the browser's HTTP cache keeps it.
-//! - The last hash is remembered in `localStorage`: on a later visit the copy is asked for at
-//!   once (straight from the cache), before the WebSocket has even said hello.
-//! - Tracks stay on the server: an album's are fetched when its page opens (also cached by
-//!   hash), and track search asks the server.
-//! - Each copy put in place sets the `ta:library` performance mark (for the budgets).
+//! The browser copy of the library (docs/ARCHITECTURE.md, "Library"); tracks stay on the server.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -25,7 +16,6 @@ use crate::ws::Conn;
 
 const HASH_KEY: &str = "ta:lib";
 
-/// The index with its lookups and folded names for search.
 pub struct Catalog {
     pub idx: LibraryIndex,
     artist_at: HashMap<u32, usize>,
@@ -106,7 +96,6 @@ impl Catalog {
             .unwrap_or_default()
     }
 
-    /// Which rail letters have an artist.
     pub fn letters(&self) -> [bool; 27] {
         let mut out = [false; 27];
         for a in &self.idx.artists {
@@ -155,7 +144,6 @@ impl Catalog {
     }
 }
 
-/// The library as the interface holds it.
 #[derive(Clone, Copy)]
 pub struct Lib {
     pub catalog: RwSignal<Option<Arc<Catalog>>>,
@@ -173,7 +161,6 @@ fn storage() -> Option<web_sys::Storage> {
     web_sys::window()?.local_storage().ok()?
 }
 
-/// Starts following the server's index and provides [`Lib`] as context.
 pub fn install(conn: Conn) -> Lib {
     let catalog = RwSignal::new(None::<Arc<Catalog>>);
     let player = conn.live.player;
@@ -245,7 +232,6 @@ fn load(lib: Lib, hash: String, cached_only: bool) {
     });
 }
 
-/// A GET's body, or why it failed.
 pub async fn fetch_text(url: &str) -> Result<String, String> {
     let window = web_sys::window().ok_or("no window")?;
     let resp = JsFuture::from(window.fetch_with_str(url))
@@ -263,20 +249,17 @@ pub async fn fetch_text(url: &str) -> Result<String, String> {
         .ok_or_else(|| "unreadable answer".to_owned())
 }
 
-/// An album's tracks (cached by the browser for this index).
 pub async fn album_tracks(id: u32, hash: &str) -> Result<AlbumTracks, String> {
     let text = fetch_text(&format!("/api/library/album/{id}?v={hash}")).await?;
     serde_json::from_str(&text).map_err(|_| "unreadable answer".to_owned())
 }
 
-/// Tracks whose title matches.
 pub async fn search_tracks(q: &str) -> Result<TrackHits, String> {
     let q: String = js_sys::encode_uri_component(q).into();
     let text = fetch_text(&format!("/api/library/search?q={q}")).await?;
     serde_json::from_str(&text).map_err(|_| "unreadable answer".to_owned())
 }
 
-/// The thumbnail URL of an album at one size; empty when it has no picture.
 /// The cover of the library album a playing track belongs to; `None` for a stream or an album
 /// without one. Reactive on the library copy.
 pub fn track_cover(t: &tonearm_proto::Track, size: u32) -> Option<String> {

@@ -1,6 +1,4 @@
-//! Last known now-playing text. It is saved in `localStorage` so the inline
-//! script in `index.html` can draw it into the static skeleton before any WASM
-//! has loaded (PLAN §7 rule 1). The JSON shape is shared with that script.
+//! Saved in `localStorage` for the inline script of `index.html`: the JSON shape is shared.
 
 use serde_json::{Value, json};
 
@@ -13,7 +11,6 @@ pub struct NowPlaying {
 }
 
 impl NowPlaying {
-    /// M0 placeholder until the player exists.
     pub fn idle() -> Self {
         Self {
             title: "Nothing playing".into(),
@@ -25,7 +22,7 @@ impl NowPlaying {
         json!({ "title": self.title, "artist": self.artist }).to_string()
     }
 
-    /// Tolerant on purpose: a corrupt entry just means an empty skeleton.
+    /// A corrupt entry just means an empty skeleton.
     pub fn from_json(raw: &str) -> Option<Self> {
         let v: Value = serde_json::from_str(raw).ok()?;
         Some(Self {

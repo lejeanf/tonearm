@@ -1,13 +1,5 @@
-//! Music › Covers: one compact table of the albums without a good cover, best first. A row
-//! unfolds in place into the finder (what the search over every album found, a new search, a
-//! pasted address, an upload with crop, Wanted / No cover); its button is **Fix**, or
-//! **Replace** when the album has a cover, and rows can be selected and fixed together. The
-//! search over every album sits below the table. The Artists tab is
-//! [`super::artist_pictures`].
-//!
-//! Everything goes through the server (`/api/covers…`): it searches the sources, downloads,
-//! checks and resizes every picture, and writes `cover.jpg`. This page only ever shows
-//! images the server serves itself (the CSP allows `'self'` and `data:` images only).
+//! Music › Covers: the album table, its inline finder and the finder sheet
+//! (docs/ARCHITECTURE.md, "Cover finder"). The Artists tab is [`super::artist_pictures`].
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -25,7 +17,6 @@ use crate::preview::CoverState;
 use crate::ui::{CoverArt, Ic, Sheet, Toggle, store};
 use crate::ws::Conn;
 
-/// The look of a cover tile for a server state.
 fn look(s: State) -> CoverState {
     match s {
         State::Ok => CoverState::Ok,
@@ -65,14 +56,12 @@ pub(super) fn sheet_for<T: Clone + Send + Sync + 'static>(
     open
 }
 
-/// Rows the table shows before **Show all**.
 const FIRST_ROWS: usize = 100;
 
 fn pressed(on: bool) -> &'static str {
     if on { "true" } else { "false" }
 }
 
-/// Music › Covers: the albums without a good cover, and the artists without a photo.
 #[component]
 pub fn Covers() -> impl IntoView {
     let tab = RwSignal::new(0usize);
@@ -95,7 +84,6 @@ pub fn Covers() -> impl IntoView {
     }
 }
 
-/// One row of the table: an album that needs attention, with what was found for it.
 #[derive(Clone, PartialEq)]
 struct Item {
     album: CoverAlbum,
@@ -103,7 +91,6 @@ struct Item {
 }
 
 impl Item {
-    /// Rows that can be fixed with one tap come first, then the ones to choose, then the rest.
     fn rank(&self) -> u8 {
         match (&self.sugg, self.album.state) {
             (Some(s), _) if s.others.is_empty() && s.candidate.by_id => 0,
@@ -135,7 +122,6 @@ fn items(albums: Vec<CoverAlbum>, suggestions: &[Suggestion]) -> Vec<Item> {
     out
 }
 
-/// "missing", "200 px": what is wrong with the album's cover now.
 fn status(a: &CoverAlbum) -> String {
     match (a.state, a.px) {
         (State::LowRes, Some(px)) => format!("{px} px"),
@@ -146,13 +132,11 @@ fn status(a: &CoverAlbum) -> String {
     }
 }
 
-/// "1200 px · fanart.tv", "1200 px · Cover Art Archive · by ID".
 fn found(c: &Candidate) -> String {
     let by_id = if c.by_id { " · by ID" } else { "" };
     format!("{} px · {}{by_id}", c.width.min(c.height), c.source)
 }
 
-/// What the row offers, in its status column.
 fn offer(i: &Item) -> String {
     match (&i.sugg, i.album.state) {
         (Some(s), _) if s.others.is_empty() => found(&s.candidate),
@@ -178,7 +162,6 @@ type Ids = RwSignal<std::collections::HashSet<String>>;
 fn AlbumCovers() -> impl IntoView {
     let conn = expect_context::<Conn>();
     let overview = RwSignal::new(None::<Result<CoverOverview, String>>);
-    // The list again whenever the server says it changed (a cover written, a mark, a rescan).
     let changed = Memo::new(move |_| conn.covers.with(|c| (c.counts, c.revision)));
     // While the library is read the counts change several times a second: only the answer to
     // the latest request is shown, never an older one that arrives last.
@@ -217,7 +200,6 @@ fn AlbumCovers() -> impl IntoView {
     let selected: Ids = RwSignal::new(Default::default());
     let every = RwSignal::new(false);
     let writing = Signal::derive(move || bulk.with(|b| b.writing > 0));
-    // Selected rows with a cover found: their best cover is written.
     let fixable = move || {
         selected.with(|sel| {
             all.with(|l| {
@@ -367,7 +349,6 @@ fn AlbumCovers() -> impl IntoView {
     }
 }
 
-/// One album of the table: its row, an error on it, and once unfolded the finder inline.
 #[component]
 fn CovRow(
     item: Item,
@@ -520,7 +501,6 @@ fn CovRow(
     }
 }
 
-/// The search over every album, below the table: start it, follow it.
 #[component]
 fn FindCovers(bulk: Memo<BulkJob>, #[prop(into)] unsearched: Signal<usize>) -> impl IntoView {
     let low_res = RwSignal::new(false);
@@ -565,8 +545,6 @@ fn FindCovers(bulk: Memo<BulkJob>, #[prop(into)] unsearched: Signal<usize>) -> i
     }
 }
 
-/// The finder sheet for the album `sel` holds (the album page opens it with an album from
-/// `GET /api/covers/album/{id}`); the Covers page shows the same finder inline in a row.
 #[component]
 pub fn CoverFinder(sel: RwSignal<Option<CoverAlbum>>) -> impl IntoView {
     let open = sheet_for(sel);
@@ -604,9 +582,7 @@ enum Mode {
     Upload,
 }
 
-/// The candidates of one album (first what the search over every album found), the search, a
-/// pasted address, an upload, and the marks. Writing one is **Fix**, or **Replace** when the
-/// album has a cover: that button is the confirmation.
+/// Saving is **Fix**, or **Replace** when the album has a cover: that tap is the confirmation.
 #[component]
 fn Finder(album: CoverAlbum, seed: Vec<Candidate>, done: Callback<()>) -> impl IntoView {
     let conn = expect_context::<Conn>();
@@ -665,8 +641,7 @@ fn Finder(album: CoverAlbum, seed: Vec<Candidate>, done: Callback<()>) -> impl I
         });
     };
 
-    // The last results of this album if there are some; a new search when there are none and
-    // nothing was found for it before.
+    // No new search when the bulk job already found something: it would only repeat it.
     {
         let url = format!("{}/search", base.get_value());
         spawn_local(async move {
@@ -684,7 +659,6 @@ fn Finder(album: CoverAlbum, seed: Vec<Candidate>, done: Callback<()>) -> impl I
         });
     }
 
-    // What was found before, then the latest search, each once.
     let cands = Memo::new(move |_| {
         let mut all = seed.get_value();
         search.with(|s| {
@@ -700,7 +674,6 @@ fn Finder(album: CoverAlbum, seed: Vec<Candidate>, done: Callback<()>) -> impl I
     });
     let running = move || search.with(|s| s.as_ref().is_some_and(|s| s.running));
 
-    // A candidate added by hand: first in the list, and picked.
     let add = move |c: Candidate| {
         picked.set(Some(c.id.clone()));
         search.update(|s| match s {

@@ -16,7 +16,6 @@ use crate::ws::Conn;
 
 pub type Data = RwSignal<Option<Result<DiscoverData, String>>>;
 
-/// Reads the server's Discover data into `data`.
 pub fn load(data: Data, refresh: bool) {
     spawn_local(async move {
         let url = if refresh {
@@ -29,7 +28,6 @@ pub fn load(data: Data, refresh: bool) {
     });
 }
 
-/// Keeps `data` fresh every 2 s while the add job runs.
 pub fn poll_while_running(data: Data) {
     Effect::new(move |_| {
         let running = data.with(|d| matches!(d, Some(Ok(d)) if d.job.running));
@@ -224,7 +222,6 @@ fn ReleaseRow(r: NewRelease, data: Data) -> impl IntoView {
     }
 }
 
-/// A suggested artist, why it is suggested, and Request (which opens its albums to choose).
 #[component]
 fn SuggestionRow(s: Suggestion) -> impl IntoView {
     let href = Route::RequestArtist(intern(&s.id)).href();
@@ -242,8 +239,6 @@ fn SuggestionRow(s: Suggestion) -> impl IntoView {
     }
 }
 
-/// "N of your M library artists are in Lidarr", the button that adds the others (after a
-/// confirmation that says it writes to Lidarr), and what the last run did.
 #[component]
 pub fn AddArtists(data: Data) -> impl IntoView {
     let st = store();

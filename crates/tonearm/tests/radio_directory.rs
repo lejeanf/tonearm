@@ -264,7 +264,6 @@ async fn a_search_is_mapped_fails_over_to_a_working_mirror_and_is_cached() -> Te
     assert_eq!(names(&jazz), ["Harbour Jazz"]);
     let (status, none) = get_json(&h, "/api/radio/search?q=zzzz").await?;
     assert_eq!((status, names(&none).len()), (200, 0));
-    // The limit is capped.
     get_json(&h, "/api/radio/search?q=lim&limit=5000").await?;
     let seen = seen.lock().unwrap();
     assert!(

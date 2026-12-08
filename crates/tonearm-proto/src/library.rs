@@ -1,18 +1,9 @@
-//! The music library (M2): what the server tells about its index, the browser copy of the
-//! index, an album's tracks, and the text rules both sides share (folding for search, sort
-//! keys, the A-Z bucket).
-//!
-//! - The server keeps the whole index (artists, albums, tracks) in memory. The browser gets a
-//!   compressed copy of the **artists and albums** at `GET /api/library/index/{hash}`
-//!   ([`LibraryIndex`], immutable: a new index has a new hash), so A-Z browsing and artist and
-//!   album search need no network. [`LibraryStatus`] (a WebSocket message) names the current
-//!   hash and is sent again after every rebuild.
-//! - Tracks stay on the server: `GET /api/library/album/{id}` ([`AlbumTracks`]) and
-//!   `GET /api/library/search?q=` ([`TrackHits`]).
+//! Library wire types and the text rules both sides share (search folding, sort keys, A-Z).
+//! See docs/ARCHITECTURE.md, "Library".
 
 use serde::{Deserialize, Serialize};
 
-/// The library as the server holds it, sent after `Welcome` and whenever it changes.
+/// Sent after `Welcome` and whenever it changes.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct LibraryStatus {
     /// Key of the browser copy of the index (`/api/library/index/{hash}`); empty while there
@@ -25,7 +16,6 @@ pub struct LibraryStatus {
     pub scanning: bool,
     /// Unix time (ms) the index was built; 0 when there is none.
     pub built_ms: u64,
-    /// How long the last build took, in milliseconds.
     #[serde(default)]
     pub build_ms: u32,
     pub covers: CoverCounts,
@@ -34,7 +24,6 @@ pub struct LibraryStatus {
     pub error: Option<String>,
 }
 
-/// How many albums have a usable cover, and how many do not (yet).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct CoverCounts {
     pub missing: u32,
@@ -43,11 +32,9 @@ pub struct CoverCounts {
     pub unchecked: u32,
 }
 
-/// What is known about an album's cover.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CoverFlag {
-    /// Not looked at yet.
     #[default]
     Unchecked,
     Ok,
@@ -114,13 +101,11 @@ pub struct IndexAlbum {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub year: Option<u16>,
     pub tracks: u16,
-    /// More than one disc.
     #[serde(default, skip_serializing_if = "is_false")]
     pub multi_disc: bool,
     /// Tracks by several artists (album artist "Various Artists").
     #[serde(default, skip_serializing_if = "is_false")]
     pub compilation: bool,
-    /// Total length in seconds.
     pub secs: u32,
     /// "FLAC · 44.1 kHz · 16-bit"; empty when unknown.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -135,7 +120,6 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
-/// One track of an album, as `GET /api/library/album/{id}` lists them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LibTrack {
     /// Path relative to the music root (what the play and queue commands name).
@@ -173,7 +157,6 @@ pub struct TrackHit {
     pub track: LibTrack,
 }
 
-/// What a play or queue command acts on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LibItem {
@@ -190,16 +173,16 @@ pub enum LibItem {
     },
 }
 
-/// What an artist's picture should be (`Command::LibraryArtistImage`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ArtistImage {
     /// Use one of the artist's album covers; the photo is not looked for again.
     Album,
-    /// Look for a photo again.
     Photo,
     /// Use this one of the photos offered to choose from (`ArtistPicture::choices`).
-    Pick { v: String },
+    Pick {
+        v: String,
+    },
 }
 
 /// Where an artist's picture stands (`GET /api/artists/pictures`).
@@ -223,7 +206,6 @@ pub struct PhotoChoice {
     pub label: String,
 }
 
-/// An artist without a photo.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArtistPicture {
     pub id: u32,
@@ -238,16 +220,13 @@ pub struct ArtistPicture {
 pub struct ArtistPictures {
     /// Artist photos are switched on (Settings) and the server may look for them.
     pub on: bool,
-    /// Artists with a photo.
     pub with_photo: u32,
     /// Artists not looked up yet.
     pub pending: u32,
     pub artists: Vec<ArtistPicture>,
 }
 
-/// Longest search text the server looks at.
 pub const MAX_QUERY_CHARS: usize = 100;
-/// Most track hits one search returns.
 pub const MAX_TRACK_HITS: usize = 30;
 
 /// Lowercase without accents, so "Björk" is found by "bjork" and sorts with the Bs.
@@ -314,7 +293,6 @@ pub fn bucket(sort_key: &str) -> char {
     }
 }
 
-/// The rail, in order.
 pub const LETTERS: [char; 27] = [
     'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S',
     'T', 'U', 'V', 'W', 'X', 'Y', 'Z', '#',

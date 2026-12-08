@@ -1,20 +1,6 @@
-//! Writing `cover.jpg`: the only place Tonearm changes the music library (PLAN §8,
-//! `docs/ARCHITECTURE.md` › Security model). Every rule is enforced here, in code:
-//!
-//! - **Under the root.** The album folder is canonicalised (every symlink resolved) and must
-//!   be strictly inside the canonical music root, and a folder.
-//! - **No symlink races.** The folder is then opened without following a last-component
-//!   symlink, and the folder actually opened is checked again through `/proc/self/fd`: a
-//!   folder swapped for a link between the check and the open is caught, and every later step
-//!   goes through that open folder, never through the path again.
-//! - **One file name.** Only `cover.jpg` is written (plus its temporary file, created with
-//!   `O_EXCL` next to it so the rename stays on one file system).
-//! - **Only our own images.** The bytes must be a JPEG under the size cap; callers pass what
-//!   [`super::image::make`] encoded, never bytes from outside.
-//! - **Atomic.** Temporary file, `fsync`, rename, `fsync` of the folder: a crash leaves the
-//!   old cover or the new one, never half of one.
-//! - **Never over a cover without confirmation**, never over anything that is not a plain
-//!   file (a link, a folder), and the previous cover is kept (outside the library) for undo.
+//! Writing `cover.jpg`, the cover finder's write into the music library. The path, symlink and
+//! atomicity rules: docs/ARCHITECTURE.md, "Security model". An existing cover is replaced only
+//! when confirmed, and is kept outside the library for undo.
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
@@ -22,10 +8,8 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::net::Kind;
 
-/// The one file name written into the library.
 pub const FILE_NAME: &str = "cover.jpg";
 
-/// Why a write was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WriteError {
     /// The folder is not inside the music root (or it is the root itself).
@@ -73,7 +57,6 @@ fn io(e: std::io::Error) -> WriteError {
     }
 }
 
-/// What a write did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Written {
     /// The cover that was replaced, when there was one (to keep for undo).
@@ -239,7 +222,6 @@ fn nonce() -> u64 {
     u64::from_le_bytes(b)
 }
 
-/// Bytes that may be written: a JPEG within the cap.
 fn check_jpeg(jpeg: &[u8]) -> Result<(), WriteError> {
     if jpeg.len() > super::image::MAX_COVER_BYTES || Kind::sniff(jpeg) != Some(Kind::Jpeg) {
         return Err(WriteError::BadImage);
@@ -334,7 +316,6 @@ mod tests {
             std::fs::read(root.join("Artist/Album/cover.jpg")).unwrap(),
             jpeg()
         );
-        // An absolute folder under the root works too.
         write_cover(&root, &root.join("Artist/Album"), &jpeg(), true).unwrap();
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -376,7 +357,6 @@ mod tests {
             std::fs::read(album.join("cover.jpg")).unwrap(),
             b"\xff\xd8\xffold"
         );
-        // Undo of a first cover removes it; undo after a change is refused.
         std::fs::remove_file(album.join("cover.jpg")).unwrap();
         write_cover(&root, Path::new("A"), &new, false).unwrap();
         std::fs::write(album.join("cover.jpg"), b"\xff\xd8\xffother").unwrap();

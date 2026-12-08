@@ -1,4 +1,4 @@
-//! Cover coverage dry run (PLAN M2/M7): which online source would find a cover for each album
+//! Cover coverage dry run: which online source would find a cover for each album
 //! that needs one. Read-only: it asks the public sources (steps 1 and 2 of the finder, the same
 //! code) and fetches the best image of each source to check its size; it writes nothing into
 //! any library.

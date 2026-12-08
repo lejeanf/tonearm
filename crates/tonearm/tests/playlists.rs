@@ -1,4 +1,4 @@
-//! Playlists (M4) against the fake MPD: the MPD commands themselves, the list pushed to every
+//! Playlists against the fake MPD: the MPD commands themselves, the list pushed to every
 //! client, a round trip (create, add, reorder, play, rename, remove, delete), playlists with
 //! streams and with files the library does not have, and names that must never reach MPD.
 
@@ -242,7 +242,6 @@ async fn the_fake_and_the_parsers_speak_the_stored_playlist_commands() -> TestRe
     let _server = mpd.serve_unix(&socket)?;
     let mut c = Conn::connect(&Endpoint::Unix(socket), None).await?;
 
-    // save, listplaylists, listplaylistinfo
     c.command("save \"Queue\"").await?;
     let listed = parse_playlists(&c.command("listplaylists").await?)?;
     assert_eq!(listed.len(), 1);
@@ -253,7 +252,6 @@ async fn the_fake_and_the_parsers_speak_the_stored_playlist_commands() -> TestRe
     assert_eq!(songs[0].title.as_deref(), Some("Opening"));
     assert!(songs[0].duration_ms.is_some_and(|d| d > 0));
 
-    // playlistadd (a file, then a stream), playlistmove, playlistdelete
     let extra = "The Example Band/First Light/05 Closing.flac";
     c.command(&format!("playlistadd \"Queue\" \"{extra}\""))
         .await?;
@@ -270,7 +268,6 @@ async fn the_fake_and_the_parsers_speak_the_stored_playlist_commands() -> TestRe
     assert_eq!(files.len(), 4);
     assert!(!files.iter().any(|f| f == STREAM));
 
-    // rename, load, rm
     c.command("rename \"Queue\" \"Kept\"").await?;
     let names: Vec<_> = parse_playlists(&c.command("listplaylists").await?)?
         .into_iter()
@@ -283,7 +280,6 @@ async fn the_fake_and_the_parsers_speak_the_stored_playlist_commands() -> TestRe
     c.command("rm \"Kept\"").await?;
     assert!(parse_playlists(&c.command("listplaylists").await?)?.is_empty());
 
-    // What MPD refuses.
     let ack = |e: MpdError| match e {
         MpdError::Ack(a) => (a.code, a.message),
         other => (0, other.to_string()),
@@ -505,7 +501,6 @@ async fn a_playlist_goes_from_creation_to_deletion_and_every_client_is_told() ->
     let again = send(&mut a, 14, undo()).await?;
     assert!(again.is_some_and(|e| e.contains("nothing to put back")));
 
-    // Delete.
     assert_eq!(
         send(
             &mut a,

@@ -1,19 +1,10 @@
-//! The outbound-address rules of the plan (§8): `http`/`https` only, and nothing on the local
-//! network unless allowlisted (no allowlist exists yet, so nothing is).
-//!
-//! Two layers, because a name can point anywhere:
-//! - [`check_url`] looks at the text of an address. It is what stores and imports use, and it
-//!   needs no DNS.
-//! - [`all_public`] checks the addresses a name *resolved to*. Whoever fetches a URL (the logo
-//!   proxy, the stream resolver) must call it on the addresses it is about to connect to, and
-//!   connect to those and no others, or a name that points inside the network gets through.
+//! Outbound-address rules, in two layers because a name can point anywhere: [`check_url`] checks
+//! the text, [`all_public`] what it resolved to. A fetcher must connect only to checked addresses.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-/// Longest address accepted.
 pub const MAX_URL_LEN: usize = 2048;
 
-/// A checked `http`/`https` address.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedUrl {
     pub https: bool,
@@ -311,7 +302,6 @@ mod tests {
             "http://0177.0.0.1/s".into(),
             "http://127.1/s".into(),
             "http://127.0.1/s".into(),
-            // IPv6.
             "http://[::1]/s".into(),
             "http://[::]/s".into(),
             "http://[fe80::1]/s".into(),

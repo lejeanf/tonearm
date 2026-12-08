@@ -1,6 +1,6 @@
 //! Discover against a mock Lidarr and a mock ListenBrainz / image host on the loopback
 //! address: new releases and their filtering, adding library artists unmonitored with the
-//! exact body, the poster proxy's allowlist and size cap, and the suggestions (MusicBrainz
+//! exact body, the cover proxy's allowlist and size cap, and the suggestions (MusicBrainz
 //! links and ListenBrainz, merged with their reasons). The mock MusicBrainz answers on the
 //! same fake host as ListenBrainz and the image hosts; it also serves the projects of an
 //! artist, label search and a label's artists.
@@ -627,6 +627,118 @@ async fn label_mates_join_links_and_similar_artists_in_one_ranking() -> TestResu
 }
 
 #[tokio::test]
+async fn a_labels_albums_and_eps_come_newest_first_saying_what_the_user_has() -> TestResult {
+    const LABEL: &str = "66666666-aaaa-4bbb-8ccc-000000000007";
+    let (quartet, newcomer) = (mbid(77), mbid(78));
+    let (night, fresh, known, single, various) = (mbid(81), mbid(82), mbid(83), mbid(84), mbid(85));
+    let release = |group: &str, title: &str, kind: &str, date: &str, artist: (&str, &str)| {
+        json!({"label-info": [{"label": {"id": LABEL, "name": "Sunday Tapes"}}],
+               "release-group": {"id": group, "title": title, "primary-type": kind,
+                                 "first-release-date": date},
+               "artist-credit": [{"artist": {"id": artist.0, "name": artist.1}}]})
+    };
+    let mut asked = album(5, &known, "Known", "2021-03-01", 1);
+    asked["monitored"] = json!(true);
+    let r = rig(
+        vec![artist(1, "The Example Band", BAND)],
+        vec![asked],
+        |_| json!([]),
+        json!([]),
+        vec![
+            (
+                "label/?query=",
+                json!({"labels": [{"id": LABEL, "name": "Sunday Tapes", "score": 100}]}),
+            ),
+            (
+                "release?label=",
+                json!({"release-count": 6, "releases": [
+                    release(&night, "Night Trains", "Album", "2019", (&quartet, "Sample Quartet")),
+                    release(&fresh, "Fresh One", "EP", "2024-05", (&newcomer, "Newcomer")),
+                    release(&known, "Known", "Album", "2021-03-01", (BAND, "The Example Band")),
+                    release(&fresh, "Fresh One", "EP", "2024-05", (&newcomer, "Newcomer")),
+                    release(&single, "A Single", "Single", "2025", (&newcomer, "Newcomer")),
+                    release(&various, "Sampler", "Album", "2025",
+                            ("89ad4ac3-39f7-470e-963a-56509c546377", "Various Artists"))
+                ]}),
+            ),
+        ],
+    )
+    .await?;
+    r.discover(library_ready).await?;
+
+    // Before the label is read, a search names it without counts.
+    let (_, l) = r.get("/api/lidarr/labels?q=sunday%20tapes").await?;
+    assert_eq!(l["labels"][0]["releases"], Value::Null, "{l}");
+
+    let (status, p) = r
+        .get(&format!("/api/lidarr/label/{LABEL}/releases"))
+        .await?;
+    assert_eq!(status, 200, "{p}");
+    let rows: Vec<(String, String, String)> = p["releases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| {
+            (
+                x["title"].as_str().unwrap_or_default().to_owned(),
+                x["kind"].as_str().unwrap_or_default().to_owned(),
+                x["presence"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect();
+    let row = |t: &str, k: &str, p: &str| (t.to_owned(), k.to_owned(), p.to_owned());
+    assert_eq!(
+        rows,
+        [
+            row("Fresh One", "ep", "new"),
+            row("Known", "album", "requested"),
+            row("Night Trains", "album", "in_library"),
+        ]
+    );
+    assert_eq!(p["releases"][0]["artist_id"], newcomer.as_str());
+    assert_eq!(p["releases"][0]["year"], 2024);
+    assert_eq!(
+        (p["page"].as_u64(), p["pages"].as_u64(), p["total"].as_u64()),
+        (Some(0), Some(1), Some(3))
+    );
+    // A page past the end is the last one.
+    assert_eq!(
+        r.get(&format!("/api/lidarr/label/{LABEL}/releases?page=9"))
+            .await?
+            .1["page"],
+        0
+    );
+    assert_eq!(r.get("/api/lidarr/label/nope/releases").await?.0, 422);
+
+    // One browse: MusicBrainz has no more releases than that.
+    let browses = r
+        .other
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|x| x.1.starts_with("/ws/2/release?label="))
+        .count();
+    assert_eq!(browses, 1);
+
+    let (_, d) = r.get(&format!("/api/lidarr/label/{LABEL}")).await?;
+    assert_eq!(
+        (d["artist_count"].as_u64(), d["releases"].as_u64()),
+        (Some(3), Some(6)),
+        "{d}"
+    );
+    let (_, l) = r.get("/api/lidarr/labels?q=sunday%20tapes").await?;
+    assert_eq!(
+        (
+            l["labels"][0]["artists"].as_u64(),
+            l["labels"][0]["releases"].as_u64()
+        ),
+        (Some(3), Some(6)),
+        "{l}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn projects_and_labels_come_from_musicbrainz_saying_what_the_user_has() -> TestResult {
     const PERSON: &str = "55555555-aaaa-4bbb-8ccc-000000000001";
     const ALIAS: &str = "55555555-aaaa-4bbb-8ccc-000000000002";
@@ -686,7 +798,6 @@ async fn projects_and_labels_come_from_musicbrainz_saying_what_the_user_has() ->
     );
     assert_eq!(r.get("/api/lidarr/projects/nope").await?.0, 422);
 
-    // One word typed for two: the label is still found, named first.
     let (status, l) = r.get("/api/lidarr/labels?q=sundaytapes").await?;
     assert_eq!(status, 200, "{l}");
     let names: Vec<&str> = l["labels"]
@@ -709,7 +820,6 @@ async fn projects_and_labels_come_from_musicbrainz_saying_what_the_user_has() ->
         .unwrap();
     assert!(search.contains("sunday%20tapes"), "{search}");
     assert_eq!(r.get("/api/lidarr/labels?q=x").await?.0, 422);
-    // The same words, typed apart or together, are answered from memory for an hour.
     let searches = |r: &Rig| {
         r.other
             .lock()
@@ -733,7 +843,6 @@ async fn projects_and_labels_come_from_musicbrainz_saying_what_the_user_has() ->
             {"id": ALIAS, "name": "Ann Alias", "note": "1 release", "in_library": false, "in_lidarr": false}
         ])
     );
-    // Asked once: the second time comes from the cache.
     let before = r.other.lock().unwrap().len();
     assert_eq!(r.get(&format!("/api/lidarr/label/{LABEL}")).await?.0, 200);
     assert_eq!(
