@@ -1,13 +1,4 @@
-//! A stand-in MPD for tests and demos: a small but stateful daemon that speaks the real
-//! protocol over a unix socket (or TCP) and keeps a queue, a play clock, options, queue
-//! versions (`plchanges`) and `idle` events.
-//!
-//! It is not a second implementation of MPD: only the commands Tonearm uses exist, and the
-//! playback clock simply counts. Its database (`find ... window`, `listallinfo`, `stats`,
-//! `update`) serves the library it was given, and `albumart` / `readpicture` serve generated
-//! pictures for songs that have one. It exists so the engine, the WebSocket and the browser tests
-//! run against something that behaves like MPD without a sound card (the live check against
-//! a real MPD is described in `docs/DEPLOYMENT.md`).
+//! Stateful stand-in MPD for tests and demos; only the commands Tonearm uses exist.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -19,15 +10,12 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, oneshot};
 
-/// A picture the fake serves for a song: a square of one colour, `side` pixels wide, as a
-/// folder image (`albumart`) or embedded in the file (`readpicture`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FakeArt {
     pub side: u32,
     pub embedded: bool,
 }
 
-/// One file of the fake library.
 #[derive(Debug, Clone, Default)]
 pub struct FakeSong {
     pub uri: String,
@@ -85,7 +73,6 @@ impl FakeSong {
         self
     }
 
-    /// The song as MPD's database lists it.
     fn db_lines(&self, out: &mut String) {
         let _ = writeln!(out, "file: {}", self.uri);
         let _ = writeln!(out, "Last-Modified: 2020-01-02T03:04:05Z");
@@ -121,9 +108,7 @@ impl FakeSong {
     }
 }
 
-/// A made-up library for demos and browser tests: two albums of five tracks (the first with
-/// a folder picture, the second with none), then a two-disc compilation whose picture is
-/// small and embedded.
+/// Two five-track albums (folder picture, none), then a two-disc set with a small embedded one.
 pub fn demo_library() -> Vec<FakeSong> {
     let mut out = Vec::new();
     for (album, artist, titles) in [
@@ -192,9 +177,36 @@ pub fn demo_library() -> Vec<FakeSong> {
     out
 }
 
-/// A generated library of `albums` albums and `tracks` tracks, for the scale tests (3,000 and
-/// 40,000 in the budgets). Names are made up from word lists; every 25th album has a folder
-/// picture, the rest have none (so the cover pass stays cheap).
+/// [`demo_library`] with duplicates: a second copy of one song in a downloads folder (the
+/// same file, for the duplicate finder), and a remastered MP3 of another on a compilation.
+pub fn duplicate_library() -> Vec<FakeSong> {
+    let mut out = demo_library();
+    out.push(
+        FakeSong::new(
+            "Downloads/The Example Band/First Light/01 Opening.flac",
+            "Opening",
+            "The Example Band",
+            "First Light",
+            200,
+        )
+        .track(1)
+        .date("2001"),
+    );
+    out.push(
+        FakeSong::new(
+            "The Example Band/Best Of/03 Paper Moon.mp3",
+            "Paper Moon (Remastered 2011)",
+            "The Example Band",
+            "Best Of",
+            235,
+        )
+        .track(3)
+        .date("2011"),
+    );
+    out
+}
+
+/// Made-up library for scale tests; few albums have a picture, so the cover pass stays cheap.
 pub fn generated_library(albums: usize, tracks: usize) -> Vec<FakeSong> {
     const A: [&str; 16] = [
         "Amber", "Blue", "Cedar", "Distant", "Ember", "Fable", "Glass", "Hollow", "Ivory",
@@ -224,7 +236,6 @@ pub fn generated_library(albums: usize, tracks: usize) -> Vec<FakeSong> {
         let ar = al % artists;
         let artist = format!("{} {} {}", A[ar % 16], B[(ar / 16) % 16], ar / 256 + 1);
         let album = format!("{} {} {al}", B[(al * 7) % 16], A[(al * 3) % 16]);
-        // Spread the tracks evenly: the first albums get one more.
         let n = tracks / albums + usize::from(al < tracks % albums);
         for t in 0..n {
             let title = format!(
@@ -271,7 +282,6 @@ struct Entry {
 struct StoredPl {
     name: String,
     uris: Vec<String>,
-    /// The playlist's `pl_clock` value when it last changed.
     stamp: u32,
 }
 
@@ -282,7 +292,6 @@ struct Model {
     version: u32,
     next_id: u32,
     state: State,
-    /// Position of the current song.
     current: Option<usize>,
     base_ms: u32,
     started: Option<Instant>,
@@ -296,11 +305,8 @@ struct Model {
     /// Ticks once per playlist change: the fake's clock for `Last-Modified`.
     pl_clock: u32,
     error: Option<String>,
-    /// Every command line received, for assertions.
     seen: Vec<String>,
-    /// `stats` `db_update`: bumped by `update` and by a new library.
     db_update: u64,
-    /// Pictures made so far, by (folder, embedded).
     pictures: HashMap<(String, bool), std::sync::Arc<Vec<u8>>>,
 }
 
@@ -341,7 +347,6 @@ impl Model {
         self.started = None;
     }
 
-    /// The current song ended, or `next` was asked. Returns the subsystems that changed.
     fn advance(&mut self, ended: bool) -> Vec<&'static str> {
         let Some(cur) = self.current else {
             return vec![];
@@ -425,7 +430,6 @@ impl Model {
             .ok_or((50, "No such playlist".to_owned()))
     }
 
-    /// Mark playlist `i` as changed now.
     fn pl_touch(&mut self, i: usize) {
         self.pl_clock += 1;
         let stamp = self.pl_clock;
@@ -444,7 +448,6 @@ impl Model {
         )
     }
 
-    /// The library song of a path; a stream address becomes one (as `add` does).
     fn song_for(&mut self, uri: &str) -> Option<usize> {
         if let Some(i) = self.library.iter().position(|s| s.uri == uri) {
             return Some(i);
@@ -456,8 +459,6 @@ impl Model {
         None
     }
 
-    /// A playlist entry as `listplaylistinfo` prints it: tags when the library has the file,
-    /// the bare path when it does not (a missing file).
     fn pl_entry_lines(&self, uri: &str, out: &mut String) {
         match self.library.iter().find(|s| s.uri == uri) {
             Some(s) if !uri.contains("://") => s.db_lines(out),
@@ -560,7 +561,6 @@ impl Model {
 
 type Failure = (u32, String);
 
-/// The fake daemon: clone it to share the same state between serve runs.
 #[derive(Clone)]
 pub struct FakeMpd {
     model: Arc<Mutex<Model>>,
@@ -597,7 +597,6 @@ impl FakeMpd {
         }
     }
 
-    /// Require this password (once authenticated, every command is allowed).
     pub fn with_password(self, pw: &str) -> Self {
         self.lock().password = Some(pw.to_owned());
         self
@@ -621,7 +620,6 @@ impl FakeMpd {
         }
     }
 
-    /// Every command line received so far.
     pub fn commands_seen(&self) -> Vec<String> {
         self.lock().seen.clone()
     }
@@ -650,8 +648,7 @@ impl FakeMpd {
             .collect()
     }
 
-    /// Put a stored playlist in place (as a file copied into MPD's playlist folder would):
-    /// its entries may name files the library does not have. `stored_playlist` changes.
+    /// Entries may name files the library does not have.
     pub fn add_stored_playlist(&self, name: &str, uris: &[&str]) {
         {
             let mut m = self.lock();
@@ -667,13 +664,11 @@ impl FakeMpd {
         self.emit(&["stored_playlist"]);
     }
 
-    /// Make playback report an error (as when the sound card cannot be opened).
     pub fn set_error(&self, err: Option<&str>) {
         self.lock().error = err.map(str::to_owned);
         self.emit(&["player"]);
     }
 
-    /// Replace the database (as a rescan that found changes would): `database` changes.
     pub fn set_library(&self, library: Vec<FakeSong>) {
         {
             let mut m = self.lock();
@@ -705,7 +700,6 @@ impl FakeMpd {
             .count()
     }
 
-    /// The picture of a song as `albumart` (`embedded` false) or `readpicture` serves it.
     fn picture(&self, uri: &str, embedded: bool) -> Option<std::sync::Arc<Vec<u8>>> {
         let mut m = self.lock();
         let song = m.library.iter().find(|s| s.uri == uri)?;
@@ -762,7 +756,6 @@ impl FakeMpd {
         }
     }
 
-    /// Add a song to the queue from outside, as another MPD client would.
     pub fn add_from_outside(&self, uri: &str) -> bool {
         let added = {
             let mut m = self.lock();
@@ -780,8 +773,7 @@ impl FakeMpd {
         added
     }
 
-    /// Listen on a unix socket. Stopping (or dropping) the result closes the socket and every
-    /// connection; the state stays, like a daemon restarted with its state file.
+    /// Stopping closes the socket and connections but keeps the state, like a daemon restart.
     #[cfg(unix)]
     pub fn serve_unix(&self, path: &Path) -> std::io::Result<Server> {
         let _ = std::fs::remove_file(path);
@@ -806,7 +798,6 @@ impl FakeMpd {
         }))
     }
 
-    /// Listen on a TCP address (`127.0.0.1:0` for any port); returns the server and the address.
     pub async fn serve_tcp(&self, addr: &str) -> std::io::Result<(Server, std::net::SocketAddr)> {
         let listener = TcpListener::bind(addr).await?;
         let local = listener.local_addr()?;
@@ -829,7 +820,6 @@ impl FakeMpd {
         Ok((server, local))
     }
 
-    /// Ends songs when their time is up.
     async fn clock(self, mut kill: broadcast::Receiver<()>) {
         let mut tick = tokio::time::interval(Duration::from_millis(50));
         loop {
@@ -920,7 +910,6 @@ impl FakeMpd {
                 continue;
             }
             if name == "idle" {
-                // Reply at once when something changed since this connection last looked.
                 let reply = loop {
                     if !pending.is_empty() {
                         break Some(std::mem::take(&mut pending));
@@ -1291,6 +1280,19 @@ impl FakeMpd {
                 };
                 events.push("options");
             }
+            "replay_gain_mode" => {
+                if !matches!(
+                    args.first().map(String::as_str),
+                    Some("off" | "track" | "album" | "auto")
+                ) {
+                    return Err((2, "Unrecognized replay gain mode".into()));
+                }
+                events.push("options");
+            }
+            "outputs" => {
+                out = "outputid: 0\noutputname: Fake output\nplugin: null\noutputenabled: 1\n"
+                    .to_owned()
+            }
             "crossfade" => {
                 m.xfade = u32::try_from(num(0)?).map_err(|_| (2, "too large".to_owned()))?;
                 events.push("options");
@@ -1473,7 +1475,6 @@ pub fn split_args(line: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-/// A running fake daemon. Stopping it closes the socket and every connection.
 pub struct Server {
     stop: Option<oneshot::Sender<()>>,
     task: Option<tokio::task::JoinHandle<()>>,
@@ -1494,7 +1495,6 @@ impl Server {
         }
     }
 
-    /// Close the socket and all connections, and wait until that is done.
     pub async fn stop(mut self) {
         if let Some(s) = self.stop.take() {
             let _ = s.send(());
@@ -1535,7 +1535,6 @@ mod tests {
         let v = f.queue_version();
         let mut authed = true;
         f.execute("deleteid 2", &mut authed).unwrap();
-        // Removing position 1 renumbers everything after it: positions 1 and 2 are reported.
         let text = f.execute(&format!("plchanges {v}"), &mut authed).unwrap();
         assert_eq!(text.matches("file: ").count(), 2, "{text}");
         assert!(text.contains("Pos: 1\n") && text.contains("Pos: 2\n"));

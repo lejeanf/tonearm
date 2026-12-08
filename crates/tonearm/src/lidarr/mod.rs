@@ -1,17 +1,5 @@
-//! Requests through Lidarr (M8): search, ask for an album or some albums of an artist, follow
-//! each request from "requested" to "imported", and have the library rescanned once it is.
-//!
-//! - [`client`] is the one outbound client (API key as a header only, no redirects, size and
-//!   time limits); [`model`] reads Lidarr's JSON and holds the rules that turn it into stages;
-//!   [`store`] remembers which albums were asked for.
-//! - The address, root folder and profiles are settings; the API key is a write-only secret
-//!   (`lidarr_api_key` in `secrets.json`, like the cover-source keys).
-//! - One task follows the requests: it finishes what a request started (monitor the album,
-//!   search for it), then reads the album statistics and the download queue and pushes the
-//!   result to the interfaces. It runs only while something is in flight, and a request or a
-//!   settings change wakes it.
-//! - Lidarr auto-imports finished downloads (Completed Download Handling). Tonearm does not
-//!   import by hand: an import it sees (every track has a file) triggers one library rescan.
+//! Requests through Lidarr: search, request, follow each request to the import, then rescan
+//! the library (docs/ARCHITECTURE.md, "Requests (Lidarr)").
 
 pub mod client;
 pub mod discover;
@@ -43,7 +31,6 @@ use crate::secrets::{Secret, Secrets};
 use crate::settings::Settings;
 use crate::tidy::journal::ArtistMove;
 
-/// Name of the API key in the secrets.
 pub const KEY_NAME: &str = "lidarr_api_key";
 const MAX_KEY_LEN: usize = 128;
 /// How often something that is downloading or being set up is looked at; a request that only
@@ -225,8 +212,6 @@ impl Lidarr {
         self.inner.state.subscribe()
     }
 
-    // -------------------------------------------------------------------- key ---
-
     /// Sets the API key; empty clears it. The key never leaves the server.
     pub fn set_key(&self, key: &str) -> Result<(), LidarrError> {
         let key = key.trim();
@@ -258,8 +243,6 @@ impl Lidarr {
         self.inner.kick.notify_one();
         Ok(())
     }
-
-    // --------------------------------------------------------------- questions ---
 
     pub async fn test(&self) -> TestResult {
         let result = async {
@@ -518,8 +501,6 @@ impl Lidarr {
         self.inner.ensure_artist(&client, mbid, false).await?;
         self.artist(mbid).await
     }
-
-    // ---------------------------------------------------------------- requests ---
 
     /// Asks for an album, or for some albums of an artist. Returns how many were requested.
     pub async fn request(&self, body: RequestBody) -> Result<usize, LidarrError> {

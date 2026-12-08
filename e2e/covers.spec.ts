@@ -1,7 +1,7 @@
 /**
  * The cover finder's review flow on a real server and a temporary music folder: an album
- * without a cover is listed under "Not looked for yet", a photo is uploaded and framed, the
- * candidate is written as cover.jpg, and Undo takes it away again.
+ * without a cover is listed in the table, its row unfolds, a photo is uploaded and framed,
+ * the candidate is written as cover.jpg, and Undo takes it away again.
  *
  * The library is the fake MPD's demo library, whose "Night Trains" has no picture; its folder
  * exists in the temporary music root, so the finder writes there and the library re-reads it.
@@ -30,18 +30,17 @@ test.beforeEach(() => {
   test.skip(!target.hasPlayer, "needs the Tonearm server and the fake MPD (TONEARM_BIN, TONEARM_FAKE_MPD)");
 });
 
-/** The album's Search button in the "Not looked for yet" list. */
-const row = (page: Page) => page.getByRole("button", { name: "Search: Night Trains" });
+const row = (page: Page) => page.getByRole("button", { name: "Search a cover for Night Trains" });
 
-/** Opens a folded list of the Covers page by its title. */
-const unfold = (page: Page, title: string) => page.getByRole("button", { name: new RegExp(`^${title} · `) }).click();
+const fold = (page: Page) => page.locator("ul.ctbl > li.open");
+
+const count = (page: Page, name: string | RegExp) => page.locator(".sumbar").getByRole("button", { name });
 
 async function open(page: Page, hash: string) {
   await page.goto(`${target.url}/${hash}`);
   await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
 }
 
-/** A `w` × `h` RGB PNG with a diagonal gradient, made without any library. */
 function png(w: number, h: number): Buffer {
   const table = Array.from({ length: 256 }, (_, n) => {
     let c = n;
@@ -64,8 +63,8 @@ function png(w: number, h: number): Buffer {
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(w, 0);
   ihdr.writeUInt32BE(h, 4);
-  ihdr[8] = 8; // bit depth
-  ihdr[9] = 2; // RGB
+  ihdr[8] = 8;
+  ihdr[9] = 2;
   const raw = Buffer.alloc((w * 3 + 1) * h);
   for (let y = 0; y < h; y++) {
     const row = y * (w * 3 + 1);
@@ -85,48 +84,42 @@ function png(w: number, h: number): Buffer {
 
 test("an uploaded photo is framed, written as cover.jpg and undone", async ({ page }) => {
   await open(page, "#/music/covers");
-  const heading = page.locator("#h-cov");
-  await expect(heading).toContainText("1 without a cover");
+  await expect(count(page, "1 missing")).toBeVisible();
 
-  await unfold(page, "Not looked for yet");
   await row(page).click();
-  const sheet = page.getByRole("dialog");
+  const sheet = fold(page);
   await expect(sheet.getByText("Online sources are turned off")).toBeVisible();
   await expect(sheet.getByText("Nothing found.")).toBeVisible();
 
-  await sheet.getByRole("button", { name: "Not here?" }).click();
-  await sheet.getByRole("button", { name: "Upload a photo" }).click();
+  await sheet.getByRole("button", { name: "Upload", exact: true }).click();
   await sheet.getByLabel(/Image file/).setInputFiles({ name: "photo.png", mimeType: "image/png", buffer: png(900, 600) });
   await expect(sheet.getByRole("img", { name: "The square that will be the cover" })).toBeVisible();
   await sheet.getByRole("slider", { name: "Zoom" }).fill("1.5");
   await sheet.getByRole("button", { name: "Add to candidates" }).click();
 
-  // 900 × 600 framed at 1.5× is a 400 px square, kept at that size.
   const cand = sheet.getByRole("radio", { checked: true });
   await expect(cand).toContainText("400 × 400 · Your upload");
   await expect(cand.locator("img")).toHaveJSProperty("complete", true);
 
-  await sheet.getByRole("button", { name: "Use this cover" }).click();
+  await sheet.getByRole("button", { name: "Fix with this cover" }).click();
   await expect(page.getByText("cover.jpg written, 400 × 400")).toBeVisible();
   expect(target.musicFile(`${ALBUM}/cover.jpg`)).toBe(true);
-  await expect(heading).toContainText("0 without a cover");
-  // The list follows, without reloading the page: 400 px is under 500, so the album is low-res now.
+  await expect(count(page, /missing/)).toHaveCount(0);
+  // The table follows, without reloading the page: 400 px is under 500, so the album is low-res now.
   await expect(page.getByText("Sample Quartet · 400 px")).toBeVisible();
 
   await page.getByRole("button", { name: "Undo" }).click();
   await expect(page.getByText("Cover put back as it was")).toBeVisible();
   expect(target.musicFile(`${ALBUM}/cover.jpg`)).toBe(false);
-  await expect(heading).toContainText("1 without a cover");
+  await expect(count(page, "1 missing")).toBeVisible();
   await expect(page.getByText("Sample Quartet · missing")).toBeVisible();
 });
 
 test("a picture that is not an image is refused before anything is written", async ({ page }) => {
   await open(page, "#/music/covers");
-  await unfold(page, "Not looked for yet");
   await row(page).click();
-  const sheet = page.getByRole("dialog");
-  await sheet.getByRole("button", { name: "Not here?" }).click();
-  await sheet.getByRole("button", { name: "Upload a photo" }).click();
+  const sheet = fold(page);
+  await sheet.getByRole("button", { name: "Upload", exact: true }).click();
   // Named and typed as a PNG, but it is text: the server looks at the bytes.
   await sheet.getByLabel(/Image file/).setInputFiles({ name: "fake.png", mimeType: "image/png", buffer: Buffer.from("not a picture at all") });
   await sheet.getByRole("button", { name: "Add to candidates" }).click();
@@ -136,21 +129,17 @@ test("a picture that is not an image is refused before anything is written", asy
 
 test("No cover exists takes the album off the missing list, and the mark can be removed", async ({ page }) => {
   await open(page, "#/music/covers");
-  const heading = page.locator("#h-cov");
-  await expect(heading).toContainText("1 without a cover");
-  await unfold(page, "Not looked for yet");
+  await expect(count(page, "1 missing")).toBeVisible();
   await row(page).click();
-  const sheet = page.getByRole("dialog");
-  await sheet.getByRole("button", { name: "Not here?" }).click();
-  await sheet.getByRole("button", { name: "No cover exists" }).click();
+  await fold(page).getByRole("button", { name: "No cover exists" }).click();
   await expect(page.getByText("Marked: no cover exists for this album")).toBeVisible();
-  await expect(heading).toContainText("0 without a cover");
+  await expect(count(page, "1 no cover")).toBeVisible();
+  await expect(count(page, /missing/)).toHaveCount(0);
   await expect(row(page)).toHaveCount(0);
 
-  await unfold(page, "No cover exists");
-  await page.getByRole("button", { name: "Remove mark: Night Trains" }).click();
+  await page.getByRole("button", { name: "Remove the mark of Night Trains" }).click();
   await expect(page.getByText("Mark removed")).toBeVisible();
-  await expect(heading).toContainText("1 without a cover");
+  await expect(count(page, "1 missing")).toBeVisible();
   await expect(row(page)).toBeVisible();
   expect(target.musicFile(`${ALBUM}/cover.jpg`)).toBe(false);
 });

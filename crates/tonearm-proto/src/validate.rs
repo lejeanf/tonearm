@@ -1,10 +1,4 @@
-//! Checks shared by the server (which enforces them) and the interface (which shows the
-//! reason before anything is sent).
-
-/// The address a user may save from the interface: [`cuemix_url_syntax`], and the host must
-/// not be this machine itself or a link-local or multicast address (a saved address makes the
-/// server connect there, so it must not probe its own services). Private LAN ranges are fine:
-/// that is where the room controller lives.
+/// A saved address makes the server connect there: no loopback or link-local; private LAN is fine.
 pub fn cuemix_url(raw: &str) -> Result<String, &'static str> {
     let url = cuemix_url_syntax(raw)?;
     let rest = url.strip_prefix("http://").unwrap_or_default();
@@ -15,8 +9,7 @@ pub fn cuemix_url(raw: &str) -> Result<String, &'static str> {
     Ok(url)
 }
 
-/// Loopback, unspecified, link-local, multicast and broadcast addresses (an IPv4 address
-/// inside an IPv6 one counts as that IPv4 address).
+/// IPv4-mapped IPv6 counts as the IPv4 address.
 pub fn is_forbidden_ip(ip: std::net::IpAddr) -> bool {
     use std::net::IpAddr;
     match ip {
@@ -39,8 +32,7 @@ pub fn is_forbidden_ip(ip: std::net::IpAddr) -> bool {
     }
 }
 
-/// [`is_forbidden_ip`] for a host as written in an address (`192.0.2.9`, `[::1]`, a name);
-/// `localhost` and `*.localhost` count too. Other names are checked after they resolve.
+/// Other names are checked after they resolve.
 pub fn host_is_forbidden(host: &str) -> bool {
     let h = host.trim_start_matches('[').trim_end_matches(']');
     if h.eq_ignore_ascii_case("localhost") || h.to_ascii_lowercase().ends_with(".localhost") {
@@ -49,9 +41,7 @@ pub fn host_is_forbidden(host: &str) -> bool {
     h.parse::<std::net::IpAddr>().is_ok_and(is_forbidden_ip)
 }
 
-/// A room-controller address that is well formed: `http://host[:port]`, and nothing
-/// else (no path, query, fragment or credentials). Returned normalised (lower case, no
-/// trailing slash). The empty string means "none" and is valid.
+/// Only `http://host[:port]`, normalised; empty means none.
 pub fn cuemix_url_syntax(raw: &str) -> Result<String, &'static str> {
     let v = raw.trim();
     if v.is_empty() {
@@ -106,8 +96,7 @@ fn host_is_well_formed(host: &str) -> bool {
     ok_name || ok_v6
 }
 
-/// Link-local, multicast, unspecified and broadcast addresses. Unlike [`is_forbidden_ip`] the
-/// loopback address is allowed: Lidarr often runs on the same machine.
+/// Unlike [`is_forbidden_ip`], loopback is allowed: Lidarr often runs on the same machine.
 pub fn is_forbidden_lidarr_ip(ip: std::net::IpAddr) -> bool {
     use std::net::IpAddr;
     match ip {
@@ -118,10 +107,7 @@ pub fn is_forbidden_lidarr_ip(ip: std::net::IpAddr) -> bool {
     }
 }
 
-/// The address of a Lidarr server: `http://` or `https://`, a host and an optional port, and
-/// an optional URL base such as `/lidarr` (no query, fragment or credentials). Returned
-/// without a trailing slash. The empty string means "not set" and is valid. The host may be on
-/// the local network (or this machine) but not a link-local or multicast address.
+/// `http(s)://host[:port][/base]` without trailing slash; empty means not set.
 pub fn lidarr_url(raw: &str) -> Result<String, &'static str> {
     let v = raw.trim();
     if v.is_empty() {
@@ -173,7 +159,7 @@ pub fn lidarr_url(raw: &str) -> Result<String, &'static str> {
     })
 }
 
-/// `host[:port]` into its parts (IPv6 literals are bracketed).
+/// IPv6 literals are bracketed.
 fn split_host_port(s: &str) -> Result<(&str, Option<u16>), &'static str> {
     let (host, port) = if let Some(end) = s.find(']') {
         match s[end + 1..].strip_prefix(':') {
@@ -271,7 +257,6 @@ mod tests {
             "http://[::ffff:169.254.1.1]",
         ] {
             assert!(cuemix_url(bad).is_err(), "{bad}");
-            // The syntax alone is fine: the operator's own config may name this machine.
             assert!(cuemix_url_syntax(bad).is_ok(), "{bad}");
         }
     }

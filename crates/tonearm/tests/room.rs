@@ -22,8 +22,6 @@ use tonearm_proto::setting::ROOM_CUEMIX_URL;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-// ----------------------------------------------------------- fake cuemix-web ---
-
 #[derive(Default)]
 struct Fake {
     /// Bodies of `POST /api/v1/command`.
@@ -256,14 +254,13 @@ async fn handle(
         .await;
 }
 
-// ------------------------------------------------------------ tonearm client ---
-
 /// A Tonearm WebSocket client that keeps the latest room, settings and acks it saw.
 struct Client {
     ws: Ws,
     room: Value,
     settings: Value,
     acks: HashMap<u64, Value>,
+    meters: Vec<Value>,
     next: u32,
 }
 
@@ -276,6 +273,7 @@ impl Client {
             room: Value::Null,
             settings: Value::Null,
             acks: HashMap::new(),
+            meters: Vec::new(),
             next: 1,
         };
         c.until(|c| !c.room.is_null() && !c.settings.is_null())
@@ -294,6 +292,7 @@ impl Client {
             match msg["type"].as_str() {
                 Some("room") => self.room = msg,
                 Some("settings") => self.settings = msg,
+                Some("room_meters") => self.meters.push(msg),
                 Some("ack") => {
                     self.acks.insert(msg["id"].as_u64().unwrap_or(0), msg);
                 }
@@ -314,7 +313,29 @@ impl Client {
         Ok(id)
     }
 
-    /// Sends a command and waits for its acknowledgement.
+    async fn listen(&mut self, time: Duration) {
+        let _ = self.until_for(time).await;
+    }
+
+    async fn until_for(&mut self, time: Duration) -> TestResult {
+        let end = tokio::time::Instant::now() + time;
+        loop {
+            let left = end.saturating_duration_since(tokio::time::Instant::now());
+            let Ok(msg) = tokio::time::timeout(left, next_json(&mut self.ws)).await else {
+                return Ok(());
+            };
+            let msg = msg?;
+            match msg["type"].as_str() {
+                Some("room") => self.room = msg,
+                Some("room_meters") => self.meters.push(msg),
+                Some("ack") => {
+                    self.acks.insert(msg["id"].as_u64().unwrap_or(0), msg);
+                }
+                _ => {}
+            }
+        }
+    }
+
     async fn call(&mut self, cmd: Value) -> Result<Value, Box<dyn std::error::Error>> {
         let id = self.send(cmd).await?;
         self.until(|c| c.acks.contains_key(&u64::from(id))).await?;
@@ -331,8 +352,6 @@ async fn harness_with_room(url: &str) -> Result<Harness, Box<dyn std::error::Err
         Settings::in_memory(Values::from([(ROOM_CUEMIX_URL.to_owned(), url.to_owned())]));
     harness_tuned(None, fixture_assets(), move |cfg| cfg.settings = settings).await
 }
-
-// --------------------------------------------------------------------- tests ---
 
 #[tokio::test]
 async fn the_room_mirrors_cuemix_and_follows_its_changes_both_ways() -> TestResult {
@@ -377,7 +396,6 @@ async fn commands_are_forwarded_with_their_real_outcome() -> TestResult {
         fake.with(|f| f.posts.clone()),
         vec![json!({"cmd":"set","param":"main_vol","db":-20})]
     );
-    // The echo of the change comes back through the mirror.
     c.until(|c| c.room["main"]["db"] == -20).await?;
 
     let ack = c
@@ -433,7 +451,6 @@ async fn a_knob_drag_becomes_a_few_writes_ending_on_the_last_value() -> TestResu
     }
     c.until(|c| ids.iter().all(|id| c.acks.contains_key(&u64::from(*id))))
         .await?;
-    // Every command got its outcome, and it was a success.
     assert!(
         ids.iter()
             .all(|id| c.acks[&u64::from(*id)].get("error").is_none())
@@ -669,5 +686,92 @@ async fn power_toggles_are_coalesced_and_follow_the_level_writes() -> TestResult
         posts.last(),
         Some(&json!({"cmd":"power","channel":"main","on":true}))
     );
+    Ok(())
+}
+
+fn meter_frame(set: &[(usize, u8)]) -> String {
+    let mut raw = vec![255u8; 70];
+    for &(i, b) in set {
+        raw[i] = b;
+    }
+    json!({"event":"meter_raw","raw":raw}).to_string()
+}
+
+#[tokio::test]
+async fn meters_go_only_to_clients_that_asked_and_stop_with_them() -> TestResult {
+    let fake = FakeCuemix::start().await;
+    let h = harness_with_room(&fake.url()).await?;
+    let mut idle = Client::connect(&h).await?;
+    let mut c = Client::connect(&h).await?;
+    c.until(Client::connected).await?;
+
+    // Meters stream in from the room, but nobody asked: nothing is sent.
+    for i in 0..10u8 {
+        fake.send(meter_frame(&[(46, 20 + i)]));
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    c.listen(Duration::from_millis(200)).await;
+    idle.listen(Duration::from_millis(50)).await;
+    assert!(c.meters.is_empty() && idle.meters.is_empty());
+
+    // Asking gets the current reading (silence), then the changes, Phones following Main
+    // until the patch says otherwise.
+    let ack = c.call(json!({"cmd":"room_meters","on":true})).await?;
+    assert!(ack.get("error").is_none(), "{ack}");
+    c.until(|c| !c.meters.is_empty()).await?;
+    assert_eq!(c.meters[0]["main"], json!([255, 255]));
+    fake.send(
+        json!({"event":"patch","sources":(0..46).map(|i| if i == 42 || i == 38 { 46 } else if i == 43 || i == 39 { 47 } else { 255 }).collect::<Vec<u32>>()})
+            .to_string(),
+    );
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    fake.send(meter_frame(&[(46, 24), (47, 30), (64, 2), (65, 2)]));
+    c.until(|c| {
+        c.meters
+            .last()
+            .is_some_and(|m| m["main"] == json!([24, 30]))
+    })
+    .await?;
+    assert_eq!(
+        c.meters.last().map(|m| m["phones"].clone()),
+        Some(json!([24, 30]))
+    );
+
+    // Never faster than about 16 a second, whatever the room sends (30 frames a second).
+    let before = c.meters.len();
+    for i in 0..45u8 {
+        fake.send(meter_frame(&[(46, 40 + i % 5), (47, 90)]));
+        tokio::time::sleep(Duration::from_millis(33)).await;
+    }
+    c.listen(Duration::from_millis(150)).await;
+    let during = c.meters.len() - before;
+    assert!((5..=26).contains(&during), "{during} updates in 1.5 s");
+
+    // The client that did not ask still got nothing; stopping stops the stream.
+    idle.listen(Duration::from_millis(50)).await;
+    assert!(idle.meters.is_empty());
+    let ack = c.call(json!({"cmd":"room_meters","on":false})).await?;
+    assert!(ack.get("error").is_none(), "{ack}");
+    c.listen(Duration::from_millis(100)).await;
+    let stopped = c.meters.len();
+    for i in 0..10u8 {
+        fake.send(meter_frame(&[(46, i)]));
+        tokio::time::sleep(Duration::from_millis(33)).await;
+    }
+    c.listen(Duration::from_millis(100)).await;
+    assert_eq!(c.meters.len(), stopped);
+
+    // A connection that ends takes its interest with it: the next asker starts from silence.
+    let mut d = Client::connect(&h).await?;
+    d.call(json!({"cmd":"room_meters","on":true})).await?;
+    fake.send(meter_frame(&[(46, 10)]));
+    d.until(|d| d.meters.last().is_some_and(|m| m["main"][0] == 10))
+        .await?;
+    drop(d);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let mut e = Client::connect(&h).await?;
+    e.call(json!({"cmd":"room_meters","on":true})).await?;
+    e.until(|e| !e.meters.is_empty()).await?;
+    assert_eq!(e.meters[0]["main"], json!([255, 255]));
     Ok(())
 }

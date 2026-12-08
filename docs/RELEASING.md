@@ -4,10 +4,6 @@ A release is **one pull request and one approval**. The version bump goes throug
 PR. Merging it into `main` tags the release and builds it. The maintainer then approves the
 `release` environment, which lets the signing job read the key and the release be published.
 
-> Until the first release the pipeline only runs as a **dry run** (see below) and
-> `deploy/minisign.pub` is a placeholder. The real-release steps are written down here so
-> that the first one is not the first test of them.
-
 ## From a branch to a release
 
 1. **Work** on a branch, open its PR.
@@ -37,7 +33,8 @@ the `release` approval are only used below.
    older than the current one, and a tag that already exists. Commit as
    `chore(release): 0.1.0` and open the PR.
 
-2. **Merge the PR** once CI is green. CI's *One version everywhere* job
+2. **Merge the PR** once CI is green; `main` requires the *CI passed* check
+   ([Continuous integration](DEVELOPMENT.md#continuous-integration)). CI's *One version everywhere* job
    (`scripts/check-version.sh`) fails a bump that misses a file or the CHANGELOG section.
    CI's *Release dry run* job also runs on this PR (it touches `Cargo.toml`).
 
@@ -74,8 +71,8 @@ sha256sum -c SHA256SUMS
 
 ## The dry run
 
-`release-dry-run.yml` runs as a job of CI on pull requests that touch the release files, and on demand
-(**Actions, Release dry run, Run workflow**). It needs no secrets and publishes nothing:
+`release-dry-run.yml` runs as a job of CI on pull requests that touch the release files, on every
+push to `main`, weekly, and on demand (**Actions, Release dry run, Run workflow**). It needs no secrets and publishes nothing:
 
 1. builds exactly what `release.yml` builds (both call `build-release.yml`);
 2. generates an **ephemeral** minisign key pair inside the job;
@@ -107,7 +104,9 @@ Locally (needs `minisign`): `make release-dry-run`.
    maintainer; deployment branches and tags limited to the tag pattern `v*`.
    Add two environment secrets: `MINISIGN_SECRET_KEY` (the whole content of
    `tonearm-release.key`) and `MINISIGN_PASSWORD`.
-3. **Add a ruleset "release tags"** that forbids updating and deleting `v*` tags.
+3. **Recommended: protect the release tags.** Add a tag ruleset (Settings, Rules, Rulesets)
+   named "release tags", targeting `v*`, that restricts updates and deletions, with an empty
+   bypass list. Leave creations allowed: CI creates the tags.
 4. Check with a pre-release such as `0.1.0-rc.1` before `0.1.0` if you want a full rehearsal.
 
 ## Why it is built this way
@@ -120,6 +119,9 @@ Locally (needs `minisign`): `make release-dry-run`.
 - **Least privilege.** Build jobs have a read-only token and no cache; only `publish` can
   write the release. Every action is pinned by commit SHA; no workflow uses
   `pull_request_target`.
+- **Pinned build tools.** The interface build splits the WASM with `wasm-split-cli`.
+  `scripts/install-wasm-split.sh` pins its version and the SHA-256 of the crate, for CI, the
+  release build and development machines alike; update both values together.
 - **One build path.** The dry run and the release share `build-release.yml` and the
   packaging and signing scripts, so a change that breaks the release breaks the dry run.
 

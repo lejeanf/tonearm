@@ -25,7 +25,6 @@ expect_eq() {
 	fi
 }
 
-# --- idmap_lines --------------------------------------------------------------------------
 expect_eq "idmap: no 1:1 ids is the plain range" \
 	"lxc.idmap: u 0 100000 65536" "$(idmap_lines u)"
 expect_eq "idmap: one id in the middle" \
@@ -48,7 +47,6 @@ expect_eq "idmap: the last id of the container" \
 lxc.idmap: u 65534 65534 1
 lxc.idmap: u 65535 165535 1" "$(idmap_lines u 65534)"
 
-# --- subid_covers -------------------------------------------------------------------------
 cat >"${tmp}/subuid" <<'EOF'
 root:100000:65536
 root:1000:1
@@ -60,7 +58,6 @@ if ! subid_covers "${tmp}/subuid" 1001 1; then ok "subid: 1001 is not covered"; 
 if ! subid_covers "${tmp}/subuid" 2000 1; then ok "subid: another user's line does not count"; else fail "subid: other user"; fi
 if ! subid_covers "${tmp}/nope" 1000 1; then ok "subid: a missing file covers nothing"; else fail "subid: missing file"; fi
 
-# --- diff_plan and conf_add_lines ---------------------------------------------------------
 ON_PVE=1
 DRY_RUN=0
 PVE_LXC_DIR="${tmp}/lxc"

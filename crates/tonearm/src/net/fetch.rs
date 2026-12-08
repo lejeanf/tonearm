@@ -1,18 +1,5 @@
-//! The guarded HTTP client. Small and strict on purpose:
-//! - every address (the first one and every redirect target) passes the SSRF text checks
-//!   ([`ssrf::check_url`]); the addresses its name resolves to must all be public
-//!   ([`ssrf::all_public`]), and the connection goes to exactly those addresses;
-//! - HTTPS through rustls with the Mozilla roots compiled in; a redirect from `https` to
-//!   plain `http` is refused;
-//! - an HTTP/1.0 request, so servers answer with a plain body: no `Content-Encoding`, no
-//!   chunked bodies; a size cap on the head and the body, and a time limit on each hop;
-//! - redirects only when the caller allows them, at most that many, each re-checked;
-//! - `truncate`: keep the first bytes of a long (live) body instead of refusing it, for looking
-//!   into a stream; `trusted`: an address the administrator configured, which may be local;
-//! - for images, the `Content-Type` must name an accepted format *and* the first bytes must
-//!   be one ([`Kind::sniff`]): the sniffed type is the one that counts;
-//! - optional pacing per host name, so a source's rate limit is respected whoever asks;
-//! - a generic client name ([`USER_AGENT`]) and nothing that identifies the user.
+//! The guarded HTTP client for third-party addresses.
+//! See docs/ARCHITECTURE.md, "Guarded fetcher".
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -32,14 +19,12 @@ pub const USER_AGENT: &str = concat!(
     env!("CARGO_PKG_VERSION"),
     " ( https://github.com/lejeanf/tonearm )"
 );
-/// Longest response head read.
 const MAX_HEAD: usize = 16 * 1024;
 /// How long a [`Request::truncate`] fetch waits for the body to fill up.
 const TRUNCATE_PATIENCE: Duration = Duration::from_secs(3);
 /// How long pacing entries are remembered once their slot has passed.
 const PACE_FORGET: Duration = Duration::from_secs(60);
 
-/// The image formats the fetcher can tell apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Png,
@@ -61,7 +46,7 @@ impl Kind {
         }
     }
 
-    /// The format of `bytes` by its magic bytes; `None` for anything else (SVG, HTML, ...).
+    /// By magic bytes; `None` for anything else (SVG, HTML, ...).
     pub fn sniff(bytes: &[u8]) -> Option<Self> {
         if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
             Some(Self::Png)
@@ -90,11 +75,9 @@ impl Kind {
     }
 }
 
-/// One fetch.
 #[derive(Debug, Clone)]
 pub struct Request<'a> {
     pub url: &'a str,
-    /// The `Accept` header.
     pub accept: &'a str,
     /// Largest body accepted (the `Content-Length` and the bytes read).
     pub max_bytes: usize,
@@ -150,7 +133,6 @@ impl<'a> Request<'a> {
     }
 }
 
-/// A successful (`200`) answer.
 #[derive(Debug, Clone)]
 pub struct Fetched {
     /// The address that answered (after redirects).
@@ -163,7 +145,6 @@ pub struct Fetched {
 }
 
 impl Fetched {
-    /// A response header by (lowercase) name.
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
@@ -275,7 +256,6 @@ impl Fetcher {
         }
     }
 
-    /// Waits for the host's next slot and books the one after it.
     async fn pace(&self, host: &str, gap: Duration) {
         let wait = {
             let mut slots = self.next_slot.lock().unwrap_or_else(|e| e.into_inner());
@@ -343,7 +323,6 @@ enum Hop {
     Redirect(String),
 }
 
-/// The response as read: head text and body bytes.
 struct Raw {
     head: String,
     body: Vec<u8>,
@@ -372,7 +351,6 @@ fn request_text(url: &str, parsed: &ssrf::ParsedUrl, req: &Request<'_>) -> Resul
     Ok(text)
 }
 
-/// Everything after the authority, without the fragment; `/` when there is nothing.
 pub fn path_and_query(url: &str) -> String {
     let url = url.trim();
     let after_scheme = url.find("://").map_or(0, |i| i + 3);
@@ -537,7 +515,6 @@ fn header<'h>(head: &'h str, name: &str) -> Option<&'h str> {
     })
 }
 
-/// The header lines of a response head as (lowercase name, value) pairs.
 fn header_list(head: &str) -> Vec<(String, String)> {
     head.lines()
         .skip(1)
@@ -548,7 +525,6 @@ fn header_list(head: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// What the head alone rules out: encodings, chunking, a declared size over the cap.
 fn check_head(head: &str, max: usize) -> Result<(), String> {
     if let Some(v) = header(head, "content-length")
         && v.parse::<usize>().is_ok_and(|n| n > max)
@@ -564,7 +540,6 @@ fn check_head(head: &str, max: usize) -> Result<(), String> {
     Ok(())
 }
 
-/// The status, the type and the bytes, judged against the request.
 fn judge(url: &str, raw: Raw, req: &Request<'_>) -> Result<Hop, String> {
     let status = status_of(&raw.head);
     if matches!(status, 301 | 302 | 303 | 307 | 308) {
@@ -689,9 +664,7 @@ mod tests {
         assert_eq!(Kind::from_header("image/svg+xml"), None);
         assert_eq!(Kind::from_header("text/html"), None);
         let ok = "HTTP/1.0 200 OK\r\nContent-Type: image/png";
-        // Right header, wrong bytes.
         assert!(judge("u", raw(ok, b"<svg onload=alert(1)>"), &image_req(100)).is_err());
-        // Right bytes, wrong header.
         let svg = "HTTP/1.0 200 OK\r\nContent-Type: image/svg+xml";
         assert!(judge("u", raw(svg, PNG), &image_req(100)).is_err());
         // Header and bytes disagree: the bytes are what is served.
@@ -700,7 +673,6 @@ mod tests {
             Ok(Hop::Done(f)) => assert_eq!(f.kind, Some(Kind::Png)),
             _ => panic!("expected an image"),
         }
-        // A kind the caller does not accept.
         let gif = "HTTP/1.0 200 OK\r\nContent-Type: image/gif";
         let only_jpeg = Request::image("u", &[Kind::Jpeg], 100, Duration::from_secs(1));
         assert!(judge("u", raw(gif, b"GIF89a\x01\0"), &only_jpeg).is_err());

@@ -1,18 +1,5 @@
-//! Artist photos (see docs/ARCHITECTURE.md, "Artist images").
-//!
-//! A background pass, after the index is built, looks for a photo of every album artist, one
-//! artist at a time and at most one request a second to each host:
-//! 1. Lidarr's artist poster, when Lidarr is set up and holds the artist (by MusicBrainz id,
-//!    else by exact name; several namesakes are kept as choices for the user);
-//! 2. with a fanart.tv key and a MusicBrainz artist id in the tags: fanart.tv's artist
-//!    thumbnails.
-//!
-//! Otherwise the artist keeps its album cover.
-//!
-//! The picture goes through the same decode and re-encode as covers and is kept as square
-//! thumbnails next to the album ones (`<state>/thumbs/<v>-<size>.jpg`). What was decided,
-//! hits and misses alike, is in `<state>/thumbs/artist-photos.json`: a miss is tried again
-//! after [`MISS_RETRY_MS`]. Nothing is ever written to the music share.
+//! Artist photos (docs/ARCHITECTURE.md, "Artist images"). Nothing is written to the music
+//! share.
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -33,14 +20,11 @@ use crate::net::{Fetcher, Request};
 use crate::settings::Settings;
 
 pub const FILE_NAME: &str = "artist-photos.json";
-/// A miss is looked at again after this long (30 days).
 pub const MISS_RETRY_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 /// Smaller pictures would be blurry in the large circle.
 const MIN_SIDE: u32 = 200;
-/// Largest photo downloaded.
 const MAX_PHOTO_BYTES: usize = 8 * 1024 * 1024;
 const PHOTO_TIMEOUT: Duration = Duration::from_secs(30);
-/// Namesakes offered to choose from.
 pub const MAX_NAMESAKES: usize = 4;
 /// Stop a pass after this many failures in a row (the network or Lidarr is down).
 const MAX_FAILURES: u32 = 5;
@@ -135,7 +119,6 @@ pub fn save(store: &Store, photos: &HashMap<u32, PhotoInfo>) -> std::io::Result<
     super::write_atomic(&store.dir().join(FILE_NAME), &json)
 }
 
-/// What the library needs for the photo pass.
 #[derive(Clone)]
 pub struct PhotosConfig {
     pub http: Arc<Fetcher>,
@@ -197,14 +180,12 @@ fn parse_fanart_thumbs(v: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// What to look for.
 #[derive(Debug, Clone, Default)]
 pub struct Query {
     pub name: String,
     pub mb: String,
 }
 
-/// A photo found and made: its version, source and thumbnails.
 pub struct Found {
     pub v: String,
     pub source: &'static str,
@@ -374,7 +355,6 @@ async fn keep(store: &Store, f: &Found) -> bool {
     }
 }
 
-/// One artist the pass looks for.
 #[derive(Debug, Clone)]
 pub struct Todo {
     pub id: u32,

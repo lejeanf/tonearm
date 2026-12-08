@@ -1,17 +1,16 @@
 name: Security
 
 # Vulnerability (CVE), licence, secret and static-analysis scans.
-# Runs inside every CI run (ci.yml calls it, so a PR or a merge shows one run, not two), and
-# weekly on its own so that advisories published after a merge are caught even when the code
-# does not change.
+# Runs inside every CI run (ci.yml calls it, so a PR or a merge shows one run, not two),
+# the weekly one included, and on demand. CodeQL for Rust skips pull requests: it takes
+# longer than the rest of CI.
 on:
   workflow_call:
     inputs:
-      rust:
+      # Named so that an absent input (a manual run) skips nothing.
+      skip_javascript:
         type: boolean
-        default: true
-  schedule:
-    - cron: "17 6 * * 1" # Mondays 06:17 UTC
+        default: false
   workflow_dispatch:
 
 permissions:
@@ -88,7 +87,7 @@ jobs:
       matrix:
         language: [rust, javascript-typescript, actions]
     env:
-      RUN: ${{ matrix.language != 'rust' || inputs.rust != false }}
+      RUN: ${{ (matrix.language != 'rust' || github.event_name != 'pull_request') && (matrix.language != 'javascript-typescript' || !inputs.skip_javascript) }}
     steps:
       - if: env.RUN == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

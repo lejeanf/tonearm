@@ -1,16 +1,4 @@
-// Tonearm service worker. Generated into dist/sw.js by scripts/gen-sw.sh, which
-// fills in BUILD (a hash of every shipped file) and ASSETS (the hashed files).
-// The bytes of sw.js therefore change whenever any asset changes, which is what
-// makes the browser install the new worker.
-//
-// Strategy: precache the whole shell under a cache named after the build. Hashed
-// assets (JS, WASM, CSS, icons) are answered cache-first. Navigations (index.html)
-// are network-first with a short timeout, falling back to the precached copy when
-// offline or slow, so a rebuild shows on the very next reload instead of the one
-// after. A changed sw.js installs, skips waiting, claims the open pages and deletes
-// the old cache on activate. If the network index.html is newer than this worker's
-// build, the hashed files it references are fetched from the network on demand.
-// /api/* and /ws are never touched.
+// See docs/ARCHITECTURE.md, "Service worker".
 const BUILD = "__BUILD__";
 const CACHE = "tonearm-shell-" + BUILD;
 const ASSETS = "__ASSETS__";
@@ -19,8 +7,7 @@ self.addEventListener("install", (event) => {
   event.waitUntil(
     caches
       .open(CACHE)
-      // cache: "reload" skips the HTTP cache so a half-updated proxy cannot
-      // poison the precache with a stale file.
+      // "reload" skips the HTTP cache so a half-updated proxy cannot poison the precache.
       .then((cache) => cache.addAll(ASSETS.map((url) => new Request(url, { cache: "reload" }))))
       .then(() => self.skipWaiting()),
   );
@@ -44,7 +31,6 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET") return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
-  // Never cached or answered from the shell: /api, /api/* and /ws (a bare "/api" included).
   if (url.pathname === "/api" || url.pathname.startsWith("/api/") || url.pathname === "/ws") return;
 
   if (req.mode === "navigate") {
@@ -65,8 +51,7 @@ async function navigate(req) {
   try {
     const res = await fetch(req, { signal: ctl.signal });
     clearTimeout(timer);
-    // Any answer is shown as is (a 421 from the host guard must not be masked by the cache);
-    // only a network error or the timeout falls back to the cached shell.
+    // Any answer is shown (a 421 from the host guard must not be masked); only errors fall back.
     return res;
   } catch (_) {
     clearTimeout(timer);
