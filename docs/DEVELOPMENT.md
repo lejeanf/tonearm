@@ -11,7 +11,7 @@ installer, and releases.
 ## Requirements
 
 - Linux or WSL, Rust 1.89+, `trunk` (`cargo install trunk --locked`), `wasm-split-cli`
-  (`cargo install --locked wasm_split_cli_support@0.2.5 --features build-binary`) and the
+  (`sh scripts/install-wasm-split.sh`: one pinned version, checked against its SHA-256) and the
   `wasm32-unknown-unknown` target. A `RUSTFLAGS` variable in your environment breaks the
   interface build: it replaces the flags of `.cargo/config.toml`.
 - `python3` and `curl`.
