@@ -13,6 +13,10 @@ means nothing has been released yet.
   newest first, 25 to a page, each with **Request** or *In your library*. A label found by
   search says *Label · 42 artists · 180 releases*.
 
+### Changed
+- **A-Z rail**: the letters of the artists on screen light up as you scroll, and the page no
+  longer shows a scrollbar.
+
 ## [0.1.6] - 2026-12-08
 
 ### Added

@@ -95,9 +95,10 @@ The Music tab has three sections: **Artists**, **Playlists** and **Requests**.
 ![Artists](images/music-artists.png)
 
 **Artists** lists everyone in your library, sorted the way a record shop would ("The Beatles"
-under B), with an A-Z rail: tap or drag along it to jump. Albums with several artists are
-filed under **Various Artists**. A line at the top tells you how many albums have no cover;
-tap it to open the cover overview.
+under B), with an A-Z rail: tap or drag along it to jump, and a big letter shows where you
+are while you drag. The letters of the artists on screen are lit as you scroll. Albums with
+several artists are filed under **Various Artists**. A line at the top tells you how many
+albums have no cover; tap it to open the cover overview.
 
 The **search** box finds artists and albums as you type, from the copy of the library your
 browser keeps, so it answers at once; tracks whose title matches follow a moment later.

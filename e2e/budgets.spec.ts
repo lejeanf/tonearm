@@ -1052,6 +1052,7 @@ test.describe("library (fake MPD, scale library)", () => {
     await rail.filter({ hasText: /^M$/ }).click();
     const marlowe = page.locator(".al a.row").filter({ hasText: "Marlowe" }).first();
     await expect(marlowe).toBeInViewport();
+    await expect(page.locator(".rail .on").filter({ hasText: /^M$/ })).toHaveCount(1);
     await marlowe.click();
     await expect(page.locator("#h-art")).toContainText("Marlowe");
     await expect(page.getByText(/\d+ albums · \d+ tracks/)).toBeVisible();
