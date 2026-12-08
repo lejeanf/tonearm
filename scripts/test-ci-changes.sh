@@ -35,7 +35,9 @@ expect "release" scripts/package-release.sh
 expect "release" scripts/check-version.sh
 expect "web" docs/ARCHITECTURE.md crates/tonearm-ui/src/app.rs
 expect "${everything}" .github/workflows/ci.yml
+expect "${everything}" .github/dependabot.yml
 expect "${everything}" scripts/ci-changes.sh
+expect "${everything}" scripts/install-wasm-split.sh
 expect "${everything}" .cargo/config.toml
 expect "${everything}" something-new.toml
 expect "${everything}" ""

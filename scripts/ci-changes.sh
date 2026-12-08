@@ -19,7 +19,8 @@ classify() {
 	*.js | *.mjs | *.cjs | *.ts | *.jsx | *.tsx | *.html | e2e/*) javascript=true ;;
 	esac
 	case "$1" in
-	.github/workflows/* | scripts/ci-changes.sh | scripts/test-ci-changes.sh) all ;;
+	# CI itself, and the scripts that install its tools.
+	.github/* | scripts/ci-changes.sh | scripts/test-ci-changes.sh | scripts/install-*) all ;;
 	docs/* | licenses/* | spikes/* | README.md | */README.md | CHANGELOG.md | CONTRIBUTING.md | SECURITY.md | LICENSE) ;;
 	crates/tonearm-ui/* | e2e/* | THIRD-PARTY-LICENSES.txt) web=true ;;
 	# tonearm-proto is shared: both the server and the interface build on it.
@@ -29,7 +30,7 @@ classify() {
 	config.example.toml) server=true ;;
 	scripts/*release* | scripts/check-version.sh) release=true ;;
 	# Checked by jobs that always run, or by fuzz.yml.
-	scripts/* | deploy/* | fuzz/* | Makefile | deny.toml | .gitleaks.toml | .private-ip-allowlist | .gitignore | .github/dependabot.yml) ;;
+	scripts/* | deploy/* | fuzz/* | Makefile | deny.toml | .gitleaks.toml | .private-ip-allowlist | .gitignore) ;;
 	*) all ;;
 	esac
 }
