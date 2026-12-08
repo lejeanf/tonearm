@@ -14,6 +14,7 @@
 //! - every request must name a known host (DNS-rebinding guard, [`host_allowed`]): an IP
 //!   literal, `localhost`, a `.local` name, the configured hostname, or an entry of
 //!   `allowed_hosts` / `allowed_origins`. Anything else gets 421 before any route runs.
+//! - `GET /api/waveform?uri=` is the seek bar's peak envelope ([`super::waveform_api`]).
 //! - `/ws` and `/api/admin*` reject cross-site browser requests (403): an `Origin` header must
 //!   match the request host or an entry of `allowed_origins`.
 //! - every response carries a Content-Security-Policy (no framing, no inline code except the
@@ -225,6 +226,7 @@ pub(super) struct AppState {
     pub(super) covers: Arc<crate::covers::Covers>,
     pub(super) automations: crate::automation::Automations,
     pub(super) lidarr: crate::lidarr::Lidarr,
+    pub(super) waveforms: Arc<crate::waveform::Waveforms>,
 }
 
 /// How the station directory is reached: the test servers, else the configured mirror, else
@@ -293,11 +295,17 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         music_root: cfg.music_root.clone(),
         poll: cfg.lidarr_poll,
     });
+    let waveforms =
+        crate::waveform::Waveforms::new(cfg.music_root.clone(), cfg.state_dir.as_deref());
+    if let Some(player) = &cfg.player {
+        crate::waveform::spawn_prefetch(waveforms.clone(), player.clone());
+    }
     let state = AppState {
         room,
         automations,
         covers,
         lidarr,
+        waveforms,
         cfg: Arc::new(cfg),
         assets,
         started: tokio::time::Instant::now(),
@@ -337,6 +345,7 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
             "/api/cover/{album}/{size}/{v}",
             get(super::library_api::cover),
         )
+        .route("/api/waveform", get(super::waveform_api::waveform))
         .merge(super::covers_api::routes())
         .merge(super::lidarr_api::routes())
         .fallback(get(static_handler))

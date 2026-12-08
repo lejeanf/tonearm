@@ -409,6 +409,80 @@ version can extend.
   folder. A path outside the chosen root folder skips the folder match (the rescan still
   happens).
 
+## Seek bar and waveform
+
+The progress bar of the full player and the line on top of the now-playing bar are one slider
+component (`views/seek.rs`): tap or drag to a moment, arrow
+keys for 5 s, Home and End. It is a `role="slider"` with pointer capture, like the volume
+knob. While the thumb is down a bubble above it and the player show the target time; one `Seek` command goes out on
+release (`seekcur` in MPD, a path that already existed end to end: protocol, engine, MPD
+client, fake MPD, tests), the position moves at once and the next server event corrects it. A
+radio stream or a track without a duration is not seekable: no bar is shown.
+A seek never lands closer than 1 s to the end, which would start the next track.
+
+At rest the slider is a thin line. While it is dragged the page draws the track's loudness as
+one bar per 3 px of the slider (one SVG path, the played part clipped in the accent colour,
+the rest in `--line2`), growing in and out over 180 ms (not under `prefers-reduced-motion`):
+in place in the full player, and across the whole now-playing bar for the mini slider, whose
+touch target is 24 px high. There the SVG sits at `z-index: -1`, so it is painted above the
+bar's background and below its content. Nothing in the layout moves. The envelope is fetched
+once per track by the shell and shared by both.
+
+The envelope is computed by the server (`waveform/`), never in the browser, so the WASM size
+stays small.
+
+**What is playing** is one memo, `Lib::playing`: the (album, artist) of the current library
+track, found from its album and artist tags (`album_of_track`). It marks the album and artist
+links in lists and grids and gives the player its album.
+
+**Show album** in the full player reuses the album page's tracklist inline, and tapping a row
+does what it does on the album page: the queue becomes the album, from that track.
+
+- **Envelope.** 600 bytes: the loudest absolute sample of each 1/600 of the track across all
+  channels, scaled so the loudest slice is 255. The length of the track need not be known:
+  peaks are collected in 50 ms slots that are merged pairwise when there are 1200 of them, and
+  resampled to 600 at the end.
+- **Decoding.** [symphonia](https://crates.io/crates/symphonia) (pure Rust) with only the
+  needed features: FLAC, MP3, AAC and ALAC in MP4/M4A, Vorbis in Ogg, WAV/PCM. Opus (and
+  anything else without a decoder) gets no waveform and the page keeps the plain bar. The
+  file is opened read-only. A decode stops at 2 hours of audio at 48 kHz (decode bombs) or 60 s
+  of wall time, and gives up after 200 undecodable packets in a row.
+- **Scheduling.** One worker thread decodes one file at a time at the lowest CPU priority
+  (`setpriority` 19 on Linux); at most 16 files wait, then the endpoint answers 503. The
+  engine's state is followed (`spawn_prefetch`) to compute the current and the next queue
+  entry before they are asked for; anything else is computed on first request.
+- **Cache.** In memory (512 entries) and in `<state>/waveform/<key>.wf`, where the key is a
+  hash of the format version, the canonical path, the file size and its modification time, so a
+  retagged or replaced file is decoded again and nothing else is. A file with no decoder is
+  remembered as an empty `.wf`. At most 20 000 files are kept (about 12 MB of data); the
+  least recently used (by modification time, touched on every read) are removed first, checked
+  every 32 writes. The folder is rebuildable: delete it at will.
+- **Endpoint.** `GET /api/waveform?uri=<path relative to the music root>` (`web/waveform_api.rs`):
+  200 with the 600 bytes, `ETag` and `Cache-Control: private, max-age=86400` (a repeat with
+  `If-None-Match` gets 304); 202 with `Retry-After: 2` while computing (the page asks again every
+  2 s, 12 times); 404 for a path that is not an audio file under the root or has no decoder;
+  503 with `Retry-After` when the queue is full. It is behind the same host check as the
+  other reads.
+- **Paths.** The path is checked by `waveform::resolve` before anything is opened: no `..`,
+  root, prefix or `://` (the existing `library::art::under_root`), a known audio extension, the
+  canonical path must stay under the canonical music root (so a link out of it is refused), and
+  it must be a regular file of 1 byte to 4 GiB.
+
+Decode time (release build, one thread, WSL2 on a desktop PC that was running several other
+builds at the same time, so these are pessimistic; the worker also runs at the lowest priority):
+
+| File | Length | Size | Decode |
+|---|---|---|---|
+| MP3, 320 kbps, 44.1 kHz | 4 min 38 s | 11.2 MB | 3.8 s |
+| FLAC, stereo, WEB release | about 5 min | 34.9 MB | 3.2 s |
+
+That is roughly 70 to 90 times faster than real time on a loaded machine, so the waveform of the
+track now playing is normally ready within a few seconds and the next one before it starts.
+A much slower CPU takes proportionally longer; the 60 s cap bounds any one file.
+
+Measure on your own files with
+`TONEARM_WF_BENCH=a.flac:b.mp3 cargo test --release -p tonearm --lib bench_real_files -- --ignored --nocapture`.
+
 ## Deployment
 
 One binary, one hardened systemd unit, a config file and a state directory. The first
@@ -534,6 +608,12 @@ Summary; the policy is in [SECURITY.md](../SECURITY.md).
   the root helper before installing, each against the pinned key. The server never gains a
   privilege: it can only ask, through a file, for a signed version to be installed or for
   the kept one to come back.
+- **Waveform reads** (`/api/waveform`) take a path from the request, so they are the one
+  place where a request names a file. Only `waveform::resolve` turns it into one: relative
+  components only, a known audio extension, canonicalised and strictly under the canonical
+  music root (links out of it refused), a regular file under 4 GiB, opened read-only. Decoding
+  is bounded in frames and in time, runs one file at a time at the lowest priority, and a
+  full queue answers 503. Nothing is written outside `<state>/waveform/`.
 - **Library reads over HTTP** (`/api/library/index/{hash}`, `/api/library/album/{id}`,
   `/api/library/search`, `/api/cover/{album}/{size}/{v}`) sit behind the same host and
   origin checks. They only read the in-memory index and the thumbnail cache: an unknown
@@ -553,11 +633,14 @@ Summary; the policy is in [SECURITY.md](../SECURITY.md).
 - Config: `/etc/tonearm/config.toml`, written once from an example and never overwritten;
   `TONEARM_*` environment variables override it.
 - State: `/var/lib/tonearm/` (settings, favourites, rules, secrets, activity log, index
-  snapshot, rebuildable thumbnail cache).
+  snapshot, rebuildable thumbnail and waveform caches).
 - Logs: `tracing` to journald, one structured line per event; `RUST_LOG` sets the level.
 - `/api/health` is used by the updater and by reverse proxies.
 
 ## Licences
 
 Tonearm is MIT licensed. MPD (GPL) is a separate program reached over a socket.
-Dependencies must be compatible with that; `deny.toml` enforces an allowlist of licences.
+Dependencies must be compatible with that; `deny.toml` enforces an allowlist of licences. The
+one exception is `symphonia` (waveform decoding, MPL-2.0, file-level copyleft), allowed per
+crate: Tonearm uses those crates unmodified, so MPL adds no obligation beyond keeping their
+licence notices. Any other MPL-2.0 crate still fails `cargo deny check`.
