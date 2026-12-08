@@ -68,6 +68,12 @@ pub struct Conn {
     pub refused: RwSignal<Option<String>>,
     /// The room (Monitors and Headphones) as the server last reported it.
     pub room: RwSignal<RoomState>,
+    /// The latest meter bytes (main L/R, phones L/R); read by the meters' own frame loop, so
+    /// not a signal. Fed only while some card asked for them ([`Conn::watch_meters`]).
+    pub meters: StoredValue<[u8; 4]>,
+    /// How many cards want meters, and whether the server was asked for them.
+    meter_watchers: StoredValue<u32>,
+    meters_on: StoredValue<bool>,
     /// The radio favourites as the server last sent them; `None` until the first list.
     pub radios: RwSignal<Option<Vec<Station>>>,
     /// The stored playlists as the server last sent them (`loaded` is false until the first).
@@ -116,6 +122,9 @@ impl Conn {
             live: Live::new(),
             refused: RwSignal::new(None),
             room: RwSignal::new(RoomState::default()),
+            meters: StoredValue::new(crate::room::QUIET),
+            meter_watchers: StoredValue::new(0),
+            meters_on: StoredValue::new(false),
             radios: RwSignal::new(None),
             playlists: RwSignal::new(PlaylistList::default()),
             settings: RwSignal::new(BTreeMap::new()),
@@ -151,6 +160,8 @@ impl Conn {
             if visible && conn.socket.with_value(Option::is_none) {
                 conn.reconnect_now();
             }
+            // A hidden page has no use for meters.
+            conn.sync_meters();
         });
         if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
             let _ = doc.add_event_listener_with_callback(
@@ -160,6 +171,36 @@ impl Conn {
         }
         wake.forget();
         conn
+    }
+
+    /// A card that shows meters is on screen (`true`) or gone (`false`). The server streams
+    /// them only while at least one is, and the page is visible.
+    pub fn watch_meters(self, on: bool) {
+        self.meter_watchers
+            .update_value(|n| *n = if on { *n + 1 } else { n.saturating_sub(1) });
+        self.sync_meters();
+    }
+
+    fn sync_meters(self) {
+        let visible = web_sys::window()
+            .and_then(|w| w.document())
+            .is_some_and(|d| !d.hidden());
+        let want = visible && self.meter_watchers.get_value() > 0;
+        if want == self.meters_on.get_value() {
+            return;
+        }
+        if self.send_text(
+            &serde_json::to_string(&ClientMsg::Command {
+                id: self.take_id(),
+                cmd: Command::RoomMeters { on: want },
+            })
+            .unwrap_or_default(),
+        ) {
+            self.meters_on.set_value(want);
+        }
+        if !want {
+            self.meters.set_value(crate::room::QUIET);
+        }
     }
 
     pub fn ping(self) {
@@ -397,6 +438,9 @@ impl Conn {
                 self.server_ui_build.set(w.ui_build);
                 self.protocol_ok.set(w.protocol == PROTOCOL_VERSION);
                 self.status.set(Status::Connected);
+                // A new connection starts without meters.
+                self.meters_on.set_value(false);
+                self.sync_meters();
                 self.flush_outbox();
             }
             Some(ServerMsg::Snapshot(s)) => self.live.set_snapshot(s),
@@ -406,6 +450,7 @@ impl Conn {
                 }
             }
             Some(ServerMsg::Room(r)) => self.room.set(r),
+            Some(ServerMsg::RoomMeters(m)) => self.meters.set_value(crate::room::meter_bytes(&m)),
             Some(ServerMsg::Radios(list)) => self.radios.set(Some(list.stations)),
             Some(ServerMsg::Settings(s)) => self.settings.set(s.values),
             Some(ServerMsg::Update(u)) => self.update.set(Some(u)),
@@ -481,6 +526,8 @@ fn connect(conn: Conn) {
 /// The socket is gone: what waited on it hears so, and the shown state is marked stale.
 fn lost(conn: Conn) {
     conn.pending.set_value(None);
+    conn.meters_on.set_value(false);
+    conn.meters.set_value(crate::room::QUIET);
     conn.live.mark_stale();
     let waiting = conn
         .waiting

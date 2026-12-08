@@ -58,6 +58,9 @@ pub enum ServerMsg {
     Patch(Patch),
     /// The room audio (Monitors and Headphones): sent after `Welcome` and on every change.
     Room(RoomState),
+    /// The room's output meters, only while this client asked for them with
+    /// [`Command::RoomMeters`] (about 15 a second, and only when they change).
+    RoomMeters(RoomMeters),
     /// The settings in force (no secrets): sent after `Welcome` and on every change.
     Settings(Settings),
     /// The updater (releases, the install in progress): sent after `Welcome` and on change.
@@ -191,6 +194,11 @@ pub enum Command {
     RoomReturnLevel {
         channel: RoomChannel,
         db: i32,
+    },
+    /// Start or stop the room's level meters for this connection. Meters are streamed only
+    /// to connections that asked, and stop when the connection ends.
+    RoomMeters {
+        on: bool,
     },
     /// Change one setting; applied and saved at once. The `Ack` tells whether it was accepted.
     SetSetting {
@@ -409,6 +417,34 @@ pub struct RoomState {
     pub error: Option<String>,
     pub main: RoomLevel,
     pub phones: RoomLevel,
+}
+
+/// What an output meter reads when nothing passes (see [`RoomMeters`]).
+pub const METER_SILENCE: u8 = 255;
+
+/// The room's output levels: one byte per channel, the room controller's own unit: the level
+/// is `-byte / 2` dBFS, and 255 ([`METER_SILENCE`]) means silence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomMeters {
+    /// Monitors, left and right.
+    pub main: [u8; 2],
+    pub phones: [u8; 2],
+}
+
+impl Default for RoomMeters {
+    fn default() -> Self {
+        Self {
+            main: [METER_SILENCE; 2],
+            phones: [METER_SILENCE; 2],
+        }
+    }
+}
+
+impl RoomMeters {
+    /// A byte as dBFS (`None`: silence).
+    pub fn db(byte: u8) -> Option<f32> {
+        (byte != METER_SILENCE).then(|| -f32::from(byte) / 2.0)
+    }
 }
 
 /// The settings in force, key to value (see [`setting`]). Never holds a secret.
@@ -772,6 +808,27 @@ mod tests {
         );
         assert!(json.contains(r#""fading":"in""#), "{json}");
         assert_eq!(serde_json::from_str::<ServerMsg>(&json).unwrap(), room);
+    }
+
+    #[test]
+    fn meter_messages_round_trip_and_the_command_parses() {
+        let msg = ServerMsg::RoomMeters(RoomMeters {
+            main: [26, 255],
+            phones: [0, 80],
+        });
+        let json = serde_json::to_string(&msg).unwrap();
+        assert_eq!(
+            json,
+            r#"{"type":"room_meters","main":[26,255],"phones":[0,80]}"#
+        );
+        assert_eq!(serde_json::from_str::<ServerMsg>(&json).unwrap(), msg);
+        assert_eq!(
+            serde_json::from_str::<Command>(r#"{"cmd":"room_meters","on":true}"#).unwrap(),
+            Command::RoomMeters { on: true }
+        );
+        assert_eq!(RoomMeters::db(26), Some(-13.0));
+        assert_eq!(RoomMeters::db(METER_SILENCE), None);
+        assert_eq!(RoomMeters::default().main, [METER_SILENCE; 2]);
     }
 
     #[test]

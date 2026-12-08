@@ -24,8 +24,8 @@ use futures_util::{Sink, SinkExt};
 use tokio::sync::{Semaphore, broadcast, mpsc};
 use tokio::time::Instant;
 use tonearm_proto::{
-    Ack, ClientMsg, Command, PROTOCOL_VERSION, RadioList, ServerMsg, Settings as SettingsMsg,
-    Welcome,
+    Ack, ClientMsg, Command, PROTOCOL_VERSION, RadioList, RoomMeters, ServerMsg,
+    Settings as SettingsMsg, Welcome,
 };
 
 use crate::engine::Handle as Player;
@@ -439,6 +439,17 @@ async fn next_playlists(
     }
 }
 
+/// The next meter reading of a client that asked for them (never ready for one that did not).
+async fn next_meters(watch: &mut Option<crate::room_meters::Watch>) -> Option<RoomMeters> {
+    match watch {
+        Some(w) => {
+            w.rx.changed().await.ok()?;
+            Some(*w.rx.borrow_and_update())
+        }
+        None => std::future::pending().await,
+    }
+}
+
 /// A fresh snapshot and the patch stream that continues from it.
 async fn resync(
     socket: &mut WebSocket,
@@ -563,6 +574,8 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
     let (reply_tx, mut replies) = mpsc::channel::<Vec<ServerMsg>>(MAX_IN_FLIGHT);
     let in_flight = Arc::new(Semaphore::new(MAX_IN_FLIGHT));
     let mut ping = tokio::time::interval_at(Instant::now() + PING_EVERY, PING_EVERY);
+    // Meters flow only after the client asked, and end with this connection (the guard drops).
+    let mut meters: Option<crate::room_meters::Watch> = None;
     loop {
         tokio::select! {
             incoming = socket.recv() => {
@@ -626,6 +639,28 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
                                 let _ = reply_tx.send(msgs).await;
                                 drop(permit);
                             });
+                        }
+                        Action::Run { id, cmd: Command::RoomMeters { on } } => {
+                            let first = if !on {
+                                meters = None;
+                                None
+                            } else if meters.is_none() {
+                                let mut w = app.room.watch_meters();
+                                let now = *w.rx.borrow_and_update();
+                                meters = Some(w);
+                                Some(now)
+                            } else {
+                                None
+                            };
+                            let ack = ServerMsg::Ack(Ack { id, error: None, note: None });
+                            if send_server(&mut socket, &ack).await.is_err() {
+                                break;
+                            }
+                            if let Some(now) = first
+                                && send_server(&mut socket, &ServerMsg::RoomMeters(now)).await.is_err()
+                            {
+                                break;
+                            }
                         }
                         Action::Run { id, cmd } => {
                             let Ok(permit) = in_flight.clone().try_acquire_owned() else {
@@ -724,6 +759,15 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
                 }
                 let msg = ServerMsg::Room(room.borrow_and_update().clone());
                 if send_server(&mut socket, &msg).await.is_err() {
+                    break;
+                }
+            }
+            reading = next_meters(&mut meters) => {
+                let Some(reading) = reading else {
+                    meters = None;
+                    continue;
+                };
+                if send_server(&mut socket, &ServerMsg::RoomMeters(reading)).await.is_err() {
                     break;
                 }
             }
@@ -866,6 +910,7 @@ mod tests {
             r#"{"type":"command","id":3,"cmd":{"cmd":"room_set","channel":"main","db":-9}}"#,
             r#"{"type":"command","id":4,"cmd":{"cmd":"room_power","channel":"phones","on":true}}"#,
             r#"{"type":"command","id":5,"cmd":{"cmd":"set_setting","key":"room.cuemix_url","value":""}}"#,
+            r#"{"type":"command","id":7,"cmd":{"cmd":"room_meters","on":true}}"#,
         ] {
             assert!(matches!(classify(text), Action::Run { .. }), "{text}");
         }

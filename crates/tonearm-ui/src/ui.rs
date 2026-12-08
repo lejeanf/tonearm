@@ -1,6 +1,8 @@
 //! Small shared pieces: icons, the shared state, the bottom sheet, the knob and the
 //! settings form controls. They are the real components later milestones keep.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use leptos::prelude::*;
@@ -11,6 +13,8 @@ use tonearm_proto::playlist::AddSource;
 
 use crate::preview::{self, CoverState};
 use crate::route::Route;
+use crate::ws::Conn;
+use crate::{perf, room};
 
 /// Lucide icon from the `index.html` sprite. The href is built at runtime on purpose:
 /// `view!` bakes literal-only elements into an HTML template, where the SVG `<use_>`
@@ -418,13 +422,16 @@ struct Drag {
     axis: Option<bool>,
 }
 
-/// A rotary level control in the cuemix style: blue arc on a dark track, light needle.
+/// A rotary level control in the cuemix style: arc on a dark track, light needle.
 /// Drag (vertical or horizontal) or use the keyboard.
 #[component]
 pub fn Knob(
     value: RwSignal<i32>,
     label: &'static str,
     #[prop(into)] disabled: Signal<bool>,
+    /// Drawn grey (arc and needle): the channel is off, but the knob still sets its return level.
+    #[prop(optional, into)]
+    grey: Signal<bool>,
     /// Called with the new level on every change the user makes (not when `value` is set from
     /// outside, so a server update does not echo back).
     #[prop(optional)]
@@ -448,6 +455,7 @@ pub fn Knob(
         <div
             class="dial"
             class:off=move || disabled.get()
+            class:grey=move || grey.get()
             role="slider"
             tabindex=move || if disabled.get() { "-1" } else { "0" }
             aria-label=label
@@ -532,6 +540,111 @@ pub fn Knob(
                     y2=move || format!("{:.2}", arc_point(shown()).1)
                 ></line>
             </svg>
+        </div>
+    }
+}
+
+// ---------------------------------------------------------------- meter
+
+/// What the frame loop of one stereo meter needs.
+struct MeterLoop {
+    conn: Conn,
+    /// Index of the left channel in [`Conn::meters`].
+    first: usize,
+    els: [HtmlElement; 2],
+    bars: [room::Bar; 2],
+    last: f64,
+    drawn: f64,
+    calm: Option<web_sys::MediaQueryList>,
+    alive: StoredValue<bool>,
+}
+
+impl MeterLoop {
+    fn tick(&mut self) {
+        let now = perf::now();
+        let dt = (now - self.last).clamp(0.0, 100.0);
+        self.last = now;
+        let calm = self
+            .calm
+            .as_ref()
+            .is_some_and(web_sys::MediaQueryList::matches);
+        // Reduced motion: a few coarse updates a second, no sweeping.
+        if calm && now - self.drawn < 250.0 {
+            return;
+        }
+        let bytes = if self.conn.room.with_untracked(|r| r.connected) {
+            self.conn.meters.get_value()
+        } else {
+            room::QUIET
+        };
+        for i in 0..2 {
+            let target = room::meter_pos(bytes[self.first + i]);
+            let bar = &mut self.bars[i];
+            if bar.step(target, now, dt, calm) {
+                // Through the CSSOM: the server's CSP refuses a `style` attribute.
+                let style = self.els[i].style();
+                let _ = style.set_property("--l", &format!("{:.3}", bar.level));
+                let _ = style.set_property("--p", &format!("{:.3}", bar.peak));
+                self.drawn = now;
+            }
+        }
+    }
+}
+
+fn meter_frame(state: Rc<RefCell<MeterLoop>>) {
+    request_animation_frame(move || {
+        if !state.borrow().alive.try_get_value().unwrap_or(false) {
+            return;
+        }
+        state.borrow_mut().tick();
+        meter_frame(state);
+    });
+}
+
+/// A thin stereo bar meter for two of the room's output levels (`first`: 0 Monitors, 2
+/// Headphones). Two CSS-scaled bars, redrawn only when they move; the server streams the
+/// levels only while a meter is on screen.
+#[component]
+pub fn Meter(first: usize) -> impl IntoView {
+    let conn = expect_context::<Conn>();
+    let left = NodeRef::<leptos::html::Span>::new();
+    let right = NodeRef::<leptos::html::Span>::new();
+    let alive = StoredValue::new(true);
+    conn.watch_meters(true);
+    on_cleanup(move || {
+        alive.set_value(false);
+        conn.watch_meters(false);
+    });
+    Effect::new(move |_| {
+        let (Some(l), Some(r)) = (left.get(), right.get()) else {
+            return;
+        };
+        let calm = web_sys::window().and_then(|w| {
+            w.match_media("(prefers-reduced-motion: reduce)")
+                .ok()
+                .flatten()
+        });
+        meter_frame(Rc::new(RefCell::new(MeterLoop {
+            conn,
+            first,
+            els: [(*l).clone(), (*r).clone()],
+            bars: [room::Bar::default(); 2],
+            last: perf::now(),
+            drawn: 0.0,
+            calm,
+            alive,
+        })));
+    });
+    view! {
+        <div class="mtr" aria-hidden="true">
+            <span class="mbar" node_ref=left>
+                <i></i>
+                <b></b>
+            </span>
+            <span class="mbar" node_ref=right>
+                <i></i>
+                <b></b>
+            </span>
         </div>
     }
 }

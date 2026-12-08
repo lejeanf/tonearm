@@ -41,13 +41,29 @@ the public overview; the code is the reference.
   forms that create something keep a button.
 - **Screens:** see the [user guide](USER-GUIDE.md).
 
+### Room card design (Settings, simple view)
+
+Two boxes side by side, centred, at most 560 px wide together (374 px from 700 px of window
+width, so they stay narrow on a desktop), each read top to bottom: the arc dial with its stereo
+meter to the right, the level, the output's name, the On/Off button.
+
+- **The dial stays centred** in its box; the meter takes the free space beside it and is as
+  tall as the dial. The meter is not interactive.
+- **On/Off is a state, not a hint.** On is an accent outline with a tinted fill; Off is a grey
+  outline with no fill, and the dial, the level and the meter turn grey with it. The text says
+  what is, `aria-pressed` carries it.
+- **Connection state** is a banner above the boxes in the warning colours (dot + the reason),
+  with the boxes disabled and their meters empty while it lasts; it is gone when connected.
+- **Colour.** Meter segments use the status tokens: green up to −18 dBFS, accent to −6, orange
+  to −0.9, red at the top (clip).
+
 ## Room audio
 
 The room card (Monitors and Headphones) drives your **cuemix-web** server; Tonearm does not talk
 to the sound card itself. The `room` module keeps **one long-lived WebSocket** to cuemix-web
 (`/ws`) and mirrors the two things it needs from its JSON events: the level of each output
 (`snapshot`, `changed`) and its on/off and fade state (`power`: on, fading in or out, the
-level a next *On* returns to). Meters and everything else are ignored without being parsed.
+level a next *On* returns to). Output meters are read separately (below); everything else is ignored without being parsed.
 The mirror is sent to every Tonearm client as `ServerMsg::Room` (right after `Welcome` and on
 every change), together with whether the link is up, the cuemix-web version and, when it is
 down, why.
@@ -58,6 +74,29 @@ down, why.
   cuemix-web's **real outcome**, in its own words when it refuses; the return level only
   exists on the WebSocket. A knob drag is **coalesced**: the last value wins, at most about 20
   writes a second per knob, and every command of the burst is acknowledged by that write.
+- **Meters:** the card draws a thin stereo bar right of each dial, like CueMix 5. cuemix-web
+  relays the interface's meter bank as `meter_raw` frames (about 30 a second: one byte per
+  point of the patch bus, level = −byte / 2 dBFS, 255 silence) and its patch table as `patch`.
+  `room_meters` reads them without a JSON parse or an allocation: a frame is scanned once for
+  the four bytes that matter, and only **while some client asked** (`RoomMeters { on }`, sent by
+  the interface while a room card is on screen and the page is visible; the request is dropped
+  with the connection). An output is metered at the source **patched to its destination**
+  (Main 38/39, Phones 42/43, so Phones follow Main by default), falling back to the output's
+  own point (46/47, 64/65) when the patch is unknown, as in cuemix-web's `meterMap.ts`. Those
+  numbers are the UltraLite-mk5's: when cuemix-web reports another model, the meters stay empty. The
+  server sends `ServerMsg::RoomMeters` (four bytes) **at most every 60 ms and only when they
+  changed**, each reading holding the loudest value since the last so a short peak survives
+  the rate limit; clients that did not ask receive nothing, and the readings reset to silence
+  when the link drops or the last watcher leaves. The browser keeps the decay: a
+  `requestAnimationFrame` loop moves two CSS-scaled bars (instant attack, 1.2 scale units a
+  second fall, a 1.5 s peak mark, marks at −40/−18/−6 dBFS on a −60..0 scale), writes the DOM
+  only when a bar moved, and with `prefers-reduced-motion` follows the level in coarse steps
+  without peak marks.
+- **Off state:** an off channel, or one fading out, is drawn grey (arc and needle) and keeps
+  showing the level its next *On* returns to; it never follows the fade down to −100. The
+  level comes from cuemix-web's `return_db`; when a cuemix-web does not send it, the mirror
+  keeps the last steady level before the fade-out. A drag on a grey knob sets that return
+  level.
 - **Link:** reconnects with backoff (0.5 s doubling to 15 s, plus jitter), drops a silent link
   after 45 s, and after a reconnect takes the fresh snapshot. While it is down the card shows
   a status line with disabled controls and commands are refused with a readable reason.
