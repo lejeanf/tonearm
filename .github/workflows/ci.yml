@@ -17,8 +17,8 @@ permissions:
 concurrency:
   # A newer push to a PR cancels its older run. On main every commit gets its own group, so a
   # merge's run (and its release tag) is never cancelled or replaced by the next merge.
-  group: ci-${{ github.sha }}
-  cancel-in-progress: false
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -44,12 +44,11 @@ jobs:
           fetch-depth: 0
       - id: areas
         env:
-          BASE: ${{ github.event.before || github.event.pull_request.base.sha }}
-          PROBE_HEAD: ${{ github.event.pull_request.head.sha }}
+          BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
           if [[ "${GITHUB_EVENT_NAME}" == pull_request ]]; then
-            git diff --name-only --no-renames "${BASE}" "${PROBE_HEAD}" | tee changed.txt
+            git diff --name-only --no-renames "${BASE}" HEAD | tee changed.txt
             areas="$(scripts/ci-changes.sh < changed.txt)"
           else
             areas="$(scripts/ci-changes.sh --all)"
