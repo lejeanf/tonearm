@@ -622,8 +622,18 @@ version can extend.
   with case, spaces and punctuation dropped, 200 searches kept); when MusicBrainz does not
   answer, the last answer for the same words is used however old, and with none the route
   answers 502 and the page says *Labels unavailable right now, try again*. `GET /api/lidarr/label/{label mbid}`: the label's releases
-  (`release?label=…&inc=artist-credits`, one page of 100) counted per credited artist,
-  Various Artists and bracketed placeholders left out, 60 at most. Each artist says whether
+  (`release?label=…&inc=artist-credits+labels+release-groups`, up to three browses of 100)
+  counted per credited artist, Various Artists and bracketed placeholders left out, 60
+  listed, with the artist and release counts. `GET /api/lidarr/label/{label mbid}/releases?page=`:
+  from the same browses, the release groups whose primary type is Album or EP, by their
+  first credited ordinary artist, newest first (by first release date), 300 at most, 25 a
+  page; each says *in library* (Lidarr holds every track, or the library has that artist and
+  title), *requested* (monitored in Lidarr or asked through Tonearm), *in Lidarr* or *new*,
+  and has a cover when Lidarr gives one. **Request** is the ordinary `POST
+  /api/lidarr/request` with the release group and artist ids. A label hit carries its
+  artist and release counts when the label is in the cache; the interface reads the first
+  two hits that lack them. The related walk reads one browse per label, a label page three;
+  a label cached with fewer browses than asked for is read again. Each artist says whether
   it is in the library (by folded name) or in Lidarr (by MusicBrainz id). A bad id is 422;
   MusicBrainz not answering is 502 with its own words. `[library] musicbrainz_url` (or
   `TONEARM_MUSICBRAINZ_URL`) points all of Requests' MusicBrainz reads at a mirror, which
@@ -713,7 +723,7 @@ version can extend.
   X*); sub-groups (*Offshoot of X*, *X came out of it*), collaborations and supporting
   musicians. Other relationship types (rename, marriage, teacher...) are ignored.
   Label-mates: the labels of the seed's releases (`release?artist=…&inc=labels`, one page of
-  100), the two it has the most releases on (two at least), each read as on the label page
+  100), the two it has the most releases on (two at least), each read as for the label page but from one browse
   unless MusicBrainz lists more than 1000 releases for it (a major says little), and up to 12
   of their artists, most releases first (*On L with X*). A candidate scores, per seed linked
   to it, its strongest path's weight (1; 0.5 for a member, a supporting musician or a
@@ -722,7 +732,7 @@ version can extend.
   label); the reasons kept show each kind first. Then the links of the first 40 candidates
   are read (cached) and a group with more than 25 members and collaborators is left out
   (a charity single, "1,000 UK Artists"). What is read from MusicBrainz (an artist's
-  links and labels, a label's artists) is kept 30 days in `musicbrainz-cache.json` (3000
+  links and labels, a label's artists and releases) is kept 30 days in `musicbrainz-cache.json` (3000
   entries of each kind at most, oldest dropped), the ranked top 200 for a day in
   `musicbrainz-related.json`, which records the walk's version: a ranking made by an older
   version is redone at the next visit instead of being served for the rest of its day.

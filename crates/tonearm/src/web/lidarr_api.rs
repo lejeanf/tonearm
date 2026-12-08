@@ -30,6 +30,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/api/lidarr/projects/{id}", get(projects))
         .route("/api/lidarr/labels", get(labels))
         .route("/api/lidarr/label/{id}", get(label))
+        .route("/api/lidarr/label/{id}/releases", get(label_releases))
         .route("/api/lidarr/discover", get(discover))
         .route("/api/lidarr/discover/add-artists", post(add_artists))
         .route("/api/lidarr/cover/{id}", get(cover))
@@ -172,6 +173,22 @@ async fn label(
         return r;
     }
     answer(app.lidarr.label(&id).await)
+}
+
+/// `GET /api/lidarr/label/{id}/releases?page=`: a page of the label's albums and EPs.
+async fn label_releases(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(id): Path<String>,
+    req: Request,
+) -> Response {
+    if let Err(r) = gate(&app, peer, req.headers()) {
+        return r;
+    }
+    let page = query_param(req.uri(), "page")
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(0);
+    answer(app.lidarr.label_releases(&id, page).await)
 }
 
 /// `POST /api/lidarr/artist/{id}/add`: puts the artist in Lidarr with nothing monitored.

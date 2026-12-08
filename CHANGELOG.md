@@ -8,6 +8,11 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Added
+- **Label releases**: a label's page has **Artists** and **Releases**: its albums and EPs,
+  newest first, 25 to a page, each with **Request** or *In your library*. A label found by
+  search says *Label · 42 artists · 180 releases*.
+
 ## [0.1.6] - 2026-12-08
 
 ### Added
