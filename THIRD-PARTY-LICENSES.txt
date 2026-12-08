@@ -9057,8 +9057,7 @@ SOFTWARE.
 Lucide icons
 ==============================================================================
 
-The icons inlined in index.html (radio, disc-3, settings, play, skip-forward)
-come from Lucide, https://lucide.dev
+The icons inlined in index.html come from Lucide, https://lucide.dev
 
 ISC License
 
