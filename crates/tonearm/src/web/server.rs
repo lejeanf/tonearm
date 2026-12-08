@@ -304,6 +304,7 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         crate::waveform::Waveforms::new(cfg.music_root.clone(), cfg.state_dir.as_deref());
     if let Some(player) = &cfg.player {
         crate::waveform::spawn_prefetch(waveforms.clone(), player.clone());
+        crate::playback::spawn(cfg.settings.clone(), player.clone());
     }
     if let Some(library) = &cfg.library {
         library.use_artist_images(std::sync::Arc::new(lidarr.clone()));
@@ -343,6 +344,7 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
     Router::new()
         .route("/ws", get(super::ws::handler))
         .route("/api/health", get(health))
+        .route("/api/outputs", get(outputs))
         .route("/api/admin", get(super::admin::status))
         .route(
             "/api/admin/pair",
@@ -533,6 +535,13 @@ fn is_websocket_upgrade(method: &Method, path: &str, headers: &HeaderMap) -> boo
             .get(header::UPGRADE)
             .and_then(|v| v.to_str().ok())
             .is_some_and(|v| v.trim().eq_ignore_ascii_case("websocket"))
+}
+
+async fn outputs(State(app): State<AppState>) -> Json<Vec<String>> {
+    Json(match &app.cfg.player {
+        Some(p) => p.outputs().await,
+        None => Vec::new(),
+    })
 }
 
 async fn health(State(app): State<AppState>) -> Json<Health> {
