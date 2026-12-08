@@ -40,6 +40,12 @@ means nothing has been released yet.
 - A reverse proxy in front of Lidarr that answers 403 (HAProxy not letting Tonearm in) is now
   reported as "Address refused this server" with advice to use Lidarr's own address, instead
   of "Wrong API key". Only Lidarr's 401 means a wrong key.
+- Station logos that are a site icon now show: a logo address that redirects (such as
+  `http://` to `https://`, up to 3 times, each address checked again) is followed, and an
+  ICO file (`favicon.ico`) is turned into a PNG on the server. When the logo address gives
+  nothing usable, or only a tiny icon, the icon the station's homepage lists
+  (`apple-touch-icon`, `icon`, `og:image`) is used. Before, such stations showed only their
+  initials on a fresh install.
 
 ### Changed
 - Buttons that are links (such as **Open in Lidarr**) are no longer underlined.

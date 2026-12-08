@@ -46,6 +46,8 @@ pub enum Kind {
     Jpeg,
     Webp,
     Gif,
+    /// A Windows icon (`favicon.ico`). Never served as it is: the logo proxy turns it into a PNG.
+    Ico,
 }
 
 impl Kind {
@@ -55,6 +57,7 @@ impl Kind {
             Self::Jpeg => "image/jpeg",
             Self::Webp => "image/webp",
             Self::Gif => "image/gif",
+            Self::Ico => "image/x-icon",
         }
     }
 
@@ -68,6 +71,8 @@ impl Kind {
             Some(Self::Gif)
         } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
             Some(Self::Webp)
+        } else if bytes.len() >= 6 && bytes[..4] == [0, 0, 1, 0] && bytes[4..6] != [0, 0] {
+            Some(Self::Ico)
         } else {
             None
         }
@@ -76,7 +81,10 @@ impl Kind {
     /// The format a `Content-Type` value names, when it is one of these.
     pub fn from_header(value: &str) -> Option<Self> {
         let essence = value.split(';').next().unwrap_or_default().trim();
-        [Self::Png, Self::Jpeg, Self::Webp, Self::Gif]
+        if essence.eq_ignore_ascii_case("image/vnd.microsoft.icon") {
+            return Some(Self::Ico);
+        }
+        [Self::Png, Self::Jpeg, Self::Webp, Self::Gif, Self::Ico]
             .into_iter()
             .find(|k| essence.eq_ignore_ascii_case(k.content_type()))
     }
@@ -379,7 +387,7 @@ pub fn path_and_query(url: &str) -> String {
 }
 
 /// `scheme://authority` of an absolute address.
-fn origin(url: &str) -> &str {
+pub fn origin(url: &str) -> &str {
     let after_scheme = url.find("://").map_or(0, |i| i + 3);
     let end = url[after_scheme..]
         .find(['/', '?', '#'])
@@ -621,12 +629,13 @@ mod tests {
     }
 
     #[test]
-    fn the_four_formats_are_told_apart_by_their_first_bytes() {
+    fn the_formats_are_told_apart_by_their_first_bytes() {
         assert_eq!(Kind::sniff(PNG), Some(Kind::Png));
         assert_eq!(Kind::sniff(&[0xff, 0xd8, 0xff, 0xe0, 0]), Some(Kind::Jpeg));
         assert_eq!(Kind::sniff(b"GIF89a\x01\0"), Some(Kind::Gif));
         assert_eq!(Kind::sniff(b"GIF87a\x01\0"), Some(Kind::Gif));
         assert_eq!(Kind::sniff(b"RIFF\x10\0\0\0WEBPVP8 "), Some(Kind::Webp));
+        assert_eq!(Kind::sniff(b"\0\0\x01\0\x01\0\x10\x10"), Some(Kind::Ico));
     }
 
     #[test]
@@ -641,6 +650,8 @@ mod tests {
             b"\x89PNG",
             b"GIF90a",
             b"%PDF-1.7",
+            b"\0\0\x01\0\0\0",
+            b"\0\0\x02\0\x01\0",
         ] {
             assert_eq!(Kind::sniff(bad), None, "{bad:?}");
         }
@@ -652,6 +663,11 @@ mod tests {
         assert_eq!(
             Kind::from_header("IMAGE/PNG; charset=binary"),
             Some(Kind::Png)
+        );
+        assert_eq!(Kind::from_header("image/x-icon"), Some(Kind::Ico));
+        assert_eq!(
+            Kind::from_header("image/vnd.microsoft.icon"),
+            Some(Kind::Ico)
         );
         assert_eq!(Kind::from_header("image/svg+xml"), None);
         assert_eq!(Kind::from_header("text/html"), None);
