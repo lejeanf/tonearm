@@ -51,6 +51,9 @@ means nothing has been released yet.
   Tonearm no longer asks, are dropped; the finder shows what was found before searching again.
 
 
+### Changed
+- Settings, Activity log: compact rows (time, a coloured dot with the source, message) under **Today**, **Yesterday** and day headings, and smaller filters. One line per entry on a wide screen, two short ones on a phone.
+
 ## [0.1.6] - 2026-12-08
 
 ### Added
