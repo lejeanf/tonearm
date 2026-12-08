@@ -176,11 +176,11 @@ pub(super) async fn commit(
 /// that goes wrong is a plain 404 and the interface shows the initials instead. `?v=` only
 /// keys the browser's cache; the server ignores it.
 pub(super) async fn logo(State(app): State<AppState>, Path(id): Path<u32>) -> Response {
-    let url = match app.radios.get(id) {
-        Some(s) if !s.station.logo.is_empty() => s.station.logo,
+    let (url, homepage) = match app.radios.get(id) {
+        Some(s) if !s.station.logo.is_empty() => (s.station.logo, s.station.homepage),
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
-    let Some(logo) = app.logos.get(&url).await else {
+    let Some(logo) = app.logos.get(&url, &homepage).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
     (

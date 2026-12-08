@@ -145,6 +145,7 @@ pub enum Route {
     /// The artists of the record label with this MusicBrainz id, to request from.
     RequestLabel(&'static str),
     Covers,
+    Tidy,
     Settings,
     Section(Section),
     Device(u32),
@@ -180,6 +181,7 @@ impl Route {
                 }
             }
             ["music", "covers"] => Route::Covers,
+            ["music", "tags"] => Route::Tidy,
             ["settings"] => Route::Settings,
             ["settings", "devices", n] => id(n).map_or(Route::Settings, Route::Device),
             ["settings", "automations", n] => id(n).map_or(Route::Settings, Route::Automation),
@@ -206,6 +208,7 @@ impl Route {
             Route::RequestArtist(n) => format!("#/music/requests/artist/{n}"),
             Route::RequestLabel(n) => format!("#/music/requests/label/{n}"),
             Route::Covers => "#/music/covers".into(),
+            Route::Tidy => "#/music/tags".into(),
             Route::Settings => "#/settings".into(),
             Route::Section(s) => format!("#/settings/{}", s.slug()),
             Route::Device(n) => format!("#/settings/devices/{n}"),
@@ -226,7 +229,7 @@ impl Route {
     /// Where Back goes when there is no in-app history (a deep link or a reload).
     pub fn parent(self) -> Option<Route> {
         match self {
-            Route::Artist(_) | Route::Album(_) | Route::Covers | Route::Queue => {
+            Route::Artist(_) | Route::Album(_) | Route::Covers | Route::Tidy | Route::Queue => {
                 Some(Route::Artists)
             }
             Route::Playlist(_) => Some(Route::Playlists),
@@ -249,6 +252,7 @@ impl Route {
             Route::Player => "Now playing",
             Route::Queue => "Queue",
             Route::Covers => "Covers",
+            Route::Tidy => "Tags & names",
             Route::RequestArtist(_) => "Choose albums",
             Route::RequestLabel(_) => "Label",
             Route::Settings => "Settings",
@@ -261,7 +265,7 @@ impl Route {
     /// Name of the page Back leads to, for the button text.
     pub fn parent_label(self) -> &'static str {
         match self {
-            Route::Artist(_) | Route::Album(_) | Route::Covers => "Artists",
+            Route::Artist(_) | Route::Album(_) | Route::Covers | Route::Tidy => "Artists",
             Route::Queue => "Music",
             Route::RequestArtist(_) | Route::RequestLabel(_) => "Requests",
             Route::Playlist(_) => "Playlists",
@@ -310,6 +314,7 @@ mod tests {
             Route::RequestArtist(MBID),
             Route::RequestLabel(MBID),
             Route::Covers,
+            Route::Tidy,
             Route::Settings,
             Route::Device(4),
             Route::Automation(9),

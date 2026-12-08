@@ -299,6 +299,7 @@ test.describe("accessibility (axe-core)", () => {
     "music/requests/artist/0f5a2f3c-1b2a-4c3d-9e8f-0123456789ab",
     "settings/requests",
     "music/covers",
+    "music/tags",
     "settings",
     "settings/playback",
     "settings/cover-sources",
@@ -358,7 +359,8 @@ test.describe("accessibility (axe-core)", () => {
     test.skip(!target.hasServer, "the Covers page needs the server (TONEARM_BIN)");
     await page.goto(`${target.url}/#/music/covers`);
     await ready(page);
-    await page.locator(".cover-tile").first().click();
+    await page.getByRole("button", { name: /^Not looked for yet/ }).click();
+    await page.getByRole("button", { name: /^Search: / }).first().click();
     await expect(page.locator("dialog[open]")).toBeVisible();
     await expect(page.getByText("Nothing found.")).toBeVisible();
     await axe(page);
@@ -975,6 +977,11 @@ test.describe("music navigation (sample data)", () => {
     const dialog = page.getByRole("dialog", { name: "Player" });
     await expect(dialog).toBeVisible();
     await expect(dialog.locator(".p-title")).not.toBeEmpty();
+    // The seek bar is a slider with a spoken value, 44 px or more tall (a fixed box: the
+    // waveform arriving later moves nothing).
+    const seek = dialog.getByRole("slider", { name: "Seek" });
+    await expect(seek).toHaveAttribute("aria-valuetext", /^\d+:\d{2} of \d+:\d{2}$/);
+    expect((await seek.boundingBox())?.height).toBeGreaterThanOrEqual(44);
     await dialog.getByRole("button", { name: "Pause", exact: true }).click();
     await expect(dialog.getByRole("button", { name: "Play", exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Close player" }).click();
@@ -1071,27 +1078,36 @@ test.describe("library (fake MPD, scale library)", () => {
       await repeatVisit(browser, async (page) => {
         await libraryIn(page);
         await page.evaluate(() => { location.hash = "#/music"; });
-        await page.locator(".al a.row").first().waitFor();
+        // The whole list, not only the first rows: clearing it is part of the cost.
+        await page.locator(".al a.row").nth(999).waitFor({ state: "attached" });
         times.push(
           await page.evaluate(
             () =>
               new Promise<number>((resolve) => {
                 const input = document.querySelector('input[type="search"]') as HTMLInputElement;
-                const t0 = performance.now();
+                let t0 = 0;
                 new MutationObserver((_, mo) => {
                   if (document.querySelector("#h-sb")) {
                     mo.disconnect();
-                    requestAnimationFrame(() => resolve(performance.now() - t0));
+                    // A task queued from the frame callback runs after that frame's layout and
+                    // paint, so every run counts them.
+                    requestAnimationFrame(() => setTimeout(() => resolve(performance.now() - t0)));
                   }
                 }).observe(document.body, { childList: true, subtree: true });
-                input.value = "harbour";
-                input.dispatchEvent(new Event("input", { bubbles: true }));
+                // Type once the list itself has been drawn, so its first layout is not counted.
+                requestAnimationFrame(() =>
+                  setTimeout(() => {
+                    t0 = performance.now();
+                    input.value = "harbour";
+                    input.dispatchEvent(new Event("input", { bubbles: true }));
+                  }),
+                );
               }),
           ),
         );
       });
     }
-    console.log("search -> results (median):", median(times).toFixed(1), "ms");
+    console.log("search -> results (median):", median(times).toFixed(1), "ms", times.map(Math.round).join(" "));
     expect(median(times)).toBeLessThan(limit(budgets.tapToViewMs));
   });
 

@@ -27,7 +27,7 @@ use tonearm_proto::library::{
 
 /// Bumped when the snapshot's shape or the grouping rules change: an older snapshot is
 /// rebuilt instead of loaded.
-pub const FORMAT: u32 = 2;
+pub const FORMAT: u32 = 3;
 /// The album artist of a compilation without an `AlbumArtist` tag.
 pub const VARIOUS: &str = "Various Artists";
 pub const UNKNOWN_ARTIST: &str = "Unknown artist";
@@ -51,6 +51,10 @@ pub struct DbSong {
     pub format: String,
     pub mb_album: String,
     pub mb_track: String,
+    pub genre: String,
+    /// `MUSICBRAINZ_ALBUMARTISTID` and `MUSICBRAINZ_ARTISTID`.
+    pub mb_album_artist: String,
+    pub mb_artist: String,
     /// `Last-Modified` as MPD writes it (ISO 8601).
     pub modified: String,
 }
@@ -105,6 +109,9 @@ pub struct Artist {
     pub sort: String,
     /// Oldest first.
     pub albums: Vec<u32>,
+    /// The artist's MusicBrainz id when the files carry one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mb: String,
 }
 
 /// The whole library. Serialised as the disk snapshot.
@@ -284,6 +291,7 @@ impl Index {
             base_text: String,
             album: Album,
             artist_sort_tag: String,
+            artist_mb: String,
         }
         let mut drafts: Vec<Draft> = groups
             .into_iter()
@@ -303,6 +311,13 @@ impl Index {
                     .first()
                     .filter(|f| artists.iter().all(|a| fold(a) == fold(f)))
                     .copied();
+                let artist_mb = match (tagged_aa, one_artist) {
+                    (Some(_), _) => most_common(g.iter().map(|s| s.mb_album_artist.as_str())),
+                    (None, Some(_)) => most_common(g.iter().map(|s| s.mb_artist.as_str())),
+                    (None, None) => None,
+                }
+                .map(|m| m.trim().to_ascii_lowercase())
+                .unwrap_or_default();
                 let (artist_name, mut compilation, sort_tag) = match (tagged_aa, one_artist) {
                     (Some(aa), _) => (
                         aa.trim().to_owned(),
@@ -384,6 +399,7 @@ impl Index {
                         tracks,
                     },
                     artist_sort_tag: sort_tag,
+                    artist_mb,
                 }
             })
             .collect();
@@ -410,13 +426,23 @@ impl Index {
         // Spellings of one folded name: the most used wins, then the one with accents
         // ("Björk" over "Bjork"), then the first in byte order. A fixed order for the ids too.
         let mut spellings: HashMap<String, HashMap<(String, String), usize>> = HashMap::new();
+        let mut mbs: HashMap<String, Vec<&str>> = HashMap::new();
         for d in &drafts {
+            let folded = fold(&d.album.artist_name);
+            mbs.entry(folded.clone()).or_default().push(&d.artist_mb);
             *spellings
-                .entry(fold(&d.album.artist_name))
+                .entry(folded)
                 .or_default()
                 .entry((d.album.artist_name.clone(), d.artist_sort_tag.clone()))
                 .or_default() += 1;
         }
+        let mbs: HashMap<String, String> = mbs
+            .into_iter()
+            .filter_map(|(k, v)| {
+                let mb = most_common(v.into_iter())?;
+                Some((k, mb.to_owned()))
+            })
+            .collect();
         let mut names: Vec<(String, String, String)> = spellings
             .into_iter()
             .filter_map(|(folded, v)| {
@@ -429,12 +455,14 @@ impl Index {
         names.sort();
         for (folded, name, sort_tag) in names {
             let id = claim(fnv(&format!("ar\0{folded}")), &mut taken);
+            let mb = mbs.get(&folded).cloned().unwrap_or_default();
             artist_of.insert(folded, artists.len());
             artists.push(Artist {
                 id,
                 sort: sort_key(&name, &sort_tag),
                 name,
                 albums: Vec::new(),
+                mb,
             });
         }
         let mut albums: Vec<Album> = drafts
@@ -548,46 +576,73 @@ impl Index {
             .collect()
     }
 
-    /// The browser copy (no tracks); `cover` gives each album's cover state and version.
-    pub fn browser_copy(&self, cover: impl Fn(u32) -> (CoverFlag, String)) -> LibraryIndex {
+    /// The browser copy (no tracks); `cover` gives each album's cover state and version,
+    /// `photo` each artist's photo version (empty for none).
+    pub fn browser_copy(
+        &self,
+        cover: impl Fn(u32) -> (CoverFlag, String),
+        photo: impl Fn(u32) -> String,
+    ) -> LibraryIndex {
+        let covers: Vec<(CoverFlag, String)> = self.albums.iter().map(|a| cover(a.id)).collect();
         LibraryIndex {
             hash: String::new(),
             artists: self
                 .artists
                 .iter()
-                .map(|a| IndexArtist {
-                    id: a.id,
-                    name: a.name.clone(),
-                    sort: if a.sort == fold(&a.name) {
-                        String::new()
+                .map(|a| {
+                    let photo = photo(a.id);
+                    let fallback = if photo.is_empty() {
+                        fallback_album(a.albums.iter().filter_map(|id| {
+                            let i = *self.lookup.album.get(id)?;
+                            let al = &self.albums[i];
+                            (!covers[i].1.is_empty()).then_some((al.id, al.year, al.tracks.len()))
+                        }))
                     } else {
-                        a.sort.clone()
-                    },
-                    albums: a.albums.clone(),
+                        None
+                    };
+                    IndexArtist {
+                        id: a.id,
+                        name: a.name.clone(),
+                        sort: if a.sort == fold(&a.name) {
+                            String::new()
+                        } else {
+                            a.sort.clone()
+                        },
+                        albums: a.albums.clone(),
+                        photo,
+                        fallback,
+                    }
                 })
                 .collect(),
             albums: self
                 .albums
                 .iter()
-                .map(|al| {
-                    let (flag, v) = cover(al.id);
-                    IndexAlbum {
-                        id: al.id,
-                        title: al.title.clone(),
-                        artist: al.artist,
-                        year: al.year,
-                        tracks: u16::try_from(al.tracks.len()).unwrap_or(u16::MAX),
-                        multi_disc: al.discs > 1,
-                        compilation: al.compilation,
-                        secs: al.secs(),
-                        format: al.format.clone(),
-                        cover: flag,
-                        cover_v: v,
-                    }
+                .zip(covers)
+                .map(|(al, (flag, v))| IndexAlbum {
+                    id: al.id,
+                    title: al.title.clone(),
+                    artist: al.artist,
+                    year: al.year,
+                    tracks: u16::try_from(al.tracks.len()).unwrap_or(u16::MAX),
+                    multi_disc: al.discs > 1,
+                    compilation: al.compilation,
+                    secs: al.secs(),
+                    format: al.format.clone(),
+                    cover: flag,
+                    cover_v: v,
                 })
                 .collect(),
         }
     }
+}
+
+/// The album whose cover stands in for an artist's photo, from `(id, year, tracks)` of the
+/// albums that have a picture: the newest by year (an album without a year is the oldest),
+/// ties by most tracks, then by the lower id so the choice never flips.
+pub fn fallback_album(albums: impl Iterator<Item = (u32, Option<u16>, usize)>) -> Option<u32> {
+    albums
+        .max_by_key(|&(id, year, tracks)| (year.unwrap_or(0), tracks, std::cmp::Reverse(id)))
+        .map(|(id, _, _)| id)
 }
 
 fn lib_track(al: &Album, t: &Track) -> LibTrack {
@@ -793,12 +848,88 @@ mod tests {
         // Rail order: names that do not start with a letter come last, under `#`.
         assert_eq!(names, ["The Beatles", "Björk", "David Bowie", "10cc"]);
         assert_eq!(idx.artists[1].albums.len(), 2);
-        let copy = idx.browser_copy(|_| (CoverFlag::Unchecked, String::new()));
+        let copy = idx.browser_copy(|_| (CoverFlag::Unchecked, String::new()), |_| String::new());
         assert_eq!(copy.artists[0].sort, "beatles");
         assert_eq!(
             copy.artists[3].sort, "",
             "same as the folded name: left out"
         );
+    }
+
+    #[test]
+    fn the_fallback_album_is_the_newest_with_a_picture_then_the_longest() {
+        let pick = |v: Vec<(u32, Option<u16>, usize)>| fallback_album(v.into_iter());
+        assert_eq!(pick(vec![]), None);
+        assert_eq!(
+            pick(vec![(1, Some(1999), 12), (2, Some(2015), 8), (3, None, 30)]),
+            Some(2)
+        );
+        // Same year: the album with more tracks; still tied: the lower id.
+        assert_eq!(
+            pick(vec![
+                (5, Some(2001), 9),
+                (6, Some(2001), 14),
+                (7, Some(2001), 14)
+            ]),
+            Some(6)
+        );
+        // An album without a year is the oldest.
+        assert_eq!(pick(vec![(1, None, 40), (2, Some(1970), 3)]), Some(2));
+    }
+
+    #[test]
+    fn the_browser_copy_points_artists_at_a_photo_or_a_covered_album() {
+        let mut a = song("a/old/01.flac", "A", "Old", 1);
+        a.year = Some(1990);
+        let mut b = song("a/new/01.flac", "A", "New", 1);
+        b.year = Some(2010);
+        let mut c = song("c/x/01.flac", "C", "X", 1);
+        c.year = Some(2000);
+        let idx = Index::build(vec![a, b, c], 1, 0);
+        let id_of = |t: &str| idx.albums.iter().find(|al| al.title == t).map(|al| al.id);
+        let (old, new) = (id_of("Old").unwrap(), id_of("New").unwrap());
+        let covered = [old, new];
+        let artist_c = idx.artists.iter().find(|a| a.name == "C").unwrap().id;
+        let copy = idx.browser_copy(
+            |id| {
+                if covered.contains(&id) {
+                    (CoverFlag::Ok, "0123456789abcdef".to_owned())
+                } else {
+                    (CoverFlag::Missing, String::new())
+                }
+            },
+            |id| {
+                if id == artist_c {
+                    "fedcba9876543210".to_owned()
+                } else {
+                    String::new()
+                }
+            },
+        );
+        let by = |n: &str| copy.artists.iter().find(|a| a.name == n).unwrap().clone();
+        assert_eq!((by("A").photo.as_str(), by("A").fallback), ("", Some(new)));
+        // A photo wins; the fallback is left out. (C's only album has no picture anyway.)
+        assert_eq!(
+            (by("C").photo.as_str(), by("C").fallback),
+            ("fedcba9876543210", None)
+        );
+    }
+
+    #[test]
+    fn artist_musicbrainz_ids_come_from_the_album_artist_tag_then_the_track_artist() {
+        let mbid = "0f5a2f3c-1b2a-4c3d-9e8f-0123456789ab";
+        let mut tagged = song("a/one/01.flac", "A", "One", 1);
+        tagged.album_artist = "A".into();
+        tagged.mb_album_artist = mbid.to_uppercase();
+        let mut plain = song("b/one/01.flac", "B", "Two", 1);
+        plain.mb_artist = mbid.into();
+        let mut none = song("c/one/01.flac", "C", "Three", 1);
+        none.mb_artist = String::new();
+        let idx = Index::build(vec![tagged, plain, none], 1, 0);
+        let mb = |n: &str| idx.artists.iter().find(|a| a.name == n).unwrap().mb.clone();
+        assert_eq!(mb("A"), mbid, "lowercased");
+        assert_eq!(mb("B"), mbid);
+        assert_eq!(mb("C"), "");
     }
 
     #[test]

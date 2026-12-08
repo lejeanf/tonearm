@@ -3,7 +3,7 @@
 # See docs/DEVELOPMENT.md.
 #
 #   scripts/dev-instance.sh up [NAME] [--port N] [--no-build] [--music DIR] [--cuemix URL]
-#                                     [--httpd] [--host ADDR] [--online-covers]
+#                                     [--httpd] [--host ADDR] [--online-covers] [--messy]
 #   scripts/dev-instance.sh down [NAME] [--purge]
 #   scripts/dev-instance.sh status [NAME]
 #   scripts/dev-instance.sh logs [NAME] [-f]
@@ -113,7 +113,7 @@ load_instance() {
 }
 
 parse() {
-  port="" music="" cuemix="" no_build=0 httpd=0 online_covers=0 purge=0 follow=0 host="127.0.0.1" name_arg=""
+  port="" music="" cuemix="" no_build=0 httpd=0 online_covers=0 messy=0 purge=0 follow=0 host="127.0.0.1" name_arg=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --port) [[ $# -ge 2 ]] || die "--port needs a value"; port="$2"; shift ;;
@@ -123,6 +123,7 @@ parse() {
       --no-build) no_build=1 ;;
       --httpd) httpd=1 ;;
       --online-covers) online_covers=1 ;;
+      --messy) messy=1 ;;
       --purge) purge=1 ;;
       -f) follow=1 ;;
       -h | --help) usage; exit 0 ;;
@@ -205,10 +206,12 @@ cmd_up() {
     music_dir="${music}"
   else
     music_dir="${dir}/music"
+    local samples=()
+    ((messy)) && samples=(--messy)
     [[ -f "${dir}/music/.generated" ]] || {
       rm -rf "${dir}/music"
       mkdir -p "${dir}/music"
-      python3 "${here}/dev-samples.py" "${dir}/music"
+      python3 "${here}/dev-samples.py" "${dir}/music" "${samples[@]}"
       touch "${dir}/music/.generated"
     }
   fi

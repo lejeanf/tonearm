@@ -348,6 +348,8 @@ impl Drop for Rig {
 struct Client2 {
     ws: Ws,
     next: u32,
+    /// What arrived while the latest command waited for its `Ack`.
+    early: std::collections::VecDeque<ServerMsg>,
 }
 
 impl Client2 {
@@ -355,6 +357,7 @@ impl Client2 {
         Ok(Self {
             ws: connect(&rig.web).await?,
             next: 1,
+            early: Default::default(),
         })
     }
 
@@ -380,11 +383,12 @@ impl Client2 {
         let text = serde_json::to_string(&ClientMsg::Command { id, cmd })?;
         self.ws.send(Message::text(text)).await?;
         let mut reply = None;
+        self.early.clear();
         loop {
             match self.msg().await? {
                 ServerMsg::AutomationReply(r) => reply = Some(r),
                 ServerMsg::Ack(a) if a.id == id => return Ok((reply, a.error)),
-                _ => {}
+                m => self.early.push_back(m),
             }
         }
     }
@@ -393,6 +397,11 @@ impl Client2 {
         &mut self,
         mut pick: impl FnMut(&ServerMsg) -> Option<T>,
     ) -> Result<T, Box<dyn std::error::Error>> {
+        while let Some(m) = self.early.pop_front() {
+            if let Some(t) = pick(&m) {
+                return Ok(t);
+            }
+        }
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         loop {
             let m = tokio::time::timeout_at(deadline, self.msg())

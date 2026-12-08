@@ -3,10 +3,8 @@
 A fast, self-hosted web interface for an [MPD](https://www.musicpd.org/)-based home music
 setup, written in Rust.
 
-> **Status: early development (milestone M1, nothing released yet).** The player and the
-> queue work against a real MPD (the installer sets it up). The Library, Radios and Settings
-> pages are still a design preview with sample data, marked by an orange "Preview" pill. See
-> [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Status: early releases.** Everything below works against a real MPD (the installer sets
+> it up). What is still to come: [docs/ROADMAP.md](docs/ROADMAP.md).
 
 <p>
   <img src="docs/images/radios-favourites.png" alt="Radio favourites" width="240">
@@ -14,7 +12,7 @@ setup, written in Rust.
   <img src="docs/images/player.png" alt="The full player" width="240">
 </p>
 
-The pictures show the preview with sample data. A tour of every screen is in the
+The pictures show made-up music. A tour of every screen is in the
 [user guide](docs/USER-GUIDE.md).
 
 ## What it is for
@@ -26,10 +24,16 @@ well, and light enough to feel instant.
   stream address and Tonearm recognises it.
 - **Music**: artists, albums and playlists, with search and an A-Z rail; play, shuffle or
   queue a whole album or a single track.
-- **Queue and player**: the queue with history, a full player with previous and next.
-- **Covers**: a cover finder for albums that have none or a small one.
+- **Queue and player**: the queue with history, a full player with previous and next, and
+  a seek bar that shows the track's waveform while you scrub.
+- **Covers**: a cover finder for albums that have none or a small one, and a picture for
+  every artist (a photo when one is found, else an album cover).
+- **Tags & names**: finds missing or inconsistent tags, and renames the library to one
+  convention after a preview; every change is confirmed first and can be undone.
 - **Requests**: ask for music through [Lidarr](https://lidarr.audio/), choosing the albums;
-  quality upgrades need an explicit approval before any file is replaced.
+  browse an artist's projects and a label's artists; new releases by your artists and
+  suggestions linked to them (shared musicians, labels, similar artists). Quality upgrades
+  need an explicit approval before any file is replaced.
 - **Settings**: a simple room view (volume and on/off through
   [cuemix-web](https://github.com/lejeanf/cuemix-web)), with everything else under
   Advanced; changes apply instantly. Updates can be checked automatically, installed and
@@ -63,7 +67,7 @@ More in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Building
 
-You need Rust 1.88 or newer, the `wasm32-unknown-unknown` target and trunk:
+You need Rust 1.89 or newer, the `wasm32-unknown-unknown` target and trunk:
 
 ```sh
 rustup target add wasm32-unknown-unknown
@@ -74,14 +78,14 @@ make build     # build the server with the interface embedded
 make test      # tests of the server and the shared types
 make lint      # rustfmt, clippy, shellcheck
 make deny      # licences, advisories (needs cargo-deny)
+make licenses  # rewrite THIRD-PARTY-LICENSES.txt after changing dependencies
 ```
 
 `make help` lists every target. The static release binary is `make musl` (needs the
 `x86_64-unknown-linux-musl` target and `musl-tools`). The performance budgets
 (`make budgets`) run in headless Chromium through Playwright from `e2e/`. Rehearse a
-signed release locally with `make release-dry-run` (needs `minisign`). The screenshots in
-the docs are regenerated with `node scripts/screenshots.mjs` from `e2e/`, against a running
-preview.
+signed release locally with `make release-dry-run` (needs `minisign`). How the screenshots in
+the docs are regenerated: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
 ## Releases
 
@@ -93,8 +97,38 @@ is `deploy/minisign.pub`. How a release is made: [docs/RELEASING.md](docs/RELEAS
 [CONTRIBUTING.md](CONTRIBUTING.md) is short. Report vulnerabilities privately, as
 described in [SECURITY.md](SECURITY.md).
 
+## Legal
+
+Tonearm hosts, provides and downloads no music. It plays the files you point it at, and a
+request is passed to **your own** Lidarr, which does whatever you configured it to do. Only
+download and share music you have the right to; what is allowed depends on where you live.
+
+Album covers, artist photos and station logos belong to their owners. Tonearm fetches them
+to show them in your own library, on your own server.
+
+Tonearm is not affiliated with, endorsed by or sponsored by MusicBrainz, the Cover Art
+Archive, ListenBrainz, radio-browser, Lidarr, fanart.tv, Discogs or Last.fm. Their names are
+theirs. When you add an API key for one of them, its terms apply to you.
+
+What the server sends to these services, and how to switch it off:
+[SECURITY.md](SECURITY.md#what-leaves-your-server).
+
+### Credits
+
+- [MusicBrainz](https://musicbrainz.org/): music data. Its core data is
+  [CC0](https://creativecommons.org/publicdomain/zero/1.0/); genres and tags, which **Tags &
+  names** can write into your files, are
+  [CC BY-NC-SA 3.0](https://creativecommons.org/licenses/by-nc-sa/3.0/) (non-commercial).
+- [Cover Art Archive](https://coverartarchive.org/): album covers.
+- [ListenBrainz](https://listenbrainz.org/): similar artists.
+- [radio-browser](https://www.radio-browser.info/): the station directory.
+- [fanart.tv](https://fanart.tv/), [Discogs](https://www.discogs.com/) and
+  [Last.fm](https://www.last.fm/): pictures, only with a key you add.
+- [Lucide](https://lucide.dev/): icons (ISC).
+
 ## Licence
 
 [MIT](LICENSE). Unless you state otherwise, any contribution you submit for inclusion is
-licensed the same way, without additional terms. Icons are from
-[Lucide](https://lucide.dev/) (ISC); the notice stays with them.
+licensed the same way, without additional terms. The binary also contains third-party
+software under its own licences: [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt), also
+attached to each release and served by the app (**Settings > Advanced > About**).

@@ -1,7 +1,5 @@
-//! Discover, above "In progress" on the Requests page: new releases by artists you have,
-//! the action that adds your library's artists to Lidarr (unmonitored), and, when switched
-//! on in Settings, artists you might like (ListenBrainz). The server does all the work
-//! (`/api/lidarr/discover…`); this page only shows it.
+//! Discover, above "In progress" on the Requests page; the server does the work
+//! (`/api/lidarr/discover…`).
 
 use std::time::Duration;
 

@@ -70,7 +70,7 @@ pub struct CoverOverview {
 pub struct Candidate {
     /// Opaque id; the thumbnail is `GET /api/covers/candidate/{id}`.
     pub id: String,
-    /// "Cover Art Archive", "Deezer", "iTunes", "Your upload", ...
+    /// "Cover Art Archive", "fanart.tv", "Your upload", ...
     pub source: String,
     /// The size the cover will be written at (after the re-encode).
     pub width: u32,
@@ -187,7 +187,12 @@ pub struct BulkJob {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Suggestion {
     pub album: CoverAlbum,
+    /// The best cover found.
     pub candidate: Candidate,
+    /// Other suitable covers that look different (another edition, another artwork), best
+    /// first: the user chooses. Empty when every suitable cover is the same artwork.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub others: Vec<Candidate>,
 }
 
 /// `POST /api/covers/bulk`.

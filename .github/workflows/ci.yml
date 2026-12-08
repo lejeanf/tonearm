@@ -52,7 +52,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       # A prebuilt trunk whose checksum install-action verifies; trunk then downloads the
       # wasm-bindgen it needs, matched to Cargo.lock.
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
+      - uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2
         with:
           tool: trunk
       - name: Clippy (wasm32)
@@ -96,17 +96,17 @@ jobs:
       - run: cargo test --locked
 
   msrv:
-    name: MSRV (1.88)
+    name: MSRV (1.89)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # Toolchain passed as an input, not as the action ref: Dependabot treats a
-      # ref like @1.88.0 as a version and "bumps" it to a nonexistent Rust.
+      # ref like @1.89.0 as a version and "bumps" it to a nonexistent Rust.
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
-          toolchain: "1.88"
+          toolchain: "1.89"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo check --locked -p tonearm -p tonearm-proto --all-targets
 
@@ -181,11 +181,21 @@ jobs:
           TONEARM_BIN: ${{ github.workspace }}/bin/tonearm
           TONEARM_FAKE_MPD: ${{ github.workspace }}/bin/fake_mpd
         run: npm --prefix e2e run covers
-      - name: Requests (grouped results, request, unreachable Lidarr; fake Lidarr)
+      - name: Waveform seek bar (tap and drag)
+        env:
+          TONEARM_BIN: ${{ github.workspace }}/bin/tonearm
+          TONEARM_FAKE_MPD: ${{ github.workspace }}/bin/fake_mpd
+        run: npm --prefix e2e run waveform
+      - name: Requests (results, projects and labels, Discover, unreachable Lidarr; fake Lidarr and MusicBrainz)
         env:
           TONEARM_BIN: ${{ github.workspace }}/bin/tonearm
           TONEARM_FAKE_MPD: ${{ github.workspace }}/bin/fake_mpd
         run: npm --prefix e2e run requests
+      - name: Tags and names (scan list and rename dry run; no online sources)
+        env:
+          TONEARM_BIN: ${{ github.workspace }}/bin/tonearm
+          TONEARM_FAKE_MPD: ${{ github.workspace }}/bin/fake_mpd
+        run: npm --prefix e2e run tidy
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
@@ -324,7 +334,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
       - name: Check the version
         id: version
         run: |
@@ -335,16 +344,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
           SHA: ${{ github.sha }}
-          BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
-          # Only a merge that changes Cargo.toml can change the version.
-          if git diff --quiet "${BEFORE}" "${SHA}" -- Cargo.toml 2>/dev/null; then
-            echo "::notice::Cargo.toml unchanged: nothing to release."
-            exit 0
-          fi
-          # 0.0.0 means nothing has been released yet; a Cargo.toml edit that leaves it
-          # alone (a new dependency, say) tags nothing.
+          # Every green push asks whether this version still lacks its tag, so a release
+          # held up by a failed run goes out with the fix. 0.0.0 is never released.
           if [[ "${VERSION}" == "0.0.0" ]]; then
             echo "::notice::version 0.0.0: nothing to release."
             exit 0

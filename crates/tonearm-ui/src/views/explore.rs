@@ -1,6 +1,5 @@
-//! Requests search beyond Lidarr's own results (MusicBrainz, through the server): the bands,
-//! duos and aliases under an artist hit, the labels named like the search, and a label's
-//! artists and releases. Each artist or album has Request or says it is in the library.
+//! Requests search beyond Lidarr's results: an artist hit's projects, labels, a label's
+//! artists and releases.
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -95,6 +94,7 @@ fn summary(l: &LabelHit) -> String {
 #[component]
 pub fn Labels(q: String) -> impl IntoView {
     let found = RwSignal::new(Vec::<LabelHit>::new());
+    let unavailable = RwSignal::new(false);
     spawn_local(async move {
         let Ok(r) = http::get::<tonearm_proto::lidarr::LabelResults>(&format!(
             "/api/lidarr/labels?q={}",
@@ -102,6 +102,7 @@ pub fn Labels(q: String) -> impl IntoView {
         ))
         .await
         else {
+            unavailable.try_set(true);
             return;
         };
         let unread: Vec<(usize, String)> = r
@@ -135,6 +136,12 @@ pub fn Labels(q: String) -> impl IntoView {
         }
     });
     move || {
+        if unavailable.get() {
+            return Some(
+                view! { <p class="muted pad" role="status">"Labels unavailable right now, try again."</p> }
+                    .into_any(),
+            );
+        }
         let list = found.get();
         let n = list.len();
         (n > 0).then(|| {
@@ -156,6 +163,7 @@ pub fn Labels(q: String) -> impl IntoView {
                         .collect_view()}
                 </Section>
             }
+            .into_any()
         })
     }
 }

@@ -19,6 +19,8 @@
 //                 music root (TONEARM_MUSIC_ROOT) with these empty files, extra TONEARM_*
 //                 settings, and the fake MPD's library (overrides TONEARM_LIBRARY).
 //                 The returned `musicFile(rel)` says whether a file exists under that root.
+//   startServer({ audio: { "Artist/Album/01.flac": buffer } })  files with these bytes under the
+//                 music root (waveform.spec.ts).
 //   startServer({ playlists: { name: [uri, ...] } })  stored playlists the fake MPD starts with.
 //   startServer({ files })  also writes `files` ({ name: text }) into the state directory
 //                 before the start (updates.spec.ts points TONEARM_UPDATE_API_URL at a fake
@@ -80,7 +82,7 @@ function wslTempDir(distro, prefix) {
   return dir;
 }
 
-export async function startServer({ music = [], env = {}, library, files = {}, playlists = {} } = {}) {
+export async function startServer({ music = [], audio = {}, env = {}, library, files = {}, playlists = {} } = {}) {
   const bin = process.env.TONEARM_BIN;
   if (!bin) {
     const dist = path.resolve(here, process.env.TONEARM_DIST ?? "../crates/tonearm-ui/dist");
@@ -119,7 +121,7 @@ export async function startServer({ music = [], env = {}, library, files = {}, p
     ...env,
   };
   let musicRoot = null;
-  if (music.length > 0) {
+  if (music.length > 0 || Object.keys(audio).length > 0) {
     musicRoot = wsl ? wslTempDir(wsl, "tonearm-e2e-music") : mkdtempSync(path.join(os.tmpdir(), "tonearm-e2e-music-"));
     for (const rel of music) {
       if (wsl) {
@@ -130,6 +132,16 @@ export async function startServer({ music = [], env = {}, library, files = {}, p
         const file = path.join(musicRoot, rel);
         mkdirSync(path.dirname(file), { recursive: true });
         writeFileSync(file, "");
+      }
+    }
+    for (const [rel, data] of Object.entries(audio)) {
+      if (wsl) {
+        const file = path.posix.join(musicRoot, rel);
+        spawnSync("wsl", ["-d", wsl, "--exec", "sh", "-c", 'mkdir -p "$(dirname "$0")" && cat > "$0"', file], { input: data });
+      } else {
+        const file = path.join(musicRoot, rel);
+        mkdirSync(path.dirname(file), { recursive: true });
+        writeFileSync(file, data);
       }
     }
     cfg.TONEARM_MUSIC_ROOT = musicRoot;

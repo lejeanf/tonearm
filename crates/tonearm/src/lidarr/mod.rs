@@ -21,7 +21,7 @@ pub mod model;
 mod related;
 pub mod store;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -41,6 +41,7 @@ use self::store::{Entry, Store};
 use crate::net::fetch::encode;
 use crate::secrets::{Secret, Secrets};
 use crate::settings::Settings;
+use crate::tidy::journal::ArtistMove;
 
 /// Name of the API key in the secrets.
 pub const KEY_NAME: &str = "lidarr_api_key";
@@ -53,6 +54,8 @@ const STALL_AFTER_MS: u64 = 3 * 24 * 3600 * 1000;
 /// An album Lidarr has not listed this long after its artist was added is given up on.
 const LIST_GIVE_UP_MS: u64 = 10 * 60 * 1000;
 const MAX_ALBUMS_PER_REQUEST: usize = 100;
+/// How long the list of Lidarr's artists is reused by the artist pictures.
+const ARTISTS_FOR: Duration = Duration::from_secs(10 * 60);
 
 /// What went wrong, in words for the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -165,6 +168,8 @@ struct Inner {
     state: watch::Sender<LidarrState>,
     kick: Notify,
     discover: discover::Discover,
+    /// Lidarr's artists, read at most every [`ARTISTS_FOR`] for the artist pictures.
+    artists: tokio::sync::Mutex<Option<(std::time::Instant, Arc<Vec<Artist>>)>>,
 }
 
 #[derive(Clone)]
@@ -206,6 +211,7 @@ impl Lidarr {
                 cfg.musicbrainz_url,
                 cfg.musicbrainz_mirror,
             ),
+            artists: tokio::sync::Mutex::new(None),
             fast,
             slow: fast * 6,
             add_after: fast * 2,
@@ -279,6 +285,134 @@ impl Lidarr {
                 problem: Some(e.problem()),
             },
         }
+    }
+
+    /// The naming and tag-writing settings, as Lidarr sends them. `None` when not set up.
+    pub async fn naming(&self) -> Result<Option<(Value, Value)>, LidarrError> {
+        if !self.inner.configured() {
+            return Ok(None);
+        }
+        let client = self.inner.client()?;
+        let naming = client.get("/config/naming").await?;
+        let tags = client
+            .get("/config/metadataprovider")
+            .await
+            .unwrap_or_default();
+        Ok(Some((naming, tags)))
+    }
+
+    /// Sets these naming settings, leaving every other one as Lidarr has it.
+    pub async fn set_naming(&self, values: Vec<(&str, Value)>) -> Result<(), LidarrError> {
+        let client = self.inner.client()?;
+        let mut naming: Value = client.get("/config/naming").await?;
+        let id = naming.get("id").and_then(Value::as_i64).unwrap_or(1);
+        let Some(object) = naming.as_object_mut() else {
+            return Err(LidarrError::Failed("unexpected answer from Lidarr".into()));
+        };
+        for (key, value) in values {
+            object.insert(key.to_owned(), value);
+        }
+        client.put(&format!("/config/naming/{id}"), &naming).await?;
+        Ok(())
+    }
+
+    async fn artists_by_folder(
+        &self,
+        client: &Client,
+    ) -> Result<(String, Vec<(i64, String)>), LidarrError> {
+        let (root, ..) = self.inner.defaults(client).await?;
+        let artists: Vec<Value> = client.get("/artist").await?;
+        let artists = artists
+            .iter()
+            .filter_map(|a| {
+                let id = a.get("id")?.as_i64()?;
+                let path = a.get("path")?.as_str()?;
+                Some((id, model::map_to_library(&root, path)?))
+            })
+            .collect();
+        Ok((root, artists))
+    }
+
+    pub async fn artist_folders(&self) -> Result<BTreeSet<String>, LidarrError> {
+        let client = self.inner.client()?;
+        let (_, artists) = self.artists_by_folder(&client).await?;
+        Ok(artists.into_iter().map(|(_, folder)| folder).collect())
+    }
+
+    async fn move_artist(&self, client: &Client, id: i64, path: &str) -> Result<(), LidarrError> {
+        let mut v: Value = client.get(&format!("/artist/{id}")).await?;
+        let Some(object) = v.as_object_mut() else {
+            return Err(LidarrError::Failed("unexpected answer from Lidarr".into()));
+        };
+        object.insert("path".into(), json!(path));
+        client
+            .put(&format!("/artist/{id}?moveFiles=false"), &v)
+            .await?;
+        Ok(())
+    }
+
+    async fn rescan_folders(client: &Client, folders: Vec<&str>) -> Result<(), LidarrError> {
+        if !folders.is_empty() {
+            client
+                .post(
+                    "/command",
+                    &json!({"name": "RescanFolders", "folders": folders}),
+                )
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// After files were renamed (`(from, to)` library paths): an artist whose whole folder
+    /// moved gets its new path, and Lidarr rescans the folders. Returns what was touched.
+    pub async fn follow_renames(
+        &self,
+        music_root: &std::path::Path,
+        renames: &[(String, String)],
+    ) -> Result<Vec<ArtistMove>, LidarrError> {
+        if !self.inner.configured() {
+            return Ok(Vec::new());
+        }
+        let client = self.inner.client()?;
+        let (root, artists) = self.artists_by_folder(&client).await?;
+        let root = root.trim_end_matches('/');
+        let mut touched = Vec::new();
+        for (id, folder) in artists {
+            let inside = format!("{folder}/");
+            let targets: BTreeSet<&str> = renames
+                .iter()
+                .filter(|(from, _)| from.starts_with(&inside))
+                .map(|(_, to)| to.split_once('/').map_or("", |(first, _)| first))
+                .collect();
+            let Some(first) = targets.first().copied() else {
+                continue;
+            };
+            let moved = targets.len() == 1 && first != folder && !music_root.join(&folder).exists();
+            let from = format!("{root}/{folder}");
+            let to = if moved {
+                format!("{root}/{first}")
+            } else {
+                from.clone()
+            };
+            if moved {
+                self.move_artist(&client, id, &to).await?;
+            }
+            touched.push(ArtistMove { id, from, to });
+        }
+        Self::rescan_folders(&client, touched.iter().map(|a| a.to.as_str()).collect()).await?;
+        Ok(touched)
+    }
+
+    /// The reverse of [`Self::follow_renames`], after the files are back.
+    pub async fn restore_folders(&self, touched: &[ArtistMove]) -> Result<(), LidarrError> {
+        if touched.is_empty() || !self.inner.configured() {
+            return Ok(());
+        }
+        let client = self.inner.client()?;
+        for a in touched.iter().filter(|a| a.from != a.to) {
+            self.move_artist(&client, a.id, &a.from).await?;
+        }
+        Self::rescan_folders(&client, touched.iter().map(|a| a.from.as_str()).collect()).await
     }
 
     pub async fn options(&self) -> Result<Options, LidarrError> {
@@ -579,6 +713,68 @@ async fn lookup_artist(client: &Client, mbid: &str) -> Result<Value, LidarrError
                 .is_some_and(|f| f.eq_ignore_ascii_case(mbid))
         })
         .ok_or_else(|| LidarrError::Invalid("Lidarr does not know that artist".into()))
+}
+
+impl crate::library::photos::ArtistImages for Lidarr {
+    fn poster<'a>(&'a self, name: &'a str, mb: &'a str) -> crate::library::photos::Poster<'a> {
+        Box::pin(async move {
+            let inner = &self.inner;
+            if !inner.configured() {
+                return Ok(Vec::new());
+            }
+            let client = inner.client().map_err(|e| e.to_string())?;
+            let artists = {
+                let mut cache = inner.artists.lock().await;
+                match &*cache {
+                    Some((at, list)) if at.elapsed() < ARTISTS_FOR => list.clone(),
+                    _ => {
+                        let list: Arc<Vec<Artist>> =
+                            Arc::new(client.get("/artist").await.map_err(|e| e.to_string())?);
+                        *cache = Some((std::time::Instant::now(), list.clone()));
+                        list
+                    }
+                }
+            };
+            let mut out = Vec::new();
+            for (id, label) in posters_of(&artists, name, mb) {
+                let bytes = client
+                    .get_bytes(&format!("/mediacover/artist/{id}/poster.jpg"))
+                    .await
+                    .map_err(|e| e.to_string())?;
+                out.push((label, bytes));
+            }
+            Ok(out)
+        })
+    }
+}
+
+/// The Lidarr ids (with what tells them apart) of the artists whose poster may be the
+/// artist's: the one with this MusicBrainz id, or else those of exactly that name (namesakes,
+/// at most [`crate::library::photos::MAX_NAMESAKES`]).
+fn posters_of(artists: &[Artist], name: &str, mb: &str) -> Vec<(i64, String)> {
+    let has_poster = |a: &&Artist| a.images.iter().any(|i| i.cover_type == "poster");
+    let label = |a: &Artist| a.disambiguation.trim().to_owned();
+    if !mb.is_empty()
+        && let Some(a) = artists
+            .iter()
+            .find(|a| a.foreign_artist_id.eq_ignore_ascii_case(mb))
+    {
+        return has_poster(&a)
+            .then(|| (a.id, label(a)))
+            .into_iter()
+            .collect();
+    }
+    let want = crate::library::photos::norm_name(name);
+    if want.is_empty() {
+        return Vec::new();
+    }
+    artists
+        .iter()
+        .filter(|a| crate::library::photos::norm_name(&a.artist_name) == want)
+        .filter(has_poster)
+        .take(crate::library::photos::MAX_NAMESAKES)
+        .map(|a| (a.id, label(a)))
+        .collect()
 }
 
 impl Inner {
@@ -1179,6 +1375,41 @@ async fn run(inner: Arc<Inner>) {
 mod tests {
     use super::*;
     use crate::lidarr::model::{Stats, parse};
+
+    #[test]
+    fn the_posters_are_lidarrs_artist_by_musicbrainz_id_or_its_namesakes() {
+        let artists: Vec<Artist> = parse(
+            br#"[
+              {"id": 1, "artistName": "The Beatles", "foreignArtistId": "b10bbbfc-cf9e-42e0-be17-e2c3e1d2600d",
+               "images": [{"coverType": "poster", "url": "/MediaCover/1/poster.jpg"}]},
+              {"id": 2, "artistName": "Nirvana", "disambiguation": "60s band", "images": [{"coverType": "poster"}]},
+              {"id": 3, "artistName": "Nirvana", "disambiguation": "90s US grunge band", "images": [{"coverType": "poster"}]},
+              {"id": 4, "artistName": "Air", "images": [{"coverType": "fanart"}]},
+              {"id": 5, "artistName": "Moderat", "images": null}
+            ]"#,
+        )
+        .unwrap();
+        let beatles = "B10BBBFC-CF9E-42E0-BE17-E2C3E1D2600D".to_ascii_lowercase();
+        let ids = |name: &str, mb: &str| -> Vec<i64> {
+            posters_of(&artists, name, mb)
+                .into_iter()
+                .map(|p| p.0)
+                .collect()
+        };
+        assert_eq!(ids("whatever", &beatles), [1]);
+        assert_eq!(ids("Beatles", ""), [1], "names are compared loosely");
+        assert_eq!(
+            posters_of(&artists, "Nirvana", ""),
+            [
+                (2, "60s band".to_owned()),
+                (3, "90s US grunge band".to_owned())
+            ],
+            "namesakes, each with what tells it apart"
+        );
+        assert!(ids("Air", "").is_empty(), "no poster");
+        assert!(ids("Moderat", "").is_empty());
+        assert!(ids("Unknown", "").is_empty());
+    }
 
     fn entry(album_id: Option<i64>, setup: bool) -> Entry {
         Entry {

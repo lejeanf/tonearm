@@ -17,7 +17,7 @@ pub mod sources;
 pub mod store;
 pub mod write;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -25,6 +25,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::StreamExt as _;
 use futures_util::stream::FuturesUnordered;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::{Semaphore, broadcast, watch};
 use tonearm_proto::covers::{
@@ -62,10 +63,20 @@ const RECHECK_EVERY: Duration = Duration::from_secs(6 * 3600);
 const RECHECK_BATCH: usize = 50;
 /// Reasons kept for approved covers that could not be written.
 const MAX_FAILED_SHOWN: usize = 5;
+/// Covers offered for one album when they look different (the best one included).
+const MAX_CHOICES: usize = 4;
 /// The names of the optional keys in the secrets.
 const KEY_FANART: &str = "covers_fanart_tv";
 const KEY_DISCOGS: &str = "covers_discogs";
 const KEY_LASTFM: &str = "covers_lastfm";
+
+/// The fanart.tv key the user set for covers, if any (artist photos use it too).
+pub fn fanart_key(secrets: &Mutex<Secrets>) -> Option<String> {
+    let s = secrets.lock().unwrap_or_else(|e| e.into_inner());
+    s.get(KEY_FANART)
+        .map(|v| v.expose().to_owned())
+        .filter(|v| !v.is_empty())
+}
 /// Longest key accepted.
 const MAX_KEY_LEN: usize = 200;
 pub const CANDIDATE_DIR: &str = "cover-candidates";
@@ -87,6 +98,8 @@ pub enum CoverError {
     Exists,
     Busy(String),
     Failed(String),
+    /// The music folder cannot be written: no album will take a cover.
+    ReadOnly,
 }
 
 impl std::fmt::Display for CoverError {
@@ -96,6 +109,7 @@ impl std::fmt::Display for CoverError {
                 f.write_str(s)
             }
             Self::Exists => f.write_str(&write::WriteError::Exists.to_string()),
+            Self::ReadOnly => f.write_str(&write::WriteError::ReadOnly.to_string()),
         }
     }
 }
@@ -106,6 +120,7 @@ impl From<write::WriteError> for CoverError {
     fn from(e: write::WriteError) -> Self {
         match e {
             write::WriteError::Exists => Self::Exists,
+            write::WriteError::ReadOnly => Self::ReadOnly,
             write::WriteError::Changed => Self::Busy(e.to_string()),
             write::WriteError::Outside | write::WriteError::NotAFile => {
                 Self::Invalid(e.to_string())
@@ -172,6 +187,11 @@ struct Kept {
     cand: Candidate,
     /// In memory when there is no state directory.
     bytes: Option<InMemory>,
+    /// Where the source's picture is: a candidate kept as a thumbnail only is fetched again
+    /// from here when it is chosen.
+    url: Option<String>,
+    /// [`image::look`] of the picture (0 when unknown).
+    look: u64,
 }
 
 /// Candidates, already re-encoded.
@@ -183,7 +203,7 @@ struct Candidates {
 impl Candidates {
     /// The candidates of the saved suggestions are kept (their files stay); the other files
     /// of a previous run are removed, nothing refers to them.
-    fn new(state_dir: Option<&Path>, saved: &[Suggestion]) -> Self {
+    fn new(state_dir: Option<&Path>, saved: &[Saved]) -> Self {
         let dir = state_dir.map(|d| d.join(CANDIDATE_DIR));
         let mut map = HashMap::new();
         let mut order = VecDeque::new();
@@ -192,15 +212,35 @@ impl Candidates {
                 tracing::warn!(error = %e, "cannot create the cover candidate folder");
             }
             for s in saved {
-                let id = &s.candidate.id;
+                let id = &s.suggestion.candidate.id;
                 if valid_candidate_id(id) && d.join(format!("{id}.jpg")).is_file() {
                     let kept = Kept {
-                        album: s.album.id.clone(),
-                        cand: s.candidate.clone(),
+                        album: s.suggestion.album.id.clone(),
+                        cand: s.suggestion.candidate.clone(),
                         bytes: None,
+                        url: s.urls.get(id).cloned(),
+                        look: 0,
                     };
                     if map.insert(id.clone(), kept).is_none() {
                         order.push_back(id.clone());
+                    }
+                }
+                for c in &s.suggestion.others {
+                    let Some(url) = s.urls.get(&c.id) else {
+                        continue;
+                    };
+                    if valid_candidate_id(&c.id) && d.join(format!("{}.thumb.jpg", c.id)).is_file()
+                    {
+                        let kept = Kept {
+                            album: s.suggestion.album.id.clone(),
+                            cand: c.clone(),
+                            bytes: None,
+                            url: Some(url.clone()),
+                            look: 0,
+                        };
+                        if map.insert(c.id.clone(), kept).is_none() {
+                            order.push_back(c.id.clone());
+                        }
                     }
                 }
             }
@@ -221,15 +261,30 @@ impl Candidates {
         }
     }
 
-    /// Drops every candidate of `album` but `keep` (the bulk job keeps only what it suggests:
-    /// a library of thousands of albums would otherwise fill the store). Blocking.
-    fn keep_only(&self, album: &str, keep: Option<&str>) {
+    /// Drops every candidate of `album` but `keep`, and keeps only the thumbnail of `slim`
+    /// (the bulk job keeps only what it suggests: a library of thousands of albums would
+    /// otherwise fill the store). Blocking.
+    fn keep_only(&self, album: &str, keep: Option<&str>, slim: &[String]) {
+        for id in slim {
+            if let Some(f) = self.file(id, false) {
+                let _ = std::fs::remove_file(f);
+            }
+        }
         let gone: Vec<String> = {
             let mut guard = self.kept.lock().unwrap_or_else(|e| e.into_inner());
             let (map, order) = &mut *guard;
+            for id in slim {
+                if let Some(k) = map.get_mut(id)
+                    && let Some((_, thumb)) = k.bytes.take()
+                {
+                    k.bytes = Some((Arc::new(Vec::new()), thumb));
+                }
+            }
             let gone: Vec<String> = map
                 .iter()
-                .filter(|(id, k)| k.album == album && Some(id.as_str()) != keep)
+                .filter(|(id, k)| {
+                    k.album == album && Some(id.as_str()) != keep && !slim.contains(id)
+                })
                 .map(|(id, _)| id.clone())
                 .collect();
             for id in &gone {
@@ -261,7 +316,7 @@ impl Candidates {
     }
 
     /// Blocking (writes files).
-    fn put(&self, album: &str, cand: Candidate, made: &image::Made) {
+    fn put(&self, album: &str, cand: Candidate, made: &image::Made, url: Option<String>) {
         let bytes = match (self.file(&cand.id, false), self.file(&cand.id, true)) {
             (Some(c), Some(t)) => {
                 if std::fs::write(&c, &made.cover)
@@ -290,6 +345,8 @@ impl Candidates {
                     album: album.to_owned(),
                     cand,
                     bytes,
+                    url,
+                    look: made.look,
                 },
             )
             .is_none()
@@ -313,13 +370,24 @@ impl Candidates {
         guard.0.get(id).map(|k| (k.album.clone(), k.cand.clone()))
     }
 
+    fn look(&self, id: &str) -> u64 {
+        let guard = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        guard.0.get(id).map_or(0, |k| k.look)
+    }
+
+    fn url(&self, id: &str) -> Option<String> {
+        let guard = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        guard.0.get(id).and_then(|k| k.url.clone())
+    }
+
     /// Blocking (reads a file).
     fn bytes(&self, id: &str, thumb: bool) -> Option<Vec<u8>> {
         {
             let guard = self.kept.lock().unwrap_or_else(|e| e.into_inner());
             let kept = guard.0.get(id)?;
             if let Some((c, t)) = &kept.bytes {
-                return Some(if thumb { t.to_vec() } else { c.to_vec() });
+                let b = if thumb { t } else { c };
+                return (!b.is_empty()).then(|| b.to_vec());
             }
         }
         std::fs::read(self.file(id, thumb)?).ok()
@@ -390,13 +458,17 @@ impl Covers {
         // takes hours; the review may take days). Saved a moment after they change.
         if let Some(file) = me.state_dir.as_ref().map(|d| d.join(SUGGESTIONS_FILE)) {
             let mut rx = me.status.subscribe();
+            let weak_saver = Arc::downgrade(&me);
             tokio::spawn(async move {
                 let mut saved = rx.borrow_and_update().bulk.suggestions.clone();
                 while rx.changed().await.is_ok() {
                     tokio::time::sleep(SAVE_SUGGESTIONS_AFTER).await;
                     let now = rx.borrow_and_update().bulk.suggestions.clone();
                     if now != saved {
-                        save_suggestions(&file, &now).await;
+                        let Some(me) = weak_saver.upgrade() else {
+                            return;
+                        };
+                        save_suggestions(&file, &me.to_save(&now)).await;
                         saved = now;
                     }
                 }
@@ -419,10 +491,14 @@ impl Covers {
     pub fn new(cfg: CoversConfig) -> Arc<Self> {
         let saved = load_suggestions(cfg.state_dir.as_deref());
         let candidates = Candidates::new(cfg.state_dir.as_deref(), &saved);
-        // A suggestion whose picture is gone cannot be approved: dropped.
         let saved: Vec<Suggestion> = saved
             .into_iter()
+            .map(|s| s.suggestion)
             .filter(|s| candidates.has(&s.candidate.id))
+            .map(|mut s| {
+                s.others.retain(|c| candidates.has(&c.id));
+                s
+            })
             .collect();
         let (status, _) = watch::channel(CoverStatus {
             bulk: BulkJob {
@@ -869,8 +945,17 @@ impl Covers {
     async fn materialize(&self, album: &str, f: &Found) -> Result<Candidate, String> {
         let fetched = self.sources.fetch_image(&f.url).await?;
         let id = hex16(&[album.as_bytes(), f.url.as_bytes()]);
-        self.keep(album, id, f.source, f.by_id, &f.label, fetched.body, None)
-            .await
+        self.keep(
+            album,
+            id,
+            f.source,
+            f.by_id,
+            &f.label,
+            fetched.body,
+            None,
+            Some(&f.url),
+        )
+        .await
     }
 
     /// Decodes, re-encodes and keeps an image as a candidate of `album`.
@@ -884,6 +969,7 @@ impl Covers {
         label: &str,
         bytes: Vec<u8>,
         crop: Option<image::Crop>,
+        url: Option<&str>,
     ) -> Result<Candidate, String> {
         let _turn = self
             .decoding
@@ -907,7 +993,8 @@ impl Covers {
         let album_owned = album.to_owned();
         let kept = cand.clone();
         let store = self.candidates.clone();
-        tokio::task::spawn_blocking(move || store.put(&album_owned, kept, &made))
+        let url = url.map(str::to_owned);
+        tokio::task::spawn_blocking(move || store.put(&album_owned, kept, &made, url))
             .await
             .map_err(|_| "the image could not be kept".to_owned())?;
         Ok(cand)
@@ -940,7 +1027,7 @@ impl Covers {
             .map_err(|e| CoverError::Failed(format!("the image could not be used: {e}")))?;
         let id = hex16(&[album.as_bytes(), url.as_bytes()]);
         let cand = self
-            .keep(album, id, "Your link", false, "", fetched.body, None)
+            .keep(album, id, "Your link", false, "", fetched.body, None, None)
             .await
             .map_err(|e| CoverError::Invalid(format!("the image could not be used: {e}")))?;
         self.add_to_search(album, &cand);
@@ -962,25 +1049,65 @@ impl Covers {
             .unwrap_or_default();
         let id = hex16(&[album.as_bytes(), b"upload", &bytes, crop_text.as_bytes()]);
         let cand = self
-            .keep(album, id, "Your upload", false, "", bytes, crop)
+            .keep(album, id, "Your upload", false, "", bytes, crop, None)
             .await
             .map_err(CoverError::Invalid)?;
         self.add_to_search(album, &cand);
         Ok(cand)
     }
 
-    /// Keeps only `best` of the album's candidates (background jobs), and forgets its last
-    /// search, whose other candidates are gone.
-    async fn forget_others(&self, album: &str, best: Option<&Candidate>) {
+    /// Keeps only `best` of the album's candidates (background jobs), and the thumbnails of
+    /// `others`, and forgets its last search, whose other candidates are gone.
+    async fn forget_others(&self, album: &str, best: Option<&Candidate>, others: &[Candidate]) {
         let store = self.candidates.clone();
         let (album_id, keep) = (album.to_owned(), best.map(|c| c.id.clone()));
-        let _ =
-            tokio::task::spawn_blocking(move || store.keep_only(&album_id, keep.as_deref())).await;
+        let slim: Vec<String> = others.iter().map(|c| c.id.clone()).collect();
+        let _ = tokio::task::spawn_blocking(move || {
+            store.keep_only(&album_id, keep.as_deref(), &slim);
+        })
+        .await;
         let mut guard = self.latest.lock().unwrap_or_else(|e| e.into_inner());
         let (map, order) = &mut *guard;
         if map.remove(album).is_some() {
             order.retain(|a| a != album);
         }
+    }
+
+    /// The suggestion of a background search: the best suitable cover, and the suitable ones
+    /// that look different from it and from each other. When the best names the album
+    /// exactly, only exact ones are offered beside it.
+    fn pick(&self, cands: Vec<Candidate>, floor_px: u32) -> Option<(Candidate, Vec<Candidate>)> {
+        let mut suitable = cands
+            .into_iter()
+            .filter(|c| c.source_width.min(c.source_height) >= LOW_RES_PX.max(floor_px + 1));
+        let best = suitable.next()?;
+        let mut looks = vec![self.candidates.look(&best.id)];
+        let mut others = Vec::new();
+        for c in suitable {
+            if others.len() >= MAX_CHOICES - 1 || (best.exact && !c.exact) {
+                continue;
+            }
+            let look = self.candidates.look(&c.id);
+            if looks.iter().all(|l| !image::same_look(*l, look)) {
+                looks.push(look);
+                others.push(c);
+            }
+        }
+        Some((best, others))
+    }
+
+    /// The suggestions as they are saved: with the addresses to fetch the other choices from.
+    fn to_save(&self, suggestions: &[Suggestion]) -> Vec<Saved> {
+        suggestions
+            .iter()
+            .map(|s| Saved {
+                urls: std::iter::once(&s.candidate)
+                    .chain(&s.others)
+                    .filter_map(|c| Some((c.id.clone(), self.candidates.url(&c.id)?)))
+                    .collect(),
+                suggestion: s.clone(),
+            })
+            .collect()
     }
 
     /// The review thumbnail of a candidate.
@@ -1021,11 +1148,32 @@ impl Covers {
         }
         let store = self.candidates.clone();
         let id = cand_id.to_owned();
-        let jpeg = tokio::task::spawn_blocking(move || store.bytes(&id, false))
+        let kept = tokio::task::spawn_blocking(move || store.bytes(&id, false))
             .await
             .ok()
-            .flatten()
-            .ok_or_else(missing)?;
+            .flatten();
+        let jpeg = match kept {
+            Some(j) => j,
+            None => {
+                let url = self.candidates.url(cand_id).ok_or_else(missing)?;
+                let fetched = tokio::time::timeout(URL_TIMEOUT, self.sources.fetch_image(&url))
+                    .await
+                    .map_err(|_| CoverError::Failed("the image took too long to download".into()))?
+                    .map_err(|e| {
+                        CoverError::Failed(format!("the image could not be fetched again: {e}"))
+                    })?;
+                let _turn = self
+                    .decoding
+                    .acquire()
+                    .await
+                    .map_err(|_| CoverError::Failed("shutting down".into()))?;
+                tokio::task::spawn_blocking(move || image::make(&fetched.body, None))
+                    .await
+                    .map_err(|_| CoverError::Failed("the image could not be processed".into()))?
+                    .map_err(|e| CoverError::Failed(format!("the image could not be used: {e}")))?
+                    .cover
+            }
+        };
         let _one_at_a_time = self.writing.lock().await;
         let root = self.root.clone();
         let dir = album.dir.clone();
@@ -1186,6 +1334,14 @@ impl Covers {
                 // Approving a low-res album's suggestion is the confirmation to replace it.
                 let replace = s.album.state == CoverState::LowRes;
                 let result = me.save(&s.album.id, &s.candidate.id, replace).await;
+                if matches!(result, Err(CoverError::ReadOnly)) {
+                    failed += 1;
+                    me.publish(|st| {
+                        st.bulk.failed =
+                            vec![format!("{}: nothing was written", CoverError::ReadOnly)];
+                    });
+                    break;
+                }
                 let why = result
                     .err()
                     .map(|e| format!("{} – {}: {e}", s.album.artist, s.album.title));
@@ -1263,18 +1419,21 @@ impl Covers {
             };
             let q = Self::query_of(&a, &SearchRequest::default());
             let (cands, _) = self.find(&a.id, &q, floor, |_, _| {}).await;
-            let best = cands
-                .into_iter()
-                .find(|c| c.source_width.min(c.source_height) >= LOW_RES_PX.max(floor + 1));
-            self.forget_others(&a.id, best.as_ref()).await;
+            let picked = self.pick(cands, floor);
+            let (best, others) = match &picked {
+                Some((b, o)) => (Some(b), o.as_slice()),
+                None => (None, &[][..]),
+            };
+            self.forget_others(&a.id, best, others).await;
             let view = self.view(&a, &self.marks.get());
-            match best {
-                Some(candidate) => self.publish(|s| {
+            match picked {
+                Some((candidate, others)) => self.publish(|s| {
                     s.bulk.done += 1;
                     s.bulk.suggestions.retain(|x| x.album.id != view.id);
                     s.bulk.suggestions.push(Suggestion {
                         album: view,
                         candidate,
+                        others,
                     });
                 }),
                 None => {
@@ -1356,11 +1515,13 @@ impl Covers {
             let q = Self::query_of(&a, &SearchRequest::default());
             let (cands, _) = self.find(&a.id, &q, 0, |_, _| {}).await;
             self.marks.checked(id, now_ms());
-            let best = cands
-                .into_iter()
-                .find(|c| c.source_width.min(c.source_height) >= LOW_RES_PX);
-            self.forget_others(&a.id, best.as_ref()).await;
-            if let Some(candidate) = best {
+            let picked = self.pick(cands, 0);
+            let (best, others) = match &picked {
+                Some((b, o)) => (Some(b), o.as_slice()),
+                None => (None, &[][..]),
+            };
+            self.forget_others(&a.id, best, others).await;
+            if let Some((candidate, others)) = picked {
                 found += 1;
                 let view = self.view(&a, &self.marks.get());
                 self.publish(|s| {
@@ -1368,6 +1529,7 @@ impl Covers {
                     s.bulk.suggestions.push(Suggestion {
                         album: view,
                         candidate,
+                        others,
                     });
                 });
             }
@@ -1388,7 +1550,18 @@ impl Covers {
 }
 
 /// The suggestions saved by a previous run (none when there are none or they cannot be read).
-fn load_suggestions(state_dir: Option<&Path>) -> Vec<Suggestion> {
+/// A suggestion as `cover-suggestions.json` keeps it: with the source addresses of its
+/// pictures, so a choice kept as a thumbnail can be fetched again after a restart. (A file
+/// from before the choices reads as suggestions without addresses.)
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Saved {
+    #[serde(flatten)]
+    suggestion: Suggestion,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    urls: BTreeMap<String, String>,
+}
+
+fn load_suggestions(state_dir: Option<&Path>) -> Vec<Saved> {
     let Some(file) = state_dir.map(|d| d.join(SUGGESTIONS_FILE)) else {
         return Vec::new();
     };
@@ -1401,11 +1574,14 @@ fn load_suggestions(state_dir: Option<&Path>) -> Vec<Suggestion> {
     }
     let parsed = std::fs::read(&file)
         .map_err(|e| e.to_string())
-        .and_then(|b| serde_json::from_slice::<Vec<Suggestion>>(&b).map_err(|e| e.to_string()));
+        .and_then(|b| serde_json::from_slice::<Vec<Saved>>(&b).map_err(|e| e.to_string()));
     match parsed {
         Ok(v) => v
             .into_iter()
-            .filter(|s| valid_album_id(&s.album.id) && valid_candidate_id(&s.candidate.id))
+            .filter(|s| {
+                valid_album_id(&s.suggestion.album.id)
+                    && valid_candidate_id(&s.suggestion.candidate.id)
+            })
             .collect(),
         Err(e) => {
             tracing::warn!(error = %e, "cannot read cover-suggestions.json");
@@ -1414,7 +1590,7 @@ fn load_suggestions(state_dir: Option<&Path>) -> Vec<Suggestion> {
     }
 }
 
-async fn save_suggestions(file: &Path, suggestions: &[Suggestion]) {
+async fn save_suggestions(file: &Path, suggestions: &[Saved]) {
     let json = match serde_json::to_vec(suggestions) {
         Ok(j) => j,
         Err(_) => return,
@@ -1452,9 +1628,7 @@ fn label_names(label: &str, title: &str) -> bool {
 fn source_rank(source: &str) -> u8 {
     match source {
         sources::CAA => 0,
-        sources::DEEZER => 1,
-        sources::ITUNES => 2,
-        _ => 3,
+        _ => 1,
     }
 }
 
@@ -1612,20 +1786,24 @@ mod tests {
         let kept = |id: &str| {
             let (c, png) = (c.clone(), png.clone());
             let id = id.to_owned();
-            async move { c.keep("a", id, sources::DEEZER, false, "", png, None).await }
+            async move {
+                c.keep("a", id, sources::FANART, false, "", png, None, None)
+                    .await
+            }
         };
         let best = kept("0123456789abcdef").await.expect("kept");
         let other = kept("fedcba9876543210").await.expect("kept");
         // The bulk job keeps only what it suggests.
-        c.forget_others("a", Some(&best)).await;
+        c.forget_others("a", Some(&best), &[]).await;
         assert!(c.candidates.has(&best.id) && !c.candidates.has(&other.id));
         let album = c.album("a").expect("album");
         save_suggestions(
             &dir.join(SUGGESTIONS_FILE),
-            &[Suggestion {
+            &c.to_save(&[Suggestion {
                 album,
                 candidate: best.clone(),
-            }],
+                others: Vec::new(),
+            }]),
         )
         .await;
         drop(c);
@@ -1644,6 +1822,97 @@ mod tests {
                 .exists()
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn the_same_artwork_from_two_sources_is_one_choice() {
+        let c = Covers::new(CoversConfig {
+            music_root: std::env::temp_dir(),
+            state_dir: None,
+            library: Arc::new(Listed(vec![listed("a", CoverFlag::Missing)])),
+            http: Fetcher::new(None),
+            urls: SourceUrls::default(),
+            online: false,
+            secrets: None,
+            activity: None,
+        });
+        let checks = {
+            let img = ::image::RgbImage::from_fn(800, 800, |x, y| {
+                let v = if (x / 100 + y / 100) % 2 == 0 {
+                    230
+                } else {
+                    20
+                };
+                ::image::Rgb([v, v, v])
+            });
+            let mut out = std::io::Cursor::new(Vec::new());
+            ::image::DynamicImage::ImageRgb8(img)
+                .write_to(&mut out, ::image::ImageFormat::Png)
+                .unwrap();
+            out.into_inner()
+        };
+        let keep = |id: &str, source: &'static str, bytes: Vec<u8>| {
+            let (c, id) = (c.clone(), id.to_owned());
+            async move {
+                let mut cand = c
+                    .keep(
+                        "a",
+                        id,
+                        source,
+                        false,
+                        "",
+                        bytes,
+                        None,
+                        Some("https://example.org/x.jpg"),
+                    )
+                    .await
+                    .expect("kept");
+                cand.exact = true;
+                cand
+            }
+        };
+        let art = |side: u32| {
+            // One artwork at any size: a soft diagonal, darker towards the bottom right.
+            let img = ::image::RgbImage::from_fn(side, side, |x, y| {
+                let (fx, fy) = (x as f32 / side as f32, y as f32 / side as f32);
+                let v = (255.0 * (1.0 - (fx * fx + fy) / 2.0)) as u8;
+                ::image::Rgb([v, v / 2, 255 - v])
+            });
+            let mut out = std::io::Cursor::new(Vec::new());
+            ::image::DynamicImage::ImageRgb8(img)
+                .write_to(&mut out, ::image::ImageFormat::Png)
+                .unwrap();
+            out.into_inner()
+        };
+        let caa = keep("0000000000000001", sources::CAA, art(1200)).await;
+        let fanart = keep("0000000000000002", sources::FANART, art(1000)).await;
+        let other = keep("0000000000000003", sources::DISCOGS, checks).await;
+        let small = keep("0000000000000004", sources::DISCOGS, art(300)).await;
+        let (best, others) = c
+            .pick(vec![caa.clone(), fanart, other.clone(), small], 0)
+            .expect("a suggestion");
+        assert_eq!(best.id, caa.id);
+        assert_eq!(
+            others.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(),
+            [other.id.as_str()],
+            "fanart.tv's copy of the same artwork is not a choice; a picture under 500 px is not suitable"
+        );
+        // A choice is kept as a thumbnail only, and keeps its address.
+        c.forget_others("a", Some(&best), &others).await;
+        assert!(c.thumb(&other.id).await.is_some());
+        assert_eq!(
+            c.candidates.url(&other.id).as_deref(),
+            Some("https://example.org/x.jpg")
+        );
+        let store = c.candidates.clone();
+        let id = other.id.clone();
+        assert!(
+            tokio::task::spawn_blocking(move || store.bytes(&id, false))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(!c.candidates.has("0000000000000002"));
     }
 
     #[test]

@@ -9,6 +9,40 @@ means nothing has been released yet.
 ## [Unreleased]
 
 ### Added
+- **Label releases**: a label's page has **Artists** and **Releases**: its albums and EPs,
+  newest first, 25 to a page, each with **Request** or *In your library*. A label found by
+  search says *Label · 42 artists · 180 releases*.
+
+## [0.1.6] - 2026-12-08
+
+### Added
+- **Third-party licences** ship with Tonearm: **Settings > About** links to them, and each
+  release carries `THIRD-PARTY-LICENSES.txt`. The README gained a Legal section and credits,
+  and SECURITY.md lists what your server sends to other services.
+- **Tags & names** (Music > Artists): lists albums with missing or inconsistent tags, suggests
+  values from MusicBrainz or from file and folder names, and writes the ones you confirm.
+  Renames the library to one convention (`Album Artist/Year - Album/01 - Title`) after a
+  preview; playlists, ratings, play counts and the queue follow, and every batch can be undone.
+  Can set Lidarr's naming to match. A read-only library is only previewed.
+- **Scrubbable seek bar** in the full player and on the line along the top of the now-playing
+  bar: tap or drag to any moment (a bubble shows the time you would land on, one seek is sent
+  on release), arrow keys move 5 s, Home and End jump to the start and just before the end. It
+  is a proper slider for screen readers ("1:23 of 4:56"). Radio streams have no seek bar.
+- **Waveform while scrubbing.** While you drag, the track's loudness grows in as thin bars,
+  yellow up to your finger, so a chorus or the end of an intro can be found by eye. In the
+  now-playing bar it fills the bar, behind the cover, title and buttons. The server
+  reads the track (read-only) and keeps a 600-value envelope in its state folder, computed on
+  first play (and ahead for the next track), one file at a time at the lowest CPU priority, with
+  caps on decoded audio and time. FLAC, MP3, AAC/M4A, ALAC, Ogg Vorbis and WAV; other formats
+  such as Opus keep the plain bar. New endpoint `GET /api/waveform?uri=`, limited to audio
+  files under the music root.
+- **Show album** in the full player lists the playing track's album under the controls, with
+  that track marked (also on the album page). The **Add to playlist** and **Queue** buttons
+  show their names on hover or when held.
+- The **playing album and artist** are marked in the artist list, an artist's albums and search
+  results, in the same yellow with a ▶ as the playing track.
+- New dependency: `symphonia` (pure-Rust audio decoding, MPL-2.0, allowed per crate in
+  `deny.toml`).
 - **Requests, Discover**: above *In progress*, **New from your artists** (recent and coming
   releases by artists in both your library and Lidarr, with **Request**), **Add the others to
   Lidarr...** (adds your library's other artists to Lidarr unmonitored, after a confirmation;
@@ -16,22 +50,42 @@ means nothing has been released yet.
   MusicBrainz (shared band members, side projects, collaborations) and similar ones from
   ListenBrainz, each with its reason ("Shares a member with Can (Holger Czukay)") and a
   **Request** button. Both sources are on by default and can be switched off in Settings,
-  Requests; each sends only the MusicBrainz ids of your artists. Album covers from Lidarr show as small pictures where one exists, through a
-  server proxy limited to a few image hosts.
+  Requests; each sends only the MusicBrainz ids of your artists. Album covers from Lidarr
+  show as small pictures where one exists, through a server proxy limited to a few image
+  hosts.
 - **Requests search, projects and labels**: under the first artists found, their aliases,
   bands and duos from MusicBrainz, each with **Request**; a **Labels** section when a label's
   name matches the search (spaces and case aside: *otherpeople* finds *Other People*), and a
   label page listing the artists of its releases with **Request**. `[library]
   musicbrainz_url` points Requests at a MusicBrainz mirror.
-- **Label releases**: a label's page has **Artists** and **Releases**: its albums and EPs,
-  newest first, 25 to a page, each with **Request** or *In your library*. A label found by
-  search says *Label · 42 artists · 180 releases*.
 - **You might like** also suggests label-mates (other artists of the labels your artists
   release on most: "On Other People with Nicolas Jaar") and ranks across all of it at once:
   an artist reached from several of yours, or in several ways (shared musicians, a label, a
-  similar sound), comes first and says each.
+  similar sound), comes first and says each. Collaborations of more than 25 artists are left
+  out. Label searches are kept for an hour and, when MusicBrainz is busy, the last answer is
+  used; otherwise the page says *Labels unavailable right now, try again*.
+- The installer can stream instead of playing on a sound card: `MPD_HTTPD_PORT` in
+  `deploy/proxmox.env` makes MPD send what it plays as MP3 320k over HTTP. Also new:
+  `MUSIC_READONLY` (a read-only music share), `HWADDR` and `TAGS`, and `--env FILE`.
+- Artist pictures: every artist gets a round picture on the artist list and a large one on
+  the artist page. A photo is looked up in the background, on the server only (Lidarr's
+  poster when Lidarr holds the artist, by MusicBrainz id or exact name; fanart.tv by
+  MusicBrainz id when a key is set), re-encoded and cached with the album thumbnails (misses
+  retried after 30 days). Otherwise the artist's newest album cover is used. Namesakes in
+  Lidarr are shown side by side under Covers › Artists for you to choose.
+  "Use album cover instead" and "Find photo again" fix a wrong photo. Settings > Cover sources
+  has "Artist photos from the internet", on by default; off asks nothing
+  (**Turn on artist photos** under Covers › Artists switches it back on).
+- Covers › Albums is a compact list instead of a grid: **Ready to fix** shows the cover found
+  for each album with its size and source, with **Fix** per row and **Fix all**; **Needs you**
+  holds the albums with several different covers (choose side by side) or none found. The
+  same artwork found at two sources is offered once. A read-only music folder is reported
+  as such, once, instead of a failure per album.
+- The library index keeps MusicBrainz artist ids (the saved index is rebuilt once after the
+  update).
 
 ### Fixed
+- Searching from a long artist list answers faster: rows off screen are no longer drawn.
 - A **Requests** search for something Lidarr had not looked up before (which can take half a
   minute) no longer fails with "request timed out": Lidarr's routes now wait up to 100 s, the
   page says *Still searching: Lidarr is asking MusicBrainz...* after a few seconds, and a
@@ -39,8 +93,22 @@ means nothing has been released yet.
 - A reverse proxy in front of Lidarr that answers 403 (HAProxy not letting Tonearm in) is now
   reported as "Address refused this server" with advice to use Lidarr's own address, instead
   of "Wrong API key". Only Lidarr's 401 means a wrong key.
+- Settings pages: the Updates version list, section headings, footnotes, the activity log and the back link line up with the text in the cards.
+- Station logos that are a site icon now show: a logo address that redirects (such as
+  `http://` to `https://`, up to 3 times, each address checked again) is followed, and an
+  ICO file (`favicon.ico`) is turned into a PNG on the server. When the logo address gives
+  nothing usable, or only a tiny icon, the icon the station's homepage lists
+  (`apple-touch-icon`, `icon`, `og:image`) is used. Before, such stations showed only their
+  initials on a fresh install.
+- The full player and the queue's Now playing showed the album's initials instead of its
+  cover (the bottom bar already showed it).
 
 ### Changed
+- Artist photos and covers no longer come from Deezer or iTunes, whose terms don't allow
+  keeping copies. Covers come from the Cover Art Archive (and fanart.tv, Discogs, Last.fm
+  with a key); artist photos from Lidarr and fanart.tv. Photos kept from Deezer by a beta are
+  deleted at start and looked up again.
+- Building from source needs Rust 1.89 or newer.
 - Buttons that are links (such as **Open in Lidarr**) are no longer underlined.
 - **Requests**, redesigned: results are grouped (Artists, Albums, Singles & EPs) and capped
   with **Show all**, artist rows open the artist page, no letter tiles, plain stage words

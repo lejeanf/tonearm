@@ -46,7 +46,7 @@ async fn main() {
     let src = Sources::new(Fetcher::new(None), SourceUrls::default());
     let mut per_source: BTreeMap<&str, usize> = BTreeMap::new();
     let mut first: BTreeMap<String, usize> = BTreeMap::new();
-    println!("id,state,artist,title,query_album,caa,deezer,itunes,picked");
+    println!("id,state,artist,title,query_album,caa,picked");
     for (i, a) in albums.iter().enumerate() {
         let artist = a["artist"].as_str().unwrap_or_default();
         let title = a["title"].as_str().unwrap_or_default();
@@ -71,27 +71,24 @@ async fn main() {
             best.get(s)
                 .is_some_and(|px| *px >= LOW_RES_PX && *px > floor)
         };
-        let picked = [sources::CAA, sources::DEEZER, sources::ITUNES]
-            .into_iter()
-            .find(|s| ok(s))
-            .unwrap_or("none");
-        for s in [sources::CAA, sources::DEEZER, sources::ITUNES] {
-            if ok(s) {
-                *per_source.entry(s).or_default() += 1;
-            }
+        let picked = if ok(sources::CAA) {
+            sources::CAA
+        } else {
+            "none"
+        };
+        if ok(sources::CAA) {
+            *per_source.entry(sources::CAA).or_default() += 1;
         }
         *first.entry(picked.to_owned()).or_default() += 1;
         let cell = |s: &str| best.get(s).map_or(String::new(), u32::to_string);
         println!(
-            "{},{},{},{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{}",
             a["id"].as_str().unwrap_or_default(),
             a["state"].as_str().unwrap_or_default(),
             csv(artist),
             csv(title),
             csv(&q.album),
             cell(sources::CAA),
-            cell(sources::DEEZER),
-            cell(sources::ITUNES),
             picked
         );
         if (i + 1) % 25 == 0 {

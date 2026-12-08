@@ -1,20 +1,6 @@
-//! Discover, on the Requests page: new releases by artists that are in the library and in
-//! Lidarr, the action that adds the library's other artists to Lidarr (unmonitored), "you
-//! might like" (related artists from MusicBrainz, similar ones from ListenBrainz), and the
-//! proxy for album covers.
-//!
-//! - Lidarr's artists and albums are read in two calls and kept for [`SNAPSHOT_TTL`]; what is
-//!   shown is worked out from them, the library and the followed requests on every call.
-//! - Adding artists runs as one background job, one artist at a time with a pause. Nothing is
-//!   monitored, so Lidarr downloads nothing.
-//! - Suggestions start from at most [`SEEDS`] library artists Lidarr knows by MusicBrainz id.
-//!   ListenBrainz (setting `discover.similar`) is asked with those ids only, at most once a
-//!   second, only on its own host over https. MusicBrainz (setting `discover.related`) is
-//!   walked from them through the shared fetcher (see [`super::related`]). Both are on by
-//!   default; each answer is kept for a day ([`SUGGESTIONS_TTL_MS`]). A suggestion found by
-//!   both says both reasons.
-//! - Covers come from the address Lidarr gives for the album; only a few image hosts are
-//!   fetched (see [`COVER_HOSTS`]), the picture is size-capped and kept on disk.
+//! Discover, on the Requests page: new releases by your artists, adding the library's other
+//! artists to Lidarr (unmonitored), "you might like", and the album cover proxy. See "Discover"
+//! in docs/ARCHITECTURE.md.
 
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
@@ -104,7 +90,7 @@ struct SimilarCache {
 
 /// What the related walk finds changes with this number: a ranking kept by an older walk is
 /// redone at once, not served for the rest of its day.
-const RELATED_VERSION: u32 = 2;
+const RELATED_VERSION: u32 = 3;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct RelatedCache {
@@ -137,6 +123,7 @@ pub struct Discover {
     pub(super) mb_cache: Mutex<Option<super::mb::Cache>>,
     /// Held while the MusicBrainz cache file is written.
     pub(super) cache_file: Mutex<()>,
+    pub(super) label_searches: Mutex<super::mb::LabelSearches>,
     related: Mutex<Option<RelatedCache>>,
     related_busy: AtomicBool,
     snapshot: Mutex<Option<Arc<Snapshot>>>,
@@ -166,6 +153,7 @@ impl Discover {
             state_dir: state_dir.map(Path::to_path_buf),
             mb_cache: Mutex::new(None),
             cache_file: Mutex::new(()),
+            label_searches: Mutex::new(super::mb::LabelSearches::default()),
             related: Mutex::new(None),
             related_busy: AtomicBool::new(false),
             snapshot: Mutex::new(None),

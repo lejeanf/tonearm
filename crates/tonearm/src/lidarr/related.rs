@@ -1,18 +1,6 @@
-//! "You might like", the MusicBrainz half: artists linked to the library's artists, the way an
-//! artist web is walked. From each seed (a library artist Lidarr knows by MusicBrainz id):
-//! - its members, and the other bands those members play in ("Shares a member with Can
-//!   (Holger Czukay)");
-//! - for a person, the bands they play in, and their aliases;
-//! - side projects (sub-groups), collaborations, and the musicians who played with it;
-//! - its label-mates: the other artists of the labels it releases most on ("On Other People
-//!   with Nicolas Jaar").
-//!
-//! A candidate scores, for each library artist it is linked to, the weight of the strongest
-//! path (one point; half for a member, a supporting musician or a label-mate, so one band's
-//! line-up or one label's roster does not fill the list), plus a twentieth of every path's
-//! weight, plus half a point for each further kind of path (a link and a label): an artist
-//! reached from several of yours, or in several ways, comes first. MusicBrainz is read through
-//! [`super::mb`] (paced, cached); a walk makes at most [`MAX_CALLS`] requests.
+//! "You might like", the MusicBrainz half: artists linked to the library's artists (members,
+//! aliases, side projects, collaborations, label-mates), ranked across all of them. See
+//! "Related artists" in docs/ARCHITECTURE.md.
 
 use std::collections::{HashMap, HashSet};
 
@@ -38,6 +26,11 @@ const MATES_PER_LABEL: usize = 12;
 const PATHS_BONUS: f64 = 0.5;
 /// Reasons kept per candidate.
 const REASONS: usize = 2;
+/// Top candidates whose own links are read to leave out outsized groups.
+const CHECKED: usize = 40;
+/// A group with more members and collaborators than this ("1,000 UK Artists", a charity
+/// single) says nothing about taste.
+const MAX_MEMBERS: usize = 25;
 
 /// A related artist and why.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -185,8 +178,38 @@ pub(super) async fn walk(d: &Discover, seeds: &[(String, String)]) -> Option<Vec
             }
         }
     }
+    let ranked = if answered {
+        Some(drop_outsized(d, &mut budget, tally.ranked(&seed_ids)).await)
+    } else {
+        None
+    };
     d.keep_cache(&mut budget);
-    answered.then(|| tally.ranked(&seed_ids))
+    ranked
+}
+
+/// Whether an artist's links make it a group of more than [`MAX_MEMBERS`] people.
+pub(super) fn outsized(links: &[Link]) -> bool {
+    links
+        .iter()
+        .filter(|l| (l.kind == "member of band" && !l.forward) || l.kind == "collaboration")
+        .count()
+        > MAX_MEMBERS
+}
+
+/// Leaves out the outsized groups among the first [`CHECKED`] candidates (read through the
+/// cache; one not read for lack of budget stays).
+async fn drop_outsized(d: &Discover, budget: &mut Budget, ranked: Vec<Related>) -> Vec<Related> {
+    let mut out = Vec::with_capacity(ranked.len());
+    for (i, r) in ranked.into_iter().enumerate() {
+        if i < CHECKED
+            && let Some(links) = d.links(&r.id, budget).await
+            && outsized(&links)
+        {
+            continue;
+        }
+        out.push(r);
+    }
+    out
 }
 
 /// Adds the label-mates of one seed; false once the budget is spent.
@@ -260,6 +283,25 @@ mod tests {
             name: name.into(),
             comment: String::new(),
         }
+    }
+
+    #[test]
+    fn a_group_of_more_than_25_members_or_collaborators_is_outsized() {
+        let member = |n: usize| Link {
+            forward: false,
+            ..to(&format!("{n}"), "Someone")
+        };
+        let mut links: Vec<Link> = (0..20).map(member).collect();
+        links.extend((0..5).map(|n| Link {
+            kind: "collaboration".into(),
+            ..member(100 + n)
+        }));
+        assert!(!outsized(&links), "25 is still a group");
+        links.push(member(99));
+        assert!(outsized(&links));
+        // The bands a person plays in are not members.
+        let bands: Vec<Link> = (0..30).map(|n| to(&format!("{n}"), "Band")).collect();
+        assert!(!outsized(&bands));
     }
 
     #[test]
