@@ -370,7 +370,8 @@ a revision the page refetches on) and `cover_search` (candidates as they arrive)
   release group. Step 2, by name: a MusicBrainz release-group search (Lucene-escaped, results
   filtered by name). Deezer and iTunes are not asked: their terms do not allow keeping copies
   of their pictures. Step 3, only with a key: fanart.tv (needs the release
-  group), Discogs, Last.fm. A step runs only when the previous ones found nothing of at least
+  group), Discogs, Last.fm. Step 4, only when the admin added one: the custom sources (below).
+  A step runs only when the previous ones found nothing of at least
   500 px that beats the current cover. Results are ranked: by id, exact title, size, source.
 - **Fetching.** `net::Fetcher` is the client for every third-party fetch (the updater has
   its own, see Updater): every hop is checked by the SSRF guard
@@ -395,15 +396,24 @@ a revision the page refetches on) and `cover_search` (candidates as they arrive)
   picture gets a difference hash (dHash, 64 bits of a 9 x 8 greyscale copy) and two pictures
   whose hashes differ in at most 10 bits are the same artwork, of which only the better is
   kept. When the best is an exact MusicBrainz match, only exact matches are offered beside it.
-  One suggestion goes to Ready to fix, several to Needs you (`Suggestion.others`). The best is
+  The page lists one row per album in one table (`.ctbl`, below), suggestions first
+  (`Suggestion.others` empty: **Fix**; several: **Choose**, which unfolds the finder in the row
+  with the suggestion's candidates first). The best is
   kept in full, the others as thumbnails with their source address; a chosen other is
   downloaded and re-encoded again (paced like every image fetch) when it is written.
-  Choosing a new cover for a low-res album is the confirmation to replace its `cover.jpg`. A
+  Choosing a new cover for a low-res album is the confirmation to replace its `cover.jpg`
+  (the page's **Replace** sends `replace: true`; a `409` for a `cover.jpg` the list did not
+  know about turns the button into an explicit **Replace**). A
   write refused by the file system (read-only, or permission denied) is `WriteError::ReadOnly`
   (HTTP 403, "the music folder is read-only on this server"); an approval stops at the first
-  one instead of trying every album. A
+  one instead of trying every album. The reason a write failed is kept per album in
+  `bulk.errors` and shown on its row. A
   suggestion whose kept picture is gone at start is dropped, as are choices whose thumbnail
-  is gone. The suggestions are saved to
+  is gone and choices from a source Tonearm no longer asks (Deezer, iTunes) unless the admin
+  added a source of that name. Once the library is read, and whenever it changes, suggestions
+  for an album that left the library or has a good cover by now (checked, not a guess) are
+  dropped: without that, a suggestion saved by an older run would offer a cover for an album
+  that has one, and **Fix** would fail on the existing `cover.jpg`. The suggestions are saved to
   `<state>/cover-suggestions.json` (with those addresses) two seconds after they last changed
   and read back at start with their pictures (other files of `<state>/cover-candidates/` are
   removed then). Approving runs in a background task, one
@@ -413,6 +423,58 @@ a revision the page refetches on) and `cover_search` (candidates as they arrive)
 - **Keys** (fanart.tv, Discogs, Last.fm) are secrets: `secrets.json` (0600) or systemd
   credentials, write-only toward clients (`GET /api/covers/keys` says only whether each is
   set), sent in headers where the service allows it and redacted from every error text.
+
+### Custom cover sources
+
+The admin of one server can add image sources without a release: one JSON file per source in
+`cover-sources/` next to `config.toml` (`/etc/tonearm/cover-sources/` by default), read at
+start (`covers/custom.rs`). No file, no source: the hook is off unless the admin turns it on,
+and Tonearm ships no definition. A definition is data, never code (unknown fields are
+refused), at most 16 KiB, eight files at most, each name once:
+
+```json
+{
+  "name": "Example Images",
+  "search": "https://images.example.com/search?artist={artist}&album={album}",
+  "results": "/data",
+  "image": "/cover/url",
+  "artist": "/artist",
+  "album": "/title",
+  "size": "/cover/px",
+  "rewrite": { "from": "/200x200/", "to": "/1200x1200/" }
+}
+```
+
+- `search`: an `http(s)` address with `{artist}` and/or `{album}`, replaced by the search names,
+  URL-encoded.
+- `results`: a JSON pointer to the list of results (empty: the answer is the list); `image`:
+  the pointer, in one result, to the image address.
+- `artist`, `album` (optional): pointers to the result's names; when set, only results whose
+  names match the album (the same loose comparison as the other sources) are kept, and they
+  label the candidate.
+- `size` (optional): pointer to the picture's smaller side in pixels; smaller than 500 px is
+  not downloaded.
+- `rewrite` (optional): text replaced in each image address (a thumbnail size by a larger one).
+
+The sources are step 4 of the search, asked only when the built-in ones found nothing suitable.
+The search and every image go through `net::Fetcher` like the built-in sources (SSRF guard,
+size caps, one request a second per host) and every picture is re-encoded, so the CSP does not
+change; an image address in an answer that points inside the network is refused like a pasted
+one. A search address on the server's own network (loopback, private, link-local) is refused
+when the file is read. A file that cannot be used (not JSON, an unknown key, a bad pointer, a
+refused address) is skipped with a warning in the log naming the file and the reason; a source
+that fails during a search shows its error as a note in the finder.
+
+### The compact table (`.ctbl`)
+
+`crates/tonearm-ui/style/app.css` has one shared style for dense lists that unfold in place:
+`ul.ctbl > li` rows (`.open` when unfolded), each a `.ctr` grid of cells `.c-sel` (checkbox),
+`.c-art` (thumbnail), `.c-main` (a button with the name in a `span` and a `small` second line;
+it unfolds the row), `.c-meta` (status), `.c-act` (the one action) and `.c-tog` (chevron), then
+`.c-err` (an error on that row) and `.c-more` (the unfolded part). `.ctbl-head` is the header
+line (select all), `.ctbl-bar` the sticky bar for the selection, and `.sumbar` the one-line
+bar of counts above. On a phone the meta column wraps under the name. The Covers page uses it;
+other lists should too rather than adding another table style.
 
 ## Tags and names
 
@@ -511,6 +573,49 @@ track artist for compilations, and writes "Unknown" for a missing year.
 With Lidarr set up, renaming is refused until its naming matches. An artist folder Lidarr
 manages is renamed in one piece, or not at all when part of it is blocked; Tonearm then gives
 Lidarr the artist's new path (without moving files) and asks it to rescan.
+
+## Duplicates
+
+`duplicates/` finds copies of the same song, compares them and keeps the user's choice;
+`web/duplicates_api.rs` is its HTTP face (`/api/duplicates…`, changes gated like the cover
+finder's). Every change is refused when the music root cannot be written, which leaves the list
+and the comparison working.
+
+- **Groups** (`detect.rs`, `norm.rs`), over the library index whenever it is rebuilt: the same
+  MusicBrainz recording id; the same last three path parts (artist, album, file) under another
+  folder; or the same normalised artist and title (case, accents, punctuation, "feat.",
+  "Remastered" and the like set aside) with lengths within 2 s. High confidence when the album
+  matches too, medium when it does not, low when version marks differ (live against studio)
+  but the lengths agree. Clusters that share a track are one group; its confidence is that
+  of the weakest cluster not wholly inside a stronger one. Taken out as noise: "feat. X",
+  remaster marks ("Remastered 2011", "2011 Remaster"), edition and content marks ("Deluxe",
+  "Explicit", "Bonus Track"), mono/stereo, "Album Version", a lone year. Kept apart as a
+  version mark, so it never merges by name alone: live, remix (with the remixer), acoustic,
+  demo, instrumental, edit, extended, unplugged, session, karaoke, cover. Anything else in
+  brackets stays part of the title ("(Part 2)").
+- **Exact copies** (`audio.rs`): copies that hold the same audio, tags aside. For FLAC the MD5
+  of the decoded audio in STREAMINFO (or, when it is zero, a hash of the frames after the
+  metadata blocks); for MP3 a hash without the ID3v2, APEv2 and ID3v1 tags; for anything else a
+  hash of the whole file. The key starts with the extension, so a FLAC and an MP3 of one master
+  never match. Members are read one at a time after each rebuild, and the keys are kept in
+  `<state>/duplicates-audio.json` by path, size and modification time.
+- **Keeper** (`rank.rs`): lossless, then sample rate and bit depth, then bit rate (in steps of
+  32 kbit/s), then the most complete album, then outside a downloads or incoming folder, then
+  the shorter path. In a set of exact copies the group's keeper stays, or the best of the set;
+  the others are **spare**.
+- **Flagged** copies are hidden from the library: the library keeps the full index for the
+  finder and serves one without those paths (`library::Handle::set_hidden`), so ids stay the
+  same. A group always keeps one copy. **Not duplicates** takes a group off the list until its
+  copies change (its id is a hash of their paths).
+- **Set aside** moves spare copies, and only those, to `.tonearm-removed/` at the top of the
+  music folder, keeping their paths; MPD skips folders whose name starts with a dot, so after one
+  `update` they leave the library. **Put back** moves one home unless a file took its place;
+  **Delete for good** deletes only the files listed as set aside, inside that folder. Empty
+  folders left behind are removed.
+- **State:** `<state>/duplicates.json` (flagged, set aside, dismissed; private, replaced
+  atomically).
+- **Compare** shows each copy's waveform (`/api/waveform`) and plays it on the room player
+  (`LibraryPlay`), which replaces the queue.
 
 ## Station directory
 
@@ -851,7 +956,8 @@ does what it does on the album page: the queue becomes the album, from that trac
   peaks are collected in 50 ms slots that are merged pairwise when there are 1200 of them, and
   resampled to 600 at the end.
 - **Decoding.** [symphonia](https://crates.io/crates/symphonia) (pure Rust) with only the
-  needed features: FLAC, MP3, AAC and ALAC in MP4/M4A, Vorbis in Ogg, WAV/PCM. Opus (and
+  needed features: FLAC, MP3, AAC and ALAC in MP4/M4A, Vorbis in Ogg, WAV/PCM, and ID3v2 so
+  that a tag with a large cover in front of the audio is skipped rather than searched. Opus (and
   anything else without a decoder) gets no waveform and the page keeps the plain bar. The
   file is opened read-only. A decode stops at 2 hours of audio at 48 kHz (decode bombs) or 60 s
   of wall time, and gives up after 200 undecodable packets in a row.
@@ -932,7 +1038,7 @@ the TLS configuration and `User-Agent` of `net::Fetcher`, which accepts only a `
 | Library index | Built from MPD's database; server memory is the source of truth | Instant search and browsing; start-up does not wait for a full MPD read. |
 | Browser copy of the index | Full compressed snapshot keyed by its hash, cached by the browser | A-Z browsing and artist/album search need no network. |
 | Wire format | JSON over WebSocket, types shared with the interface | Easy to debug. A binary format only if measurements call for it. |
-| Interface | Leptos CSR built with trunk, embedded | Small WASM; the same static-files-plus-WebSocket model as cuemix-web. |
+| Interface | Leptos CSR built with trunk (rarely used screens split off), embedded | Small WASM; the same static-files-plus-WebSocket model as cuemix-web. |
 | Release | One static x86_64 musl binary | No runtime dependencies on the target. |
 | Style | Dark only, system fonts, 44 px touch targets | Light, accessible, consistent with cuemix-web. |
 
@@ -957,13 +1063,33 @@ the TLS configuration and `User-Agent` of `net::Fetcher`, which accepts only a `
 
 The budgets are enforced in CI (`make budgets`): headless Chromium with a 4x CPU slowdown
 and a 20 Mbit/s, 20 ms network, on a generated library of 3,000 albums and 40,000 tracks.
-The WASM size budget is a measured baseline plus 15 percent (brotli). The design preview
-builds every screen into one bundle (about 337 KB), so `e2e/budgets.json` holds a
-temporary limit next to the 121.5 KB target: 683.5 KB since the seek bar and Tags & names
-landed (663.5 KB measured plus 3 percent; `e2e/budgets.json` keeps the history). It is temporary
-until the M3 lazy split: rarely used screens (the cover finder and the automations editor
-among them) move into lazy chunks, and the target comes back. Trunk cannot build those
-chunks yet, so the split needs its own build step (see `docs/spikes/m0.md`, section 3).
+The WASM size budget (`e2e/budgets.json`) counts the first-load module, brotli-compressed:
+299.2 KB (290.4 KB measured plus 3 percent). The 121.5 KB goal of M0 is not reachable by
+splitting screens: Leptos, the decoding of every server message, Music, Radios and the player
+are all needed first.
+
+### On-demand screens
+
+The interface is one WASM module plus chunks that are fetched the first time a screen opens
+(`crates/tonearm-ui/src/lazy.rs`): `covers` (the Covers page, artist pictures and the cover
+finder), `tidy` (Tags & names), `duplicates` (Music > Duplicates), `requests` (Music > Requests and its artist and label pages),
+`settings` (the Settings sub-pages) and `automations` (devices and the automations editor).
+Code that several chunks share goes into numbered `chunk-N` files. Everything else, including
+the player, queue and playlists, is in the first load.
+
+- **Adding a screen to a chunk:** add a `Screen` variant and render it in that chunk's
+  function. Nothing outside `lazy.rs` may name the component, or its code stays in the first
+  load.
+- **Build:** trunk cannot split, so its post-build hook `scripts/split-wasm.sh` replaces the
+  WASM and JS it produced: cargo's linked module goes through `wasm-split-cli` (pinned; the
+  `#[wasm_split]` macro is `wasm_split_helpers`), `wasm-bindgen` and `wasm-opt`. Every file of
+  one build carries the same hash in its name. It needs `-Clink-args=--emit-relocs` and
+  `strip = false`; `.cargo/config.toml` also sets Leptos's `erase_components`, which makes the
+  whole interface about a quarter smaller.
+- **Offline and updates:** the service worker precaches the chunks with the rest of the shell.
+  Without one (plain HTTP) a chunk is fetched when first needed. A chunk that cannot be
+  fetched, for instance on a page older than the server, shows a **Reload** button.
+- The content security policy is unchanged: chunks are same-origin files.
 
 ## Security model
 
@@ -1059,6 +1185,7 @@ State directory (`/var/lib/tonearm/`, mode 0700 under systemd):
 | `lidarr-requests.json` | Followed requests. |
 | `musicbrainz-cache.json`, `musicbrainz-related.json`, `listenbrainz-similar.json`, `lidarr-covers/` | Rebuildable caches of Requests and Discover. |
 | `tidy-journal/`, `tidy-lookups.json` | Tags & names: the undo log and cached lookups. |
+| `duplicates.json`, `duplicates-audio.json` | Duplicates: flagged and set-aside copies, groups that are not duplicates; the rebuildable audio keys. |
 | `automations.json` | Devices, rules, last runs. |
 | `update-cache.json`, `update-staged/`, `update-request`, `update-status.json` | The updater and its hand-off to the root helper. |
 
@@ -1077,6 +1204,7 @@ cannot write.
 | A page or route | `route.rs`, `app.rs`, `views/` | `shows_sample` in `app.rs` |
 | Album grouping or sorting | `library/model.rs` | `tests/library.rs` |
 | A cover source | `covers/sources.rs` | `covers/mod.rs`, `tests/covers.rs` |
+| How duplicates are grouped or kept | `duplicates/detect.rs`, `duplicates/rank.rs` | `tests/duplicates.rs`, [Duplicates](#duplicates) |
 | The naming convention of Tags & names | `tidy/naming.rs` | `e2e/tidy.spec.ts`, [The naming convention](#the-naming-convention) |
 | Where the server may connect | `radio/ssrf.rs`, `net/fetch.rs`, `net/http.rs` | [Security model](#security-model) |
 | The sandbox | `deploy/tonearm.service`, `deploy/tonearm-update.service` | `deploy/linux-setup.sh` |

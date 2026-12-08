@@ -11,6 +11,7 @@
     "waveform": "playwright test waveform.spec.ts",
     "requests": "playwright test requests.spec.ts",
     "tidy": "playwright test tidy.spec.ts",
+    "duplicates": "playwright test duplicates.spec.ts",
     "icons": "node scripts/gen-icons.mjs"
   },
   "devDependencies": {
