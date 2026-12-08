@@ -1078,27 +1078,36 @@ test.describe("library (fake MPD, scale library)", () => {
       await repeatVisit(browser, async (page) => {
         await libraryIn(page);
         await page.evaluate(() => { location.hash = "#/music"; });
-        await page.locator(".al a.row").first().waitFor();
+        // The whole list, not only the first rows: clearing it is part of the cost.
+        await page.locator(".al a.row").nth(999).waitFor({ state: "attached" });
         times.push(
           await page.evaluate(
             () =>
               new Promise<number>((resolve) => {
                 const input = document.querySelector('input[type="search"]') as HTMLInputElement;
-                const t0 = performance.now();
+                let t0 = 0;
                 new MutationObserver((_, mo) => {
                   if (document.querySelector("#h-sb")) {
                     mo.disconnect();
-                    requestAnimationFrame(() => resolve(performance.now() - t0));
+                    // A task queued from the frame callback runs after that frame's layout and
+                    // paint, so every run counts them.
+                    requestAnimationFrame(() => setTimeout(() => resolve(performance.now() - t0)));
                   }
                 }).observe(document.body, { childList: true, subtree: true });
-                input.value = "harbour";
-                input.dispatchEvent(new Event("input", { bubbles: true }));
+                // Type once the list itself has been drawn, so its first layout is not counted.
+                requestAnimationFrame(() =>
+                  setTimeout(() => {
+                    t0 = performance.now();
+                    input.value = "harbour";
+                    input.dispatchEvent(new Event("input", { bubbles: true }));
+                  }),
+                );
               }),
           ),
         );
       });
     }
-    console.log("search -> results (median):", median(times).toFixed(1), "ms");
+    console.log("search -> results (median):", median(times).toFixed(1), "ms", times.map(Math.round).join(" "));
     expect(median(times)).toBeLessThan(limit(budgets.tapToViewMs));
   });
 
