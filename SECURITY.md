@@ -76,5 +76,6 @@ asks the internet is set in Lidarr.
   protected environment that needs the maintainer's approval. The public key is
   `deploy/minisign.pub`; verify with `minisign -V -p deploy/minisign.pub -m <file>`.
 - Every workflow action is pinned to a commit SHA. CI runs `cargo audit`, `cargo deny`
-  (advisories, licences, sources), CodeQL, dependency review and gitleaks, weekly as well.
+  (advisories, licences, sources), CodeQL, dependency review and gitleaks, weekly as well
+  (CodeQL for Rust on `main` and weekly, not on pull requests).
 - `Cargo.lock` is committed and builds use `--locked`.
