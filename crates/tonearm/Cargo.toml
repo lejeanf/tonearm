@@ -54,7 +54,7 @@ minisign-verify = "0.2"
 flate2 = "1"
 # Album thumbnails, and the cover finder's candidates and uploads: decode JPEG, PNG and WebP,
 # re-encode as JPEG (pure Rust decoders, no rayon).
-image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp", "ico"] }
 # Automations: local time in the system time zone (/etc/localtime and /usr/share/zoneinfo).
 jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 # MPL-2.0: per-crate exception in deny.toml.

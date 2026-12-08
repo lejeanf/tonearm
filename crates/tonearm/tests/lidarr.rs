@@ -51,6 +51,8 @@ struct Mock {
     refuse_add: bool,
     /// The status answers with a web page instead of Lidarr's JSON.
     not_lidarr: bool,
+    /// A reverse proxy refuses everything with 403 (and says nothing of Lidarr).
+    forbidden: bool,
     artist_added: bool,
     artist_monitored: bool,
     new_items: String,
@@ -59,6 +61,8 @@ struct Mock {
     queue: Option<(f64, f64, &'static str, &'static str, &'static str)>,
     /// (method, path, body, X-Api-Key)
     log: Vec<(String, String, String, String)>,
+    /// How long searches and lookups take (Lidarr asking its metadata server).
+    slow: Duration,
 }
 
 impl Mock {
@@ -302,20 +306,35 @@ async fn serve_mock(mock: Arc<Mutex<Mock>>) -> SocketAddr {
                     first.next().unwrap_or_default().to_owned(),
                 );
                 let key = header("x-api-key").unwrap_or_default();
-                let (status, out) = {
+                let (status, out, delay) = {
                     let mut m = mock.lock().unwrap();
+                    let path = target.split('?').next().unwrap_or_default();
+                    let delay = if path == "/api/v1/search" || path.ends_with("/lookup") {
+                        m.slow
+                    } else {
+                        Duration::ZERO
+                    };
                     m.log
                         .push((method.clone(), target.clone(), body.clone(), key.clone()));
-                    if key != KEY {
+                    let (status, out) = if m.forbidden {
+                        (403, "Forbidden".to_owned())
+                    } else if key != KEY {
                         (401, json!({"message": "Unauthorized"}).to_string())
                     } else {
                         m.handle(&method, &target, &body)
-                    }
+                    };
+                    (status, out, delay)
                 };
+                tokio::time::sleep(delay).await;
                 let location = if status == 302 {
                     "Location: http://198.51.100.9/elsewhere\r\n"
                 } else {
                     ""
+                };
+                let location = if status == 401 {
+                    "Server: Kestrel\r\n".to_owned()
+                } else {
+                    location.to_owned()
                 };
                 let resp = format!(
                     "HTTP/1.1 {status} X\r\n{location}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}",
@@ -350,6 +369,14 @@ static RIGS: AtomicU32 = AtomicU32::new(0);
 async fn rig(
     admin: Option<tonearm::web::admin::AdminToken>,
 ) -> Result<Rig, Box<dyn std::error::Error>> {
+    rig_tuned(admin, |_| {}).await
+}
+
+/// Like [`rig`], then `tune` may change the web config.
+async fn rig_tuned(
+    admin: Option<tonearm::web::admin::AdminToken>,
+    tune: impl FnOnce(&mut tonearm::web::server::WebConfig) + Send + 'static,
+) -> Result<Rig, Box<dyn std::error::Error>> {
     let dir = std::env::temp_dir().join(format!(
         "tonearm-lidarr-{}-{}",
         std::process::id(),
@@ -372,6 +399,7 @@ async fn rig(
         client,
         state_dir: Some(state.clone()),
         music_root: None,
+        photos: None,
     });
     let (secrets, _) = tonearm::secrets::Secrets::load(&state, None)?;
     let secrets = Arc::new(Mutex::new(secrets));
@@ -383,6 +411,7 @@ async fn rig(
         cfg.secrets = Some(secrets);
         cfg.lidarr_poll = Some(Duration::from_millis(60));
         cfg.request_timeout = Duration::from_secs(20);
+        tune(cfg);
     })
     .await?;
     Ok(Rig {
@@ -786,16 +815,14 @@ async fn options_search_request_download_import_and_rescan() -> TestResult {
     // An imported album shows as in the library in the search.
     let (_, found) = r.get("/api/lidarr/search?q=first").await?;
     assert_eq!(found["albums"][0]["presence"], "in_library");
-    // And a request for it is refused.
-    assert_eq!(
-        r.post(
+    // And a request for it succeeds without asking for anything.
+    let (status, said) = r
+        .post(
             "/api/lidarr/request",
-            json!({"kind": "album", "artist": ARTIST, "album": ALBUM1})
+            json!({"kind": "album", "artist": ARTIST, "album": ALBUM1}),
         )
-        .await?
-        .0,
-        422
-    );
+        .await?;
+    assert_eq!((status, said["requested"].clone()), (202, json!(0)));
 
     // Dismissing stops following it.
     assert_eq!(
@@ -804,7 +831,10 @@ async fn options_search_request_download_import_and_rescan() -> TestResult {
             .0,
         204
     );
-    wait_state(&mut ws, "dismissed", |s| item(s, ALBUM1).is_none()).await?;
+    wait_state(&mut ws, "dismissed", |s| {
+        item(s, ALBUM1).is_some_and(|i| i["removed_ms"].is_number())
+    })
+    .await?;
     assert_eq!(
         r.post("/api/lidarr/dismiss", json!({"id": ALBUM1}))
             .await?
@@ -1026,6 +1056,20 @@ async fn an_unreachable_lidarr_is_told_apart_from_a_wrong_key_and_a_wrong_servic
     r.mock.lock().unwrap().not_lidarr = true;
     let (_, test) = r.post("/api/lidarr/test", json!(null)).await?;
     assert_eq!(test["problem"]["reason"], "not_lidarr", "{test}");
+
+    // Lidarr's own 401 is a wrong key; a proxy's 403 is a refusal of this server.
+    r.mock.lock().unwrap().not_lidarr = false;
+    assert_eq!(
+        r.post("/api/lidarr/key", json!({"key": "wrong"})).await?.0,
+        204
+    );
+    let (_, test) = r.post("/api/lidarr/test", json!(null)).await?;
+    assert_eq!(test["problem"]["reason"], "unauthorized", "{test}");
+    assert_eq!(r.post("/api/lidarr/key", json!({"key": KEY})).await?.0, 204);
+    r.mock.lock().unwrap().forbidden = true;
+    let (_, test) = r.post("/api/lidarr/test", json!(null)).await?;
+    assert_eq!(test["problem"]["reason"], "refused", "{test}");
+    assert_eq!(test["problem"]["status"], 403, "{test}");
     Ok(())
 }
 
@@ -1085,5 +1129,34 @@ async fn a_refused_add_ends_the_request_naming_the_metadata_profile() -> TestRes
     let note = item(&st, ALBUM2).unwrap()["note"].as_str().unwrap_or("");
     assert!(note.contains("metadata profile Standard"), "{note}");
     assert!(r.calls("PUT", "/api/v1/album/monitor").is_empty());
+    Ok(())
+}
+
+/// A cold Lidarr search can take half a minute (Lidarr asks its metadata server): it must
+/// outlast the general request time limit and still answer, as must an artist lookup.
+#[tokio::test]
+async fn a_slow_lidarr_search_outlasts_the_general_request_time_limit() -> TestResult {
+    let r = rig_tuned(None, |cfg| {
+        cfg.request_timeout = Duration::from_millis(300);
+        cfg.lidarr_request_timeout = Duration::from_millis(2500);
+    })
+    .await?;
+    let mut ws = connect(&r.web).await?;
+    r.configure(&mut ws).await?;
+    r.mock.lock().unwrap().slow = Duration::from_millis(1000);
+
+    let t0 = Instant::now();
+    let (status, found) = r.get("/api/lidarr/search?q=first%20light").await?;
+    assert_eq!(status, 200, "{found}");
+    assert!(t0.elapsed() >= Duration::from_millis(1000));
+    assert_eq!(found["albums"][0]["id"], ALBUM1);
+
+    let (status, artist) = r.get(&format!("/api/lidarr/artist/{ARTIST}")).await?;
+    assert_eq!(status, 200, "{artist}");
+
+    // Beyond the Lidarr time limit the answer is still 408, never a hung request.
+    r.mock.lock().unwrap().slow = Duration::from_millis(2900);
+    let (status, _) = r.get("/api/lidarr/search?q=second").await?;
+    assert_eq!(status, 408);
     Ok(())
 }

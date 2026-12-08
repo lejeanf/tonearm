@@ -28,6 +28,74 @@ means nothing has been released yet.
   results, in the same yellow with a ▶ as the playing track.
 - New dependency: `symphonia` (pure-Rust audio decoding, MPL-2.0, allowed per crate in
   `deny.toml`).
+- **Requests, Discover**: above *In progress*, **New from your artists** (recent and coming
+  releases by artists in both your library and Lidarr, with **Request**), **Add the others to
+  Lidarr...** (adds your library's other artists to Lidarr unmonitored, after a confirmation;
+  also in Settings, Requests), and **You might like**: artists linked to yours on
+  MusicBrainz (shared band members, side projects, collaborations) and similar ones from
+  ListenBrainz, each with its reason ("Shares a member with Can (Holger Czukay)") and a
+  **Request** button. Both sources are on by default and can be switched off in Settings,
+  Requests; each sends only the MusicBrainz ids of your artists. Album covers from Lidarr
+  show as small pictures where one exists, through a server proxy limited to a few image
+  hosts.
+- **Requests search, projects and labels**: under the first artists found, their aliases,
+  bands and duos from MusicBrainz, each with **Request**; a **Labels** section when a label's
+  name matches the search (spaces and case aside: *otherpeople* finds *Other People*), and a
+  label page listing the artists of its releases with **Request**. `[library]
+  musicbrainz_url` points Requests at a MusicBrainz mirror.
+- **You might like** also suggests label-mates (other artists of the labels your artists
+  release on most: "On Other People with Nicolas Jaar") and ranks across all of it at once:
+  an artist reached from several of yours, or in several ways (shared musicians, a label, a
+  similar sound), comes first and says each. Collaborations of more than 25 artists are left
+  out. Label searches are kept for an hour and, when MusicBrainz is busy, the last answer is
+  used; otherwise the page says *Labels unavailable right now, try again*.
+- The installer can stream instead of playing on a sound card: `MPD_HTTPD_PORT` in
+  `deploy/proxmox.env` makes MPD send what it plays as MP3 320k over HTTP. Also new:
+  `MUSIC_READONLY` (a read-only music share), `HWADDR` and `TAGS`, and `--env FILE`.
+- Artist pictures: every artist gets a round picture on the artist list and a large one on
+  the artist page. A photo is looked up in the background, on the server only (Lidarr's
+  picture first when Lidarr holds the artist, then Deezer, found by MusicBrainz id when the
+  tags have one or by exact name, namesakes told apart by their albums; fanart.tv too when a
+  key is set), re-encoded and cached with the album thumbnails (misses retried after 30
+  days). Otherwise the artist's newest album cover is used. Namesakes Tonearm cannot tell
+  apart are shown side by side under Covers › Artists for you to choose.
+  "Use album cover instead" and "Find photo again" fix a wrong photo. Settings > Cover sources
+  has "Artist photos from the internet", on by default; off sends no artist names anywhere
+  (**Turn on artist photos** under Covers › Artists switches it back on).
+- Covers › Albums is a compact list instead of a grid: **Ready to fix** shows the cover found
+  for each album with its size and source, with **Fix** per row and **Fix all**; **Needs you**
+  holds the albums with several different covers (choose side by side) or none found. The
+  same artwork found at two sources is offered once. A read-only music folder is reported
+  as such, once, instead of a failure per album.
+- The library index keeps MusicBrainz artist ids (the saved index is rebuilt once after the
+  update).
+
+### Fixed
+- A **Requests** search for something Lidarr had not looked up before (which can take half a
+  minute) no longer fails with "request timed out": Lidarr's routes now wait up to 100 s, the
+  page says *Still searching: Lidarr is asking MusicBrainz...* after a few seconds, and a
+  search that really times out says so in plain words and suggests trying again.
+- A reverse proxy in front of Lidarr that answers 403 (HAProxy not letting Tonearm in) is now
+  reported as "Address refused this server" with advice to use Lidarr's own address, instead
+  of "Wrong API key". Only Lidarr's 401 means a wrong key.
+- Settings pages: the Updates version list, section headings, footnotes, the activity log and the back link line up with the text in the cards.
+- Station logos that are a site icon now show: a logo address that redirects (such as
+  `http://` to `https://`, up to 3 times, each address checked again) is followed, and an
+  ICO file (`favicon.ico`) is turned into a PNG on the server. When the logo address gives
+  nothing usable, or only a tiny icon, the icon the station's homepage lists
+  (`apple-touch-icon`, `icon`, `og:image`) is used. Before, such stations showed only their
+  initials on a fresh install.
+- The full player and the queue's Now playing showed the album's initials instead of its
+  cover (the bottom bar already showed it).
+
+### Changed
+- Buttons that are links (such as **Open in Lidarr**) are no longer underlined.
+- **Requests**, redesigned: results are grouped (Artists, Albums, Singles & EPs) and capped
+  with **Show all**, artist rows open the artist page, no letter tiles, plain stage words
+  (*Looking for a source*, *Downloading · 40 %*, *Waiting for Lidarr to import*), a clear
+  headline with **Details**, **Open in Lidarr** and **Remove from list** on requests that need
+  attention, a **Recently requested** history kept for 30 days, and the **Request albums** bar
+  no longer covers the last rows.
 
 ## [0.1.5] - 2026-12-07
 

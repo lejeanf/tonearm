@@ -3,9 +3,10 @@
 Every working copy runs its own throwaway Tonearm: a server, a private MPD and a small sample
 library, all under your home directory. Nothing is shared, so several branches, worktrees or
 Claude sessions can run side by side without overwriting each other's binary. Test here first.
-The Proxmox test container ([DEPLOYMENT.md](DEPLOYMENT.md)) is for what only real hardware or
-the real installation can show: the sound card, the real music share, the Shelly plug, the
-installer, and release candidates.
+The [beta container](#beta-environment) is where a branch meets the real library on the
+real network before it is merged. Production ([DEPLOYMENT.md](DEPLOYMENT.md)) is for what only
+real hardware or the real installation can show: the sound card, the Shelly plug, the
+installer, and releases.
 
 ## Requirements
 
@@ -41,7 +42,7 @@ and leaves MPD running.
 | `--cuemix URL` | Room address, for example `http://192.0.2.20:8080`. Remembered for the instance. |
 | `--httpd` | MPD plays to an HTTP stream (FLAC) at port + 1000 instead of the silent output, so you can listen. |
 | `--host ADDR` | Bind address, default `127.0.0.1`. |
-| `--online-covers` | With `--music`: let the cover finder ask the online sources (off by default). |
+| `--online-covers` | With `--music`: let the cover finder and the artist photos ask the online sources (off by default). |
 
 Instance data lives in `${XDG_STATE_HOME:-~/.local/state}/tonearm-dev/<name>/`: `mpd.conf`,
 the MPD database, `state/` (the server's state dir), `tonearm.log`, `mpd.log`, pid files and
@@ -62,8 +63,9 @@ non-Latin and accented names. Delete `music/.generated` to regenerate.
 scripts/dev-instance.sh up --music /path/to/music
 ```
 
-MPD indexes that folder, which it only reads. The instance turns the online cover lookups off;
-`--online-covers` turns them on, to test the cover finder against the real sources. Tonearm
+MPD indexes that folder, which it only reads. The instance turns the online cover lookups and
+artist photos off (`[library] cover_sources`); `--online-covers` turns them on, to test them
+against the real sources. Tonearm
 can still write `cover.jpg` into an album folder when you upload or pick a cover in the
 interface, so use a copy of the library when you test that. A large library takes MPD a
 while to index; the server answers before it is done.
@@ -82,6 +84,111 @@ It asks MusicBrainz, Deezer and iTunes at the finder's pace (about 5 seconds an 
 fetches each source's best picture to check its size. `--every K` takes one album in K,
 `--limit N` stops after N. The summary (the share each source finds, and the finder's first
 pick) goes to stderr; the CSV has one line per album.
+
+## Beta environment
+
+A second Tonearm container next to production, where any branch or pull request can be tried
+on the real library, from any device at home, without touching production. It is not a
+release channel: betas are unsigned local builds, pushed over SSH, and production stays on
+signed releases.
+
+| | Production | Beta |
+| --- | --- | --- |
+| Binary | signed releases, through the updater | any branch, PR or commit, through `scripts/beta-deploy.sh` (updater off) |
+| Sound | the sound card | MPD streams MP3 320k over HTTP: `http://<beta>:8000/` (a browser, a phone, VLC). MPD opens the port on the first play after it starts, then keeps it open |
+| Music share | read-write | **read-only** (`ro=1`): covers and downloads cannot be written |
+| State | its own | its own; optionally copied once from production (never `secrets.json`) |
+| SSH | none needed | root, **one key only**, no password |
+
+### Create it (once, on the Proxmox host)
+
+`deploy/beta-ct.sh` drives `deploy/proxmox-setup.sh` with its own settings and installs the
+latest release, then adds the beta-only parts. Run `--dry-run` first:
+
+```sh
+deploy/beta-ct.sh --ctid 901 --ip 192.0.2.14/24 --gateway 192.0.2.1   --hwaddr BC:24:11:00:00:01 --pubkey 'ssh-ed25519 AAAA... deploy@laptop'   --music /srv/media/music --music-uid 1000 --music-gid 1000   --hosts tonearm-beta.example.lan --proxy 192.0.2.1   --copy-from 900 --prod-ctid 900 --dry-run
+```
+
+`--copy-from` copies production's state once, at creation: everything in `/var/lib/tonearm`
+and `/var/lib/mpd`, that is Tonearm's settings (with the cuemix-web and Lidarr addresses, so
+the beta's room card and requests reach the real services), radios, playlists, play counts
+and ratings, the library database and the caches (station logos, cover thumbnails). It never
+copies `secrets.json` (API keys) or the updater's files.
+
+Production keeps filling its caches after that copy, so a favourite whose logo production
+fetched later shows only its initials on the beta. To catch up without touching the beta's
+own settings, radios and playlists, add the cache files the beta lacks (`radio-logos`,
+`thumbs`, `lidarr-covers`, `waveform`; services keep running, safe to repeat):
+
+```bash
+deploy/beta-ct.sh --ctid 901 --copy-from 900 --copy-caches --prod-ctid 900
+``` `--prod-ctid`
+(or `PROD_CTID`) names production so the script refuses to act on it, a second guard next to
+the `tonearm-beta` tag. `--help` lists every option. A second run with the same arguments changes only what differs
+and keeps the deployed binary; `--copy-state` copies production's state again,
+`--destroy` deletes the container and `--reset` recreates it. Both refuse any container that
+is not tagged `tonearm-beta`. Settings written to `/etc/tonearm/config.toml` at creation
+(`--hosts`, `--proxy`) are not rewritten by a later run.
+
+The key is for deploying only: a dedicated key with no passphrase, generated on the build
+machine (`ssh-keygen -t ed25519 -N '' -f ~/.ssh/tonearm_beta_ed25519`), and a host entry
+that uses it:
+
+```text
+Host tonearm-beta
+  HostName 192.0.2.14
+  User root
+  IdentityFile ~/.ssh/tonearm_beta_ed25519
+  IdentitiesOnly yes
+```
+
+### Deploy to it
+
+```sh
+scripts/beta-deploy.sh                 # main, from GitHub
+scripts/beta-deploy.sh feat/playlists  # a branch of this checkout, as it is here
+scripts/beta-deploy.sh 42              # pull request #42
+scripts/beta-deploy.sh feat/a 42 feat/b   # several at once, merged onto main in this order
+scripts/beta-deploy.sh --status        # what runs there now
+scripts/beta-deploy.sh --rollback      # the build before the last deploy
+scripts/beta-deploy.sh --build-only 42 # build only, deploy nothing
+```
+
+A pull request's code, its build scripts included, runs on this machine during the build
+and as root on the beta: deploy only pull requests you trust.
+
+Every ref is merged onto the latest `main` in a throwaway worktree, in the order given, so
+several features can be reviewed together before they become one release PR. When two refs
+conflict it stops before building, names the ref and the files, and the beta keeps what it
+runs. `CHANGELOG.md` and `crates/tonearm-ui/style/app.css`, where every branch appends,
+are merged by union (both sides' lines kept), set in the mirror's `info/attributes` only.
+The merge commits stay in the local mirror and are never pushed.
+
+The beta always shows what it runs. The server is compiled with `TONEARM_BETA_BUILD` (for
+example `main@7c5d545 + feat/a@1a2b3c4 + PR#42@5d6e7f8`), which it sends to the interface: a
+**Beta** pill in the header (its tooltip lists the refs; it opens Settings) and a "Beta build"
+row under Settings > Server. `/var/lib/tonearm/beta-build.txt` on the beta has the same, with
+the full commit ids and the build time. Releases never set it, so they show neither.
+Pages already open on the beta reload by themselves after a deploy that changed the
+interface, as after an update (see ARCHITECTURE.md, "Performance rules").
+
+It builds the result the way a release is built (`trunk build --release`, then the static
+`x86_64-unknown-linux-musl` server with the interface embedded) in a temporary worktree of a
+mirror under `~/.cache/tonearm-beta`, with one cargo target directory for every build. The
+built interface is kept for the five latest versions of its sources (`crates/tonearm-ui`,
+`crates/tonearm-proto`, `Cargo.toml`, `Cargo.lock`), so a server-only change skips trunk.
+With a warm cache a build takes about 1.5 min, or 2.5 min when the interface changed: the
+release profile (LTO, one codegen unit) is most of it. The first build takes about 4 min. It then
+copies the binary to the beta, keeps the running one as `tonearm.prev`, restarts the service
+and checks `/api/health`. If the new build does not answer within 30 s, the previous one is
+put back. At the end it prints the version, the commit and the URL. It refuses a machine
+without `/etc/tonearm/beta`, so it cannot reach production by mistake. Only the binary
+changes: a branch that changes the installer (`deploy/`) needs `beta-ct.sh` run again from
+that branch.
+
+Settings go in `~/.config/tonearm-beta.env`: `BETA_SSH` (default `tonearm-beta`, the host
+entry above), `BETA_URL` (the address printed at the end), `BETA_REPO` (default
+`lejeanf/tonearm`).
 
 ## Tests
 

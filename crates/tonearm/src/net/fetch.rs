@@ -46,6 +46,8 @@ pub enum Kind {
     Jpeg,
     Webp,
     Gif,
+    /// A Windows icon (`favicon.ico`). Never served as it is: the logo proxy turns it into a PNG.
+    Ico,
 }
 
 impl Kind {
@@ -55,6 +57,7 @@ impl Kind {
             Self::Jpeg => "image/jpeg",
             Self::Webp => "image/webp",
             Self::Gif => "image/gif",
+            Self::Ico => "image/x-icon",
         }
     }
 
@@ -68,6 +71,8 @@ impl Kind {
             Some(Self::Gif)
         } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
             Some(Self::Webp)
+        } else if bytes.len() >= 6 && bytes[..4] == [0, 0, 1, 0] && bytes[4..6] != [0, 0] {
+            Some(Self::Ico)
         } else {
             None
         }
@@ -76,7 +81,10 @@ impl Kind {
     /// The format a `Content-Type` value names, when it is one of these.
     pub fn from_header(value: &str) -> Option<Self> {
         let essence = value.split(';').next().unwrap_or_default().trim();
-        [Self::Png, Self::Jpeg, Self::Webp, Self::Gif]
+        if essence.eq_ignore_ascii_case("image/vnd.microsoft.icon") {
+            return Some(Self::Ico);
+        }
+        [Self::Png, Self::Jpeg, Self::Webp, Self::Gif, Self::Ico]
             .into_iter()
             .find(|k| essence.eq_ignore_ascii_case(k.content_type()))
     }
@@ -171,6 +179,15 @@ pub struct Fetcher {
     connect_to: Option<SocketAddr>,
     /// Host name -> the earliest time the next request may start.
     next_slot: Mutex<HashMap<String, Instant>>,
+    /// `Some`: only these host names (and their sub-domains) are contacted, on every hop,
+    /// and only over `https` (unless `connect_to` is set, in tests).
+    hosts: Option<&'static [&'static str]>,
+}
+
+impl std::fmt::Debug for Fetcher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Fetcher").finish_non_exhaustive()
+    }
 }
 
 impl Fetcher {
@@ -178,7 +195,41 @@ impl Fetcher {
         Arc::new(Self {
             connect_to,
             next_slot: Mutex::new(HashMap::new()),
+            hosts: None,
         })
+    }
+
+    /// A fetcher that contacts only `hosts` (and their sub-domains), over `https`, on the
+    /// first request and on every redirect.
+    pub fn restricted(connect_to: Option<SocketAddr>, hosts: &'static [&'static str]) -> Arc<Self> {
+        Arc::new(Self {
+            connect_to,
+            next_slot: Mutex::new(HashMap::new()),
+            hosts: Some(hosts),
+        })
+    }
+
+    /// Whether a restricted fetcher would contact `url` (its text only).
+    pub fn allows(&self, url: &str) -> bool {
+        ssrf::parse_url(url, true).is_ok_and(|p| self.host_allowed(&p).is_ok())
+    }
+
+    fn host_allowed(&self, parsed: &ssrf::ParsedUrl) -> Result<(), String> {
+        let Some(hosts) = self.hosts else {
+            return Ok(());
+        };
+        if !parsed.https && self.connect_to.is_none() {
+            return Err("only https addresses are fetched here".into());
+        }
+        let host = parsed.host.trim_end_matches('.');
+        let ok = hosts
+            .iter()
+            .any(|h| host == *h || host.strip_suffix(h).is_some_and(|p| p.ends_with('.')));
+        if ok {
+            Ok(())
+        } else {
+            Err("that host is not on the list of hosts fetched from".into())
+        }
     }
 
     /// Fetches `req.url`, following at most `req.redirects` redirects. The `Err` text says
@@ -189,6 +240,7 @@ impl Fetcher {
         let redirects = if req.trusted { 0 } else { req.redirects };
         loop {
             let parsed = ssrf::parse_url(&url, !req.trusted)?;
+            self.host_allowed(&parsed)?;
             if let Some(gap) = req.pace {
                 self.pace(&parsed.host, gap).await;
             }
@@ -206,7 +258,14 @@ impl Fetcher {
                         });
                     }
                     hops += 1;
-                    let next = join_url(&url, &location)?;
+                    let mut next = join_url(&url, &location)?;
+                    if self.hosts.is_some()
+                        && self.connect_to.is_none()
+                        && next.len() > 7
+                        && next[..7].eq_ignore_ascii_case("http://")
+                    {
+                        next = format!("https://{}", &next[7..]);
+                    }
                     if parsed.https && !next.to_ascii_lowercase().starts_with("https://") {
                         return Err("a redirect from https to http was refused".into());
                     }
@@ -328,7 +387,7 @@ pub fn path_and_query(url: &str) -> String {
 }
 
 /// `scheme://authority` of an absolute address.
-fn origin(url: &str) -> &str {
+pub fn origin(url: &str) -> &str {
     let after_scheme = url.find("://").map_or(0, |i| i + 3);
     let end = url[after_scheme..]
         .find(['/', '?', '#'])
@@ -454,6 +513,15 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     Ok(Raw { head, body })
 }
 
+const ANSWERED: &str = "the server answered ";
+
+/// The HTTP status of an error [`Fetcher::get`] returned for an answer other than 200; `None`
+/// for any other failure (no connection, too big, wrong type, ...).
+pub fn status_in(error: &str) -> Option<u16> {
+    let line = error.strip_prefix(ANSWERED)?.strip_prefix('"')?;
+    Some(status_of(line)).filter(|&s| s != 0)
+}
+
 fn status_of(head: &str) -> u16 {
     head.lines()
         .next()
@@ -505,7 +573,7 @@ fn judge(url: &str, raw: Raw, req: &Request<'_>) -> Result<Hop, String> {
     }
     if status != 200 {
         let line = raw.head.lines().next().unwrap_or_default();
-        return Err(format!("the server answered \"{}\"", clip(line, 80)));
+        return Err(format!("{ANSWERED}\"{}\"", clip(line, 80)));
     }
     if raw.body.len() > req.max_bytes && !req.truncate {
         return Err("the answer is too big".into());
@@ -548,6 +616,14 @@ pub fn encode(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_status_is_read_back_from_a_refusal_only() {
+        let refused = format!("{}\"HTTP/1.1 404 Not Found\"", super::ANSWERED);
+        assert_eq!(super::status_in(&refused), Some(404));
+        assert_eq!(super::status_in("could not connect: 404 Road"), None);
+        assert_eq!(super::status_in("the answer is too big"), None);
+    }
+
     use super::*;
 
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
@@ -570,12 +646,13 @@ mod tests {
     }
 
     #[test]
-    fn the_four_formats_are_told_apart_by_their_first_bytes() {
+    fn the_formats_are_told_apart_by_their_first_bytes() {
         assert_eq!(Kind::sniff(PNG), Some(Kind::Png));
         assert_eq!(Kind::sniff(&[0xff, 0xd8, 0xff, 0xe0, 0]), Some(Kind::Jpeg));
         assert_eq!(Kind::sniff(b"GIF89a\x01\0"), Some(Kind::Gif));
         assert_eq!(Kind::sniff(b"GIF87a\x01\0"), Some(Kind::Gif));
         assert_eq!(Kind::sniff(b"RIFF\x10\0\0\0WEBPVP8 "), Some(Kind::Webp));
+        assert_eq!(Kind::sniff(b"\0\0\x01\0\x01\0\x10\x10"), Some(Kind::Ico));
     }
 
     #[test]
@@ -590,6 +667,8 @@ mod tests {
             b"\x89PNG",
             b"GIF90a",
             b"%PDF-1.7",
+            b"\0\0\x01\0\0\0",
+            b"\0\0\x02\0\x01\0",
         ] {
             assert_eq!(Kind::sniff(bad), None, "{bad:?}");
         }
@@ -601,6 +680,11 @@ mod tests {
         assert_eq!(
             Kind::from_header("IMAGE/PNG; charset=binary"),
             Some(Kind::Png)
+        );
+        assert_eq!(Kind::from_header("image/x-icon"), Some(Kind::Ico));
+        assert_eq!(
+            Kind::from_header("image/vnd.microsoft.icon"),
+            Some(Kind::Ico)
         );
         assert_eq!(Kind::from_header("image/svg+xml"), None);
         assert_eq!(Kind::from_header("text/html"), None);

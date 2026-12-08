@@ -36,8 +36,10 @@ second removes the station, so a slip does not delete it). The search box filter
 stations instead.
 
 Each station shows its logo when it has one. Tonearm fetches the logo itself, once, and
-serves it from its own state directory, so your browser never contacts the logo's host; if
-the logo cannot be fetched you see the station's initials instead. While a favourite plays,
+serves it from its own state directory, so your browser never contacts the logo's host. A
+site icon (`favicon.ico`) works too, and when the logo address gives nothing usable or only a
+tiny icon, Tonearm uses the icon the station's homepage lists. If none of that works you see
+the station's initials instead. While a favourite plays,
 the now-playing bar and the full player show the station's name, with the track the station
 announces (when it announces one) or its genre and country underneath.
 
@@ -111,6 +113,19 @@ that track.
 An **artist** page lists the albums, oldest first. **Play all** plays every album in order,
 **Shuffle** mixes all their tracks.
 
+Every artist has a round picture, as in Apple Music: a photo when Tonearm finds a confident
+one, otherwise the cover of the artist's newest album that has one, otherwise initials. Photos
+are looked up in the background after the library is read (it can take a while for a big
+library). Lidarr's picture comes first when Lidarr is set up and holds the artist; then
+Deezer, and fanart.tv if you set a key for covers. A name that several artists share is only
+accepted when the artist's albums match yours; otherwise the namesakes wait for you under
+**Covers › Artists › Needs you**, side by side, and you choose. Wrong photo? On the artist
+page, **Use album cover instead** replaces it for good; with no photo shown, **Find photo
+again** looks once more. Looking for photos is on by default; to keep artist names to
+yourself, switch off **Settings › Advanced › Cover sources › Artist photos from the
+internet**. Then Tonearm sends no artist names anywhere and artists show album covers;
+**Turn on artist photos** under **Covers › Artists** switches it back on.
+
 ![An album](images/music-album.png)
 
 An **album** page shows the cover, the year, the audio format, the length and the tracks,
@@ -123,10 +138,28 @@ cover (always shown on a phone, on hover with a mouse) opens the cover finder fo
 
 ### Covers
 
-The **Covers** page (Music › the "missing covers" line, or `#/music/covers`) lists the
-albums of your music folder that need attention: **Missing** (no picture at all), **Low-res**
-(the best picture is under 500 px), **Wanted** and **No cover exists**. Tap an album to open
-the **cover finder**.
+The **Covers** page (Music › the "missing covers" line, or `#/music/covers`) has two tabs.
+
+**Albums** lists only the albums that need attention, one compact row each, never a grid of
+empty squares. The heading counts the albums without a cover (those on the Wanted list
+included, in brackets) and the low-res ones, for example "956 without a cover (452 wanted) ·
+331 low-res". Tap **Find covers** to look for every missing album (tick **Also replace
+low-res covers** for the albums whose best picture is under 500 px); nothing is looked for
+until you do, and nothing is written until you tap **Fix**. Then:
+
+- **Ready to fix**: one suitable cover was found. The row shows it with its size and source;
+  **Fix** writes it, **Fix all N** writes every one, and **⋯** opens the cover finder instead.
+- **Needs you**: covers that look different were found (up to four, best first: tap
+  **Choose** and pick one side by side, or **None of these** for the finder), or nothing was
+  found (**Search** opens the finder; Tonearm also looks again every week).
+- **Not looked for yet** and **No cover exists** are folded at the bottom. **Remove mark**
+  puts an album back.
+
+The same picture found at two sources counts once; only the larger copy is offered.
+
+**Artists** lists the artists that have no photo: namesakes Tonearm could not tell apart
+under **Needs you** (tap **Choose**, or keep an album cover), and the others with **Look
+again**.
 
 ![The cover finder](images/cover-finder.png)
 
@@ -149,17 +182,16 @@ Pick one with a tap or the arrow keys and tap **Use this cover**.
     sleeve. Move the square with the sliders and zoom in; the server cuts exactly that
     square. A file that is not really a picture is refused, whatever its name.
   - **Add to Wanted**: Tonearm looks again every week; what it finds waits under
-    **Suggestions to review** on the Covers page.
+    **Ready to fix** or **Needs you** on the Covers page.
   - **No cover exists**: the album leaves the lists for good (**Remove the mark** undoes it).
 
-**All albums at once** searches every missing album (and, if you tick it, every low-res
-one), one after another, with a progress bar. Nothing is written until you approve: the
-suggestions are listed with their picture, and you can use them one by one, all at once, or
-only those that matched by MusicBrainz id. Albums with no result go on the Wanted list.
-Approved covers are written in the background ("Writing the approved covers: N left"); a
-cover that cannot be written is listed with the reason and its suggestion stays. On a large
-library the search takes hours (one request a second per source): the suggestions are kept
-across restarts and updates, so you can review them over several days.
+**Find covers** searches one album after another, with a progress bar and **Stop**. Covers
+are written in the background ("Writing the covers: N left"); a cover that cannot be written
+is listed with the reason and stays in its list. If the music folder is read-only for
+Tonearm (a read-only mount, or no permission), the first cover says so ("the music folder is
+read-only on this server") and the rest are not tried. On a large library the search takes hours
+(one request a second per source): what it found is kept across restarts and updates, so you
+can review it over several days.
 
 The finder searches with the album's names cleaned of what only a folder or a ripper adds
 ("CD1", "(Disc 2)", "[FLAC]", "(Deluxe Edition)", a year in brackets). An album without
@@ -195,17 +227,58 @@ the playlist are not added twice; the message tells you how many were skipped.
 
 **Requests** is for music you do not have yet. Until [Lidarr](https://lidarr.audio/) is
 connected it says so and links to **Settings, Requests (Lidarr)** (see below). Once it is,
-type an artist or an album in the search field and tap **Request** on an album: Lidarr looks
-for it and downloads it. Results say what Lidarr already has. The page lists what is **in
-progress** (requested, downloading with a progress bar, waiting for import) and what **needs
-attention**, such as a download Lidarr could not import, with **Search again** and
-**Clear**. Albums Lidarr has imported are listed under **Imported**: the library is rescanned
-by itself, and a few moments later they are in your music. Nothing is replaced or deleted
-from here.
+type an artist or an album in the search field. Results are grouped as **Artists**,
+**Albums** and **Singles & EPs**, six of each, with **Show all** for the rest. A search Lidarr
+has not made before can take up to half a minute, because Lidarr asks MusicBrainz; after a
+few seconds the page says *Still searching*, and the same search is quick the next time. Tap **Request**
+on an album: Lidarr looks for it and downloads it. An album already in your library says
+**In your library** instead of a button.
+
+Under the first three artists found, their other names and groups follow from MusicBrainz:
+an alias (*Alias*), the bands and duos they play in (*Band*, *Project*), each with
+**Request** (to choose its albums) or *In your library*. When a record label's name matches
+the search, a **Labels** section lists it (spaces and case do not matter: *otherpeople* finds
+*Other People*); when MusicBrainz cannot answer and the search was not made before, it says
+*Labels unavailable right now, try again*. Opening a label lists the artists of its releases, most releases first, each
+with **Request**: Lidarr adds artists, not labels, so a label is a way to find them.
+
+Before you search, the top of the page is **Discover**. **New from your artists** lists
+recent releases (the last 12 months) and coming ones by artists you have in your library and
+in Lidarr, that are not in your library yet and not requested: title, artist, date (*out 12
+March* for a release to come) and type, with a **Request** button; six are shown, **Show all**
+has the rest. Where Lidarr knows a cover, a small one shows; rows without one stay plain
+text. Under it, a card says *N of your M library artists are in Lidarr*. **Add the others to
+Lidarr...** asks first, in plain words: it adds those artists to Lidarr **unmonitored**, so
+nothing downloads, and they appear in Lidarr's artist list. It runs in the background and
+reports how many were added, were already there, or were **not matched** (Lidarr found no
+artist with exactly that name; the names are under **Details**). The same action is in
+Settings, Requests. **You might like** lists artists you don't have yet, each with why:
+*Shares a member with Can (Holger Czukay)*, *Member of Can*, *Collaboration with...*,
+*Offshoot of...* (from the band members, aliases, side projects and collaborations
+MusicBrainz knows for your artists), *On Other People with Nicolas Jaar* (another artist of a
+label your artist releases on most), or *Similar to Can, Neu!* (from ListenBrainz). An
+artist linked to several of yours, or found in several ways (a shared musician, a label, a
+similar sound), comes first and says each. Huge collaborations (more than 25 artists, such
+as a charity single) are left out: they say nothing about taste. **Request** opens the artist to choose albums. Suggestions
+start from your artists that Lidarr knows, and appear a few minutes after the first visit
+while they are looked up; they are refreshed once a day. Both sources are on by default and
+can be switched off in Settings, Requests: each sends only the MusicBrainz ids of your
+artists.
+
+The page lists what is **in progress**, in plain words: *Looking for a source* (with when
+Lidarr last searched, and *No source found yet* when it found nothing), *Downloading* with a
+percentage and a bar, *Waiting for Lidarr to import*, and how long ago you asked. What
+**needs attention** says why in one line (for example *Downloaded, but Lidarr couldn't import
+it*); Lidarr's own words are under **Details**. There you can **Open in Lidarr** (its queue,
+when its address is saved in Settings), **Search again**, or **Remove from list**. Albums
+Lidarr has imported are listed under **Imported**: the library is rescanned by itself, and a
+few moments later they are in your music. **Remove from list** only stops Tonearm following
+a request; it is kept for 30 days under **Recently requested** (in your library, or
+removed, and when). Nothing is replaced or deleted from here.
 
 ![Choosing albums to request](images/request-albums.png)
 
-For an artist, **Choose albums** lists its releases. Lidarr shows an artist's releases only
+For an artist, tap its row in the results to list its releases. Lidarr shows an artist's releases only
 once it knows the artist, so for a new one tap **Load releases** first: this adds the artist
 to Lidarr with nothing monitored, so nothing is downloaded yet. The quick buttons then select
 none, all studio albums, the latest album, or everything; or tick albums one by one, grouped
@@ -314,12 +387,19 @@ Security and About. A few worth knowing:
   again. **Test connection** shows Lidarr's version, or why it failed: "Tonearm can't reach
   Lidarr at <address>" when nothing answers there (a firewall rule may be blocking it, or the
   address or port is wrong; Lidarr's default port is 8686), "Lidarr is slow" (it answered
-  the connection but not the request in time; long searches can take a while), a refused key, an answer that is
-  not Lidarr's, or an address that redirects. The same wording appears wherever Requests
+  the connection but not the request in time; long searches can take a while), "Wrong API key" (Lidarr itself answered 401), "Address refused this server" (the
+  address answered 403: a reverse proxy in front of Lidarr, such as HAProxy, is not letting
+  Tonearm in, so use Lidarr's own address on your network, e.g. `http://192.0.2.20:8686`, or
+  allow Tonearm's address in the proxy), an answer that is not Lidarr's, or an address that
+  redirects. The same wording appears wherever Requests
   cannot reach Lidarr. Until an address is saved, a note says that nothing was saved from the
   earlier preview, so enter the address and key again. Then choose the **root folder**, **quality
   profile** and **metadata profile** new artists get; until you choose, the first of each in
-  Lidarr is used. The root folder you choose stands for Tonearm's music folder, even when
+  Lidarr is used. **Discover** has the switches **Suggest related artists (MusicBrainz)** and
+  **Suggest similar artists (ListenBrainz)** (both on by default; each sends the MusicBrainz
+  ids of your artists to that service and nothing else) and the **Add the others to
+  Lidarr...** action described under Requests. The root
+  folder you choose stands for Tonearm's music folder, even when
   the paths differ: a line under it reads, for example, "Lidarr's /music is Tonearm's
   /srv/music.", and what Lidarr imported under `/music` is looked for in the same place
   under `/srv/music`.

@@ -25,15 +25,18 @@ pub type Values = BTreeMap<String, String>;
 pub use tonearm_proto::validate::cuemix_url_syntax as validate_cuemix_url;
 
 /// Every key the server knows and its built-in default, so a snapshot always lists them all.
-const KNOWN: [(&str, &str); 8] = [
+const KNOWN: [(&str, &str); 11] = [
     (setting::LIDARR_URL, ""),
     (setting::LIDARR_ROOT_FOLDER, ""),
     (setting::LIDARR_QUALITY_PROFILE, ""),
     (setting::LIDARR_METADATA_PROFILE, ""),
+    (setting::DISCOVER_SIMILAR, "on"),
+    (setting::DISCOVER_RELATED, "on"),
     (setting::ROOM_CUEMIX_URL, ""),
     (setting::UPDATE_CHECK, "on"),
     (setting::UPDATE_INTERVAL_H, "24"),
     (setting::UPDATE_AUTO_INSTALL, "off"),
+    (setting::ARTIST_PHOTOS, "on"),
 ];
 
 fn with_known(mut defaults: Values) -> Values {
@@ -60,7 +63,11 @@ pub fn validate(key: &str, value: &str, allow_local: bool) -> Result<String, Str
         setting::ROOM_CUEMIX_URL => {
             tonearm_proto::validate::cuemix_url(value).map_err(str::to_owned)
         }
-        setting::UPDATE_CHECK | setting::UPDATE_AUTO_INSTALL => on_off(value),
+        setting::UPDATE_CHECK
+        | setting::UPDATE_AUTO_INSTALL
+        | setting::DISCOVER_SIMILAR
+        | setting::ARTIST_PHOTOS
+        | setting::DISCOVER_RELATED => on_off(value),
         setting::UPDATE_INTERVAL_H if setting::UPDATE_INTERVALS.contains(&value) => {
             Ok(value.to_owned())
         }
@@ -221,6 +228,16 @@ mod tests {
     }
 
     #[test]
+    fn both_suggestion_sources_are_on_by_default_and_can_be_switched_off() {
+        let s = Settings::in_memory(Values::new());
+        assert_eq!(s.get(setting::DISCOVER_SIMILAR), "on");
+        assert_eq!(s.get(setting::DISCOVER_RELATED), "on");
+        s.set(setting::DISCOVER_RELATED, "off").unwrap();
+        assert_eq!(s.get(setting::DISCOVER_RELATED), "off");
+        assert!(s.set(setting::DISCOVER_RELATED, "maybe").is_err());
+    }
+
+    #[test]
     fn a_saved_setting_is_persisted_privately_and_wins_over_the_default() {
         let d = dir("persist");
         let defaults = Values::from([(
@@ -298,6 +315,15 @@ mod tests {
         ] {
             assert!(s.set(k, bad).is_err(), "{k}={bad}");
         }
+    }
+
+    #[test]
+    fn artist_photos_are_on_by_default_and_take_on_or_off() {
+        let s = Settings::in_memory(Values::new());
+        assert_eq!(s.get(setting::ARTIST_PHOTOS), "on");
+        s.set(setting::ARTIST_PHOTOS, "off").unwrap();
+        assert_eq!(s.get(setting::ARTIST_PHOTOS), "off");
+        assert!(s.set(setting::ARTIST_PHOTOS, "no").is_err());
     }
 
     #[test]

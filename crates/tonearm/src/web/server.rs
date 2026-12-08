@@ -23,7 +23,9 @@
 //!   `Cross-Origin-Resource-Policy: same-origin` ([`security_headers`]).
 //! - a client gets [`HEADER_READ_TIMEOUT`] to send its request headers (slow-header attacks;
 //!   this also bounds an idle keep-alive connection) and [`REQUEST_TIMEOUT`] to deliver the
-//!   rest of a non-WebSocket request (slow-body attacks, answered 408), at most
+//!   rest of a non-WebSocket request (slow-body attacks, answered 408); `/api/lidarr/*` reads its
+//!   body within that time too, then gets [`LIDARR_REQUEST_TIMEOUT`] to answer, because
+//!   Lidarr's searches and lookups ask its metadata server (up to 45 s each). At most
 //!   [`MAX_CONNECTIONS`] HTTP connections are served at once, and WebSockets are capped at
 //!   [`MAX_WS_TOTAL`], [`MAX_WS_PER_IP`] per client address (503 beyond).
 
@@ -52,6 +54,9 @@ pub const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
 /// Time a request (body read and handler) may take once its headers are in; WebSocket upgrades
 /// are exempt (the upgraded socket is not a request).
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+/// Time a `/api/lidarr/*` request may take once its body is read: longer than two of the
+/// Lidarr client's long calls (45 s each: an artist and an album lookup in one request).
+pub const LIDARR_REQUEST_TIMEOUT: Duration = Duration::from_secs(100);
 /// HTTP connections served at once (WebSockets are counted separately once upgraded).
 pub const MAX_CONNECTIONS: usize = 256;
 /// Open WebSockets, in total and per client address.
@@ -68,6 +73,8 @@ pub struct WebConfig {
     pub trusted_proxies: Vec<Cidr>,
     /// See [`REQUEST_TIMEOUT`] (a field so tests can shorten it).
     pub request_timeout: Duration,
+    /// See [`LIDARR_REQUEST_TIMEOUT`] (a field so tests can shorten it).
+    pub lidarr_request_timeout: Duration,
     /// Extra origins (`scheme://host[:port]`) allowed to open `/ws`.
     pub allowed_origins: Vec<String>,
     /// Extra host names the interface is reached by, on top of IP literals, `localhost`,
@@ -112,11 +119,22 @@ pub struct WebConfig {
     /// connects to (like [`Self::logo_connect_to`]).
     #[doc(hidden)]
     pub cover_urls: crate::covers::sources::SourceUrls,
+    /// `[library] musicbrainz_url`: a MusicBrainz mirror for Requests; empty: musicbrainz.org.
+    pub musicbrainz_mirror: String,
     #[doc(hidden)]
     pub covers_connect_to: Option<SocketAddr>,
+    /// The outbound fetcher shared by the cover finder, the artist photo pass and Discover's
+    /// MusicBrainz lookups, so its pacing (one request a second per host) holds across all
+    /// three. Unset: one made here.
+    pub fetcher: Option<Arc<crate::net::Fetcher>>,
     /// Tests only: how often Lidarr is polled while a download is in flight.
     #[doc(hidden)]
     pub lidarr_poll: Option<Duration>,
+    /// Tests only: the cover and ListenBrainz fetches connect here; ListenBrainz's address.
+    #[doc(hidden)]
+    pub discover_connect_to: Option<SocketAddr>,
+    #[doc(hidden)]
+    pub listenbrainz_url: Option<String>,
     /// Settings changed from the interface (and the room link that follows them).
     pub settings: Arc<Settings>,
     /// The updater; `None` in tests that do not need one (the interface then shows the
@@ -138,6 +156,7 @@ impl Default for WebConfig {
             trust_forwarded_headers: false,
             trusted_proxies: Vec::new(),
             request_timeout: REQUEST_TIMEOUT,
+            lidarr_request_timeout: LIDARR_REQUEST_TIMEOUT,
             allowed_origins: Vec::new(),
             allowed_hosts: Vec::new(),
             hostname: String::new(),
@@ -155,8 +174,12 @@ impl Default for WebConfig {
             albums: None,
             secrets: None,
             cover_urls: crate::covers::sources::SourceUrls::default(),
+            musicbrainz_mirror: String::new(),
             covers_connect_to: None,
+            fetcher: None,
             lidarr_poll: None,
+            discover_connect_to: None,
+            listenbrainz_url: None,
             settings: Settings::in_memory(Values::new()),
             updater: None,
             shelly_allow_loopback: false,
@@ -177,6 +200,7 @@ impl WebConfig {
             trust_forwarded_headers: cfg.web.trust_forwarded_headers,
             trusted_proxies: cfg.web.parse_trusted_proxies()?,
             request_timeout: REQUEST_TIMEOUT,
+            lidarr_request_timeout: LIDARR_REQUEST_TIMEOUT,
             allowed_origins: cfg.web.allowed_origins.clone(),
             allowed_hosts: cfg.web.allowed_hosts.clone(),
             hostname: cfg.web.hostname.clone(),
@@ -194,8 +218,12 @@ impl WebConfig {
             albums: None,
             secrets: None,
             cover_urls: crate::covers::sources::SourceUrls::default(),
+            musicbrainz_mirror: cfg.library.musicbrainz_url.trim().to_owned(),
             covers_connect_to: None,
+            fetcher: None,
             lidarr_poll: None,
+            discover_connect_to: None,
+            listenbrainz_url: None,
             settings,
             updater: None,
             shelly_allow_loopback: false,
@@ -261,11 +289,15 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
             cfg.music_root.clone(),
         ))),
     };
+    let fetcher = cfg
+        .fetcher
+        .clone()
+        .unwrap_or_else(|| crate::net::Fetcher::new(cfg.covers_connect_to));
     let covers = crate::covers::Covers::start(crate::covers::CoversConfig {
         music_root: cfg.music_root.clone(),
         state_dir: cfg.state_dir.clone(),
         library,
-        http: crate::net::Fetcher::new(cfg.covers_connect_to),
+        http: fetcher.clone(),
         urls: cfg.cover_urls.clone(),
         online: cfg.cover_sources,
         secrets: cfg.secrets.clone(),
@@ -294,11 +326,23 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         library: cfg.library.clone(),
         music_root: cfg.music_root.clone(),
         poll: cfg.lidarr_poll,
+        connect_to: cfg.discover_connect_to,
+        listenbrainz_url: cfg.listenbrainz_url.clone(),
+        musicbrainz: fetcher,
+        musicbrainz_url: if cfg.musicbrainz_mirror.is_empty() {
+            cfg.cover_urls.musicbrainz.clone()
+        } else {
+            cfg.musicbrainz_mirror.clone()
+        },
+        musicbrainz_mirror: !cfg.musicbrainz_mirror.is_empty(),
     });
     let waveforms =
         crate::waveform::Waveforms::new(cfg.music_root.clone(), cfg.state_dir.as_deref());
     if let Some(player) = &cfg.player {
         crate::waveform::spawn_prefetch(waveforms.clone(), player.clone());
+    }
+    if let Some(library) = &cfg.library {
+        library.use_artist_images(std::sync::Arc::new(lidarr.clone()));
     }
     let state = AppState {
         room,
@@ -346,6 +390,14 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
             get(super::library_api::cover),
         )
         .route("/api/waveform", get(super::waveform_api::waveform))
+        .route(
+            "/api/artist/{id}/{size}/{v}",
+            get(super::library_api::artist_photo),
+        )
+        .route(
+            "/api/artists/pictures",
+            get(super::library_api::artist_pictures),
+        )
         .merge(super::covers_api::routes())
         .merge(super::lidarr_api::routes())
         .fallback(get(static_handler))
@@ -454,20 +506,42 @@ async fn serve_connection(
 /// inside `next`). On expiry: 408 and a closed connection, so a trickled body frees its slot.
 /// Only a WebSocket upgrade on `GET /ws` is exempt: any other `Upgrade` header must not
 /// switch the timeout off, or a trickled body could hold a connection slot for ever.
+/// `/api/lidarr/*` reads its body within that time, then gets
+/// [`WebConfig::lidarr_request_timeout`] to answer (Lidarr asks its metadata server).
 async fn request_timeout(State(app): State<AppState>, req: Request, next: Next) -> Response {
     if is_websocket_upgrade(req.method(), req.uri().path(), req.headers()) {
         return next.run(req).await;
     }
-    match tokio::time::timeout(app.cfg.request_timeout, next.run(req)).await {
-        Ok(resp) => resp,
-        Err(_) => {
-            tracing::debug!("request timed out");
-            let mut resp = (StatusCode::REQUEST_TIMEOUT, "request timed out").into_response();
-            resp.headers_mut()
-                .insert(header::CONNECTION, HeaderValue::from_static("close"));
-            resp
+    let (req, limit) = if is_lidarr(req.uri().path()) {
+        let (parts, body) = req.into_parts();
+        let read = axum::body::to_bytes(body, super::lidarr_api::MAX_BODY);
+        match tokio::time::timeout(app.cfg.request_timeout, read).await {
+            Ok(Ok(bytes)) => (
+                Request::from_parts(parts, axum::body::Body::from(bytes)),
+                app.cfg.lidarr_request_timeout,
+            ),
+            Ok(Err(_)) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+            Err(_) => return timed_out(),
         }
+    } else {
+        (req, app.cfg.request_timeout)
+    };
+    match tokio::time::timeout(limit, next.run(req)).await {
+        Ok(resp) => resp,
+        Err(_) => timed_out(),
     }
+}
+
+fn is_lidarr(path: &str) -> bool {
+    path.starts_with("/api/lidarr/")
+}
+
+fn timed_out() -> Response {
+    tracing::debug!("request timed out");
+    let mut resp = (StatusCode::REQUEST_TIMEOUT, "request timed out").into_response();
+    resp.headers_mut()
+        .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    resp
 }
 
 /// A WebSocket handshake: `GET /ws` with `Upgrade: websocket`. The WebSocket itself is
@@ -494,6 +568,7 @@ async fn health(State(app): State<AppState>) -> Json<Health> {
         version: env!("CARGO_PKG_VERSION").to_owned(),
         uptime_s: app.started.elapsed().as_secs(),
         mpd_connected,
+        beta: crate::beta_build().map(str::to_owned),
     })
 }
 

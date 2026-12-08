@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 pub const FILE_NAME: &str = "lidarr-requests.json";
 /// The list never grows past this: the oldest finished entries go first.
 pub const MAX_ENTRIES: usize = 200;
+/// Finished and removed requests are remembered this long.
+pub const HISTORY_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
@@ -39,6 +41,24 @@ pub struct Entry {
     /// Why the request could not be carried out (sticky until a retry).
     #[serde(default)]
     pub error: Option<String>,
+    /// When the import was seen (Unix ms).
+    #[serde(default)]
+    pub finished_ms: Option<u64>,
+    /// When the album was monitored and searched for (Unix ms).
+    #[serde(default)]
+    pub setup_ms: Option<u64>,
+    /// When the user took it off the list (Unix ms): it is no longer followed, only remembered.
+    #[serde(default)]
+    pub removed_ms: Option<u64>,
+}
+
+impl Entry {
+    /// When this request ended, for the history: removed, else imported.
+    fn ended_ms(&self) -> Option<u64> {
+        self.removed_ms
+            .or(self.finished_ms)
+            .or(self.rescanned.then_some(self.at_ms))
+    }
 }
 
 pub struct Store {
@@ -60,7 +80,19 @@ impl Store {
                 v
             })
             .unwrap_or_default();
-        Self { path, entries }
+        let mut store = Self { path, entries };
+        store.prune(crate::lidarr::now_ms());
+        store
+    }
+
+    /// Drops the requests that ended more than [`HISTORY_MS`] before `now`. True when any went.
+    pub fn prune(&mut self, now: u64) -> bool {
+        let before = self.entries.len();
+        self.entries.retain(|e| {
+            e.ended_ms()
+                .is_none_or(|t| now.saturating_sub(t) <= HISTORY_MS)
+        });
+        self.entries.len() != before
     }
 
     pub fn get(&self, id: &str) -> Option<&Entry> {
@@ -80,7 +112,8 @@ impl Store {
             let drop = self
                 .entries
                 .iter()
-                .rposition(|e| e.rescanned)
+                .rposition(|e| e.removed_ms.is_some())
+                .or_else(|| self.entries.iter().rposition(|e| e.rescanned))
                 .unwrap_or(self.entries.len() - 1);
             self.entries.remove(drop);
         }
@@ -121,7 +154,48 @@ mod tests {
             rescanned: false,
             library_dir: None,
             error: None,
+            finished_ms: None,
+            setup_ms: None,
+            removed_ms: None,
         }
+    }
+
+    #[test]
+    fn removed_entries_are_evicted_first() {
+        let mut s = Store::open(None);
+        for i in 0..MAX_ENTRIES {
+            let mut e = entry(&i.to_string());
+            e.rescanned = true;
+            e.removed_ms = (i == 3).then_some(u64::MAX);
+            s.put(e);
+        }
+        s.put(entry("new"));
+        assert!(s.get("3").is_none());
+        assert!(s.get("0").is_some());
+    }
+
+    #[test]
+    fn old_files_load_and_old_history_is_pruned() {
+        let old = r#"[{"id":"a","artist":"A","artist_id":"x","title":"T","at_ms":5,"rescanned":true},
+                      {"id":"b","artist":"A","artist_id":"x","title":"U","at_ms":5}]"#;
+        let mut v: Vec<Entry> = serde_json::from_str(old).unwrap();
+        assert_eq!((v[0].finished_ms, v[0].removed_ms), (None, None));
+        let mut s = Store::open(None);
+        s.entries.append(&mut v);
+        let mut recent = entry("c");
+        recent.removed_ms = Some(HISTORY_MS + 1000);
+        let mut gone = entry("d");
+        gone.removed_ms = Some(10);
+        s.entries.push(recent);
+        s.entries.push(gone);
+        assert!(s.prune(HISTORY_MS + 2000));
+        let ids: Vec<&str> = s.entries.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["b", "c"],
+            "ended long ago: gone; still followed or recent: kept"
+        );
+        assert!(!s.prune(HISTORY_MS + 2000));
     }
 
     #[test]

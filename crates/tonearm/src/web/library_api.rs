@@ -10,6 +10,9 @@
 //!   searched in the browser).
 //! - `GET /api/cover/{album}/{size}/{v}`: a thumbnail made by the server (JPEG), immutable;
 //!   404 unless `v` is the album's current picture.
+//! - `GET /api/artist/{id}/{size}/{v}`: the same for an artist's photo, or for one of the
+//!   photos offered to choose from.
+//! - `GET /api/artists/pictures`: the artists without a photo (`ArtistPictures`).
 
 use std::io::Read as _;
 
@@ -17,7 +20,9 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use tonearm_proto::library::{MAX_QUERY_CHARS, MAX_TRACK_HITS, TrackHit, TrackHits};
+use tonearm_proto::library::{
+    ArtistPictures, MAX_QUERY_CHARS, MAX_TRACK_HITS, TrackHit, TrackHits,
+};
 
 use super::server::AppState;
 
@@ -176,6 +181,10 @@ pub(super) async fn cover(
     let Some(bytes) = bytes else {
         return not_found();
     };
+    jpeg(bytes)
+}
+
+fn jpeg(bytes: Vec<u8>) -> Response {
     (
         [
             (header::CONTENT_TYPE, "image/jpeg"),
@@ -185,6 +194,41 @@ pub(super) async fn cover(
         bytes,
     )
         .into_response()
+}
+
+/// `GET /api/artists/pictures`: the artists without a photo.
+pub(super) async fn artist_pictures(State(app): State<AppState>) -> Response {
+    let Some(lib) = app.cfg.library.clone() else {
+        return Json(ArtistPictures::default()).into_response();
+    };
+    match tokio::task::spawn_blocking(move || lib.artist_pictures()).await {
+        Ok(p) => {
+            let mut r = Json(p).into_response();
+            r.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            r
+        }
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// `GET /api/artist/{id}/{size}/{v}`: an artist's photo thumbnail; 404 unless `v` is the
+/// artist's current photo or one offered to choose from (and photos are switched on).
+pub(super) async fn artist_photo(
+    State(app): State<AppState>,
+    Path((id, size, v)): Path<(u32, u32, String)>,
+) -> Response {
+    let Some(lib) = app.cfg.library.clone() else {
+        return not_found();
+    };
+    let bytes = tokio::task::spawn_blocking(move || lib.artist_thumb(id, size, &v))
+        .await
+        .ok()
+        .flatten();
+    match bytes {
+        Some(b) => jpeg(b),
+        None => not_found(),
+    }
 }
 
 #[cfg(test)]

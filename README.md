@@ -28,9 +28,12 @@ well, and light enough to feel instant.
   queue a whole album or a single track.
 - **Queue and player**: the queue with history, a full player with previous and next, and
   a seek bar that shows the track's waveform while you scrub.
-- **Covers**: a cover finder for albums that have none or a small one.
+- **Covers**: a cover finder for albums that have none or a small one, and a picture for
+  every artist (a photo when one is found, else an album cover).
 - **Requests**: ask for music through [Lidarr](https://lidarr.audio/), choosing the albums;
-  quality upgrades need an explicit approval before any file is replaced.
+  browse an artist's projects and a label's artists; new releases by your artists and
+  suggestions linked to them (shared musicians, labels, similar artists). Quality upgrades
+  need an explicit approval before any file is replaced.
 - **Settings**: a simple room view (volume and on/off through
   [cuemix-web](https://github.com/lejeanf/cuemix-web)), with everything else under
   Advanced; changes apply instantly. Updates can be checked automatically, installed and
