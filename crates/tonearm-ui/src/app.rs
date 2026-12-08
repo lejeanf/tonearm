@@ -150,11 +150,22 @@ fn banner_text(live: Live, conn: Conn) -> Option<&'static str> {
     (live.ready.get() && !live.mpd_up.get()).then_some("Reconnecting to player")
 }
 
-/// An update or a rollback leaves open pages on the old interface. Once the server answers with
-/// another version and no job is running, `taRefresh` (index.html) reloads the page. The signal
-/// is true when a reload was already tried and did not bring that version.
+/// This page's interface build (the `ta-build` meta tag written by `scripts/gen-sw.sh`).
+fn page_build() -> Option<String> {
+    document()
+        .query_selector(r#"meta[name="ta-build"]"#)
+        .ok()
+        .flatten()
+        .and_then(|m| m.get_attribute("content"))
+}
+
+/// An update, a rollback or a beta deploy leaves open pages on the old interface. Once the
+/// server answers with another version, or ships another interface build (a beta keeps the
+/// version number), and no job is running, `taRefresh` (index.html) reloads the page. The
+/// signal is true when a reload was already tried and did not bring that build.
 fn follow_server_version(conn: Conn) -> RwSignal<bool> {
     let stale = RwSignal::new(false);
+    let own_build = page_build();
     Effect::new(move |_| {
         let busy = conn.update.with(|u| {
             u.as_ref()
@@ -165,13 +176,20 @@ fn follow_server_version(conn: Conn) -> RwSignal<bool> {
         let Some(version) = conn.server_version.get() else {
             return;
         };
-        if version == env!("CARGO_PKG_VERSION") {
+        let server_build = conn.server_ui_build.get();
+        let other_build = matches!((&own_build, &server_build), (Some(a), Some(b)) if a != b);
+        if version == env!("CARGO_PKG_VERSION") && !other_build {
             stale.set(false);
         } else if connected && !busy {
+            // taRefresh reloads once per value: the build tells two betas of one version apart.
+            let target = match server_build {
+                Some(b) => format!("{version}+{b}"),
+                None => version,
+            };
             let started = js_sys::Reflect::get(&window(), &"taRefresh".into())
                 .ok()
                 .and_then(|f| f.dyn_into::<js_sys::Function>().ok())
-                .and_then(|f| f.call1(&JsValue::NULL, &version.into()).ok())
+                .and_then(|f| f.call1(&JsValue::NULL, &target.into()).ok())
                 .and_then(|r| r.as_bool());
             stale.set(started != Some(true));
         }
@@ -323,6 +341,24 @@ pub fn App() -> impl IntoView {
                                     <i></i>
                                     "Preview"
                                 </span>
+                            }
+                        })
+                }}
+                {move || {
+                    conn.server_beta
+                        .get()
+                        .map(|build| {
+                            let label = format!("Beta build: {build}");
+                            view! {
+                                <a
+                                    class="pill beta"
+                                    href=Route::Settings.href()
+                                    title=label.clone()
+                                    aria-label=label
+                                >
+                                    <i></i>
+                                    "Beta"
+                                </a>
                             }
                         })
                 }}

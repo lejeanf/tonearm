@@ -486,6 +486,16 @@ fn About() -> impl IntoView {
                 <dd id="server-version">{version}</dd>
                 <dt>"Interface version"</dt>
                 <dd>{env!("CARGO_PKG_VERSION")}</dd>
+                {move || {
+                    conn.server_beta
+                        .get()
+                        .map(|build| {
+                            view! {
+                                <dt>"Beta build"</dt>
+                                <dd id="beta-build">{build}</dd>
+                            }
+                        })
+                }}
                 <dt>"Round trip"</dt>
                 <dd id="rtt">{rtt}</dd>
             </dl>

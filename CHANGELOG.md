@@ -28,6 +28,9 @@ means nothing has been released yet.
   release on most: "On Other People with Nicolas Jaar") and ranks across all of it at once:
   an artist reached from several of yours, or in several ways (shared musicians, a label, a
   similar sound), comes first and says each.
+- The installer can stream instead of playing on a sound card: `MPD_HTTPD_PORT` in
+  `deploy/proxmox.env` makes MPD send what it plays as MP3 320k over HTTP. Also new:
+  `MUSIC_READONLY` (a read-only music share), `HWADDR` and `TAGS`, and `--env FILE`.
 
 ### Fixed
 - A **Requests** search for something Lidarr had not looked up before (which can take half a
