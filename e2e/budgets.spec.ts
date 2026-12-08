@@ -665,8 +665,8 @@ test.describe("music navigation (sample data)", () => {
     await expect(bar.getByRole("button", { name: "Play", exact: true })).toBeVisible();
     await zeta.click();
     await expect(bar.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
-    now = await playerNow(target.url);
-    expect(now).toEqual({ state: "play", id: started.id });
+    // The button flips before the server has answered.
+    await expect.poll(() => playerNow(target.url)).toEqual({ state: "play", id: started.id });
     await alpha.click();
     await expect(alpha).toHaveAttribute("aria-current", "true");
     await expect(zeta).not.toHaveAttribute("aria-current", "true");
