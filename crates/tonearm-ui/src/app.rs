@@ -20,7 +20,7 @@ use crate::views::music::{AlbumPage, ArtistPage, Home};
 use crate::views::player::{Player, Queue};
 use crate::views::playlists::{AddToPlaylist, PlaylistPage};
 use crate::views::radios::Radios;
-use crate::views::seek::{Peaks, SeekBar, use_waveform};
+use crate::views::seek::{Peaks, Scrub, SeekBar, use_waveform};
 use crate::views::settings::Settings;
 use crate::ws::{Conn, Status};
 
@@ -207,6 +207,7 @@ pub fn App() -> impl IntoView {
             .with(|p| p.current.as_ref().and_then(|t| t.duration_ms))
     });
     let np_drag = RwSignal::new(None::<u32>);
+    let scrub = Scrub::new(np_dur.into(), np_drag, conn);
     let album_cover = Memo::new(move |_| {
         live.player.with(|p| {
             p.current
@@ -397,7 +398,17 @@ pub fn App() -> impl IntoView {
                 }}
             </div>
             <AddToPlaylist/>
-            <section class="np" aria-label="Now playing" inert=move || route.get() == Route::Player>
+            <section
+                class="np"
+                aria-label="Now playing"
+                inert=move || route.get() == Route::Player
+                on:pointerdown=move |e| scrub.down(&e, false)
+                on:pointermove=move |e| scrub.moved(&e)
+                on:pointerup=move |e| scrub.up(&e)
+                on:pointercancel=move |_| scrub.cancel()
+                on:capture:click=move |e| scrub.click(&e)
+                on:dragstart=move |e| e.prevent_default()
+            >
                 <a class="np-open" href=Route::Player.href()>
                     <div class="cover" class:fill=move || logo.get().is_some() && logo.get() == album_cover.get() aria-hidden="true">
                         {move || {
