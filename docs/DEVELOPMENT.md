@@ -10,7 +10,7 @@ installer, and releases.
 
 ## Requirements
 
-- Linux or WSL, Rust 1.88+, `trunk` (`cargo install trunk --locked`) and the
+- Linux or WSL, Rust 1.89+, `trunk` (`cargo install trunk --locked`) and the
   `wasm32-unknown-unknown` target.
 - `python3` and `curl`.
 - MPD 0.23 or newer. Either install it (`mpd` on `PATH`), or point `MPD_BIN` at a binary. For an
@@ -42,6 +42,7 @@ and leaves MPD running.
 | `--cuemix URL` | Room address, for example `http://192.0.2.20:8080`. Remembered for the instance. |
 | `--httpd` | MPD plays to an HTTP stream (FLAC) at port + 1000 instead of the silent output, so you can listen. |
 | `--host ADDR` | Bind address, default `127.0.0.1`. |
+| `--messy` | Add sample albums with missing tags and bad names, for Tags & names (new sample libraries only). |
 | `--online-covers` | With `--music`: let the cover finder and the artist photos ask the online sources (off by default). |
 
 Instance data lives in `${XDG_STATE_HOME:-~/.local/state}/tonearm-dev/<name>/`: `mpd.conf`,
@@ -80,7 +81,7 @@ curl -s http://127.0.0.1:PORT/api/covers > covers.json
 cargo run --release -p tonearm --example cover_dry_run -- covers.json --every 4 > report.csv
 ```
 
-It asks MusicBrainz, Deezer and iTunes at the finder's pace (about 5 seconds an album) and
+It asks MusicBrainz and the Cover Art Archive at the finder's pace (about 5 seconds an album) and
 fetches each source's best picture to check its size. `--every K` takes one album in K,
 `--limit N` stops after N. The summary (the share each source finds, and the finder's first
 pick) goes to stderr; the CSV has one line per album.
@@ -189,6 +190,19 @@ that branch.
 Settings go in `~/.config/tonearm-beta.env`: `BETA_SSH` (default `tonearm-beta`, the host
 entry above), `BETA_URL` (the address printed at the end), `BETA_REPO` (default
 `lejeanf/tonearm`).
+
+## Screenshots
+
+`e2e/scripts/screenshots.mjs` rewrites every picture in `docs/images/` from a real server on
+the fake MPD's demo library, with fake Lidarr, station directory and release list. Build the
+interface, the server and the fake MPD, then on Linux:
+
+```sh
+(cd crates/tonearm-ui && trunk build --release)
+cargo build --release -p tonearm --bin tonearm --example fake_mpd
+cd e2e && TONEARM_BIN=../target/release/tonearm \
+  TONEARM_FAKE_MPD=../target/release/examples/fake_mpd node scripts/screenshots.mjs
+```
 
 ## Tests
 

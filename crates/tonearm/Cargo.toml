@@ -57,6 +57,9 @@ flate2 = "1"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp", "ico"] }
 # Automations: local time in the system time zone (/etc/localtime and /usr/share/zoneinfo).
 jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+# MPL-2.0: per-crate exception in deny.toml.
+symphonia = { version = "0.5", default-features = false, features = ["flac", "mp3", "aac", "isomp4", "alac", "vorbis", "ogg", "wav", "pcm"] }
+lofty = "0.24"
 
 # The cover writer opens album folders without following a last-component symlink and checks
 # where the open folder really is (O_NOFOLLOW, O_DIRECTORY): already in the tree through tokio.

@@ -141,7 +141,7 @@ fn status(a: &CoverAlbum) -> String {
     }
 }
 
-/// "1200 px · iTunes", "1200 px · Cover Art Archive · by ID".
+/// "1200 px · fanart.tv", "1200 px · Cover Art Archive · by ID".
 fn found(c: &Candidate) -> String {
     let by_id = if c.by_id { " · by ID" } else { "" };
     format!("{} px · {}{by_id}", c.width.min(c.height), c.source)

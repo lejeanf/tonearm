@@ -66,9 +66,9 @@ socket = "/run/tonearm-mpd/socket"
 # never anywhere else.
 music_root = "/srv/music"
 
-# The cover finder asks MusicBrainz / Cover Art Archive, Deezer and iTunes (and fanart.tv,
-# Discogs, Last.fm when a key is set). false: no online lookups, uploads only. Also
-# TONEARM_COVER_SOURCES.
+# The cover finder asks MusicBrainz / Cover Art Archive (and fanart.tv, Discogs, Last.fm when
+# a key is set); artist photos come from your Lidarr and fanart.tv. false: no online lookups,
+# uploads only. Also TONEARM_COVER_SOURCES.
 cover_sources = true
 
 # A MusicBrainz mirror of your own for Requests (related artists, projects, labels), which may

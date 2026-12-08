@@ -70,7 +70,7 @@ pub struct CoverOverview {
 pub struct Candidate {
     /// Opaque id; the thumbnail is `GET /api/covers/candidate/{id}`.
     pub id: String,
-    /// "Cover Art Archive", "Deezer", "iTunes", "Your upload", ...
+    /// "Cover Art Archive", "fanart.tv", "Your upload", ...
     pub source: String,
     /// The size the cover will be written at (after the re-encode).
     pub width: u32,

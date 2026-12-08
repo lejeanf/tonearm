@@ -27,7 +27,7 @@ updates:
     schedule:
       interval: weekly
     ignore:
-      # Its refs are toolchain names (stable, master, 1.88.0), not versions.
+      # Its refs are toolchain names (stable, master, 1.89.0), not versions.
       # It is pinned to a master-branch commit SHA; refresh that SHA by hand.
       - dependency-name: dtolnay/rust-toolchain
     groups:

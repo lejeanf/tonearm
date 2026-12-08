@@ -159,6 +159,8 @@ impl Catalog {
 #[derive(Clone, Copy)]
 pub struct Lib {
     pub catalog: RwSignal<Option<Arc<Catalog>>>,
+    /// (album, artist) of the playing library track, for the marks in lists.
+    pub playing: Memo<Option<(u32, u32)>>,
     /// The hash being fetched (so it is asked for once).
     loading: StoredValue<String>,
 }
@@ -173,8 +175,20 @@ fn storage() -> Option<web_sys::Storage> {
 
 /// Starts following the server's index and provides [`Lib`] as context.
 pub fn install(conn: Conn) -> Lib {
+    let catalog = RwSignal::new(None::<Arc<Catalog>>);
+    let player = conn.live.player;
+    let playing = Memo::new(move |_| {
+        player.with(|p| {
+            let t = p.current.as_ref().filter(|t| !t.uri.contains("://"))?;
+            catalog.with(|c| {
+                let al = c.as_ref()?.album_of_track(&t.album, &t.artist)?;
+                Some((al.id, al.artist))
+            })
+        })
+    });
     let lib = Lib {
-        catalog: RwSignal::new(None),
+        catalog,
+        playing,
         loading: StoredValue::new(String::new()),
     };
     provide_context(lib);

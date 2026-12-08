@@ -1628,9 +1628,7 @@ fn label_names(label: &str, title: &str) -> bool {
 fn source_rank(source: &str) -> u8 {
     match source {
         sources::CAA => 0,
-        sources::DEEZER => 1,
-        sources::ITUNES => 2,
-        _ => 3,
+        _ => 1,
     }
 }
 
@@ -1789,7 +1787,7 @@ mod tests {
             let (c, png) = (c.clone(), png.clone());
             let id = id.to_owned();
             async move {
-                c.keep("a", id, sources::DEEZER, false, "", png, None, None)
+                c.keep("a", id, sources::FANART, false, "", png, None, None)
                     .await
             }
         };
@@ -1887,17 +1885,17 @@ mod tests {
             out.into_inner()
         };
         let caa = keep("0000000000000001", sources::CAA, art(1200)).await;
-        let deezer = keep("0000000000000002", sources::DEEZER, art(1000)).await;
-        let other = keep("0000000000000003", "iTunes", checks).await;
-        let small = keep("0000000000000004", "iTunes", art(300)).await;
+        let fanart = keep("0000000000000002", sources::FANART, art(1000)).await;
+        let other = keep("0000000000000003", sources::DISCOGS, checks).await;
+        let small = keep("0000000000000004", sources::DISCOGS, art(300)).await;
         let (best, others) = c
-            .pick(vec![caa.clone(), deezer, other.clone(), small], 0)
+            .pick(vec![caa.clone(), fanart, other.clone(), small], 0)
             .expect("a suggestion");
         assert_eq!(best.id, caa.id);
         assert_eq!(
             others.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(),
             [other.id.as_str()],
-            "Deezer's copy of the same artwork is not a choice; a picture under 500 px is not suitable"
+            "fanart.tv's copy of the same artwork is not a choice; a picture under 500 px is not suitable"
         );
         // A choice is kept as a thumbnail only, and keeps its address.
         c.forget_others("a", Some(&best), &others).await;

@@ -479,9 +479,34 @@ async fn build(client: Client) -> Result<Index, String> {
 impl Actor {
     async fn run(mut self, mut rx: mpsc::Receiver<Req>) {
         if let Some(store) = self.shared.store.clone() {
-            let photos = tokio::task::spawn_blocking(move || photos::load(&store))
-                .await
-                .unwrap_or_default();
+            let photos = tokio::task::spawn_blocking(move || {
+                let mut photos = photos::load(&store);
+                let gone = photos::forget_dropped(&mut photos);
+                if !gone.is_empty() {
+                    let covers = store.load_index();
+                    let kept: HashSet<&str> = photos
+                        .values()
+                        .flat_map(photo_versions)
+                        .chain(covers.values().map(|c| c.v.as_str()))
+                        .collect();
+                    for v in gone
+                        .iter()
+                        .filter(|v| !v.is_empty() && !kept.contains(v.as_str()))
+                    {
+                        store.remove(v);
+                    }
+                    if let Err(e) = photos::save(&store, &photos) {
+                        tracing::warn!(error = %e, "artist photos");
+                    }
+                    tracing::info!(
+                        removed = gone.len(),
+                        "artist photos from a dropped source removed"
+                    );
+                }
+                photos
+            })
+            .await
+            .unwrap_or_default();
             self.shared
                 .published
                 .write()
@@ -940,12 +965,6 @@ impl Actor {
                 query: photos::Query {
                     name: a.name.clone(),
                     mb: a.mb.clone(),
-                    albums: a
-                        .albums
-                        .iter()
-                        .filter_map(|id| p.index.album(*id))
-                        .map(|al| photos::norm_title(&al.title))
-                        .collect(),
                 },
                 key,
             };

@@ -49,8 +49,11 @@ impl Rig {
             state_dir: Some(dir.clone()),
         });
         let handle = player.clone();
+        let (music, web_state) = (dir.join("music"), dir.join("web"));
         let web = harness_tuned(None, fixture_assets(), move |cfg| {
             cfg.player = Some(handle);
+            cfg.music_root = music;
+            cfg.state_dir = Some(web_state);
         })
         .await?;
         Ok(Self {
@@ -610,5 +613,93 @@ async fn the_pool_survives_a_connection_that_went_stale() -> TestResult {
     let _server = mpd.serve_unix(&socket)?;
     client.run("ping").await?;
     let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_seek_needs_a_track_and_holds_while_paused() -> TestResult {
+    let rig = Rig::start(2).await?;
+    rig.wait_connected(true).await?;
+    let (mut ws, _) = rig.client().await?;
+    // Nothing is playing: MPD has no current song, and the refusal reaches the client.
+    assert!(
+        send(&mut ws, 1, Command::Seek { ms: 5_000 })
+            .await?
+            .is_some()
+    );
+
+    assert_eq!(send(&mut ws, 2, Command::Play).await?, None);
+    assert_eq!(send(&mut ws, 3, Command::Pause).await?, None);
+    assert_eq!(send(&mut ws, 4, Command::Seek { ms: 30_250 }).await?, None);
+    let p = until(&mut ws, |m| match m {
+        ServerMsg::Patch(p) => p
+            .player
+            .clone()
+            .filter(|p| p.state == PlayState::Pause && p.elapsed_ms == Some(30_250)),
+        _ => None,
+    })
+    .await?;
+    assert_eq!(p.position, Some(0));
+    let seen = rig.mpd.commands_seen();
+    assert!(seen.iter().any(|c| c == "seekcur 30.250"), "{seen:?}");
+    Ok(())
+}
+
+/// A WAV of `secs` seconds of a constant tone, in the file `name` under the music folder.
+fn put_audio(rig: &Rig, name: &str) -> TestResult {
+    let path = rig.dir.join("music").join(name);
+    std::fs::create_dir_all(path.parent().ok_or("no parent")?)?;
+    let n = 8000 * 2u32;
+    let mut v = b"RIFF".to_vec();
+    v.extend_from_slice(&(36 + n * 2).to_le_bytes());
+    v.extend_from_slice(b"WAVEfmt ");
+    v.extend_from_slice(&16u32.to_le_bytes());
+    v.extend_from_slice(&[1, 0, 1, 0]);
+    v.extend_from_slice(&8000u32.to_le_bytes());
+    v.extend_from_slice(&16000u32.to_le_bytes());
+    v.extend_from_slice(&[2, 0, 16, 0]);
+    v.extend_from_slice(b"data");
+    v.extend_from_slice(&(n * 2).to_le_bytes());
+    for i in 0..n {
+        v.extend_from_slice(&(((i % 40) as i16 - 20) * 400).to_le_bytes());
+    }
+    std::fs::write(path, v)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_waveform_of_the_current_and_next_track_is_warmed() -> TestResult {
+    let rig = Rig::start(3).await?;
+    rig.wait_connected(true).await?;
+    let base = "The Example Band/First Light";
+    for t in ["01 Opening", "02 Harbour", "03 Paper Moon"] {
+        put_audio(&rig, &format!("{base}/{t}.flac"))?;
+    }
+    let (mut ws, _) = rig.client().await?;
+    assert_eq!(send(&mut ws, 1, Command::Play).await?, None);
+    let cache = rig.dir.join("web").join("waveform");
+    let count = || {
+        std::fs::read_dir(&cache)
+            .map(|d| {
+                d.flatten()
+                    .filter(|e| e.path().extension().is_some_and(|x| x == "wf"))
+                    .count()
+            })
+            .unwrap_or(0)
+    };
+    let t0 = Instant::now();
+    while count() < 2 {
+        if t0.elapsed() > Duration::from_secs(5) {
+            return Err(format!("only {} envelopes after 5 s", count()).into());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // The third track is two ahead: not asked for.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(count(), 2);
+    let uri = "The%20Example%20Band/First%20Light/01%20Opening.flac";
+    let r = http_get(rig.web.addr, &format!("/api/waveform?uri={uri}")).await?;
+    assert_eq!(r.status, 200);
+    assert_eq!(r.body.len(), tonearm::waveform::BUCKETS);
     Ok(())
 }

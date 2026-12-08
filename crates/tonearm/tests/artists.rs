@@ -1,4 +1,4 @@
-//! Artist pictures end to end: a fake Deezer on the loopback address and the fake MPD. The
+//! Artist pictures end to end: a fake Lidarr (its artist posters) and the fake MPD. The
 //! index carries a photo version (or an album as the fallback), the endpoint serves the
 //! thumbnails, decisions (hits and misses) are remembered, the setting switches the online part
 //! off with no outbound call, and the user can choose the album cover or ask again.
@@ -6,17 +6,16 @@
 mod support;
 
 use std::io::{Cursor, Read as _};
-use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::SinkExt;
-use serde_json::{Value, json};
+use serde_json::Value;
 use support::*;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_tungstenite::tungstenite::Message;
 use tonearm::engine::{self, EngineConfig};
+use tonearm::library::photos::{ArtistImages, Poster, norm_name};
 use tonearm::library::{self, LibraryConfig, PhotosConfig};
 use tonearm::mpd::fake::{FakeMpd, FakeSong, Server, demo_library};
 use tonearm::mpd::{Client, Endpoint};
@@ -41,88 +40,32 @@ fn photo_png(side: u32) -> Vec<u8> {
     out.into_inner()
 }
 
-/// A fake Deezer (and its image host): "Sample Quartet" has one exact match and a tribute act,
-/// "The Example Band" has no match, "Namesake" two exact matches told apart by their albums,
-/// "Twin" two exact matches nothing tells apart. Every request path is logged.
-async fn fake_deezer() -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let port = addr.port();
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let log = seen.clone();
-    let png = Arc::new(photo_png(800));
-    let other = Arc::new(photo_png(900));
-    let twin = Arc::new(photo_png(700));
-    tokio::spawn(async move {
-        loop {
-            let Ok((mut s, _)) = listener.accept().await else {
-                return;
-            };
-            let (log, png, other, twin) = (log.clone(), png.clone(), other.clone(), twin.clone());
-            tokio::spawn(async move {
-                let mut buf = vec![0u8; 8192];
-                let n = s.read(&mut buf).await.unwrap_or(0);
-                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
-                let path = req.split_whitespace().nth(1).unwrap_or("/").to_owned();
-                log.lock().unwrap().push(path.clone());
-                let cdn = format!("http://cdn.example.com:{port}");
-                let (status, ctype, body): (&str, &str, Vec<u8>) = if path
-                    .starts_with("/search/artist")
-                    && path.contains("Sample")
-                {
-                    let v = json!({"data": [
-                        {"id": 12, "name": "Sample Quartet Tribute", "picture_xl": format!("{cdn}/other.png")},
-                        {"id": 11, "name": "SAMPLE QUARTET", "picture_xl": format!("{cdn}/photo.png")}
-                    ]});
-                    ("200 OK", "application/json", v.to_string().into_bytes())
-                } else if path.starts_with("/search/artist") && path.contains("Namesake") {
-                    let v = json!({"data": [
-                        {"id": 21, "name": "Namesake", "picture_xl": format!("{cdn}/wrong.png")},
-                        {"id": 22, "name": "Namesake", "picture_xl": format!("{cdn}/photo.png")}
-                    ]});
-                    ("200 OK", "application/json", v.to_string().into_bytes())
-                } else if path.starts_with("/search/artist") && path.contains("Twin") {
-                    let v = json!({"data": [
-                        {"id": 31, "name": "Twin", "picture_xl": format!("{cdn}/twin1.png"), "nb_album": 4, "nb_fan": 900},
-                        {"id": 32, "name": "Twin", "picture_xl": format!("{cdn}/twin2.png"), "nb_album": 1, "nb_fan": 12}
-                    ]});
-                    ("200 OK", "application/json", v.to_string().into_bytes())
-                } else if path.starts_with("/artist/31/albums")
-                    || path.starts_with("/artist/32/albums")
-                {
-                    let v = json!({"data": [{"title": "Not In Your Library"}]});
-                    ("200 OK", "application/json", v.to_string().into_bytes())
-                } else if path.starts_with("/artist/21/albums") {
-                    let v = json!({"data": [{"title": "Something Else"}]});
-                    ("200 OK", "application/json", v.to_string().into_bytes())
-                } else if path.starts_with("/artist/22/albums") {
-                    let v = json!({"data": [{"title": "Right One (Deluxe)"}]});
-                    ("200 OK", "application/json", v.to_string().into_bytes())
-                } else if path.starts_with("/search/artist") {
-                    (
-                        "200 OK",
-                        "application/json",
-                        json!({"data": [], "total": 0}).to_string().into_bytes(),
-                    )
-                } else if path == "/twin2.png" {
-                    ("200 OK", "image/png", other.to_vec())
-                } else if path == "/twin1.png" {
-                    ("200 OK", "image/png", twin.to_vec())
-                } else if path == "/photo.png" {
-                    ("200 OK", "image/png", png.to_vec())
-                } else {
-                    ("404 Not Found", "text/plain", b"no".to_vec())
-                };
-                let head = format!(
-                    "HTTP/1.0 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\n\r\n",
-                    body.len()
-                );
-                let _ = s.write_all(head.as_bytes()).await;
-                let _ = s.write_all(&body).await;
-            });
-        }
-    });
-    (addr, seen)
+/// A fake Lidarr: "Sample Quartet" has a poster, "Twin" two namesakes, each with its own
+/// poster; nobody else is held. Every artist asked about is logged.
+struct FakeLidarr {
+    asked: Mutex<Vec<String>>,
+}
+
+impl ArtistImages for FakeLidarr {
+    fn poster<'a>(&'a self, name: &'a str, _mb: &'a str) -> Poster<'a> {
+        Box::pin(async move {
+            self.asked.lock().unwrap().push(name.to_owned());
+            Ok(match norm_name(name).as_str() {
+                "sample quartet" => vec![(String::new(), photo_png(800))],
+                "twin" => vec![
+                    ("60s band".to_owned(), photo_png(700)),
+                    ("90s band".to_owned(), photo_png(900)),
+                ],
+                _ => Vec::new(),
+            })
+        })
+    }
+}
+
+fn fake_lidarr() -> Arc<FakeLidarr> {
+    Arc::new(FakeLidarr {
+        asked: Mutex::new(Vec::new()),
+    })
 }
 
 struct Rig {
@@ -139,7 +82,7 @@ static RIGS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0)
 impl Rig {
     async fn start(
         mpd: FakeMpd,
-        fake: SocketAddr,
+        fake: Arc<FakeLidarr>,
         photos: bool,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let n = RIGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -155,15 +98,12 @@ impl Rig {
         });
         let settings = Settings::in_memory(Values::new());
         settings.set(setting::ARTIST_PHOTOS, "on")?;
-        let port = fake.port();
         let mut cfg = PhotosConfig::new(
-            Fetcher::new(Some(fake)),
-            tonearm::covers::sources::SourceUrls {
-                deezer: format!("http://api.deezer.example.com:{port}"),
-                ..Default::default()
-            },
+            Fetcher::new(None),
+            tonearm::covers::sources::SourceUrls::default(),
             settings.clone(),
         );
+        let _ = cfg.lidarr.set(fake);
         cfg.pace = Duration::ZERO;
         cfg.start_delay = Duration::ZERO;
         let library = library::spawn(LibraryConfig {
@@ -243,13 +183,8 @@ fn album_id(i: &LibraryIndex, title: &str) -> u32 {
     i.albums.iter().find(|a| a.title == title).unwrap().id
 }
 
-fn searches(seen: &Mutex<Vec<String>>) -> Vec<String> {
-    seen.lock()
-        .unwrap()
-        .iter()
-        .filter(|p| p.starts_with("/search/artist"))
-        .cloned()
-        .collect()
+fn searches(fake: &FakeLidarr) -> Vec<String> {
+    fake.asked.lock().unwrap().clone()
 }
 
 async fn send(
@@ -275,7 +210,8 @@ async fn send(
 
 #[tokio::test]
 async fn photos_are_found_served_remembered_and_switched_off() -> TestResult {
-    let (fake, seen) = fake_deezer().await;
+    let fake = fake_lidarr();
+    let seen = fake.clone();
     let rig = Rig::start(FakeMpd::new(demo_library()), fake, true).await?;
     let photo_of = |i: &LibraryIndex| !artist(i, "Sample Quartet").photo.is_empty();
     let i = rig
@@ -291,7 +227,7 @@ async fn photos_are_found_served_remembered_and_switched_off() -> TestResult {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
 
-    // A confident match: exact name (case-insensitive), not the tribute act.
+    // Lidarr holds the artist: its poster.
     let quartet = artist(&i, "Sample Quartet");
     assert_eq!(quartet.fallback, None);
     // No match: the artist's newest album with a picture stands in.
@@ -378,7 +314,7 @@ async fn photos_are_found_served_remembered_and_switched_off() -> TestResult {
     )
     .await?;
     assert_eq!(r.status, 404);
-    let before = seen.lock().unwrap().len();
+    let before = searches(&seen).len();
     let mut songs = demo_library();
     songs.push(FakeSong::new("Other/Disc/01 Hi.flac", "Hi", "Another One", "Disc", 100).track(1));
     rig.mpd.set_library(songs);
@@ -387,11 +323,7 @@ async fn photos_are_found_served_remembered_and_switched_off() -> TestResult {
     })
     .await?;
     tokio::time::sleep(Duration::from_millis(400)).await;
-    assert_eq!(
-        seen.lock().unwrap().len(),
-        before,
-        "no outbound call while off"
-    );
+    assert_eq!(searches(&seen).len(), before, "nothing asked while off");
 
     // On again: the cached photo is back at once, only the artist never looked at is asked.
     rig.settings.set(setting::ARTIST_PHOTOS, "on")?;
@@ -408,7 +340,8 @@ async fn photos_are_found_served_remembered_and_switched_off() -> TestResult {
 
 #[tokio::test]
 async fn without_the_photo_pass_artists_keep_their_album_covers() -> TestResult {
-    let (fake, seen) = fake_deezer().await;
+    let fake = fake_lidarr();
+    let seen = fake.clone();
     let rig = Rig::start(FakeMpd::new(demo_library()), fake, false).await?;
     let i = rig
         .index_where("covers", |i| i.albums.iter().any(|a| !a.cover_v.is_empty()))
@@ -419,49 +352,13 @@ async fn without_the_photo_pass_artists_keep_their_album_covers() -> TestResult 
         Some(album_id(&i, "First Light"))
     );
     tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(seen.lock().unwrap().is_empty());
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_namesake_is_chosen_by_its_albums() -> TestResult {
-    let (fake, seen) = fake_deezer().await;
-    let mut songs = demo_library();
-    songs.push(
-        FakeSong::new(
-            "Namesake/Right One/01 A.flac",
-            "A",
-            "Namesake",
-            "Right One",
-            100,
-        )
-        .track(1),
-    );
-    let rig = Rig::start(FakeMpd::new(songs), fake, true).await?;
-    let i = rig
-        .index_where("the namesake's photo", |i| {
-            i.artists
-                .iter()
-                .any(|a| a.name == "Namesake" && !a.photo.is_empty())
-        })
-        .await?;
-    assert!(!artist(&i, "Namesake").photo.is_empty());
-    let paths = seen.lock().unwrap().clone();
-    assert!(
-        paths.iter().any(|p| p.starts_with("/artist/21/albums")),
-        "{paths:?}"
-    );
-    assert!(
-        paths.iter().any(|p| p.starts_with("/artist/22/albums")),
-        "{paths:?}"
-    );
-    assert!(!paths.iter().any(|p| p == "/wrong.png"), "{paths:?}");
+    assert!(searches(&seen).is_empty());
     Ok(())
 }
 
 #[tokio::test]
 async fn namesakes_nothing_tells_apart_are_offered_and_the_users_pick_is_kept() -> TestResult {
-    let (fake, _seen) = fake_deezer().await;
+    let fake = fake_lidarr();
     let mut songs = demo_library();
     songs.push(FakeSong::new("Twin/Ours/01 A.flac", "A", "Twin", "Ours", 100).track(1));
     let rig = Rig::start(FakeMpd::new(songs), fake, true).await?;
@@ -486,9 +383,10 @@ async fn namesakes_nothing_tells_apart_are_offered_and_the_users_pick_is_kept() 
         );
         tokio::time::sleep(Duration::from_millis(25)).await;
     };
-    // Both namesakes, best known first, each with its thumbnail served; the index keeps the album.
+    // Both namesakes, in Lidarr's order with its description, each with its thumbnail served;
+    // the index keeps the album.
     assert_eq!(twin.choices.len(), 2);
-    assert_eq!(twin.choices[0].label, "4 albums · 900 fans");
+    assert_eq!(twin.choices[0].label, "60s band");
     for c in &twin.choices {
         let r = http_request(
             rig.web.addr,
@@ -558,7 +456,8 @@ async fn namesakes_nothing_tells_apart_are_offered_and_the_users_pick_is_kept() 
 
 #[tokio::test]
 async fn the_user_can_pick_the_album_cover_or_ask_for_a_photo_again() -> TestResult {
-    let (fake, seen) = fake_deezer().await;
+    let fake = fake_lidarr();
+    let seen = fake.clone();
     let rig = Rig::start(FakeMpd::new(demo_library()), fake, true).await?;
     let i = rig
         .index_where("a photo", |i| !artist(i, "Sample Quartet").photo.is_empty())

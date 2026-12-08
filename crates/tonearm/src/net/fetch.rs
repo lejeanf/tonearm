@@ -865,7 +865,7 @@ mod tests {
         let t0 = Instant::now();
         f.pace("musicbrainz.org", Duration::from_secs(1)).await;
         f.pace("musicbrainz.org", Duration::from_secs(1)).await;
-        f.pace("api.deezer.com", Duration::from_secs(1)).await;
+        f.pace("coverartarchive.org", Duration::from_secs(1)).await;
         f.pace("musicbrainz.org", Duration::from_secs(1)).await;
         assert_eq!(t0.elapsed(), Duration::from_secs(2));
     }

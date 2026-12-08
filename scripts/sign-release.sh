@@ -15,7 +15,7 @@ key="$1" pub="$2" dir="$3"
 [[ -f "${key}" && -f "${pub}" && -d "${dir}" ]] || { echo "sign-release: missing key or directory" >&2; exit 1; }
 
 shopt -s nullglob
-files=("${dir}"/tonearm-v* "${dir}/SHA256SUMS")
+files=("${dir}"/tonearm-v* "${dir}/SHA256SUMS" "${dir}/THIRD-PARTY-LICENSES.txt")
 signed=()
 for f in "${files[@]}"; do
 	[[ "${f}" == *.minisig ]] && continue

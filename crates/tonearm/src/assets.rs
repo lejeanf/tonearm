@@ -352,6 +352,15 @@ mod tests {
     }
 
     #[test]
+    fn the_third_party_licences_ship_in_the_binary() {
+        let text = embedded()
+            .get("licenses.txt")
+            .map_or(&[][..], |a| a.identity);
+        assert!(text.starts_with(b"Third-party licences for Tonearm"));
+        assert_eq!(content_type("licenses.txt"), "text/plain; charset=utf-8");
+    }
+
+    #[test]
     fn the_embedded_csp_hashes_match_the_embedded_index() {
         let set = embedded();
         let html = String::from_utf8_lossy(set.get("index.html").map_or(&[], |a| a.identity));

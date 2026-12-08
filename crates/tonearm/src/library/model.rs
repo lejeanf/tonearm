@@ -51,6 +51,7 @@ pub struct DbSong {
     pub format: String,
     pub mb_album: String,
     pub mb_track: String,
+    pub genre: String,
     /// `MUSICBRAINZ_ALBUMARTISTID` and `MUSICBRAINZ_ARTISTID`.
     pub mb_album_artist: String,
     pub mb_artist: String,

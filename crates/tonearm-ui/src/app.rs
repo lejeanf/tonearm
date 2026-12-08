@@ -26,7 +26,9 @@ use crate::views::player::{Player, Queue};
 use crate::views::playlists::{AddToPlaylist, PlaylistPage};
 use crate::views::radios::Radios;
 use crate::views::requests::RequestArtist;
+use crate::views::seek::{Peaks, SeekBar, use_waveform};
 use crate::views::settings::{SectionPage, Settings};
+use crate::views::tidy::Tidy;
 use crate::ws::{Conn, Status};
 
 // Not string literals on purpose: `view!` bakes literal-only elements into an HTML
@@ -215,6 +217,12 @@ pub fn App() -> impl IntoView {
     media::install(conn);
     let stale = follow_server_version(conn);
     keys::install(conn);
+    provide_context(Peaks(use_waveform(live)));
+    let np_dur = Memo::new(move |_| {
+        live.player
+            .with(|p| p.current.as_ref().and_then(|t| t.duration_ms))
+    });
+    let np_drag = RwSignal::new(None::<u32>);
     // The playing album's cover (lock screen and the bar's tile); none for streams.
     let album_cover = Memo::new(move |_| {
         live.player.with(|p| {
@@ -374,6 +382,7 @@ pub fn App() -> impl IntoView {
                     Route::Album(id) => view! { <AlbumPage id=id/> }.into_any(),
                     Route::Playlist(id) => view! { <PlaylistPage id=id/> }.into_any(),
                     Route::Covers => view! { <Covers/> }.into_any(),
+                    Route::Tidy => view! { <Tidy/> }.into_any(),
                     Route::RequestArtist(id) => view! { <RequestArtist id=id/> }.into_any(),
                     Route::RequestLabel(id) => view! { <RequestLabel id=id/> }.into_any(),
                     Route::Queue => view! { <Queue/> }.into_any(),
@@ -448,6 +457,7 @@ pub fn App() -> impl IntoView {
                     <svg class="ic" aria-hidden="true"><use_ href=ICON_QUEUE></use_></svg>
                 </a>
                 <div class="np-progress" aria-hidden="true"><i style:--p=move || progress(live)></i></div>
+                {move || view! { <SeekBar dur=np_dur.get() dragging=np_drag live=live conn=conn mini=true/> }}
                 {move || {
                     banner_text(live, conn)
                         .map(|text| view! { <div class="np-banner" role="status">{text}</div> })
@@ -508,6 +518,7 @@ fn shows_sample(r: Route) -> bool {
         | Route::RequestArtist(_)
         | Route::RequestLabel(_)
         | Route::Covers
+        | Route::Tidy
         | Route::Playlists
         | Route::Playlist(_)
         | Route::Device(_)
