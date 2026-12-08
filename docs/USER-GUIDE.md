@@ -218,7 +218,8 @@ The admin of a server can add image sources of their own: a small JSON file per 
 `cover-sources` folder next to `config.toml` (see
 [ARCHITECTURE.md › Custom cover sources](ARCHITECTURE.md#custom-cover-sources)). Tonearm
 ships none; they are asked last, only when the others found nothing suitable, and their name
-shows on the covers they find.
+shows on the covers they find. Restart Tonearm after adding or changing a file; updates leave
+the folder alone.
 
 ![Playlists](images/music-playlists.png)
 
