@@ -64,7 +64,7 @@ impl Clock for SystemClock {
     fn local(&self, ts_ms: u64) -> Local {
         let ts = jiff::Timestamp::from_millisecond(i64::try_from(ts_ms).unwrap_or(0))
             .unwrap_or(jiff::Timestamp::UNIX_EPOCH);
-        let z = ts.to_zoned(self.tz.clone());
+        let z = ts.to_zoned_datetime(self.tz.clone());
         let epoch = jiff::civil::date(1970, 1, 1);
         Local {
             day: z

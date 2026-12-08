@@ -1,8 +1,5 @@
-//! Requests search beyond what Lidarr finds, from MusicBrainz (see [`super::mb`]): the bands,
-//! duos and aliases of an artist hit, labels whose name matches the search, and a label's
-//! artists. Lidarr adds artists, not labels: a label is a way to find artists to request.
-//! Each answer says which artists the user already has (in the library by name, in Lidarr by
-//! MusicBrainz id).
+//! Requests search beyond Lidarr, from MusicBrainz: an artist hit's projects, labels found by
+//! name, and a label's artists. See "Projects and labels" in docs/ARCHITECTURE.md.
 
 use std::collections::{HashMap, HashSet};
 

@@ -33,6 +33,8 @@ function musicbrainz(p, q) {
   if (p.startsWith("/ws/2/artist/")) return { relations: [] };
   if (p === "/ws/2/label/" || p === "/ws/2/label") {
     const asked = (q.get("query") ?? "").toLowerCase();
+    // MusicBrainz having a bad moment.
+    if (asked.includes("outage")) return null;
     return { labels: asked.includes("sunday") ? [{ id: LABEL, name: "Sunday Tapes", score: 100 }] : [] };
   }
   if (p === "/ws/2/release" && q.get("label") === LABEL) {

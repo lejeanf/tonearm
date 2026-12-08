@@ -1,0 +1,408 @@
+//! Tags and names; see docs/ARCHITECTURE.md.
+
+pub mod analyze;
+pub mod files;
+pub mod journal;
+pub mod naming;
+pub mod suggest;
+pub mod sync;
+pub mod tags;
+mod work;
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use serde::{Deserialize, Serialize};
+use tonearm_proto::tidy::{
+    AlbumFix, FixCandidate, Issue, IssueCount, Job, Lookup, NamePlan, Overview, SpellingGroup,
+    TidyAlbum, WorkStatus,
+};
+
+use self::analyze::Group;
+use crate::library::model::fnv;
+use crate::library::{scan, write_atomic};
+use crate::mpd::Client;
+use crate::net::Fetcher;
+
+const LOOKUPS_FILE: &str = "tidy-lookups.json";
+pub const PAGE: usize = 200;
+const SAVE_EVERY: u32 = 10;
+pub struct Config {
+    pub mpd: Option<Client>,
+    pub music_root: Option<PathBuf>,
+    pub state_dir: Option<PathBuf>,
+    pub http: Arc<Fetcher>,
+    /// MusicBrainz's address (tests point it at a fake server).
+    pub musicbrainz: String,
+    pub online: bool,
+    /// Told about renames, and asked how it names files.
+    pub lidarr: Option<crate::lidarr::Lidarr>,
+}
+
+struct Scan {
+    db_update: u64,
+    tracks: u32,
+    groups: Vec<Group>,
+    spellings: Vec<SpellingGroup>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Found {
+    /// Of the tags it was found for: other tags, other answer.
+    tags: u32,
+    state: Lookup,
+    candidates: Vec<FixCandidate>,
+    note: Option<String>,
+}
+
+pub struct Tidy {
+    cfg: Config,
+    scan: tokio::sync::Mutex<Option<Arc<Scan>>>,
+    found: Mutex<HashMap<String, Found>>,
+    job: Mutex<Job>,
+    cancel: AtomicBool,
+    status: Mutex<WorkStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TidyError {
+    NotFound,
+    Unavailable(String),
+    Busy(&'static str),
+    Refused(String),
+}
+
+impl std::fmt::Display for TidyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotFound => f.write_str("that album is not in the library"),
+            Self::Unavailable(why) => write!(f, "the library cannot be read: {why}"),
+            Self::Busy(what) => f.write_str(what),
+            Self::Refused(why) => f.write_str(why),
+        }
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn count(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+fn tags_of(g: &Group) -> u32 {
+    let mut all = String::new();
+    for s in &g.songs {
+        for v in [
+            &s.uri,
+            &s.title,
+            &s.artist,
+            &s.album_artist,
+            &s.album,
+            &s.genre,
+            &s.mb_track,
+            &s.mb_album,
+        ] {
+            all.push_str(v);
+            all.push('\u{1f}');
+        }
+        all.push_str(&format!("{}.{}.{:?};", s.disc, s.track, s.year));
+    }
+    fnv(&all)
+}
+
+impl Tidy {
+    pub fn new(cfg: Config) -> Arc<Self> {
+        let found = cfg
+            .state_dir
+            .as_ref()
+            .and_then(|d| std::fs::read(d.join(LOOKUPS_FILE)).ok())
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        Arc::new(Self {
+            cfg,
+            scan: tokio::sync::Mutex::new(None),
+            found: Mutex::new(found),
+            job: Mutex::new(Job::default()),
+            cancel: AtomicBool::new(false),
+            status: Mutex::new(WorkStatus::default()),
+        })
+    }
+
+    /// The scan of MPD's database as it is now (kept until the database changes).
+    async fn scan(&self) -> Result<Arc<Scan>, TidyError> {
+        let unavailable = |e: &dyn std::fmt::Display| TidyError::Unavailable(e.to_string());
+        let client = self
+            .cfg
+            .mpd
+            .as_ref()
+            .ok_or_else(|| TidyError::Unavailable("no player".into()))?;
+        let mut kept = self.scan.lock().await;
+        let mut conn = client.connect().await.map_err(|e| unavailable(&e))?;
+        let stats = scan::parse_stats(&conn.command("stats").await.map_err(|e| unavailable(&e))?);
+        if let Some(s) = kept.as_ref()
+            && s.db_update == stats.db_update
+        {
+            return Ok(s.clone());
+        }
+        let (songs, stats) = scan::read_all(&mut conn)
+            .await
+            .map_err(|e| unavailable(&e))?;
+        let tracks = count(songs.len());
+        let (groups, spellings) = tokio::task::spawn_blocking(move || analyze::analyze(songs))
+            .await
+            .map_err(|e| unavailable(&e))?;
+        let s = Arc::new(Scan {
+            db_update: stats.db_update,
+            tracks,
+            groups,
+            spellings,
+        });
+        *kept = Some(s.clone());
+        Ok(s)
+    }
+
+    /// Read MPD again next time (a change was made).
+    async fn forget_scan(&self) {
+        *self.scan.lock().await = None;
+    }
+
+    fn lookup_of(&self, g: &Group) -> Option<Found> {
+        lock(&self.found)
+            .get(&g.id)
+            .filter(|f| f.tags == tags_of(g))
+            .cloned()
+    }
+
+    fn album_view(&self, g: &Group) -> TidyAlbum {
+        TidyAlbum {
+            id: g.id.clone(),
+            artist: g.filing_artist().to_owned(),
+            title: g.album.clone(),
+            folder: g.dir.clone(),
+            tracks: count(g.songs.len()),
+            issues: g.issues.iter().copied().collect(),
+            lookup: self.lookup_of(g).map(|f| f.state).unwrap_or_default(),
+        }
+    }
+
+    pub async fn overview(&self) -> Result<Overview, TidyError> {
+        let s = self.scan().await?;
+        let mut counts: BTreeMap<Issue, u32> = BTreeMap::new();
+        for g in &s.groups {
+            for i in &g.issues {
+                *counts.entry(*i).or_default() += 1;
+            }
+        }
+        let mut albums: Vec<TidyAlbum> = s
+            .groups
+            .iter()
+            .filter(|g| !g.issues.is_empty())
+            .map(|g| self.album_view(g))
+            .collect();
+        albums.sort_by_key(|a| a.issues == [Issue::MbId]);
+        Ok(Overview {
+            tracks: s.tracks,
+            scanned: count(s.groups.len()),
+            counts: counts
+                .into_iter()
+                .map(|(issue, albums)| IssueCount { issue, albums })
+                .collect(),
+            albums,
+            spellings: s.spellings.clone(),
+            job: lock(&self.job).clone(),
+            online: self.cfg.online,
+        })
+    }
+
+    pub async fn album(&self, id: &str) -> Result<AlbumFix, TidyError> {
+        let s = self.scan().await?;
+        let g = s
+            .groups
+            .iter()
+            .find(|g| g.id == id)
+            .ok_or(TidyError::NotFound)?;
+        let found = self.lookup_of(g);
+        let mut candidates = found
+            .as_ref()
+            .map(|f| f.candidates.clone())
+            .unwrap_or_default();
+        candidates.extend(suggest::from_names(g));
+        Ok(AlbumFix {
+            album: self.album_view(g),
+            version: Self::version(g, &candidates),
+            candidates,
+            note: found.and_then(|f| f.note),
+        })
+    }
+
+    async fn look_up(&self, g: &Group) {
+        let tags = tags_of(g);
+        let put = |state, candidates, note| {
+            lock(&self.found).insert(
+                g.id.clone(),
+                Found {
+                    tags,
+                    state,
+                    candidates,
+                    note,
+                },
+            );
+        };
+        put(Lookup::Searching, Vec::new(), None);
+        match suggest::online(&self.cfg.http, &self.cfg.musicbrainz, g).await {
+            Ok(c) => {
+                let state = match c.first() {
+                    None => Lookup::Nothing,
+                    Some(first) if first.confident => Lookup::Confident,
+                    Some(_) if c.iter().all(|c| c.changes.is_empty()) => Lookup::Nothing,
+                    Some(_) => Lookup::Choose,
+                };
+                put(state, c, None);
+            }
+            Err(e) => put(
+                Lookup::Not,
+                Vec::new(),
+                Some(format!("MusicBrainz could not be asked: {e}")),
+            ),
+        }
+    }
+
+    fn save(&self) {
+        let Some(dir) = &self.cfg.state_dir else {
+            return;
+        };
+        let mut found = lock(&self.found).clone();
+        found.retain(|_, f| !matches!(f.state, Lookup::Searching | Lookup::Not));
+        if let Ok(json) = serde_json::to_vec(&found)
+            && let Err(e) = write_atomic(&dir.join(LOOKUPS_FILE), &json)
+        {
+            tracing::warn!(error = %e, "cannot save the tag suggestions");
+        }
+    }
+
+    pub async fn search(self: &Arc<Self>, id: &str) -> Result<(), TidyError> {
+        if !self.cfg.online {
+            return Err(TidyError::Busy("online lookups are switched off"));
+        }
+        let s = self.scan().await?;
+        let i = s
+            .groups
+            .iter()
+            .position(|g| g.id == id)
+            .ok_or(TidyError::NotFound)?;
+        if self
+            .lookup_of(&s.groups[i])
+            .is_some_and(|f| f.state == Lookup::Searching)
+        {
+            return Ok(());
+        }
+        let this = self.clone();
+        tokio::spawn(async move {
+            this.look_up(&s.groups[i]).await;
+            this.save();
+        });
+        Ok(())
+    }
+
+    pub async fn start_all(self: &Arc<Self>) -> Result<(), TidyError> {
+        if !self.cfg.online {
+            return Err(TidyError::Busy("online lookups are switched off"));
+        }
+        let s = self.scan().await?;
+        let todo: Vec<usize> = (0..s.groups.len())
+            .filter(|i| {
+                let g = &s.groups[*i];
+                !g.issues.is_empty() && self.lookup_of(g).is_none_or(|f| f.state == Lookup::Not)
+            })
+            .collect();
+        {
+            let mut job = lock(&self.job);
+            if job.running {
+                return Err(TidyError::Busy("the lookup is already running"));
+            }
+            *job = Job {
+                running: true,
+                done: 0,
+                total: count(todo.len()),
+                current: String::new(),
+            };
+        }
+        self.cancel.store(false, Ordering::SeqCst);
+        let this = self.clone();
+        tokio::spawn(async move {
+            for (n, i) in todo.into_iter().enumerate() {
+                if this.cancel.load(Ordering::SeqCst) {
+                    break;
+                }
+                let g = &s.groups[i];
+                lock(&this.job).current = format!("{} · {}", g.filing_artist(), g.album);
+                this.look_up(g).await;
+                let done = count(n + 1);
+                lock(&this.job).done = done;
+                if done.is_multiple_of(SAVE_EVERY) {
+                    this.save();
+                }
+            }
+            this.save();
+            let mut job = lock(&this.job);
+            job.running = false;
+            job.current.clear();
+        });
+        Ok(())
+    }
+
+    pub fn cancel_all(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
+    }
+
+    pub async fn names(&self, offset: usize) -> Result<NamePlan, TidyError> {
+        let s = self.scan().await?;
+        let root = self.cfg.music_root.clone();
+        tokio::task::spawn_blocking(move || {
+            let plan = naming::plan(&s.groups);
+            NamePlan {
+                renames: count(plan.renames.len()),
+                ok: plan.ok,
+                blocked: plan.blocked_files(),
+                others: root.map_or(0, |r| other_files(&r, &plan)),
+                folders: count(plan.folders()),
+                items: plan
+                    .renames
+                    .iter()
+                    .skip(offset)
+                    .take(PAGE)
+                    .cloned()
+                    .collect(),
+                blocked_items: plan
+                    .blocked
+                    .iter()
+                    .skip(offset)
+                    .take(PAGE)
+                    .cloned()
+                    .collect(),
+            }
+        })
+        .await
+        .map_err(|e| TidyError::Unavailable(e.to_string()))
+    }
+}
+
+fn other_files(root: &std::path::Path, plan: &naming::Plan) -> u32 {
+    let mut albums: BTreeMap<&str, Vec<(String, String)>> = BTreeMap::new();
+    for r in &plan.renames {
+        albums
+            .entry(&r.album)
+            .or_default()
+            .push((r.from.clone(), r.to.clone()));
+    }
+    count(
+        albums
+            .values()
+            .map(|moves| files::companions(root, moves).len())
+            .sum(),
+    )
+}

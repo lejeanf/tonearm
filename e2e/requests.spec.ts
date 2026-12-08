@@ -81,6 +81,14 @@ test("requests: an artist hit lists its projects, and a label lists its artists"
   await expect(artists.getByText("In your library").first()).toBeVisible();
 });
 
+test("requests: when MusicBrainz cannot search labels, the page says so", async ({ page }) => {
+  await connect(page, lidarr.url);
+  await page.goto(`${target.url}/#/music/requests`);
+  await page.getByRole("searchbox").first().fill("outage");
+  await expect(page.getByRole("status").filter({ hasText: "Labels unavailable right now, try again." })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Labels" })).toHaveCount(0);
+});
+
 test("requests: a slow Lidarr search says it is still searching, then shows the results", async ({ page }) => {
   // Outlasting the server's 15 s general limit is covered by tests/lidarr.rs; this checks the words.
   await connect(page, lidarr.url);

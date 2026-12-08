@@ -8,6 +8,21 @@ PR. Merging it into `main` tags the release and builds it. The maintainer then a
 > `deploy/minisign.pub` is a placeholder. The real-release steps are written down here so
 > that the first one is not the first test of them.
 
+## From a branch to a release
+
+1. **Work** on a branch, open its PR.
+2. **Deploy it to the beta**: `scripts/beta-deploy.sh <PR number>` ([DEVELOPMENT.md](DEVELOPMENT.md),
+   "Beta environment"). It prints the URL, the version and the commit.
+3. **The maintainer tests it there** and says so on the PR. A fix means a new commit and a
+   new deploy.
+4. **Merge** once CI is green and the beta test passed. Branches are `main` plus the PR
+   branches; there is no beta branch.
+5. **Publish**: when enough is merged, the steps below make a release from `main`. Production
+   gets it through its updater.
+
+Betas are unsigned local builds and never go through the update channel; the release key and
+the `release` approval are only used below.
+
 ## Steps
 
 1. **Bump the version** on a branch:
@@ -33,8 +48,9 @@ PR. Merging it into `main` tags the release and builds it. The maintainer then a
    check the tag and the build, and click **Review deployments, Approve**. The files are
    then signed, checked against `deploy/minisign.pub`, and published.
 
-CI's release-tag job tags *any* push to `main` that changes `Cargo.toml` to a new version, so
-the gate against an unreviewed or broken commit is the PR review, the CI check above, and your
+CI's release-tag job tags *any* green push to `main` whose `Cargo.toml` version has no tag yet.
+If CI fails on the release merge, merging the fix releases that version, from the fixed commit.
+The gate against an unreviewed or broken commit is the PR review, the CI check above, and your
 approval of the `release` environment. Before approving, confirm that the tag points at the
 commit you meant and that CI is green on it (the build in the same run is not a substitute for
 the tests). A version is also refused when it is older than the newest tag by SemVer
@@ -46,7 +62,8 @@ A version containing `-` (for example `1.0.0-rc.1`) is published as a pre-releas
 
 - `tonearm-vX.Y.Z-x86_64-unknown-linux-musl`: the static server binary, interface embedded
 - `SHA256SUMS`
-- a `.minisig` signature for each of the two (trusted comment `tonearm <file name>`)
+- `THIRD-PARTY-LICENSES.txt`: the notices of the software in the binary
+- a `.minisig` signature for each of the three (trusted comment `tonearm <file name>`)
 
 Verify by hand:
 
@@ -62,7 +79,7 @@ sha256sum -c SHA256SUMS
 
 1. builds exactly what `release.yml` builds (both call `build-release.yml`);
 2. generates an **ephemeral** minisign key pair inside the job;
-3. signs the binary and `SHA256SUMS` with it, verifies both signatures and the checksums
+3. signs the release files with it, verifies the signatures and the checksums
    with the ephemeral public key, and checks that a modified binary and a signature moved
    to another file name are rejected;
 4. uploads the files and the ephemeral public key as the `release-dry-run` artifact.

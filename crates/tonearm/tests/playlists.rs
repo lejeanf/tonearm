@@ -50,6 +50,7 @@ impl Rig {
             client: client.clone(),
             state_dir: Some(dir.join("state")),
             music_root: None,
+            photos: None,
         });
         let playlists = tonearm::playlists::spawn(tonearm::playlists::PlaylistsConfig {
             client,

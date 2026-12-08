@@ -32,6 +32,7 @@ pub mod automation;
 pub use automation::{AutomationReply, AutomationState, Readings};
 // Requests through Lidarr (M8).
 pub mod lidarr;
+pub mod tidy;
 pub use lidarr::LidarrState;
 
 /// Bumped on any incompatible change to the messages below. The interface
@@ -100,6 +101,12 @@ pub struct Welcome {
     pub protocol: u32,
     /// True when an admin token is configured and this connection is paired.
     pub admin: bool,
+    /// What a beta build was made from (`scripts/beta-deploy.sh`); absent on releases.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beta: Option<String>,
+    /// Build hash of the interface the server embeds: a page built otherwise reloads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_build: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -308,6 +315,11 @@ pub enum Command {
         #[serde(default)]
         next: bool,
     },
+    /// Change what an artist's picture is: an album cover, or a photo looked for again.
+    LibraryArtistImage {
+        id: u32,
+        image: library::ArtistImage,
+    },
 }
 
 /// Settings keys the server knows (see `SetSetting`).
@@ -320,6 +332,9 @@ pub mod setting {
     pub const UPDATE_INTERVAL_H: &str = "update.interval_h";
     /// Install new stable releases by itself: `on` or `off` (default).
     pub const UPDATE_AUTO_INSTALL: &str = "update.auto_install";
+    /// Look for artist photos (Lidarr's posters, and fanart.tv with a key): `on` (default) or
+    /// `off` (album covers only).
+    pub const ARTIST_PHOTOS: &str = "library.artist_photos";
     /// The values [`UPDATE_INTERVAL_H`] accepts.
     pub const UPDATE_INTERVALS: [&str; 4] = ["6", "12", "24", "168"];
     /// Address of the Lidarr server (`http://host:8686`, optionally with a URL base), or empty.
@@ -421,6 +436,9 @@ pub struct Health {
     /// Whether the connection to MPD is up (M1); absent when the player is not running.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mpd_connected: Option<bool>,
+    /// What a beta build was made from; absent on releases.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beta: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -657,9 +675,28 @@ mod tests {
             version: "0.0.0".into(),
             protocol: PROTOCOL_VERSION,
             admin: false,
+            beta: None,
+            ui_build: None,
         });
         let json = serde_json::to_string(&msg).unwrap();
         assert!(json.starts_with(r#"{"type":"welcome""#), "{json}");
+        assert!(
+            !json.contains("beta"),
+            "a release says nothing about betas: {json}"
+        );
+        assert_eq!(serde_json::from_str::<ServerMsg>(&json).unwrap(), msg);
+    }
+
+    #[test]
+    fn welcome_carries_the_beta_build() {
+        let msg = ServerMsg::Welcome(Welcome {
+            version: "0.0.0".into(),
+            protocol: PROTOCOL_VERSION,
+            admin: false,
+            beta: Some("main@abc1234 + claude/x@def5678".into()),
+            ui_build: Some("0123456789abcdef".into()),
+        });
+        let json = serde_json::to_string(&msg).unwrap();
         assert_eq!(serde_json::from_str::<ServerMsg>(&json).unwrap(), msg);
     }
 
@@ -954,6 +991,7 @@ mod tests {
             version: "1.0.0".into(),
             uptime_s: 1,
             mpd_connected: None,
+            beta: None,
         };
         assert_eq!(
             serde_json::to_string(&h).unwrap(),

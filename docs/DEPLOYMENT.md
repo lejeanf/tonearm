@@ -3,13 +3,10 @@
 This guide installs Tonearm in a **new, separate, unprivileged Debian 13 container** on a
 Proxmox VE 8 or 9 host. It does not touch any existing container.
 
-> **What you get in this version (M1).** The server and the web interface, with MPD installed
-> in the same container: the **player, the queue and the Activity log are live**. The
-> Library, Radios and Settings pages still show **sample data** (orange "Preview" pill) until
-> M2 and later ([ROADMAP.md](ROADMAP.md)). A music share and a sound card are optional:
-> without them MPD runs with a silent output, which is enough to prove the container, the
-> hardened units, the network access and the install and upgrade path. Section 12 adds the
-> share and the sound card.
+> **What you get.** The server and the web interface, with MPD installed in the same
+> container. A music share and a sound card are optional: without them MPD runs with a
+> silent output, which is enough to prove the container, the hardened units, the network
+> access and the install and upgrade path. Section 12 adds the share and the sound card.
 
 > **When to use this container.** Test changes on a local instance first
 > ([DEVELOPMENT.md](DEVELOPMENT.md)); it is isolated per branch. Use the Proxmox container for
@@ -33,7 +30,7 @@ On the Proxmox host:
 - A free container ID and, if you want a fixed address, a free IP address.
 
 To build the binary yourself (section 2) you also need, on a build machine (WSL or any
-Linux): Rust 1.88 or newer, `rustup target add wasm32-unknown-unknown
+Linux): Rust 1.89 or newer, `rustup target add wasm32-unknown-unknown
 x86_64-unknown-linux-musl`, `cargo install --locked trunk` and `musl-tools`.
 
 ## 2. Get the binary
@@ -117,6 +114,8 @@ default. The example file explains every variable too; this is the same list:
 | `MEMORY_MB` | Memory in MiB, at least 128. The server idles far below that; the unit caps it at 256 MiB. | `512` | `512` |
 | `ROOTFS_GB` | Root disk size in GiB. | `4` | `4` |
 | `ONBOOT` | `1`: start with the host, `0`: do not. | `1` | `1` |
+| `HWADDR` | Fixed MAC address of the container's network card, so the router can reserve its address before it exists. Empty: Proxmox picks one. | empty | `BC:24:11:00:00:01` |
+| `TAGS` | Proxmox tags, separated by `;`. | `tonearm` | `tonearm;beta` |
 | `SSH_KEY_FILE` | Public key file on the host added to the container's root, for SSH. Empty: none (use `pct enter`). | empty | `/root/.ssh/id_ed25519.pub` |
 | `HTTP_BIND` | `address:port` the server listens on inside the container. Port 1024 or higher. | `0.0.0.0:8080` | `0.0.0.0:8080` |
 | `EXTRA_ALLOWED_HOSTS` | More names you will type in the browser, comma separated (section 10, "421"). The host name, IP addresses, `localhost` and `*.local` need no entry. | empty | `tonearm.example.lan` |
@@ -125,7 +124,9 @@ default. The example file explains every variable too; this is the same list:
 | `MUSIC_HOST_DIR` | Directory on the host with the music, bind-mounted into the container (section 12). Empty: no share. | empty | `/srv/media/music` |
 | `MUSIC_CT_DIR` | Where the share appears in the container. Keep the old player's path so stickers carry over. | `/mnt/music` | `/mnt/music` |
 | `MUSIC_UID`, `MUSIC_GID` | Numeric owner of the music files on the host (`stat -c '%u %g' DIR`), mapped 1:1 into the container. Required with `MUSIC_HOST_DIR`; `/etc/subuid` and `/etc/subgid` need `root:<id>:1`. | empty | `1000`, `1000` |
-| `SOUND` | `1`: pass the host's sound card through. `0`: MPD gets a silent null output. | `0` | `1` |
+| `MUSIC_READONLY` | `1`: mount the share read-only (`ro=1`); Tonearm can then not write covers or downloads into it. | `0` | `1` |
+| `SOUND` | `1`: pass the host's sound card through. `0`: MPD gets a silent null output (or the HTTP stream below). | `0` | `1` |
+| `MPD_HTTPD_PORT` | With `SOUND=0`: MPD streams what it plays as MP3 320k over HTTP on this port (`http://<container>:<port>/`) instead of the null output. Empty: no stream. | empty | `8000` |
 | `MPD_ALSA_DEVICE` | The ALSA device MPD plays on (`aplay -L`). | `hw:0,0` | `hw:0,0` |
 | `MPD_RELEASE_CARD` | `1`: MPD gives the card back when playback stops. | `1` | `1` |
 | `HOST_AUDIO_GID` | Group id of the host's `audio` group (`getent group audio`), mapped 1:1 with `SOUND=1`. | `29` | `29` |
@@ -184,10 +185,8 @@ did not create.
 ## 7. Open the interface
 
 Open `http://<container address>:8080/` (for example `http://192.0.2.50:8080/`) in a
-browser on the same network. You should see the Tonearm interface. The now-playing bar, the
-player and the Queue page show MPD's real state (an empty queue at first); the other pages
-still show sample data. A thin strip "Reconnecting to player" means the server cannot reach
-MPD (section 10). `http://tonearm.local:8080/` works too when
+browser on the same network. You should see the Tonearm interface. A thin strip "Reconnecting to player" means the
+server cannot reach MPD (section 10). `http://tonearm.local:8080/` works too when
 mDNS (Bonjour, Avahi) is available on your devices; the container does not run an mDNS
 responder itself, so use the address if it does not resolve.
 
@@ -383,7 +382,7 @@ Inside the container (`deploy/linux-setup.sh`, run for you):
   `auto_update "no"`, the ffmpeg decoder, an ALSA output on `MPD_ALSA_DEVICE` with
   `mixer_type "none"` (the volume is your amplifier's), and `always_on "no"` so that MPD
   releases the card when playback stops. Without a sound card (`SOUND=0`) the output is a
-  null output: the player runs, silently.
+  null output: the player runs, silently; with `MPD_HTTPD_PORT` it is an MP3 stream instead.
 - masks Debian's own `mpd.socket`, and hardens `mpd.service` with a drop-in: the socket
   directory is owned by the group `tonearm` (0750), the whole file system is read-only for
   MPD except `/var/lib/mpd`, and the **music share is read-only for MPD** (`ReadOnlyPaths`).
@@ -537,7 +536,7 @@ set `MUSIC_CT_DIR` to that path. `deploy/linux-setup.sh --help` lists the flags.
 | `/etc/systemd/system/tonearm.service.d/10-mpd.conf` | The credential and the music share for the Tonearm service | root, 0644 |
 | `/run/tonearm-mpd/socket` | MPD's control socket (directory `mpd:tonearm`, 0750) | created by systemd |
 | `/var/lib/mpd/` | MPD's database, playlists, state and sticker file | mpd:audio, 0750 |
-| `/mnt/music` (`MUSIC_CT_DIR`) | The music share: read-write for `tonearm`, read-only for MPD | the host's owner, mapped 1:1 |
+| `/mnt/music` (`MUSIC_CT_DIR`) | The music share: read-write for `tonearm` (covers, and the changes asked for in Tags & names), read-only for MPD | the host's owner, mapped 1:1 |
 
 The service runs as the `tonearm` system user with no capabilities, a read-only file system
 except its state directory, no devices and a system-call filter; the unit's comments explain

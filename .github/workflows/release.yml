@@ -153,6 +153,8 @@ jobs:
             release/tonearm-${{ github.ref_name }}-x86_64-unknown-linux-musl.minisig
             release/SHA256SUMS
             release/SHA256SUMS.minisig
+            release/THIRD-PARTY-LICENSES.txt
+            release/THIRD-PARTY-LICENSES.txt.minisig
           generate_release_notes: true
           fail_on_unmatched_files: true
           prerelease: ${{ contains(github.ref_name, '-') }}

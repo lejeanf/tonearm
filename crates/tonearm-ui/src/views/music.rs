@@ -5,12 +5,13 @@
 use std::time::Duration;
 
 use leptos::prelude::*;
-use tonearm_proto::Command;
 use tonearm_proto::covers::CoverAlbum;
 use tonearm_proto::library::{
-    CoverFlag, IndexAlbum, IndexArtist, LibItem, LibTrack, THUMB_LARGE, THUMB_SMALL, TrackHit,
+    ArtistImage, CoverFlag, IndexAlbum, IndexArtist, LibItem, LibTrack, THUMB_LARGE, THUMB_SMALL,
+    TrackHit,
 };
 use tonearm_proto::playlist::AddSource;
+use tonearm_proto::{Command, setting};
 use wasm_bindgen::JsCast;
 use web_sys::{HtmlElement, PointerEvent};
 
@@ -254,7 +255,7 @@ fn SearchResults() -> impl IntoView {
                         view! {
                             <section aria-labelledby="h-sa">
                                 <h2 class="gh" id="h-sa">"Artists"</h2>
-                                <ul class="list">{artists.iter().map(artist_row).collect_view()}</ul>
+                                <ul class="list">{artists.iter().map(|a| artist_row(&c, a)).collect_view()}</ul>
                             </section>
                         }
                     })}
@@ -336,12 +337,14 @@ fn track_hit_row(
     }
 }
 
-fn artist_row(a: &IndexArtist) -> impl IntoView + use<> {
+fn artist_row(c: &Catalog, a: &IndexArtist) -> impl IntoView + use<> {
     let n = a.albums.len();
+    let (id, playing) = (a.id, lib().playing);
+    let on = move || playing.get().is_some_and(|p| p.1 == id);
     view! {
         <li>
-            <a class="row" id=format!("ar-{}", a.id) href=Route::Artist(a.id).href()>
-                <Avatar name=a.name.clone()/>
+            <a class="row" class:now=on aria-current=move || on().then_some("true") id=format!("ar-{id}") href=Route::Artist(id).href()>
+                <Avatar name=a.name.clone() src=c.artist_pic(a, THUMB_SMALL)/>
                 <span class="rt">
                     {a.name.clone()}
                     <small>{n} {if n == 1 { " album" } else { " albums" }}</small>
@@ -352,10 +355,16 @@ fn artist_row(a: &IndexArtist) -> impl IntoView + use<> {
     }
 }
 
+fn album_on(id: u32) -> impl Fn() -> bool + Copy {
+    let playing = lib().playing;
+    move || playing.get().is_some_and(|p| p.0 == id)
+}
+
 fn album_row(c: &Catalog, al: &IndexAlbum) -> impl IntoView + use<> {
+    let on = album_on(al.id);
     view! {
         <li>
-            <a class="row" href=Route::Album(al.id).href()>
+            <a class="row" class:now=on aria-current=move || on().then_some("true") href=Route::Album(al.id).href()>
                 {album_cover(al, true, false)}
                 <span class="rt">{al.title.clone()}<small>{c.artist_name(al.artist).to_owned()}</small></span>
                 <Ic n="chevron-right"/>
@@ -405,6 +414,10 @@ fn Artists() -> impl IntoView {
             .with(|l| l.as_ref().map_or(0, |l| l.covers.missing))
     };
     view! {
+        <a class="chip" href=Route::Tidy.href()>
+            <Ic n="list"/>
+            "Tags & names"
+        </a>
         {move || {
             (missing() > 0)
                 .then(|| {
@@ -423,11 +436,23 @@ fn Artists() -> impl IntoView {
             let present = c.letters();
             view! {
                 <div class="al">
-                    <ul class="list grow">
+                    // Several lists, so the browser skips the ones off screen (app.css).
+                    <div class="grow">
                         {move || {
-                            c.idx.artists.iter().take(shown.get()).map(artist_row).collect_view()
+                            let n = shown.get().min(c.idx.artists.len());
+                            c.idx
+                                .artists[..n]
+                                .chunks(FIRST_ROWS)
+                                .map(|rows| {
+                                    view! {
+                                        <ul class="list">
+                                            {rows.iter().map(|a| artist_row(&c, a)).collect_view()}
+                                        </ul>
+                                    }
+                                })
+                                .collect_view()
                         }}
-                    </ul>
+                    </div>
                     <div
                         class="rail"
                         aria-hidden="true"
@@ -476,9 +501,13 @@ pub fn ArtistPage(id: u32) -> impl IntoView {
         let albums = c.albums_of(id);
         let tracks: u32 = albums.iter().map(|a| u32::from(a.tracks)).sum();
         let n = albums.len();
+        let has_photo = !artist.photo.is_empty();
+        let photos_on = conn
+            .settings
+            .with(|s| s.get(setting::ARTIST_PHOTOS).is_none_or(|v| v != "off"));
         view! {
             <section class="head" aria-labelledby="h-art">
-                <Avatar name=artist.name.clone() big=true/>
+                <Avatar name=artist.name.clone() big=true src=c.artist_pic(artist, THUMB_LARGE)/>
                 <div class="htxt">
                     <h2 id="h-art">{artist.name.clone()}</h2>
                     <p class="muted">
@@ -507,6 +536,27 @@ pub fn ArtistPage(id: u32) -> impl IntoView {
                             })
                         })}
                     </div>
+                    {if has_photo {
+                        Some((ArtistImage::Album, "Use album cover instead", "Using an album cover"))
+                    } else if photos_on {
+                        Some((ArtistImage::Photo, "Find photo again", "Looking for a photo"))
+                    } else {
+                        None
+                    }
+                        .map(|(image, label, done)| {
+                            view! {
+                                <button
+                                    class="link-row alt"
+                                    type="button"
+                                    on:click=move |_| {
+                                        let image = image.clone();
+                                        run(conn, st, Command::LibraryArtistImage { id, image }, done)
+                                    }
+                                >
+                                    {label}
+                                </button>
+                            }
+                        })}
                 </div>
             </section>
             <h2 class="gh">"Albums"</h2>
@@ -514,9 +564,10 @@ pub fn ArtistPage(id: u32) -> impl IntoView {
                 {albums
                     .into_iter()
                     .map(|al| {
+                        let on = album_on(al.id);
                         view! {
                             <li class="tilebox">
-                                <a class="tile" href=Route::Album(al.id).href()>
+                                <a class="tile" class:now=on aria-current=move || on().then_some("true") href=Route::Album(al.id).href()>
                                     {album_cover(al, false, true)}
                                     <span class="tt">{al.title.clone()}</span>
                                     <span class="muted">{al.year.map(|y| y.to_string()).unwrap_or_default()}</span>
@@ -652,7 +703,7 @@ pub fn AlbumPage(id: u32) -> impl IntoView {
 }
 
 /// The tracks, one list per disc (with a heading when there are several).
-fn track_list(conn: Conn, st: Store, album: u32, list: &[LibTrack]) -> impl IntoView + use<> {
+pub fn track_list(conn: Conn, st: Store, album: u32, list: &[LibTrack]) -> impl IntoView + use<> {
     let mut discs: Vec<(u16, Vec<&LibTrack>)> = Vec::new();
     for t in list {
         match discs.last_mut() {

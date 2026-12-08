@@ -139,7 +139,10 @@ pub fn parse_db_songs(r: &Response) -> Vec<DbSong> {
             }
             "format" => first(&mut s.format, v),
             "musicbrainz_albumid" => first(&mut s.mb_album, v),
+            "genre" => first(&mut s.genre, v),
             "musicbrainz_trackid" => first(&mut s.mb_track, v),
+            "musicbrainz_albumartistid" => first(&mut s.mb_album_artist, v),
+            "musicbrainz_artistid" => first(&mut s.mb_artist, v),
             "last-modified" => first(&mut s.modified, v),
             _ => {}
         }
@@ -220,6 +223,8 @@ mod tests {
             ("Time", "200"),
             ("duration", "199.876"),
             ("MUSICBRAINZ_ALBUMID", "abc"),
+            ("MUSICBRAINZ_ALBUMARTISTID", "aa1"),
+            ("MUSICBRAINZ_ARTISTID", "ar1"),
             ("playlist", "A/list.m3u"),
             ("Last-Modified", "2020-01-01T00:00:00Z"),
             ("file", "A/B/02.flac"),
@@ -238,6 +243,10 @@ mod tests {
         assert_eq!(s.duration_ms, 199_876);
         assert_eq!(s.format, "44100:16:2");
         assert_eq!(s.mb_album, "abc");
+        assert_eq!(
+            (s.mb_album_artist.as_str(), s.mb_artist.as_str()),
+            ("aa1", "ar1")
+        );
         assert_eq!(s.modified, "2021-02-03T04:05:06Z");
         let t = &songs[1];
         assert_eq!((t.track, t.year, t.duration_ms), (0, None, 0));

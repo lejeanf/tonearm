@@ -3,7 +3,7 @@
 MUSL := x86_64-unknown-linux-musl
 UI_DIST := $(CURDIR)/crates/tonearm-ui/dist
 
-.PHONY: help ui build musl test lint fmt deny budgets release-dry-run checks clean
+.PHONY: help ui build musl test lint fmt deny licenses budgets release-dry-run checks clean
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "} {printf "  %-16s %s\n", $$1, $$2}'
@@ -31,6 +31,10 @@ fmt: ## Format Rust sources
 
 deny: ## Licences, advisories, bans and sources (cargo-deny)
 	cargo deny --locked check
+	scripts/third-party-licenses.py --check
+
+licenses: ## Rewrite THIRD-PARTY-LICENSES.txt (after changing dependencies)
+	scripts/third-party-licenses.py
 
 checks: ## Version and private-address checks, and the tests of the scripts
 	scripts/check-version.sh
