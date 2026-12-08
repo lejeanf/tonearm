@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub const CACHE_FILE: &str = "duplicates-audio.json";
-/// Keys remembered at most.
 pub const MAX_CACHED: usize = 50_000;
 
 /// The file as it was when its key was computed: modification time (ms) and size.

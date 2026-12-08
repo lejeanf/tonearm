@@ -45,7 +45,7 @@ pub struct DupGroup {
     /// Index into `copies` of the suggested keeper.
     pub keep: usize,
     pub keep_why: String,
-    /// Bytes the copies other than the keeper take.
+    /// Bytes the open copies other than the keeper take.
     pub wasted: u64,
 }
 
