@@ -84,7 +84,7 @@ const COVER_KINDS: &[Kind] = &[Kind::Png, Kind::Jpeg, Kind::Webp];
 pub(super) struct Snapshot {
     at: Instant,
     pub(super) artists: Vec<Artist>,
-    albums: Vec<Album>,
+    pub(super) albums: Vec<Album>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

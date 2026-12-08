@@ -206,8 +206,12 @@ Under the first three artists found, their other names and groups follow from Mu
 an alias (*Alias*), the bands and duos they play in (*Band*, *Project*), each with
 **Request** (to choose its albums) or *In your library*. When a record label's name matches
 the search, a **Labels** section lists it (spaces and case do not matter: *otherpeople* finds
-*Other People*). Opening a label lists the artists of its releases, most releases first, each
-with **Request**: Lidarr adds artists, not labels, so a label is a way to find them.
+*Other People*), with how many artists and releases it has once it has been looked up
+(*Label · 42 artists · 180 releases*). A label's page has two views. **Artists** lists the
+artists of its releases, most releases first, each with **Request** (to choose its albums).
+**Releases** lists its albums and EPs, newest first, 25 to a page (**Newer**, **Older**),
+each with **Request** or *In your library*, and a small cover where Lidarr has one. Lidarr adds
+artists and albums, not labels, so a label is a way to find them.
 
 Before you search, the top of the page is **Discover**. **New from your artists** lists
 recent releases (the last 12 months) and coming ones by artists you have in your library and

@@ -377,8 +377,18 @@ version can extend.
   in two (so *otherpeople* also asks for *other people*); hits are kept when their name or an
   alias equals the search once case, spaces and punctuation are dropped, contains it, or
   scores 90 or more, 5 at most. `GET /api/lidarr/label/{label mbid}`: the label's releases
-  (`release?label=…&inc=artist-credits`, one page of 100) counted per credited artist,
-  Various Artists and bracketed placeholders left out, 60 at most. Each artist says whether
+  (`release?label=…&inc=artist-credits+labels+release-groups`, up to three browses of 100)
+  counted per credited artist, Various Artists and bracketed placeholders left out, 60
+  listed, with the artist and release counts. `GET /api/lidarr/label/{label mbid}/releases?page=`:
+  from the same browses, the release groups whose primary type is Album or EP, by their
+  first credited ordinary artist, newest first (by first release date), 300 at most, 25 a
+  page; each says *in library* (Lidarr holds every track, or the library has that artist and
+  title), *requested* (monitored in Lidarr or asked through Tonearm), *in Lidarr* or *new*,
+  and has a cover when Lidarr gives one. **Request** is the ordinary `POST
+  /api/lidarr/request` with the release group and artist ids. A label hit carries its
+  artist and release counts when the label is in the cache; the interface reads the first
+  two hits that lack them. The related walk reads one browse per label, a label page three;
+  a label cached with fewer browses than asked for is read again. Each artist says whether
   it is in the library (by folded name) or in Lidarr (by MusicBrainz id). A bad id is 422;
   MusicBrainz not answering is 502 with its own words. `[library] musicbrainz_url` (or
   `TONEARM_MUSICBRAINZ_URL`) points all of Requests' MusicBrainz reads at a mirror, which

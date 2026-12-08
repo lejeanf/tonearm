@@ -205,7 +205,7 @@ async fn label_mates(
         .filter(|u| u.releases >= LABEL_MIN_RELEASES)
         .take(LABELS_PER_SEED)
     {
-        let Some(label) = d.label(&u.id, budget).await else {
+        let Some(label) = d.label(&u.id, 1, budget).await else {
             if budget.spent() {
                 return false;
             }

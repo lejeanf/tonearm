@@ -23,6 +23,9 @@ means nothing has been released yet.
   name matches the search (spaces and case aside: *otherpeople* finds *Other People*), and a
   label page listing the artists of its releases with **Request**. `[library]
   musicbrainz_url` points Requests at a MusicBrainz mirror.
+- **Label releases**: a label's page has **Artists** and **Releases**: its albums and EPs,
+  newest first, 25 to a page, each with **Request** or *In your library*. A label found by
+  search says *Label · 42 artists · 180 releases*.
 - **You might like** also suggests label-mates (other artists of the labels your artists
   release on most: "On Other People with Nicolas Jaar") and ranks across all of it at once:
   an artist reached from several of yours, or in several ways (shared musicians, a label, a

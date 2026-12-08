@@ -69,13 +69,39 @@ pub(super) struct LabelArtist {
     pub releases: u32,
 }
 
-/// A label: its name, how many releases MusicBrainz lists for it, and the artists of the
-/// first [`BROWSE`] of them, most releases first.
+/// An album or EP of a label (a MusicBrainz release group) and its main artist.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(super) struct LabelGroup {
+    pub id: String,
+    pub title: String,
+    /// "Album" or "EP".
+    pub kind: String,
+    /// `YYYY`, `YYYY-MM` or `YYYY-MM-DD`; may be empty.
+    pub date: String,
+    pub artist: String,
+    pub artist_id: String,
+}
+
+/// A label: its name, how many releases MusicBrainz lists for it, and, from the `pages`
+/// browses of [`BROWSE`] releases read, its artists (most releases first) and its albums and
+/// EPs (newest first).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub(super) struct Label {
     pub name: String,
     pub releases: u32,
     pub artists: Vec<LabelArtist>,
+    #[serde(default)]
+    pub groups: Vec<LabelGroup>,
+    /// Browses read; 0 in a cache written before groups were kept.
+    #[serde(default)]
+    pub pages: u8,
+}
+
+impl Label {
+    fn has(&self, pages: u8) -> bool {
+        self.pages >= pages
+            || (self.pages > 0 && u32::from(self.pages) * BROWSE as u32 >= self.releases)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -243,18 +269,34 @@ impl Discover {
     }
 
     /// A label and the artists of its releases.
-    pub(super) async fn label(&self, id: &str, budget: &mut Budget) -> Option<Label> {
+    /// A label from at least `pages` browses of its releases (fewer when it has no more).
+    pub(super) async fn label(&self, id: &str, pages: u8, budget: &mut Budget) -> Option<Label> {
         let id = id.to_ascii_lowercase();
-        if let Some(v) = self.with_cache(|c| fresh(&c.labels, &id)) {
+        if let Some(v) = self.with_cache(|c| fresh(&c.labels, &id))
+            && v.has(pages)
+        {
             return Some(v);
         }
-        let v = self
-            .ask(
-                &format!("release?label={id}&inc=artist-credits+labels&limit={BROWSE}&fmt=json"),
-                budget,
-            )
-            .await?;
-        let label = parse_label(&v, &id);
+        let mut read: Vec<Value> = Vec::new();
+        for page in 0..pages.max(1) {
+            let total = read
+                .first()
+                .and_then(|v| v.get("release-count"))
+                .and_then(Value::as_u64);
+            let offset = usize::from(page) * BROWSE;
+            if total.is_some_and(|t| offset as u64 >= t) {
+                break;
+            }
+            let path = format!(
+                "release?label={id}&inc=artist-credits+labels+release-groups&limit={BROWSE}&offset={offset}&fmt=json"
+            );
+            match self.ask(&path, budget).await {
+                Some(v) => read.push(v),
+                None if read.is_empty() => return None,
+                None => break,
+            }
+        }
+        let label = parse_label(&read, &id);
         self.with_cache(|c| {
             c.labels.insert(
                 id,
@@ -307,7 +349,16 @@ impl Discover {
                 budget,
             )
             .await?;
-        Some(rank_labels(&v, q))
+        let mut hits = rank_labels(&v, q);
+        self.with_cache(|c| {
+            for h in &mut hits {
+                if let Some(l) = fresh(&c.labels, &h.id).filter(|l| l.pages > 0) {
+                    h.artists = Some(u32::try_from(l.artists.len()).unwrap_or(u32::MAX));
+                    h.releases = Some(l.releases);
+                }
+            }
+        });
+        Some(hits)
     }
 }
 
@@ -407,10 +458,60 @@ fn parse_labels_of(v: &Value) -> Vec<LabelUse> {
 }
 
 /// A browse of a label's releases: its name, its release count and its artists.
-fn parse_label(v: &Value, id: &str) -> Label {
+/// Albums and EPs kept per label.
+const GROUPS: usize = 300;
+
+/// The album or EP a release belongs to, with its first ordinary credited artist.
+fn group_of(r: &Value) -> Option<LabelGroup> {
+    let g = r.get("release-group")?;
+    let id = g
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|i| valid_mbid(i))?;
+    let kind = match g.get("primary-type").and_then(Value::as_str)? {
+        k if k.eq_ignore_ascii_case("album") => "Album",
+        k if k.eq_ignore_ascii_case("ep") => "EP",
+        _ => return None,
+    };
+    let (artist_id, artist) = r
+        .get("artist-credit")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|ac| ac.get("artist"))
+        .filter_map(|a| Some((a.get("id")?.as_str()?, a.get("name")?.as_str()?)))
+        .find(|(i, n)| valid_mbid(i) && !special(i, n))?;
+    let date = g
+        .get("first-release-date")
+        .and_then(Value::as_str)
+        .filter(|d| !d.is_empty())
+        .or_else(|| r.get("date").and_then(Value::as_str))
+        .unwrap_or_default();
+    Some(LabelGroup {
+        id: id.to_ascii_lowercase(),
+        title: clip(
+            g.get("title")
+                .or_else(|| r.get("title"))
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+            160,
+        ),
+        kind: kind.to_owned(),
+        date: date.chars().take(10).collect(),
+        artist: clip(artist, 120),
+        artist_id: artist_id.to_ascii_lowercase(),
+    })
+}
+
+/// A label from browses of its releases.
+fn parse_label(pages: &[Value], id: &str) -> Label {
     let mut name = String::new();
     let mut by_id: HashMap<String, LabelArtist> = HashMap::new();
-    for r in releases(v) {
+    let mut groups: HashMap<String, LabelGroup> = HashMap::new();
+    for r in pages.iter().flat_map(releases) {
+        if let Some(g) = group_of(r) {
+            groups.entry(g.id.clone()).or_insert(g);
+        }
         if name.is_empty() {
             name = r
                 .get("label-info")
@@ -461,10 +562,16 @@ fn parse_label(v: &Value, id: &str) -> Label {
             .cmp(&a.releases)
             .then_with(|| a.name.cmp(&b.name))
     });
+    let mut groups: Vec<LabelGroup> = groups.into_values().collect();
+    groups.sort_by(|a, b| b.date.cmp(&a.date).then_with(|| a.title.cmp(&b.title)));
+    groups.truncate(GROUPS);
     Label {
         name,
-        releases: v
-            .get("release-count")
+        groups,
+        pages: u8::try_from(pages.len()).unwrap_or(u8::MAX),
+        releases: pages
+            .first()
+            .and_then(|v| v.get("release-count"))
             .and_then(Value::as_u64)
             .and_then(|n| u32::try_from(n).ok())
             .unwrap_or(0),
@@ -554,6 +661,8 @@ pub(super) fn rank_labels(v: &Value, q: &str) -> Vec<LabelHit> {
                 id: id.to_ascii_lowercase(),
                 name: clip(name, 120),
                 note: clip(&note, 160),
+                artists: None,
+                releases: None,
             },
         ));
     }
@@ -645,7 +754,7 @@ mod tests {
             rel(&[(A, "Ann Example"), (B, "Bee Band")]),
             rel(&[("89ad4ac3-39f7-470e-963a-56509c546377", "Various Artists")]),
         ]});
-        let l = parse_label(&v, L1);
+        let l = parse_label(&[v], L1);
         assert_eq!(l.name, "Sunday Tapes");
         assert_eq!(l.releases, 3);
         let got: Vec<(&str, u32)> = l
