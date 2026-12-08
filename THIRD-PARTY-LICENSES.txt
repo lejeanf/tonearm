@@ -164,7 +164,7 @@ Rust crates
 - matchit 0.8.4: MIT AND BSD-3-Clause (https://github.com/ibraheemdev/matchit)
 - memchr 2.8.3: Unlicense OR MIT (https://github.com/BurntSushi/memchr)
 - mime 0.3.18: MIT OR Apache-2.0 (https://github.com/hyperium/mime)
-- minisign-verify 0.2.5: MIT (https://github.com/jedisct1/rust-minisign-verify)
+- minisign-verify 0.3.0: MIT (https://github.com/jedisct1/rust-minisign-verify)
 - miniz_oxide 0.8.9: MIT OR Zlib OR Apache-2.0 (https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide)
 - miniz_oxide 0.9.1: MIT OR Zlib OR Apache-2.0 (https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide)
 - mio 1.2.5: MIT (https://github.com/tokio-rs/mio)
@@ -4517,7 +4517,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-Applies to: minisign-verify 0.2.5
+Applies to: minisign-verify 0.3.0
 ------------------------------------------------------------------------------
 
 Copyright (c) 2019-2025 Frank Denis
