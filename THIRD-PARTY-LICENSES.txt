@@ -144,8 +144,8 @@ Rust crates
 - interpolator 0.5.0: MIT OR Apache-2.0 (https://github.com/ModProg/interpolator)
 - itertools 0.14.0: MIT OR Apache-2.0 (https://github.com/rust-itertools/itertools)
 - itoa 1.0.19: MIT OR Apache-2.0 (https://github.com/dtolnay/itoa)
-- jiff 0.2.46: Unlicense OR MIT (https://github.com/BurntSushi/jiff)
-- jiff-core 0.1.8: Unlicense OR MIT (https://github.com/BurntSushi/jiff)
+- jiff 1.1.0: Unlicense OR MIT (https://github.com/BurntSushi/jiff)
+- jiff-core 1.1.0: Unlicense OR MIT (https://github.com/BurntSushi/jiff)
 - js-sys 0.3.107: MIT OR Apache-2.0 (https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys)
 - konst 0.2.20: Zlib (https://github.com/rodrimati1992/konst/)
 - konst_macro_rules 0.2.19: Zlib (https://github.com/rodrimati1992/konst/)
@@ -562,7 +562,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-Applies to: aho-corasick 1.1.5, byteorder 1.5.1, byteorder-lite 0.1.0, jiff 0.2.46, jiff-core 0.1.8, memchr 2.8.3, same-file 1.0.6, walkdir 2.5.1
+Applies to: aho-corasick 1.1.5, byteorder 1.5.1, byteorder-lite 0.1.0, jiff 1.1.0, jiff-core 1.1.0, memchr 2.8.3, same-file 1.0.6, walkdir 2.5.1
 ------------------------------------------------------------------------------
 
 This is free and unencumbered software released into the public domain.
@@ -591,7 +591,7 @@ OTHER DEALINGS IN THE SOFTWARE.
 For more information, please refer to <http://unlicense.org/>
 
 ------------------------------------------------------------------------------
-Applies to: aho-corasick 1.1.5, byteorder 1.5.1, byteorder-lite 0.1.0, jiff 0.2.46, jiff-core 0.1.8, memchr 2.8.3, walkdir 2.5.1
+Applies to: aho-corasick 1.1.5, byteorder 1.5.1, byteorder-lite 0.1.0, jiff 1.1.0, jiff-core 1.1.0, memchr 2.8.3, walkdir 2.5.1
 ------------------------------------------------------------------------------
 
 The MIT License (MIT)
@@ -617,7 +617,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-Applies to: aho-corasick 1.1.5, byteorder 1.5.1, jiff 0.2.46, jiff-core 0.1.8, memchr 2.8.3, same-file 1.0.6, walkdir 2.5.1
+Applies to: aho-corasick 1.1.5, byteorder 1.5.1, jiff 1.1.0, jiff-core 1.1.0, memchr 2.8.3, same-file 1.0.6, walkdir 2.5.1
 ------------------------------------------------------------------------------
 
 This project is dual-licensed under the Unlicense and MIT licenses.
