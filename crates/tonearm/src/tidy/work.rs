@@ -1,11 +1,11 @@
 //! Tag fixes, renames and their undo.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{Hash as _, Hasher as _};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use tonearm_proto::tidy::{Change, FixCandidate, Lookup, Work, WorkStatus};
+use tonearm_proto::tidy::{Change, FixCandidate, Pick, Work, WorkStatus};
 
 use super::analyze::{Group, spelling_key};
 use super::journal::{Batch, Journal, Move, TagEdit};
@@ -143,22 +143,25 @@ impl Tidy {
         )
     }
 
-    pub async fn fix_confident(self: &Arc<Self>) -> Result<(), TidyError> {
+    /// Writes the confident matches of the albums picked, as they were shown.
+    pub async fn fix_confident(self: &Arc<Self>, picks: &[Pick]) -> Result<(), TidyError> {
         let ready = self.ready()?;
         let s = self.scan().await?;
         let found = lock(&self.found).clone();
+        let picked: HashMap<&str, u32> = picks.iter().map(|p| (p.id.as_str(), p.version)).collect();
         let albums: Vec<(&Group, Vec<Change>)> = s
             .groups
             .iter()
             .filter_map(|g| {
-                let f = found.get(&g.id)?;
-                (f.state == Lookup::Confident && f.tags == tags_of(g)).then_some(())?;
-                let changes = f.candidates.first()?.changes.clone();
-                (!changes.is_empty()).then_some((g, changes))
+                let version = picked.get(g.id.as_str())?;
+                let (sure, changes) = Self::sure_of(g, found.get(&g.id)?)?;
+                (sure.version == *version).then_some((g, changes))
             })
             .collect();
-        if albums.is_empty() {
-            return Err(refuse("no confident match to write: look up first"));
+        if albums.is_empty() || albums.len() < picked.len() {
+            return Err(refuse(
+                "the matches changed since you looked: check the list again",
+            ));
         }
         let batches = albums
             .chunks(ALBUMS_PER_BATCH)

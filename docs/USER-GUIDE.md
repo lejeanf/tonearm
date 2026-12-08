@@ -321,19 +321,28 @@ read-only the page says so and only previews.
 
 Fix the tags first, then rename: files with missing tags are not renamed.
 
-- **Tags** lists the albums with something missing or inconsistent. Filter by problem; albums
-  that only lack a MusicBrainz id come last. Tap an album to see suggested values (before →
-  after), then **Write these tags** for the one you want. **Look up on MusicBrainz** asks about
-  that album, **Look up all on MusicBrainz** about every album in the list, one request a
-  second. "Confident match" means the track count and every track length agree, and **Fix all
-  confident ones** writes those. Otherwise choose the release yourself; values read from file
-  and folder names are never counted as confident. Under **Artist spelled several ways**,
-  **Use** writes one spelling over the others.
+- **Albums** lists what is missing or inconsistent, in two groups.
+  - **Ready to fix** holds the certain matches: the track count and every track length agree.
+    Each row says what it adds or replaces. **Fix** writes one album, **Fix N** all of them
+    (exactly the ones counted, also those folded under **Show all**).
+  - **Needs you** is everything else, one row each: **Choose** between several releases,
+    **Look up** an album not asked about yet, or **Review** what there is. Filter it by problem
+    or search it. Albums whose only gap is a MusicBrainz id are folded at the bottom.
+
+  **Look up N** asks MusicBrainz about every album not asked about yet, one a second. Tap an
+  album to unfold it: one line per release that could match, the best one selected, with a column
+  for each field it would write (the new value, what was there, how many tracks).
+  **Write** on the row writes the selected one. Values read from file and folder names are never
+  counted as certain.
+- **Artists** lists each artist spelled several ways. **Merge** writes the most used spelling
+  over the others; unfold the row first to keep another one.
 - **File names** previews one convention for the whole library:
   `Album Artist/Year - Album/01 - Title`, with `1-01` for several discs and
-  `01 - Artist - Title` in compilations. **Rename** does one album, **Rename all** everything
-  listed. Covers and booklets move along, and your playlists, ratings, play counts and queue
-  follow. Albums it would leave alone are listed with the reason.
+  `01 - Artist - Title` in compilations. Albums are listed by artist, with what changes in the
+  artist folder and in the album folder; unfold one to see each track the same way, file name
+  included. **Rename** does one album, **Rename all**
+  everything. Covers and booklets move along, and your playlists, ratings, play counts and queue
+  follow. Folders it would leave alone are folded at the bottom, with the reason.
 - **Changes** lists what was done, in small batches, each with **Undo**.
 
 With Lidarr set up, the File names tab shows which of its naming settings differ and offers
