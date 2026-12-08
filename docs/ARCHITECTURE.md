@@ -65,6 +65,7 @@ data); `shows_sample` in `crates/tonearm-ui/src/app.rs` is the list. Planned wor
 | `config.rs` | `config.toml` and the `TONEARM_*` overrides. |
 | `secrets.rs` | `secrets.json` and systemd credentials. |
 | `settings.rs` | Settings changed from the interface (`settings.json`). |
+| `playback.rs` | Puts the Playback settings on MPD ([Playback settings](#playback-settings)). |
 | `assets.rs`, `inline_hashes.rs`, `../build.rs` | Embedded, precompressed interface; CSP hashes of its inline code. |
 | `mpd/` | `protocol` parses replies and quotes arguments, `conn` is one connection, `client` the pool and the idle connection, `fake` the test MPD. |
 | `engine/` | The player actor (`mod`), its mirror of MPD and the patches (`state`), the Activity log (`activity`). |
@@ -341,6 +342,24 @@ The first key is `room.cuemix_url`. Its default comes from `[room] cuemix_url` i
 saved value switches the room off. A change is validated by the server (the interface runs
 the same check from `tonearm-proto`), saved, applied live (the room link reconnects) and
 broadcast as `ServerMsg::Settings` to every client.
+
+### Playback settings
+
+`playback.crossfade` (default `2`), `playback.replaygain` (`off`) and
+`playback.gapless_albums` (`on`) are ordinary settings; `settings.json` is the truth, not
+MPD's state file. `playback.rs` follows the settings and the player, and sends `crossfade` and
+`replay_gain_mode` when the wanted value changes and again after every (re)connection to MPD,
+so a restart of MPD or of Tonearm ends in the same state. Another MPD client that changes
+them is left alone until the next such moment.
+
+MPD has no gapless switch: it always reads the next song ahead, and a crossfade replaces the
+join with an overlap. "Gapless albums" is therefore done here: while the next queue entry is
+the same album (same album tag, and same folder or same artist; not with random or single),
+the crossfade sent is 0. It is set when the track or the queue changes, well before MPD
+starts mixing the next join. With ReplayGain on as well, MPD applies each song's gain before
+mixing, so both sides of a fade keep their own level.
+
+`GET /api/outputs` names MPD's enabled outputs for the page.
 
 ## Cover finder
 

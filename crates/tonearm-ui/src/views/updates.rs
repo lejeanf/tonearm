@@ -35,27 +35,29 @@ pub(super) fn bound_switch(conn: Conn, key: &'static str) -> RwSignal<bool> {
     on
 }
 
-fn bound_interval(conn: Conn) -> RwSignal<usize> {
+/// A segmented control bound to a setting that takes one of `values`.
+pub(super) fn bound_choice(
+    conn: Conn,
+    key: &'static str,
+    values: &'static [&'static str],
+    default: usize,
+) -> RwSignal<usize> {
     let server = move || {
         conn.settings.with(|s| {
-            let v = s
-                .get(setting::UPDATE_INTERVAL_H)
-                .map_or("24", String::as_str);
-            setting::UPDATE_INTERVALS
-                .iter()
-                .position(|h| *h == v)
-                .unwrap_or(2)
+            s.get(key)
+                .and_then(|v| values.iter().position(|x| x == v))
+                .unwrap_or(default)
         })
     };
-    let i = RwSignal::new(2usize);
+    let i = RwSignal::new(default);
     Effect::new(move |_| i.set(server()));
     Effect::new(move |_| {
         let want = i.get();
         if want != untrack(server) {
             conn.send(
                 Command::SetSetting {
-                    key: setting::UPDATE_INTERVAL_H.to_owned(),
-                    value: setting::UPDATE_INTERVALS[want].to_owned(),
+                    key: key.to_owned(),
+                    value: values[want].to_owned(),
                 },
                 move |r| {
                     if let Err(e) = r {
@@ -263,7 +265,12 @@ fn installed_card(conn: Conn) -> impl IntoView {
 fn schedule(conn: Conn) -> impl IntoView {
     let check = bound_switch(conn, setting::UPDATE_CHECK);
     let auto = bound_switch(conn, setting::UPDATE_AUTO_INSTALL);
-    let every = bound_interval(conn);
+    let every = bound_choice(
+        conn,
+        setting::UPDATE_INTERVAL_H,
+        &setting::UPDATE_INTERVALS,
+        2,
+    );
     let open = RwSignal::new(false);
     let summary = move || {
         if !check.get() {

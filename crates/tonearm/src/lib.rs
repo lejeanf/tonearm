@@ -24,6 +24,7 @@ pub mod library;
 pub mod lidarr;
 pub mod mpd;
 pub mod net;
+pub mod playback;
 pub mod playlists;
 pub mod radio;
 pub mod room;

@@ -8,6 +8,15 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Changed
+- **Crossfade is 2 s by default**, for new installs and wherever none was saved. **Gapless
+  albums** (on by default) keeps the tracks of one album joined without a fade.
+
+### Fixed
+- **Settings > Playback** now saves: Crossfade, ReplayGain and the gapless switch were a
+  preview that changed nothing. They are kept on the server and put back on MPD after a
+  restart of either, and the page shows MPD's real output.
+
 ### Added
 - **Label releases**: a label's page has **Artists** and **Releases**: its albums and EPs,
   newest first, 25 to a page, each with **Request** or *In your library*. A label found by

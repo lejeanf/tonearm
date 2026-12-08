@@ -17,7 +17,7 @@ pub type Values = BTreeMap<String, String>;
 pub use tonearm_proto::validate::cuemix_url_syntax as validate_cuemix_url;
 
 /// Every key the server knows and its built-in default, so a snapshot always lists them all.
-const KNOWN: [(&str, &str); 11] = [
+const KNOWN: [(&str, &str); 14] = [
     (setting::LIDARR_URL, ""),
     (setting::LIDARR_ROOT_FOLDER, ""),
     (setting::LIDARR_QUALITY_PROFILE, ""),
@@ -29,6 +29,9 @@ const KNOWN: [(&str, &str); 11] = [
     (setting::UPDATE_INTERVAL_H, "24"),
     (setting::UPDATE_AUTO_INSTALL, "off"),
     (setting::ARTIST_PHOTOS, "on"),
+    (setting::PLAYBACK_CROSSFADE, "2"),
+    (setting::PLAYBACK_REPLAYGAIN, "off"),
+    (setting::PLAYBACK_GAPLESS, "on"),
 ];
 
 fn with_known(mut defaults: Values) -> Values {
@@ -57,7 +60,14 @@ pub fn validate(key: &str, value: &str, allow_local: bool) -> Result<String, Str
         | setting::UPDATE_AUTO_INSTALL
         | setting::DISCOVER_SIMILAR
         | setting::ARTIST_PHOTOS
+        | setting::PLAYBACK_GAPLESS
         | setting::DISCOVER_RELATED => on_off(value),
+        setting::PLAYBACK_CROSSFADE if setting::CROSSFADES.contains(&value) => Ok(value.to_owned()),
+        setting::PLAYBACK_CROSSFADE => Err("Expected 0, 2, 4 or 8 seconds".to_owned()),
+        setting::PLAYBACK_REPLAYGAIN if setting::REPLAYGAINS.contains(&value) => {
+            Ok(value.to_owned())
+        }
+        setting::PLAYBACK_REPLAYGAIN => Err("Expected off, track or album".to_owned()),
         setting::UPDATE_INTERVAL_H if setting::UPDATE_INTERVALS.contains(&value) => {
             Ok(value.to_owned())
         }
