@@ -61,13 +61,12 @@ means nothing has been released yet.
   `MUSIC_READONLY` (a read-only music share), `HWADDR` and `TAGS`, and `--env FILE`.
 - Artist pictures: every artist gets a round picture on the artist list and a large one on
   the artist page. A photo is looked up in the background, on the server only (Lidarr's
-  picture first when Lidarr holds the artist, then Deezer, found by MusicBrainz id when the
-  tags have one or by exact name, namesakes told apart by their albums; fanart.tv too when a
-  key is set), re-encoded and cached with the album thumbnails (misses retried after 30
-  days). Otherwise the artist's newest album cover is used. Namesakes Tonearm cannot tell
-  apart are shown side by side under Covers › Artists for you to choose.
+  poster when Lidarr holds the artist, by MusicBrainz id or exact name; fanart.tv by
+  MusicBrainz id when a key is set), re-encoded and cached with the album thumbnails (misses
+  retried after 30 days). Otherwise the artist's newest album cover is used. Namesakes in
+  Lidarr are shown side by side under Covers › Artists for you to choose.
   "Use album cover instead" and "Find photo again" fix a wrong photo. Settings > Cover sources
-  has "Artist photos from the internet", on by default; off sends no artist names anywhere
+  has "Artist photos from the internet", on by default; off asks nothing
   (**Turn on artist photos** under Covers › Artists switches it back on).
 - Covers › Albums is a compact list instead of a grid: **Ready to fix** shows the cover found
   for each album with its size and source, with **Fix** per row and **Fix all**; **Needs you**
@@ -96,6 +95,10 @@ means nothing has been released yet.
   cover (the bottom bar already showed it).
 
 ### Changed
+- Artist photos and covers no longer come from Deezer or iTunes, whose terms don't allow
+  keeping copies. Covers come from the Cover Art Archive (and fanart.tv, Discogs, Last.fm
+  with a key); artist photos from Lidarr and fanart.tv. Photos kept from Deezer by a beta are
+  deleted at start and looked up again.
 - Building from source needs Rust 1.89 or newer.
 - Buttons that are links (such as **Open in Lidarr**) are no longer underlined.
 - **Requests**, redesigned: results are grouped (Artists, Albums, Singles & EPs) and capped

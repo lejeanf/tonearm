@@ -4,13 +4,12 @@
 //!
 //! 1. **By ID:** the Cover Art Archive for the album's MusicBrainz release, then its release
 //!    group.
-//! 2. **By name:** MusicBrainz release groups (then the Cover Art Archive), Deezer, the iTunes
-//!    Search API. No key needed.
+//! 2. **By name:** MusicBrainz release groups (then the Cover Art Archive). No key needed.
 //! 3. **With a key** (only when one is set): fanart.tv, Discogs, Last.fm.
 //!
 //! All of them go through the guarded client ([`crate::net::fetch`]) with pacing per host:
-//! one request per second at most ([`PACE`]), more for iTunes, whose documented limit is
-//! about 20 calls a minute. The client name is generic; keys never appear in errors or logs.
+//! one request per second at most ([`PACE`]). The client name is generic; keys never appear in
+//! errors or logs.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,8 +21,6 @@ use crate::net::{Fetcher, Request};
 
 /// At most one request per second to each host.
 pub const PACE: Duration = Duration::from_secs(1);
-/// iTunes asks for about 20 calls a minute.
-const ITUNES_PACE: Duration = Duration::from_secs(3);
 /// Largest API answer read.
 const MAX_JSON: usize = 2 * 1024 * 1024;
 /// One API call, all included.
@@ -40,8 +37,6 @@ const MIN_SCORE: u64 = 90;
 pub struct SourceUrls {
     pub musicbrainz: String,
     pub caa: String,
-    pub deezer: String,
-    pub itunes: String,
     pub fanart: String,
     pub discogs: String,
     pub lastfm: String,
@@ -52,8 +47,6 @@ impl Default for SourceUrls {
         Self {
             musicbrainz: "https://musicbrainz.org".into(),
             caa: "https://coverartarchive.org".into(),
-            deezer: "https://api.deezer.com".into(),
-            itunes: "https://itunes.apple.com".into(),
             fanart: "https://webservice.fanart.tv".into(),
             discogs: "https://api.discogs.com".into(),
             lastfm: "https://ws.audioscrobbler.com".into(),
@@ -88,8 +81,6 @@ pub struct Found {
 }
 
 pub const CAA: &str = "Cover Art Archive";
-pub const DEEZER: &str = "Deezer";
-pub const ITUNES: &str = "iTunes";
 pub const FANART: &str = "fanart.tv";
 pub const DISCOGS: &str = "Discogs";
 pub const LASTFM: &str = "Last.fm";
@@ -202,7 +193,7 @@ impl Sources {
         out
     }
 
-    /// Step 2: MusicBrainz, Deezer and iTunes by artist and album name.
+    /// Step 2: MusicBrainz by artist and album name.
     pub async fn by_name(&self, q: &Query) -> StepResult {
         let mut out = StepResult::default();
         if is_placeholder_title(&q.album) {
@@ -232,47 +223,6 @@ impl Sources {
                 );
             }
             Err(e) => out.notes.push(format!("MusicBrainz: {e}")),
-        }
-        let (album, artist) = (searchable(&q.album), searchable(&q.artist));
-        let dz_query = if artist.is_empty() {
-            format!("album:\"{album}\"")
-        } else {
-            format!("artist:\"{artist}\" album:\"{album}\"")
-        };
-        let dz = format!(
-            "{}/search/album?q={}&limit=10",
-            self.urls.deezer,
-            encode(&dz_query)
-        );
-        let mut deezer = match self.json(&dz, PACE, &[]).await {
-            Ok(v) => parse_deezer(&v, q),
-            Err(e) => {
-                out.notes.push(format!("Deezer: {e}"));
-                Vec::new()
-            }
-        };
-        // Deezer's fielded search misses some albums its plain search finds (seen on a real
-        // library: a self-titled album, "Recondite – Hinterland"); the names are still checked.
-        if deezer.is_empty() && !artist.is_empty() {
-            let plain = format!(
-                "{}/search/album?q={}&limit=10",
-                self.urls.deezer,
-                encode(&format!("{artist} {album}"))
-            );
-            if let Ok(v) = self.json(&plain, PACE, &[]).await {
-                deezer = parse_deezer(&v, q);
-            }
-        }
-        out.found.extend(deezer);
-        let term = format!("{artist} {album}");
-        let it = format!(
-            "{}/search?term={}&media=music&entity=album&limit=10",
-            self.urls.itunes,
-            encode(term.trim())
-        );
-        match self.json(&it, ITUNES_PACE, &[]).await {
-            Ok(v) => out.found.extend(parse_itunes(&v, q)),
-            Err(e) => out.notes.push(format!("iTunes: {e}")),
         }
         out
     }
@@ -711,53 +661,6 @@ pub fn parse_mb_groups(v: &Value, q: &Query) -> Vec<(String, String)> {
         .collect()
 }
 
-pub fn parse_deezer(v: &Value, q: &Query) -> Vec<Found> {
-    let Some(data) = v.get("data").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    data.iter()
-        .filter(|a| matches(q, s(a, "/artist/name"), s(a, "/title")))
-        .filter_map(|a| {
-            let url = [s(a, "/cover_xl"), s(a, "/cover_big")]
-                .into_iter()
-                .find(|u| web_url(u))?;
-            Some(Found {
-                url: url.to_owned(),
-                source: DEEZER,
-                by_id: false,
-                label: label(s(a, "/artist/name"), s(a, "/title"), ""),
-            })
-        })
-        .take(PER_SOURCE)
-        .collect()
-}
-
-pub fn parse_itunes(v: &Value, q: &Query) -> Vec<Found> {
-    let Some(results) = v.get("results").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    results
-        .iter()
-        .filter(|r| matches(q, s(r, "/artistName"), s(r, "/collectionName")))
-        .filter_map(|r| {
-            let small = s(r, "/artworkUrl100");
-            // The artwork address carries its size; a bigger one is served on request.
-            let big = small.replace("/100x100bb.", "/1200x1200bb.");
-            web_url(&big).then(|| Found {
-                url: big,
-                source: ITUNES,
-                by_id: false,
-                label: label(
-                    s(r, "/artistName"),
-                    s(r, "/collectionName"),
-                    s(r, "/releaseDate"),
-                ),
-            })
-        })
-        .take(PER_SOURCE)
-        .collect()
-}
-
 pub fn parse_fanart(v: &Value, group: &str) -> Vec<Found> {
     let covers = v
         .get("albums")
@@ -980,32 +883,6 @@ mod tests {
             {"id": MBID, "score": 100, "title": "Re-Album", "artist-credit": [{"name": "Artist"}]}
         ]});
         assert!(parse_mb_groups(&loose, &q("Artist", "Album")).is_empty());
-    }
-
-    #[test]
-    fn deezer_and_itunes_answers_become_matching_https_images() {
-        let dz = json!({"data": [
-            {"title": "Album", "artist": {"name": "Artist"},
-             "cover_xl": "https://cdn.example.com/xl.jpg", "cover_big": "https://cdn.example.com/b.jpg"},
-            {"title": "Unrelated", "artist": {"name": "Artist"}, "cover_xl": "https://cdn.example.com/u.jpg"},
-            {"title": "Album", "artist": {"name": "Artist"}, "cover_xl": "javascript:alert(1)"}
-        ]});
-        let found = parse_deezer(&dz, &q("Artist", "Album"));
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].url, "https://cdn.example.com/xl.jpg");
-        let it = json!({"results": [
-            {"collectionName": "Album (Deluxe Edition)", "artistName": "Artist",
-             "artworkUrl100": "https://is1.example.com/image/100x100bb.jpg", "releaseDate": "2001-01-01T08:00:00Z"},
-            {"collectionName": "Album", "artistName": "Someone Else",
-             "artworkUrl100": "https://is1.example.com/other/100x100bb.jpg"}
-        ]});
-        let found = parse_itunes(&it, &q("Artist", "Album"));
-        assert_eq!(found.len(), 1);
-        assert_eq!(
-            found[0].url,
-            "https://is1.example.com/image/1200x1200bb.jpg"
-        );
-        assert_eq!(found[0].label, "Artist – Album (Deluxe Edition) (2001)");
     }
 
     #[test]

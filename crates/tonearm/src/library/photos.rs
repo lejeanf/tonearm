@@ -2,13 +2,12 @@
 //!
 //! A background pass, after the index is built, looks for a photo of every album artist, one
 //! artist at a time and at most one request a second to each host:
-//! 1. Lidarr's artist poster, when Lidarr is set up and holds the artist;
-//! 2. with a MusicBrainz artist id in the tags: MusicBrainz's links to the artist's Deezer
-//!    page, then Deezer's artist by id;
-//! 3. with a fanart.tv key and an id: fanart.tv's artist thumbnails;
-//! 4. Deezer's artist search, accepting only a candidate whose normalised name is exactly the
-//!    artist's; with several, the one whose albums overlap the library's. When none stands
-//!    out, the namesakes' photos are kept as choices for the user.
+//! 1. Lidarr's artist poster, when Lidarr is set up and holds the artist (by MusicBrainz id,
+//!    else by exact name; several namesakes are kept as choices for the user);
+//! 2. with a fanart.tv key and a MusicBrainz artist id in the tags: fanart.tv's artist
+//!    thumbnails.
+//!
+//! Otherwise the artist keeps its album cover.
 //!
 //! The picture goes through the same decode and re-encode as covers and is kept as square
 //! thumbnails next to the album ones (`<state>/thumbs/<v>-<size>.jpg`). What was decided,
@@ -41,26 +40,26 @@ const MIN_SIDE: u32 = 200;
 /// Largest photo downloaded.
 const MAX_PHOTO_BYTES: usize = 8 * 1024 * 1024;
 const PHOTO_TIMEOUT: Duration = Duration::from_secs(30);
-/// Namesakes compared by their albums.
-const MAX_NAMESAKES: usize = 4;
-/// Stop a pass after this many failures in a row (the network is down, or Deezer is angry).
+/// Namesakes offered to choose from.
+pub const MAX_NAMESAKES: usize = 4;
+/// Stop a pass after this many failures in a row (the network or Lidarr is down).
 const MAX_FAILURES: u32 = 5;
-/// Deezer's picture for an artist without one: the md5 of the empty string in the path, or an
-/// empty path segment (`/images/artist//1000x1000...`).
-const DEEZER_EMPTY_HASH: &str = "d41d8cd98f00b204e9800998ecf8427e";
+/// The source of photos kept before 0.1.6, whose terms do not allow keeping copies: dropped
+/// at start (see [`load`]).
+const DROPPED_SOURCE: &str = "Deezer";
 
-pub const DEEZER: &str = "Deezer";
 pub const FANART: &str = "fanart.tv";
 pub const LIDARR: &str = "Lidarr";
 
-/// The bytes of one picture, or `None` when there is none.
-pub type Poster<'a> = Pin<Box<dyn Future<Output = Result<Option<Vec<u8>>, String>> + Send + 'a>>;
+/// The pictures found, each with what tells it apart from its namesakes.
+pub type Poster<'a> =
+    Pin<Box<dyn Future<Output = Result<Vec<(String, Vec<u8>)>, String>> + Send + 'a>>;
 
 /// Lidarr's artist pictures, when Lidarr is set up (the library starts before Lidarr, which
 /// fills this in).
 pub trait ArtistImages: Send + Sync {
-    /// The poster of the artist Lidarr holds under this MusicBrainz id, or else under exactly
-    /// this name; `Ok(None)` when Lidarr is not set up or does not hold the artist.
+    /// The poster of the artist Lidarr holds under this MusicBrainz id, or else those of the
+    /// artists of exactly this name; empty when Lidarr is not set up or holds none.
     fn poster<'a>(&'a self, name: &'a str, mb: &'a str) -> Poster<'a>;
 }
 
@@ -69,7 +68,7 @@ pub trait ArtistImages: Send + Sync {
 pub struct Choice {
     pub v: String,
     pub source: String,
-    /// What tells the namesakes apart ("12 albums · 40 000 fans").
+    /// What tells the namesakes apart (Lidarr's disambiguation, "90s US grunge band").
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub label: String,
 }
@@ -106,6 +105,27 @@ pub fn load(store: &Store) -> HashMap<u32, PhotoInfo> {
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default()
+}
+
+/// Forgets the photos and choices of a dropped source, so those artists are looked up again;
+/// returns their versions, whose thumbnails the caller deletes.
+pub fn forget_dropped(photos: &mut HashMap<u32, PhotoInfo>) -> HashSet<String> {
+    let mut gone = HashSet::new();
+    photos.retain(|_, info| {
+        info.choices.retain(|c| {
+            let drop = c.source == DROPPED_SOURCE;
+            if drop {
+                gone.insert(c.v.clone());
+            }
+            !drop
+        });
+        if info.source == DROPPED_SOURCE {
+            gone.insert(std::mem::take(&mut info.v));
+            return false;
+        }
+        info.album || !info.v.is_empty() || !info.choices.is_empty() || info.source.is_empty()
+    });
+    gone
 }
 
 pub fn save(store: &Store, photos: &HashMap<u32, PhotoInfo>) -> std::io::Result<()> {
@@ -162,138 +182,6 @@ pub fn norm_name(s: &str) -> String {
     }
 }
 
-/// An album title for comparing: what is in brackets ("(Deluxe Edition)") is dropped.
-pub fn norm_title(s: &str) -> String {
-    let mut depth = 0u32;
-    let plain: String = s
-        .chars()
-        .filter(|c| match c {
-            '(' | '[' => {
-                depth += 1;
-                false
-            }
-            ')' | ']' => {
-                depth = depth.saturating_sub(1);
-                false
-            }
-            _ => depth == 0,
-        })
-        .collect();
-    norm_name(&plain)
-}
-
-/// Deezer's stand-in for an artist without a picture (or no address at all).
-pub fn is_placeholder(url: &str) -> bool {
-    let u = url.trim();
-    u.is_empty()
-        || !(u.starts_with("https://") || u.starts_with("http://"))
-        || u.contains("/artist//")
-        || u.to_ascii_lowercase().contains(DEEZER_EMPTY_HASH)
-}
-
-/// The Deezer artist id in a link such as `https://www.deezer.com/en/artist/27`.
-pub fn deezer_id_from_url(url: &str) -> Option<u64> {
-    let rest = url.split_once("deezer.com/")?.1;
-    let mut segs = rest.split(['/', '?', '#']);
-    segs.find(|s| *s == "artist")?;
-    segs.next()?.parse().ok()
-}
-
-/// A Deezer artist as the API describes it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DzArtist {
-    pub id: u64,
-    pub name: String,
-    pub picture: String,
-    pub albums: u64,
-    pub fans: u64,
-}
-
-impl DzArtist {
-    /// What tells namesakes apart.
-    fn label(&self) -> String {
-        let n = |v: u64, one: &str, many: &str| format!("{v} {}", if v == 1 { one } else { many });
-        format!(
-            "{} · {}",
-            n(self.albums, "album", "albums"),
-            n(self.fans, "fan", "fans")
-        )
-    }
-}
-
-fn dz_artist(v: &Value) -> Option<DzArtist> {
-    let s = |p: &str| v.get(p).and_then(Value::as_str).unwrap_or_default();
-    let picture = [s("picture_xl"), s("picture_big")]
-        .into_iter()
-        .find(|u| !u.is_empty())
-        .unwrap_or_default();
-    let n = |p: &str| v.get(p).and_then(Value::as_u64).unwrap_or_default();
-    Some(DzArtist {
-        id: v.get("id")?.as_u64()?,
-        name: s("name").to_owned(),
-        picture: picture.to_owned(),
-        albums: n("nb_album"),
-        fans: n("nb_fan"),
-    })
-}
-
-/// `data` of an artist search.
-pub fn parse_deezer_search(v: &Value) -> Vec<DzArtist> {
-    v.get("data")
-        .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(dz_artist).collect())
-        .unwrap_or_default()
-}
-
-/// The candidates whose normalised name is the artist's.
-pub fn exact_matches<'a>(cands: &'a [DzArtist], name: &str) -> Vec<&'a DzArtist> {
-    let want = norm_name(name);
-    if want.is_empty() {
-        return Vec::new();
-    }
-    cands
-        .iter()
-        .filter(|c| norm_name(&c.name) == want)
-        .collect()
-}
-
-/// Titles of a Deezer artist's albums (`data[].title`).
-fn parse_deezer_albums(v: &Value) -> Vec<String> {
-    v.get("data")
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(|x| x.get("title").and_then(Value::as_str))
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// How many of the library's albums a candidate also has.
-pub fn overlap(library: &HashSet<String>, theirs: &[String]) -> usize {
-    let theirs: HashSet<String> = theirs.iter().map(|t| norm_title(t)).collect();
-    library.iter().filter(|t| theirs.contains(*t)).count()
-}
-
-/// The index of the one best score, when it is above zero and nobody ties it.
-pub fn unique_best(scores: &[usize]) -> Option<usize> {
-    let best = *scores.iter().max()?;
-    if best == 0 || scores.iter().filter(|&&s| s == best).count() > 1 {
-        return None;
-    }
-    scores.iter().position(|&s| s == best)
-}
-
-/// Deezer artist ids MusicBrainz links the artist to.
-fn parse_mb_deezer(v: &Value) -> Option<u64> {
-    v.get("relations")?
-        .as_array()?
-        .iter()
-        .filter_map(|r| r.pointer("/url/resource").and_then(Value::as_str))
-        .find_map(deezer_id_from_url)
-}
-
 fn parse_fanart_thumbs(v: &Value) -> Vec<String> {
     v.get("artistthumb")
         .and_then(Value::as_array)
@@ -313,8 +201,6 @@ fn parse_fanart_thumbs(v: &Value) -> Vec<String> {
 pub struct Query {
     pub name: String,
     pub mb: String,
-    /// The folded titles ([`norm_title`]) of the artist's albums in the library.
-    pub albums: HashSet<String>,
 }
 
 /// A photo found and made: its version, source and thumbnails.
@@ -331,13 +217,6 @@ pub enum Outcome {
     Photo(Found),
     /// Several namesakes, none standing out: the user chooses.
     Choices(Vec<Found>),
-    Nothing,
-}
-
-/// What Deezer's search by name gave.
-enum ByName {
-    One(DzArtist),
-    Namesakes(Vec<DzArtist>),
     Nothing,
 }
 
@@ -377,97 +256,48 @@ impl Finder {
         let mb = q.mb.trim().to_ascii_lowercase();
         if let Some(lidarr) = &self.lidarr {
             match lidarr.poster(&q.name, &mb).await {
-                Ok(Some(bytes)) => {
-                    if let Some(f) = Self::made(bytes, LIDARR, String::new()).await? {
-                        return Ok(Outcome::Photo(f));
+                Ok(posters) => {
+                    let mut choices: Vec<Found> = Vec::new();
+                    for (label, bytes) in posters {
+                        if let Some(f) = Self::made(bytes, LIDARR, label).await?
+                            && !choices.iter().any(|c| c.v == f.v)
+                        {
+                            choices.push(f);
+                        }
+                    }
+                    match choices.len() {
+                        0 => {}
+                        1 => {
+                            let mut f = choices.remove(0);
+                            f.label.clear();
+                            return Ok(Outcome::Photo(f));
+                        }
+                        _ => return Ok(Outcome::Choices(choices)),
                     }
                 }
-                Ok(None) => {}
                 Err(e) => tracing::debug!(error = %e, "Lidarr artist poster"),
             }
         }
-        if is_mbid(&mb) {
-            match self.mb_deezer(&mb).await {
-                Ok(Some(id)) => match self.deezer_artist(id).await {
-                    Ok(a) if !is_placeholder(&a.picture) => {
-                        match self.make(&a.picture, DEEZER).await {
+        if is_mbid(&mb)
+            && let Some(key) = (self.fanart_key)()
+        {
+            match self.fanart(&mb, &key).await {
+                Ok(urls) => {
+                    for url in urls {
+                        match self.make(&url, FANART).await {
                             Ok(Some(f)) => return Ok(Outcome::Photo(f)),
                             Ok(None) => {}
-                            Err(e) => soft(e),
+                            Err(e) => soft(redact(&e, &key)),
                         }
                     }
-                    Ok(_) => {}
-                    Err(e) => soft(e),
-                },
-                Ok(None) => {}
-                Err(e) => soft(e),
-            }
-            if let Some(key) = (self.fanart_key)() {
-                match self.fanart(&mb, &key).await {
-                    Ok(urls) => {
-                        for url in urls {
-                            match self.make(&url, FANART).await {
-                                Ok(Some(f)) => return Ok(Outcome::Photo(f)),
-                                Ok(None) => {}
-                                Err(e) => soft(redact(&e, &key)),
-                            }
-                        }
-                    }
-                    Err(e) => soft(redact(&e, &key)),
                 }
+                Err(e) => soft(redact(&e, &key)),
             }
-        }
-        match self.deezer_by_name(q).await {
-            Ok(ByName::One(a)) if !is_placeholder(&a.picture) => {
-                match self.make(&a.picture, DEEZER).await {
-                    Ok(Some(f)) => return Ok(Outcome::Photo(f)),
-                    Ok(None) => {}
-                    Err(e) => soft(e),
-                }
-            }
-            Ok(ByName::Namesakes(all)) => {
-                let mut choices = Vec::new();
-                for a in all.iter().filter(|a| !is_placeholder(&a.picture)) {
-                    match self.make(&a.picture, DEEZER).await {
-                        Ok(Some(mut f)) => {
-                            f.label = a.label();
-                            if !choices.iter().any(|c: &Found| c.v == f.v) {
-                                choices.push(f);
-                            }
-                        }
-                        Ok(None) => {}
-                        Err(e) => soft(e),
-                    }
-                }
-                match choices.len() {
-                    0 => {}
-                    1 => return Ok(Outcome::Photo(choices.remove(0))),
-                    _ => return Ok(Outcome::Choices(choices)),
-                }
-            }
-            Ok(_) => {}
-            Err(e) => soft(e),
         }
         match failure {
             Some(e) => Err(e),
             None => Ok(Outcome::Nothing),
         }
-    }
-
-    async fn mb_deezer(&self, mb: &str) -> Result<Option<u64>, String> {
-        let url = format!(
-            "{}/ws/2/artist/{mb}?inc=url-rels&fmt=json",
-            self.sources.urls.musicbrainz
-        );
-        Ok(parse_mb_deezer(
-            &self.sources.json(&url, self.pace, &[]).await?,
-        ))
-    }
-
-    async fn deezer_artist(&self, id: u64) -> Result<DzArtist, String> {
-        let url = format!("{}/artist/{id}", self.sources.urls.deezer);
-        let v = self.sources.json(&url, self.pace, &[]).await?;
-        dz_artist(&v).ok_or_else(|| "the answer is not an artist".to_owned())
     }
 
     async fn fanart(&self, mb: &str, key: &str) -> Result<Vec<String>, String> {
@@ -479,41 +309,6 @@ impl Finder {
         Ok(parse_fanart_thumbs(
             &self.sources.json(&url, self.pace, &[]).await?,
         ))
-    }
-
-    /// The one confident Deezer match: a single exact name, or among several the one whose
-    /// albums overlap the library's. Several with none standing out are namesakes.
-    async fn deezer_by_name(&self, q: &Query) -> Result<ByName, String> {
-        let url = format!(
-            "{}/search/artist?q={}&limit=10",
-            self.sources.urls.deezer,
-            encode(q.name.trim())
-        );
-        let found = parse_deezer_search(&self.sources.json(&url, self.pace, &[]).await?);
-        let mut exact = exact_matches(&found, &q.name);
-        match exact.len() {
-            0 => return Ok(ByName::Nothing),
-            1 => return Ok(exact.pop().cloned().map_or(ByName::Nothing, ByName::One)),
-            _ => {}
-        }
-        exact.truncate(MAX_NAMESAKES);
-        let namesakes = || ByName::Namesakes(exact.iter().map(|c| (*c).clone()).collect());
-        if q.albums.is_empty() {
-            return Ok(namesakes());
-        }
-        let mut scores = Vec::with_capacity(exact.len());
-        for c in &exact {
-            let url = format!(
-                "{}/artist/{}/albums?limit=100",
-                self.sources.urls.deezer, c.id
-            );
-            let v = self.sources.json(&url, self.pace, &[]).await?;
-            scores.push(overlap(&q.albums, &parse_deezer_albums(&v)));
-        }
-        Ok(match unique_best(&scores).and_then(|i| exact.get(i)) {
-            Some(c) => ByName::One((*c).clone()),
-            None => namesakes(),
-        })
     }
 
     /// Download one picture and make its thumbnails. `Ok(None)`: not usable (too small, not
@@ -725,16 +520,6 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn dz(id: u64, name: &str, picture: &str) -> DzArtist {
-        DzArtist {
-            id,
-            name: name.into(),
-            picture: picture.into(),
-            albums: 0,
-            fans: 0,
-        }
-    }
-
     #[test]
     fn names_match_without_case_accents_punctuation_or_the() {
         assert_eq!(norm_name("The Beatles"), "beatles");
@@ -752,92 +537,10 @@ mod tests {
         assert_eq!(norm_name("The"), "the");
         assert_eq!(norm_name("東京事変"), "東京事変");
         assert_ne!(norm_name("Air"), norm_name("Air Supply"));
-        assert_eq!(norm_title("OK Computer (Deluxe Edition)"), "ok computer");
-        assert_eq!(norm_title("Kid A [Remastered] "), "kid a");
     }
 
     #[test]
-    fn only_exact_names_are_candidates() {
-        let found = vec![
-            dz(1, "Air Supply", "https://x/a.jpg"),
-            dz(2, "Air", "https://x/b.jpg"),
-            dz(3, "AIR", "https://x/c.jpg"),
-            dz(4, "Airs", "https://x/d.jpg"),
-        ];
-        let ids: Vec<u64> = exact_matches(&found, "Air").iter().map(|a| a.id).collect();
-        assert_eq!(ids, [2, 3]);
-        assert!(exact_matches(&found, "").is_empty());
-        assert!(exact_matches(&found, "Nobody").is_empty());
-    }
-
-    #[test]
-    fn namesakes_are_told_apart_by_their_albums() {
-        let library: HashSet<String> = ["moon safari", "talkie walkie"]
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
-        let theirs = |t: &[&str]| t.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
-        let french = overlap(
-            &library,
-            &theirs(&["Moon Safari (Remastered)", "Talkie Walkie"]),
-        );
-        let other = overlap(&library, &theirs(&["Greatest Hits"]));
-        assert_eq!((french, other), (2, 0));
-        assert_eq!(unique_best(&[other, french]), Some(1));
-        assert_eq!(unique_best(&[0, 0]), None, "no overlap at all: skip");
-        assert_eq!(unique_best(&[2, 2]), None, "a tie: skip");
-        assert_eq!(unique_best(&[]), None);
-    }
-
-    #[test]
-    fn deezers_empty_picture_is_rejected() {
-        assert!(is_placeholder(""));
-        assert!(is_placeholder(
-            "https://cdn-images.dzcdn.net/images/artist//1000x1000-000000-80-0-0.jpg"
-        ));
-        assert!(is_placeholder(
-            "https://e-cdns-images.dzcdn.net/images/artist/d41d8cd98f00b204e9800998ecf8427e/1000x1000-000000-80-0-0.jpg"
-        ));
-        assert!(is_placeholder("javascript:alert(1)"));
-        assert!(!is_placeholder(
-            "https://cdn-images.dzcdn.net/images/artist/0a1b2c3d4e5f60718293a4b5c6d7e8f9/1000x1000-000000-80-0-0.jpg"
-        ));
-    }
-
-    #[test]
-    fn deezer_answers_are_read_defensively() {
-        let v = json!({"data": [
-            {"id": 7, "name": "Air", "picture_xl": "https://x/xl.jpg", "picture_big": "https://x/big.jpg"},
-            {"id": 8, "name": "Air", "picture_big": "https://x/big8.jpg"},
-            {"name": "no id"},
-            "junk"
-        ]});
-        let got = parse_deezer_search(&v);
-        assert_eq!(got.len(), 2);
-        assert_eq!(got[0].picture, "https://x/xl.jpg");
-        assert_eq!(got[1].picture, "https://x/big8.jpg");
-        assert!(parse_deezer_search(&json!({"error": {}})).is_empty());
-        assert!(parse_deezer_search(&json!(null)).is_empty());
-    }
-
-    #[test]
-    fn musicbrainz_links_name_the_deezer_artist() {
-        for (url, id) in [
-            ("https://www.deezer.com/artist/1234", Some(1234)),
-            ("https://www.deezer.com/en/artist/55?utm=1", Some(55)),
-            ("https://deezer.com/fr/artist/9/", Some(9)),
-            ("https://www.deezer.com/album/1", None),
-            ("https://www.deezer.com/artist/abc", None),
-            ("https://example.com/artist/1", None),
-        ] {
-            assert_eq!(deezer_id_from_url(url), id, "{url}");
-        }
-        let v = json!({"relations": [
-            {"type": "official homepage", "url": {"resource": "https://air.example"}},
-            {"type": "streaming", "url": {"resource": "https://www.deezer.com/artist/1234"}}
-        ]});
-        assert_eq!(parse_mb_deezer(&v), Some(1234));
-        assert_eq!(parse_mb_deezer(&json!({"relations": []})), None);
+    fn fanart_thumbnails_are_https_addresses() {
         assert_eq!(
             parse_fanart_thumbs(
                 &json!({"artistthumb": [{"url": "https://f/1.jpg"}, {"url": "ftp://x"}]})
@@ -852,7 +555,7 @@ mod tests {
         let key = key_of("The Beatles", "");
         let hit = PhotoInfo {
             v: "0123456789abcdef".into(),
-            source: "Deezer".into(),
+            source: LIDARR.into(),
             checked_ms: 1,
             key: key.clone(),
             ..PhotoInfo::default()
@@ -888,5 +591,57 @@ mod tests {
         assert!(!lookup_worthy("Various Artists"));
         assert!(!lookup_worthy("Unknown artist"));
         assert!(!lookup_worthy("x"));
+    }
+
+    #[test]
+    fn photos_from_a_dropped_source_are_forgotten() {
+        let info = |v: &str, source: &str| PhotoInfo {
+            v: v.into(),
+            source: source.into(),
+            checked_ms: 1,
+            ..PhotoInfo::default()
+        };
+        let choice = |v: &str, source: &str| Choice {
+            v: v.into(),
+            source: source.into(),
+            label: String::new(),
+        };
+        let mut photos = HashMap::from([
+            (1, info("aaaa", DROPPED_SOURCE)),
+            (2, info("bbbb", LIDARR)),
+            (
+                3,
+                PhotoInfo {
+                    choices: vec![
+                        choice("cccc", DROPPED_SOURCE),
+                        choice("dddd", DROPPED_SOURCE),
+                    ],
+                    ..PhotoInfo::default()
+                },
+            ),
+            (
+                4,
+                PhotoInfo {
+                    choices: vec![choice("eeee", DROPPED_SOURCE), choice("ffff", LIDARR)],
+                    ..PhotoInfo::default()
+                },
+            ),
+            (5, PhotoInfo::default()),
+            (
+                6,
+                PhotoInfo {
+                    album: true,
+                    ..PhotoInfo::default()
+                },
+            ),
+        ]);
+        let gone = forget_dropped(&mut photos);
+        let mut gone: Vec<_> = gone.into_iter().collect();
+        gone.sort();
+        assert_eq!(gone, ["aaaa", "cccc", "dddd", "eeee"]);
+        let mut left: Vec<_> = photos.keys().copied().collect();
+        left.sort_unstable();
+        assert_eq!(left, [2, 4, 5, 6], "1 and 3 are looked up again");
+        assert_eq!(photos[&4].choices, [choice("ffff", LIDARR)]);
     }
 }

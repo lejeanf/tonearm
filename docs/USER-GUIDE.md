@@ -110,14 +110,14 @@ An **artist** page lists the albums, oldest first. **Play all** plays every albu
 Every artist has a round picture, as in Apple Music: a photo when Tonearm finds a confident
 one, otherwise the cover of the artist's newest album that has one, otherwise initials. Photos
 are looked up in the background after the library is read (it can take a while for a big
-library). Lidarr's picture comes first when Lidarr is set up and holds the artist; then
-Deezer, and fanart.tv if you set a key for covers. A name that several artists share is only
-accepted when the artist's albums match yours; otherwise the namesakes wait for you under
-**Covers › Artists › Needs you**, side by side, and you choose. Wrong photo? On the artist
+library). Photos come from your Lidarr, when it is set up and holds the artist, and from
+fanart.tv if you set a key for covers. When Lidarr holds several artists of that name, the
+namesakes wait for you under **Covers › Artists › Needs you**, side by side, and you choose.
+Wrong photo? On the artist
 page, **Use album cover instead** replaces it for good; with no photo shown, **Find photo
-again** looks once more. Looking for photos is on by default; to keep artist names to
-yourself, switch off **Settings › Advanced › Cover sources › Artist photos from the
-internet**. Then Tonearm sends no artist names anywhere and artists show album covers;
+again** looks once more. Looking for photos is on by default; to turn it off, switch off
+**Settings › Advanced › Cover sources › Artist photos from the internet**. Then Tonearm asks
+nothing and artists show album covers;
 **Turn on artist photos** under **Covers › Artists** switches it back on.
 
 ![An album](images/music-album.png)
@@ -160,7 +160,7 @@ again**.
 The finder searches for you and shows the candidates as they arrive, best first: a match by
 the album's MusicBrainz id comes before a match by name, an exact title before a deluxe or
 live edition, a large picture before a small one. Each one shows the size it will be written
-at, the size the source had, and where it comes from (Cover Art Archive, Deezer, iTunes, ...).
+at, the size the source had, and where it comes from (Cover Art Archive, fanart.tv, ...).
 Pick one with a tap or the arrow keys and tap **Use this cover**.
 
 - Tonearm writes the picture as **cover.jpg** in the album's folder, at most 1500 px and
@@ -193,8 +193,8 @@ tags, named "Artist - Album" after its folder, is searched as that artist and al
 called "Unknown Album" is not searched for: type the words with **Search with different
 words**, or upload a photo.
 
-Where the covers come from: MusicBrainz and the Cover Art Archive first, then Deezer and
-iTunes, and fanart.tv, Discogs and Last.fm if you add a key for them in **Settings ›
+Where the covers come from: MusicBrainz and the Cover Art Archive, and fanart.tv, Discogs and
+Last.fm if you add a key for them in **Settings ›
 Advanced › Cover sources** (keys are write-only: the page shows "Set", never the key). The
 server asks them at a polite pace (one request a second per source) and sends no personal
 details. To keep Tonearm from asking anyone, set `cover_sources = false` under `[library]`

@@ -720,7 +720,7 @@ impl crate::library::photos::ArtistImages for Lidarr {
         Box::pin(async move {
             let inner = &self.inner;
             if !inner.configured() {
-                return Ok(None);
+                return Ok(Vec::new());
             }
             let client = inner.client().map_err(|e| e.to_string())?;
             let artists = {
@@ -735,38 +735,46 @@ impl crate::library::photos::ArtistImages for Lidarr {
                     }
                 }
             };
-            Ok(match poster_of(&artists, name, mb) {
-                Some(id) => Some(
-                    client
-                        .get_bytes(&format!("/mediacover/artist/{id}/poster.jpg"))
-                        .await
-                        .map_err(|e| e.to_string())?,
-                ),
-                None => None,
-            })
+            let mut out = Vec::new();
+            for (id, label) in posters_of(&artists, name, mb) {
+                let bytes = client
+                    .get_bytes(&format!("/mediacover/artist/{id}/poster.jpg"))
+                    .await
+                    .map_err(|e| e.to_string())?;
+                out.push((label, bytes));
+            }
+            Ok(out)
         })
     }
 }
 
-/// The Lidarr id of the artist with a poster: by MusicBrainz id, or else the only one of
-/// exactly that name.
-fn poster_of(artists: &[Artist], name: &str, mb: &str) -> Option<i64> {
+/// The Lidarr ids (with what tells them apart) of the artists whose poster may be the
+/// artist's: the one with this MusicBrainz id, or else those of exactly that name (namesakes,
+/// at most [`crate::library::photos::MAX_NAMESAKES`]).
+fn posters_of(artists: &[Artist], name: &str, mb: &str) -> Vec<(i64, String)> {
     let has_poster = |a: &&Artist| a.images.iter().any(|i| i.cover_type == "poster");
+    let label = |a: &Artist| a.disambiguation.trim().to_owned();
     if !mb.is_empty()
         && let Some(a) = artists
             .iter()
             .find(|a| a.foreign_artist_id.eq_ignore_ascii_case(mb))
     {
-        return has_poster(&a).then_some(a.id);
+        return has_poster(&a)
+            .then(|| (a.id, label(a)))
+            .into_iter()
+            .collect();
     }
     let want = crate::library::photos::norm_name(name);
-    let mut same = artists
-        .iter()
-        .filter(|a| crate::library::photos::norm_name(&a.artist_name) == want);
-    match (same.next(), same.next()) {
-        (Some(a), None) if !want.is_empty() => has_poster(&a).then_some(a.id),
-        _ => None,
+    if want.is_empty() {
+        return Vec::new();
     }
+    artists
+        .iter()
+        .filter(|a| crate::library::photos::norm_name(&a.artist_name) == want)
+        .filter(has_poster)
+        .take(crate::library::photos::MAX_NAMESAKES)
+        .map(|a| (a.id, label(a)))
+        .collect()
 }
 
 impl Inner {
@@ -1369,29 +1377,38 @@ mod tests {
     use crate::lidarr::model::{Stats, parse};
 
     #[test]
-    fn the_poster_is_lidarrs_artist_by_musicbrainz_id_or_by_its_only_name() {
+    fn the_posters_are_lidarrs_artist_by_musicbrainz_id_or_its_namesakes() {
         let artists: Vec<Artist> = parse(
             br#"[
               {"id": 1, "artistName": "The Beatles", "foreignArtistId": "b10bbbfc-cf9e-42e0-be17-e2c3e1d2600d",
                "images": [{"coverType": "poster", "url": "/MediaCover/1/poster.jpg"}]},
-              {"id": 2, "artistName": "Nirvana", "images": [{"coverType": "poster"}]},
-              {"id": 3, "artistName": "Nirvana", "images": [{"coverType": "poster"}]},
+              {"id": 2, "artistName": "Nirvana", "disambiguation": "60s band", "images": [{"coverType": "poster"}]},
+              {"id": 3, "artistName": "Nirvana", "disambiguation": "90s US grunge band", "images": [{"coverType": "poster"}]},
               {"id": 4, "artistName": "Air", "images": [{"coverType": "fanart"}]},
               {"id": 5, "artistName": "Moderat", "images": null}
             ]"#,
         )
         .unwrap();
         let beatles = "B10BBBFC-CF9E-42E0-BE17-E2C3E1D2600D".to_ascii_lowercase();
-        assert_eq!(poster_of(&artists, "whatever", &beatles), Some(1));
+        let ids = |name: &str, mb: &str| -> Vec<i64> {
+            posters_of(&artists, name, mb)
+                .into_iter()
+                .map(|p| p.0)
+                .collect()
+        };
+        assert_eq!(ids("whatever", &beatles), [1]);
+        assert_eq!(ids("Beatles", ""), [1], "names are compared loosely");
         assert_eq!(
-            poster_of(&artists, "Beatles", ""),
-            Some(1),
-            "names are compared loosely"
+            posters_of(&artists, "Nirvana", ""),
+            [
+                (2, "60s band".to_owned()),
+                (3, "90s US grunge band".to_owned())
+            ],
+            "namesakes, each with what tells it apart"
         );
-        assert_eq!(poster_of(&artists, "Nirvana", ""), None, "two of that name");
-        assert_eq!(poster_of(&artists, "Air", ""), None, "no poster");
-        assert_eq!(poster_of(&artists, "Moderat", ""), None);
-        assert_eq!(poster_of(&artists, "Unknown", ""), None);
+        assert!(ids("Air", "").is_empty(), "no poster");
+        assert!(ids("Moderat", "").is_empty());
+        assert!(ids("Unknown", "").is_empty());
     }
 
     fn entry(album_id: Option<i64>, setup: bool) -> Entry {

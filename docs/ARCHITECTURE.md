@@ -234,8 +234,8 @@ a revision the page refetches on) and `cover_search` (candidates as they arrive)
   character when results are compared.
 - **Search.** Step 1, by MusicBrainz release id: the Cover Art Archive's release, then its
   release group. Step 2, by name: a MusicBrainz release-group search (Lucene-escaped, results
-  filtered by name), Deezer (fielded, then plain words when that finds no matching album) and
-  iTunes. Step 3, only with a key: fanart.tv (needs the release
+  filtered by name). Deezer and iTunes are not asked: their terms do not allow keeping copies
+  of their pictures. Step 3, only with a key: fanart.tv (needs the release
   group), Discogs, Last.fm. A step runs only when the previous ones found nothing of at least
   500 px that beats the current cover. Results are ranked: by id, exact title, size, source.
 - **Fetching.** `net::Fetcher` is the client for every third-party fetch (the updater has
@@ -243,7 +243,7 @@ a revision the page refetches on) and `cover_search` (candidates as they arrive)
   (`radio/ssrf.rs`), the connection goes to the checked address, redirects are re-checked
   (and https never drops to http), bodies are capped, images are judged by their first bytes.
   Requests carry a generic `User-Agent` (product, version, project address; nothing about the
-  user) and are paced per host: one a second, three seconds for iTunes; a 503 or 429 is
+  user) and are paced per host: one a second; a 503 or 429 is
   retried once after two seconds.
 - **Images.** Every candidate is decoded and re-encoded by the server (`covers/image.rs`,
   the `image` crate with JPEG, PNG and WebP only): input at most 15 MB, 50 megapixels and
@@ -631,17 +631,17 @@ found, otherwise one of the artist's own album covers.
   URL.
 - **Photo (`library/photos.rs`):** a low-priority pass after the index is built, and for new
   artists after a rescan. One artist at a time, at most one request a second per host. When
-  Lidarr is set up and holds the artist (by MusicBrainz id, else by the only artist of that
-  normalised name), its poster (`/api/v1/mediacover/artist/{id}/poster.jpg`; the artist list
-  is cached ten minutes) comes first; Lidarr being down is no decision. With a
+  Lidarr is set up and holds the artist (by MusicBrainz id, else by normalised name: folded,
+  `&` as "and", punctuation and a leading "The" dropped), its poster
+  (`/api/v1/mediacover/artist/{id}/poster.jpg`; the artist list is cached ten minutes) comes
+  first; Lidarr being down is no decision. When Lidarr holds several artists of that name and
+  no MusicBrainz id settles it, up to four namesakes are kept as *choices* (thumbnails labelled
+  with Lidarr's disambiguation) for the user. Then, with a fanart.tv key set for covers and a
   MusicBrainz artist id in the tags (`MUSICBRAINZ_ALBUMARTISTID`, else `MUSICBRAINZ_ARTISTID`
-  of a single-artist album): MusicBrainz's link to the artist's Deezer page, then Deezer by id.
-  With a fanart.tv key set for covers and an id: fanart.tv's artist thumbnails. Otherwise
-  Deezer's artist search, accepting only a candidate whose normalised name (folded, `&` as
-  "and", punctuation and a leading "The" dropped) equals the artist's; with several equal
-  names, the one whose albums overlap the library's album titles; when none stands out, up to
-  four namesakes are kept as *choices* (thumbnails with "N albums · M fans") for the user. Deezer's
-  empty-picture placeholder is rejected. "Various Artists" and unknown artists are not looked up.
+  of a single-artist album): fanart.tv's artist thumbnails. Deezer is not asked (its terms do
+  not allow keeping copies); photos and choices kept from it by an earlier build are dropped at
+  start, their thumbnails deleted, and those artists looked up again. "Various Artists" and
+  unknown artists are not looked up.
 - **Pacing:** covers and photos share one `net::Fetcher`, whose per-host pacing (one request
   a second) therefore holds across a covers search and the photo pass. An error counts as "not
   found" only when the source answered 404 (`net::status_in`); a 503 or 429 is retried once
@@ -664,8 +664,8 @@ found, otherwise one of the artist's own album covers.
   namesake sends `ArtistImage::Pick` with its version. `GET /api/artists/pictures` lists the
   artists without a photo for Covers › Artists (namesakes to choose first, then not found and
   album chosen), with how many have a photo and how many are still to look up.
-- **Privacy:** the server sends artist names (and MusicBrainz ids) to Deezer, MusicBrainz,
-  the user's own Lidarr when set up and, with a key, fanart.tv; browsers never contact them.
+- **Privacy:** the server asks the user's own Lidarr (when set up) and, with a key, fanart.tv
+  (by MusicBrainz artist id); browsers never contact them.
   The Settings switch "Artist photos from the internet" (`library.artist_photos`, default on)
   says what is sent, and so does Covers › Artists, which can switch it back on; covers are
   looked up only when the user asks. The switch off, or
