@@ -275,7 +275,6 @@ mod tests {
         assert_eq!(versions("Song (Radio Edit)"), ["edit"]);
         assert_eq!(versions("Song (Live) (Remastered 2011)"), ["live"]);
         assert_eq!(core("Song (Live)"), "song");
-        // Two remixes are not the same version.
         assert_ne!(versions("Song (Foo Remix)"), versions("Song (Bar Remix)"));
         assert_eq!(versions("Song (Foo Remix)"), ["remix:foo remix"]);
     }

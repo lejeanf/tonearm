@@ -158,7 +158,6 @@ async fn exact_copies_are_set_aside_and_put_back_and_other_copies_are_compared()
     assert!(heroes.copies.iter().all(|c| !c.spare && c.same == 0));
     assert_eq!(heroes.copies[heroes.keep].path, HEROES, "lossless is kept");
 
-    // Flagging every copy is refused; flagging the MP3 hides it from the library.
     assert!(d.flag(vec![HEROES.into(), REMASTER.into()]).await.is_err());
     assert_eq!(d.flag(vec![REMASTER.into()]).await?.done, 1);
     until("the flagged copy leaves the library", || {
@@ -174,7 +173,6 @@ async fn exact_copies_are_set_aside_and_put_back_and_other_copies_are_compared()
     })
     .await?;
 
-    // A copy that is not spare cannot be set aside.
     assert!(d.set_aside(vec![MAIN.into()]).await.is_err());
     assert!(d.set_aside(vec![REMASTER.into()]).await.is_err());
     let done = d.set_aside(Vec::new()).await?;
@@ -199,7 +197,6 @@ async fn exact_copies_are_set_aside_and_put_back_and_other_copies_are_compared()
     assert!(!exists(&root, DOWNLOAD) && !root.join(ASIDE_DIR).exists());
     assert!(exists(&root, MAIN) && exists(&root, HEROES) && exists(&root, REMASTER));
 
-    // "Not duplicates" takes a group off the list.
     d.dismiss(&heroes.id).await?;
     assert!(
         d.overview()

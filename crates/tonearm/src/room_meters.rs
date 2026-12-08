@@ -1,16 +1,6 @@
-//! The room's output meters, from the room controller's `meter_raw` frames.
-//!
-//! The controller relays the interface's meter bank about 30 times a second: one byte per point
-//! of its patch bus, the level being `-byte / 2` dBFS and 255 silence. Four points matter (Main
-//! and Phones, left and right), and which ones depends on the patch (`patch` events): an output
-//! is metered at the source patched to its destination, as in cuemix-web, so Phones follow
-//! Main unless they were patched elsewhere. The point numbers are the UltraLite-mk5's: an
-//! interface that reports another model gets silent meters rather than someone else's signal.
-//!
-//! The hot path allocates nothing and parses nothing when nobody watches: a frame is scanned
-//! once for the four bytes needed, and only while at least one client asked for meters
-//! ([`Hub::watch`]). Results go out at most every [`MIN_INTERVAL`], each holding the loudest
-//! value seen since the last, so a short peak is not lost to the rate limit.
+//! The room's output meters, read from the room controller's `meter_raw` and `patch` frames
+//! (docs/ARCHITECTURE.md, "Room audio"). Meter frames are scanned without a JSON parse or an
+//! allocation, and only while some client asked.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -398,7 +388,6 @@ mod tests {
         // An empty list is a silent frame.
         assert!(tap.handle(r#"{"event":"meter_raw","raw":[]}"#, &hub, later));
         assert_eq!(*w.rx.borrow_and_update(), RoomMeters::default());
-        // Other events are not ours.
         assert!(tap.handle(r#"{"event":"meters","levels":[0.1]}"#, &hub, later));
         assert!(!tap.handle(r#"{"event":"power"}"#, &hub, later));
         assert!(!tap.handle("not json", &hub, later));

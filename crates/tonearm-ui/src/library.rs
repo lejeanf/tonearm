@@ -104,6 +104,11 @@ impl Catalog {
         out
     }
 
+    /// The rail letter an artist is filed under.
+    pub fn letter_of(&self, id: u32) -> Option<usize> {
+        self.artist(id).map(|a| letter_rank(bucket(a.sort_key())))
+    }
+
     /// First artist at or after a rail letter, so a dimmed letter still jumps somewhere.
     pub fn first_from(&self, letter_idx: usize) -> Option<u32> {
         self.idx

@@ -99,8 +99,6 @@ impl Throttle {
     }
 }
 
-// ---------------------------------------------------------------- meters
-
 /// The meter scale: -60 dBFS (empty) to 0, as in cuemix-web.
 const METER_FLOOR_DB: f64 = -60.0;
 /// How fast a bar falls, in scale units a second (instant attack).
@@ -195,7 +193,6 @@ mod tests {
             assert_eq!(shown_db(&out, -18), -18, "{live}");
             assert!(!intent(&out));
             assert!(greyed(&out));
-            // A drag now changes the level it returns to, not the fade.
             assert!(drag_sets_return_level(&out));
         }
         // The room controller sent no return level: the knob keeps what it showed.
@@ -269,7 +266,6 @@ mod tests {
             b.step(0.0, t, 16.0, false);
         }
         assert!(!b.step(0.0, t + 16.0, 16.0, false), "idle draws nothing");
-        // A louder frame raises both at once.
         b.step(0.3, t + 40.0, 16.0, false);
         b.step(0.9, t + 56.0, 16.0, false);
         assert_eq!((b.level, b.peak), (0.9, 0.9));

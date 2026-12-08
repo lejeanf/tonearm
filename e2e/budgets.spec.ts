@@ -665,8 +665,8 @@ test.describe("music navigation (sample data)", () => {
     await expect(bar.getByRole("button", { name: "Play", exact: true })).toBeVisible();
     await zeta.click();
     await expect(bar.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
-    now = await playerNow(target.url);
-    expect(now).toEqual({ state: "play", id: started.id });
+    // The button flips before the server has answered.
+    await expect.poll(() => playerNow(target.url)).toEqual({ state: "play", id: started.id });
     await alpha.click();
     await expect(alpha).toHaveAttribute("aria-current", "true");
     await expect(zeta).not.toHaveAttribute("aria-current", "true");
@@ -1104,6 +1104,7 @@ test.describe("library (fake MPD, scale library)", () => {
     await rail.filter({ hasText: /^M$/ }).click();
     const marlowe = page.locator(".al a.row").filter({ hasText: "Marlowe" }).first();
     await expect(marlowe).toBeInViewport();
+    await expect(page.locator(".rail .on").filter({ hasText: /^M$/ })).toHaveCount(1);
     await marlowe.click();
     await expect(page.locator("#h-art")).toContainText("Marlowe");
     await expect(page.getByText(/\d+ albums · \d+ tracks/)).toBeVisible();

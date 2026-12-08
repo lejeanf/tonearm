@@ -737,7 +737,6 @@ async fn playback_settings_survive_restarts_of_mpd_and_of_tonearm() -> TestResul
     std::fs::create_dir_all(&dir)?;
     let socket = dir.join("mpd.sock");
 
-    // One Tonearm process: an engine, the saved settings and the web server.
     let start = || async {
         let player = engine::spawn(EngineConfig {
             client: Client::new(Endpoint::Unix(socket.clone()), None),

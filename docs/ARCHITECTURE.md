@@ -7,7 +7,8 @@ reference.
 - Finding your way: [Code map](#code-map), [Data flows](#data-flows),
   [Where to change things](#where-to-change-things).
 - Per feature: [Room audio](#room-audio), [Automations](#automations), [Library](#library),
-  [Playlists](#playlists), [Cover finder](#cover-finder), [Station directory](#station-directory),
+  [Playlists](#playlists), [Cover finder](#cover-finder), [Tags and names](#tags-and-names),
+  [Duplicates](#duplicates), [Station directory](#station-directory),
   [Requests](#requests-lidarr), [Updater](#updater).
 - [Configuration and state](#configuration-and-state), [Security model](#security-model),
   [Design notes](#design-notes).
@@ -26,6 +27,8 @@ reference.
    covers/     embedded art and folder images -> thumbnails; online finder -> cover.jpg
    net/        the one guarded outbound HTTP client (logos, cover sources, pasted addresses)
    playlists/  MPD stored playlists: the list pushed to clients, tracks on request, edits
+   tidy/       Tags & names: finds tag problems, writes tags and renames files on request
+   duplicates/ copies of the same song: compare, flag, set aside
    radio/      favourites, radio-browser directory search, pasted-address resolver, logo proxy
    lidarr/     requests: ask Lidarr for music, follow it to the import, rescan
    room/       cuemix-web link: one WebSocket mirror plus short HTTP commands (no token)
@@ -37,10 +40,10 @@ reference.
  mpd  (distribution package + hardening drop-in): reads the music share, plays through ALSA
 ```
 
-Most screens work against the server. The Playback, Library, Cover sources, Activity log and
-Security pages under Settings > Advanced still carry the orange **Preview** pill (sample
-data); `shows_sample` in `crates/tonearm-ui/src/app.rs` is the list. Planned work is in
-[ROADMAP.md](ROADMAP.md).
+Most screens work against the server. The Library, Cover sources, Activity log and Security
+pages under Settings > Advanced still carry the orange **Preview** pill: all or part of them
+is sample data (the Activity log page entirely); `shows_sample` in
+`crates/tonearm-ui/src/app.rs` is the list. Planned work is in [ROADMAP.md](ROADMAP.md).
 
 ## Code map
 
@@ -52,7 +55,7 @@ data); `shows_sample` in `crates/tonearm-ui/src/app.rs` is the list. Planned wor
 | `crates/tonearm-ui` | The Leptos 0.8 interface (PWA), built by trunk to WASM. |
 | `crates/tonearm-proto` | Wire types and input checks shared by both. |
 | `deploy/` | Installers, systemd units, the release public key. |
-| `scripts/` | Release, version, privacy checks, the local dev instance. |
+| `scripts/` | Release, version, privacy checks, which CI jobs a change needs, the pinned `wasm-split-cli` install, the local dev instance. |
 | `e2e/` | Playwright tests, performance budgets and screenshots; never shipped. |
 | `fuzz/` | `cargo-fuzz` targets for the MPD protocol and the Lidarr JSON. |
 | `spikes/` | Throw-away measurement apps; excluded from the workspace. |
@@ -71,16 +74,17 @@ data); `shows_sample` in `crates/tonearm-ui/src/app.rs` is the list. Planned wor
 | `engine/` | The player actor (`mod`), its mirror of MPD and the patches (`state`), the Activity log (`activity`). |
 | `library/` | `scan` reads MPD, `model` groups albums and artists, `snapshot` saves the index, `art` makes thumbnails, `photos` finds artist photos ([Artist images](#artist-images)), `play` turns library items into MPD commands. |
 | `playlists/` | Stored playlists: the watched list (`mod`) and the MPD command planning (`plan`). |
-| `covers/` | Cover finder: search `sources`, `image` decoding, safe `write` of `cover.jpg`, `store` of marks, the `album` source trait. |
+| `covers/` | Cover finder: search `sources`, `image` decoding, safe `write` of `cover.jpg`, `store` of marks, the `album` source trait, the admin's `custom` sources. |
 | `radio/` | `store` of favourites, `validate`, `import` and `cli`, `directory` (radio-browser), `resolve` (pasted address), `logo` proxy, `ssrf` address rules. |
 | `lidarr/` | HTTP `client`, JSON `model`, request `store`, the request follower (`mod`); `discover` and `related` (suggestions), `explore` (projects and labels), `mb` (the cached MusicBrainz reads). |
 | `tidy/` | [Tags and names](#tags-and-names): `analyze` and `naming` (pure), `suggest`, `tags` and `files` (writing), `work` (fixes, renames, undo), `journal`, `sync` (MPD follows renamed files). |
+| `duplicates/` | [Duplicates](#duplicates): `detect` and `norm` (grouping), `audio` (exact copies), `rank` (the copy to keep), `store`, the work (`mod`). |
 | `waveform/` | Peak envelopes for the seek bar ([Seek bar and waveform](#seek-bar-and-waveform)). |
-| `room.rs` | The cuemix-web link. |
+| `room.rs`, `room_meters.rs` | The cuemix-web link and its output meters. |
 | `automation/` | Runner (`mod`), pure trigger and condition `logic`, `shelly` devices, `store`. |
 | `net/` | `fetch` is the guarded client for third-party fetches; `http` the small status-aware client of the updater and Lidarr. |
 | `update/` | `github`, `verify`, `service` (unprivileged), `apply` (root helper). |
-| `web/` | `server` (router, host and origin checks, headers, timeouts), `ws` (the socket), `admin` (pairing token), `body` and `cidr` helpers, and one `*_api` file per HTTP area (`library`, `playlist`, `radio`, `covers`, `lidarr`, `tidy`, `waveform`) plus `automation_ws`. |
+| `web/` | `server` (router, host and origin checks, headers, timeouts), `ws` (the socket), `admin` (pairing token), `body` and `cidr` helpers, and one `*_api` file per HTTP area (`library`, `playlist`, `radio`, `covers`, `lidarr`, `tidy`, `duplicates`, `waveform`) plus `automation_ws`. |
 
 ### Interface (`crates/tonearm-ui/src/`)
 
@@ -88,6 +92,7 @@ data); `shows_sample` in `crates/tonearm-ui/src/app.rs` is the list. Planned wor
 |---|---|
 | `main.rs`, `app.rs` | Mounts over the skeleton of `index.html`; the shell (header, tabs, now-playing bar) and route switching. |
 | `route.rs` | Hash routes (no router crate). |
+| `lazy.rs` | The [on-demand screens](#on-demand-screens). |
 | `ws.rs` | The one WebSocket: reconnect, command delivery, dispatch of every `ServerMsg` into signals. |
 | `live.rs` | Player and queue state: snapshot, patches, optimistic changes. |
 | `library.rs` | The browser copy of the library. |
@@ -97,17 +102,18 @@ data); `shows_sample` in `crates/tonearm-ui/src/app.rs` is the list. Planned wor
 | `now_playing.rs`, `perf.rs` | The now-playing text saved for the skeleton; performance marks for the budgets. |
 | `ui.rs` | Shared components: icons, app store, bottom sheet, knob, settings controls. |
 | `preview.rs` | Sample data for the pages not wired yet, and small text helpers (initials, hue). |
-| `views/` | One file per page or page group: `player` (also the queue), `seek` (its slider), `music`, `playlists`, `radios`, `radio_import`, `requests` with `discover` and `explore`, `lidarr` (its settings), `covers`, `artist_pictures`, `tidy` (Tags & names), `settings`, `automations`, `updates`. |
+| `views/` | One file per page or page group: `player` (also the queue), `seek` (its slider), `music`, `playlists`, `radios`, `radio_import`, `requests` with `discover` and `explore`, `lidarr` (its settings), `covers`, `artist_pictures`, `tidy` (Tags & names), `duplicates`, `settings`, `automations`, `updates`. |
 
 Outside `src/`: `index.html` (critical CSS and skeleton), `style/app.css`,
-`sw/sw.template.js` (service worker, filled in by `scripts/gen-sw.sh`), `public/`.
+`sw/sw.template.js` (service worker, filled in by `scripts/gen-sw.sh`), `scripts/split-wasm.sh`
+(cuts out the on-demand screens), `public/`.
 
 ### Shared types (`crates/tonearm-proto/src/`)
 
 | Module | Role |
 |---|---|
 | `lib.rs` | `ServerMsg`, `ClientMsg`, `Command`, `Snapshot`, `Patch`, `PROTOCOL_VERSION`, setting keys, room and Activity types. |
-| `library.rs`, `playlist.rs`, `radio.rs`, `covers.rs`, `lidarr.rs`, `automation.rs`, `update.rs`, `tidy.rs` | The types of that feature, with the pure rules both sides use. |
+| `library.rs`, `playlist.rs`, `radio.rs`, `covers.rs`, `lidarr.rs`, `automation.rs`, `update.rs`, `tidy.rs`, `duplicates.rs` | The types of that feature, with the pure rules both sides use. |
 | `validate.rs` | Checks the server enforces and the interface shows before sending. |
 
 ## Data flows
@@ -373,34 +379,6 @@ MPD's **stored playlists** are the only playlists; Tonearm keeps no copy.
   opened by the icon next to "add to queue" on track rows, the album, artist and queue buttons and the full
   player's button (the current track, by queue id). Deleting a playlist takes a second tap.
 
-### Settings store
-
-`settings.json` in the state directory holds the settings changed from the interface: a flat
-object written atomically with mode 0600 (it holds no secrets; those stay in `secrets.json`).
-The first key is `room.cuemix_url`. Its default comes from `[room] cuemix_url` in
-`config.toml` or `TONEARM_CUEMIX_URL`; a value saved from the interface wins, and an empty
-saved value switches the room off. A change is validated by the server (the interface runs
-the same check from `tonearm-proto`), saved, applied live (the room link reconnects) and
-broadcast as `ServerMsg::Settings` to every client.
-
-### Playback settings
-
-`playback.crossfade` (default `2`), `playback.replaygain` (`off`) and
-`playback.gapless_albums` (`on`) are ordinary settings; `settings.json` is the truth, not
-MPD's state file. `playback.rs` follows the settings and the player, and sends `crossfade` and
-`replay_gain_mode` when the wanted value changes and again after every (re)connection to MPD,
-so a restart of MPD or of Tonearm ends in the same state. Another MPD client that changes
-them is left alone until the next such moment.
-
-MPD has no gapless switch: it always reads the next song ahead, and a crossfade replaces the
-join with an overlap. "Gapless albums" is therefore done here: while the next queue entry is
-the same album (same album tag, and same folder or same artist; not with random or single),
-the crossfade sent is 0. It is set when the track or the queue changes, well before MPD
-starts mixing the next join. With ReplayGain on as well, MPD applies each song's gain before
-mixing, so both sides of a fade keep their own level.
-
-`GET /api/outputs` names MPD's enabled outputs for the page.
-
 ## Cover finder
 
 `covers/` finds and writes album covers; `web/covers_api.rs` is its HTTP face
@@ -524,6 +502,12 @@ when the file is read. A file that cannot be used (not JSON, an unknown key, a b
 refused address) is skipped with a warning in the log naming the file and the reason; a source
 that fails during a search shows its error as a note in the finder.
 
+To add one on an installed server: create the folder `root:tonearm` mode `0750` and each file
+`root:tonearm` mode `0640` (like `config.toml`: the service reads them, never writes them), then
+restart Tonearm. The log then has `custom cover source added name=…` for each source. Updates
+replace only `/usr/local/bin/tonearm` (`tonearm-update.service` may write nothing else but its
+state directories), and the installer keeps what it finds in `/etc/tonearm`, so the folder stays.
+
 ### The compact table (`.ctbl`)
 
 `crates/tonearm-ui/style/app.css` has one shared style for dense lists that unfold in place:
@@ -532,7 +516,8 @@ that fails during a search shows its error as a note in the finder.
 it unfolds the row), `.c-meta` (status), `.c-act` (the one action) and `.c-tog` (chevron), then
 `.c-err` (an error on that row) and `.c-more` (the unfolded part). `.ctbl-head` is the header
 line (select all), `.ctbl-bar` the sticky bar for the selection, and `.sumbar` the one-line
-bar of counts above. On a phone the meta column wraps under the name. The Covers page uses it;
+bar of counts above. At 520 px of width or less the meta column is hidden. The Covers page uses
+it, and the Activity log a tighter variant (`.ctbl.logs` rows under `.ctbl-head.day` headings);
 other lists should too rather than adding another table style.
 
 ## Tags and names
@@ -1157,15 +1142,16 @@ the player, queue and playlists, is in the first load.
 Summary; the policy is in [SECURITY.md](../SECURITY.md).
 
 - **Network:** a host allowlist on every request and an origin check on the
-  WebSocket, admin, radio search and import, cover and Lidarr routes; a strict content
-  security policy (`default-src 'self'`, `script-src 'self' 'wasm-unsafe-eval'`,
-  `frame-ancestors 'none'`); header timeouts; connection, per-client and body limits; strict
+  WebSocket, admin, radio search and import, cover, Lidarr, Tags & names and Duplicates
+  routes; a strict content security policy (`default-src 'self'`,
+  `script-src 'self' 'wasm-unsafe-eval'`, `frame-ancestors 'none'`); header timeouts; connection, per-client and body limits; strict
   JSON; an optional admin token (pairing link, HttpOnly SameSite=Strict cookie, constant-time
   comparison).
 - **File system:** the server runs as its own user under `ProtectSystem=strict`. It reads the
-  music root and writes to it only `cover.jpg` in album folders and what
-  [Tags and names](#tags-and-names) changes (tags and file names), besides the state
-  directory. The album folder is canonicalised and must stay under the (canonical) music root;
+  music root and writes to it only `cover.jpg` in album folders, what
+  [Tags and names](#tags-and-names) changes (tags and file names) and what
+  [Duplicates](#duplicates) moves to `.tonearm-removed/`, puts back or deletes from there,
+  besides the state directory. The album folder is canonicalised and must stay under the (canonical) music root;
   it is opened with `O_DIRECTORY|O_NOFOLLOW` and the open folder is checked again through
   `/proc/self/fd`, so a symlink swapped in between cannot lead out of the root. An existing
   `cover.jpg` that is a symlink or not a regular file is refused. The image is decoded and
@@ -1230,6 +1216,8 @@ Summary; the policy is in [SECURITY.md](../SECURITY.md).
   written once from `config.example.toml` and never overwritten; `TONEARM_*` environment
   variables override it. Sections: `[web]`, `[storage]`, `[log]`, `[room]`, `[mpd]`,
   `[library]`, `[update]`, `[radio]`. Settings saved from the interface win over the file.
+  A `cover-sources/` folder next to the file holds the admin's
+  [custom cover sources](#custom-cover-sources).
 - **Logs:** `tracing` to journald, one line per event; `RUST_LOG` sets the level.
 - **Health:** `/api/health` is used by the updater and by reverse proxies.
 
@@ -1253,6 +1241,34 @@ State directory (`/var/lib/tonearm/`, mode 0700 under systemd):
 The root helper keeps the previous binary in `/var/lib/tonearm-update/`, which the service
 cannot write.
 
+### Settings store
+
+`settings.json` in the state directory holds the settings changed from the interface: a flat
+object written atomically with mode 0600 (it holds no secrets; those stay in `secrets.json`).
+The first key is `room.cuemix_url`. Its default comes from `[room] cuemix_url` in
+`config.toml` or `TONEARM_CUEMIX_URL`; a value saved from the interface wins, and an empty
+saved value switches the room off. A change is validated by the server (the interface runs
+the same check from `tonearm-proto`), saved, applied live (the room link reconnects) and
+broadcast as `ServerMsg::Settings` to every client.
+
+### Playback settings
+
+`playback.crossfade` (default `2`), `playback.replaygain` (`off`) and
+`playback.gapless_albums` (`on`) are ordinary settings; `settings.json` is the truth, not
+MPD's state file. `playback.rs` follows the settings and the player, and sends `crossfade` and
+`replay_gain_mode` when the wanted value changes and again after every (re)connection to MPD,
+so a restart of MPD or of Tonearm ends in the same state. Another MPD client that changes
+them is left alone until the next such moment.
+
+MPD has no gapless switch: it always reads the next song ahead, and a crossfade replaces the
+join with an overlap. "Gapless albums" is therefore done here: while the next queue entry is
+the same album (same album tag, and same folder or same artist; not with random or single),
+the crossfade sent is 0. It is set when the track or the queue changes, well before MPD
+starts mixing the next join. With ReplayGain on as well, MPD applies each song's gain before
+mixing, so both sides of a fade keep their own level.
+
+`GET /api/outputs` names MPD's enabled outputs for the page.
+
 ## Where to change things
 
 | To change | Start in | Also |
@@ -1265,6 +1281,8 @@ cannot write.
 | A page or route | `route.rs`, `app.rs`, `views/` | `shows_sample` in `app.rs` |
 | Album grouping or sorting | `library/model.rs` | `tests/library.rs` |
 | A cover source | `covers/sources.rs` | `covers/mod.rs`, `tests/covers.rs` |
+| Which screens load on demand | `crates/tonearm-ui/src/lazy.rs` | [On-demand screens](#on-demand-screens) |
+| Which CI jobs a change runs | `scripts/ci-changes.sh` | `scripts/test-ci-changes.sh`, [DEVELOPMENT.md](DEVELOPMENT.md#continuous-integration) |
 | How duplicates are grouped or kept | `duplicates/detect.rs`, `duplicates/rank.rs` | `tests/duplicates.rs`, [Duplicates](#duplicates) |
 | The naming convention of Tags & names | `tidy/naming.rs` | `e2e/tidy.spec.ts`, [The naming convention](#the-naming-convention) |
 | Where the server may connect | `radio/ssrf.rs`, `net/fetch.rs`, `net/http.rs` | [Security model](#security-model) |
@@ -1295,7 +1313,7 @@ On connect the server sends `Welcome`, the player snapshot, then the current sta
 ### Web request guards
 
 - Every request must name a known host (IP literal, `localhost`, a `.local` name, the configured hostname, or an `allowed_hosts` / `allowed_origins` entry), otherwise 421. This is the DNS-rebinding guard.
-- Routes that call the origin check (`/ws`, admin, radio search/filters/import, covers, Lidarr, Tags & names changes) refuse a cross-site `Origin` with 403. No `Origin` means a non-browser client.
+- Routes that call the origin check (`/ws`, admin, radio search/filters/import, covers, Lidarr, Tags & names and Duplicates changes) refuse a cross-site `Origin` with 403. No `Origin` means a non-browser client.
 - `X-Forwarded-For`, `-Host` and `-Proto` count only when `trust_forwarded_headers` is on and the TCP peer is in `trusted_proxies`; the rightmost entry (appended by the proxy) is used.
 - Responses carry a CSP without `'unsafe-inline'`, `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy: no-referrer` and same-origin opener/resource policies.
 - Header-read and request timeouts bound slow-header and slow-body clients; only `GET /ws` upgrades are exempt from the request timeout. `/api/lidarr/*` reads its body within it, then gets a longer time to answer, because Lidarr's searches ask its metadata server. HTTP connections and WebSockets (total and per address) are capped.
