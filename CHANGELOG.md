@@ -30,6 +30,8 @@ means nothing has been released yet.
   another interface.
 
 ### Changed
+- The room card's level meters use less battery: they redraw 30 times a second at most, and
+  stop, with their updates from the server, while scrolled out of view.
 - **Crossfade is 2 s by default**, for new installs and wherever none was saved. **Gapless
   albums** (on by default) keeps the tracks of one album joined without a fade.
 - **Faster first load.** The app downloads less than half as much before it can be used

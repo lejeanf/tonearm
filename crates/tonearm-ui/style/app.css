@@ -152,7 +152,7 @@ a.chip{margin:4px 0 12px}
 .mtr{grid-area:mtr;justify-self:start;align-self:stretch;display:flex;gap:3px;margin-left:4px;padding:4px 0}
 .mbar{--l:0;--p:0;position:relative;display:block;width:6px;border-radius:3px;overflow:hidden;background:linear-gradient(to top,var(--ok) 0 70%,var(--accent) 70% 90%,var(--warn) 90% 99%,var(--err) 99% 100%)}
 .mbar i{position:absolute;inset:0;background:var(--field);transform-origin:50% 0;transform:scaleY(calc(1 - var(--l)))}
-.mbar b{position:absolute;left:0;right:0;height:2px;bottom:calc(var(--p) * 100% - 1px);background:var(--text);opacity:min(1,calc(var(--p) * 30))}
+.mbar b{position:absolute;inset:0;border-top:2px solid var(--text);transform:translateY(calc((1 - var(--p)) * 100% - 1px));opacity:min(1,calc(var(--p) * 30))}
 /* Marks at -40, -18 and -6 dBFS of the -60..0 scale. */
 .mbar::after{content:"";position:absolute;inset:0;background:linear-gradient(rgba(18,18,18,.7),rgba(18,18,18,.7)) 0 66.7%/100% 1px no-repeat,linear-gradient(rgba(18,18,18,.7),rgba(18,18,18,.7)) 0 30%/100% 1px no-repeat,linear-gradient(rgba(18,18,18,.7),rgba(18,18,18,.7)) 0 10%/100% 1px no-repeat}
 /* Off: what comes in still moves, in grey: it is not being heard. */
