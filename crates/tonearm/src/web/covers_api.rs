@@ -91,6 +91,21 @@ fn check_id(id: &str) -> Result<(), Response> {
 }
 
 /// Gate, id and a typed JSON body (an empty body is the default value when `T` has one).
+pub(super) async fn json_body_up_to<T: DeserializeOwned>(
+    app: &AppState,
+    peer: SocketAddr,
+    req: Request,
+    max: usize,
+) -> Result<T, Response> {
+    gate(app, peer, req.headers())?;
+    let (parts, body) = req.into_parts();
+    let bytes = axum::body::to_bytes(body, max).await.map_err(|_| {
+        refuse(StatusCode::PAYLOAD_TOO_LARGE, "the body is too large").into_response()
+    })?;
+    check_json_content_type(&parts.headers).map_err(IntoResponse::into_response)?;
+    parse_json(&bytes, max, "unexpected request body").map_err(IntoResponse::into_response)
+}
+
 pub(super) async fn json_body<T: DeserializeOwned>(
     app: &AppState,
     peer: SocketAddr,
