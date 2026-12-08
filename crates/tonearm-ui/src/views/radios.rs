@@ -241,6 +241,8 @@ const DEBOUNCE: Duration = Duration::from_millis(300);
 const COLS: [&str; 3] = ["Genre", "Country", "Language"];
 const LONG_LIST: usize = 12;
 const SHOWN: usize = 100;
+/// Longer than the server's three attempts at the directory.
+const LISTS_WAIT: Duration = Duration::from_secs(35);
 
 fn search_url(q: &str, picked: &[String; 3]) -> String {
     let mut url = format!("/api/radio/search?q={}", http::seg(q.trim()));
@@ -367,12 +369,8 @@ fn Discover() -> impl IntoView {
         RwSignal::new(None),
     ];
     let lists = RwSignal::new(None::<Result<RadioFilters, String>>);
-    spawn_local(async move {
-        let got = http::get::<RadioFilters>("/api/radio/filters")
-            .await
-            .map_err(String::from);
-        lists.try_set(Some(got));
-    });
+    let asked = StoredValue::new(0u32);
+    load_lists(lists, asked);
     let picking = RwSignal::new(false);
     let col = RwSignal::new(0usize);
     let adding = RwSignal::new(false);
@@ -444,31 +442,76 @@ fn Discover() -> impl IntoView {
         </div>
         {move || results(found.get(), query.get(), retry, target, adding)}
         <Sheet open=picking title=Signal::derive(move || COLS[col.get()].to_owned())>
-            {move || filter_list(col.get_untracked(), lists, filters, picking)}
+            {move || filter_list(col.get_untracked(), lists, asked, filters, picking)}
         </Sheet>
         <StationSheet open=adding target=target/>
     }
 }
 
+type Lists = RwSignal<Option<Result<RadioFilters, String>>>;
+
+fn load_lists(lists: Lists, asked: StoredValue<u32>) {
+    let id = asked.try_get_value().unwrap_or_default().wrapping_add(1);
+    asked.try_set_value(id);
+    lists.try_set(None);
+    spawn_local(async move {
+        let got = http::get::<RadioFilters>("/api/radio/filters")
+            .await
+            .map_err(String::from);
+        if asked.try_get_value() == Some(id) {
+            lists.try_set(Some(got));
+        }
+    });
+    // `fetch` has no time limit of its own.
+    set_timeout(
+        move || {
+            if asked.try_get_value() == Some(id)
+                && lists.try_with_untracked(Option::is_none) == Some(true)
+            {
+                lists.try_set(Some(
+                    Err("The station directory did not answer.".to_owned()),
+                ));
+            }
+        },
+        LISTS_WAIT,
+    );
+}
+
+fn lists_retry(why: String, lists: Lists, asked: StoredValue<u32>) -> AnyView {
+    view! {
+        <p class="err-msg pad center" role="alert">{why}</p>
+        <div class="btns">
+            <button class="btn ghost" type="button" on:click=move |_| load_lists(lists, asked)>
+                "Try again"
+            </button>
+        </div>
+    }
+    .into_any()
+}
+
 fn filter_list(
     c: usize,
-    lists: RwSignal<Option<Result<RadioFilters, String>>>,
+    lists: Lists,
+    asked: StoredValue<u32>,
     filters: [RwSignal<Option<FilterValue>>; 3],
     picking: RwSignal<bool>,
 ) -> AnyView {
-    let all: Vec<FilterValue> = match lists.get_untracked() {
+    let all: Vec<FilterValue> = match lists.get() {
         None => {
             return view! { <p class="muted pad center" role="status">"Loading\u{2026}"</p> }
                 .into_any();
         }
-        Some(Err(why)) => {
-            return view! { <p class="err-msg pad center" role="alert">{why}</p> }.into_any();
-        }
+        Some(Err(why)) => return lists_retry(why, lists, asked),
         Some(Ok(l)) => [l.tags, l.countries, l.languages]
             .into_iter()
             .nth(c)
             .unwrap_or_default(),
     };
+    if all.is_empty() {
+        let none = ["genres", "countries", "languages"][c.min(2)];
+        let why = format!("The station directory listed no {none}.");
+        return lists_retry(why, lists, asked);
+    }
     let needle = RwSignal::new(String::new());
     let long = all.len() > LONG_LIST;
     view! {

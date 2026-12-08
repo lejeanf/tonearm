@@ -542,27 +542,25 @@ impl Directory {
         let list = |name: &str, top: usize| {
             format!("/json/{name}?order=stationcount&reverse=true&hidebroken=true&limit={top}")
         };
-        let tags = self
-            .call(&list("tags", TOP_TAGS), |b| {
-                parse_filter_list(b, false, TOP_TAGS)
-            })
-            .await?;
-        let countries = self
-            .call(&list("countries", TOP_COUNTRIES), |b| {
-                parse_filter_list(b, true, TOP_COUNTRIES)
-            })
-            .await?;
-        let languages = self
-            .call(&list("languages", TOP_LANGUAGES), |b| {
-                parse_filter_list(b, false, TOP_LANGUAGES)
-            })
-            .await?;
+        let paths = [
+            list("tags", TOP_TAGS),
+            list("countries", TOP_COUNTRIES),
+            list("languages", TOP_LANGUAGES),
+        ];
+        let (tags, countries, languages) = tokio::try_join!(
+            self.call(&paths[0], |b| parse_filter_list(b, false, TOP_TAGS)),
+            self.call(&paths[1], |b| parse_filter_list(b, true, TOP_COUNTRIES)),
+            self.call(&paths[2], |b| parse_filter_list(b, false, TOP_LANGUAGES)),
+        )?;
+        let complete = !tags.is_empty() && !countries.is_empty() && !languages.is_empty();
         let lists = Arc::new(RadioFilters {
             tags,
             countries,
             languages,
         });
-        *held = Some((Instant::now(), lists.clone()));
+        if complete {
+            *held = Some((Instant::now(), lists.clone()));
+        }
         Ok(lists)
     }
 }
