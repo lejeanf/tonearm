@@ -102,10 +102,23 @@ struct SimilarCache {
     candidates: Vec<Candidate>,
 }
 
+/// What the related walk finds changes with this number: a ranking kept by an older walk is
+/// redone at once, not served for the rest of its day.
+const RELATED_VERSION: u32 = 2;
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct RelatedCache {
+    /// [`RELATED_VERSION`] of the walk that made it; absent (0) before versions.
+    #[serde(default)]
+    version: u32,
     at_ms: u64,
     candidates: Vec<Related>,
+}
+
+impl RelatedCache {
+    fn stale(&self, now: u64) -> bool {
+        self.version != RELATED_VERSION || now.saturating_sub(self.at_ms) > SUGGESTIONS_TTL_MS
+    }
 }
 
 pub struct Discover {
@@ -716,9 +729,7 @@ impl Inner {
                 .and_then(|s| std::fs::read(s.join(RELATED_FILE)).ok())
                 .and_then(|b| serde_json::from_slice(&b).ok());
         }
-        let stale = cache
-            .as_ref()
-            .is_none_or(|c| now.saturating_sub(c.at_ms) > SUGGESTIONS_TTL_MS);
+        let stale = cache.as_ref().is_none_or(|c| c.stale(now));
         if stale
             && !seeds.is_empty()
             && d.related_busy
@@ -730,6 +741,7 @@ impl Inner {
                 if let Some(mut candidates) = related::walk(&inner.discover, &seeds).await {
                     candidates.truncate(RELATED_KEPT);
                     let c = RelatedCache {
+                        version: RELATED_VERSION,
                         at_ms: now_ms(),
                         candidates,
                     };
@@ -944,6 +956,20 @@ pub fn days_ago_iso(n: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_ranking_from_an_older_walk_is_redone_at_once() {
+        let older: RelatedCache =
+            serde_json::from_str(r#"{"at_ms": 1000, "candidates": []}"#).unwrap();
+        assert!(older.stale(2000));
+        let current = RelatedCache {
+            version: RELATED_VERSION,
+            at_ms: 1000,
+            candidates: Vec::new(),
+        };
+        assert!(!current.stale(2000));
+        assert!(current.stale(1000 + SUGGESTIONS_TTL_MS + 1));
+    }
 
     #[test]
     fn dates_are_worked_out_by_hand_correctly() {
