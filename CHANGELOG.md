@@ -13,6 +13,9 @@ means nothing has been released yet.
   `deploy/proxmox.env` makes MPD send what it plays as MP3 320k over HTTP. Also new:
   `MUSIC_READONLY` (a read-only music share), `HWADDR` and `TAGS`, and `--env FILE`.
 
+### Fixed
+- Settings pages: the Updates version list, section headings, footnotes, the activity log and the back link line up with the text in the cards.
+
 ## [0.1.5] - 2026-12-07
 
 ### Added
