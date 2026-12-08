@@ -1,18 +1,22 @@
 //! The room card's logic that does not need the DOM: what a knob shows, what a button
-//! means, the status text, and the throttle for knob drags.
+//! means, the status text, the throttle for knob drags and the meter ballistics.
 
 use leptos::prelude::*;
-use tonearm_proto::{RoomFade, RoomLevel, RoomState};
+use tonearm_proto::{METER_SILENCE, RoomFade, RoomLevel, RoomMeters, RoomState};
 
 use crate::perf;
 
-/// Where the knob points. An off channel shows the level its next On returns to (dragging it
-/// changes that level); while a fade runs, or when on, the live level.
-pub fn shown_db(level: &RoomLevel) -> i32 {
-    if !level.on && level.fading.is_none() {
-        level.return_db.unwrap_or(level.db)
-    } else {
-        level.db
+/// Where the knob points; `prev` is what it showed until now. A channel that is off or fading
+/// out shows the level its next On returns to (the value never drops to the fade's floor, and
+/// dragging it changes that level); one that is on, or fading in, the live level. Without a
+/// remembered level the knob keeps what it showed (a fade-in never starts from the bottom),
+/// or rests at the bottom for a channel that was off all along.
+pub fn shown_db(level: &RoomLevel, prev: i32) -> i32 {
+    match (level.fading, level.on) {
+        (Some(RoomFade::Out), _) => level.return_db.unwrap_or(prev),
+        (None, false) => level.return_db.unwrap_or(level.db),
+        (Some(RoomFade::In), _) => level.return_db.unwrap_or_else(|| prev.max(level.db)),
+        (None, true) => level.db,
     }
 }
 
@@ -25,9 +29,15 @@ pub fn intent(level: &RoomLevel) -> bool {
     }
 }
 
-/// A drag on a channel that is off sets its return level instead of the live one.
+/// A knob that is off, or fading out, is grey: nothing is coming out of it.
+pub fn greyed(level: &RoomLevel) -> bool {
+    !intent(level)
+}
+
+/// A drag on a channel that is off (or fading out) sets its return level instead of the live
+/// one.
 pub fn drag_sets_return_level(level: &RoomLevel) -> bool {
-    !level.on && level.fading.is_none()
+    !intent(level)
 }
 
 /// One line for the Advanced page (and the Settings row).
@@ -100,6 +110,66 @@ impl Throttle {
     }
 }
 
+// ---------------------------------------------------------------- meters
+
+/// The meter scale: -60 dBFS (empty) to 0, as in cuemix-web.
+const METER_FLOOR_DB: f64 = -60.0;
+/// How fast a bar falls, in scale units a second (instant attack).
+const DECAY_PER_S: f64 = 1.2;
+/// How long the peak mark stays before it falls.
+const PEAK_HOLD_MS: f64 = 1500.0;
+
+/// A meter byte (`-byte / 2` dBFS, 255 silence) as a position on the scale, 0..=1.
+pub fn meter_pos(byte: u8) -> f64 {
+    match RoomMeters::db(byte) {
+        Some(db) => ((f64::from(db) - METER_FLOOR_DB) / -METER_FLOOR_DB).clamp(0.0, 1.0),
+        None => 0.0,
+    }
+}
+
+/// The four bytes of a reading in the order main L/R, phones L/R.
+pub fn meter_bytes(m: &RoomMeters) -> [u8; 4] {
+    [m.main[0], m.main[1], m.phones[0], m.phones[1]]
+}
+
+/// What a reading says while nothing is measured.
+pub const QUIET: [u8; 4] = [METER_SILENCE; 4];
+
+/// One bar: the shown level and its peak mark.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Bar {
+    pub level: f64,
+    pub peak: f64,
+    peak_at: f64,
+}
+
+impl Bar {
+    /// Moves the bar towards `target` (0..=1) after `dt_ms`: up at once, down smoothly, the
+    /// peak held for a while. `calm` (reduced motion) follows the target outright and shows
+    /// no peak mark. True when something to draw changed.
+    pub fn step(&mut self, target: f64, now_ms: f64, dt_ms: f64, calm: bool) -> bool {
+        let before = *self;
+        if calm {
+            self.level = target;
+            self.peak = 0.0;
+        } else {
+            let fall = DECAY_PER_S * dt_ms / 1000.0;
+            self.level = if target >= self.level {
+                target
+            } else {
+                target.max(self.level - fall)
+            };
+            if self.level >= self.peak {
+                self.peak = self.level;
+                self.peak_at = now_ms;
+            } else if now_ms - self.peak_at > PEAK_HOLD_MS {
+                self.peak = self.level.max(self.peak - fall);
+            }
+        }
+        (self.level - before.level).abs() > 0.002 || (self.peak - before.peak).abs() > 0.002
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -116,27 +186,54 @@ mod tests {
     #[test]
     fn an_off_channel_shows_and_drags_its_return_level() {
         let off = level(-100, false, None, Some(-24));
-        assert_eq!(shown_db(&off), -24);
+        assert_eq!(shown_db(&off, -100), -24);
         assert!(drag_sets_return_level(&off));
         assert!(!intent(&off));
+        assert!(greyed(&off));
         // No remembered level: the knob rests at the bottom.
-        assert_eq!(shown_db(&level(-100, false, None, None)), -100);
+        assert_eq!(shown_db(&level(-100, false, None, None), -18), -100);
         // On: the live level, a drag sets it.
         let on = level(-18, true, None, None);
-        assert_eq!(shown_db(&on), -18);
+        assert_eq!(shown_db(&on, -100), -18);
         assert!(!drag_sets_return_level(&on));
         assert!(intent(&on));
+        assert!(!greyed(&on));
     }
 
     #[test]
-    fn a_fade_shows_the_live_level_and_where_it_is_heading() {
-        let out = level(-40, true, Some(RoomFade::Out), Some(-18));
-        assert_eq!(shown_db(&out), -40);
-        assert!(!intent(&out));
-        assert!(!drag_sets_return_level(&out));
+    fn a_fade_out_shows_the_return_level_and_is_already_grey() {
+        // The live level falls to the floor; the knob does not follow it down.
+        for live in [-18, -40, -90] {
+            let out = level(live, true, Some(RoomFade::Out), Some(-18));
+            assert_eq!(shown_db(&out, -18), -18, "{live}");
+            assert!(!intent(&out));
+            assert!(greyed(&out));
+            // A drag now changes the level it returns to, not the fade.
+            assert!(drag_sets_return_level(&out));
+        }
+        // The room controller sent no return level: the knob keeps what it showed.
+        let out = level(-40, true, Some(RoomFade::Out), None);
+        assert_eq!(shown_db(&out, -18), -18);
+    }
+
+    #[test]
+    fn a_fade_in_rises_to_the_level_it_returns_to_without_a_dip() {
         let into = level(-60, false, Some(RoomFade::In), None);
         assert!(intent(&into));
-        assert_eq!(shown_db(&into), -60);
+        assert!(!greyed(&into));
+        assert!(!drag_sets_return_level(&into));
+        // Nothing remembered by the room: hold what was shown until the live level passes it.
+        assert_eq!(shown_db(&into, -18), -18);
+        assert_eq!(
+            shown_db(&level(-12, true, Some(RoomFade::In), None), -18),
+            -12
+        );
+        // Never remembered anything: follow the live level.
+        assert_eq!(shown_db(&into, -100), -60);
+        assert_eq!(
+            shown_db(&level(-60, false, Some(RoomFade::In), Some(-24)), -100),
+            -24
+        );
     }
 
     #[test]
@@ -150,5 +247,53 @@ mod tests {
         assert_eq!(status_short(&r), "Not reachable");
         r.connected = true;
         assert_eq!(status(&r), "Connected");
+    }
+
+    #[test]
+    fn meter_bytes_map_onto_the_cuemix_scale() {
+        assert_eq!(meter_pos(METER_SILENCE), 0.0);
+        assert_eq!(meter_pos(0), 1.0);
+        // -30 dBFS is half way up a -60..0 scale; below the floor is empty.
+        assert!((meter_pos(60) - 0.5).abs() < 1e-9);
+        assert_eq!(meter_pos(200), 0.0);
+        let m = RoomMeters {
+            main: [1, 2],
+            phones: [3, 4],
+        };
+        assert_eq!(meter_bytes(&m), [1, 2, 3, 4]);
+        assert_eq!(meter_bytes(&RoomMeters::default()), QUIET);
+    }
+
+    #[test]
+    fn a_bar_attacks_at_once_falls_smoothly_and_holds_its_peak() {
+        let mut b = Bar::default();
+        assert!(b.step(0.8, 0.0, 16.0, false));
+        assert_eq!((b.level, b.peak), (0.8, 0.8));
+        // Silence: the bar falls 1.2 units a second, the peak stays.
+        assert!(b.step(0.0, 100.0, 100.0, false));
+        assert!((b.level - 0.68).abs() < 1e-9, "{}", b.level);
+        assert_eq!(b.peak, 0.8);
+        // A frame after the hold, the peak falls too, never below the bar.
+        assert!(b.step(0.0, 1700.0, 100.0, false));
+        assert!(b.peak < 0.8 && b.peak >= b.level);
+        let mut t = 1700.0;
+        while b.level > 0.0 || b.peak > 0.0 {
+            t += 16.0;
+            b.step(0.0, t, 16.0, false);
+        }
+        assert!(!b.step(0.0, t + 16.0, 16.0, false), "idle draws nothing");
+        // A louder frame raises both at once.
+        b.step(0.3, t + 40.0, 16.0, false);
+        b.step(0.9, t + 56.0, 16.0, false);
+        assert_eq!((b.level, b.peak), (0.9, 0.9));
+    }
+
+    #[test]
+    fn reduced_motion_follows_the_level_without_peak_or_fall() {
+        let mut b = Bar::default();
+        b.step(0.7, 0.0, 16.0, true);
+        assert_eq!((b.level, b.peak), (0.7, 0.0));
+        b.step(0.1, 16.0, 16.0, true);
+        assert_eq!(b.level, 0.1);
     }
 }

@@ -27,6 +27,7 @@ pub mod net;
 pub mod playlists;
 pub mod radio;
 pub mod room;
+pub mod room_meters;
 pub mod secrets;
 pub mod settings;
 pub mod tidy;

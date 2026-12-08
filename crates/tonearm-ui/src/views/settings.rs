@@ -12,7 +12,7 @@ use std::time::Duration;
 use crate::preview;
 use crate::room;
 use crate::route::{Route, Section};
-use crate::ui::{Choice, Field, Ic, Info, Knob, Sheet, Submit, Toggle, fmt_db, store};
+use crate::ui::{Choice, Field, Ic, Info, Knob, Meter, Sheet, Submit, Toggle, fmt_db, store};
 use crate::ws::{Conn, Status};
 
 fn summary(s: Section, conn: Conn) -> String {
@@ -40,7 +40,8 @@ pub fn Settings() -> impl IntoView {
         {move || {
             if configured.get() {
                 view! {
-                    <p class="muted pad" role="status" hidden=move || connected.get()>
+                    <p class="roomnote" role="status" hidden=move || connected.get()>
+                        <i></i>
                         {move || conn.room.with(|r| format!("The room isn't reachable: {}", room::status(r)))}
                     </p>
                     <section class="levels" aria-label="Room audio">
@@ -99,9 +100,10 @@ pub fn Settings() -> impl IntoView {
     }
 }
 
-/// One cuemix-style card: knob, value, name and an outlined On/Off button. It shows the room's
-/// real level and state; moving the knob or pressing the button sends the command and the
-/// card then follows what the room reports.
+/// One cuemix-style box: its title, a thin stereo meter, the knob with its level under it, and
+/// an On/Off button. It shows the room's real level and state; moving the knob or pressing the
+/// button sends the command and the card then follows what the room reports. An off channel
+/// is grey and keeps showing the level its next On returns to.
 #[component]
 fn Level(name: &'static str, icon: &'static str, channel: RoomChannel) -> impl IntoView {
     let conn = expect_context::<Conn>();
@@ -112,14 +114,14 @@ fn Level(name: &'static str, icon: &'static str, channel: RoomChannel) -> impl I
         })
     });
     let connected = Memo::new(move |_| conn.room.with(|r| r.connected));
-    let value = RwSignal::new(room::shown_db(&level.get_untracked()));
+    let value = RwSignal::new(room::shown_db(&level.get_untracked(), -100));
     // While the user is turning the knob the room's older echoes must not pull it back.
     let held = RwSignal::new(false);
     let grip = StoredValue::new(0u32);
     Effect::new(move |_| {
         let l = level.get();
         if !held.get() {
-            value.set(room::shown_db(&l));
+            value.set(room::shown_db(&l, value.get_untracked()));
         }
     });
     let throttle = room::Throttle::new();
@@ -146,10 +148,18 @@ fn Level(name: &'static str, icon: &'static str, channel: RoomChannel) -> impl I
         throttle.push(db, send);
     });
     let on = Memo::new(move |_| room::intent(&level.get()));
-    let dim = Memo::new(move |_| !on.get() && level.with(|l| l.fading.is_none()));
+    let grey = Memo::new(move |_| room::greyed(&level.get()));
+    let first = if channel == RoomChannel::Main { 0 } else { 2 };
     view! {
-        <div class="lvl" class:off=move || dim.get()>
-            <Knob value=value label=name disabled=Signal::derive(move || !connected.get()) on_input=on_input/>
+        <div class="lvl" class:off=move || grey.get()>
+            <Knob
+                value=value
+                label=name
+                disabled=Signal::derive(move || !connected.get())
+                grey=Signal::derive(move || grey.get())
+                on_input=on_input
+            />
+            <Meter first=first/>
             <div class="dbv">{move || fmt_db(value.get())}</div>
             <div class="lbl">{name}</div>
             <button

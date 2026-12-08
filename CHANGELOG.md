@@ -8,6 +8,23 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Added
+- Level meters on the Settings room card: a thin stereo bar right of the Monitors and Headphones
+  dials, as in CueMix 5. They follow the source patched to each output, with smooth decay and
+  a peak mark (still, in coarse steps, when reduced motion is on). The server reads them from
+  cuemix-web only while a page asks, sends at most about 16 updates a second and only when
+  they change, and nothing goes to pages that did not ask. They are measured before the
+  volume, so an off channel's meter still moves, in grey. UltraLite-mk5 layout; empty with
+  another interface.
+
+### Changed
+- Settings room card: On is an accent outline and tint, Off a grey outline, and a line in the
+  warning colours says when the room is unreachable. The two boxes are narrower on a
+  desktop.
+- An off channel (and one fading out) is drawn grey, arc and needle included, and keeps showing
+  the level its next On returns to instead of dropping to -100 dB. Dragging it sets that level.
+  When cuemix-web does not report the level, Tonearm remembers the one before the fade-out.
+
 ## [0.1.6] - 2026-12-08
 
 ### Added
