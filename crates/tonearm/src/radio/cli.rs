@@ -1,6 +1,5 @@
-//! `tonearm import-mympd <file> [--config …] [--dry-run]`: the same import as the web
-//! interface, for a headless install. It writes `radios.json` in the state directory with the
-//! same atomic replace the server uses, and a running server notices the change.
+//! `tonearm import-mympd`: the web interface's import for a headless install. A running server
+//! notices the rewritten file.
 
 use std::fmt::Write as _;
 use std::path::Path;

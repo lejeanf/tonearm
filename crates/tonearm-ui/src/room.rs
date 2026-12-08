@@ -1,13 +1,9 @@
-//! The room card's logic that does not need the DOM: what a knob shows, what a button
-//! means, the status text, and the throttle for knob drags.
-
 use leptos::prelude::*;
 use tonearm_proto::{RoomFade, RoomLevel, RoomState};
 
 use crate::perf;
 
-/// Where the knob points. An off channel shows the level its next On returns to (dragging it
-/// changes that level); while a fade runs, or when on, the live level.
+/// An off channel shows (and a drag sets) the level its next On returns to.
 pub fn shown_db(level: &RoomLevel) -> i32 {
     if !level.on && level.fading.is_none() {
         level.return_db.unwrap_or(level.db)
@@ -16,7 +12,7 @@ pub fn shown_db(level: &RoomLevel) -> i32 {
     }
 }
 
-/// On or off as the user should see it: where the channel is heading.
+/// Where the channel is heading, not where the fade is.
 pub fn intent(level: &RoomLevel) -> bool {
     match level.fading {
         Some(RoomFade::In) => true,
@@ -25,12 +21,10 @@ pub fn intent(level: &RoomLevel) -> bool {
     }
 }
 
-/// A drag on a channel that is off sets its return level instead of the live one.
 pub fn drag_sets_return_level(level: &RoomLevel) -> bool {
     !level.on && level.fading.is_none()
 }
 
-/// One line for the Advanced page (and the Settings row).
 pub fn status(room: &RoomState) -> String {
     if !room.configured {
         "Not set up".to_owned()
@@ -44,7 +38,6 @@ pub fn status(room: &RoomState) -> String {
     }
 }
 
-/// The shortest status for a list row.
 pub fn status_short(room: &RoomState) -> &'static str {
     if !room.configured {
         "Not set up"
@@ -55,10 +48,10 @@ pub fn status_short(room: &RoomState) -> &'static str {
     }
 }
 
-/// Minimum time between two sends of a knob drag (the server coalesces too).
+/// The server coalesces too.
 const EVERY_MS: f64 = 60.0;
 
-/// Sends at most one value per [`EVERY_MS`], and always ends on the last one.
+/// Always ends on the last value.
 #[derive(Clone, Copy)]
 pub struct Throttle {
     last: StoredValue<f64>,
@@ -119,9 +112,7 @@ mod tests {
         assert_eq!(shown_db(&off), -24);
         assert!(drag_sets_return_level(&off));
         assert!(!intent(&off));
-        // No remembered level: the knob rests at the bottom.
         assert_eq!(shown_db(&level(-100, false, None, None)), -100);
-        // On: the live level, a drag sets it.
         let on = level(-18, true, None, None);
         assert_eq!(shown_db(&on), -18);
         assert!(!drag_sets_return_level(&on));

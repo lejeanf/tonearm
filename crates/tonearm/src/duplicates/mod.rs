@@ -1,15 +1,4 @@
-//! The duplicate finder (docs/ARCHITECTURE.md, "Duplicates").
-//!
-//! - [`detect`] groups the tracks of the library by tags, paths and length ([`norm`]).
-//! - [`audio`] tells which copies hold exactly the same audio, tags aside.
-//! - [`rank`] suggests the copy to keep.
-//! - [`store`] keeps the flagged copies (hidden from the library), the copies set aside and
-//!   the groups that are not duplicates.
-//!
-//! Setting aside moves an exact copy into the hidden `.tonearm-removed` folder of the music
-//! folder (MPD skips it); putting back moves it home; emptying deletes those files only.
-//! Nothing else is ever moved or deleted, and nothing is written when the music folder is
-//! read-only.
+//! The duplicate finder; see docs/ARCHITECTURE.md, "Duplicates".
 
 pub mod audio;
 pub mod detect;

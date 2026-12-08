@@ -1,6 +1,5 @@
-//! Strict checking of a station before it is stored. Everything that enters the favourites
-//! (the confirmation sheet, an import, the command line) goes through [`clean`], so the file
-//! on disk never holds an address or a text the interface could be tricked by.
+//! Everything entering the favourites goes through [`clean`], so the file never holds an address
+//! or text the interface could be tricked by.
 
 use tonearm_proto::StationDraft;
 
@@ -26,8 +25,7 @@ fn text(what: &str, raw: &str, max: usize) -> Result<String, String> {
     Ok(t.to_owned())
 }
 
-/// An optional address (logo, homepage): empty is fine, anything else must pass the address
-/// rules (a homepage becomes a link, a logo is fetched by the server one day).
+/// Empty is fine; anything else must pass the address rules (it becomes a link or is fetched).
 fn optional_url(what: &str, raw: &str) -> Result<String, String> {
     let t = raw.trim();
     if t.is_empty() {

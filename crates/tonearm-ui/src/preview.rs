@@ -1,16 +1,11 @@
-//! Made-up sample data for the design previews. Every name is invented. It is generated
-//! from small word lists so it costs few bytes; M2 replaces it with real library queries
-//! behind the same shapes, and the "Preview" pill in the top bar goes away with it.
+//! Invented sample data for the pages that are still previews.
 
-/// What the cover finder works on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CoverState {
     Ok,
     Missing,
     LowRes,
-    /// Missing and queued for the weekly re-check.
     Wanted,
-    /// Marked by the user: there is no cover to find.
     NoCover,
 }
 
@@ -20,10 +15,8 @@ impl CoverState {
     }
 }
 
-/// Names of the sample playlists the automations preview offers.
 pub const PLAYLIST_SEEDS: [&str; 4] = ["Morning", "Dinner", "Long drive", "Focus"];
 
-/// Two initials for avatars and cover placeholders.
 pub fn initials(name: &str) -> String {
     name.split_whitespace()
         .filter(|w| w.chars().next().is_some_and(char::is_alphanumeric))
@@ -33,14 +26,13 @@ pub fn initials(name: &str) -> String {
         .collect()
 }
 
-/// Stable colour from a name: the same artist always gets the same hue.
 pub fn hue(name: &str) -> u32 {
     name.bytes()
         .fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)))
         % 360
 }
 
-/// (time, source, message) for the activity log.
+/// (time, source, message)
 pub const ACTIVITY: [(&str, &str, &str); 12] = [
     (
         "07:42",
@@ -97,14 +89,6 @@ pub const ACTIVITY: [(&str, &str, &str); 12] = [
 ];
 pub const SOURCES: [&str; 5] = ["Player", "Library", "Requests", "Automations", "Room audio"];
 
-// ---------------------------------------------------------------- root folder browser
-
-/// Sample folder tree for the root folder browser.
-///
-/// Later milestones: the server lists directories only below configured **browse roots**
-/// (the mounted share paths), never the whole filesystem, and only for an admin when an
-/// admin token is set. Applying a new root rewrites MPD's `music_directory` through
-/// Tonearm's managed MPD config and restarts MPD (M6).
 pub const BROWSE_ROOTS: [&str; 2] = ["/srv", "/mnt/share"];
 
 const TREE: [(&str, &[&str]); 7] = [
@@ -125,11 +109,9 @@ pub enum FolderCheck {
     Ok,
     NotFound,
     NotReadable,
-    /// Not below a browse root.
     Outside,
 }
 
-/// Trim, drop trailing slashes.
 pub fn normalize_path(p: &str) -> String {
     let t = p.trim().trim_end_matches('/');
     if t.is_empty() {
@@ -168,7 +150,7 @@ pub fn subfolders(raw: &str) -> Vec<&'static str> {
         .unwrap_or_default()
 }
 
-/// The folder above, unless `raw` is a browse root (the browser never goes higher).
+/// `None` at a browse root: the browser never goes higher.
 pub fn folder_parent(raw: &str) -> Option<String> {
     let p = normalize_path(raw);
     if BROWSE_ROOTS.contains(&p.as_str()) {

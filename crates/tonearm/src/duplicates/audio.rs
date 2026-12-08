@@ -1,12 +1,4 @@
-//! Whether two copies hold exactly the same audio, tags aside. Files are only read.
-//!
-//! - FLAC: the MD5 of the decoded audio that the encoder writes into STREAMINFO; when it is
-//!   missing (all zeros), a hash of the audio frames after the metadata blocks.
-//! - MP3: a hash of the file without its ID3v2 tag at the start and its APEv2 and ID3v1 tags
-//!   at the end.
-//! - Anything else: a hash of the whole file, so only byte-identical copies match.
-//!
-//! The key starts with the extension: a FLAC and an MP3 of the same master never match.
+//! Which copies hold exactly the same audio, tags aside; see docs/ARCHITECTURE.md, "Duplicates".
 
 use std::collections::HashMap;
 use std::fs::File;

@@ -1,6 +1,4 @@
-// A rebuild must be visible on the very next reload, and the favicon must not be stuck in
-// the browser's cache. Serves a throwaway copy of dist/ (read from disk per request) so the
-// test can swap index.html and sw.js while the page is open.
+// Serves a throwaway copy of dist/, read per request, so index.html and sw.js can be swapped.
 import { expect, test } from "@playwright/test";
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import http from "node:http";
@@ -65,7 +63,6 @@ test("a rebuild shows on the next reload, and the shell still loads offline", as
   await page.waitForFunction(() => !!navigator.serviceWorker.controller);
   await expect(page.locator('meta[name="x-update-test"]')).toHaveCount(0);
 
-  // "Rebuild": new index.html and a new worker (the build hash changes with any asset).
   const index = readFileSync(path.join(dir, "index.html"), "utf8");
   writeFileSync(path.join(dir, "index.html"), index.replace("</head>", '<meta name="x-update-test" content="v2"></head>'));
   const sw = readFileSync(path.join(dir, "sw.js"), "utf8");
@@ -73,7 +70,6 @@ test("a rebuild shows on the next reload, and the shell still loads offline", as
 
   await page.reload();
   await expect(page.locator('meta[name="x-update-test"]')).toHaveCount(1);
-  // The new worker takes over and the old cache goes.
   await expect.poll(() => page.evaluate(async () => (await caches.keys()).join(","))).toBe("tonearm-shell-bumped");
 
   await context.setOffline(true);

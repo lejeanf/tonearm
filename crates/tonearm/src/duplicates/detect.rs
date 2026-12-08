@@ -1,15 +1,4 @@
-//! Tier 1: duplicates from tags and paths alone, over the in-memory index.
-//!
-//! Three signals each propose clusters of tracks:
-//! - the same MusicBrainz recording id (high);
-//! - the same last three path parts (artist, album, file) under another folder, with
-//!   durations within the tolerance (high);
-//! - the same normalised artist and title with durations within the tolerance: high when the
-//!   album matches too, medium when it does not, and low when the version marks differ
-//!   (live against studio, one remix against another) but the durations still agree.
-//!
-//! Clusters that share a track are one group. Its confidence is that of the weakest cluster
-//! that is not wholly inside a stronger one.
+//! Groups of tracks that look like one song; see docs/ARCHITECTURE.md, "Duplicates".
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -112,7 +101,6 @@ pub fn detect(index: &Index) -> Vec<RawGroup> {
     let ms = |i: usize| items[i].track.ms;
     let mut clusters: Vec<Cluster> = Vec::new();
 
-    // The same recording id.
     let mut by_mb: HashMap<String, Vec<usize>> = HashMap::new();
     for (i, it) in items.iter().enumerate() {
         let id = it.track.mb_track.trim().to_ascii_lowercase();
@@ -128,7 +116,6 @@ pub fn detect(index: &Index) -> Vec<RawGroup> {
         });
     }
 
-    // The same artist, album and file name in another folder.
     let mut by_tail: HashMap<String, Vec<usize>> = HashMap::new();
     for (i, it) in items.iter().enumerate() {
         if it.track.ms > 0
@@ -147,7 +134,6 @@ pub fn detect(index: &Index) -> Vec<RawGroup> {
         }
     }
 
-    // The same artist and title.
     let mut by_name: HashMap<(&str, &str), Vec<usize>> = HashMap::new();
     for (i, it) in items.iter().enumerate() {
         if it.track.ms == 0

@@ -1,6 +1,5 @@
-//! What the cover finder needs from the library: albums, their folders and whether they have
-//! a cover. [`LibrarySource`] answers from the library index (M2, `crate::library`); without a
-//! library (tests, a server with no MPD), [`FolderScan`] reads the folders of the music root.
+//! What the cover finder needs from the library: albums, their folders and cover state
+//! (docs/ARCHITECTURE.md, "Cover finder").
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -10,7 +9,6 @@ use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
 use tonearm_proto::covers::LOW_RES_PX;
 
-/// The cover an album has now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CoverFlag {
     /// No embedded art and no folder image.
@@ -28,12 +26,9 @@ impl CoverFlag {
     }
 }
 
-/// One album, as the library knows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AlbumInfo {
-    /// Stable id (the library's).
     pub id: String,
-    /// Album artist.
     pub artist: String,
     pub title: String,
     /// The album's folder: relative to the music root (or absolute, under it). `cover.jpg` is
@@ -49,7 +44,6 @@ pub struct AlbumInfo {
 /// The library, seen from the cover finder. Implementations must be cheap to call: they are
 /// asked on every overview request.
 pub trait AlbumSource: Send + Sync {
-    /// One album by id.
     fn album(&self, id: &str) -> Option<AlbumInfo>;
     /// Every album that is missing a cover or whose cover is low-res.
     fn albums_missing_covers(&self) -> Vec<AlbumInfo>;
@@ -68,7 +62,7 @@ pub trait AlbumSource: Send + Sync {
     }
 }
 
-/// The library index (M2) as an album source. Album ids are the library's (`u32`, as text).
+/// Album ids are the library's (`u32`, as text).
 pub struct LibrarySource(pub crate::library::Handle);
 
 impl LibrarySource {
@@ -151,7 +145,6 @@ impl AlbumSource for LibrarySource {
     }
 }
 
-/// The library handle the web server is given (M2 passes its index here).
 #[derive(Clone)]
 pub struct Library(pub std::sync::Arc<dyn AlbumSource>);
 
@@ -165,7 +158,6 @@ impl std::fmt::Debug for Library {
 const AUDIO: [&str; 11] = [
     "flac", "mp3", "m4a", "ogg", "opus", "wav", "aiff", "aif", "wv", "ape", "dsf",
 ];
-/// Folder image names (PLAN: `cover`, `folder` or `front`, in `.jpg` or `.png`).
 const IMAGE_STEMS: [&str; 3] = ["cover", "folder", "front"];
 const IMAGE_EXTS: [&str; 3] = ["jpg", "jpeg", "png"];
 /// How deep a scan goes below the root (Artist/Album/CD1 is 3).
@@ -175,10 +167,8 @@ const MAX_FOLDERS: usize = 50_000;
 /// A scan older than this is redone on the next request.
 const RESCAN_AFTER: Duration = Duration::from_secs(10 * 60);
 
-/// The interim album source: every folder with audio files directly in it is an album; the
-/// artist and title are the parent folder's name and its own (`Artist/Album`). Only folder
-/// images count as covers: art embedded in the files is not read (the library index does
-/// that), so such albums are listed as missing until M2 replaces this.
+/// Stand-in without a library: a folder with audio files is an album (`Artist/Album`).
+/// Embedded art is not read, so albums that only have it are listed as missing.
 pub struct FolderScan {
     root: PathBuf,
     state: Mutex<ScanState>,
@@ -192,7 +182,6 @@ struct ScanState {
 }
 
 impl FolderScan {
-    /// Starts the first scan in the background.
     pub fn start(root: PathBuf) -> Arc<Self> {
         let scan = Arc::new(Self {
             root,

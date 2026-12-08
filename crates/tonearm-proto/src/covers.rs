@@ -1,13 +1,7 @@
-//! The cover finder (M7): albums without a good cover, the candidates found for one, the bulk
-//! job and the optional source keys.
-//!
-//! HTTP (`/api/covers…`) carries the lists and the actions; the WebSocket pushes
-//! [`CoverSearch`] results as they arrive and [`CoverStatus`] (counts and the bulk job) on
-//! every change.
+//! Cover finder wire types. See docs/ARCHITECTURE.md, "Cover finder".
 
 use serde::{Deserialize, Serialize};
 
-/// Where an album stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CoverState {
@@ -26,10 +20,8 @@ pub enum CoverState {
 /// Below this many pixels on the short side a cover counts as low-res.
 pub const LOW_RES_PX: u32 = 500;
 
-/// An album as the cover finder lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CoverAlbum {
-    /// The library's album id.
     pub id: String,
     pub artist: String,
     pub title: String,
@@ -46,7 +38,6 @@ pub struct CoverAlbum {
     pub search: Option<(String, String)>,
 }
 
-/// How many albums are in each state that needs attention.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct CoverCounts {
     pub missing: u32,
@@ -65,7 +56,6 @@ pub struct CoverOverview {
     pub ready: bool,
 }
 
-/// One image the finder offers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Candidate {
     /// Opaque id; the thumbnail is `GET /api/covers/candidate/{id}`.
@@ -89,7 +79,6 @@ pub struct Candidate {
     pub label: String,
 }
 
-/// The candidates of one album, pushed as they are found.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CoverSearch {
     pub album: String,
@@ -133,10 +122,8 @@ pub struct SaveRequest {
     pub replace: bool,
 }
 
-/// The answer to a save.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SaveResult {
-    /// The cover written, in pixels.
     pub width: u32,
     pub height: u32,
     /// `POST /api/covers/album/{id}/undo` can put back what was there.
@@ -165,14 +152,12 @@ pub struct BulkJob {
     pub running: bool,
     pub done: u32,
     pub total: u32,
-    /// The album being searched now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current: Option<String>,
     /// The best candidate of each album that got one, waiting for approval.
     pub suggestions: Vec<Suggestion>,
     /// Albums for which nothing was found (they went on the Wanted list).
     pub not_found: u32,
-    /// Covers written from this job.
     pub written: u32,
     /// Approved suggestions still being written (approving runs in the background: hundreds
     /// of covers on a network share take longer than a request may).
@@ -187,7 +172,6 @@ pub struct BulkJob {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Suggestion {
     pub album: CoverAlbum,
-    /// The best cover found.
     pub candidate: Candidate,
     /// Other suitable covers that look different (another edition, another artwork), best
     /// first: the user chooses. Empty when every suitable cover is the same artwork.
@@ -205,13 +189,11 @@ pub enum BulkRequest {
         low_res: bool,
     },
     Cancel,
-    /// Write the suggestions of these albums.
     Approve {
         albums: Vec<String>,
     },
     /// Write every suggestion that matched by MusicBrainz id.
     ApproveById,
-    /// Drop these suggestions.
     Dismiss {
         albums: Vec<String>,
     },
@@ -226,7 +208,6 @@ pub struct CoverStatus {
     pub revision: u32,
 }
 
-/// The optional sources that need a key.
 pub const KEYED_SOURCES: [(&str, &str); 3] = [
     ("fanart_tv", "fanart.tv"),
     ("discogs", "Discogs"),
