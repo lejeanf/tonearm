@@ -167,12 +167,22 @@ export async function startServer({ music = [], audio = {}, env = {}, library, f
   };
   startMpd();
   if (fake) cfg.TONEARM_MPD_SOCKET = sock;
-  const child = wsl
-    ? spawn("wsl", ["-d", wsl, "--", "env", ...Object.entries(cfg).map(([k, v]) => `${k}=${v}`), bin], { stdio: "inherit" })
-    : spawn(bin, [], { stdio: "inherit", env: { ...process.env, ...cfg } });
   const url = `http://127.0.0.1:${port}`;
-  await waitHealthy(url, child);
-  if (fake) await waitPlayer(url);
+  let child;
+  const startTonearm = async () => {
+    child = wsl
+      ? spawn("wsl", ["-d", wsl, "--", "env", ...Object.entries(cfg).map(([k, v]) => `${k}=${v}`), bin], { stdio: "inherit" })
+      : spawn(bin, [], { stdio: "inherit", env: { ...process.env, ...cfg } });
+    await waitHealthy(url, child);
+    if (fake) await waitPlayer(url);
+  };
+  const stopTonearm = async () => {
+    // Wait (2 s at most) so the server is not writing into the state directory being removed.
+    const exited = child.exitCode !== null ? Promise.resolve() : new Promise((r) => child.once("exit", r));
+    child.kill();
+    await Promise.race([exited, new Promise((r) => setTimeout(r, 2000))]);
+  };
+  await startTonearm();
   return {
     url,
     hasServer: true,
@@ -183,11 +193,17 @@ export async function startServer({ music = [], audio = {}, env = {}, library, f
       startMpd();
       await waitPlayer(url);
     },
+    // Same state directory and address, like a service restart.
+    restart: async () => {
+      await stopTonearm();
+      // wsl.exe can be gone before the server is: wait until the port stops answering.
+      for (let i = 0; i < 100 && (await fetch(`${url}/api/health`).then(() => true, () => false)); i++) {
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      await startTonearm();
+    },
     stop: async () => {
-      // Wait (2 s at most) so the server is not writing into the state directory being removed.
-      const exited = child.exitCode !== null ? Promise.resolve() : new Promise((r) => child.once("exit", r));
-      child.kill();
-      await Promise.race([exited, new Promise((r) => setTimeout(r, 2000))]);
+      await stopTonearm();
       await stopMpd();
       for (const dir of [stateDir, musicRoot].filter(Boolean)) {
         if (wsl) spawnSync("wsl", ["-d", wsl, "--", "rm", "-rf", "--", dir]);

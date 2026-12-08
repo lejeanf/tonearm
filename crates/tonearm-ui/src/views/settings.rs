@@ -1,6 +1,7 @@
 use leptos::prelude::*;
 use tonearm_proto::{Command, RoomChannel, setting};
 
+use super::updates::{bound_choice, bound_switch};
 use std::time::Duration;
 
 use crate::preview;
@@ -192,12 +193,22 @@ pub fn SectionPage(section: Section) -> impl IntoView {
 
 #[component]
 fn Playback() -> impl IntoView {
+    let conn = expect_context::<Conn>();
+    let crossfade = bound_choice(conn, setting::PLAYBACK_CROSSFADE, &setting::CROSSFADES, 1);
+    let replaygain = bound_choice(conn, setting::PLAYBACK_REPLAYGAIN, &setting::REPLAYGAINS, 0);
+    let gapless = bound_switch(conn, setting::PLAYBACK_GAPLESS);
+    let output = RwSignal::new(String::new());
+    leptos::task::spawn_local(async move {
+        if let Ok(names) = crate::http::get::<Vec<String>>("/api/outputs").await {
+            output.try_set(names.join(", "));
+        }
+    });
     view! {
         <Group title="Playback">
-            <Choice label="Crossfade" options=&["Off", "2 s", "4 s", "8 s"] value=RwSignal::new(0)/>
-            <Choice label="ReplayGain" options=&["Off", "Track", "Album"] value=RwSignal::new(2)/>
-            <Toggle label="Gapless playback" on=RwSignal::new(true) hint="Albums play without a pause"/>
-            <Info label="MPD output" value="Analog output"/>
+            <Choice label="Crossfade" options=&["Off", "2 s", "4 s", "8 s"] value=crossfade/>
+            <Choice label="ReplayGain" options=&["Off", "Track", "Album"] value=replaygain/>
+            <Toggle label="Gapless albums" on=gapless hint="No crossfade between the tracks of an album"/>
+            <Info label="MPD output" value=output/>
         </Group>
         <p class="muted pad">"The output is set on the server and shown here for reference."</p>
     }
@@ -338,7 +349,7 @@ fn RoomAudio() -> impl IntoView {
 #[component]
 fn CoverSources() -> impl IntoView {
     let conn = expect_context::<Conn>();
-    let photos = super::updates::bound_switch(conn, setting::ARTIST_PHOTOS);
+    let photos = bound_switch(conn, setting::ARTIST_PHOTOS);
     view! {
         <Group title="Artist photos">
             <Toggle

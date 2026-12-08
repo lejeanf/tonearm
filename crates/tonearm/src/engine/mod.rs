@@ -129,6 +129,26 @@ impl Handle {
         result.map_err(|e| user_message(&e))
     }
 
+    /// The names of MPD's enabled outputs, empty when it cannot be asked.
+    pub async fn outputs(&self) -> Vec<String> {
+        if !self.mpd_connected() {
+            return Vec::new();
+        }
+        let Ok(r) = self.client.lease().await.command("outputs").await else {
+            return Vec::new();
+        };
+        let mut names = Vec::new();
+        let mut name = "";
+        for (k, v) in &r.pairs {
+            match k.as_str() {
+                "outputname" => name = v,
+                "outputenabled" if v == "1" => names.push(name.to_owned()),
+                _ => {}
+            }
+        }
+        names
+    }
+
     /// Runs already-quoted MPD command lines as one atomic list; an empty list does nothing.
     pub async fn run_list(&self, lines: &[String]) -> Result<(), MpdError> {
         if lines.is_empty() {
