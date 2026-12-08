@@ -12,6 +12,8 @@ means nothing has been released yet.
 - **Each tab loads its own code.** Radios, Music and Settings are fetched separately: the app
   starts with the tab you open and brings in the other two right after. Covers, Requests,
   Duplicates and Tags & names are then fetched in the background, so they open without a wait.
+- The room card's level meters use less battery: they redraw 30 times a second at most, and
+  stop, with their updates from the server, while scrolled out of view.
 
 ## [0.1.7] - 2026-12-08
 
