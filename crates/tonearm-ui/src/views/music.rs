@@ -1,6 +1,4 @@
-//! Music tab: search, the Artists / Playlists / Requests segments, and the artist and album
-//! pages. Artists, albums, tracks and search read the real library ([`crate::library`]);
-//! playlists are in [`super::playlists`]; requests are Lidarr's.
+//! Music tab: search, the segments, and the artist and album pages.
 
 use std::time::Duration;
 
@@ -15,10 +13,9 @@ use tonearm_proto::{Command, setting};
 use wasm_bindgen::JsCast;
 use web_sys::{HtmlElement, PointerEvent};
 
-use super::covers::CoverFinder;
 use super::playlists::Playlists;
-use super::requests::Requests;
 use crate::http;
+use crate::lazy::{Screen, on_demand};
 use crate::library::{self, Catalog, RAIL, cover_url, fmt_ms, fmt_total, lib};
 use crate::preview::CoverState;
 use crate::route::Route;
@@ -27,7 +24,6 @@ use crate::ws::Conn;
 
 /// Artist rows drawn at once; the rest follow a moment later, so the tab shows at once.
 const FIRST_ROWS: usize = 40;
-/// Artists and albums shown per group in search results.
 const HITS: usize = 5;
 
 /// The three pages behind the segmented control share this frame: one search field
@@ -78,7 +74,7 @@ pub fn Home(route: RwSignal<Route>) -> impl IntoView {
         </div>
         {move || match route.get() {
             Route::Playlists => view! { <Playlists/> }.into_any(),
-            Route::Requests => view! { <Requests/> }.into_any(),
+            Route::Requests => on_demand(Screen::Requests),
             // The artist list stays mounted (hidden) while searching: tearing down and
             // redrawing a thousand rows would cost more than the search itself.
             _ => {
@@ -102,9 +98,6 @@ fn seg_index(r: Route) -> usize {
     }
 }
 
-// ---------------------------------------------------------------- shared pieces
-
-/// How a cover flag is drawn: an unchecked or missing cover shows the initials.
 fn cover_state(flag: CoverFlag) -> CoverState {
     match flag {
         CoverFlag::Missing => CoverState::Missing,
@@ -113,7 +106,6 @@ fn cover_state(flag: CoverFlag) -> CoverState {
     }
 }
 
-/// An album's cover: the server's thumbnail over its initials.
 pub(super) fn album_cover(al: &IndexAlbum, small: bool, badge: bool) -> impl IntoView + use<> {
     let size = if small { THUMB_SMALL } else { THUMB_LARGE };
     view! {
@@ -156,7 +148,6 @@ fn enqueue(conn: Conn, st: Store, item: LibItem, next: bool) {
     run(conn, st, Command::LibraryQueue { item, next }, ok);
 }
 
-/// A small icon button: 34 x 44 px hit area, tooltip and accessible name.
 pub fn ib(icon: &'static str, label: String, on: impl Fn() + 'static) -> AnyView {
     ib_off(icon, label, false, Box::new(on))
 }
@@ -171,7 +162,6 @@ pub fn ib_off(icon: &'static str, label: String, off: bool, on: Box<dyn Fn()>) -
     .into_any()
 }
 
-/// Add to queue / Add to a playlist, inline on a track row.
 fn track_actions(conn: Conn, st: Store, t: &LibTrack) -> impl IntoView + use<> {
     let (uri, u2, title) = (t.uri.clone(), t.uri.clone(), t.title.clone());
     view! {
@@ -189,7 +179,6 @@ fn track_actions(conn: Conn, st: Store, t: &LibTrack) -> impl IntoView + use<> {
     }
 }
 
-/// While the library is not there yet (or is empty, or could not be read).
 fn waiting(conn: Conn) -> impl IntoView {
     move || {
         let text = conn.library.with(|l| match l {
@@ -205,8 +194,6 @@ fn waiting(conn: Conn) -> impl IntoView {
         view! { <p class="muted pad" role="status">{text}</p> }
     }
 }
-
-// ---------------------------------------------------------------- search
 
 #[component]
 fn SearchResults() -> impl IntoView {
@@ -373,8 +360,6 @@ fn album_row(c: &Catalog, al: &IndexAlbum) -> impl IntoView + use<> {
     }
 }
 
-// ---------------------------------------------------------------- artists
-
 #[component]
 fn Artists() -> impl IntoView {
     let conn = expect_context::<Conn>();
@@ -382,7 +367,6 @@ fn Artists() -> impl IntoView {
     let shown = RwSignal::new(FIRST_ROWS);
     set_timeout(move || shown.set(usize::MAX), Duration::from_millis(80));
     let bubble = RwSignal::new(None::<char>);
-    // Tap or drag on the rail: map the pointer to a letter and scroll its first artist in.
     let jump = move |e: &PointerEvent| {
         let Some(el) = e
             .current_target()
@@ -417,6 +401,10 @@ fn Artists() -> impl IntoView {
         <a class="chip" href=Route::Tidy.href()>
             <Ic n="list"/>
             "Tags & names"
+        </a>
+        <a class="chip" href=Route::Duplicates.href()>
+            <Ic n="copy"/>
+            "Duplicates"
         </a>
         {move || {
             (missing() > 0)
@@ -483,8 +471,6 @@ fn Artists() -> impl IntoView {
         }}
     }
 }
-
-// ---------------------------------------------------------------- artist page
 
 #[component]
 pub fn ArtistPage(id: u32) -> impl IntoView {
@@ -582,14 +568,16 @@ pub fn ArtistPage(id: u32) -> impl IntoView {
     }
 }
 
-// ---------------------------------------------------------------- album page
-
 #[component]
 pub fn AlbumPage(id: u32) -> impl IntoView {
     let st = store();
     let conn = expect_context::<Conn>();
     let lib = lib();
     let finding = RwSignal::new(None::<CoverAlbum>);
+    // The finder's chunk is fetched on first use; the sheet then stays, to close like any other.
+    let wanted = Memo::new(move |prev: Option<&bool>| {
+        prev.copied().unwrap_or(false) || finding.with(Option::is_some)
+    });
     let find_cover = move || {
         leptos::task::spawn_local(async move {
             match http::get::<CoverAlbum>(&format!("/api/covers/album/{id}")).await {
@@ -698,11 +686,10 @@ pub fn AlbumPage(id: u32) -> impl IntoView {
     };
     view! {
         {page}
-        <CoverFinder sel=finding/>
+        {move || wanted.get().then(|| on_demand(Screen::CoverFinder(finding)))}
     }
 }
 
-/// The tracks, one list per disc (with a heading when there are several).
 pub fn track_list(conn: Conn, st: Store, album: u32, list: &[LibTrack]) -> impl IntoView + use<> {
     let mut discs: Vec<(u16, Vec<&LibTrack>)> = Vec::new();
     for t in list {

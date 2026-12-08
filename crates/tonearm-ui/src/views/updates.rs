@@ -1,7 +1,3 @@
-//! Settings > Updates: the running version, the release list with Install and Roll back, the
-//! schedule (saved on the server, collapsed by default), and the progress sheet that follows
-//! the server's job until the new version answers (or was rolled back).
-
 use leptos::prelude::*;
 use tonearm_proto::update::{Job, JobAction, Release, Stage, UpdateState, compare};
 use tonearm_proto::{Command, setting};
@@ -9,11 +5,8 @@ use tonearm_proto::{Command, setting};
 use crate::ui::{Choice, Ic, Sheet, Toggle, store};
 use crate::ws::Conn;
 
-/// Check intervals as shown, and as saved (hours).
 const EVERY: [&str; 4] = ["6 h", "12 h", "Daily", "Weekly"];
 
-/// A switch bound to an `on`/`off` setting: follows the server, sends changes, and goes back
-/// to the server's value when a change is refused.
 pub(super) fn bound_switch(conn: Conn, key: &'static str) -> RwSignal<bool> {
     let on = RwSignal::new(false);
     let server = move || {
@@ -42,7 +35,6 @@ pub(super) fn bound_switch(conn: Conn, key: &'static str) -> RwSignal<bool> {
     on
 }
 
-/// The check interval, bound like [`bound_switch`].
 fn bound_interval(conn: Conn) -> RwSignal<usize> {
     let server = move || {
         conn.settings.with(|s| {
@@ -90,7 +82,6 @@ pub(super) fn ago(unix_s: u64) -> String {
     format!("{n} {unit} ago")
 }
 
-/// `2026-12-06` as "6 Dec", with the year when it is not this one.
 fn short_date(date: &str) -> String {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
@@ -113,7 +104,6 @@ fn short_date(date: &str) -> String {
 pub fn Updates() -> impl IntoView {
     let conn = expect_context::<Conn>();
     let beta = RwSignal::new(false);
-    // The version whose Install or Roll back was tapped once: a second tap starts it.
     let armed = RwSignal::new(None::<String>);
     let sheet = RwSignal::new(false);
     let state = move || conn.update.get().unwrap_or_default();
@@ -124,8 +114,6 @@ pub fn Updates() -> impl IntoView {
                 .is_some_and(|j| !j.stage.finished())
         })
     };
-    // A job running when the page opens (another device started it, or automatic installs)
-    // shows its progress.
     Effect::new(move |_| {
         if running() && !sheet.get_untracked() {
             sheet.set(true);
@@ -139,7 +127,6 @@ pub fn Updates() -> impl IntoView {
             Command::UpdateInstall { version }
         };
         conn.send(cmd, move |r| match r {
-            // The sheet follows the server's job from here.
             Ok(()) => {
                 sheet.try_set(true);
             }
@@ -174,7 +161,7 @@ pub fn Updates() -> impl IntoView {
             {move || {
                 let s = state();
                 let current = conn.server_version.get().unwrap_or_default();
-                // Newest first: what is listed before the running version is newer.
+                // Releases are newest first.
                 let at = s.releases.iter().position(|r| r.version == current).unwrap_or(usize::MAX);
                 let latest = s.releases.iter().find(|r| !r.prerelease).map(|r| r.version.clone());
                 let busy = s.job.as_ref().is_some_and(|j| !j.stage.finished());
@@ -211,7 +198,6 @@ pub fn Updates() -> impl IntoView {
     }
 }
 
-/// The running version, whether a newer stable one is out, when that was checked, and Check now.
 fn installed_card(conn: Conn) -> impl IntoView {
     let state = move || conn.update.get().unwrap_or_default();
     let name = move || match conn.server_version.get().as_deref() {
@@ -274,7 +260,6 @@ fn installed_card(conn: Conn) -> impl IntoView {
     }
 }
 
-/// The rarely changed settings, behind one row that says what they are set to.
 fn schedule(conn: Conn) -> impl IntoView {
     let check = bound_switch(conn, setting::UPDATE_CHECK);
     let auto = bound_switch(conn, setting::UPDATE_AUTO_INSTALL);
@@ -313,8 +298,6 @@ fn schedule(conn: Conn) -> impl IntoView {
     }
 }
 
-/// One release on one line: version, tag, date (a native disclosure for the notes), then
-/// Installed, Install or Roll back. After the first tap, what the second one will do.
 #[allow(
     clippy::too_many_arguments,
     reason = "one row of the list, built in one place"
@@ -339,7 +322,6 @@ fn version_row<F: Fn(String, bool) + Copy + 'static>(
     } else {
         None
     };
-    // First tap: "Tap again to ..."; second tap: go.
     let is_armed = armed.get_untracked().as_deref() == Some(r.version.as_str());
     let (verb, label) = match status {
         Some(text) => ("", text),
@@ -397,7 +379,6 @@ fn version_row<F: Fn(String, bool) + Copy + 'static>(
     }
 }
 
-/// The steps shown while a job runs, with the stage that marks each one current.
 const STEPS: [(Stage, &str); 6] = [
     (Stage::Downloading, "Downloading"),
     (Stage::Verifying, "Verifying signature"),
@@ -418,7 +399,6 @@ fn step_index(stage: Stage) -> usize {
     }
 }
 
-/// Follows the server's job: its steps, then why it stopped and Close.
 fn update_sheet(conn: Conn, open: RwSignal<bool>) -> impl IntoView {
     let job = Signal::derive(move || {
         conn.update
@@ -442,8 +422,6 @@ fn update_sheet(conn: Conn, open: RwSignal<bool>) -> impl IntoView {
     }
 }
 
-/// The steps of the job and, once it finished, why it stopped (if it failed or was rolled
-/// back) and a Close button. A failed job shows no steps.
 fn progress(
     job: Signal<Option<Job>>,
     close: impl Fn(leptos::ev::MouseEvent) + Clone + Send + Sync + 'static,
@@ -451,11 +429,11 @@ fn progress(
     view! {
         <ol class="prog" role="status">
             {move || {
-                // A failed job does not say where it stopped: no steps, only why.
+                // A failed job does not say where it stopped.
                 let Some(j) = job.get().filter(|j| j.stage != Stage::Failed) else {
                     return Vec::new();
                 };
-                // Steps before `at` are ticked; a rollback means the health check failed.
+                // A rollback means the health check failed.
                 let (at, failed) = match j.stage {
                     Stage::Done => (STEPS.len(), None),
                     Stage::RolledBack => {

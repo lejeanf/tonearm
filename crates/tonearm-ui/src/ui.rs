@@ -1,6 +1,3 @@
-//! Small shared pieces: icons, the shared state, the bottom sheet, the knob and the
-//! settings form controls. They are the real components later milestones keep.
-
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -16,48 +13,37 @@ use crate::route::Route;
 use crate::ws::Conn;
 use crate::{perf, room};
 
-/// Lucide icon from the `index.html` sprite. The href is built at runtime on purpose:
-/// `view!` bakes literal-only elements into an HTML template, where the SVG `<use_>`
-/// would be parsed as an unknown HTML element.
+/// The href is built at runtime: `view!` templates literal-only elements, which breaks SVG `<use_>`.
 #[component]
 pub fn Ic(n: &'static str) -> impl IntoView {
     let href = format!("#i-{n}");
     view! { <svg class="ic" aria-hidden="true"><use_ href=href></use_></svg> }
 }
 
-/// What the "Add to playlist" sheet adds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AddTarget {
-    /// Shown under the sheet title ("Abbey Road").
     pub label: String,
     pub add: AddSource,
 }
 
-/// A sample playlist the automations preview names until M9 uses the real ones.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Playlist {
     pub id: u32,
     pub name: String,
 }
 
-/// State that outlives a page: search text, sample automations, request flags, the toast.
 #[derive(Clone, Copy)]
 pub struct Store {
-    /// The one Music search field; its meaning follows the segment.
     pub search: RwSignal<String>,
     pub radio_q: RwSignal<String>,
-    /// Settings > Advanced expanded. Not persisted: collapsed at every start.
+    /// Not persisted: collapsed at every start.
     pub adv_open: RwSignal<bool>,
     pub playlists: RwSignal<Vec<Playlist>>,
-    /// The "Add to playlist" sheet (one for the whole app, opened from anywhere).
     pub add_open: RwSignal<bool>,
     pub add_target: RwSignal<Option<AddTarget>>,
-    /// Name of the artist whose albums are being chosen (the page title).
     pub artist_title: RwSignal<String>,
-    /// Music root folder, last scan text and whether a (fake) scan is running.
     pub root: RwSignal<String>,
     pub toast: RwSignal<Option<String>>,
-    /// When set, the toast offers an Undo button that runs this.
     pub toast_undo: RwSignal<Option<Callback<()>>>,
 }
 
@@ -85,7 +71,6 @@ impl Store {
         }
     }
 
-    /// Short confirmation for buttons that have no backend yet.
     pub fn say(&self, msg: &str) {
         self.toast_undo.set(None);
         self.toast.set(Some(format!("{msg} (preview)")));
@@ -93,7 +78,6 @@ impl Store {
         set_timeout(move || toast.set(None), Duration::from_secs(3));
     }
 
-    /// A short message that is not about sample data (real results and errors).
     pub fn flash(&self, msg: &str) {
         self.toast_undo.set(None);
         self.toast.set(Some(msg.to_owned()));
@@ -101,7 +85,6 @@ impl Store {
         set_timeout(move || toast.set(None), Duration::from_secs(4));
     }
 
-    /// [`Self::flash`] with the first letter capitalised, so server texts read like the rest.
     pub fn tell(&self, msg: &str) {
         let mut c = msg.chars();
         let text = c
@@ -111,7 +94,6 @@ impl Store {
         self.flash(&text);
     }
 
-    /// Toast with an Undo button, kept a little longer.
     pub fn say_undo(&self, msg: &str, undo: Callback<()>) {
         self.toast.set(Some(msg.to_owned()));
         self.toast_undo.set(Some(undo));
@@ -125,7 +107,6 @@ impl Store {
         );
     }
 
-    /// Open the "Add to playlist" sheet for `target`.
     pub fn add_to_playlist(&self, target: AddTarget) {
         self.add_target.set(Some(target));
         self.add_open.set(true);
@@ -136,17 +117,13 @@ pub fn store() -> Store {
     expect_context::<Store>()
 }
 
-/// Navigate to a route (a hash change; the shell listens to it).
 pub fn go(route: Route) {
     if let Some(w) = web_sys::window() {
         let _ = w.location().set_hash(&route.href());
     }
 }
 
-// ---------------------------------------------------------------- bottom sheet
-
-/// A modal `<dialog>`: focus trap, Escape and the backdrop come from the browser. Its
-/// content exists only while open, so state inside it resets on every open.
+/// Content exists only while open, so its state resets on every open.
 #[component]
 pub fn Sheet(
     open: RwSignal<bool>,
@@ -171,7 +148,7 @@ pub fn Sheet(
             aria-label=move || title.get()
             on:close=move |_| open.set(false)
             on:click=move |e| {
-                // Only a click on the backdrop targets the dialog itself.
+                // Only a backdrop click targets the dialog itself.
                 if e.target() == e.current_target() {
                     open.set(false);
                 }
@@ -196,26 +173,15 @@ pub fn Sheet(
     }
 }
 
-// ---------------------------------------------------------------- covers
-
-/// CSS-only cover: a gradient with initials, or a dashed placeholder when the album has
-/// no image. `badge` adds the small "No cover" / "Low-res" label.
 #[component]
 pub fn CoverArt(
     #[prop(into)] title: String,
     state: CoverState,
     #[prop(optional)] badge: bool,
     #[prop(optional)] small: bool,
-    /// A picture served by this server (a station logo); empty for none. The initials show until it has
-    /// loaded, and stay if it never does.
-    #[prop(optional, into)]
-    logo: String,
-    /// The picture is an album cover: it fills the square (a logo sits on a light card).
-    #[prop(optional)]
-    fill: bool,
-    /// A cover that is missing still shows the initials (library pages), not the dashed placeholder.
-    #[prop(optional)]
-    initials: bool,
+    #[prop(optional, into)] logo: String,
+    #[prop(optional)] fill: bool,
+    #[prop(optional)] initials: bool,
 ) -> impl IntoView {
     let class = match (small, fill) {
         (true, true) => "cv sm fill",
@@ -256,12 +222,9 @@ pub fn CoverArt(
     }
 }
 
-/// A picture over its tile: invisible until it has loaded, so a missing one leaves what is
-/// underneath (the initials) as it was. Not announced: the name next to it says it all.
 #[component]
 pub fn Logo(src: String, loaded: RwSignal<bool>) -> impl IntoView {
-    // A list that is rebuilt in place keeps an `<img>` whose address did not change: it has
-    // loaded already and fires no new `load`, so a fresh `loaded` asks the element itself.
+    // A reused `<img>` has already loaded and fires no new `load`, so ask the element.
     let img = NodeRef::<leptos::html::Img>::new();
     Effect::new(move |_| {
         if let Some(el) = img.get()
@@ -303,18 +266,13 @@ pub fn Avatar(
     }
 }
 
-// ---------------------------------------------------------------- knob
-
-/// The trim floor of cuemix-web (`TRIM_MIN_DB`): the start of the arc.
+/// cuemix-web's `TRIM_MIN_DB`.
 pub const KNOB_MIN: i32 = -100;
 pub const KNOB_MAX: i32 = 0;
-/// Pixels of drag for the whole range: cuemix-web uses 2.5 times the dial size.
+/// cuemix-web uses 2.5 times the dial size.
 const KNOB_TRAVEL: f64 = 280.0;
 
-// The volume curve of cuemix-web's Monitor and Phones knobs, ported exactly from its
-// `frontend/src/lib/fader.ts` (`volKnobToNorm` / `volKnobFromNorm`): the trim taper,
-// stretched so the floor sits at the start of the arc. Most of the travel goes to the top
-// 40 dB, where listening levels are.
+// See docs/ARCHITECTURE.md, "Room knob curve".
 const UNITY_POS: f64 = 0.75;
 const MAX_DB: f64 = 12.0;
 
@@ -355,7 +313,6 @@ fn trim_db_to_pos(db: f64) -> f64 {
     (db_to_pos(db.min(0.0)) / UNITY_POS).clamp(0.0, 1.0)
 }
 
-/// Level in dB to the knob position 0..=1 (`volKnobToNorm`).
 pub fn vol_to_norm(db: f64) -> f64 {
     let floor = f64::from(KNOB_MIN);
     if !db.is_finite() || db <= floor {
@@ -365,7 +322,6 @@ pub fn vol_to_norm(db: f64) -> f64 {
     ((trim_db_to_pos(db) - p0) / (1.0 - p0)).clamp(0.0, 1.0)
 }
 
-/// Knob position to a whole-dB level (`volKnobFromNorm`, then the knob's 1 dB step).
 pub fn vol_from_norm(n: f64) -> i32 {
     let floor = f64::from(KNOB_MIN);
     let c = if n.is_finite() {
@@ -386,7 +342,6 @@ pub fn clamp_db(v: i32) -> i32 {
     v.clamp(KNOB_MIN, KNOB_MAX)
 }
 
-/// "−18 dB" (a real minus sign).
 pub fn fmt_db(v: i32) -> String {
     if v < 0 {
         format!("\u{2212}{} dB", -v)
@@ -395,7 +350,6 @@ pub fn fmt_db(v: i32) -> String {
     }
 }
 
-/// Point on the 270 degree arc (starting lower left) for a position 0..=1.
 fn arc_point(norm: f64) -> (f64, f64) {
     let a = (135.0 + 270.0 * norm).to_radians();
     (20.0 + 16.0 * a.cos(), 20.0 + 16.0 * a.sin())
@@ -408,7 +362,7 @@ fn arc_path(from: f64, to: f64) -> String {
     format!("M{x0:.2} {y0:.2}A16 16 0 {large} 1 {x1:.2} {y1:.2}")
 }
 
-/// Where the arc ends for a level: always on the circle, whatever the server sends.
+/// Always on the circle, whatever the server sends.
 fn norm(v: i32) -> f64 {
     vol_to_norm(f64::from(v))
 }
@@ -418,27 +372,22 @@ struct Drag {
     x: f64,
     y: f64,
     start: f64,
-    /// `Some(true)` once a horizontal drag is locked, `Some(false)` for vertical.
+    /// `Some(true)` locks horizontal, `Some(false)` vertical.
     axis: Option<bool>,
 }
 
-/// A rotary level control in the cuemix style: arc on a dark track, light needle.
-/// Drag (vertical or horizontal) or use the keyboard.
 #[component]
 pub fn Knob(
     value: RwSignal<i32>,
     label: &'static str,
     #[prop(into)] disabled: Signal<bool>,
-    /// Drawn grey (arc and needle): the channel is off, but the knob still sets its return level.
+    /// Off: grey arc and needle, still turnable (it sets the return level).
     #[prop(optional, into)]
     grey: Signal<bool>,
-    /// Called with the new level on every change the user makes (not when `value` is set from
-    /// outside, so a server update does not echo back).
+    /// Not called when `value` is set from outside, so a server update does not echo back.
     #[prop(optional)]
     on_input: Option<Callback<i32>>,
 ) -> impl IntoView {
-    // A drag, as in cuemix-web: start point, start position, the axis that moved first
-    // (locked for the whole drag), and the position being dragged.
     let drag = StoredValue::new(None::<Drag>);
     let drag_norm = RwSignal::new(None::<f64>);
     let shown = move || drag_norm.get().unwrap_or_else(|| norm(value.get()));
@@ -487,7 +436,7 @@ pub fn Knob(
                 let horizontal = match d.axis {
                     Some(h) => h,
                     None => {
-                        // Under 3 px is a tap; then the axis that moved more wins.
+                        // Under 3 px is a tap.
                         if dx.abs().max(dy.abs()) <= 2.0 {
                             return;
                         }
@@ -497,7 +446,6 @@ pub fn Knob(
                         h
                     }
                 };
-                // Up or right is more.
                 let delta = if horizontal { dx } else { dy };
                 let n = (d.start + delta / KNOB_TRAVEL).clamp(0.0, 1.0);
                 drag_norm.set(Some(n));
@@ -543,8 +491,6 @@ pub fn Knob(
         </div>
     }
 }
-
-// ---------------------------------------------------------------- meter
 
 /// What the frame loop of one stereo meter needs.
 struct MeterLoop {
@@ -649,9 +595,6 @@ pub fn Meter(first: usize) -> impl IntoView {
     }
 }
 
-// ---------------------------------------------------------------- settings controls
-
-/// A bare iOS-style switch.
 #[component]
 pub fn Switch(on: RwSignal<bool>, #[prop(into)] label: Signal<String>) -> impl IntoView {
     view! {
@@ -668,14 +611,13 @@ pub fn Switch(on: RwSignal<bool>, #[prop(into)] label: Signal<String>) -> impl I
     }
 }
 
-/// A labelled on/off switch row (the whole row is the button).
 #[component]
 pub fn Toggle(
     label: &'static str,
     on: RwSignal<bool>,
     #[prop(optional)] hint: &'static str,
     #[prop(optional, into)] disabled: Signal<bool>,
-    /// For options that are part of a form, not a stored setting: no "Saved" tick.
+    /// Not a stored setting: no "Saved" tick.
     #[prop(optional)]
     quiet: bool,
 ) -> impl IntoView {
@@ -704,13 +646,12 @@ pub fn Toggle(
     }
 }
 
-/// One choice out of a few, as a segmented row of buttons.
 #[component]
 pub fn Choice(
     label: &'static str,
     options: &'static [&'static str],
     value: RwSignal<usize>,
-    /// A filter or form choice rather than a stored setting: no "Saved" tick.
+    /// Not a stored setting: no "Saved" tick.
     #[prop(optional)]
     quiet: bool,
 ) -> impl IntoView {
@@ -746,7 +687,6 @@ pub fn Choice(
     }
 }
 
-/// Turn the "Saved" tick on for about a second.
 pub fn pulse(on: RwSignal<bool>) {
     on.set(true);
     set_timeout(
@@ -757,7 +697,6 @@ pub fn pulse(on: RwSignal<bool>) {
     );
 }
 
-/// A small check that fades in next to a row after a setting is applied.
 #[component]
 pub fn Saved(on: RwSignal<bool>) -> impl IntoView {
     view! {
@@ -783,14 +722,9 @@ fn default_check(kind: &str, v: &str) -> Option<&'static str> {
     }
 }
 
-/// What a [`Field`] does with a valid new value when the value lives on the server: send it,
-/// then call the given callback with the outcome (`Err` is the text to show).
 pub type Submit = Callback<(String, Callback<Result<(), String>>)>;
 
-/// A labelled text field. Like iOS settings it has no Save button: it applies on Enter or
-/// when it loses focus, only if valid; otherwise it shows why and keeps the previous value.
-/// With `submit`, "applies" means the server accepted it: the check shows then, and a refusal
-/// is shown under the field.
+/// No Save button (as in iOS): applies on Enter or blur; with `submit`, the check waits for the server.
 #[component]
 pub fn Field(
     label: &'static str,
@@ -803,7 +737,6 @@ pub fn Field(
     let draft = RwSignal::new(value.get_untracked());
     let err = RwSignal::new(None::<String>);
     let saved = RwSignal::new(false);
-    // A value that changes elsewhere (another device, the server) shows here too.
     Effect::new(move |_| draft.set(value.get()));
     let commit = move || {
         let d = draft.get_untracked().trim().to_owned();
@@ -860,7 +793,6 @@ pub fn Field(
     }
 }
 
-/// A read-only label/value row.
 #[component]
 pub fn Info(label: &'static str, #[prop(into)] value: Signal<String>) -> impl IntoView {
     view! {
@@ -871,7 +803,6 @@ pub fn Info(label: &'static str, #[prop(into)] value: Signal<String>) -> impl In
     }
 }
 
-/// Footer of every form page: forms are previews until M5.
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -889,13 +820,12 @@ mod tests {
         assert_eq!(clamp_db(-18), -18);
     }
 
-    /// Values of cuemix-web's `volKnobToNorm(db, -100)`, its source of truth.
+    /// Expected values come from cuemix-web's `volKnobToNorm(db, -100)`.
     #[test]
     fn volume_curve_matches_cuemix_web() {
         for (db, n) in [(-100.0, 0.0), (0.0, 1.0)] {
             assert!((vol_to_norm(db) - n).abs() < 1e-9, "{db} dB");
         }
-        // Monotonic, and most of the travel sits in the top 40 dB.
         let mut last = -1.0;
         for db in -100..=0 {
             let n = vol_to_norm(f64::from(db));
@@ -903,7 +833,6 @@ mod tests {
             last = n;
         }
         assert!(vol_to_norm(-40.0) < 0.5);
-        // Round trip in whole dB.
         for db in -100..=0 {
             assert_eq!(vol_from_norm(vol_to_norm(f64::from(db))), db, "{db} dB");
         }
@@ -913,7 +842,7 @@ mod tests {
     fn arc_ends_where_the_value_says() {
         assert_eq!(norm(KNOB_MIN), 0.0);
         assert_eq!(norm(KNOB_MAX), 1.0);
-        // Below the floor (a fade passing through) and above 0 dB stay on the circle.
+        // A fade can pass below the floor.
         assert_eq!(norm(-180), 0.0);
         assert_eq!(norm(6), 1.0);
         let (x, y) = arc_point(0.0);

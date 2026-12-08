@@ -9,6 +9,18 @@ means nothing has been released yet.
 ## [Unreleased]
 
 ### Added
+- **Duplicates** (Music > Artists): lists the songs you have more than once and compares the
+  copies (format, size, folder, waveform, play in the room). Keep one and flag the others to
+  hide them from the library. Copies with exactly the same audio can be moved together to a
+  hidden folder, then put back or deleted for good, each after a confirmation. A read-only
+  library is only previewed.
+- **Label releases**: a label's page has **Artists** and **Releases**: its albums and EPs,
+  newest first, 25 to a page, each with **Request** or *In your library*. A label found by
+  search says *Label · 42 artists · 180 releases*.
+- **Your own cover sources** (admins): a small JSON file in a `cover-sources` folder next to
+  `config.toml` adds an image source to one server: a search address and where the image is
+  in the answer. Tonearm ships none and asks them last; they go through the same guarded
+  download as the others. See ARCHITECTURE.md › Custom cover sources.
 - Level meters on the Settings room card: a thin stereo bar right of the Monitors and Headphones
   dials, as in CueMix 5. They follow the source patched to each output, with smooth decay and
   a peak mark (still, in coarse steps, when reduced motion is on). The server reads them from
@@ -18,12 +30,28 @@ means nothing has been released yet.
   another interface.
 
 ### Changed
+- **Faster first load.** The app downloads less than half as much before it can be used
+  (about 290 KB of code instead of 664 KB, compressed). Covers, Tags & names, Duplicates,
+  Requests, the Settings sub-pages and automations are fetched the first time you open them.
+  Building from source now also needs `wasm-split-cli` (see the README).
+- **Covers is one compact table.** The tall header and the Ready to fix / Needs you sections
+  became a one-line bar of counts (tap one to filter) and one table, best rows first. A row
+  unfolds in place to choose or search, without a pop-up; its button reads **Fix**, or
+  **Replace** when the album has a cover. Tick several rows (or all) and tap **Fix
+  selection**. A cover that cannot be written says why on its own row.
+- Settings, Activity log: compact rows (time, a coloured dot with the source, message) under **Today**, **Yesterday** and day headings, and smaller filters. One line per entry on a wide screen, two short ones on a phone.
 - Settings room card: On is an accent outline and tint, Off a grey outline, and a line in the
   warning colours says when the room is unreachable. The two boxes are narrower on a
   desktop.
 - An off channel (and one fading out) is drawn grey, arc and needle included, and keeps showing
   the level its next On returns to instead of dropping to -100 dB. Dragging it sets that level.
   When cuemix-web does not report the level, Tonearm remembers the one before the fade-out.
+
+### Fixed
+- **Fix did nothing** on albums that got a cover since the last search ("the album already
+  has a cover.jpg"), and **⋯** found nothing there although the row showed a cover. Covers
+  found by an older search for albums that have a good cover now, or that come from sources
+  Tonearm no longer asks, are dropped; the finder shows what was found before searching again.
 
 ## [0.1.6] - 2026-12-08
 

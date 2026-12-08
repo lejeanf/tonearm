@@ -1,15 +1,4 @@
-/**
- * The room card (Monitors and Headphones) and its address page.
- *
- * - Without a cuemix-web server (always runs): the card invites to connect, the address field
- *   applies on Enter with the "Saved" check, and an address nobody answers on is reported.
- * - With fake-cuemix.mjs (always runs): the meters move with the signal, and an off channel is
- *   grey, keeps its level and still shows what is coming in.
- * - Live (runs only with E2E_CUEMIX_URL=http://host:port of a cuemix-web 0.10.x, e.g. in its
- *   demo mode): knobs and buttons drive the real server, and changes made there show here.
- *
- * Needs the Tonearm binary (TONEARM_BIN), as the connection tests do.
- */
+// Needs TONEARM_BIN; the live tests also need E2E_CUEMIX_URL (a cuemix-web 0.10.x).
 import { expect, test, type Page } from "@playwright/test";
 import { startFakeCuemix } from "./fake-cuemix.mjs";
 import { startServer } from "./start-server.mjs";
@@ -51,25 +40,21 @@ test.describe("without a room", () => {
     await expect(page.getByText("Not set up")).toBeVisible();
 
     const field = page.getByLabel("Address");
-    // Invalid: shown inline, the field goes back to its old value.
     await field.fill("192.0.2.9");
     await field.press("Enter");
     await expect(page.getByRole("alert")).toContainText("http://");
     await expect(field).toHaveValue("");
 
-    // This machine itself is not a place to connect to.
     await field.fill("http://127.0.0.1:8080");
     await field.press("Enter");
     await expect(page.getByRole("alert")).toContainText("isn't allowed");
     await expect(field).toHaveValue("");
 
-    // Valid but nobody answers: saved, and the status says why it is not connected.
     // A documentation address: nothing answers there.
     await field.fill("http://192.0.2.1:9");
     await field.press("Enter");
     await expect(page.locator(".saved.show")).toBeVisible();
     await expect(page.getByText(/Can't reach it/)).toBeVisible({ timeout: 15_000 });
-    // The card is now there but disabled, with a status line.
     await page.goBack();
     await expect(page.getByRole("slider", { name: "Monitors" })).toHaveAttribute("aria-disabled", "true");
     await expect(page.getByText(/The room isn't reachable/)).toBeVisible();
@@ -94,7 +79,6 @@ test.describe("without a room", () => {
     expect(button.height).toBeGreaterThanOrEqual(44);
     await expect(page.locator(".lvl .mbar")).toHaveCount(4);
 
-    // Cleared again: back to the invitation.
     await page.getByRole("button", { name: "Advanced settings" }).click();
     await page.getByRole("link", { name: /cuemix-web/ }).first().click();
     await page.getByLabel("Address").fill("");
@@ -115,16 +99,13 @@ test.describe("with a live cuemix-web", () => {
     await expect(dial).toHaveAttribute("aria-valuenow", "-18");
     await expect(dial).not.toHaveAttribute("aria-disabled", "true");
 
-    // A key press on the dial lowers the real level.
     await dial.focus();
     await dial.press("ArrowDown");
     await expect.poll(async () => (await summary()).main.db).toBe(-19);
 
-    // A change made on the other side moves the dial.
     await cuemix({ cmd: "set", param: "main_vol", db: -30 });
     await expect(dial).toHaveAttribute("aria-valuenow", "-30");
 
-    // Off fades out, On fades back to the level it had.
     const onoff = page.getByRole("button", { name: "Monitors power" });
     await onoff.click();
     await expect(onoff).toHaveAttribute("aria-pressed", "false");
@@ -134,7 +115,6 @@ test.describe("with a live cuemix-web", () => {
     await expect(dial).toHaveAttribute("aria-valuenow", "-30");
     await expect.poll(async () => (await summary()).main.on, { timeout: 10_000 }).toBe(false);
     await expect(dial).toHaveAttribute("aria-valuenow", "-30");
-    // An off channel's dial sets the return level, not the live one.
     await dial.focus();
     await dial.press("ArrowUp");
     await expect.poll(async () => (await summary()).main.return_db).not.toBeNull();

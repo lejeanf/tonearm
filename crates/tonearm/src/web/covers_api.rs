@@ -1,10 +1,5 @@
-//! The cover finder over HTTP (`/api/covers…`).
-//!
-//! Reading (the lists, an album, the latest results, a thumbnail, which keys are set) is open
-//! like the rest of the interface. Everything that fetches, writes or changes something is an
-//! admin action when the admin token is on, and refuses cross-site requests. Bodies are capped
-//! per route; an upload is capped at 15 MB before a byte of it is decoded, must declare an
-//! image type, and is then judged by its own bytes (see [`crate::covers::image`]).
+//! The cover finder over HTTP (`/api/covers…`). Reads are open; everything that fetches, writes
+//! or changes something is an admin action and refuses cross-site requests.
 
 use std::net::SocketAddr;
 
@@ -22,9 +17,7 @@ use super::body::{check_json_content_type, parse_json, refuse};
 use super::server::{AppState, origin_allowed};
 use crate::covers::{CoverError, image, valid_album_id};
 
-/// Largest JSON body.
 const MAX_JSON: usize = 16 * 1024;
-/// Largest upload (PLAN §8).
 pub(super) const MAX_UPLOAD: usize = image::MAX_INPUT_BYTES;
 
 pub(super) fn routes() -> Router<AppState> {
@@ -111,12 +104,10 @@ pub(super) async fn json_body<T: DeserializeOwned>(
     parse_json(&bytes, MAX_JSON, "unexpected request body").map_err(IntoResponse::into_response)
 }
 
-/// `GET /api/covers`
 async fn overview(State(app): State<AppState>) -> Response {
     no_store(Json(app.covers.overview_blocking().await).into_response())
 }
 
-/// `GET /api/covers/album/{id}`
 async fn album(State(app): State<AppState>, Path(id): Path<String>) -> Response {
     if let Err(r) = check_id(&id) {
         return r;
@@ -308,7 +299,6 @@ async fn save(
     }
 }
 
-/// `POST /api/covers/album/{id}/undo`
 async fn undo(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
