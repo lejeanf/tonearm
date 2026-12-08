@@ -174,10 +174,14 @@ a.chip{margin:4px 0 12px}
 .foot{display:flex;align-items:center;gap:12px;margin:16px 0}
 .code{display:block;padding:8px;border-radius:var(--r1);background:var(--field);font:.8125rem ui-monospace,monospace;overflow-wrap:anywhere}
 .rule{margin:0;line-height:1.5}
-.log{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;padding:10px 16px}
-.log .muted{font-size:.8125rem}
-.src{padding:1px 8px;border-radius:999px;background:var(--field);font-size:.75rem}
-.log .msg{flex-basis:100%}
+.src{display:flex;align-items:center;gap:6px;color:var(--dim);font-size:.75rem}
+.src::before{content:"";width:7px;height:7px;border-radius:50%;background:hsl(var(--h) 55% 62%)}
+.ctbl.logs .ctr{min-height:0;padding:5px 0;font-size:.875rem;line-height:1.35}
+.ctbl.logs time{flex:none;width:2.75rem;color:var(--dim);font-size:.75rem;font-variant-numeric:tabular-nums}
+.ctbl.logs .src{flex:none;width:7rem}
+.ctbl.logs .c-main{overflow-wrap:anywhere;cursor:auto}
+.ctbl-head.day{min-height:28px;margin:8px 0 0;font-weight:600}
+@media (max-width:599px){.ctbl.logs .ctr{flex-wrap:wrap;row-gap:0}.ctbl.logs .src{width:auto}.ctbl.logs .c-main{flex-basis:100%}}
 
 /* Later rules win: these override the ones above. */
 :root{--row-h:44px;--row-h2:52px;--row-pad:8px;--gap:12px}
@@ -228,6 +232,9 @@ h2.gh,h3.gh{margin:14px 16px 6px;font-size:.8125rem}
 .grid{gap:var(--gap);margin-bottom:var(--gap)}
 .chips{margin:8px 0;gap:6px}
 .chip{min-height:36px;padding:0 12px}
+.chips.mini{gap:10px 6px}
+.mini .chip{position:relative;min-height:28px;padding:0 10px;font-size:.8125rem}
+.mini .chip::after{content:"";position:absolute;inset:-8px -3px}
 a.chip{margin:2px 0 8px}
 .rt small{font-size:.8125rem}
 
@@ -540,3 +547,36 @@ a.row.now .rt::before,.tile.now .tt::before{content:"\25B6\FE0E\00A0";font-size:
 .list>li.split{display:flex;gap:8px;align-items:center;justify-content:space-between}
 .split>span{min-width:0}
 .split>.btn{flex:none}
+
+/* ---- Compact table (.ctbl), shared by the pages that list many items to act on (Covers, Tags &
+   names): rows of .ctr with optional cells .c-sel (checkbox), .c-art (40 px picture), .c-main
+   (title, then a <small> line), .c-meta (a status, hidden on phones), .c-act (buttons) and
+   .c-tog (unfold); an unfolded row (li.open) shows .c-more below; .c-err is an error on its row.
+   .ctbl-head is the header row, .ctbl-bar the selection bar that sticks above the player. ---- */
+.ctbl{margin:0 0 12px;padding:0;list-style:none}
+.ctbl>li{border-bottom:.5px solid var(--line)}
+.ctr{display:flex;align-items:center;gap:10px;min-height:52px;padding:4px 0}
+.ctr .c-sel,.ctbl-head .c-sel{flex:none;width:20px;height:20px;margin:0 2px;accent-color:var(--accent)}
+.ctr .c-art{flex:none;width:40px;height:40px}
+.ctr .c-main{display:flex;flex:1;flex-direction:column;min-width:0;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.ctr .c-main>*{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.ctr .c-main small,.ctr .c-meta{font-size:.8125rem;color:var(--dim)}
+.ctr .c-meta{flex:none;max-width:32%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;text-align:right}
+.ctr .c-act{display:flex;flex:none;align-items:center;gap:6px}
+.ctr .c-act .btn,.ctbl-bar .btn{min-height:34px;padding:0 14px;font-size:.875rem}
+.ctr .c-tog{display:grid;flex:none;place-items:center;width:34px;height:34px;padding:0;border:0;border-radius:8px;background:none;color:var(--dim);cursor:pointer}
+.ctr .c-tog .ic{transition:transform .2s ease}
+.ctbl>li.open .c-tog .ic{transform:rotate(90deg)}
+.ctbl .c-more{padding:4px 0 14px 34px}
+.ctbl .c-more .cand{grid-template-columns:repeat(auto-fill,minmax(120px,150px));margin-bottom:10px}
+.ctbl .c-more .btns{justify-content:flex-start}
+.ctbl .c-more .btns .btn{flex:0 0 auto;width:auto}
+.ctbl .c-err{margin:0 0 6px 34px;font-size:.8125rem;color:var(--err);overflow-wrap:anywhere}
+.ctbl-head{display:flex;align-items:center;gap:10px;min-height:36px;border-bottom:.5px solid var(--line);font-size:.8125rem;color:var(--dim)}
+.ctbl-head .grow{flex:1}
+.ctbl-bar .grow{flex:1;white-space:nowrap}
+.ctbl-bar{position:sticky;bottom:calc(var(--tab) + var(--np) + var(--safe) + 8px);z-index:5;display:flex;align-items:center;gap:10px;margin:8px 0;padding:8px 12px;border-radius:var(--r2);background:var(--raised);box-shadow:0 4px 16px #0006}
+@media (max-width:520px){.ctr .c-meta{display:none}.ctbl .c-more,.ctbl .c-err{padding-left:0;margin-left:0}}
+/* A one-line summary above a table: counts as small filter chips. */
+.sumbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:8px 0}
+.sumbar .chip{min-height:32px;padding:0 12px}

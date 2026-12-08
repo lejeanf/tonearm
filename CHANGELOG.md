@@ -13,6 +13,9 @@ means nothing has been released yet.
   newest first, 25 to a page, each with **Request** or *In your library*. A label found by
   search says *Label · 42 artists · 180 releases*.
 
+### Changed
+- Settings, Activity log: compact rows (time, a coloured dot with the source, message) under **Today**, **Yesterday** and day headings, and smaller filters. One line per entry on a wide screen, two short ones on a phone.
+
 ## [0.1.6] - 2026-12-08
 
 ### Added

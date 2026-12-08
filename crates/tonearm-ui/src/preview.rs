@@ -32,60 +32,75 @@ pub fn hue(name: &str) -> u32 {
         % 360
 }
 
-/// (time, source, message)
-pub const ACTIVITY: [(&str, &str, &str); 12] = [
+/// (day, time, source, message), newest first
+pub const ACTIVITY: [(&str, &str, &str, &str); 12] = [
     (
+        "Today",
         "07:42",
         "Automations",
         "Coffee rule: monitors on, playing Morning",
     ),
     (
+        "Today",
         "07:41",
         "Room audio",
         "Monitors on (cuemix-web answered in 38 ms)",
     ),
     (
+        "Today",
         "07:12",
         "Library",
         "Rescan finished: 40 artists, 120 albums",
     ),
-    ("07:10", "Library", "Rescan started (every 6 hours)"),
     (
-        "Yesterday 22:05",
+        "Today",
+        "07:10",
+        "Library",
+        "Rescan started (every 6 hours)",
+    ),
+    (
+        "Yesterday",
+        "22:05",
         "Room audio",
         "Headphones off: faded to silence",
     ),
     (
-        "Yesterday 21:30",
+        "Yesterday",
+        "21:30",
         "Requests",
         "Imported: Salt Meadow · Aster Quill",
     ),
     (
-        "Yesterday 21:14",
+        "Yesterday",
+        "21:14",
         "Requests",
         "Downloading: Salt Meadow (63 %)",
     ),
     (
-        "Yesterday 20:58",
+        "Yesterday",
+        "20:58",
         "Player",
         "Playing Long drive on Analog output",
     ),
     (
-        "Yesterday 20:57",
+        "Yesterday",
+        "20:57",
         "Requests",
         "Requested: Salt Meadow · Aster Quill",
     ),
     (
-        "Yesterday 09:00",
+        "Yesterday",
+        "09:00",
         "Library",
         "Weekly cover re-check: 2 wanted albums, 0 found",
     ),
     (
-        "Mon 07:30",
+        "Monday",
+        "07:30",
         "Automations",
         "Coffee rule skipped: already ran today",
     ),
-    ("Mon 06:00", "Player", "Server started"),
+    ("Monday", "06:00", "Player", "Server started"),
 ];
 pub const SOURCES: [&str; 5] = ["Player", "Library", "Requests", "Automations", "Room audio"];
 
