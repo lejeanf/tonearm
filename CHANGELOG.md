@@ -8,15 +8,6 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
-### Changed
-- **Crossfade is 2 s by default**, for new installs and wherever none was saved. **Gapless
-  albums** (on by default) keeps the tracks of one album joined without a fade.
-
-### Fixed
-- **Settings > Playback** now saves: Crossfade, ReplayGain and the gapless switch were a
-  preview that changed nothing. They are kept on the server and put back on MPD after a
-  restart of either, and the page shows MPD's real output.
-
 ### Added
 - **Duplicates** (Music > Artists): lists the songs you have more than once and compares the
   copies (format, size, folder, waveform, play in the room). Keep one and flag the others to
@@ -39,6 +30,8 @@ means nothing has been released yet.
   another interface.
 
 ### Changed
+- **Crossfade is 2 s by default**, for new installs and wherever none was saved. **Gapless
+  albums** (on by default) keeps the tracks of one album joined without a fade.
 - **Faster first load.** The app downloads less than half as much before it can be used
   (about 290 KB of code instead of 664 KB, compressed). Covers, Tags & names, Duplicates,
   Requests, the Settings sub-pages and automations are fetched the first time you open them.
@@ -57,12 +50,13 @@ means nothing has been released yet.
   When cuemix-web does not report the level, Tonearm remembers the one before the fade-out.
 
 ### Fixed
+- **Settings > Playback** now saves: Crossfade, ReplayGain and the gapless switch were a
+  preview that changed nothing. They are kept on the server and put back on MPD after a
+  restart of either, and the page shows MPD's real output.
 - **Fix did nothing** on albums that got a cover since the last search ("the album already
   has a cover.jpg"), and **⋯** found nothing there although the row showed a cover. Covers
   found by an older search for albums that have a good cover now, or that come from sources
   Tonearm no longer asks, are dropped; the finder shows what was found before searching again.
-
-### Fixed
 - Radios, Discover: the Genre, Country and Language sheets no longer stay on *Loading…* when opened before the lists arrived. A directory that fails or lists nothing now says so, with **Try again**, and the lists are fetched together, so they arrive sooner.
 
 ## [0.1.6] - 2026-12-08
