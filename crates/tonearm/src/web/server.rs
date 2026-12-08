@@ -260,6 +260,7 @@ pub(super) struct AppState {
     pub(super) lidarr: crate::lidarr::Lidarr,
     pub(super) waveforms: Arc<crate::waveform::Waveforms>,
     pub(super) tidy: Arc<crate::tidy::Tidy>,
+    pub(super) duplicates: Arc<crate::duplicates::Duplicates>,
 }
 
 /// How the station directory is reached: the test servers, else the configured mirror, else
@@ -358,7 +359,14 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         online: cfg.cover_sources,
         lidarr: Some(lidarr.clone()),
     });
+    let duplicates = crate::duplicates::Duplicates::start(crate::duplicates::Config {
+        library: cfg.library.clone(),
+        music_root: cfg.music_root.clone(),
+        state_dir: cfg.state_dir.clone(),
+        mpd: cfg.mpd.clone(),
+    });
     let state = AppState {
+        duplicates,
         room,
         automations,
         covers,
@@ -416,6 +424,7 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         .merge(super::covers_api::routes())
         .merge(super::lidarr_api::routes())
         .merge(super::tidy_api::routes())
+        .merge(super::duplicates_api::routes())
         .fallback(get(static_handler))
         // Inside the host guard, so a 408 carries the security headers too.
         .layer(axum::middleware::from_fn_with_state(

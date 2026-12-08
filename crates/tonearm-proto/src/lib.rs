@@ -26,6 +26,7 @@ pub mod update;
 pub use update::UpdateState;
 // The cover finder (M7): its own file, so it merges cleanly with the other groups.
 pub mod covers;
+pub mod duplicates;
 pub use covers::{CoverSearch, CoverStatus};
 // Automations (M9): devices, rules, dry runs.
 pub mod automation;
