@@ -543,6 +543,8 @@ a.row .chev{flex:none}
 .seek.mini .wv{top:12px;height:var(--np);z-index:-1}
 .seek.mini .wv{opacity:.7}
 .seek.mini .wv.on{opacity:.25}
+.np{touch-action:pan-y;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.np:has(.seek.drag){background:var(--field);cursor:ew-resize}
 .np:has(.seek.drag) .np-artist{color:var(--text)}
 .seek.mini.wf.drag .thumb{display:block;top:12px;height:var(--np);z-index:-1;box-shadow:none}
 .seek.mini .seek-tip{bottom:24px}

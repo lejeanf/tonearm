@@ -8,6 +8,11 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Changed
+- Scrubbing from the now-playing bar no longer needs the thin line at its top: slide sideways
+  anywhere on the bar, buttons and title included, and let go to seek. A tap still does what
+  it did. Press **Esc**, or slide well above the bar, to call it off.
+
 ## [0.1.7] - 2026-12-08
 
 ### Added
