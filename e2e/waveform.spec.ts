@@ -45,7 +45,6 @@ test("the waveform seeks by tap, drag and arrow keys", async ({ page }) => {
   await dialog.getByRole("button", { name: "Pause", exact: true }).click();
   await expect(seek).toHaveClass(/\bwf\b/, { timeout: 30_000 });
   const bars = seek.locator("svg.wv").first();
-  await expect(bars.locator("path")).toHaveAttribute("d", /^M/);
   await expect(bars).toBeHidden();
 
   let box = (await seek.boundingBox())!;
@@ -70,6 +69,9 @@ test("the waveform seeks by tap, drag and arrow keys", async ({ page }) => {
   await page.mouse.move(at(0.25).x, at(0.25).y, { steps: 4 });
   await expect(dialog.locator(".seek-tip")).toHaveText(/^0:(49|50|51)$/);
   await expect(bars).toBeVisible();
+  // One bar per 3 px of the slider.
+  const drawn = (await bars.locator("path").getAttribute("d"))!.split("M").length - 1;
+  expect(drawn).toBe(Math.floor(box.width / 3));
   await page.mouse.up();
   await expect(dialog.locator(".seek-tip")).toHaveCount(0);
   await near(50);
@@ -106,10 +108,35 @@ test("the waveform seeks by tap, drag and arrow keys", async ({ page }) => {
   await page.mouse.move(m.x + m.width * 0.6, m.y + m.height / 2, { steps: 4 });
   await expect(miniBars).toBeVisible();
   await expect(bar.locator(".seek-tip")).toHaveText(/^(1:59|2:00|2:01)$/);
+  // Drawn across the bar itself, not above it, once it has grown.
+  await expect
+    .poll(async () => {
+      const wave = (await miniBars.boundingBox())!;
+      const whole = (await bar.boundingBox())!;
+      return [wave.y - whole.y, wave.height - whole.height, wave.width - whole.width].map(Math.round);
+    })
+    .toEqual([0, 0, 0]);
+  await page.screenshot({ path: test.info().outputPath("bar-scrub.png") });
   await page.mouse.up();
   await expect(miniBars).toBeHidden();
   await expect.poll(async () => Math.abs(Number(await mini.getAttribute("aria-valuenow")) - 120)).toBeLessThanOrEqual(2);
   await expect(page).not.toHaveURL(/#\/player/);
+  // The playing artist and album are marked where they are listed.
+  await page.goto(`${target.url}/#/music`);
+  const artist = page.locator("main a.row.now");
+  await expect(artist).toHaveCount(1);
+  await expect(artist).toContainText("The Example Band");
+  await expect(artist).toHaveAttribute("aria-current", "true");
+  await page.screenshot({ path: test.info().outputPath("artists.png") });
+  await artist.click();
+  const album = page.locator("main a.tile.now");
+  await expect(album).toHaveCount(1);
+  await expect(album).toContainText("First Light");
+  await page.screenshot({ path: test.info().outputPath("artist.png") });
+  await page.goto(`${target.url}/#/music`);
+  await page.getByRole("searchbox").fill("first light");
+  await expect(page.locator('main a.row.now[href^="#/music/album/"]')).toContainText("First Light");
+  await page.screenshot({ path: test.info().outputPath("search.png") });
   await bar.locator(".np-open").click();
   await expect(dialog).toBeVisible();
 

@@ -490,21 +490,23 @@ li.miss>.row:disabled{opacity:.45}
 .seek::before{right:0;background:var(--line2)}
 .seek::after{width:var(--p);background:var(--accent)}
 .seek:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:8px}
-.seek .wv{display:none;position:absolute;left:0;top:4px;width:100%;height:48px;fill:none;stroke:var(--line2);stroke-width:2.4}
+.seek .wv{position:absolute;left:0;top:4px;width:100%;height:48px;fill:none;stroke:var(--line2);stroke-width:2.4;visibility:hidden;transform:scaleY(0);transition:transform .18s ease,visibility .18s}
 .seek .wv.on{stroke:var(--accent);clip-path:inset(0 calc(100% - var(--p)) 0 0)}
 .seek .thumb{position:absolute;top:22px;left:var(--p);width:12px;height:12px;margin-left:-6px;border-radius:6px;background:var(--accent)}
-.seek.wf.drag .wv{display:block}
+.seek.wf.drag .wv{visibility:visible;transform:none}
 .seek.wf.drag::before,.seek.wf.drag::after{display:none}
 .seek.wf.drag .thumb{top:8px;width:2px;height:40px;margin-left:-1px;border-radius:1px;background:var(--accent-hi);box-shadow:0 0 0 3px var(--bg)}
 .seek .seek-tip{position:absolute;bottom:calc(100% + 2px);left:clamp(28px,var(--p),calc(100% - 28px));transform:translateX(-50%);padding:3px 8px;border-radius:8px;background:var(--accent);color:var(--bg);font-size:.8125rem;font-weight:600;font-variant-numeric:tabular-nums;pointer-events:none}
-.seek.mini{position:absolute;left:0;right:0;top:-12px;z-index:2;width:auto;max-width:none;height:24px}
+.seek.mini{position:absolute;left:0;right:0;top:-12px;width:auto;max-width:none;height:24px}
 .seek.mini::before,.seek.mini::after{top:11px}
 .seek.mini:not(.drag)::before,.seek.mini:not(.drag)::after,.seek.mini .thumb{display:none}
-.seek.mini .wv{top:auto;bottom:12px;height:56px;background:var(--surface)}
-.seek.mini .wv.on{background:none}
-.seek.mini.wf.drag .thumb{display:block;top:-44px;height:56px;box-shadow:none}
-.seek.mini .seek-tip{bottom:72px}
-.seek.mini:not(.wf) .seek-tip{bottom:20px}
+/* z-index -1: behind the bar's cover, title and buttons, above its background */
+.seek.mini .wv{top:12px;height:var(--np);z-index:-1}
+.seek.mini .wv{opacity:.7}
+.seek.mini .wv.on{opacity:.25}
+.np:has(.seek.drag) .np-artist{color:var(--text)}
+.seek.mini.wf.drag .thumb{display:block;top:12px;height:var(--np);z-index:-1;box-shadow:none}
+.seek.mini .seek-tip{bottom:24px}
 /* Full player: button labels, the album list, the playing row */
 .p-act [data-tip]{position:relative;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 .p-act [data-tip]::after{content:attr(data-tip);position:absolute;top:calc(100% + 4px);right:0;z-index:5;display:none;padding:6px 10px;border:1px solid var(--line2);border-radius:8px;background:var(--surface);color:var(--text);font-size:.8125rem;white-space:nowrap;pointer-events:none}
@@ -512,6 +514,7 @@ li.miss>.row:disabled{opacity:.45}
 @media (hover:hover){.p-act [data-tip]:hover::after{display:block}}
 .p-albbtn{flex:none;margin-top:12px}
 .p-alb{flex:none;width:100%;max-width:420px;margin-top:8px}
-.row.now .rt,.row.now .no{color:var(--accent)}
+.row.now .rt,.row.now .no,.tile.now .tt{color:var(--accent)}
+a.row.now .rt::before,.tile.now .tt::before{content:"\25B6\FE0E\00A0";font-size:.75rem}
 .row.now .no{font-size:0}
 .row.now .no::before{content:"\25B6\FE0E";font-size:.75rem}

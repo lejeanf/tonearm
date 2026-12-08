@@ -1,5 +1,6 @@
 //! The seek slider of the full player and of the now-playing bar: a thin line at rest, the
-//! track's waveform while scrubbing (`/api/waveform`, see docs/ARCHITECTURE.md).
+//! track's waveform while scrubbing (`/api/waveform`, see docs/ARCHITECTURE.md). In the bar
+//! the waveform is drawn behind the bar's own content.
 //!
 //! Only the drawing and the fetch live here; the envelope is decoded by the server. While the
 //! thumb is down `dragging` holds the target; one seek is sent on release.
@@ -14,8 +15,8 @@ use web_sys::{Element, KeyboardEvent, PointerEvent, Response};
 use crate::live::{Live, fmt_ms};
 use crate::ws::Conn;
 
-/// Bars drawn, each the loudest of its slice of the envelope, 4 units apart.
-const BARS: usize = 96;
+/// Width of one bar and its gap on screen.
+const BAR_PX: f64 = 3.0;
 /// Arrow keys.
 const STEP_MS: u32 = 5_000;
 /// A seek never lands closer to the end than this: the end itself starts the next track.
@@ -23,16 +24,14 @@ const END_MARGIN_MS: u32 = 1_000;
 /// Asks for a waveform that is still being computed, every 2 s, this many times.
 const TRIES: u32 = 12;
 
-/// The bars as one path: thin vertical strokes mirrored around the middle of a 48-unit box.
-fn bars_path(peaks: &[u8]) -> String {
+/// `bars` (at most one per peak) as one path: vertical strokes 4 units apart, mirrored around
+/// the middle of a 48-unit box, each the loudest of its slice of the envelope.
+fn bars_path(peaks: &[u8], bars: usize) -> String {
     let n = peaks.len();
-    let mut d = String::with_capacity(BARS * 12);
-    if n == 0 {
-        return d;
-    }
-    for i in 0..BARS {
-        let lo = i * n / BARS;
-        let hi = ((i + 1) * n / BARS).clamp(lo + 1, n);
+    let mut d = String::with_capacity(bars * 12);
+    for i in 0..bars {
+        let lo = i * n / bars;
+        let hi = (i + 1) * n / bars;
         let top = peaks[lo..hi].iter().copied().max().unwrap_or(0);
         let h = 4 + usize::from(top) * 42 / 255;
         let _ = write!(d, "M{} {}v{}", i * 4 + 2, (48 - h) / 2, h);
@@ -152,7 +151,7 @@ pub fn SeekBar(
     dragging: RwSignal<Option<u32>>,
     live: Live,
     conn: Conn,
-    /// The now-playing bar's version, along its top edge.
+    /// The now-playing bar's version: grabbed along its top edge, drawn across the bar.
     #[prop(optional)]
     mini: bool,
 ) -> impl IntoView {
@@ -171,7 +170,17 @@ pub fn SeekBar(
             .min(dur)
     };
     let commit = move |ms: u32| conn.command(Command::Seek { ms: ms.min(last) }, None);
-    let d = Memo::new(move |_| peaks.with(|p| bars_path(p)));
+    // As many bars as the slider has room for, known once it is touched.
+    let room = RwSignal::new(0usize);
+    let bars = Memo::new(move |_| room.get().min(peaks.with(Vec::len)));
+    let d = Memo::new(move |_| peaks.with(|p| bars_path(p, bars.get())));
+    let wave = move |class: &'static str| {
+        view! {
+            <svg class=class viewBox=move || format!("0 0 {} 48", bars.get() * 4) preserveAspectRatio="none" aria-hidden="true">
+                <path d=move || d.get()></path>
+            </svg>
+        }
+    };
     view! {
         <div
             class="seek"
@@ -194,6 +203,7 @@ pub fn SeekBar(
                 e.prevent_default();
                 if let Some(el) = e.current_target().and_then(|t| t.dyn_into::<Element>().ok()) {
                     let _ = el.set_pointer_capture(e.pointer_id());
+                    room.set((el.get_bounding_client_rect().width() / BAR_PX) as usize);
                 }
                 dragging.set(Some((fraction(&e) * f64::from(dur)) as u32));
             }
@@ -222,12 +232,8 @@ pub fn SeekBar(
                 commit(to);
             }
         >
-            <svg class="wv" viewBox="0 0 384 48" preserveAspectRatio="none" aria-hidden="true">
-                <path d=move || d.get()></path>
-            </svg>
-            <svg class="wv on" viewBox="0 0 384 48" preserveAspectRatio="none" aria-hidden="true">
-                <path d=move || d.get()></path>
-            </svg>
+            {wave("wv")}
+            {wave("wv on")}
             <i class="thumb"></i>
             {move || {
                 dragging

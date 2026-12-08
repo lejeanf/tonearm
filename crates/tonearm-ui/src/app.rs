@@ -205,15 +205,13 @@ pub fn App() -> impl IntoView {
     let np_drag = RwSignal::new(None::<u32>);
     // The playing album's cover (lock screen and the bar's tile); none for streams.
     let album_cover = Memo::new(move |_| {
-        live.player.with(|p| {
-            p.current.as_ref().and_then(|t| {
-                library::lib().catalog.with(|c| {
-                    c.as_ref()
-                        .and_then(|c| c.album_of_track(&t.album, &t.artist))
-                        .map(|al| library::cover_url(al, THUMB_LARGE))
-                        .filter(|u| !u.is_empty())
-                })
-            })
+        let lib = library::lib();
+        let (id, _) = lib.playing.get()?;
+        lib.catalog.with(|c| {
+            c.as_ref()
+                .and_then(|c| c.album(id))
+                .map(|al| library::cover_url(al, THUMB_LARGE))
+                .filter(|u| !u.is_empty())
         })
     });
     Effect::new(move |_| {

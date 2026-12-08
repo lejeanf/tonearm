@@ -292,14 +292,9 @@ fn ShowAlbum() -> impl IntoView {
     });
     // (album id, library hash) of a playing library track.
     let album = Memo::new(move |_| {
-        live.player.with(|p| {
-            let t = p.current.as_ref().filter(|t| !t.uri.contains("://"))?;
-            lib.catalog.with(|c| {
-                let c = c.as_ref()?;
-                let al = c.album_of_track(&t.album, &t.artist)?;
-                Some((al.id, c.idx.hash.clone()))
-            })
-        })
+        let (id, _) = lib.playing.get()?;
+        lib.catalog
+            .with(|c| c.as_ref().map(|c| (id, c.idx.hash.clone())))
     });
     let tracks = RwSignal::new(None::<((u32, String), Vec<LibTrack>)>);
     Effect::new(move |_| {

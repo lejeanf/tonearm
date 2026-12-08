@@ -421,17 +421,22 @@ radio stream or a track without a duration is not seekable: no bar is shown.
 A seek never lands closer than 1 s to the end, which would start the next track.
 
 At rest the slider is a thin line. While it is dragged the page draws the track's loudness as
-96 thin bars (one SVG path, the played part clipped in the accent colour, the rest in
-`--line2`): in place in the full player, and just above the now-playing bar for the mini
-slider, whose touch target is 24 px high. Nothing in the layout moves. The envelope is fetched
+one bar per 3 px of the slider (one SVG path, the played part clipped in the accent colour,
+the rest in `--line2`), growing in and out over 180 ms (not under `prefers-reduced-motion`):
+in place in the full player, and across the whole now-playing bar for the mini slider, whose
+touch target is 24 px high. There the SVG sits at `z-index: -1`, so it is painted above the
+bar's background and below its content. Nothing in the layout moves. The envelope is fetched
 once per track by the shell and shared by both.
 
 The envelope is computed by the server (`waveform/`), never in the browser, so the WASM size
 stays small.
 
-**Show album** in the full player reuses the album page's tracklist inline. The album is found
-from the playing track's album and artist tags (`album_of_track`), and tapping a row does what
-it does on the album page: the queue becomes the album, from that track.
+**What is playing** is one memo, `Lib::playing`: the (album, artist) of the current library
+track, found from its album and artist tags (`album_of_track`). It marks the album and artist
+links in lists and grids, gives the bar its cover and the player its album.
+
+**Show album** in the full player reuses the album page's tracklist inline, and tapping a row
+does what it does on the album page: the queue becomes the album, from that track.
 
 - **Envelope.** 600 bytes: the loudest absolute sample of each 1/600 of the track across all
   channels, scaled so the loudest slice is 255. The length of the track need not be known:
