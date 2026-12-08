@@ -1,21 +1,15 @@
-//! Request bodies: everything is checked before a single byte is parsed, and the parse goes
-//! into a small typed struct (`#[serde(deny_unknown_fields)]`), never into a free-form value.
-//!
-//! Order: size, `Content-Type`, UTF-8, control characters, then serde. Each step has its own
-//! status code so a client (and the tests) can tell what was wrong.
+//! Bodies are checked before parsing, then parsed into typed structs, never free-form values.
 
 use axum::http::{HeaderMap, StatusCode, header};
 use serde::de::DeserializeOwned;
 
-/// A refused body: status code and a short reason.
 pub(super) type Refusal = (StatusCode, String);
 
 pub(super) fn refuse(status: StatusCode, message: impl Into<String>) -> Refusal {
     (status, message.into())
 }
 
-/// `Content-Type` must be `application/json` (parameters such as `charset=utf-8` allowed,
-/// case-insensitive). Call it only when a body is present.
+/// Call only when a body is present.
 pub(super) fn check_json_content_type(headers: &HeaderMap) -> Result<(), Refusal> {
     let value = headers
         .get(header::CONTENT_TYPE)
@@ -31,8 +25,6 @@ pub(super) fn check_json_content_type(headers: &HeaderMap) -> Result<(), Refusal
     Ok(())
 }
 
-/// The body as text: at most `max` bytes, valid UTF-8, and no control character other than the
-/// JSON whitespace (`\t`, `\n`, `\r`). NUL, escape, DEL and C1 controls are all refused.
 pub(super) fn json_text(body: &[u8], max: usize) -> Result<&str, Refusal> {
     if body.len() > max {
         return Err(refuse(
@@ -119,7 +111,6 @@ mod tests {
         assert_eq!(code(b"{\"on\":\n\ttrue\r\n}"), Ok(Probe { on: true }));
         let big = format!("{{\"on\":true,\"pad\":\"{}\"}}", "x".repeat(100));
         assert_eq!(code(big.as_bytes()), Err(StatusCode::PAYLOAD_TOO_LARGE));
-        // Exactly the limit passes, one more does not.
         let edge = format!("{{\"on\":true}}{}", " ".repeat(64 - 11));
         assert_eq!(edge.len(), 64);
         assert!(code(edge.as_bytes()).is_ok());

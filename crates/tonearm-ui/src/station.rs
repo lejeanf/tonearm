@@ -1,26 +1,19 @@
-//! Which favourite the player is on, and how a stream is shown: the station's name instead of
-//! the stream address, the stream's own "now playing" text (MPD's `Title`) as the second line.
-
 use leptos::prelude::{Get, With};
 use tonearm_proto::{PlayState, Player, Station, Track};
 
 use crate::ws::Conn;
 
-/// What the bar and the player page show for the current song.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shown {
     pub title: String,
     pub sub: String,
-    /// The logo on this server, when the song is a favourite with one.
     pub logo: Option<String>,
 }
 
-/// The favourite that has `uri` as one of its streams.
 pub fn find<'a>(radios: &'a [Station], uri: &str) -> Option<&'a Station> {
     radios.iter().find(|s| s.has_stream(uri))
 }
 
-/// What the current song shows (reactive): `None` when nothing is queued to play.
 pub fn shown_now(conn: Conn) -> Option<Shown> {
     let radios = conn.radios.get();
     conn.live.player.with(|p| {
@@ -30,7 +23,6 @@ pub fn shown_now(conn: Conn) -> Option<Shown> {
     })
 }
 
-/// The id of the favourite the player is on (reactive), while it plays or is paused.
 pub fn playing_id(conn: Conn) -> Option<u32> {
     conn.radios.with(|r| {
         let r = r.as_deref()?;
@@ -38,8 +30,6 @@ pub fn playing_id(conn: Conn) -> Option<u32> {
     })
 }
 
-/// The favourite the player is on, while it plays or is paused (a stopped player is on
-/// nothing).
 pub fn playing<'a>(radios: &'a [Station], player: &Player) -> Option<&'a Station> {
     if player.state == PlayState::Stop {
         return None;
@@ -47,7 +37,6 @@ pub fn playing<'a>(radios: &'a [Station], player: &Player) -> Option<&'a Station
     find(radios, &player.current.as_ref()?.uri)
 }
 
-/// "Jazz, Soul · France": the second line of a favourite.
 pub fn genre_line(s: &Station) -> String {
     let st = &s.station;
     let tags = st
@@ -69,13 +58,11 @@ pub fn is_stream(t: &Track) -> bool {
     t.uri.contains("://")
 }
 
-/// A stream's own "now playing" text (MPD's `Title`), when it sends one. Without one the
-/// server puts the address in `title`.
+/// Without an MPD `Title` the server puts the stream address in `title`.
 pub fn stream_title(t: &Track) -> Option<String> {
     (t.title != t.uri && !t.title.trim().is_empty()).then(|| t.title.clone())
 }
 
-/// "Artist · Album", whichever of the two the file has.
 pub fn artist_album(t: &Track) -> String {
     match (t.artist.is_empty(), t.album.is_empty()) {
         (false, false) => format!("{} \u{b7} {}", t.artist, t.album),
@@ -85,10 +72,7 @@ pub fn artist_album(t: &Track) -> String {
     }
 }
 
-/// The lines for `t`. `station` is the favourite whose stream it is, if any.
-///
-/// MPD's `Title` of a stream is the station's "now playing" text; without one the server
-/// puts the address in `title`, which is never shown when a name is known.
+/// Without an MPD `Title` the server puts the stream address in `title`: never show it over a name.
 pub fn describe(t: &Track, station: Option<&Station>) -> Shown {
     if !is_stream(t) {
         return Shown {

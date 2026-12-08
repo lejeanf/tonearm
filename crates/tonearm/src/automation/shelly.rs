@@ -1,16 +1,5 @@
-//! Reads a Shelly Gen2+ device over HTTP RPC: `Switch.GetStatus` (or `PM1.GetStatus` on a
-//! meter without a relay) and `Shelly.GetDeviceInfo`.
-//!
-//! Outbound rules (PLAN §8): the address is a host on the local network only (private IPv4,
-//! IPv6 unique-local; never loopback, link-local or public, so a saved address can't reach the
-//! cloud metadata endpoint or the internet), every name it resolves to must pass, and we
-//! connect to exactly the checked address. Only fixed GET paths are sent, no redirects are
-//! followed, each exchange has a time-out and the answer is capped. Errors shown to clients
-//! stay generic; the detail goes to the server log.
-//!
-//! Login: Shelly's own HTTP Digest (RFC 7616, SHA-256, `qop=auth`, user `admin`), sent only in
-//! answer to a challenge from the same address. Nothing weaker is answered (adapted from
-//! cuemix-web's plug client).
+//! Reads a Shelly Gen2+ device over HTTP RPC, local network only.
+//! See docs/ARCHITECTURE.md, "Shelly outbound rules and login".
 
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
@@ -19,16 +8,13 @@ use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-/// One HTTP exchange, connection included.
 const EXCHANGE_TIMEOUT: Duration = Duration::from_millis(2500);
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(2);
 /// A status answer is a few hundred bytes.
 const MAX_ANSWER: usize = 16 * 1024;
 const USER: &str = "admin";
-/// What clients are told when a read fails.
 pub const UNREACHABLE: &str = "Can't reach the device";
 
-/// A checked device address.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Addr {
     host: String,
@@ -109,14 +95,12 @@ pub fn lan_ip(ip: IpAddr, loopback: bool) -> bool {
     }
 }
 
-/// Where reads go: the address policy, shared by every read.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Policy {
     /// Accept loopback addresses (tests run a fake device on 127.0.0.1).
     pub allow_loopback: bool,
 }
 
-/// What one read returned.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Status {
     pub watts: f64,
@@ -140,7 +124,6 @@ impl ReadError {
     }
 }
 
-/// Reads power and relay state of `channel`.
 pub async fn status(
     addr: &Addr,
     channel: u8,
@@ -161,7 +144,6 @@ pub async fn status(
     parse_status(&v, true)
 }
 
-/// The model, for display ("Shelly PlugSG3").
 pub async fn model(
     addr: &Addr,
     password: Option<&str>,
@@ -386,7 +368,6 @@ fn dechunk(mut body: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
-/// The parts of a challenge we answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Challenge {
     realm: String,
@@ -484,7 +465,6 @@ fn quoted(s: &str) -> String {
     out
 }
 
-/// The `Authorization` header value answering `c` for `GET uri`.
 pub fn authorization(c: &Challenge, password: &str, uri: &str, cnonce: &str) -> String {
     let nc = "00000001";
     let ha1 = sha(&format!("{USER}:{}:{password}", c.realm));
@@ -540,8 +520,7 @@ mod tests {
     #[test]
     fn only_the_local_network_is_reachable() {
         use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-        // Private-range addresses are built here, not written out: the repository's leak
-        // checks refuse such literals in source files.
+        // Built, not written out: the repository's leak checks refuse private-range literals.
         let v4 = |a, b, c, d| IpAddr::V4(Ipv4Addr::new(a, b, c, d));
         let v6 = |a, z| IpAddr::V6(Ipv6Addr::new(a, 0, 0, 0, 0, 0, 0, z));
         let mapped = |a, b, c, d| IpAddr::V6(Ipv4Addr::new(a, b, c, d).to_ipv6_mapped());
@@ -594,8 +573,7 @@ mod tests {
 
     #[test]
     fn the_digest_response_matches_rfc_7616() {
-        // RFC 7616 §3.9.1 vector, with SHA-256 and this module's fixed user swapped in by
-        // recomputing the expected value from its definition.
+        // RFC 7616 §3.9.1 inputs with this module's fixed user, expected value rebuilt from the definition.
         let c = Challenge {
             realm: "http-auth@example.org".into(),
             nonce: "7ypf/xlj9XXwfDPEoM4URrv/xwf94BcCAzFZH4GiTo0v".into(),

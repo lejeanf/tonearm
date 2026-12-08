@@ -29,8 +29,6 @@ const ALBUM1: &str = "22222222-aaaa-4bbb-8ccc-000000000002";
 const ALBUM2: &str = "33333333-aaaa-4bbb-8ccc-000000000003";
 const NEW_ARTIST: &str = "44444444-aaaa-4bbb-8ccc-000000000004";
 
-// ------------------------------------------------------------------ the mock Lidarr ---
-
 #[derive(Default)]
 struct Album {
     id: i64,
@@ -347,8 +345,6 @@ async fn serve_mock(mock: Arc<Mutex<Mock>>) -> SocketAddr {
     addr
 }
 
-// ----------------------------------------------------------------------- the rig ---
-
 struct Rig {
     web: Harness,
     mock: Arc<Mutex<Mock>>,
@@ -529,8 +525,6 @@ fn item<'a>(state: &'a Value, id: &str) -> Option<&'a Value> {
     state["requests"].as_array()?.iter().find(|r| r["id"] == id)
 }
 
-// ---------------------------------------------------------------------- the tests ---
-
 #[tokio::test]
 async fn it_is_not_configured_until_an_address_and_a_key_are_saved() -> TestResult {
     let r = rig(None).await?;
@@ -549,7 +543,6 @@ async fn it_is_not_configured_until_an_address_and_a_key_are_saved() -> TestResu
             .contains("not set up")
     );
 
-    // Bad addresses are refused with a reason; a good one is accepted.
     let link_local = format!("http://{}.{}.{}.{}", 169, 254, 169, 254);
     for bad in [
         "ftp://192.0.2.10",
@@ -563,7 +556,6 @@ async fn it_is_not_configured_until_an_address_and_a_key_are_saved() -> TestResu
         );
     }
     assert_eq!(set_setting(&mut ws, 3, "lidarr.url", &r.url()).await?, None);
-    // An address alone is not enough.
     let st = r.get("/api/lidarr").await?.1;
     assert_eq!(st["configured"], false);
     assert_eq!(r.get("/api/lidarr/search?q=example").await?.0, 409);
@@ -597,12 +589,10 @@ async fn a_wrong_key_is_reported_and_the_key_is_never_sent_back() -> TestResult 
     let (status, search) = r.get("/api/lidarr/search?q=example").await?;
     assert_eq!(status, 502);
     assert_eq!(search["reason"], "unauthorized", "{search}");
-    // A bad key does not leak and does not make the state claim success.
     let st = r.get("/api/lidarr").await?.1;
     assert_eq!(st["configured"], true);
     assert!(!st.to_string().contains("wrong-key"));
 
-    // The right key works, is stored privately, and appears nowhere in what the server says.
     assert_eq!(r.post("/api/lidarr/key", json!({"key": KEY})).await?.0, 204);
     let (_, test) = r.post("/api/lidarr/test", json!(null)).await?;
     assert_eq!(test["ok"], true);
@@ -627,14 +617,12 @@ async fn a_wrong_key_is_reported_and_the_key_is_never_sent_back() -> TestResult 
         }
     };
     assert!(!settings_frame.to_string().contains(KEY));
-    // Every call carried the key as a header only.
     assert!(
         r.log()
             .iter()
             .all(|(_, path, body, _)| !path.contains(KEY) && !body.contains(KEY))
     );
 
-    // Bad keys are refused before they are stored.
     assert_eq!(
         r.post("/api/lidarr/key", json!({"key": "a b"})).await?.0,
         422
@@ -645,7 +633,6 @@ async fn a_wrong_key_is_reported_and_the_key_is_never_sent_back() -> TestResult 
             .0,
         400
     );
-    // Clearing the key makes it unconfigured again.
     assert_eq!(r.post("/api/lidarr/key", json!({"key": ""})).await?.0, 204);
     assert_eq!(r.get("/api/lidarr").await?.1["configured"], false);
     Ok(())
@@ -697,7 +684,6 @@ async fn options_search_request_download_import_and_rescan() -> TestResult {
     assert_eq!(found["albums"][0]["kind"], "album");
     assert_eq!(r.get("/api/lidarr/search?q=").await?.0, 422);
 
-    // Request the album: the artist is added with nothing monitored, then only this album.
     let (status, body) = r
         .post(
             "/api/lidarr/request",
@@ -730,10 +716,8 @@ async fn options_search_request_download_import_and_rescan() -> TestResult {
     assert_eq!(commands[0]["name"], "AlbumSearch");
     assert_eq!(commands[0]["albumIds"], json!([21]));
     assert!(r.log().iter().all(|(_, _, _, key)| key == KEY));
-    // The second album was not touched.
     assert!(!r.mock.lock().unwrap().albums[1].monitored);
 
-    // Asking again changes nothing.
     assert_eq!(
         r.post(
             "/api/lidarr/request",
@@ -743,12 +727,10 @@ async fn options_search_request_download_import_and_rescan() -> TestResult {
         .0,
         202
     );
-    // The search now knows it.
     let (_, found) = r.get("/api/lidarr/search?q=first").await?;
     assert_eq!(found["albums"][0]["presence"], "requested");
     assert_eq!(found["artists"][0]["in_lidarr"], true);
 
-    // Downloading, with progress.
     r.mock.lock().unwrap().queue = Some((1000.0, 600.0, "downloading", "downloading", "ok"));
     let st = wait_state(&mut ws, "40 %", |s| {
         item(s, ALBUM1).is_some_and(|i| i["stage"] == "downloading" && i["pct"] == 40)
@@ -760,14 +742,12 @@ async fn options_search_request_download_import_and_rescan() -> TestResult {
         item(s, ALBUM1).is_some_and(|i| i["pct"] == 90)
     })
     .await?;
-    // Downloaded, waiting for Lidarr's own import.
     r.mock.lock().unwrap().queue = Some((1000.0, 0.0, "completed", "importPending", "ok"));
     wait_state(&mut ws, "importing", |s| {
         item(s, ALBUM1).is_some_and(|i| i["stage"] == "importing")
     })
     .await?;
 
-    // Imported: every track has a file. The library is rescanned once.
     let rescans = || {
         r.mpd
             .commands_seen()
@@ -791,7 +771,6 @@ async fn options_search_request_download_import_and_rescan() -> TestResult {
         assert!(t0.elapsed() < Duration::from_secs(5), "no rescan");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    // MPD finds the files: the library lists the album and the request says so.
     let mut songs = demo_library();
     songs.push(
         FakeSong::new(
@@ -808,14 +787,11 @@ async fn options_search_request_download_import_and_rescan() -> TestResult {
         item(s, ALBUM1).is_some_and(|i| i["in_library"] == true)
     })
     .await?;
-    // One rescan only, however long the album stays imported.
     tokio::time::sleep(Duration::from_millis(400)).await;
     assert_eq!(rescans(), before + 1);
 
-    // An imported album shows as in the library in the search.
     let (_, found) = r.get("/api/lidarr/search?q=first").await?;
     assert_eq!(found["albums"][0]["presence"], "in_library");
-    // And a request for it succeeds without asking for anything.
     let (status, said) = r
         .post(
             "/api/lidarr/request",
@@ -824,7 +800,6 @@ async fn options_search_request_download_import_and_rescan() -> TestResult {
         .await?;
     assert_eq!((status, said["requested"].clone()), (202, json!(0)));
 
-    // Dismissing stops following it.
     assert_eq!(
         r.post("/api/lidarr/dismiss", json!({"id": ALBUM1}))
             .await?
@@ -860,7 +835,6 @@ async fn an_artist_is_added_quietly_and_albums_are_picked_one_by_one() -> TestRe
     let mut ws = connect(&r.web).await?;
     r.configure(&mut ws).await?;
 
-    // Not in Lidarr yet: no releases are listed until the user adds it.
     let (status, detail) = r.get(&format!("/api/lidarr/artist/{ARTIST}")).await?;
     assert_eq!(status, 200, "{detail}");
     assert_eq!(detail["in_lidarr"], false);
@@ -880,7 +854,6 @@ async fn an_artist_is_added_quietly_and_albums_are_picked_one_by_one() -> TestRe
     assert!(r.calls("PUT", "/api/v1/album/monitor").is_empty());
     assert!(r.calls("POST", "/api/v1/command").is_empty());
 
-    // Nothing to pick, an unknown album, or a malformed id is refused.
     for bad in [
         json!({"kind": "artist", "artist": ARTIST, "albums": []}),
         json!({"kind": "artist", "artist": ARTIST, "albums": ["44444444-aaaa-4bbb-8ccc-0000000000ff"]}),
@@ -889,7 +862,6 @@ async fn an_artist_is_added_quietly_and_albums_are_picked_one_by_one() -> TestRe
         assert_eq!(r.post("/api/lidarr/request", bad).await?.0, 422);
     }
 
-    // Pick the second album and ask for future releases too.
     let (status, body) = r
         .post(
             "/api/lidarr/request",
@@ -917,7 +889,6 @@ async fn an_artist_is_added_quietly_and_albums_are_picked_one_by_one() -> TestRe
             .count();
         assert!(puts >= 1);
     }
-    // Future releases show in the artist's detail.
     let (_, detail) = r.get(&format!("/api/lidarr/artist/{ARTIST}")).await?;
     assert_eq!(detail["future"], true);
     assert_eq!(detail["releases"][0]["presence"], "requested");
@@ -1022,7 +993,6 @@ async fn lidarr_routes_need_a_paired_device_when_the_token_is_on() -> TestResult
 async fn an_unreachable_lidarr_is_told_apart_from_a_wrong_key_and_a_wrong_service() -> TestResult {
     let r = rig(None).await?;
     let mut ws = connect(&r.web).await?;
-    // A port nothing listens on.
     let closed = {
         let l = std::net::TcpListener::bind("127.0.0.1:0")?;
         l.local_addr()?
@@ -1043,7 +1013,6 @@ async fn an_unreachable_lidarr_is_told_apart_from_a_wrong_key_and_a_wrong_servic
     assert_eq!(status, 502);
     assert_eq!(options["reason"], "unreachable", "{options}");
 
-    // A host name that does not exist is unreachable too.
     assert_eq!(
         set_setting(&mut ws, 2, "lidarr.url", "http://no-such-host.invalid:8686").await?,
         None
@@ -1051,13 +1020,11 @@ async fn an_unreachable_lidarr_is_told_apart_from_a_wrong_key_and_a_wrong_servic
     let (_, test) = r.post("/api/lidarr/test", json!(null)).await?;
     assert_eq!(test["problem"]["reason"], "unreachable", "{test}");
 
-    // Something that answers, but is not Lidarr, is another problem.
     assert_eq!(set_setting(&mut ws, 3, "lidarr.url", &r.url()).await?, None);
     r.mock.lock().unwrap().not_lidarr = true;
     let (_, test) = r.post("/api/lidarr/test", json!(null)).await?;
     assert_eq!(test["problem"]["reason"], "not_lidarr", "{test}");
 
-    // Lidarr's own 401 is a wrong key; a proxy's 403 is a refusal of this server.
     r.mock.lock().unwrap().not_lidarr = false;
     assert_eq!(
         r.post("/api/lidarr/key", json!({"key": "wrong"})).await?.0,
@@ -1154,7 +1121,6 @@ async fn a_slow_lidarr_search_outlasts_the_general_request_time_limit() -> TestR
     let (status, artist) = r.get(&format!("/api/lidarr/artist/{ARTIST}")).await?;
     assert_eq!(status, 200, "{artist}");
 
-    // Beyond the Lidarr time limit the answer is still 408, never a hung request.
     r.mock.lock().unwrap().slow = Duration::from_millis(2900);
     let (status, _) = r.get("/api/lidarr/search?q=second").await?;
     assert_eq!(status, 408);

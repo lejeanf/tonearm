@@ -1,11 +1,5 @@
-//! Names for comparing: an artist and a title with the noise taken out, and the version
-//! marks (live, remix, demo, ...) kept apart so they never merge by name alone.
-//!
-//! Removed as noise: "feat. X", remaster marks ("Remastered 2011", "2011 Remaster"), edition
-//! and content marks ("Deluxe", "Explicit", "Bonus Track"), mono/stereo, "Album Version",
-//! a lone year, case, accents and punctuation. Kept as a version mark: live, remix (with the
-//! remixer's name), acoustic, demo, instrumental, edit, extended, unplugged, session,
-//! karaoke, cover. Anything else in brackets stays part of the title ("(Part 2)").
+//! Artists and titles with the noise taken out, version marks kept apart; see
+//! docs/ARCHITECTURE.md, "Duplicates".
 
 use std::collections::BTreeSet;
 

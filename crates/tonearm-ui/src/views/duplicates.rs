@@ -1,5 +1,4 @@
-//! The Duplicates page (Music › Duplicates): songs with more than one copy, the copies
-//! compared side by side, the flagged copies and those set aside.
+//! The Duplicates page (Music › Duplicates).
 
 use std::time::Duration;
 

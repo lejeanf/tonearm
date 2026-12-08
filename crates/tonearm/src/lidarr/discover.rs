@@ -66,11 +66,10 @@ const COVER_DISK_CAP: u64 = 40 * 1024 * 1024;
 const COVER_RETRY: Duration = Duration::from_secs(15 * 60);
 const COVER_KINDS: &[Kind] = &[Kind::Png, Kind::Jpeg, Kind::Webp];
 
-/// What was read from Lidarr.
 pub(super) struct Snapshot {
     at: Instant,
     pub(super) artists: Vec<Artist>,
-    albums: Vec<Album>,
+    pub(super) albums: Vec<Album>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -165,7 +164,6 @@ impl Discover {
     }
 }
 
-/// A library artist: what Discover needs of it.
 pub(super) struct LibArtist {
     name: String,
     albums: usize,
@@ -202,7 +200,6 @@ pub(super) fn library_artists(index: &crate::library::model::Index) -> HashMap<S
 }
 
 impl Lidarr {
-    /// Everything the Discover block shows.
     pub async fn discover(&self, refresh: bool) -> Result<DiscoverData, LidarrError> {
         let client = self.inner.client()?;
         let snap = self.inner.snapshot(&client, refresh).await?;
@@ -833,10 +830,6 @@ impl Inner {
     }
 }
 
-/// One list from both sources, best first, without what the user has: a related artist
-/// scores up to one point per library artist linked to it (see [`super::related`]); a similar
-/// one up to one point (its ListenBrainz score against the best). An artist found by both adds
-/// both, reasons too.
 /// Added to an artist that both MusicBrainz and ListenBrainz suggest.
 const BOTH_SOURCES: f64 = 0.5;
 

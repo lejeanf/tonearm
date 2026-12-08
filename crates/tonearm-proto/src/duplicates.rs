@@ -1,6 +1,4 @@
-//! The duplicate finder (Music › Duplicates): groups of tracks that look like the same
-//! recording, the copies the user flagged (hidden from the library), and the exact copies set
-//! aside in a hidden folder. Paths are relative to the music root, as MPD knows them.
+//! The duplicate finder's messages; paths are relative to the music root, as MPD knows them.
 
 use serde::{Deserialize, Serialize};
 

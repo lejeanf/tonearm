@@ -14,6 +14,9 @@ means nothing has been released yet.
   hide them from the library. Copies with exactly the same audio can be moved together to a
   hidden folder, then put back or deleted for good, each after a confirmation. A read-only
   library is only previewed.
+- **Label releases**: a label's page has **Artists** and **Releases**: its albums and EPs,
+  newest first, 25 to a page, each with **Request** or *In your library*. A label found by
+  search says *Label · 42 artists · 180 releases*.
 
 ## [0.1.6] - 2026-12-08
 

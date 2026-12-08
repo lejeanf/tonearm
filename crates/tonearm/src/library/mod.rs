@@ -1,21 +1,6 @@
-//! The music library (M2): an index of MPD's database kept in server memory.
-//!
-//! - **Source of truth:** MPD's database. The index is read from it on a connection of its
-//!   own ([`scan`]), so the player's connections are never held up, and grouped into artists,
-//!   albums and tracks ([`model`]).
-//! - **Fast start:** the index is saved to `<state>/library.json.gz` ([`snapshot`]) and loaded
-//!   at start. Once MPD answers, its `db_update` decides whether the snapshot is still
-//!   current; when it is not, the index is rebuilt.
-//! - **Changes:** MPD's `database` idle event rebuilds the index; its `update` event and
-//!   `status` tell whether a scan runs. [`Handle::rescan`] asks MPD to rescan (`update`): MPD
-//!   cannot see changes made on a network share by other machines, so this is how new files
-//!   get in.
-//! - **Browser copy:** artists and albums (no tracks) as gzipped JSON keyed by its hash
-//!   ([`BrowserCopy`]); [`Handle::subscribe`] tells every WebSocket client the current hash.
-//! - **Covers:** after each build a background pass looks for every album's picture and makes
-//!   thumbnails ([`art`]); the missing and low-resolution flags it finds are in the index
-//!   ([`Handle::cover`], [`CoverInfo`]) for the cover finder, which calls
-//!   [`Handle::recheck_cover`] after it wrote a `cover.jpg`.
+//! The music library: an index of MPD's database in server memory, with its disk snapshot,
+//! browser copy and cover pass (docs/ARCHITECTURE.md, "Library"). [`Handle::rescan`] exists
+//! because MPD cannot see changes other machines make on a network share.
 
 pub mod art;
 pub mod model;
@@ -55,7 +40,6 @@ const READ_ATTEMPTS: usize = 3;
 /// so the index is not fetched again by every device for each single photo.
 const PHOTO_PUBLISH_EVERY: Duration = Duration::from_secs(60);
 
-/// What the library needs to start.
 pub struct LibraryConfig {
     pub client: Client,
     /// Where the snapshot and the thumbnails live; `None` keeps everything in memory and
@@ -68,7 +52,6 @@ pub struct LibraryConfig {
     pub photos: Option<PhotosConfig>,
 }
 
-/// The browser copy of the index: gzipped JSON and its hash.
 #[derive(Debug, Default)]
 pub struct BrowserCopy {
     pub hash: String,
@@ -111,7 +94,6 @@ enum Req {
     Hidden(Arc<HashSet<String>>),
 }
 
-/// A cheap handle to the library, shared by the web server and the WebSocket sessions.
 #[derive(Clone)]
 pub struct Handle {
     shared: Arc<Shared>,
@@ -154,7 +136,6 @@ pub(crate) fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
     })
 }
 
-/// Serialise the browser copy, hash it and gzip it.
 fn make_browser_copy(
     index: &Index,
     covers: &HashMap<u32, CoverInfo>,
@@ -200,7 +181,6 @@ fn cover_counts(index: &Index, covers: &HashMap<u32, CoverInfo>) -> CoverCounts 
     c
 }
 
-/// Start the library: load the snapshot, then follow MPD.
 pub fn spawn(cfg: LibraryConfig) -> Handle {
     let (status, _) = watch::channel(LibraryStatus::default());
     let store = cfg.state_dir.as_deref().map(art::Store::new);
@@ -269,7 +249,6 @@ impl Handle {
         self.published().covers
     }
 
-    /// One album's cover state.
     pub fn cover(&self, album: u32) -> Option<CoverInfo> {
         self.published().covers.get(&album).cloned()
     }
@@ -278,7 +257,6 @@ impl Handle {
         self.published().browser
     }
 
-    /// The current status, and every change after it.
     pub fn subscribe(&self) -> watch::Receiver<LibraryStatus> {
         self.shared.status.subscribe()
     }
@@ -395,7 +373,6 @@ impl Handle {
     }
 }
 
-/// What a cover pass reports.
 enum CoverMsg {
     Found(u32, CoverInfo),
     Done,
@@ -463,7 +440,6 @@ async fn next_cover(c: &mut Option<(JoinHandle<()>, mpsc::Receiver<CoverMsg>)>) 
     }
 }
 
-/// Read MPD's songs and build the index (runs on its own task and connection).
 async fn build(client: Client) -> Result<Index, String> {
     let started = Instant::now();
     let mut last_err = String::new();
@@ -607,7 +583,6 @@ impl Actor {
             .clone()
     }
 
-    /// Replace what is served and tell the clients.
     fn publish(&self, raw: Arc<Index>, covers: Arc<HashMap<u32, CoverInfo>>) {
         self.publish_all(raw, covers, self.published().photos);
     }
@@ -682,7 +657,6 @@ impl Actor {
             Ok(index) => {
                 self.error = None;
                 self.db_update_seen = Some(index.db_update);
-                // Keep the covers of albums that are still there.
                 let old = self.published().covers;
                 let covers: HashMap<u32, CoverInfo> = index
                     .albums
@@ -743,7 +717,6 @@ impl Actor {
                             && self.db_update_seen == Some(s.db_update)
                             && s.db_update > 0 =>
                     {
-                        // The snapshot is current: no need to read MPD again.
                         self.send_status();
                         self.start_covers();
                         self.start_photos(None);
@@ -914,7 +887,6 @@ impl Actor {
         }
     }
 
-    /// Make what a pass found part of the browser copy.
     /// Deletes the thumbnails of the versions in `gone` that no artist photo, namesake choice
     /// or album cover uses any more.
     fn sweep_thumbs(
@@ -1165,7 +1137,6 @@ mod tests {
         assert_ne!(missing.hash, none.hash);
         assert_eq!(cover_counts(&idx, &covers).missing, 1);
         assert_eq!(cover_counts(&idx, &HashMap::new()).unchecked, 1);
-        // The gzip holds the JSON with its hash.
         let mut d = flate2::read::GzDecoder::new(&missing.gzip[..]);
         let mut json = String::new();
         std::io::Read::read_to_string(&mut d, &mut json).unwrap();

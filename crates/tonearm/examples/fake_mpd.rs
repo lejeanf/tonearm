@@ -67,7 +67,6 @@ async fn main() -> Result<()> {
         mpd.add_stored_playlist(name, &uris);
     }
     mpd.preload(preload);
-    // Keep the server alive until the process ends.
     let _server = match (socket, tcp) {
         (Some(path), None) => mpd.serve_unix(&path)?,
         (None, Some(addr)) => mpd.serve_tcp(&addr).await?.0,

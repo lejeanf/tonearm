@@ -1,6 +1,4 @@
-//! `duplicates.json` in the state directory (replaced atomically, private): the flagged
-//! copies, the copies set aside, and the groups the user said are not duplicates. Each entry
-//! keeps enough of the track to be listed once the library no longer has it.
+//! `duplicates.json`: flagged and set-aside copies, and groups that are not duplicates.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};

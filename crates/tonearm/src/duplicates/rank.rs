@@ -1,7 +1,4 @@
-//! Which copy to keep. In this order: lossless over lossy, then sample rate and bit depth,
-//! then bit rate (in steps of 32 kbit/s, so near-equal files fall through), then the album
-//! that is most complete, then the copy in the main library rather than in a downloads or
-//! incoming folder, then the shorter and earlier path.
+//! Which copy to keep; see docs/ARCHITECTURE.md, "Duplicates".
 
 use std::cmp::Reverse;
 

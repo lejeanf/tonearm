@@ -1,11 +1,5 @@
-//! Music › Covers: the albums without a good cover in two sections (**Ready to fix**, one tap
-//! each or **Fix all**; **Needs you**, covers to choose from or nothing found), the search
-//! over every album, the chooser, and the finder sheet (search, pasted address, upload with
-//! crop, Wanted / No cover). The Artists tab is [`super::artist_pictures`].
-//!
-//! Everything goes through the server (`/api/covers…`): it searches the sources, downloads,
-//! checks and resizes every picture, and writes `cover.jpg`. This page only ever shows
-//! images the server serves itself (the CSP allows `'self'` and `data:` images only).
+//! Music › Covers: the albums and the finder sheet (docs/ARCHITECTURE.md, "Cover finder"). The
+//! Artists tab is [`super::artist_pictures`].
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -23,7 +17,6 @@ use crate::preview::CoverState;
 use crate::ui::{CoverArt, Ic, Sheet, Toggle, store};
 use crate::ws::Conn;
 
-/// The look of a cover tile for a server state.
 fn look(s: State) -> CoverState {
     match s {
         State::Ok => CoverState::Ok,
@@ -70,7 +63,6 @@ fn pressed(on: bool) -> &'static str {
     if on { "true" } else { "false" }
 }
 
-/// Music › Covers: the albums without a good cover, and the artists without a photo.
 #[component]
 pub fn Covers() -> impl IntoView {
     let tab = RwSignal::new(0usize);
@@ -93,7 +85,6 @@ pub fn Covers() -> impl IntoView {
     }
 }
 
-/// The albums sorted by what they need.
 #[derive(Clone, Default, PartialEq)]
 struct Lists {
     /// One cover found: one tap writes it.
@@ -102,7 +93,6 @@ struct Lists {
     choose: Vec<Suggestion>,
     /// Nothing found (the weekly re-check keeps looking).
     wanted: Vec<CoverAlbum>,
-    /// Not looked for yet.
     unsearched: Vec<CoverAlbum>,
     no_cover: Vec<CoverAlbum>,
 }
@@ -154,7 +144,6 @@ fn AlbumCovers() -> impl IntoView {
     let sel = RwSignal::new(None::<CoverAlbum>);
     let choosing = RwSignal::new(None::<Suggestion>);
     let overview = RwSignal::new(None::<Result<CoverOverview, String>>);
-    // The list again whenever the server says it changed (a cover written, a mark, a rescan).
     let changed = Memo::new(move |_| conn.covers.with(|c| (c.counts, c.revision)));
     // While the library is read the counts change several times a second: only the answer to
     // the latest request is shown, never an older one that arrives last.
@@ -403,7 +392,6 @@ fn AlbumCovers() -> impl IntoView {
     }
 }
 
-/// **Show all N** under a section cut at [`FIRST_ROWS`].
 fn show_all(n: usize, all: RwSignal<bool>) -> impl IntoView {
     move || {
         (n > FIRST_ROWS && !all.get()).then(|| {
@@ -420,7 +408,6 @@ fn cut(all: RwSignal<bool>) -> usize {
     if all.get() { usize::MAX } else { FIRST_ROWS }
 }
 
-/// The search over every album: start it, follow it.
 #[component]
 fn FindCovers(bulk: Memo<BulkJob>, #[prop(into)] unsearched: Signal<usize>) -> impl IntoView {
     let st = store();
@@ -482,7 +469,6 @@ fn FindCovers(bulk: Memo<BulkJob>, #[prop(into)] unsearched: Signal<usize>) -> i
     }
 }
 
-/// A folded list of albums with one action each.
 #[component]
 fn Folded(
     title: &'static str,
@@ -540,7 +526,6 @@ fn Folded(
     }
 }
 
-/// Covers that look different were found for one album: the user picks one, side by side.
 #[component]
 fn Chooser(
     choosing: RwSignal<Option<Suggestion>>,
@@ -631,8 +616,6 @@ fn Chooser(
     }
 }
 
-/// The finder sheet for the album `sel` holds. The album pages can open it with an album from
-/// `GET /api/covers/album/{id}`.
 #[component]
 pub fn CoverFinder(sel: RwSignal<Option<CoverAlbum>>) -> impl IntoView {
     let open = sheet_for(sel);
@@ -713,7 +696,6 @@ fn Finder(album: CoverAlbum, sel: RwSignal<Option<CoverAlbum>>) -> impl IntoView
         });
     };
 
-    // The last results of this album if there are some, a new search otherwise.
     {
         let url = format!("{}/search", base.get_value());
         spawn_local(async move {
@@ -730,7 +712,6 @@ fn Finder(album: CoverAlbum, sel: RwSignal<Option<CoverAlbum>>) -> impl IntoView
         });
     }
 
-    // A candidate added by hand: first in the list, and picked.
     let add = move |c: Candidate| {
         picked.set(Some(c.id.clone()));
         search.update(|s| match s {
