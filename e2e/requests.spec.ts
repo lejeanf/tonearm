@@ -78,7 +78,7 @@ test("requests: an artist hit lists its projects, and a label lists its artists"
   await expect(artists.getByText("Example Duo")).toBeVisible();
   await expect(artists.getByText("2 releases")).toBeVisible();
   await expect(artists.getByText("Sample Quartet")).toBeVisible();
-  await expect(artists.getByText("In your library")).toBeVisible();
+  await expect(artists.getByText("In your library").first()).toBeVisible();
 });
 
 test("requests: when MusicBrainz cannot search labels, the page says so", async ({ page }) => {
@@ -191,4 +191,21 @@ test("requests: a Lidarr that nobody answers for is named", async ({ page }) => 
   await page.getByRole("button", { name: "Test connection" }).click();
   await expect(page.getByRole("status").filter({ hasText: "Can't reach Lidarr" })).toBeVisible();
   await expect(page.getByRole("alert").filter({ hasText: `reach Lidarr at http://127.0.0.1:${closed}` }).first()).toBeVisible();
+});
+
+test("requests: a label's releases are listed newest first, and an album can be requested", async ({ page }) => {
+  await connect(page, lidarr.url);
+  await page.goto(`${target.url}/#/music/requests`);
+  await page.getByRole("searchbox").first().fill("Sunday Tapes");
+  const hit = page.getByRole("region", { name: "Labels" }).getByRole("link", { name: /Sunday Tapes/ });
+  // The counts appear once the label has been read.
+  await expect(hit).toContainText("Label · 3 artists · 4 releases");
+  await hit.click();
+  await page.getByRole("button", { name: "Releases" }).click();
+  const releases = page.getByRole("region", { name: /Albums and EPs/ });
+  await expect(releases.getByRole("listitem").first()).toContainText("Duo EP");
+  await expect(releases.getByRole("listitem")).toHaveCount(4);
+  await expect(releases.getByRole("listitem").filter({ hasText: "Night Trains" })).toContainText("In your library");
+  await releases.getByRole("button", { name: "Request Studio Album 1" }).click();
+  await expect(releases.getByRole("button", { name: "Requested: Studio Album 1" })).toBeDisabled();
 });

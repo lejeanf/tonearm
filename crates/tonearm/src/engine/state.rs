@@ -1,7 +1,4 @@
-//! The mirror of MPD's state and the logic that turns what MPD says into patches.
-//!
-//! Pure: no I/O and no clock of its own (callers pass `Instant`s), so it is unit-tested with
-//! constructed `Status` values. The actor in [`super`] feeds it what it reads from MPD.
+//! Mirror of MPD's state. Pure: no I/O and no clock (callers pass `Instant`s).
 
 use std::time::Instant;
 
@@ -15,7 +12,6 @@ use crate::mpd::protocol::Status;
 /// A running track's elapsed time is not re-sent while it matches the extrapolation this closely.
 const ELAPSED_TOLERANCE_MS: i64 = 800;
 
-/// What the actor read from MPD for the queue.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QueueInput {
     /// `plchanges <our version>`: entries that are new or moved.
@@ -56,7 +52,6 @@ impl Mirror {
         }
     }
 
-    /// The elapsed time now, extrapolated from the last reading while playing.
     pub fn elapsed_now_ms(&self, now: Instant) -> Option<u32> {
         let base = self.player.elapsed_ms?;
         if self.player.state != PlayState::Play {
@@ -111,8 +106,7 @@ impl Mirror {
         }
     }
 
-    /// The current track: the queue entry at `song`, when its id is `songid`. `None` when the
-    /// status names a song the queue does not have (ask MPD with `currentsong`).
+    /// `None` when the status names a song the queue does not have (ask `currentsong`).
     pub fn current_track(&self, status: &Status) -> Result<Option<Track>, NeedFull> {
         let (Some(pos), Some(id)) = (status.song, status.song_id) else {
             return Ok(None);
@@ -123,7 +117,6 @@ impl Mirror {
         }
     }
 
-    /// Fold `status` and the current track into the player. `Some` when clients must hear.
     pub fn apply_player(
         &mut self,
         status: &Status,
@@ -172,7 +165,6 @@ impl Mirror {
         old == *new
     }
 
-    /// Connection state; `Some` when it changed.
     pub fn set_connected(&mut self, connected: bool) -> Option<MpdState> {
         if self.mpd.connected == connected {
             return None;
@@ -182,7 +174,6 @@ impl Mirror {
     }
 }
 
-/// A patch of only an Activity entry.
 pub fn activity_patch(entry: ActivityEntry) -> Patch {
     Patch {
         activity: vec![entry],
@@ -253,7 +244,6 @@ mod tests {
             .apply_queue(&s, QueueInput::Full(vec![track(1), track(2), track(3)]))
             .unwrap();
         assert!(matches!(p, Some(QueuePatch::Full { queue }) if queue.version == 5));
-        // The same reading again is no news.
         let again = m
             .apply_queue(&s, QueueInput::Full(vec![track(1), track(2), track(3)]))
             .unwrap();
@@ -263,7 +253,6 @@ mod tests {
     #[test]
     fn a_delta_appends_removes_and_moves() {
         let mut m = mirror_with(&[1, 2, 3], 5);
-        // Append id 4.
         let p = m
             .apply_queue(&status(6, 4), QueueInput::Delta(vec![(3, track(4))]))
             .unwrap();
@@ -276,7 +265,6 @@ mod tests {
                 ..
             })
         ));
-        // Remove id 2: position 1 and 2 change (3 and 4 shift up), the tail is cut.
         let p = m
             .apply_queue(
                 &status(7, 3),
@@ -286,13 +274,11 @@ mod tests {
         assert!(p.is_some());
         let ids: Vec<u32> = m.queue.tracks.iter().map(|t| t.id).collect();
         assert_eq!(ids, [1, 3, 4]);
-        // Remove the last one: no entry changed, only the length.
         let p = m
             .apply_queue(&status(8, 2), QueueInput::Delta(vec![]))
             .unwrap();
         assert!(matches!(p, Some(QueuePatch::Delta { len: 2, .. })));
         assert_eq!(m.queue.tracks.len(), 2);
-        // Unchanged.
         assert_eq!(
             m.apply_queue(&status(8, 2), QueueInput::Delta(vec![]))
                 .unwrap(),
@@ -303,15 +289,12 @@ mod tests {
     #[test]
     fn a_delta_that_does_not_fit_asks_for_the_whole_queue() {
         let mut m = mirror_with(&[1, 2], 5);
-        // The length says 5 but nothing names the new positions.
         assert_eq!(
             m.apply_queue(&status(6, 5), QueueInput::Delta(vec![(4, track(9))])),
             Err(NeedFull)
         );
-        // The mirror was not touched.
         assert_eq!(m.queue.tracks.len(), 2);
         assert_eq!(m.queue.version, 5);
-        // Absurd length.
         assert_eq!(
             m.apply_queue(&status(6, 10_000_000), QueueInput::Delta(vec![])),
             Err(NeedFull)
@@ -323,9 +306,7 @@ mod tests {
         let m = mirror_with(&[10, 11, 12], 1);
         let s = playing(status(1, 3), 1, 11, 0);
         assert_eq!(m.current_track(&s).unwrap().map(|t| t.id), Some(11));
-        // Stopped: none.
         assert_eq!(m.current_track(&status(1, 3)).unwrap(), None);
-        // The status names a song the mirror does not hold: ask MPD.
         assert_eq!(
             m.current_track(&playing(status(1, 3), 1, 99, 0)),
             Err(NeedFull)
@@ -338,15 +319,12 @@ mod tests {
         let mut m = mirror_with(&[1], 1);
         let s = playing(status(1, 1), 0, 1, 10_000);
         assert!(m.apply_player(&s, Some(track(1)), t0).is_some());
-        // 5 s later MPD says 15.1 s: that is just the clock running. Nothing to send.
         let later = t0 + Duration::from_secs(5);
         let s2 = playing(status(1, 1), 0, 1, 15_100);
         assert_eq!(m.apply_player(&s2, Some(track(1)), later), None);
-        // A seek is news.
         let s3 = playing(status(1, 1), 0, 1, 90_000);
         let p = m.apply_player(&s3, Some(track(1)), later);
         assert_eq!(p.and_then(|p| p.elapsed_ms), Some(90_000));
-        // Pausing is news, with the time it stopped at.
         let mut s4 = playing(status(1, 1), 0, 1, 91_000);
         s4.state = PlayState::Pause;
         let p = m.apply_player(&s4, Some(track(1)), later).unwrap();
@@ -378,7 +356,6 @@ mod tests {
         let p = m.apply_player(&s, None, t0).unwrap();
         assert!(p.options.repeat && p.options.crossfade_s == 4);
         assert_eq!(p.options.single, Single::Oneshot);
-        // Stopped: the audio format of the last play is not shown.
         assert_eq!(p.audio, None);
     }
 

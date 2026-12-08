@@ -2,3 +2,9 @@
 # (re)generating Cargo.lock with a newer toolchain. Ignored by older cargo.
 [resolver]
 incompatible-rust-versions = "fallback"
+
+# The interface. `--emit-relocs` is what lets crates/tonearm-ui/scripts/split-wasm.sh cut the
+# on-demand screens out of the linked module; `erase_components` (Leptos) shrinks it by about a
+# quarter. A RUSTFLAGS environment variable replaces this list: unset it to build the interface.
+[target.wasm32-unknown-unknown]
+rustflags = ["--cfg", "erase_components", "-Clink-args=--emit-relocs"]

@@ -309,10 +309,6 @@ read_installed_settings() {
 }
 
 
-# ---------------------------------------------------------------------------
-# MPD: the music share, the player, its hardening
-# ---------------------------------------------------------------------------
-
 # put_file SRC DST MODE OWNER:GROUP : install, or keep when the content is the same (the
 # owner and mode are enforced either way). Returns 1 when nothing changed.
 put_file() {

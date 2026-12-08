@@ -1,11 +1,4 @@
-//! Settings changed from the interface: `settings.json` in the state directory.
-//!
-//! A flat JSON object `{"key": "value"}`, created with mode 0600 and replaced atomically,
-//! like `secrets.json` (but it holds no secrets). The defaults come from `config.toml` and the
-//! environment; a saved value wins over its default, so a value saved from the interface is
-//! the one in force until it is changed again. Every change is validated first and then
-//! published to whoever [`Settings::subscribe`]d (the room link reconnects, the interfaces
-//! are told).
+//! Settings changed from the interface (`settings.json`); a saved value wins over its default.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -17,7 +10,6 @@ use tonearm_proto::setting;
 
 pub const FILE_NAME: &str = "settings.json";
 
-/// The settings in force, key to value.
 pub type Values = BTreeMap<String, String>;
 
 /// The address from the operator (`config.toml`, environment, installer): well formed is
@@ -25,7 +17,7 @@ pub type Values = BTreeMap<String, String>;
 pub use tonearm_proto::validate::cuemix_url_syntax as validate_cuemix_url;
 
 /// Every key the server knows and its built-in default, so a snapshot always lists them all.
-const KNOWN: [(&str, &str); 11] = [
+const KNOWN: [(&str, &str); 14] = [
     (setting::LIDARR_URL, ""),
     (setting::LIDARR_ROOT_FOLDER, ""),
     (setting::LIDARR_QUALITY_PROFILE, ""),
@@ -37,6 +29,9 @@ const KNOWN: [(&str, &str); 11] = [
     (setting::UPDATE_INTERVAL_H, "24"),
     (setting::UPDATE_AUTO_INSTALL, "off"),
     (setting::ARTIST_PHOTOS, "on"),
+    (setting::PLAYBACK_CROSSFADE, "2"),
+    (setting::PLAYBACK_REPLAYGAIN, "off"),
+    (setting::PLAYBACK_GAPLESS, "on"),
 ];
 
 fn with_known(mut defaults: Values) -> Values {
@@ -46,7 +41,6 @@ fn with_known(mut defaults: Values) -> Values {
     defaults
 }
 
-/// `on` or `off`.
 fn on_off(value: &str) -> Result<String, String> {
     match value {
         "on" | "off" => Ok(value.to_owned()),
@@ -54,7 +48,6 @@ fn on_off(value: &str) -> Result<String, String> {
     }
 }
 
-/// Checks and normalises one setting. Unknown keys are refused.
 pub fn validate(key: &str, value: &str, allow_local: bool) -> Result<String, String> {
     match key {
         setting::ROOM_CUEMIX_URL if allow_local => {
@@ -67,7 +60,14 @@ pub fn validate(key: &str, value: &str, allow_local: bool) -> Result<String, Str
         | setting::UPDATE_AUTO_INSTALL
         | setting::DISCOVER_SIMILAR
         | setting::ARTIST_PHOTOS
+        | setting::PLAYBACK_GAPLESS
         | setting::DISCOVER_RELATED => on_off(value),
+        setting::PLAYBACK_CROSSFADE if setting::CROSSFADES.contains(&value) => Ok(value.to_owned()),
+        setting::PLAYBACK_CROSSFADE => Err("Expected 0, 2, 4 or 8 seconds".to_owned()),
+        setting::PLAYBACK_REPLAYGAIN if setting::REPLAYGAINS.contains(&value) => {
+            Ok(value.to_owned())
+        }
+        setting::PLAYBACK_REPLAYGAIN => Err("Expected off, track or album".to_owned()),
         setting::UPDATE_INTERVAL_H if setting::UPDATE_INTERVALS.contains(&value) => {
             Ok(value.to_owned())
         }
@@ -99,7 +99,6 @@ pub fn validate(key: &str, value: &str, allow_local: bool) -> Result<String, Str
     }
 }
 
-/// The settings store. Cheap to share (`Arc`).
 #[derive(Debug)]
 pub struct Settings {
     path: PathBuf,
@@ -159,7 +158,6 @@ impl Settings {
         })
     }
 
-    /// The settings in force.
     pub fn values(&self) -> Values {
         self.tx.borrow().clone()
     }
@@ -178,7 +176,6 @@ impl Settings {
                 .is_some_and(|d| d == url)
     }
 
-    /// A receiver that fires on every change.
     pub fn subscribe(&self) -> watch::Receiver<Values> {
         self.tx.subscribe()
     }
@@ -252,7 +249,6 @@ mod tests {
             .unwrap();
         assert!(rx.has_changed().unwrap());
         assert_eq!(s.get(setting::ROOM_CUEMIX_URL), "http://192.0.2.9:8080");
-        // An invalid value is refused and changes nothing.
         assert!(s.set(setting::ROOM_CUEMIX_URL, "nonsense").is_err());
         assert_eq!(s.get(setting::ROOM_CUEMIX_URL), "http://192.0.2.9:8080");
         #[cfg(unix)]
@@ -264,10 +260,8 @@ mod tests {
                 .mode();
             assert_eq!(mode & 0o777, 0o600);
         }
-        // A new process sees it, even when the default changed meanwhile.
         let (again, _) = Settings::load(&d, Values::new()).unwrap();
         assert_eq!(again.get(setting::ROOM_CUEMIX_URL), "http://192.0.2.9:8080");
-        // Saving an empty address switches the room off, whatever the default says.
         s.set(setting::ROOM_CUEMIX_URL, "").unwrap();
         let (cleared, _) = Settings::load(&d, defaults).unwrap();
         assert_eq!(cleared.get(setting::ROOM_CUEMIX_URL), "");

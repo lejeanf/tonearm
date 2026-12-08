@@ -1,5 +1,3 @@
-//! One connection to MPD: connect, greeting, password, commands, command lists and `idle`.
-
 use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -22,7 +20,6 @@ pub const IDLE_PROBE: Duration = Duration::from_secs(30);
 pub enum MpdError {
     Io(std::io::Error),
     Timeout,
-    /// MPD closed the connection.
     Closed,
     Proto(ProtoError),
     /// MPD answered `ACK`: the command failed, the connection is fine.
@@ -34,7 +31,6 @@ pub enum MpdError {
 }
 
 impl MpdError {
-    /// The connection is still usable after this error.
     pub fn is_command_failure(&self) -> bool {
         matches!(self, Self::Ack(_))
     }
@@ -68,11 +64,9 @@ impl From<ProtoError> for MpdError {
     }
 }
 
-/// The largest binary chunk accepted from MPD (its `binarylimit` defaults to 8 KiB; clients may
-/// raise it to at most a few MiB).
+/// MPD's `binarylimit` defaults to 8 KiB; clients may raise it to at most a few MiB.
 pub const MAX_BINARY_CHUNK: usize = 4 * 1024 * 1024;
 
-/// One chunk of a binary reply (`albumart`, `readpicture`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BinaryChunk {
     /// Size of the whole file.
@@ -80,10 +74,8 @@ pub struct BinaryChunk {
     pub data: Vec<u8>,
 }
 
-/// Where MPD listens.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Endpoint {
-    /// The normal case: MPD's unix socket.
     Unix(PathBuf),
     /// `host:port`. A test and development option; the installer never enables MPD's TCP.
     Tcp(String),
@@ -117,7 +109,6 @@ impl fmt::Debug for Conn {
 }
 
 impl Conn {
-    /// Connect, check the greeting and send the password when there is one.
     pub async fn connect(endpoint: &Endpoint, password: Option<&Secret>) -> Result<Self, MpdError> {
         let (r, w): (Box<dyn AsyncRead + Send + Unpin>, Writer) = match endpoint {
             Endpoint::Tcp(addr) => {
@@ -170,7 +161,6 @@ impl Conn {
         self.version
     }
 
-    /// One line without its `\n`, at most [`MAX_LINE`] bytes, within `limit`.
     async fn read_line(&mut self, limit: Duration) -> Result<Vec<u8>, MpdError> {
         self.line.clear();
         let mut total = 0usize;
@@ -214,7 +204,6 @@ impl Conn {
         Ok(())
     }
 
-    /// Read until `OK` or `ACK`. `list_OK` lines are collected into `parts`.
     async fn read_reply(
         &mut self,
         limit: Duration,
@@ -232,7 +221,7 @@ impl Conn {
         }
     }
 
-    /// Send one command line (already quoted) and read its reply.
+    /// `command` must already be quoted.
     pub async fn command(&mut self, line: &str) -> Result<Response, MpdError> {
         debug_assert!(!line.contains('\n'));
         self.send(&format!("{line}\n")).await?;
@@ -245,8 +234,6 @@ impl Conn {
         }
     }
 
-    /// A command whose reply carries binary data (`albumart URI OFFSET`, `readpicture URI
-    /// OFFSET`): `size: N` (and other pairs), `binary: M`, M raw bytes, a newline and `OK`.
     /// `None` when MPD answers `OK` without data (`readpicture` of a file without a picture).
     pub async fn binary_command(&mut self, line: &str) -> Result<Option<BinaryChunk>, MpdError> {
         debug_assert!(!line.contains('\n'));
@@ -303,8 +290,7 @@ impl Conn {
         }
     }
 
-    /// Run several commands atomically (MPD handles a list without serving anyone else in
-    /// between): one reply per command, in order. The first failing command fails the list.
+    /// Atomic: MPD serves no one else during a list. The first failing command fails it.
     pub async fn command_list(&mut self, lines: &[&str]) -> Result<Vec<Response>, MpdError> {
         let mut text = String::from("command_list_ok_begin\n");
         for l in lines {
@@ -316,21 +302,18 @@ impl Conn {
         self.send(&text).await?;
         let mut parts = Vec::new();
         let last = self.read_reply(IO_TIMEOUT, &mut parts).await?;
-        // With `command_list_ok_begin` every command ends in `list_OK`; the final `OK` carries
-        // nothing.
+        // Each command ends in `list_OK`; the final `OK` carries nothing.
         if !last.pairs.is_empty() || parts.len() != lines.len() {
             return Err(ProtoError::Unexpected("command list reply does not match".into()).into());
         }
         Ok(parts)
     }
 
-    /// Wait for a change (`idle`). Returns the changed subsystems; an empty list means the
-    /// periodic probe found nothing. Errors mean the connection is lost.
+    /// An empty list means the periodic probe found nothing; errors mean the connection is lost.
     pub async fn idle(&mut self) -> Result<Vec<Subsystem>, MpdError> {
         self.send("idle\n").await?;
         let mut parts = Vec::new();
-        // Wait for the first byte without consuming anything: cancel-safe, so the probe can
-        // interrupt it.
+        // Cancel-safe (consumes nothing), so the probe timer can interrupt it.
         let ready = match timeout(IDLE_PROBE, self.reader.fill_buf()).await {
             Ok(Ok([])) => return Err(MpdError::Closed),
             Ok(Ok(_)) => true,
@@ -338,7 +321,7 @@ impl Conn {
             Err(_) => false,
         };
         if !ready {
-            // Quiet for a while: leave idle mode (and learn whether MPD is still there).
+            // Quiet for a while: `noidle` also shows whether MPD is still there.
             self.send("noidle\n").await?;
         }
         let r = self.read_reply(IO_TIMEOUT, &mut parts).await?;

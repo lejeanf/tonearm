@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use support::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tonearm::covers::album::folder_id;
+use tonearm::covers::custom::CustomSource;
 use tonearm::covers::sources::SourceUrls;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -109,6 +110,13 @@ async fn fake_sources() -> (SocketAddr, Arc<std::sync::Mutex<Vec<String>>>) {
                     ("200 OK", "image/png", reissue.to_vec(), String::new())
                 } else if path == "/pasted.jpg" {
                     ("200 OK", "image/jpeg", pasted.to_vec(), String::new())
+                } else if path.starts_with("/custom/search?q=Second") {
+                    json(json!({"hits": [
+                        {"who": "Someone Else", "what": "Second", "art": format!("http://img.example.net:{port}/thumb/pasted.jpg")},
+                        {"who": "Artist", "what": "Second", "art": "http://127.0.0.1/thumb/inside.jpg"},
+                        {"who": "Artist", "what": "Second", "art": "http://192.0.2.10/thumb/inside.jpg"},
+                        {"who": "Artist", "what": "Second", "art": format!("http://img.example.net:{port}/thumb/pasted.jpg")}
+                    ]}))
                 } else if path == "/fake.jpg" {
                     (
                         "200 OK",
@@ -148,9 +156,42 @@ impl Drop for Rig {
 
 static RIGS: AtomicUsize = AtomicUsize::new(0);
 
+/// The server's request timeout, and how long these tests wait for an answer. Fetching,
+/// pacing and re-encoding pictures in a debug build takes seconds on a busy runner, so the
+/// short default of the other tests does not fit.
+const PATIENCE: Duration = Duration::from_secs(20);
+
+async fn http_request_bytes(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<&[u8]>,
+) -> Result<HttpResp, Box<dyn std::error::Error>> {
+    http_request_within(PATIENCE, addr, method, path, headers, body).await
+}
+
+async fn http_request(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<&str>,
+) -> Result<HttpResp, Box<dyn std::error::Error>> {
+    http_request_bytes(addr, method, path, headers, body.map(str::as_bytes)).await
+}
+
 /// A server with a music root holding `Artist/Album` (no cover) and `Artist/Second`.
 async fn rig(
     admin: Option<tonearm::web::admin::AdminToken>,
+) -> Result<Rig, Box<dyn std::error::Error>> {
+    rig_with(admin, |_| Vec::new()).await
+}
+
+/// [`rig`] with the custom sources `custom` makes from the fake's port.
+async fn rig_with(
+    admin: Option<tonearm::web::admin::AdminToken>,
+    custom: impl FnOnce(u16) -> Vec<CustomSource>,
 ) -> Result<Rig, Box<dyn std::error::Error>> {
     let base = std::env::temp_dir().join(format!(
         "tonearm-covers-{}-{}",
@@ -175,13 +216,14 @@ async fn rig(
         discogs: format!("http://discogs.example.com:{port}"),
         lastfm: format!("http://lastfm.example.com:{port}"),
     };
-    let (r, s) = (root.clone(), state.clone());
+    let (r, s, custom) = (root.clone(), state.clone(), custom(port));
     let h = harness_tuned(admin, fixture_assets(), move |c| {
+        c.custom_cover_sources = custom;
         c.music_root = r;
         c.state_dir = Some(s);
         c.cover_urls = urls;
         c.covers_connect_to = Some(fake);
-        c.request_timeout = Duration::from_secs(20);
+        c.request_timeout = PATIENCE;
     })
     .await?;
     let album = folder_id(Path::new("Artist/Album"));
@@ -236,7 +278,8 @@ async fn search(r: &Rig, body: Value) -> Result<Value, Box<dyn std::error::Error
     let resp = post_json(r, &format!("/api/covers/album/{}/search", r.album), body).await?;
     assert_eq!(resp.status, 202, "{}", String::from_utf8_lossy(&resp.body));
     let n = serde_json::from_slice::<Value>(&resp.body)?["search"].clone();
-    for _ in 0..300 {
+    let started = std::time::Instant::now();
+    while started.elapsed() < PATIENCE * 3 {
         let s = get_json(r, &format!("/api/covers/album/{}/search", r.album)).await?;
         if s["search"] == n && s["running"] == false {
             return Ok(s);
@@ -341,6 +384,57 @@ async fn a_missing_cover_is_found_reviewed_saved_and_undone() -> TestResult {
     .await?;
     assert_eq!(undo.status, 204);
     assert_eq!(std::fs::read(cover_path(&r))?, written);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_source_the_admin_added_is_asked_when_the_others_find_nothing() -> TestResult {
+    let r = rig_with(None, |port| {
+        vec![
+            serde_json::from_value(json!({
+                "name": "Example Images",
+                "search": format!("http://images.example.net:{port}/custom/search?q={{album}}"),
+                "results": "/hits",
+                "image": "/art",
+                "artist": "/who",
+                "album": "/what",
+                "rewrite": {"from": "/thumb/", "to": "/"}
+            }))
+            .unwrap(),
+        ]
+    })
+    .await?;
+    let s = search(&r, json!({"album": "Second"})).await?;
+    let cands = s["candidates"].as_array().ok_or("no candidates")?;
+    assert_eq!(cands.len(), 1, "{s}");
+    assert_eq!(cands[0]["source"], "Example Images");
+    assert_eq!(cands[0]["label"], "Artist – Second");
+    assert_eq!(cands[0]["source_width"], 600);
+    let seen = r.seen.lock().unwrap().clone();
+    assert!(
+        seen.iter()
+            .any(|p| p.starts_with("images.example.net") && p.contains("/custom/search?q=Second")),
+        "{seen:?}"
+    );
+    // The address was rewritten before it was fetched.
+    assert!(
+        seen.iter()
+            .any(|p| p.ends_with("/pasted.jpg") && p.starts_with("img.example.net"))
+    );
+    assert!(!seen.iter().any(|p| p.contains("/thumb/")), "{seen:?}");
+    // A result pointing inside the network is refused by the guard, never fetched.
+    assert!(!seen.iter().any(|p| p.contains("inside")), "{seen:?}");
+
+    // It is asked last: when the built-in sources find a cover, never.
+    r.seen.lock().unwrap().clear();
+    search(&r, json!({})).await?;
+    assert!(
+        !r.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| p.contains("/custom/"))
+    );
     Ok(())
 }
 
@@ -832,6 +926,7 @@ async fn real_sources() -> TestResult {
             library: Arc::new(OneAlbum(album)),
             http: http.clone(),
             urls: SourceUrls::default(),
+            custom: Vec::new(),
             online: true,
             secrets: None,
             activity: None,

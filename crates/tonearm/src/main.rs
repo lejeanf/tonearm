@@ -1,5 +1,3 @@
-//! `tonearm` entry point: config, secrets, logging, the web server, clean shutdown.
-
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 use std::path::{Path, PathBuf};
@@ -18,7 +16,6 @@ use tracing_subscriber::EnvFilter;
 /// The secret that holds MPD's password (`secrets.json` or the systemd credential of that name).
 const MPD_PASSWORD_SECRET: &str = "mpd_password";
 
-/// Command line: the config path, and whether to print the admin pairing link and exit.
 struct Args {
     config: Option<PathBuf>,
     pair_link: bool,
@@ -88,8 +85,7 @@ fn parse_args() -> Result<Args> {
     })
 }
 
-/// Logging to stdout, which systemd sends to the journal: one line per event. `RUST_LOG` wins
-/// over `[log] level`. The journal adds its own timestamps, so none are printed under systemd.
+/// `RUST_LOG` wins over `[log] level`. No timestamps under systemd: the journal adds its own.
 fn init_logging(level: &str) -> Result<()> {
     let filter = match EnvFilter::try_from_default_env() {
         Ok(f) => f,
@@ -108,7 +104,6 @@ fn init_logging(level: &str) -> Result<()> {
     Ok(())
 }
 
-/// Resolves when SIGINT or SIGTERM arrives.
 async fn termination() {
     #[cfg(unix)]
     {
@@ -132,7 +127,6 @@ async fn termination() {
     }
 }
 
-/// The state directory, created (private) when missing.
 fn ensure_state_dir(dir: &Path) -> std::io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
@@ -149,7 +143,23 @@ fn load_secrets(config: &Config) -> Result<(Secrets, Vec<String>)> {
     Secrets::load(&config.storage.state_dir, credentials.as_deref())
 }
 
-/// `tonearm update-apply`: the root helper (see `tonearm::update::apply`).
+fn custom_cover_sources(config: &Path) -> Vec<tonearm::covers::custom::CustomSource> {
+    let Some(dir) = config
+        .parent()
+        .map(|d| d.join(tonearm::covers::custom::DIR))
+    else {
+        return Vec::new();
+    };
+    let (sources, warnings) = tonearm::covers::custom::load(&dir);
+    for w in warnings {
+        tracing::warn!("custom cover source ignored: {w}");
+    }
+    for s in &sources {
+        tracing::info!(name = %s.name.trim(), "custom cover source added");
+    }
+    sources
+}
+
 async fn update_apply(config: &Config) -> Result<()> {
     use tonearm::update::apply::{self, Helper};
     use tonearm::update::verify::{INSTALLED_KEY, TrustedKey};
@@ -189,8 +199,7 @@ async fn main() -> Result<()> {
     let config = loaded.config;
 
     if let Some((file, dry_run)) = &args.import {
-        // No server and no logging: the report goes to stdout. Safe while the service runs:
-        // the list is replaced atomically and the server re-reads it when it changes.
+        // Safe while the service runs: the list is replaced atomically and re-read on change.
         print!(
             "{}",
             tonearm::radio::cli::run_import(file, &config.storage.state_dir, *dry_run)?
@@ -241,8 +250,7 @@ async fn main() -> Result<()> {
     let admin_token: Option<AdminToken> = if config.web.admin_token {
         let (token, created) = admin::load_or_create(&mut secrets)?;
         if created {
-            // The token is a credential: it never goes to the journal. The operator prints the
-            // link on demand.
+            // The token is a credential: it never goes to the journal.
             tracing::warn!(
                 "admin token created: run `tonearm --pair-link` to print the pairing link, then open it once on each device that may use admin actions"
             );
@@ -260,8 +268,6 @@ async fn main() -> Result<()> {
         .with_context(|| format!("cannot bind HTTP on {}", config.web.bind))?;
     tracing::info!(http = %config.web.bind, "tonearm {} running", env!("CARGO_PKG_VERSION"));
 
-    // The player: MPD over its unix socket (TCP only when a developer asks for it), with the
-    // password from the secrets (a systemd credential or secrets.json) when there is one.
     let endpoint = match &config.mpd.tcp {
         Some(addr) => Endpoint::Tcp(addr.clone()),
         None => Endpoint::Unix(config.mpd.socket.clone()),
@@ -325,6 +331,7 @@ async fn main() -> Result<()> {
     web_cfg.secrets = Some(secrets);
     web_cfg.fetcher = Some(fetcher);
     web_cfg.mpd = Some(mpd);
+    web_cfg.custom_cover_sources = custom_cover_sources(&path);
     server::serve(listener, web_cfg, assets::embedded(), async {
         termination().await;
         tracing::info!("shutdown requested");

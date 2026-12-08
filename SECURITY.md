@@ -31,6 +31,9 @@ internet, and it has no user accounts. What it defends against:
 - a tag write or rename that leaves the music root or destroys music (paths are checked
   against the canonical root, links to elsewhere are refused, nothing is overwritten or deleted,
   and every batch is logged so it can be undone; the browser names albums, never paths);
+- losing music while clearing duplicates (only copies with the same audio can be moved, after
+  a confirmation, to a hidden folder in the music root, never the copy that is kept; only the
+  files listed there can be deleted for good, after another confirmation);
 - server-side request forgery through pasted radio or cover URLs and the cover sources
   (http(s) only, local addresses refused unless allowlisted, redirects checked at every hop);
 - leaking who you are to outside services (cover and logo lookups go out from the server
@@ -58,6 +61,7 @@ name `Tonearm/<version>` with the project's address. Your browser talks only to 
 | Checking for a new release | GitHub | A request for the list of releases; installing one downloads it | On, daily. **Settings > Advanced > Updates** |
 | Searching for album covers (when you ask, and a weekly retry of the Wanted list) | MusicBrainz, Cover Art Archive (Internet Archive) | Artist and album names, MusicBrainz ids | Only on request. `cover_sources = false` under `[library]` |
 | The same, with a key you added | fanart.tv, Discogs, Last.fm | Artist and album names or ids, your key | Off until you add a key |
+| The same, with a [source the admin added](docs/ARCHITECTURE.md#custom-cover-sources) | The hosts that source names | Artist and album names | Off until a file is in `cover-sources/` |
 | Looking for artist photos (in the background) | Your Lidarr; fanart.tv with a key | Artist names to your Lidarr; MusicBrainz artist ids to fanart.tv | On. **Settings > Advanced > Cover sources**, or `cover_sources = false` |
 | Looking up tags (**Tags & names**) | MusicBrainz | Artist, album and track-list details of the albums you look up | Only on request |
 | Searching in **Requests** (needs Lidarr) | Your Lidarr; MusicBrainz | What you type, MusicBrainz ids of the artists and labels shown | Only when you search |
