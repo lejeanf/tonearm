@@ -1,45 +1,35 @@
-//! Automations (M9): Shelly devices, and rules made of one trigger, optional conditions and
-//! ordered actions. The server runs them; the interface edits them and asks for dry runs.
-//! The plain-English sentences live here so the editor, the dry run and the Activity log say
-//! the same thing.
+//! The plain-English sentences live here so editor, dry run and Activity log say the same.
 
 use serde::{Deserialize, Serialize};
 
-/// Longest device or rule name.
 pub const MAX_NAME: usize = 60;
-/// Most devices, rules, conditions and actions the server keeps.
 pub const MAX_DEVICES: usize = 16;
 pub const MAX_RULES: usize = 32;
 pub const MAX_STEPS: usize = 16;
-/// Longest single `Wait` step, in seconds.
 pub const MAX_WAIT_S: u32 = 3600;
-/// Longest hold time of a power trigger, in seconds.
 pub const MAX_HOLD_S: u32 = 3600;
-/// Highest power threshold, in watts.
 pub const MAX_WATTS: u32 = 10_000;
-/// Power samples kept per device for the chart: 5 minutes at one every 2 s.
+/// 5 minutes at one every 2 s.
 pub const HISTORY_LEN: usize = 150;
 
-/// A Shelly Gen2+ device that reads power (Plug S, 1PM, 2PM, …), polled over HTTP RPC.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Device {
-    /// 0 asks the server to pick one (a new device).
+    /// 0 asks the server to pick one.
     pub id: u32,
     pub name: String,
-    /// `host` or `host:port` on the local network, without a scheme.
+    /// `host` or `host:port`, without a scheme.
     pub addr: String,
-    /// The switch channel to read (`Switch.GetStatus?id=`): 0, or 1 on a 2PM's second output.
+    /// `Switch.GetStatus?id=`: 0, or 1 on a 2PM's second output.
     #[serde(default)]
     pub channel: u8,
-    /// What the device reported when it was last tested, for display only.
     #[serde(default)]
     pub model: String,
-    /// A login password is saved for it (the password itself never leaves the server).
+    /// The password itself never leaves the server.
     #[serde(default)]
     pub has_password: bool,
 }
 
-/// A device password on its way to the server: never printed by `Debug`.
+/// Never printed by `Debug`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Password(pub String);
@@ -50,22 +40,17 @@ impl std::fmt::Debug for Password {
     }
 }
 
-/// Live state of one device.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Reading {
     pub id: u32,
     pub online: bool,
-    /// Whole watts, when online.
     #[serde(default)]
     pub watts: Option<u32>,
-    /// The relay state, when online.
     #[serde(default)]
     pub output: Option<bool>,
 }
 
-/// Live readings, sent every time one changes. `history` (oldest first, one entry per device in
-/// `readings` order, `None` where offline) is only filled in the first message of a connection;
-/// later messages leave it empty and the interface appends.
+/// `history` (oldest first, in `readings` order) is only filled in a connection's first message.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Readings {
     pub readings: Vec<Reading>,
@@ -100,7 +85,7 @@ impl Days {
         }
     }
 
-    /// `weekday`: 1 = Monday … 7 = Sunday.
+    /// 1 = Monday ... 7 = Sunday.
     pub fn includes(self, weekday: u8) -> bool {
         match self {
             Days::Every => true,
@@ -113,13 +98,11 @@ impl Days {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Trigger {
-    /// The device reads more than `watts` for `secs` seconds.
     PowerAbove {
         device: u32,
         watts: u32,
         secs: u32,
     },
-    /// The device reads less than `watts` for `secs` seconds.
     PowerBelow {
         device: u32,
         watts: u32,
@@ -131,7 +114,7 @@ pub enum Trigger {
     SwitchOff {
         device: u32,
     },
-    /// `time` is `HH:MM`, server local time.
+    /// `HH:MM`, server local time.
     At {
         time: String,
         days: Days,
@@ -143,8 +126,7 @@ pub enum Trigger {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Condition {
-    /// From `from` (included) to `to` (excluded), `HH:MM`; wraps past midnight when `to` is
-    /// earlier than `from`.
+    /// `from` included, `to` excluded; wraps past midnight when `to` is earlier.
     Between {
         from: String,
         to: String,
@@ -160,7 +142,6 @@ pub enum Condition {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Action {
-    /// Fades back to the level the monitors had when they were switched off.
     MonitorsOn,
     MonitorsOff,
     HeadphonesOn,
@@ -169,12 +150,10 @@ pub enum Action {
     MonitorVolume {
         db: i32,
     },
-    /// A stored playlist, by name; replaces the queue.
     PlayPlaylist {
         name: String,
         shuffle: bool,
     },
-    /// A radio favourite, by id.
     PlayRadio {
         station: u32,
     },
@@ -187,7 +166,7 @@ pub enum Action {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rule {
-    /// 0 asks the server to pick one (a new rule).
+    /// 0 asks the server to pick one.
     pub id: u32,
     pub name: String,
     pub enabled: bool,
@@ -198,14 +177,12 @@ pub struct Rule {
     pub actions: Vec<Action>,
 }
 
-/// What happened the last time a rule's trigger fired.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LastRun {
     pub rule: u32,
-    /// Unix time, milliseconds.
+    /// Unix milliseconds.
     pub ts_ms: u64,
     pub outcome: Outcome,
-    /// The reason of a skip or a failure, for the user.
     #[serde(default)]
     pub reason: Option<String>,
 }
@@ -218,25 +195,20 @@ pub enum Outcome {
     Failed,
 }
 
-/// Devices, rules and their last runs: sent after `Welcome` and after every change.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct AutomationState {
     pub devices: Vec<Device>,
     pub rules: Vec<Rule>,
     pub last_runs: Vec<LastRun>,
-    /// The server's time zone (IANA name, or `UTC`), which every `HH:MM` is read in.
+    /// IANA name or `UTC`; every `HH:MM` is read in it.
     pub time_zone: String,
 }
 
-/// The answer to a dry run: what would happen if the trigger fired now. Nothing is changed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DryRun {
-    /// The trigger and what it reads now, in words.
     pub trigger: String,
     pub checks: Vec<Check>,
-    /// The steps in order, in words.
     pub steps: Vec<String>,
-    /// Every condition passes.
     pub would_run: bool,
 }
 
@@ -244,12 +216,10 @@ pub struct DryRun {
 pub struct Check {
     pub text: String,
     pub pass: bool,
-    /// Why it fails, when it does.
     #[serde(default)]
     pub reason: Option<String>,
 }
 
-/// A device test: what the device answered.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tested {
     pub model: String,
@@ -257,7 +227,6 @@ pub struct Tested {
     pub output: bool,
 }
 
-/// An answer that carries more than an `Ack`: sent just before the `Ack` of command `id`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AutomationReply {
@@ -266,7 +235,6 @@ pub enum AutomationReply {
     Tested { id: u32, tested: Tested },
 }
 
-/// `HH:MM` → minutes after midnight.
 pub fn parse_hhmm(s: &str) -> Option<u16> {
     let (h, m) = s.split_once(':')?;
     if h.len() != 2 || m.len() != 2 {
@@ -277,7 +245,6 @@ pub fn parse_hhmm(s: &str) -> Option<u16> {
     (h < 24 && m < 60).then_some(h * 60 + m)
 }
 
-/// Checks a rule before it is saved or run. The error is for the user.
 pub fn validate_rule(r: &Rule, device_ids: &[u32]) -> Result<(), String> {
     let name = r.name.trim();
     if name.is_empty() || name.chars().count() > MAX_NAME || name.chars().any(char::is_control) {
@@ -351,7 +318,6 @@ pub fn validate_rule(r: &Rule, device_ids: &[u32]) -> Result<(), String> {
     Ok(())
 }
 
-/// 1350 → "1,350".
 pub fn fmt_w(w: u32) -> String {
     let s = w.to_string();
     let mut out = String::new();
@@ -364,15 +330,13 @@ pub fn fmt_w(w: u32) -> String {
     out
 }
 
-/// A threshold a bit under a measured peak, in steps of 50 W, so the rule fires reliably.
+/// A bit under the measured peak so the rule fires reliably.
 pub fn suggest_threshold(peak: u32) -> u32 {
     ((peak * 3 / 4) / 50 * 50).max(50)
 }
 
-/// The names a sentence needs.
 pub struct Names<'a> {
     pub devices: &'a [Device],
-    /// Radio favourites: (id, name).
     pub stations: &'a [(u32, String)],
 }
 
@@ -451,7 +415,6 @@ pub fn action_text(a: &Action, n: &Names) -> String {
     }
 }
 
-/// The plain-English sentence shown on cards and at the top of the editor.
 pub fn summary(r: &Rule, n: &Names) -> String {
     let mut s = format!("When {}", trigger_text(&r.trigger, n));
     for c in &r.conditions {
@@ -480,7 +443,6 @@ pub fn summary(r: &Rule, n: &Names) -> String {
     s
 }
 
-/// Starting points offered by "New automation": (title, description).
 pub const TEMPLATES: [(&str, &str); 4] = [
     (
         "Coffee → morning music",
@@ -497,7 +459,6 @@ pub const TEMPLATES: [(&str, &str); 4] = [
     ("Blank", "Start from nothing."),
 ];
 
-/// Template `i` (see [`TEMPLATES`]) as a new rule (id 0, disabled until saved and switched on).
 pub fn template(i: usize, device: u32, playlist: &str) -> Rule {
     let (name, trigger, conditions, actions) = match i {
         0 => (

@@ -1,21 +1,15 @@
-//! The Activity log: structured entries about what went wrong or changed (PLAN Appendix A).
-//!
-//! Kept in memory (the last [`MAX_ENTRIES`]), pushed to clients as they happen, and saved to
-//! the state directory so a restart does not lose them. Identical consecutive entries merge
-//! into one with a count, so a flapping connection does not fill the log.
+//! Activity log: kept in memory, pushed to clients, saved across restarts; repeats merge.
 
 use std::collections::VecDeque;
 use std::path::Path;
 
 use tonearm_proto::{ActivityEntry, Severity, Source};
 
-/// The log keeps this many entries.
 pub const MAX_ENTRIES: usize = 1000;
 pub const FILE_NAME: &str = "activity.json";
 /// A longer text is cut: messages can carry text that came from MPD or a file name.
 const MAX_TEXT: usize = 400;
 
-/// An entry before the log gives it an id and a time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewEntry {
     pub severity: Severity,
@@ -75,8 +69,7 @@ impl ActivityLog {
         }
     }
 
-    /// Record `new` at time `now_ms`. Returns the entry as clients should now show it: the
-    /// new one, or the merged one (same `id`, higher `count`).
+    /// Returns the new entry, or the merged one (same `id`, higher `count`).
     pub fn record(&mut self, new: NewEntry, now_ms: u64) -> ActivityEntry {
         self.dirty = true;
         if let Some(last) = self.entries.back_mut()
@@ -124,7 +117,6 @@ impl ActivityLog {
         self.entries.is_empty()
     }
 
-    /// The text to save when there is something new to save.
     pub fn take_dirty_json(&mut self) -> Option<String> {
         if !self.dirty {
             return None;
@@ -133,8 +125,7 @@ impl ActivityLog {
         serde_json::to_string(&self.entries).ok()
     }
 
-    /// Restore from the saved text. Anything unreadable starts an empty log (the file is a
-    /// convenience, never a reason not to start).
+    /// Anything unreadable gives an empty log: the file is never a reason not to start.
     pub fn from_json(text: &str) -> Self {
         let mut log = Self::new();
         if let Ok(entries) = serde_json::from_str::<Vec<ActivityEntry>>(text) {
@@ -186,7 +177,6 @@ mod tests {
         assert_eq!((a.id, a.count), (1, 1));
         assert_eq!((b.id, b.count, b.ts_ms), (1, 2, 200));
         assert_eq!(log.len(), 1);
-        // A different message, or something in between, starts a new entry.
         let c = log.record(warn("lost again"), 300);
         assert_eq!(c.id, 2);
         let d = log.record(
@@ -255,7 +245,6 @@ mod tests {
             assert_eq!(mode & 0o777, 0o600);
         }
         std::fs::remove_dir_all(&dir).unwrap();
-        // A missing directory is an empty log, not a failure.
         assert!(load(&dir).is_empty());
     }
 }

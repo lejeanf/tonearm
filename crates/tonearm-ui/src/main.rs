@@ -1,6 +1,3 @@
-//! Tonearm web interface: Leptos CSR, mounted over the static skeleton that
-//! `index.html` paints before any WASM has loaded.
-
 mod app;
 mod auto;
 mod http;
@@ -31,15 +28,14 @@ fn main() {
         return;
     };
 
-    // Clear and mount in the same task: the browser never paints the gap, and
-    // the app renders into the same fixed boxes as the skeleton (no layout shift).
+    // Clear and mount in the same task so the browser never paints the gap.
     perf::mark("ta:swap-start");
     root.set_inner_html("");
     mount_to(root, app::App).forget();
     perf::mark("ta:mounted");
     measure_swap();
 
-    // Interactive = mounted and handlers attached, i.e. after the first frame.
+    // Interactive means after the first frame.
     request_animation_frame(|| perf::mark("ta:interactive"));
 }
 

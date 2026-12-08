@@ -1,10 +1,4 @@
-//! Global keyboard shortcuts. Space (and the media play/pause key) toggles playback, like the
-//! bar's play/pause button, wherever focus is: a button that happens to have focus (a station
-//! row that was just tapped) is not pressed by it.
-//!
-//! Left alone: typing in a text field, a native select, a dialog or a switch/tab/slider (they
-//! use Space themselves), any key with Ctrl, Alt, Meta or Shift held, and IME composition.
-//! A held key toggles once: auto-repeats are swallowed, not acted on.
+//! Space toggles playback even when a button has focus; see `ours` for what is left alone.
 
 use leptos::ev;
 use leptos::prelude::window_event_listener;
@@ -14,16 +8,13 @@ use web_sys::{Element, KeyboardEvent};
 
 use crate::ws::Conn;
 
-/// Elements that use Space themselves (or are not part of the page: a dialog).
 const OWN_SPACE: &str = "input,textarea,select,dialog,[contenteditable]:not([contenteditable=false]),\
     [role=switch],[role=checkbox],[role=radio],[role=tab],[role=slider],[role=textbox],[role=combobox]";
 
-/// Which keys play or pause.
 pub fn is_toggle_key(key: &str, code: &str) -> bool {
     key == " " || key == "Spacebar" || code == "Space" || key == "MediaPlayPause"
 }
 
-/// Whether the event is one of ours: a toggle key, nothing held, not typing somewhere.
 fn ours(e: &KeyboardEvent) -> bool {
     if !is_toggle_key(&e.key(), &e.code())
         || e.ctrl_key()
@@ -41,20 +32,19 @@ fn ours(e: &KeyboardEvent) -> bool {
     !inside_own
 }
 
-/// Listen for the shortcuts for as long as the page lives.
 pub fn install(conn: Conn) {
-    // The handles are dropped on purpose: the listeners live as long as the page.
+    // Handles dropped on purpose: the listeners live as long as the page.
     let _ = window_event_listener(ev::keydown, move |e: KeyboardEvent| {
         if !ours(&e) {
             return;
         }
-        // Without this the focused button would be pressed and the page would scroll.
+        // Otherwise the focused button is pressed and the page scrolls.
         e.prevent_default();
         if !e.repeat() {
             conn.command(Command::Toggle, None);
         }
     });
-    // Firefox presses a focused button when Space is released, whatever keydown did.
+    // Firefox presses a focused button on Space release, whatever keydown did.
     let _ = window_event_listener(ev::keyup, move |e: KeyboardEvent| {
         if ours(&e) {
             e.prevent_default();

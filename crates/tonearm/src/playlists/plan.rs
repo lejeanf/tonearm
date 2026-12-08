@@ -16,7 +16,6 @@ pub fn new_name(raw: &str) -> Result<String, String> {
     clean_name(raw).map_err(str::to_owned)
 }
 
-/// An existing playlist's name, as MPD wants it.
 pub fn existing_name(raw: &str) -> Result<&str, String> {
     if existing_name_ok(raw) {
         Ok(raw)
@@ -148,7 +147,6 @@ pub fn play_lines(
     Ok(lines)
 }
 
-/// Append to the queue, or (`next`) put right after the current track, in order.
 pub fn queue_lines(tracks: &[PlaylistTrack], next: bool) -> Result<Vec<String>, String> {
     let uris: Vec<&str> = tracks
         .iter()

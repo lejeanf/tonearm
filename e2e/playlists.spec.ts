@@ -1,11 +1,4 @@
-/**
- * Playlists (M4) on a real server and the fake MPD's demo library. The two playlists copied
- * from the old myMPD server are listed and play; a new playlist is created, filled from an
- * album page (what is already there is skipped and said so), reordered, a track removed and
- * put back with Undo, played, renamed, queued and deleted with a second tap; the queue and the
- * player add to a playlist; a bad name is refused in words. No page shows the Preview pill.
- * Needs the Tonearm binary (TONEARM_BIN) and the fake MPD (TONEARM_FAKE_MPD).
- */
+// Needs TONEARM_BIN and TONEARM_FAKE_MPD.
 import { expect, test, type Page } from "@playwright/test";
 import { startServer } from "./start-server.mjs";
 
@@ -56,14 +49,12 @@ test("a playlist from creation to deletion", async ({ page }) => {
   await open(page, "#/music/playlists");
   await page.waitForFunction(() => performance.getEntriesByName("ta:library").length > 0);
 
-  // Create.
   await page.getByRole("button", { name: "New playlist" }).click();
   const create = page.getByRole("dialog", { name: "New playlist" });
   await create.getByLabel("Name").fill("E2E Mix");
   await create.getByRole("button", { name: "Create" }).click();
   await expect(page.getByRole("link", { name: /E2E Mix/ })).toContainText("Empty");
 
-  // Fill it from an album page; the same album and one of its tracks again add nothing.
   await open(page, "#/music/artists");
   await page.locator(".al a.row").first().click({ timeout: 30_000 });
   await page.locator("a.tile").first().click();
@@ -83,7 +74,6 @@ test("a playlist from creation to deletion", async ({ page }) => {
   await expect(toast(page)).toContainText("Already in the playlist");
   expect(await entries(page, "E2E Mix")).toEqual(album);
 
-  // The list shows five tracks; open it.
   await open(page, "#/music/playlists");
   const row = page.getByRole("link", { name: /E2E Mix/ });
   await expect(row).toContainText("5 tracks");
@@ -94,7 +84,6 @@ test("a playlist from creation to deletion", async ({ page }) => {
   await expect(rows).toHaveCount(5);
   await expect(rows.first()).toContainText("Opening");
 
-  // Reorder; remove, then put back with Undo.
   await page.getByRole("button", { name: "Move Opening down" }).click();
   await expect(rows.first()).toContainText("Harbour");
   await page.getByRole("button", { name: "Remove Closing from the playlist" }).click();
@@ -104,11 +93,9 @@ test("a playlist from creation to deletion", async ({ page }) => {
   await expect(rows.last()).toContainText("Closing");
   expect(await entries(page, "E2E Mix")).toEqual([album[1], album[0], ...album.slice(2)]);
 
-  // Play from the third entry.
   await rows.nth(2).locator(".row").click();
   await expect(page.locator("#np-title")).toHaveText("Paper Moon");
 
-  // Rename: the page follows the playlist. Then add it to the queue.
   await page.getByRole("button", { name: "Playlist options" }).click();
   const menu = page.getByRole("dialog", { name: "Playlist options" });
   await menu.getByLabel("Name").fill("E2E Drive");
@@ -119,7 +106,6 @@ test("a playlist from creation to deletion", async ({ page }) => {
   await menu.getByRole("button", { name: "Add to queue" }).click();
   await expect(toast(page)).toContainText("Added to queue");
 
-  // Delete takes a second tap.
   await page.getByRole("button", { name: "Playlist options" }).click();
   await menu.getByRole("button", { name: "Delete playlist" }).click();
   await expect(page.locator("#h-pl")).toHaveText("E2E Drive");

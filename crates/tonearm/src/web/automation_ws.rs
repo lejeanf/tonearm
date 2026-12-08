@@ -1,5 +1,4 @@
-//! Automation commands over the WebSocket. All of them are admin actions when the admin token
-//! is on (they reach devices on the network, store passwords and run things unattended).
+//! Every automation command is an admin action: LAN devices, stored passwords, unattended runs.
 
 use tonearm_proto::{Ack, AutomationReply, Command, ServerMsg};
 
@@ -18,7 +17,6 @@ pub(super) fn is_automation_command(cmd: &Command) -> bool {
     )
 }
 
-/// Runs one automation command; returns the messages to send (a reply, then the `Ack`).
 pub(super) async fn run(app: AppState, admin: bool, id: u32, cmd: Command) -> Vec<ServerMsg> {
     let ack = |error: Option<String>| {
         ServerMsg::Ack(Ack {
