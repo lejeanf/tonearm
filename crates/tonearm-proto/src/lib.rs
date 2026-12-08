@@ -314,6 +314,11 @@ pub enum Command {
         #[serde(default)]
         next: bool,
     },
+    /// Change what an artist's picture is: an album cover, or a photo looked for again.
+    LibraryArtistImage {
+        id: u32,
+        image: library::ArtistImage,
+    },
 }
 
 /// Settings keys the server knows (see `SetSetting`).
@@ -326,6 +331,9 @@ pub mod setting {
     pub const UPDATE_INTERVAL_H: &str = "update.interval_h";
     /// Install new stable releases by itself: `on` or `off` (default).
     pub const UPDATE_AUTO_INSTALL: &str = "update.auto_install";
+    /// Look for artist photos on the internet (Deezer, and fanart.tv with a key): `on`
+    /// (default) or `off` (album covers only).
+    pub const ARTIST_PHOTOS: &str = "library.artist_photos";
     /// The values [`UPDATE_INTERVAL_H`] accepts.
     pub const UPDATE_INTERVALS: [&str; 4] = ["6", "12", "24", "168"];
     /// Address of the Lidarr server (`http://host:8686`, optionally with a URL base), or empty.

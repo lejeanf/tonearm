@@ -273,18 +273,6 @@ async fn main() -> Result<()> {
         client: client.clone(),
         state_dir: Some(config.storage.state_dir.clone()),
     });
-    // The library reads MPD on connections of its own (the pool is shared, the reads are not).
-    let library = tonearm::library::spawn(tonearm::library::LibraryConfig {
-        client: client.clone(),
-        state_dir: Some(config.storage.state_dir.clone()),
-        music_root: Some(config.library.music_root.clone()),
-    });
-    let playlists = tonearm::playlists::spawn(tonearm::playlists::PlaylistsConfig {
-        client,
-        player: player.clone(),
-        library: Some(library.clone()),
-    });
-
     // Saved settings win over config.toml; the room address is the first of them.
     let defaults = settings::Values::from([(
         tonearm_proto::setting::ROOM_CUEMIX_URL.to_owned(),
@@ -294,6 +282,30 @@ async fn main() -> Result<()> {
     for w in warnings {
         tracing::warn!("{w}");
     }
+    let secrets = std::sync::Arc::new(std::sync::Mutex::new(secrets));
+    let fetcher = tonearm::net::Fetcher::new(None);
+    let photos = config.library.cover_sources.then(|| {
+        let key_store = secrets.clone();
+        let mut p = tonearm::library::PhotosConfig::new(
+            fetcher.clone(),
+            tonearm::covers::sources::SourceUrls::default(),
+            saved_settings.clone(),
+        );
+        p.fanart_key = std::sync::Arc::new(move || tonearm::covers::fanart_key(&key_store));
+        p
+    });
+    // The library reads MPD on connections of its own (the pool is shared, the reads are not).
+    let library = tonearm::library::spawn(tonearm::library::LibraryConfig {
+        client: client.clone(),
+        state_dir: Some(config.storage.state_dir.clone()),
+        music_root: Some(config.library.music_root.clone()),
+        photos,
+    });
+    let playlists = tonearm::playlists::spawn(tonearm::playlists::PlaylistsConfig {
+        client,
+        player: player.clone(),
+        library: Some(library.clone()),
+    });
     let updater = tonearm::update::Updater::start(
         tonearm::update::UpdaterConfig::new(
             Some(config.storage.state_dir.clone()),
@@ -309,9 +321,8 @@ async fn main() -> Result<()> {
     web_cfg.updater = Some(updater);
     web_cfg.library = Some(library);
     web_cfg.playlists = Some(playlists);
-    // The optional cover-source keys are saved from the interface into secrets.json.
-    web_cfg.secrets = Some(std::sync::Arc::new(std::sync::Mutex::new(secrets)));
-    web_cfg.fetcher = Some(tonearm::net::Fetcher::new(None));
+    web_cfg.secrets = Some(secrets);
+    web_cfg.fetcher = Some(fetcher);
     server::serve(listener, web_cfg, assets::embedded(), async {
         termination().await;
         tracing::info!("shutdown requested");

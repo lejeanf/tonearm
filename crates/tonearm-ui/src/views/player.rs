@@ -3,10 +3,12 @@
 //! from the server corrects it.
 
 use leptos::prelude::*;
+use tonearm_proto::library::{THUMB_LARGE, THUMB_SMALL};
 use tonearm_proto::playlist::AddSource;
 use tonearm_proto::{Command, Track};
 use wasm_bindgen::JsCast;
 
+use crate::library::track_cover;
 use crate::live::{Live, fmt_audio, fmt_ms, fmt_total, live as live_ctx, next_repeat, repeat_mode};
 use crate::preview::CoverState;
 use crate::route::Route;
@@ -157,10 +159,12 @@ pub fn Player(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
                     let secs = dur.map_or(0, |d| d / 1000);
                     let fmt = live.player.with(|p| p.audio.as_deref().and_then(fmt_audio));
                     let shown = station::shown_now(conn).unwrap_or_else(|| station::describe(&t, None));
-                    // A station's tile is named after the station; an album's after the album.
                     let tile = if shown.logo.is_some() { shown.title.clone() } else { t.album.clone() };
+                    let album = track_cover(&t, THUMB_LARGE).filter(|_| shown.logo.is_none());
+                    let fill = album.is_some();
+                    let pic = shown.logo.clone().or(album).unwrap_or_default();
                     view! {
-                        <div class="p-cv"><CoverArt title=tile state=CoverState::Ok logo=shown.logo.clone().unwrap_or_default()/></div>
+                        <div class="p-cv"><CoverArt title=tile state=CoverState::Ok logo=pic fill/></div>
                         <h2 class="p-title">{shown.title.clone()}</h2>
                         <p class="p-sub">{shown.sub.clone()}</p>
                         {fmt.map(|f| view! { <p class="p-sub muted">{f}</p> })}
@@ -299,12 +303,15 @@ pub fn Queue() -> impl IntoView {
                 .map(|t| {
                     let shown = station::shown_now(conn).unwrap_or_else(|| station::describe(&t, None));
                     let tile = if shown.logo.is_some() { shown.title.clone() } else { t.album.clone() };
+                    let album = track_cover(&t, THUMB_SMALL).filter(|_| shown.logo.is_none());
+                    let fill = album.is_some();
+                    let pic = shown.logo.clone().or(album).unwrap_or_default();
                     view! {
                         <h2 class="gh">"Now playing"</h2>
                         <ul class="list">
                             <li>
                                 <div class="row">
-                                    <CoverArt title=tile state=CoverState::Ok small=true logo=shown.logo.clone().unwrap_or_default()/>
+                                    <CoverArt title=tile state=CoverState::Ok small=true logo=pic fill/>
                                     <span class="rt">{shown.title.clone()}<small>{shown.sub.clone()}</small></span>
                                     <span class="val">{t.duration_ms.map(fmt_ms).unwrap_or_default()}</span>
                                 </div>

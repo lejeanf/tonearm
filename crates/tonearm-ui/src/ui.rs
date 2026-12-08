@@ -282,13 +282,19 @@ pub fn Logo(src: String, loaded: RwSignal<bool>) -> impl IntoView {
     }
 }
 
-/// Initials on a colour derived from the name.
+/// Initials on a colour derived from the name, with the artist's picture over them once it
+/// has loaded (`src` empty: initials only).
 #[component]
-pub fn Avatar(#[prop(into)] name: String, #[prop(optional)] big: bool) -> impl IntoView {
+pub fn Avatar(
+    #[prop(into)] name: String,
+    #[prop(optional)] big: bool,
+    #[prop(optional, into)] src: String,
+) -> impl IntoView {
     let bg = format!("hsl({} 35% 28%)", preview::hue(&name));
+    let loaded = RwSignal::new(false);
     view! {
         <span class=if big { "av big" } else { "av" } style:background=bg aria-hidden="true">
-            {preview::initials(&name)}
+            {preview::initials(&name)} {(!src.is_empty()).then(|| view! { <Logo src loaded/> })}
         </span>
     }
 }

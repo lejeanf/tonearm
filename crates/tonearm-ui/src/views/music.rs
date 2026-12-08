@@ -5,12 +5,13 @@
 use std::time::Duration;
 
 use leptos::prelude::*;
-use tonearm_proto::Command;
 use tonearm_proto::covers::CoverAlbum;
 use tonearm_proto::library::{
-    CoverFlag, IndexAlbum, IndexArtist, LibItem, LibTrack, THUMB_LARGE, THUMB_SMALL, TrackHit,
+    ArtistImage, CoverFlag, IndexAlbum, IndexArtist, LibItem, LibTrack, THUMB_LARGE, THUMB_SMALL,
+    TrackHit,
 };
 use tonearm_proto::playlist::AddSource;
+use tonearm_proto::{Command, setting};
 use wasm_bindgen::JsCast;
 use web_sys::{HtmlElement, PointerEvent};
 
@@ -254,7 +255,7 @@ fn SearchResults() -> impl IntoView {
                         view! {
                             <section aria-labelledby="h-sa">
                                 <h2 class="gh" id="h-sa">"Artists"</h2>
-                                <ul class="list">{artists.iter().map(artist_row).collect_view()}</ul>
+                                <ul class="list">{artists.iter().map(|a| artist_row(&c, a)).collect_view()}</ul>
                             </section>
                         }
                     })}
@@ -336,12 +337,12 @@ fn track_hit_row(
     }
 }
 
-fn artist_row(a: &IndexArtist) -> impl IntoView + use<> {
+fn artist_row(c: &Catalog, a: &IndexArtist) -> impl IntoView + use<> {
     let n = a.albums.len();
     view! {
         <li>
             <a class="row" id=format!("ar-{}", a.id) href=Route::Artist(a.id).href()>
-                <Avatar name=a.name.clone()/>
+                <Avatar name=a.name.clone() src=c.artist_pic(a, THUMB_SMALL)/>
                 <span class="rt">
                     {a.name.clone()}
                     <small>{n} {if n == 1 { " album" } else { " albums" }}</small>
@@ -425,7 +426,7 @@ fn Artists() -> impl IntoView {
                 <div class="al">
                     <ul class="list grow">
                         {move || {
-                            c.idx.artists.iter().take(shown.get()).map(artist_row).collect_view()
+                            c.idx.artists.iter().take(shown.get()).map(|a| artist_row(&c, a)).collect_view()
                         }}
                     </ul>
                     <div
@@ -476,9 +477,13 @@ pub fn ArtistPage(id: u32) -> impl IntoView {
         let albums = c.albums_of(id);
         let tracks: u32 = albums.iter().map(|a| u32::from(a.tracks)).sum();
         let n = albums.len();
+        let has_photo = !artist.photo.is_empty();
+        let photos_on = conn
+            .settings
+            .with(|s| s.get(setting::ARTIST_PHOTOS).is_none_or(|v| v != "off"));
         view! {
             <section class="head" aria-labelledby="h-art">
-                <Avatar name=artist.name.clone() big=true/>
+                <Avatar name=artist.name.clone() big=true src=c.artist_pic(artist, THUMB_LARGE)/>
                 <div class="htxt">
                     <h2 id="h-art">{artist.name.clone()}</h2>
                     <p class="muted">
@@ -507,6 +512,27 @@ pub fn ArtistPage(id: u32) -> impl IntoView {
                             })
                         })}
                     </div>
+                    {if has_photo {
+                        Some((ArtistImage::Album, "Use album cover instead", "Using an album cover"))
+                    } else if photos_on {
+                        Some((ArtistImage::Photo, "Find photo again", "Looking for a photo"))
+                    } else {
+                        None
+                    }
+                        .map(|(image, label, done)| {
+                            view! {
+                                <button
+                                    class="link-row alt"
+                                    type="button"
+                                    on:click=move |_| {
+                                        let image = image.clone();
+                                        run(conn, st, Command::LibraryArtistImage { id, image }, done)
+                                    }
+                                >
+                                    {label}
+                                </button>
+                            }
+                        })}
                 </div>
             </section>
             <h2 class="gh">"Albums"</h2>

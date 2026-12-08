@@ -42,7 +42,7 @@ and leaves MPD running.
 | `--cuemix URL` | Room address, for example `http://192.0.2.20:8080`. Remembered for the instance. |
 | `--httpd` | MPD plays to an HTTP stream (FLAC) at port + 1000 instead of the silent output, so you can listen. |
 | `--host ADDR` | Bind address, default `127.0.0.1`. |
-| `--online-covers` | With `--music`: let the cover finder ask the online sources (off by default). |
+| `--online-covers` | With `--music`: let the cover finder and the artist photos ask the online sources (off by default). |
 
 Instance data lives in `${XDG_STATE_HOME:-~/.local/state}/tonearm-dev/<name>/`: `mpd.conf`,
 the MPD database, `state/` (the server's state dir), `tonearm.log`, `mpd.log`, pid files and
@@ -63,8 +63,9 @@ non-Latin and accented names. Delete `music/.generated` to regenerate.
 scripts/dev-instance.sh up --music /path/to/music
 ```
 
-MPD indexes that folder, which it only reads. The instance turns the online cover lookups off;
-`--online-covers` turns them on, to test the cover finder against the real sources. Tonearm
+MPD indexes that folder, which it only reads. The instance turns the online cover lookups and
+artist photos off (`[library] cover_sources`); `--online-covers` turns them on, to test them
+against the real sources. Tonearm
 can still write `cover.jpg` into an album folder when you upload or pick a cover in the
 interface, so use a copy of the library when you test that. A large library takes MPD a
 while to index; the server answers before it is done.

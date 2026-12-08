@@ -122,8 +122,9 @@ pub struct WebConfig {
     pub musicbrainz_mirror: String,
     #[doc(hidden)]
     pub covers_connect_to: Option<SocketAddr>,
-    /// The outbound fetcher shared by the cover finder and Discover's MusicBrainz lookups, so
-    /// its pacing (one request a second per host) holds across both. Unset: one made here.
+    /// The outbound fetcher shared by the cover finder, the artist photo pass and Discover's
+    /// MusicBrainz lookups, so its pacing (one request a second per host) holds across all
+    /// three. Unset: one made here.
     pub fetcher: Option<Arc<crate::net::Fetcher>>,
     /// Tests only: how often Lidarr is polled while a download is in flight.
     #[doc(hidden)]
@@ -333,6 +334,9 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         },
         musicbrainz_mirror: !cfg.musicbrainz_mirror.is_empty(),
     });
+    if let Some(library) = &cfg.library {
+        library.use_artist_images(std::sync::Arc::new(lidarr.clone()));
+    }
     let state = AppState {
         room,
         automations,
@@ -376,6 +380,14 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         .route(
             "/api/cover/{album}/{size}/{v}",
             get(super::library_api::cover),
+        )
+        .route(
+            "/api/artist/{id}/{size}/{v}",
+            get(super::library_api::artist_photo),
+        )
+        .route(
+            "/api/artists/pictures",
+            get(super::library_api::artist_pictures),
         )
         .merge(super::covers_api::routes())
         .merge(super::lidarr_api::routes())

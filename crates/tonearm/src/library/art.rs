@@ -190,6 +190,7 @@ fn parse_version(v: &str) -> Option<[u8; VERSION_BYTES]> {
 }
 
 /// A decoded picture: its size and the two JPEG thumbnails.
+#[derive(Clone)]
 pub struct Thumbs {
     pub width: u32,
     pub height: u32,
@@ -207,6 +208,11 @@ pub fn make_thumbs(bytes: &[u8]) -> Result<Thumbs, String> {
     limits.max_alloc = Some(MAX_DECODE_ALLOC);
     reader.limits(limits);
     let img = reader.decode().map_err(|e| e.to_string())?;
+    thumbs_of(&img)
+}
+
+/// The square, centre-cropped thumbnails of a decoded picture.
+pub fn thumbs_of(img: &image::DynamicImage) -> Result<Thumbs, String> {
     let (width, height) = (img.width(), img.height());
     let mut jpegs = Vec::new();
     for size in SIZES {
@@ -248,6 +254,11 @@ impl Store {
         }
     }
 
+    /// The folder of the thumbnails (and of the lists kept next to them).
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     /// A thumbnail's file. The name is built only from the decoded version bytes and one of
     /// the known sizes, never from text that came in: nothing else can name a file here.
     fn path(&self, v: &str, size: u32) -> Option<PathBuf> {
@@ -272,6 +283,15 @@ impl Store {
             super::write_atomic(&path, bytes)?;
         }
         Ok(())
+    }
+
+    /// Deletes both thumbnails of `v` (already gone is fine).
+    pub fn remove(&self, v: &str) {
+        for size in SIZES {
+            if let Some(p) = self.path(v, size) {
+                let _ = std::fs::remove_file(p);
+            }
+        }
     }
 
     /// A thumbnail's bytes; `None` unless `v` is a version this module made and `size` a

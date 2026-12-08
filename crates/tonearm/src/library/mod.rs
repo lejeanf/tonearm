@@ -19,13 +19,15 @@
 
 pub mod art;
 pub mod model;
+pub mod photos;
 pub mod play;
 pub mod scan;
 pub mod snapshot;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -34,10 +36,14 @@ use flate2::write::GzEncoder;
 use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
-use tonearm_proto::library::{CoverCounts, CoverFlag, LibraryStatus};
+use tonearm_proto::library::{
+    ArtistImage, ArtistPicture, ArtistPictures, CoverCounts, CoverFlag, LibraryStatus, PhotoChoice,
+    PictureState,
+};
 
 pub use self::art::CoverInfo;
 pub use self::model::Index;
+pub use self::photos::{PhotoInfo, PhotosConfig};
 use crate::mpd::protocol::Subsystem;
 use crate::mpd::{Client, IdleEvent, MpdError, spawn_idle};
 
@@ -45,6 +51,9 @@ use crate::mpd::{Client, IdleEvent, MpdError, spawn_idle};
 const COVER_PUBLISH_EVERY: Duration = Duration::from_secs(3);
 /// Reads that met a database change halfway are retried this many times.
 const READ_ATTEMPTS: usize = 3;
+/// Artist photos found by a running pass are applied (and the browser copy remade) this often,
+/// so the index is not fetched again by every device for each single photo.
+const PHOTO_PUBLISH_EVERY: Duration = Duration::from_secs(60);
 
 /// What the library needs to start.
 pub struct LibraryConfig {
@@ -55,6 +64,8 @@ pub struct LibraryConfig {
     /// The music folder as the server sees it (for folder images); `None` or a folder that
     /// does not exist leaves covers to MPD.
     pub music_root: Option<PathBuf>,
+    /// Artist photos from the internet; `None` leaves artists with their album covers.
+    pub photos: Option<PhotosConfig>,
 }
 
 /// The browser copy of the index: gzipped JSON and its hash.
@@ -66,11 +77,17 @@ pub struct BrowserCopy {
     pub json_len: usize,
 }
 
+/// The thumbnail versions an artist's record holds: its photo and its namesakes' choices.
+fn photo_versions(info: &PhotoInfo) -> impl Iterator<Item = &str> {
+    std::iter::once(info.v.as_str()).chain(info.choices.iter().map(|c| c.v.as_str()))
+}
+
 /// The index, the covers and the browser copy, always replaced together.
 #[derive(Clone, Default)]
 struct Published {
     index: Arc<Index>,
     covers: Arc<HashMap<u32, CoverInfo>>,
+    photos: Arc<HashMap<u32, PhotoInfo>>,
     browser: Arc<BrowserCopy>,
 }
 
@@ -78,11 +95,16 @@ struct Shared {
     published: RwLock<Published>,
     status: watch::Sender<LibraryStatus>,
     store: Option<art::Store>,
+    /// Photos are configured and switched on: they are in the browser copy and served.
+    photos_on: AtomicBool,
+    /// Where Lidarr's artist pictures plug in (once Lidarr is started).
+    lidarr_images: Option<Arc<std::sync::OnceLock<Arc<dyn photos::ArtistImages>>>>,
 }
 
 enum Req {
     Rescan(oneshot::Sender<Result<(), String>>),
     Recheck(u32),
+    ArtistImage(u32, ArtistImage, oneshot::Sender<Result<(), String>>),
 }
 
 /// A cheap handle to the library, shared by the web server and the WebSocket sessions.
@@ -129,11 +151,21 @@ pub(crate) fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
 }
 
 /// Serialise the browser copy, hash it and gzip it.
-fn make_browser_copy(index: &Index, covers: &HashMap<u32, CoverInfo>) -> BrowserCopy {
-    let mut copy = index.browser_copy(|id| match covers.get(&id) {
-        Some(c) => (c.flag, c.v.clone()),
-        None => (CoverFlag::Unchecked, String::new()),
-    });
+fn make_browser_copy(
+    index: &Index,
+    covers: &HashMap<u32, CoverInfo>,
+    photos: Option<&HashMap<u32, PhotoInfo>>,
+) -> BrowserCopy {
+    let mut copy = index.browser_copy(
+        |id| match covers.get(&id) {
+            Some(c) => (c.flag, c.v.clone()),
+            None => (CoverFlag::Unchecked, String::new()),
+        },
+        |id| match photos.and_then(|p| p.get(&id)) {
+            Some(p) if !p.album => p.v.clone(),
+            _ => String::new(),
+        },
+    );
     let body = serde_json::to_vec(&(&copy.artists, &copy.albums)).unwrap_or_default();
     let digest = Sha256::digest(&body);
     let hash: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
@@ -168,13 +200,24 @@ fn cover_counts(index: &Index, covers: &HashMap<u32, CoverInfo>) -> CoverCounts 
 pub fn spawn(cfg: LibraryConfig) -> Handle {
     let (status, _) = watch::channel(LibraryStatus::default());
     let store = cfg.state_dir.as_deref().map(art::Store::new);
+    let photos_on = cfg
+        .photos
+        .as_ref()
+        .is_some_and(|p| p.enabled() && store.is_some());
     let shared = Arc::new(Shared {
         published: RwLock::new(Published::default()),
         status,
         store,
+        photos_on: AtomicBool::new(photos_on),
+        lidarr_images: cfg.photos.as_ref().map(|p| p.lidarr.clone()),
     });
     let (tx, rx) = mpsc::channel(16);
     let actor = Actor {
+        settings_rx: cfg.photos.as_ref().map(|p| p.settings.subscribe()),
+        photos: cfg.photos,
+        photo_job: None,
+        photo_pending: HashMap::new(),
+        photo_priority: None,
         shared: shared.clone(),
         client: cfg.client,
         state_dir: cfg.state_dir,
@@ -238,6 +281,79 @@ impl Handle {
         store.read(v, size)
     }
 
+    /// An artist's photo thumbnail: the current photo version `v` at one of [`art::SIZES`].
+    /// Nothing while artist photos are switched off.
+    pub fn artist_thumb(&self, artist: u32, size: u32, v: &str) -> Option<Vec<u8>> {
+        if !self.shared.photos_on.load(Ordering::Relaxed) {
+            return None;
+        }
+        let store = self.shared.store.as_ref()?;
+        let p = self.published();
+        let info = p.photos.get(&artist)?;
+        let current = !info.album && info.v == v;
+        if !current && !info.choices.iter().any(|c| c.v == v) {
+            return None;
+        }
+        store.read(v, size)
+    }
+
+    /// The artists without a photo: those with namesakes to choose from first, then those
+    /// showing an album cover.
+    pub fn artist_pictures(&self) -> ArtistPictures {
+        let p = self.published();
+        let mut out = ArtistPictures {
+            on: self.shared.photos_on.load(Ordering::Relaxed),
+            ..ArtistPictures::default()
+        };
+        for a in &p.index.artists {
+            if !photos::lookup_worthy(&a.name) {
+                continue;
+            }
+            let Some(info) = p.photos.get(&a.id) else {
+                out.pending += 1;
+                continue;
+            };
+            let state = if info.album {
+                PictureState::Album
+            } else if !info.v.is_empty() {
+                out.with_photo += 1;
+                continue;
+            } else if info.choices.is_empty() {
+                PictureState::NotFound
+            } else {
+                PictureState::Choose
+            };
+            out.artists.push(ArtistPicture {
+                id: a.id,
+                name: a.name.clone(),
+                state,
+                choices: info
+                    .choices
+                    .iter()
+                    .map(|c| PhotoChoice {
+                        v: c.v.clone(),
+                        source: c.source.clone(),
+                        label: c.label.clone(),
+                    })
+                    .collect(),
+            });
+        }
+        out.artists
+            .sort_by_key(|a| (a.state != PictureState::Choose, a.state));
+        out
+    }
+
+    /// Use an album cover for an artist from now on, or look for a photo again.
+    pub async fn artist_image(&self, id: u32, image: ArtistImage) -> Result<(), String> {
+        let (tx, rx) = oneshot::channel();
+        self.tx
+            .send(Req::ArtistImage(id, image, tx))
+            .await
+            .map_err(|_| "The library is not running".to_owned())?;
+        rx.await
+            .map_err(|_| "The library is not running".to_owned())?
+    }
+
     /// Ask MPD to rescan the music folder; the index follows when MPD reports a change.
     /// Albums without a cover (or with a small one) are looked at again afterwards.
     pub async fn rescan(&self) -> Result<(), String> {
@@ -248,6 +364,13 @@ impl Handle {
             .map_err(|_| "The library is not running".to_owned())?;
         rx.await
             .map_err(|_| "The library is not running".to_owned())?
+    }
+
+    /// Lidarr's artist pictures, for the photo passes from now on.
+    pub fn use_artist_images(&self, images: Arc<dyn photos::ArtistImages>) {
+        if let Some(slot) = &self.shared.lidarr_images {
+            let _ = slot.set(images);
+        }
     }
 
     /// Look at one album's cover again (after a `cover.jpg` was written for it).
@@ -278,6 +401,31 @@ struct Actor {
     error: Option<String>,
     /// The `db_update` of the last successful read (or of the snapshot).
     db_update_seen: Option<u64>,
+    photos: Option<PhotosConfig>,
+    settings_rx: Option<watch::Receiver<crate::settings::Values>>,
+    photo_job: Option<(JoinHandle<()>, mpsc::Receiver<photos::PhotoMsg>)>,
+    /// Found by the running pass, not yet in the browser copy.
+    photo_pending: HashMap<u32, PhotoInfo>,
+    /// An artist the user asked for: its result is applied at once.
+    photo_priority: Option<u32>,
+}
+
+async fn next_photo(
+    j: &mut Option<(JoinHandle<()>, mpsc::Receiver<photos::PhotoMsg>)>,
+) -> photos::PhotoMsg {
+    match j {
+        Some((_, rx)) => rx.recv().await.unwrap_or(photos::PhotoMsg::Done),
+        None => std::future::pending().await,
+    }
+}
+
+async fn settings_changed(rx: &mut Option<watch::Receiver<crate::settings::Values>>) {
+    if let Some(r) = rx
+        && r.changed().await.is_ok()
+    {
+        return;
+    }
+    std::future::pending::<()>().await;
 }
 
 async fn next_build(b: &mut Option<JoinHandle<Result<Index, String>>>) -> Result<Index, String> {
@@ -330,6 +478,16 @@ async fn build(client: Client) -> Result<Index, String> {
 
 impl Actor {
     async fn run(mut self, mut rx: mpsc::Receiver<Req>) {
+        if let Some(store) = self.shared.store.clone() {
+            let photos = tokio::task::spawn_blocking(move || photos::load(&store))
+                .await
+                .unwrap_or_default();
+            self.shared
+                .published
+                .write()
+                .unwrap_or_else(|p| p.into_inner())
+                .photos = Arc::new(photos);
+        }
         if let Some(dir) = self.state_dir.clone() {
             match tokio::task::spawn_blocking(move || snapshot::load(&dir)).await {
                 Ok(Ok(index)) => {
@@ -349,6 +507,7 @@ impl Actor {
         }
         let mut idle = spawn_idle(self.client.clone());
         let mut cover_tick = tokio::time::interval(COVER_PUBLISH_EVERY);
+        let mut photo_tick = tokio::time::interval(PHOTO_PUBLISH_EVERY);
         let mut pending: HashMap<u32, CoverInfo> = HashMap::new();
         loop {
             tokio::select! {
@@ -378,6 +537,21 @@ impl Actor {
                         self.apply_covers(&mut pending, false);
                     }
                 }
+                msg = next_photo(&mut self.photo_job) => match msg {
+                    photos::PhotoMsg::Found(id, info) => {
+                        self.photo_pending.insert(id, info);
+                        if self.photo_priority == Some(id) {
+                            self.photo_priority = None;
+                            self.apply_photos();
+                        }
+                    }
+                    photos::PhotoMsg::Done => {
+                        self.photo_job = None;
+                        self.apply_photos();
+                    }
+                },
+                _ = photo_tick.tick() => self.apply_photos(),
+                () = settings_changed(&mut self.settings_rx) => self.on_photo_setting(),
             }
         }
     }
@@ -392,7 +566,17 @@ impl Actor {
 
     /// Replace what is served and tell the clients.
     fn publish(&self, index: Arc<Index>, covers: Arc<HashMap<u32, CoverInfo>>) {
-        let browser = Arc::new(make_browser_copy(&index, &covers));
+        self.publish_all(index, covers, self.published().photos);
+    }
+
+    fn publish_all(
+        &self,
+        index: Arc<Index>,
+        covers: Arc<HashMap<u32, CoverInfo>>,
+        photos: Arc<HashMap<u32, PhotoInfo>>,
+    ) {
+        let on = self.shared.photos_on.load(Ordering::Relaxed);
+        let browser = Arc::new(make_browser_copy(&index, &covers, on.then_some(&*photos)));
         *self
             .shared
             .published
@@ -400,6 +584,7 @@ impl Actor {
             .unwrap_or_else(|p| p.into_inner()) = Published {
             index,
             covers,
+            photos,
             browser,
         };
         self.send_status();
@@ -457,7 +642,16 @@ impl Actor {
                     .collect();
                 pending.clear();
                 let index = Arc::new(index);
-                self.publish(index.clone(), Arc::new(covers));
+                let photos: HashMap<u32, PhotoInfo> = self
+                    .published()
+                    .photos
+                    .iter()
+                    .filter(|(id, _)| index.artist(**id).is_some())
+                    .map(|(id, p)| (*id, p.clone()))
+                    .collect();
+                self.photo_pending
+                    .retain(|id, _| index.artist(*id).is_some());
+                self.publish_all(index.clone(), Arc::new(covers), Arc::new(photos));
                 if let Some(dir) = self.state_dir.clone() {
                     tokio::task::spawn_blocking(move || {
                         if let Err(e) = snapshot::save(&dir, &index) {
@@ -466,6 +660,7 @@ impl Actor {
                     });
                 }
                 self.start_covers();
+                self.start_photos(None);
             }
             Err(why) => {
                 tracing::warn!(%why, "cannot read the library");
@@ -502,6 +697,7 @@ impl Actor {
                         // The snapshot is current: no need to read MPD again.
                         self.send_status();
                         self.start_covers();
+                        self.start_photos(None);
                     }
                     _ => self.start_build(),
                 }
@@ -565,7 +761,211 @@ impl Actor {
                 }
                 self.start_covers();
             }
+            Req::ArtistImage(id, image, reply) => {
+                let _ = reply.send(self.set_artist_image(id, image));
+            }
         }
+    }
+
+    /// The artist photo setting changed (or another setting did): follow it.
+    fn on_photo_setting(&mut self) {
+        let want = self
+            .photos
+            .as_ref()
+            .is_some_and(|p| p.enabled() && self.shared.store.is_some());
+        if self.shared.photos_on.swap(want, Ordering::Relaxed) == want {
+            return;
+        }
+        if want {
+            self.start_photos(None);
+        } else if let Some((h, _)) = self.photo_job.take() {
+            h.abort();
+        }
+        let p = self.published();
+        self.publish_all(p.index, p.covers, p.photos);
+    }
+
+    /// Users' choice for one artist: an album cover for good, or a fresh look for a photo.
+    fn set_artist_image(&mut self, id: u32, image: ArtistImage) -> Result<(), String> {
+        let p = self.published();
+        let Some(artist) = p.index.artist(id) else {
+            return Err("That artist is not in the library".to_owned());
+        };
+        if self.shared.store.is_none() {
+            return Err("Artist pictures are not available".to_owned());
+        }
+        let mut photos = (*p.photos).clone();
+        match &image {
+            ArtistImage::Album => {
+                let info = PhotoInfo {
+                    album: true,
+                    checked_ms: now_ms(),
+                    key: photos::key_of(&artist.name, &artist.mb),
+                    ..PhotoInfo::default()
+                };
+                self.photo_pending.remove(&id);
+                photos.insert(id, info);
+            }
+            ArtistImage::Photo => {
+                if !self.photos.as_ref().is_some_and(|p| p.enabled()) {
+                    return Err("Artist photos are switched off in Settings".to_owned());
+                }
+                if photos.get(&id).is_some_and(|i| i.album) {
+                    photos.remove(&id);
+                }
+                self.photo_pending.remove(&id);
+            }
+            ArtistImage::Pick { v } => {
+                let info = photos
+                    .get_mut(&id)
+                    .ok_or_else(|| "There is no photo to choose for that artist".to_owned())?;
+                let choice = info
+                    .choices
+                    .iter()
+                    .find(|c| c.v == *v)
+                    .cloned()
+                    .ok_or_else(|| "That photo is no longer offered: look again".to_owned())?;
+                info.v = choice.v;
+                info.source = choice.source;
+                info.album = false;
+                info.checked_ms = now_ms();
+                info.choices.clear();
+                self.photo_pending.remove(&id);
+            }
+        }
+        let gone = p
+            .photos
+            .values()
+            .flat_map(photo_versions)
+            .map(str::to_owned);
+        self.sweep_thumbs(gone.collect(), &photos, &p.covers);
+        let photos = Arc::new(photos);
+        self.publish_all(p.index, p.covers, photos.clone());
+        self.save_photos(photos);
+        if image == ArtistImage::Photo {
+            self.start_photos(Some(id));
+        }
+        Ok(())
+    }
+
+    fn save_photos(&self, photos: Arc<HashMap<u32, PhotoInfo>>) {
+        if let Some(store) = self.shared.store.clone() {
+            tokio::task::spawn_blocking(move || {
+                if let Err(e) = photos::save(&store, &photos) {
+                    tracing::warn!(error = %e, "cannot save the artist photo list");
+                }
+            });
+        }
+    }
+
+    /// Make what a pass found part of the browser copy.
+    /// Deletes the thumbnails of the versions in `gone` that no artist photo, namesake choice
+    /// or album cover uses any more.
+    fn sweep_thumbs(
+        &self,
+        gone: HashSet<String>,
+        photos: &HashMap<u32, PhotoInfo>,
+        covers: &HashMap<u32, CoverInfo>,
+    ) {
+        let Some(store) = &self.shared.store else {
+            return;
+        };
+        let kept: HashSet<&str> = photos
+            .values()
+            .flat_map(photo_versions)
+            .chain(covers.values().map(|c| c.v.as_str()))
+            .collect();
+        for v in gone
+            .iter()
+            .filter(|v| !v.is_empty() && !kept.contains(v.as_str()))
+        {
+            store.remove(v);
+        }
+    }
+
+    fn apply_photos(&mut self) {
+        if self.photo_pending.is_empty() {
+            return;
+        }
+        let p = self.published();
+        let mut photos = (*p.photos).clone();
+        let mut arrived = Vec::new();
+        for (id, info) in self.photo_pending.drain() {
+            arrived.extend(photo_versions(&info).map(str::to_owned));
+            if !photos.get(&id).is_some_and(|i| i.album) {
+                photos.insert(id, info);
+            }
+        }
+        let gone = p
+            .photos
+            .values()
+            .flat_map(photo_versions)
+            .map(str::to_owned);
+        self.sweep_thumbs(gone.chain(arrived).collect(), &photos, &p.covers);
+        let photos = Arc::new(photos);
+        self.publish_all(p.index, p.covers, photos.clone());
+        self.save_photos(photos);
+    }
+
+    /// Look for the photos of artists not decided yet (a background pass, after the covers),
+    /// `first` before the others and without waiting.
+    fn start_photos(&mut self, first: Option<u32>) {
+        if let Some((h, _)) = self.photo_job.take() {
+            h.abort();
+        }
+        self.photo_priority = first;
+        let (Some(cfg), Some(store)) = (self.photos.clone(), self.shared.store.clone()) else {
+            return;
+        };
+        let p = self.published();
+        if !cfg.enabled() || p.index.built_ms == 0 {
+            return;
+        }
+        let now = now_ms();
+        let mut todo: Vec<photos::Todo> = Vec::new();
+        for a in &p.index.artists {
+            if !photos::lookup_worthy(&a.name) {
+                continue;
+            }
+            let key = photos::key_of(&a.name, &a.mb);
+            let info = self
+                .photo_pending
+                .get(&a.id)
+                .or_else(|| p.photos.get(&a.id));
+            if first != Some(a.id) && !photos::needs_lookup(info, &key, now, |v| store.has(v)) {
+                continue;
+            }
+            let item = photos::Todo {
+                id: a.id,
+                query: photos::Query {
+                    name: a.name.clone(),
+                    mb: a.mb.clone(),
+                    albums: a
+                        .albums
+                        .iter()
+                        .filter_map(|id| p.index.album(*id))
+                        .map(|al| photos::norm_title(&al.title))
+                        .collect(),
+                },
+                key,
+            };
+            if first == Some(a.id) {
+                todo.insert(0, item);
+            } else {
+                todo.push(item);
+            }
+        }
+        if todo.is_empty() {
+            return;
+        }
+        let delay = if first.is_some() {
+            Duration::ZERO
+        } else {
+            cfg.start_delay
+        };
+        let (tx, rx) = mpsc::channel(64);
+        let handle = tokio::spawn(photos::run_pass(cfg, store, todo, delay, tx));
+        self.photo_job = Some((handle, rx));
     }
 
     /// Forget the albums without a good cover, so the next pass looks at them again.
@@ -699,8 +1099,8 @@ mod tests {
             1,
             5,
         );
-        let none = make_browser_copy(&idx, &HashMap::new());
-        let again = make_browser_copy(&idx, &HashMap::new());
+        let none = make_browser_copy(&idx, &HashMap::new(), None);
+        let again = make_browser_copy(&idx, &HashMap::new(), None);
         assert_eq!(none.hash, again.hash);
         assert_eq!(none.hash.len(), 16);
         let id = idx.albums[0].id;
@@ -711,7 +1111,7 @@ mod tests {
                 ..CoverInfo::default()
             },
         )]);
-        let missing = make_browser_copy(&idx, &covers);
+        let missing = make_browser_copy(&idx, &covers, None);
         assert_ne!(missing.hash, none.hash);
         assert_eq!(cover_counts(&idx, &covers).missing, 1);
         assert_eq!(cover_counts(&idx, &HashMap::new()).unchecked, 1);

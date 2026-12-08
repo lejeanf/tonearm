@@ -176,7 +176,10 @@ fn is_player_command(cmd: &Command) -> bool {
 fn is_library_command(cmd: &Command) -> bool {
     matches!(
         cmd,
-        Command::LibraryPlay { .. } | Command::LibraryQueue { .. } | Command::LibraryRescan
+        Command::LibraryPlay { .. }
+            | Command::LibraryQueue { .. }
+            | Command::LibraryRescan
+            | Command::LibraryArtistImage { .. }
     )
 }
 
@@ -221,6 +224,12 @@ async fn library_command(
             return Err(NOT_PAIRED.to_owned());
         }
         return lib.rescan().await;
+    }
+    if let Command::LibraryArtistImage { id, image } = cmd {
+        if app.cfg.admin_token.is_some() && !admin {
+            return Err(NOT_PAIRED.to_owned());
+        }
+        return lib.artist_image(id, image).await;
     }
     let player = player.ok_or("The player is not available")?;
     let index = lib.index();
