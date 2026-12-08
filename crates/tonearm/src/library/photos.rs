@@ -112,6 +112,7 @@ pub fn load(store: &Store) -> HashMap<u32, PhotoInfo> {
 pub fn forget_dropped(photos: &mut HashMap<u32, PhotoInfo>) -> HashSet<String> {
     let mut gone = HashSet::new();
     photos.retain(|_, info| {
+        let had_choices = !info.choices.is_empty();
         info.choices.retain(|c| {
             let drop = c.source == DROPPED_SOURCE;
             if drop {
@@ -123,7 +124,7 @@ pub fn forget_dropped(photos: &mut HashMap<u32, PhotoInfo>) -> HashSet<String> {
             gone.insert(std::mem::take(&mut info.v));
             return false;
         }
-        info.album || !info.v.is_empty() || !info.choices.is_empty() || info.source.is_empty()
+        !(had_choices && info.choices.is_empty() && info.v.is_empty() && !info.album)
     });
     gone
 }
