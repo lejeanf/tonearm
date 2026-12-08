@@ -573,7 +573,9 @@ only talks to Tonearm; the server does the rest (`radio/directory.rs`, `radio/re
   logo proxy serves it.
 - **Filters.** `GET /api/radio/filters` lists the top 150 genres, 250 countries and 150
   languages by station count (`/json/tags`, `/json/countries`, `/json/languages`). The chips
-  of the interface use them; a long list gets a search field.
+  of the interface use them; a long list gets a search field. The three lists are asked for
+  together when Discover opens. A sheet shows *Loading…* until they arrive, then the list; a
+  failed or empty answer, or none within 35 s, shows what went wrong with **Try again**.
 - **Servers and failover.** radio-browser runs on several servers. The list comes from
   `https://all.api.radio-browser.info/json/servers` (the HTTPS twin of the
   `all.api.radio-browser.info` DNS records the project documents; Tonearm has no DNS client
@@ -586,7 +588,7 @@ only talks to Tonearm; the server does the rest (`radio/directory.rs`, `radio/re
   your own instead; that one address may be on the local network.
 - **Cache.** Search answers are kept in memory for 10 minutes (256 queries, keyed by the
   lowercased query, filters and limit), the filter lists and the server list for a day.
-  Failures are never cached.
+  Failures are never cached, nor are filter lists of which one is empty.
 - **Privacy.** What goes out is the search text and the chosen filters, in one HTTPS request
   per search, with the client name `Tonearm/<version> ( project address )` and nothing about
   the user. Nothing about what is played is ever sent: Tonearm does not report plays to
