@@ -20,6 +20,8 @@ use tonearm::covers::sources::SourceUrls;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const MBID: &str = "0f5a2f3c-1b2a-4c3d-9e8f-0123456789ab";
+/// A second release group of the same album (a reissue), with its own picture.
+const MBID2: &str = "0f5a2f3c-1b2a-4c3d-9e8f-0123456789ac";
 
 fn picture(w: u32, h: u32, format: image::ImageFormat) -> Vec<u8> {
     let img = image::RgbImage::from_fn(w, h, |x, y| {
@@ -39,7 +41,7 @@ fn jpeg_size(bytes: &[u8]) -> (u32, u32) {
 }
 
 /// The fake sources: MusicBrainz, the Cover Art Archive (redirecting like the real one),
-/// Deezer, iTunes, and plain image hosts. Every request is counted by path.
+/// and plain image hosts. Every request is counted by path.
 async fn fake_sources() -> (SocketAddr, Arc<std::sync::Mutex<Vec<String>>>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -47,15 +49,15 @@ async fn fake_sources() -> (SocketAddr, Arc<std::sync::Mutex<Vec<String>>>) {
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
     let log = seen.clone();
     let caa = Arc::new(picture(1200, 1200, image::ImageFormat::Jpeg));
-    let deezer = Arc::new(picture(1000, 1000, image::ImageFormat::Png));
-    let itunes = Arc::new(picture(600, 600, image::ImageFormat::Jpeg));
+    let reissue = Arc::new(picture(1000, 1000, image::ImageFormat::Png));
+    let pasted = Arc::new(picture(600, 600, image::ImageFormat::Jpeg));
     tokio::spawn(async move {
         loop {
             let Ok((mut s, _)) = listener.accept().await else {
                 return;
             };
-            let (log, caa, deezer, itunes) =
-                (log.clone(), caa.clone(), deezer.clone(), itunes.clone());
+            let (log, caa, reissue, pasted) =
+                (log.clone(), caa.clone(), reissue.clone(), pasted.clone());
             tokio::spawn(async move {
                 let mut buf = vec![0u8; 8192];
                 let n = s.read(&mut buf).await.unwrap_or(0);
@@ -87,7 +89,10 @@ async fn fake_sources() -> (SocketAddr, Arc<std::sync::Mutex<Vec<String>>>) {
                 } else if path.starts_with("/ws/2/release-group/") {
                     json(json!({"release-groups": [
                         {"id": MBID, "score": 100, "title": "Album", "artist-credit": [{"name": "Artist"}],
-                         "first-release-date": "1999-01-01"}
+                         "first-release-date": "1999-01-01"},
+                        {"id": MBID2, "score": 95, "title": "Album", "artist-credit": [{"name": "Artist"}],
+                         "first-release-date": "2009-01-01"},
+                        {"id": "0f5a2f3c-1b2a-4c3d-9e8f-0123456789ad", "score": 95, "title": "Elsewhere", "artist-credit": [{"name": "Artist"}]}
                     ]}))
                 } else if path == format!("/release-group/{MBID}/front-1200") {
                     (
@@ -100,22 +105,10 @@ async fn fake_sources() -> (SocketAddr, Arc<std::sync::Mutex<Vec<String>>>) {
                     )
                 } else if path == "/download/front.jpg" {
                     ("200 OK", "image/jpeg", caa.to_vec(), String::new())
-                } else if path.starts_with("/search/album") {
-                    json(json!({"data": [
-                        {"title": "Album", "artist": {"name": "Artist"},
-                         "cover_xl": format!("http://cdn.example.com:{port}/dz.png")},
-                        {"title": "Elsewhere", "artist": {"name": "Artist"},
-                         "cover_xl": format!("http://cdn.example.com:{port}/no.png")}
-                    ]}))
-                } else if path == "/dz.png" {
-                    ("200 OK", "image/png", deezer.to_vec(), String::new())
-                } else if path.starts_with("/search?") {
-                    json(json!({"results": [
-                        {"collectionName": "Album", "artistName": "Artist",
-                         "artworkUrl100": format!("http://is1.example.com:{port}/art/100x100bb.jpg")}
-                    ]}))
-                } else if path == "/art/1200x1200bb.jpg" || path == "/pasted.jpg" {
-                    ("200 OK", "image/jpeg", itunes.to_vec(), String::new())
+                } else if path == format!("/release-group/{MBID2}/front-1200") {
+                    ("200 OK", "image/png", reissue.to_vec(), String::new())
+                } else if path == "/pasted.jpg" {
+                    ("200 OK", "image/jpeg", pasted.to_vec(), String::new())
                 } else if path == "/fake.jpg" {
                     (
                         "200 OK",
@@ -178,8 +171,6 @@ async fn rig(
     let urls = SourceUrls {
         musicbrainz: format!("http://musicbrainz.example.com:{port}"),
         caa: format!("http://caa.example.com:{port}"),
-        deezer: format!("http://api.deezer.example.com:{port}"),
-        itunes: format!("http://itunes.example.com:{port}"),
         fanart: format!("http://fanart.example.com:{port}"),
         discogs: format!("http://discogs.example.com:{port}"),
         lastfm: format!("http://lastfm.example.com:{port}"),
@@ -289,13 +280,12 @@ async fn a_missing_cover_is_found_reviewed_saved_and_undone() -> TestResult {
             )
         })
         .collect();
-    // Best first, each with its real size and source; the unrelated Deezer album is skipped.
+    // Best first, each with its real size and source; the unrelated album is skipped.
     assert_eq!(
         summary,
         vec![
             ("Cover Art Archive".to_owned(), 1200),
-            ("Deezer".to_owned(), 1000),
-            ("iTunes".to_owned(), 600),
+            ("Cover Art Archive".to_owned(), 1000),
         ]
     );
     let seen = r.seen.lock().unwrap().clone();
@@ -303,7 +293,7 @@ async fn a_missing_cover_is_found_reviewed_saved_and_undone() -> TestResult {
         seen.iter().any(|p| p.starts_with("archive.example.org")),
         "the redirect was followed: {seen:?}"
     );
-    assert!(!seen.iter().any(|p| p.ends_with("/no.png")));
+    assert!(!seen.iter().any(|p| p.contains("0123456789ad")), "{seen:?}");
 
     // The thumbnail is a small JPEG served from here.
     let best = cands[0]["id"].as_str().unwrap().to_owned();
@@ -376,7 +366,7 @@ async fn search_results_are_pushed_on_the_websocket() -> TestResult {
         let m = next_within(&mut ws, Duration::from_secs(15)).await?;
         if m["type"] == "cover_search" && m["running"] == false {
             assert_eq!(m["album"], r.album.as_str());
-            assert_eq!(m["candidates"].as_array().map(Vec::len), Some(3));
+            assert_eq!(m["candidates"].as_array().map(Vec::len), Some(2));
             break;
         }
     }

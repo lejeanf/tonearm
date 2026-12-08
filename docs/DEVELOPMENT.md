@@ -81,7 +81,7 @@ curl -s http://127.0.0.1:PORT/api/covers > covers.json
 cargo run --release -p tonearm --example cover_dry_run -- covers.json --every 4 > report.csv
 ```
 
-It asks MusicBrainz, Deezer and iTunes at the finder's pace (about 5 seconds an album) and
+It asks MusicBrainz and the Cover Art Archive at the finder's pace (about 5 seconds an album) and
 fetches each source's best picture to check its size. `--every K` takes one album in K,
 `--limit N` stops after N. The summary (the share each source finds, and the finder's first
 pick) goes to stderr; the CSV has one line per album.

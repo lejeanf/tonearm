@@ -332,8 +332,8 @@ pub mod setting {
     pub const UPDATE_INTERVAL_H: &str = "update.interval_h";
     /// Install new stable releases by itself: `on` or `off` (default).
     pub const UPDATE_AUTO_INSTALL: &str = "update.auto_install";
-    /// Look for artist photos on the internet (Deezer, and fanart.tv with a key): `on`
-    /// (default) or `off` (album covers only).
+    /// Look for artist photos (Lidarr's posters, and fanart.tv with a key): `on` (default) or
+    /// `off` (album covers only).
     pub const ARTIST_PHOTOS: &str = "library.artist_photos";
     /// The values [`UPDATE_INTERVAL_H`] accepts.
     pub const UPDATE_INTERVALS: [&str; 4] = ["6", "12", "24", "168"];
