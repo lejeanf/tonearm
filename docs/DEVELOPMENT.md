@@ -168,6 +168,8 @@ example `main@7c5d545 + feat/a@1a2b3c4 + PR#42@5d6e7f8`), which it sends to the 
 **Beta** pill in the header (its tooltip lists the refs; it opens Settings) and a "Beta build"
 row under Settings > Server. `/var/lib/tonearm/beta-build.txt` on the beta has the same, with
 the full commit ids and the build time. Releases never set it, so they show neither.
+Pages already open on the beta reload by themselves after a deploy that changed the
+interface, as after an update (see ARCHITECTURE.md, "Performance rules").
 
 It builds the result the way a release is built (`trunk build --release`, then the static
 `x86_64-unknown-linux-musl` server with the interface embedded) in a temporary worktree of a

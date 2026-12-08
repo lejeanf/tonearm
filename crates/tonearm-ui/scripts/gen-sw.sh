@@ -25,7 +25,6 @@ hash=$(printf '%s\n' "$list" | while IFS= read -r f; do sha256sum "$f"; done | s
 assets=$(printf '%s\n' "$list" | sed 's|.*|"/&"|' | paste -sd, -)
 
 sed -e "s|__BUILD__|$hash|" -e "s|\"__ASSETS__\"|[$assets]|" "$here/../sw/sw.template.js" > sw.js
-# The same hash for the page and the server that embeds it: an open page whose build differs
-# from the server's reloads (taRefresh), also when the version number is the same (betas).
+# Read back by build.rs: see docs/ARCHITECTURE.md, "Performance rules".
 edit index.html -e "s|</head>|<meta name=\"ta-build\" content=\"$hash\"></head>|"
 echo "gen-sw: build $hash, $(printf '%s\n' "$list" | wc -l) assets"
