@@ -356,7 +356,7 @@ fn CoverSources() -> impl IntoView {
             <Toggle
                 label="Artist photos from the internet"
                 on=photos
-                hint="Off until you turn it on. Tonearm sends artist names to Deezer, your Lidarr, and fanart.tv with a key. Off: album covers only"
+                hint="On: Tonearm sends artist names to Deezer, your Lidarr, and fanart.tv with a key. Off: no names are sent, album covers only"
             />
         </Group>
         <Group title="Sources">

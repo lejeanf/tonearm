@@ -14,6 +14,8 @@ use crate::library::lib;
 use crate::ui::{Avatar, Ic, Sheet, store};
 use crate::ws::Conn;
 
+const SENT: &str = "Tonearm sends your artists' names to Deezer (and to your Lidarr, and fanart.tv with a key) and keeps the photos on this server; nothing is written to your music folder. Settings › Cover sources switches it off.";
+
 fn photo(id: u32, size: u32, v: &str) -> String {
     format!("/api/artist/{id}/{size}/{}", http::seg(v))
 }
@@ -67,7 +69,7 @@ pub fn ArtistPictures() -> impl IntoView {
                     <h2 class="big-h">{p.with_photo} " with a photo · " {nr} " without"</h2>
                     {(!p.on).then(|| view! {
                         <div class="job">
-                            <p>"Artists show an album cover. Look for photos online?"</p>
+                            <p>"Artist photos are off: artists show an album cover. Look for photos online?"</p>
                             <p class="muted">
                                 "Tonearm sends your artists' names to Deezer (and to your Lidarr, and fanart.tv with a key). Photos are kept on this server; nothing is written to your music folder. Settings › Cover sources switches it off again."
                             </p>
@@ -91,9 +93,9 @@ pub fn ArtistPictures() -> impl IntoView {
                     })}
                     <p class="muted" hidden=!p.on>
                         {if p.pending > 0 {
-                            format!("{} artists are still being looked up. Photos are kept on this server; nothing is written to your music folder.", p.pending)
+                            format!("{} artists are still being looked up. {SENT}", p.pending)
                         } else {
-                            "Photos are kept on this server; nothing is written to your music folder.".to_owned()
+                            SENT.to_owned()
                         }}
                     </p>
                     {(nc > 0)

@@ -17,8 +17,8 @@ means nothing has been released yet.
   days). Otherwise the artist's newest album cover is used. Namesakes Tonearm cannot tell
   apart are shown side by side under Covers › Artists for you to choose.
   "Use album cover instead" and "Find photo again" fix a wrong photo. Settings > Cover sources
-  has "Artist photos from the internet": off until you turn it on (there or with **Turn on
-  artist photos** under Covers › Artists); off sends no artist names anywhere.
+  has "Artist photos from the internet", on by default; off sends no artist names anywhere
+  (**Turn on artist photos** under Covers › Artists switches it back on).
 - Covers › Albums is a compact list instead of a grid: **Ready to fix** shows the cover found
   for each album with its size and source, with **Fix** per row and **Fix all**; **Needs you**
   holds the albums with several different covers (choose side by side) or none found. The

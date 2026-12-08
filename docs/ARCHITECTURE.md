@@ -477,9 +477,9 @@ found, otherwise one of the artist's own album covers.
   album chosen), with how many have a photo and how many are still to look up.
 - **Privacy:** the server sends artist names (and MusicBrainz ids) to Deezer, MusicBrainz,
   the user's own Lidarr when set up and, with a key, fanart.tv; browsers never contact them.
-  Nothing is sent until the user turns the Settings switch "Artist photos from the internet"
-  (`library.artist_photos`, default off) on, there or from Covers › Artists, which says what
-  is sent; covers are likewise looked up only when the user asks. The switch off, or
+  The Settings switch "Artist photos from the internet" (`library.artist_photos`, default on)
+  says what is sent, and so does Covers › Artists, which can switch it back on; covers are
+  looked up only when the user asks. The switch off, or
   `[library] cover_sources = false`, turns the online part off: no request is made, no photo is shown or served (cached files are
   kept), and artists show their album covers.
 
