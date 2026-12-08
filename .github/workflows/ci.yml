@@ -181,6 +181,11 @@ jobs:
           TONEARM_BIN: ${{ github.workspace }}/bin/tonearm
           TONEARM_FAKE_MPD: ${{ github.workspace }}/bin/fake_mpd
         run: npm --prefix e2e run covers
+      - name: Waveform seek bar (tap and drag)
+        env:
+          TONEARM_BIN: ${{ github.workspace }}/bin/tonearm
+          TONEARM_FAKE_MPD: ${{ github.workspace }}/bin/fake_mpd
+        run: npm --prefix e2e run waveform
       - name: Requests (results, projects and labels, Discover, unreachable Lidarr; fake Lidarr and MusicBrainz)
         env:
           TONEARM_BIN: ${{ github.workspace }}/bin/tonearm

@@ -9,6 +9,25 @@ means nothing has been released yet.
 ## [Unreleased]
 
 ### Added
+- **Scrubbable seek bar** in the full player and on the line along the top of the now-playing
+  bar: tap or drag to any moment (a bubble shows the time you would land on, one seek is sent
+  on release), arrow keys move 5 s, Home and End jump to the start and just before the end. It
+  is a proper slider for screen readers ("1:23 of 4:56"). Radio streams have no seek bar.
+- **Waveform while scrubbing.** While you drag, the track's loudness grows in as thin bars,
+  yellow up to your finger, so a chorus or the end of an intro can be found by eye. In the
+  now-playing bar it fills the bar, behind the cover, title and buttons. The server
+  reads the track (read-only) and keeps a 600-value envelope in its state folder, computed on
+  first play (and ahead for the next track), one file at a time at the lowest CPU priority, with
+  caps on decoded audio and time. FLAC, MP3, AAC/M4A, ALAC, Ogg Vorbis and WAV; other formats
+  such as Opus keep the plain bar. New endpoint `GET /api/waveform?uri=`, limited to audio
+  files under the music root.
+- **Show album** in the full player lists the playing track's album under the controls, with
+  that track marked (also on the album page). The **Add to playlist** and **Queue** buttons
+  show their names on hover or when held.
+- The **playing album and artist** are marked in the artist list, an artist's albums and search
+  results, in the same yellow with a ▶ as the playing track.
+- New dependency: `symphonia` (pure-Rust audio decoding, MPL-2.0, allowed per crate in
+  `deny.toml`).
 - **Requests, Discover**: above *In progress*, **New from your artists** (recent and coming
   releases by artists in both your library and Lidarr, with **Request**), **Add the others to
   Lidarr...** (adds your library's other artists to Lidarr unmonitored, after a confirmation;

@@ -10,4 +10,5 @@ mod lidarr_api;
 mod playlist_api;
 mod radio_api;
 pub mod server;
+mod waveform_api;
 mod ws;
