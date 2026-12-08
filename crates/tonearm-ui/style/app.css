@@ -14,7 +14,7 @@
 /* ---- shell additions: back button, Preview pill, toast ---- */
 .top{position:sticky;top:0;z-index:20;gap:8px;background:var(--bg)}
 .top h1{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-.back{display:flex;align-items:center;min-height:44px;max-width:40%;margin-left:-8px;padding:0 8px 0 4px;color:var(--accent);text-decoration:none;flex:none}
+.back{display:flex;align-items:center;min-height:44px;max-width:40%;margin-left:-12px;padding:0 8px 0 4px;color:var(--accent);text-decoration:none;flex:none}
 .back span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .pill{display:inline-flex;align-items:center;gap:6px;flex:none;height:26px;padding:0 10px 0 8px;border-radius:999px;background:var(--warn-bg);color:var(--warn);font-size:.8125rem;font-weight:500}
 .pill i{width:8px;height:8px;border-radius:50%;background:var(--warn)}
@@ -204,7 +204,7 @@ a,button,input,select,summary,label{touch-action:manipulation}
 .top.sub>.back,.top.sub>.pill,.top.sub>.dot{position:relative;z-index:1}
 .back{max-width:45%}
 /* The centred title owns the middle: a long back label is cut short instead of running under it. */
-@media (max-width:599px){.top.sub>.back{max-width:96px}}
+@media (max-width:599px){.top.sub>.back{max-width:108px}}
 .back span{min-width:0}
 .top.sub h1{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .msticky{top:calc(var(--top) + var(--sat));padding-bottom:6px}
@@ -459,7 +459,9 @@ button.np-banner::before{content:"";position:absolute;inset:-20px 0 0}
 .list .tact{padding-right:0}
 .list>li>.row>.rt{font-size:1.0625rem}
 h2.gh,h3.gh{margin:20px 0 6px;font-size:1.25rem;font-weight:700;letter-spacing:-.01em;text-transform:none;color:var(--text)}
-.ghbar{margin:20px 0 6px}
+.ghbar{margin:20px 16px 6px}
+/* A heading over a card starts where the card's text does; over a flat list it stays at the edge, like the rows. */
+.gh:has(+.group),.gh:has(+.card){margin-left:16px;margin-right:16px}
 .cv,.cv.sm,.tile .cv{border-radius:var(--r1)}
 .hcv .cv,.big-cv .cv,.p-cv{border-radius:8px}
 .tile .tt{font-weight:500}

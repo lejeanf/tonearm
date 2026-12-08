@@ -9,7 +9,7 @@ means nothing has been released yet.
 ## [Unreleased]
 
 ### Fixed
-- Settings > Updates: the version list lines up with the cards above and below it.
+- Settings pages: the Updates version list, the section headings and the back link line up with the text in the cards.
 
 ## [0.1.5] - 2026-12-07
 
