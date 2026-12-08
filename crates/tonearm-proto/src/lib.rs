@@ -17,6 +17,7 @@ pub use radio::{
 pub mod update;
 pub use update::UpdateState;
 pub mod covers;
+pub mod duplicates;
 pub use covers::{CoverSearch, CoverStatus};
 pub mod automation;
 pub use automation::{AutomationReply, AutomationState, Readings};
