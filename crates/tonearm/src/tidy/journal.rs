@@ -119,8 +119,11 @@ impl Journal {
     }
 
     pub fn forget(&self, id: u64) {
-        if let Some(listed) = self.ids().into_iter().find(|i| *i == id) {
-            let _ = std::fs::remove_file(self.path(listed));
+        let (Ok(dir), Ok(file)) = (self.0.canonicalize(), self.path(id).canonicalize()) else {
+            return;
+        };
+        if file.starts_with(dir) {
+            let _ = std::fs::remove_file(file);
         }
     }
 
