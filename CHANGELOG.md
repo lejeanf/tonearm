@@ -11,6 +11,13 @@ means nothing has been released yet.
 ### Changed
 - The room card's level meters use less battery: they redraw 30 times a second at most, and
   stop, with their updates from the server, while scrolled out of view.
+- **Tags & names** has compact tables on separate **Albums** and **Artists** tabs. Certain
+  matches sit on top under **Ready to fix**, each row saying what it adds or replaces, and the
+  bulk fix writes exactly those. The rest has one action per row and a problem filter, and the
+  list keeps its place after a write. An album unfolds in place instead of opening a window,
+  with the matching releases side by side and one **Write** button. **File names** lists albums
+  by artist with a search, showing old and new folder and file names side by side, and **Changes**
+  has its **Undo** buttons in one column.
 
 ## [0.1.7] - 2026-12-08
 
