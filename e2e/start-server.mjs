@@ -196,6 +196,10 @@ export async function startServer({ music = [], audio = {}, env = {}, library, f
     // Same state directory and address, like a service restart.
     restart: async () => {
       await stopTonearm();
+      // wsl.exe can be gone before the server is: wait until the port stops answering.
+      for (let i = 0; i < 100 && (await fetch(`${url}/api/health`).then(() => true, () => false)); i++) {
+        await new Promise((r) => setTimeout(r, 100));
+      }
       await startTonearm();
     },
     stop: async () => {

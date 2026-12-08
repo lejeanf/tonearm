@@ -540,3 +540,8 @@ a.row.now .rt::before,.tile.now .tt::before{content:"\25B6\FE0E\00A0";font-size:
 .list>li.split{display:flex;gap:8px;align-items:center;justify-content:space-between}
 .split>span{min-width:0}
 .split>.btn{flex:none}
+/* Duplicates: one copy per row, its waveform underneath */
+.list.dup>li.copy{display:grid;grid-template-columns:1fr auto;align-items:center;gap:4px 8px;padding:8px 0}
+.list.dup .pick{display:flex;gap:10px;align-items:center;min-width:0}
+.list.dup .pick .rt small{display:block}
+.list.dup .wave{grid-column:1/-1;width:100%;height:28px;stroke:var(--dim);stroke-width:2;fill:none}
