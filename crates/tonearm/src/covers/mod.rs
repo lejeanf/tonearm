@@ -2,6 +2,7 @@
 //! finder"). Candidates are kept already re-encoded, so saving one writes bytes Tonearm made.
 
 pub mod album;
+pub mod custom;
 pub mod image;
 pub mod sources;
 pub mod store;
@@ -72,6 +73,8 @@ pub const SUGGESTIONS_FILE: &str = "cover-suggestions.json";
 const SAVE_SUGGESTIONS_AFTER: Duration = Duration::from_secs(2);
 const MAX_SUGGESTIONS_FILE: u64 = 16 * 1024 * 1024;
 pub const BACKUP_DIR: &str = "cover-backups";
+/// Their terms do not allow keeping copies (dropped in 0.1.6).
+const DROPPED_SOURCES: [&str; 2] = ["Deezer", "iTunes"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CoverError {
@@ -150,6 +153,7 @@ pub struct CoversConfig {
     pub library: Arc<dyn AlbumSource>,
     pub http: Arc<Fetcher>,
     pub urls: SourceUrls,
+    pub custom: Vec<custom::CustomSource>,
     /// False: no source is asked (`[library] cover_sources = false`); uploads and pasted
     /// addresses still work.
     pub online: bool,
@@ -421,7 +425,20 @@ impl Covers {
                     seen = Some(version);
                     counted = tokio::time::Instant::now();
                     let counts = me.overview_blocking().await.counts;
-                    if counts != me.status.borrow().counts {
+                    let stale = if me.library.ready() {
+                        me.stale_suggestions().await
+                    } else {
+                        Vec::new()
+                    };
+                    if !stale.is_empty() {
+                        tracing::info!(
+                            albums = stale.len(),
+                            "suggestions for albums that have a cover now dropped"
+                        );
+                        me.publish(|st| {
+                            st.bulk.suggestions.retain(|s| !stale.contains(&s.album.id))
+                        });
+                    } else if counts != me.status.borrow().counts {
                         me.publish(|_| {});
                     }
                 }
@@ -469,7 +486,7 @@ impl Covers {
         let candidates = Candidates::new(cfg.state_dir.as_deref(), &saved);
         let saved: Vec<Suggestion> = saved
             .into_iter()
-            .map(|s| s.suggestion)
+            .filter_map(|s| without_dropped_sources(s.suggestion, &cfg.custom))
             .filter(|s| candidates.has(&s.candidate.id))
             .map(|mut s| {
                 s.others.retain(|c| candidates.has(&c.id));
@@ -490,7 +507,7 @@ impl Covers {
             marks: store::MarkStore::open(cfg.state_dir.as_deref()),
             state_dir: cfg.state_dir,
             library: cfg.library,
-            sources: Sources::new(cfg.http, cfg.urls),
+            sources: Sources::new(cfg.http, cfg.urls).with_custom(cfg.custom),
             online: cfg.online,
             secrets: cfg.secrets,
             memory_keys: Mutex::new(Keys::default()),
@@ -546,6 +563,32 @@ impl Covers {
             search: Some(sources::search_names(&a.artist, &a.title))
                 .filter(|(artist, album)| *artist != a.artist || *album != a.title),
         }
+    }
+
+    /// A saved suggestion for an album that has a cover by now would make Fix fail on it.
+    async fn stale_suggestions(self: &Arc<Self>) -> Vec<String> {
+        let me = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let marks = me.marks.get();
+            let ids: Vec<String> = me
+                .status
+                .borrow()
+                .bulk
+                .suggestions
+                .iter()
+                .map(|s| s.album.id.clone())
+                .collect();
+            ids.into_iter()
+                .filter(|id| match me.library.album(id) {
+                    None => true,
+                    Some(a) => {
+                        me.state_of(&a, &marks) == CoverState::Ok && me.library.cover_known(id)
+                    }
+                })
+                .collect()
+        })
+        .await
+        .unwrap_or_default()
     }
 
     /// Every album that needs attention, and the counts.
@@ -859,6 +902,19 @@ impl Covers {
             )
             .await;
         }
+        if !usable(&cands) && !self.sources.custom.is_empty() {
+            let step4 = self.sources.custom(q, LOW_RES_PX).await;
+            notes.extend(step4.notes);
+            self.collect(
+                album,
+                &q.album,
+                step4.found,
+                &mut cands,
+                &mut notes,
+                &mut progress,
+            )
+            .await;
+        }
         if cands.is_empty() && notes.is_empty() {
             notes.push("No source knows this album".into());
         }
@@ -917,7 +973,7 @@ impl Covers {
         self.keep(
             album,
             id,
-            f.source,
+            &f.source,
             f.by_id,
             &f.label,
             fetched.body,
@@ -1288,6 +1344,7 @@ impl Covers {
         self.publish(|st| {
             st.bulk.writing = n;
             st.bulk.failed.clear();
+            st.bulk.errors.clear();
         });
         let me = self.clone();
         tokio::spawn(async move {
@@ -1304,8 +1361,9 @@ impl Covers {
                     });
                     break;
                 }
-                let why = result
-                    .err()
+                let reason = result.err().map(|e| e.to_string());
+                let why = reason
+                    .as_ref()
                     .map(|e| format!("{} – {}: {e}", s.album.artist, s.album.title));
                 match &why {
                     None => written += 1,
@@ -1318,6 +1376,9 @@ impl Covers {
                     st.bulk.writing = st.bulk.writing.saturating_sub(1);
                     if why.is_none() {
                         st.bulk.written += 1;
+                    }
+                    if let Some(r) = reason {
+                        st.bulk.errors.insert(s.album.id.clone(), r);
                     }
                     if let Some(w) = why {
                         st.bulk.failed.push(w);
@@ -1521,6 +1582,25 @@ struct Saved {
     urls: BTreeMap<String, String>,
 }
 
+/// A custom source may reuse a dropped name: it is the admin's, so it is kept.
+fn without_dropped_sources(
+    mut s: Suggestion,
+    custom: &[custom::CustomSource],
+) -> Option<Suggestion> {
+    let dropped = |c: &Candidate| {
+        DROPPED_SOURCES.contains(&c.source.as_str())
+            && !custom.iter().any(|d| d.name.trim() == c.source)
+    };
+    s.others.retain(|c| !dropped(c));
+    if dropped(&s.candidate) {
+        if s.others.is_empty() {
+            return None;
+        }
+        s.candidate = s.others.remove(0);
+    }
+    Some(s)
+}
+
 fn load_suggestions(state_dir: Option<&Path>) -> Vec<Saved> {
     let Some(file) = state_dir.map(|d| d.join(SUGGESTIONS_FILE)) else {
         return Vec::new();
@@ -1688,6 +1768,7 @@ mod tests {
             library: Arc::new(Listed(albums)),
             http: Fetcher::new(None),
             urls: SourceUrls::default(),
+            custom: Vec::new(),
             online: false,
             secrets: None,
             activity: None,
@@ -1713,6 +1794,7 @@ mod tests {
             library: Arc::new(Listed(vec![listed("a", CoverFlag::Missing), folder])),
             http: Fetcher::new(None),
             urls: SourceUrls::default(),
+            custom: Vec::new(),
             online: false,
             secrets: None,
             activity: None,
@@ -1726,6 +1808,103 @@ mod tests {
         );
     }
 
+    fn cand(id: &str, source: &str) -> Candidate {
+        Candidate {
+            id: id.into(),
+            source: source.into(),
+            width: 1200,
+            height: 1200,
+            source_width: 1200,
+            source_height: 1200,
+            by_id: false,
+            exact: false,
+            label: String::new(),
+        }
+    }
+
+    #[test]
+    fn candidates_of_dropped_sources_are_forgotten() {
+        let album = |id: &str| CoverAlbum {
+            id: id.into(),
+            artist: "!!!".into(),
+            title: "For A Dream".into(),
+            state: CoverState::Missing,
+            px: None,
+            has_mbid: false,
+            search: None,
+        };
+        let s = |c: Candidate, others: Vec<Candidate>| Suggestion {
+            album: album("a"),
+            candidate: c,
+            others,
+        };
+        assert_eq!(
+            without_dropped_sources(s(cand("1", "iTunes"), vec![]), &[]),
+            None
+        );
+        let kept = without_dropped_sources(
+            s(
+                cand("1", "Deezer"),
+                vec![cand("2", "iTunes"), cand("3", sources::CAA)],
+            ),
+            &[],
+        )
+        .expect("one candidate left");
+        assert_eq!((kept.candidate.id.as_str(), kept.others.len()), ("3", 0));
+        let same = s(cand("1", sources::CAA), vec![cand("2", sources::FANART)]);
+        assert_eq!(without_dropped_sources(same.clone(), &[]), Some(same));
+        // A source of that name the admin added on this server is theirs: kept.
+        let mine: custom::CustomSource = serde_json::from_value(serde_json::json!({
+            "name": "iTunes", "search": "https://images.example.com/?q={album}", "image": "/u"
+        }))
+        .unwrap();
+        let theirs = s(cand("1", "iTunes"), vec![]);
+        assert_eq!(
+            without_dropped_sources(theirs.clone(), &[mine]),
+            Some(theirs)
+        );
+    }
+
+    #[tokio::test]
+    async fn suggestions_for_albums_that_have_a_cover_now_are_stale() {
+        let covers = Covers::new(CoversConfig {
+            music_root: std::env::temp_dir(),
+            state_dir: None,
+            library: Arc::new(Listed(vec![
+                listed("has", CoverFlag::Present { px: 1200 }),
+                listed("small", CoverFlag::Present { px: 200 }),
+                listed("missing", CoverFlag::Missing),
+            ])),
+            http: Fetcher::new(None),
+            urls: SourceUrls::default(),
+            custom: Vec::new(),
+            online: false,
+            secrets: None,
+            activity: None,
+        });
+        let marks = covers.marks.get();
+        let suggestions: Vec<Suggestion> = ["has", "small", "missing"]
+            .iter()
+            .map(|id| Suggestion {
+                album: covers.album(id).expect("listed"),
+                candidate: cand("0123456789abcdef", sources::CAA),
+                others: Vec::new(),
+            })
+            .chain(std::iter::once(Suggestion {
+                album: CoverAlbum {
+                    id: "gone".into(),
+                    ..covers.view(&listed("gone", CoverFlag::Missing), &marks)
+                },
+                candidate: cand("0123456789abcdef", sources::CAA),
+                others: Vec::new(),
+            }))
+            .collect();
+        covers.publish(|st| st.bulk.suggestions = suggestions);
+        let mut stale = covers.stale_suggestions().await;
+        stale.sort();
+        assert_eq!(stale, ["gone", "has"]);
+    }
+
     #[tokio::test]
     async fn suggestions_and_their_pictures_survive_a_restart() {
         let dir = std::env::temp_dir().join(format!("tonearm-sugg-{}", std::process::id()));
@@ -1736,6 +1915,7 @@ mod tests {
             library: Arc::new(Listed(vec![listed("a", CoverFlag::Missing)])),
             http: Fetcher::new(None),
             urls: SourceUrls::default(),
+            custom: Vec::new(),
             online: false,
             secrets: None,
             activity: None,
@@ -1790,6 +1970,7 @@ mod tests {
             library: Arc::new(Listed(vec![listed("a", CoverFlag::Missing)])),
             http: Fetcher::new(None),
             urls: SourceUrls::default(),
+            custom: Vec::new(),
             online: false,
             secrets: None,
             activity: None,

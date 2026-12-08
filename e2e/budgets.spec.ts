@@ -379,13 +379,12 @@ test.describe("accessibility (axe-core)", () => {
     await axe(page);
   });
 
-  test("no serious or critical violations with the cover finder open", async ({ page }) => {
+  test("no serious or critical violations with a cover row unfolded", async ({ page }) => {
     test.skip(!target.hasServer, "the Covers page needs the server (TONEARM_BIN)");
     await page.goto(`${target.url}/#/music/covers`);
     await ready(page);
-    await page.getByRole("button", { name: /^Not looked for yet/ }).click();
-    await page.getByRole("button", { name: /^Search: / }).first().click();
-    await expect(page.locator("dialog[open]")).toBeVisible();
+    await page.getByRole("button", { name: /^Search a cover for / }).first().click();
+    await expect(page.locator("ul.ctbl > li.open")).toBeVisible();
     await expect(page.getByText("Nothing found.")).toBeVisible();
     await axe(page);
   });
