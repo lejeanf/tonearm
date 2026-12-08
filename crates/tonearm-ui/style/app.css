@@ -14,7 +14,7 @@
 /* ---- shell additions: back button, Preview pill, toast ---- */
 .top{position:sticky;top:0;z-index:20;gap:8px;background:var(--bg)}
 .top h1{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-.back{display:flex;align-items:center;min-height:44px;max-width:40%;margin-left:-8px;padding:0 8px 0 4px;color:var(--accent);text-decoration:none;flex:none}
+.back{display:flex;align-items:center;min-height:44px;max-width:40%;margin-left:-12px;padding:0 8px 0 4px;color:var(--accent);text-decoration:none;flex:none}
 .back span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .pill{display:inline-flex;align-items:center;gap:6px;flex:none;height:26px;padding:0 10px 0 8px;border-radius:999px;background:var(--warn-bg);color:var(--warn);font-size:.8125rem;font-weight:500}
 .pill i{width:8px;height:8px;border-radius:50%;background:var(--warn)}
@@ -180,7 +180,7 @@ a.chip{margin:4px 0 12px}
 .foot{display:flex;align-items:center;gap:12px;margin:16px 0}
 .code{display:block;padding:8px;border-radius:var(--r1);background:var(--field);font:.8125rem ui-monospace,monospace;overflow-wrap:anywhere}
 .rule{margin:0;line-height:1.5}
-.log{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;padding:10px 12px}
+.log{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;padding:10px 16px}
 .log .muted{font-size:.8125rem}
 .src{padding:1px 8px;border-radius:999px;background:var(--field);font-size:.75rem}
 .log .msg{flex-basis:100%}
@@ -206,7 +206,7 @@ a,button,input,select,summary,label{touch-action:manipulation}
 .top.sub>.back,.top.sub>.pill,.top.sub>.dot{position:relative;z-index:1}
 .back{max-width:45%}
 /* The centred title owns the middle: a long back label is cut short instead of running under it. */
-@media (max-width:599px){.top.sub>.back{max-width:96px}}
+@media (max-width:599px){.top.sub>.back{max-width:108px}}
 .back span{min-width:0}
 .top.sub h1{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .msticky{top:calc(var(--top) + var(--sat));padding-bottom:6px}
@@ -398,7 +398,7 @@ button.sw{padding:0;border:0;flex:none;cursor:pointer}
 .betas[aria-pressed=true]{background:var(--accent-bg);color:var(--accent)}
 .betas .ic{width:14px;height:14px}
 .vers.busy .ver{opacity:.45;transition:opacity .2s}
-.ver{display:flex;flex-wrap:wrap;align-items:flex-start;column-gap:12px;min-height:var(--row-h)}
+.ver{display:flex;flex-wrap:wrap;align-items:flex-start;column-gap:12px;min-height:var(--row-h);padding:0 16px}
 .ver.muted{align-items:center}
 .ver details{flex:1;min-width:0}
 .ver summary{display:flex;align-items:center;gap:8px;min-height:var(--row-h);list-style:none;cursor:pointer}
@@ -461,7 +461,10 @@ button.np-banner::before{content:"";position:absolute;inset:-20px 0 0}
 .list .tact{padding-right:0}
 .list>li>.row>.rt{font-size:1.0625rem}
 h2.gh,h3.gh{margin:20px 0 6px;font-size:1.25rem;font-weight:700;letter-spacing:-.01em;text-transform:none;color:var(--text)}
-.ghbar{margin:20px 0 6px}
+.ghbar{margin:20px 16px 6px}
+/* A heading over a card starts where the card's text does; over a flat list it stays at the edge, like the rows. */
+.gh:has(+.group),.gh:has(+.card){margin-left:16px;margin-right:16px}
+.setpg .pad:not(.center){padding-left:16px;padding-right:16px}
 .cv,.cv.sm,.tile .cv{border-radius:var(--r1)}
 .hcv .cv,.big-cv .cv,.p-cv{border-radius:8px}
 .tile .tt{font-weight:500}

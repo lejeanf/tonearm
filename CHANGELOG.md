@@ -14,6 +14,7 @@ means nothing has been released yet.
   `MUSIC_READONLY` (a read-only music share), `HWADDR` and `TAGS`, and `--env FILE`.
 
 ### Fixed
+- Settings pages: the Updates version list, section headings, footnotes, the activity log and the back link line up with the text in the cards.
 - Station logos that are a site icon now show: a logo address that redirects (such as
   `http://` to `https://`, up to 3 times, each address checked again) is followed, and an
   ICO file (`favicon.ico`) is turned into a PNG on the server. When the logo address gives
