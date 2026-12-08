@@ -296,7 +296,6 @@ async fn install_health_check_and_rollback_end_to_end() {
     assert!(u.state().helper && u.state().previous.is_none());
     u.check().await;
 
-    // Install: download, verify, hand over.
     u.install("0.2.0").unwrap();
     until(&u, "the hand-over", |s| stage_of(s) == Some(Stage::Waiting)).await;
     let request = std::fs::read_to_string(d.join("state").join(REQUEST_FILE)).unwrap();
@@ -379,7 +378,6 @@ async fn an_unhealthy_new_version_is_rolled_back_by_the_helper() {
 
 #[tokio::test]
 async fn a_bad_or_missing_signature_never_reaches_the_helper() {
-    // Signed by another key.
     let gh = fake_github(vec![("0.2.0", "other-key", release_files("0.2.0"))]).await;
     let d = dirs("badsig");
     let service = fake_service(d.join("bin/tonearm")).await;

@@ -23,7 +23,7 @@ StateDirectory=tonearm
 StateDirectoryMode=0700
 WorkingDirectory=/var/lib/tonearm
 
-# --- Hardening (docs/ARCHITECTURE.md, "Security model") ---------------------------------
+# Hardening: docs/ARCHITECTURE.md, "Security model".
 # No privilege escalation, no capabilities, no other users.
 NoNewPrivileges=yes
 AmbientCapabilities=

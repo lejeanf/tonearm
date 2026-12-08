@@ -379,8 +379,7 @@ pub(crate) mod tests {
         assert!(env[2 * BUCKETS / 3 + 3..].iter().all(|&v| v < 10));
     }
 
-    /// Timing on real files: `TONEARM_WF_BENCH=a.flac:b.mp3 cargo test --release -- --ignored
-    /// --nocapture bench`.
+    /// Timing on real files: docs/ARCHITECTURE.md, "Seek bar and waveform".
     #[test]
     #[ignore = "needs files of your own"]
     fn bench_real_files() {

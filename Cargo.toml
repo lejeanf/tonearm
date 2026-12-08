@@ -2,7 +2,7 @@
 resolver = "3"
 members = ["crates/tonearm", "crates/tonearm-proto", "crates/tonearm-ui"]
 default-members = ["crates/tonearm", "crates/tonearm-proto"]
-# Throw-away M0 measurement apps; never shipped.
+# spikes/ holds throw-away measurement apps, never shipped.
 exclude = ["spikes", "fuzz"]
 
 [workspace.package]
