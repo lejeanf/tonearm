@@ -572,7 +572,7 @@ fn hit_sub(hit: &AlbumHit, with_artist: bool) -> String {
 }
 
 #[component]
-fn AlbumRow(hit: AlbumHit) -> impl IntoView {
+pub(super) fn AlbumRow(hit: AlbumHit) -> impl IntoView {
     let st = store();
     let conn = expect_context::<Conn>();
     let busy = RwSignal::new(false);
