@@ -3,6 +3,7 @@
 pub mod automations;
 pub mod covers;
 pub mod discover;
+pub mod explore;
 pub mod lidarr;
 pub mod music;
 pub mod player;

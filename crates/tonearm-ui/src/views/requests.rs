@@ -22,6 +22,8 @@ use crate::ui::{Ic, Store, Toggle, store};
 use crate::ws::Conn;
 
 const CAP: usize = 6;
+/// Artist hits whose bands, duos and aliases are looked up (MusicBrainz, one a second).
+const PROJECTS_FOR: usize = 3;
 
 /// Four segments, the finished ones filled, and the stage in plain words.
 #[component]
@@ -160,6 +162,9 @@ fn Connected() -> impl IntoView {
     let searching = RwSignal::new(false);
     // A search Lidarr has not made before can take half a minute: say why after a while.
     let slow = RwSignal::new(false);
+    // The search the shown results answer: labels are looked up for it, once.
+    let answered = RwSignal::new(String::new());
+    let answered_q = Memo::new(move |_| answered.get());
     let ticket = StoredValue::new(0u32);
     Effect::new(move |_| {
         let q = st.search.get().trim().to_owned();
@@ -168,6 +173,7 @@ fn Connected() -> impl IntoView {
         slow.set(false);
         if q.chars().count() < 2 {
             results.set(None);
+            answered.set(String::new());
             searching.set(false);
             return;
         }
@@ -190,6 +196,7 @@ fn Connected() -> impl IntoView {
                     let r = http::get::<SearchResults>(&url).await.map_err(lidarr_words);
                     if ticket.get_value() == mine {
                         results.try_set(Some(r));
+                        answered.try_set(q);
                         searching.try_set(false);
                         slow.try_set(false);
                     }
@@ -223,6 +230,10 @@ fn Connected() -> impl IntoView {
                     Err(e) => view! { <p class="err-msg pad" role="alert">{e}</p> }.into_any(),
                     Ok(r) => view! { <Found found=r/> }.into_any(),
                 })
+        }}
+        {move || {
+            let q = answered_q.get();
+            (!q.is_empty()).then(|| view! { <super::explore::Labels q=q/> })
         }}
         {move || (st.search.get().trim().chars().count() < 2).then(|| view! { <super::discover::Discover/> })}
         <InProgress/>
@@ -517,8 +528,11 @@ fn Found(found: SearchResults) -> impl IntoView {
                         {found
                             .artists
                             .into_iter()
-                            .map(|a| {
+                            .enumerate()
+                            .map(|(i, a)| {
                                 let href = Route::RequestArtist(intern(&a.id)).href();
+                                let projects = (i < PROJECTS_FOR)
+                                    .then(|| view! { <super::explore::ProjectsOf id=a.id.clone() name=a.name.clone()/> });
                                 let sub = [
                                     a.disambiguation.clone(),
                                     if a.in_lidarr { "In Lidarr".to_owned() } else { String::new() },
@@ -533,6 +547,7 @@ fn Found(found: SearchResults) -> impl IntoView {
                                             <span class="rt">{a.name.clone()} <small>{sub}</small></span>
                                             <span class="chev"><Ic n="chevron-right"/></span>
                                         </a>
+                                        {projects}
                                     </li>
                                 }
                             })

@@ -81,9 +81,9 @@ const COVER_RETRY: Duration = Duration::from_secs(15 * 60);
 const COVER_KINDS: &[Kind] = &[Kind::Png, Kind::Jpeg, Kind::Webp];
 
 /// What was read from Lidarr.
-struct Snapshot {
+pub(super) struct Snapshot {
     at: Instant,
-    artists: Vec<Artist>,
+    pub(super) artists: Vec<Artist>,
     albums: Vec<Album>,
 }
 
@@ -117,9 +117,13 @@ pub struct Discover {
     /// The fetcher shared with the cover finder: every MusicBrainz request goes through it.
     pub(super) mb: Arc<Fetcher>,
     pub(super) mb_url: String,
+    /// `mb_url` is the administrator's own mirror, which may be on the local network.
+    pub(super) mb_mirror: bool,
     pub(super) state_dir: Option<PathBuf>,
-    /// Held while the MusicBrainz links file is written.
-    pub(super) links_file: Mutex<()>,
+    /// What was read from MusicBrainz (see [`super::mb`]), loaded from disk on first use.
+    pub(super) mb_cache: Mutex<Option<super::mb::Cache>>,
+    /// Held while the MusicBrainz cache file is written.
+    pub(super) cache_file: Mutex<()>,
     related: Mutex<Option<RelatedCache>>,
     related_busy: AtomicBool,
     snapshot: Mutex<Option<Arc<Snapshot>>>,
@@ -136,6 +140,7 @@ impl Discover {
         listenbrainz_url: Option<String>,
         mb: Arc<Fetcher>,
         mb_url: String,
+        mb_mirror: bool,
     ) -> Self {
         Self {
             covers: Fetcher::restricted(connect_to, COVER_HOSTS),
@@ -144,8 +149,10 @@ impl Discover {
             lb_url: listenbrainz_url.unwrap_or_else(|| LISTENBRAINZ_URL.to_owned()),
             mb,
             mb_url: mb_url.trim_end_matches('/').to_owned(),
+            mb_mirror,
             state_dir: state_dir.map(Path::to_path_buf),
-            links_file: Mutex::new(()),
+            mb_cache: Mutex::new(None),
+            cache_file: Mutex::new(()),
             related: Mutex::new(None),
             related_busy: AtomicBool::new(false),
             snapshot: Mutex::new(None),
@@ -158,13 +165,13 @@ impl Discover {
 }
 
 /// A library artist: what Discover needs of it.
-struct LibArtist {
+pub(super) struct LibArtist {
     name: String,
     albums: usize,
 }
 
 /// The library's album artists (compilations' "Various Artists" left out), by folded name.
-fn library_artists(index: &crate::library::model::Index) -> HashMap<String, LibArtist> {
+pub(super) fn library_artists(index: &crate::library::model::Index) -> HashMap<String, LibArtist> {
     let mut out = HashMap::new();
     for a in &index.artists {
         let key = fold(&a.name);
@@ -519,7 +526,11 @@ async fn keep_cover(path: &Path, bytes: &[u8]) {
 
 impl Inner {
     /// Lidarr's artists and albums, read at most every [`SNAPSHOT_TTL`] unless `refresh`.
-    async fn snapshot(&self, client: &Client, refresh: bool) -> Result<Arc<Snapshot>, LidarrError> {
+    pub(super) async fn snapshot(
+        &self,
+        client: &Client,
+        refresh: bool,
+    ) -> Result<Arc<Snapshot>, LidarrError> {
         if !refresh
             && let Some(s) = lock(&self.discover.snapshot)
                 .as_ref()

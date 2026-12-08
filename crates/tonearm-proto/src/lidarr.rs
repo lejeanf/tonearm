@@ -210,6 +210,52 @@ pub struct SearchResults {
     pub albums: Vec<AlbumHit>,
 }
 
+/// An artist found on MusicBrainz (a project of a search hit, an artist of a label), and
+/// whether the user has it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkedArtist {
+    /// MusicBrainz artist id.
+    pub id: String,
+    pub name: String,
+    /// What it is to the artist searched for ("Band", "Alias", "Project"), or on a label how
+    /// many of the label's releases it is on ("12 releases").
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+    pub in_library: bool,
+    pub in_lidarr: bool,
+}
+
+/// `GET /api/lidarr/projects/{id}`: the bands, duos and aliases of an artist (MusicBrainz).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Projects {
+    pub projects: Vec<LinkedArtist>,
+}
+
+/// A record label found by name (MusicBrainz).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LabelHit {
+    /// MusicBrainz label id.
+    pub id: String,
+    pub name: String,
+    /// Type, country and disambiguation, as MusicBrainz gives them.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+}
+
+/// `GET /api/lidarr/labels?q=`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct LabelResults {
+    pub labels: Vec<LabelHit>,
+}
+
+/// `GET /api/lidarr/label/{id}`: a label and the artists of its releases, most releases first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LabelDetail {
+    pub id: String,
+    pub name: String,
+    pub artists: Vec<LinkedArtist>,
+}
+
 /// `GET /api/lidarr/artist/{id}` and its `POST …/add`: an artist and its releases. While the
 /// artist is not in Lidarr there are no releases to list (adding it is an explicit step).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

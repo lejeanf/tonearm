@@ -2,12 +2,13 @@
  * Requests (Lidarr) on a real server against a fake Lidarr (fake-lidarr.mjs): the search results
  * are grouped (Albums, Singles & EPs) and capped with "Show all", an album request moves to
  * In progress in plain words, a slow Lidarr search says it is still searching and then answers,
- * and a Lidarr nobody answers for is named in the page.
+ * the projects of an artist hit and a label's artists come from MusicBrainz (the fake Lidarr plays
+ * it too), and a Lidarr nobody answers for is named in the page.
  * Needs the Tonearm binary (TONEARM_BIN).
  */
 import { expect, test, type Page } from "@playwright/test";
 import net from "node:net";
-import { launchFakeLidarr } from "./fake-lidarr.mjs";
+import { LABEL, launchFakeLidarr } from "./fake-lidarr.mjs";
 import { startServer } from "./start-server.mjs";
 
 let target: Awaited<ReturnType<typeof startServer>>;
@@ -17,7 +18,11 @@ test.beforeAll(async () => {
   lidarr = await launchFakeLidarr();
   // Suggestions are on by default and would ask the real MusicBrainz and ListenBrainz.
   const settings = { "discover.similar": "off", "discover.related": "off" };
-  target = await startServer({ library: "demo", files: { "settings.json": JSON.stringify(settings) } });
+  target = await startServer({
+    library: "demo",
+    env: { TONEARM_MUSICBRAINZ_URL: lidarr.url },
+    files: { "settings.json": JSON.stringify(settings) },
+  });
 });
 test.afterAll(async () => {
   await target?.stop();
@@ -55,6 +60,25 @@ test("requests: results are grouped, capped at six, and Show all expands them", 
   await expect(singles.getByText("Single 1")).toBeVisible();
   await expect(page.getByRole("region", { name: "Artists" }).getByRole("link", { name: /Example Artist/ })).toBeVisible();
   await expect(page.getByText("Choose albums")).toHaveCount(0);
+});
+
+test("requests: an artist hit lists its projects, and a label lists its artists", async ({ page }) => {
+  await connect(page, lidarr.url);
+  await page.goto(`${target.url}/#/music/requests`);
+  // Typed as one word: the label is found all the same.
+  await page.getByRole("searchbox").first().fill("SundayTapes");
+  const projects = page.getByRole("list", { name: "Projects of Example Artist" });
+  await expect(projects.getByText("Example Duo")).toBeVisible();
+  await expect(projects.getByText("Ex Ample")).toBeVisible();
+  await expect(projects.getByRole("link", { name: "Request Example Duo" })).toBeVisible();
+  const labels = page.getByRole("region", { name: "Labels" });
+  await labels.getByRole("link", { name: /Sunday Tapes/ }).click();
+  await expect(page).toHaveURL(new RegExp(`#/music/requests/label/${LABEL}$`));
+  const artists = page.getByRole("region", { name: "Artists" });
+  await expect(artists.getByText("Example Duo")).toBeVisible();
+  await expect(artists.getByText("2 releases")).toBeVisible();
+  await expect(artists.getByText("Sample Quartet")).toBeVisible();
+  await expect(artists.getByText("In your library")).toBeVisible();
 });
 
 test("requests: a slow Lidarr search says it is still searching, then shows the results", async ({ page }) => {

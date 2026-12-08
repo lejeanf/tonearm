@@ -142,6 +142,10 @@ pub struct Library {
     pub music_root: PathBuf,
     /// Whether the cover finder may ask online sources (MusicBrainz, Deezer, ...).
     pub cover_sources: bool,
+    /// A MusicBrainz mirror of your own (`http://host[:port]`) for Requests (related artists,
+    /// projects, labels); may be on the local network. Empty: musicbrainz.org. Covers keep
+    /// asking musicbrainz.org.
+    pub musicbrainz_url: String,
 }
 
 impl Default for Library {
@@ -149,6 +153,7 @@ impl Default for Library {
         Self {
             music_root: PathBuf::from("/srv/music"),
             cover_sources: true,
+            musicbrainz_url: String::new(),
         }
     }
 }
@@ -324,6 +329,9 @@ impl Config {
         }
         if let Some(v) = get("TONEARM_RADIO_DIRECTORY_URL") {
             self.radio.directory_url = v.trim().to_owned();
+        }
+        if let Some(v) = get("TONEARM_MUSICBRAINZ_URL") {
+            self.library.musicbrainz_url = v.trim().to_owned();
         }
         if let Some(v) = get("TONEARM_LOG_LEVEL") {
             self.log.level = v.trim().to_owned();

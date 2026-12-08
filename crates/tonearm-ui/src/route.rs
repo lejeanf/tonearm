@@ -142,6 +142,8 @@ pub enum Route {
     Requests,
     /// Choose albums to request from the artist with this MusicBrainz id.
     RequestArtist(&'static str),
+    /// The artists of the record label with this MusicBrainz id, to request from.
+    RequestLabel(&'static str),
     Covers,
     Settings,
     Section(Section),
@@ -166,6 +168,13 @@ impl Route {
             ["music", "requests", "artist", n] => {
                 if tonearm_proto::lidarr::valid_mbid(n) {
                     Route::RequestArtist(intern(n))
+                } else {
+                    Route::Requests
+                }
+            }
+            ["music", "requests", "label", n] => {
+                if tonearm_proto::lidarr::valid_mbid(n) {
+                    Route::RequestLabel(intern(n))
                 } else {
                     Route::Requests
                 }
@@ -195,6 +204,7 @@ impl Route {
             Route::Playlist(n) => format!("#/music/playlist/{n}"),
             Route::Requests => "#/music/requests".into(),
             Route::RequestArtist(n) => format!("#/music/requests/artist/{n}"),
+            Route::RequestLabel(n) => format!("#/music/requests/label/{n}"),
             Route::Covers => "#/music/covers".into(),
             Route::Settings => "#/settings".into(),
             Route::Section(s) => format!("#/settings/{}", s.slug()),
@@ -220,7 +230,7 @@ impl Route {
                 Some(Route::Artists)
             }
             Route::Playlist(_) => Some(Route::Playlists),
-            Route::RequestArtist(_) => Some(Route::Requests),
+            Route::RequestArtist(_) | Route::RequestLabel(_) => Some(Route::Requests),
             Route::Section(_) => Some(Route::Settings),
             Route::Device(_) => Some(Route::Section(Section::Devices)),
             Route::Automation(_) => Some(Route::Section(Section::Automations)),
@@ -240,6 +250,7 @@ impl Route {
             Route::Queue => "Queue",
             Route::Covers => "Covers",
             Route::RequestArtist(_) => "Choose albums",
+            Route::RequestLabel(_) => "Label",
             Route::Settings => "Settings",
             Route::Section(s) => s.label(),
             Route::Device(_) => "Device",
@@ -252,7 +263,7 @@ impl Route {
         match self {
             Route::Artist(_) | Route::Album(_) | Route::Covers => "Artists",
             Route::Queue => "Music",
-            Route::RequestArtist(_) => "Requests",
+            Route::RequestArtist(_) | Route::RequestLabel(_) => "Requests",
             Route::Playlist(_) => "Playlists",
             Route::Section(_) => "Settings",
             Route::Device(_) => "Devices",
@@ -297,6 +308,7 @@ mod tests {
             Route::Playlist(2),
             Route::Requests,
             Route::RequestArtist(MBID),
+            Route::RequestLabel(MBID),
             Route::Covers,
             Route::Settings,
             Route::Device(4),

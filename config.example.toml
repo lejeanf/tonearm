@@ -71,6 +71,11 @@ music_root = "/srv/music"
 # TONEARM_COVER_SOURCES.
 cover_sources = true
 
+# A MusicBrainz mirror of your own for Requests (related artists, projects, labels), which may
+# be on the local network. Empty: musicbrainz.org. Covers keep asking musicbrainz.org. Also
+# TONEARM_MUSICBRAINZ_URL.
+musicbrainz_url = ""
+
 # Updates (Settings > Updates). Whether and how often to check, and automatic installs, are
 # set in the interface. Releases are minisign-signed and checked against the Tonearm release
 # key before anything is installed, whatever their source.

@@ -118,6 +118,8 @@ pub struct WebConfig {
     /// connects to (like [`Self::logo_connect_to`]).
     #[doc(hidden)]
     pub cover_urls: crate::covers::sources::SourceUrls,
+    /// `[library] musicbrainz_url`: a MusicBrainz mirror for Requests; empty: musicbrainz.org.
+    pub musicbrainz_mirror: String,
     #[doc(hidden)]
     pub covers_connect_to: Option<SocketAddr>,
     /// The outbound fetcher shared by the cover finder and Discover's MusicBrainz lookups, so
@@ -170,6 +172,7 @@ impl Default for WebConfig {
             albums: None,
             secrets: None,
             cover_urls: crate::covers::sources::SourceUrls::default(),
+            musicbrainz_mirror: String::new(),
             covers_connect_to: None,
             fetcher: None,
             lidarr_poll: None,
@@ -213,6 +216,7 @@ impl WebConfig {
             albums: None,
             secrets: None,
             cover_urls: crate::covers::sources::SourceUrls::default(),
+            musicbrainz_mirror: cfg.library.musicbrainz_url.trim().to_owned(),
             covers_connect_to: None,
             fetcher: None,
             lidarr_poll: None,
@@ -322,7 +326,12 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         connect_to: cfg.discover_connect_to,
         listenbrainz_url: cfg.listenbrainz_url.clone(),
         musicbrainz: fetcher,
-        musicbrainz_url: cfg.cover_urls.musicbrainz.clone(),
+        musicbrainz_url: if cfg.musicbrainz_mirror.is_empty() {
+            cfg.cover_urls.musicbrainz.clone()
+        } else {
+            cfg.musicbrainz_mirror.clone()
+        },
+        musicbrainz_mirror: !cfg.musicbrainz_mirror.is_empty(),
     });
     let state = AppState {
         room,

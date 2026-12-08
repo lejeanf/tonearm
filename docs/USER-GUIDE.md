@@ -202,6 +202,13 @@ few seconds the page says *Still searching*, and the same search is quick the ne
 on an album: Lidarr looks for it and downloads it. An album already in your library says
 **In your library** instead of a button.
 
+Under the first three artists found, their other names and groups follow from MusicBrainz:
+an alias (*Alias*), the bands and duos they play in (*Band*, *Project*), each with
+**Request** (to choose its albums) or *In your library*. When a record label's name matches
+the search, a **Labels** section lists it (spaces and case do not matter: *otherpeople* finds
+*Other People*). Opening a label lists the artists of its releases, most releases first, each
+with **Request**: Lidarr adds artists, not labels, so a label is a way to find them.
+
 Before you search, the top of the page is **Discover**. **New from your artists** lists
 recent releases (the last 12 months) and coming ones by artists you have in your library and
 in Lidarr, that are not in your library yet and not requested: title, artist, date (*out 12

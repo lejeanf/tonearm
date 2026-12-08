@@ -2,7 +2,8 @@
 //! address: new releases and their filtering, adding library artists unmonitored with the
 //! exact body, the poster proxy's allowlist and size cap, and the suggestions (MusicBrainz
 //! links and ListenBrainz, merged with their reasons). The mock MusicBrainz answers on the
-//! same fake host as ListenBrainz and the image hosts.
+//! same fake host as ListenBrainz and the image hosts; it also serves the projects of an
+//! artist, label search and a label's artists.
 
 mod support;
 
@@ -193,9 +194,9 @@ async fn rig(
     let other_addr = serve(other.clone(), move |_, t| {
         if t.starts_with("/similar-artists/json") {
             (200, "application/json", similar.to_string().into_bytes())
-        } else if let Some(rest) = t.strip_prefix("/ws/2/artist/") {
-            let id = rest.split('?').next().unwrap_or_default();
-            match links.iter().find(|(i, _)| *i == id) {
+        } else if t.starts_with("/ws/2/") {
+            // The first fixture whose key is in the request (an artist id, "label/?query=", ...).
+            match links.iter().find(|(k, _)| t.contains(k)) {
                 Some((_, v)) => (200, "application/json", v.to_string().into_bytes()),
                 None => (404, "application/json", b"{}".to_vec()),
             }
@@ -526,8 +527,113 @@ async fn suggestions_merge_musicbrainz_links_and_listenbrainz_with_their_reasons
     assert!(asked.contains(&format!("/ws/2/artist/{BAND}?inc=artist-rels&fmt=json")));
     assert!(asked.contains(&format!("/ws/2/artist/{MEMBER}?inc=artist-rels&fmt=json")));
     assert!(
-        r.dir.join("state/musicbrainz-artist-links.json").exists(),
+        r.dir.join("state/musicbrainz-cache.json").exists(),
         "links kept"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn projects_and_labels_come_from_musicbrainz_saying_what_the_user_has() -> TestResult {
+    const PERSON: &str = "55555555-aaaa-4bbb-8ccc-000000000001";
+    const ALIAS: &str = "55555555-aaaa-4bbb-8ccc-000000000002";
+    const LABEL: &str = "66666666-aaaa-4bbb-8ccc-000000000001";
+    let rel = |kind: &str, dir: &str, id: &str, name: &str| {
+        json!({"type": kind, "direction": dir, "target-type": "artist",
+               "artist": {"id": id, "name": name}})
+    };
+    let quartet = mbid(77);
+    let release = |artists: &[(&str, &str)]| {
+        json!({"label-info": [{"label": {"id": LABEL, "name": "Sunday Tapes"}}],
+               "artist-credit": artists.iter().map(|(i, n)| json!({"artist": {"id": i, "name": n}})).collect::<Vec<_>>()})
+    };
+    let r = rig(
+        vec![artist(1, "The Example Band", BAND)],
+        vec![],
+        |_| json!([]),
+        json!([]),
+        vec![
+            (
+                PERSON,
+                json!({"relations": [
+                    rel("member of band", "forward", BAND, "The Example Band"),
+                    rel("is person", "forward", ALIAS, "Ann Alias"),
+                    rel("instrumental supporting musician", "forward", STRANGER, "Someone Else")
+                ]}),
+            ),
+            (
+                "label/?query=",
+                json!({"labels": [
+                    {"id": mbid(5), "name": "Sunday Tapes Records", "score": 100},
+                    {"id": LABEL, "name": "Sunday Tapes", "score": 70, "type": "Original Production"},
+                    {"id": mbid(6), "name": "Unrelated", "score": 30}
+                ]}),
+            ),
+            (
+                "release?label=",
+                json!({"release-count": 3, "releases": [
+                    release(&[(&quartet, "Sample Quartet")]),
+                    release(&[(&quartet, "Sample Quartet"), (ALIAS, "Ann Alias")]),
+                    release(&[("89ad4ac3-39f7-470e-963a-56509c546377", "Various Artists")])
+                ]}),
+            ),
+        ],
+    )
+    .await?;
+    r.discover(library_ready).await?;
+
+    let (status, p) = r.get(&format!("/api/lidarr/projects/{PERSON}")).await?;
+    assert_eq!(status, 200, "{p}");
+    assert_eq!(
+        p["projects"],
+        json!([
+            {"id": ALIAS, "name": "Ann Alias", "note": "Alias", "in_library": false, "in_lidarr": false},
+            {"id": BAND, "name": "The Example Band", "note": "Band", "in_library": true, "in_lidarr": true}
+        ])
+    );
+    assert_eq!(r.get("/api/lidarr/projects/nope").await?.0, 422);
+
+    // One word typed for two: the label is still found, named first.
+    let (status, l) = r.get("/api/lidarr/labels?q=sundaytapes").await?;
+    assert_eq!(status, 200, "{l}");
+    let names: Vec<&str> = l["labels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|x| x["name"].as_str())
+        .collect();
+    assert_eq!(names, ["Sunday Tapes", "Sunday Tapes Records"]);
+    let asked: Vec<String> = r
+        .other
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|x| x.1.clone())
+        .collect();
+    let search = asked
+        .iter()
+        .find(|t| t.starts_with("/ws/2/label/"))
+        .unwrap();
+    assert!(search.contains("sunday%20tapes"), "{search}");
+    assert_eq!(r.get("/api/lidarr/labels?q=x").await?.0, 422);
+
+    let (status, d) = r.get(&format!("/api/lidarr/label/{LABEL}")).await?;
+    assert_eq!(status, 200, "{d}");
+    assert_eq!(d["name"], "Sunday Tapes");
+    assert_eq!(
+        d["artists"],
+        json!([
+            {"id": mbid(77), "name": "Sample Quartet", "note": "2 releases", "in_library": true, "in_lidarr": false},
+            {"id": ALIAS, "name": "Ann Alias", "note": "1 release", "in_library": false, "in_lidarr": false}
+        ])
+    );
+    // Asked once: the second time comes from the cache.
+    let before = r.other.lock().unwrap().len();
+    assert_eq!(r.get(&format!("/api/lidarr/label/{LABEL}")).await?.0, 200);
+    assert_eq!(
+        r.get(&format!("/api/lidarr/projects/{PERSON}")).await?.0,
+        200
+    );
+    assert_eq!(r.other.lock().unwrap().len(), before);
     Ok(())
 }
