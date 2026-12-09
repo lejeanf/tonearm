@@ -8,6 +8,8 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+## [0.1.8] - 2026-12-09
+
 ### Added
 - **Install on any Linux machine** with systemd: `install.sh` from a release downloads and
   verifies Tonearm, then asks for the music folder, the player, the audio output, the port and
