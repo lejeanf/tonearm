@@ -101,7 +101,7 @@ impl Store {
             return Ok(());
         };
         let json = serde_json::to_vec_pretty(&self.data).map_err(|e| e.to_string())?;
-        crate::update::write_atomic(path, &json, 0o600).map_err(|e| {
+        crate::fsutil::write_atomic(path, &json, 0o600).map_err(|e| {
             tracing::warn!(file = %path.display(), error = %e, "cannot save automations");
             "The automations can't be saved".to_owned()
         })

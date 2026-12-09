@@ -1,10 +1,10 @@
 //! "Find the rest of an album": one lookup, when the user asks, of the release a library album
-//! comes from; and, once the requested album is imported, the earlier copies of its tracks set
-//! aside. See docs/ARCHITECTURE.md, "Find the rest of an album".
+//! comes from; and, once the requested album is imported, the lesser of each pair of copies of its
+//! tracks set aside. See docs/ARCHITECTURE.md, "Find the rest of an album".
 
 use std::collections::{HashMap, HashSet};
 
-use serde_json::{Value, json};
+use serde_json::Value;
 use tonearm_proto::lidarr::{Completion, MatchedBy, ReleaseTrack, valid_mbid};
 
 use super::client::Client;
@@ -155,22 +155,45 @@ pub(super) fn same_names(album: &LibAlbum, a: &Album) -> bool {
 /// What to do with the earlier copies once the album is in the library.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Earlier {
-    /// Set aside: outside the album's folder, with the title of one of its tracks.
+    /// To set aside: each earlier copy the new one is as good as, and each new copy an earlier
+    /// one is better than.
     pub aside: Vec<String>,
-    /// Kept: lossless while every arrived copy of that title is lossy (their titles).
+    /// The titles whose earlier copy is kept over the new one.
     pub kept: Vec<String>,
 }
 
-fn lossless(t: &crate::library::model::Track) -> bool {
-    let (_, bits) = rank::rate_bits(&t.fmt);
-    rank::is_lossless(&rank::extension(&t.uri), bits)
+/// What [`rank::choose`] compares: quality only, and on a tie the new copy wins.
+fn facts(t: &crate::library::model::Track, bytes: u64, new: bool) -> rank::Facts {
+    let (rate, bits) = rank::rate_bits(&t.fmt);
+    let kbps = if t.ms > 0 {
+        u32::try_from(bytes.saturating_mul(8) / u64::from(t.ms)).unwrap_or(u32::MAX)
+    } else {
+        0
+    };
+    rank::Facts {
+        path: t.uri.clone(),
+        lossless: rank::is_lossless(&rank::extension(&t.uri), bits),
+        rate,
+        bits,
+        kbps,
+        album_complete: new,
+        album_tracks: 0,
+        primary: true,
+    }
 }
 
-/// Once the album in `new_dir` is in the index: which of `files` to set aside and which to keep.
+/// Once the album in `new_dir` is in the index: for each of `files` outside that folder with the
+/// title of one of its tracks, the better of the two copies stays (lossless, then sample rate,
+/// bit depth and bit rate) and the other is set aside. `bytes` gives a file's size.
 /// `None` while the album has not shown up yet.
-pub(super) fn earlier_copies(index: &Index, new_dir: &str, files: &[String]) -> Option<Earlier> {
+pub(super) fn earlier_copies(
+    index: &Index,
+    new_dir: &str,
+    files: &[String],
+    bytes: impl Fn(&str) -> u64,
+) -> Option<Earlier> {
     let prefix = format!("{}/", new_dir.trim_end_matches('/'));
-    let mut arrived: HashMap<String, bool> = HashMap::new();
+    let mut arrived: HashMap<String, &crate::library::model::Track> = HashMap::new();
     for t in index
         .albums
         .iter()
@@ -179,44 +202,54 @@ pub(super) fn earlier_copies(index: &Index, new_dir: &str, files: &[String]) -> 
     {
         let title = compact(&t.title);
         if !title.is_empty() {
-            *arrived.entry(title).or_default() |= lossless(t);
+            arrived.entry(title).or_insert(t);
         }
     }
     if arrived.is_empty() {
         return None;
     }
     let mut out = Earlier::default();
-    for (_, t) in files
+    for (_, old) in files
         .iter()
         .filter(|f| !f.starts_with(&prefix))
         .filter_map(|f| index.track(f))
     {
-        match arrived.get(&compact(&t.title)) {
-            None => {}
-            Some(false) if lossless(t) => out.kept.push(t.title.clone()),
-            Some(_) => out.aside.push(t.uri.clone()),
+        let Some(new) = arrived.get(&compact(&old.title)) else {
+            continue;
+        };
+        let pair = [
+            facts(old, bytes(&old.uri), false),
+            facts(new, bytes(&new.uri), true),
+        ];
+        let (loser, kept) = if rank::choose(&pair).0 == 0 {
+            (new.uri.clone(), Some(old.title.clone()))
+        } else {
+            (old.uri.clone(), None)
+        };
+        if !out.aside.contains(&loser) {
+            out.aside.push(loser);
         }
+        out.kept.extend(kept);
     }
     Some(out)
 }
 
-/// The words for the request once done: what was set aside and what was kept.
+/// The words for the request once done: what was set aside, which earlier copies were kept,
+/// and that Lidarr no longer monitors the album then.
 pub(super) fn aside_note(moved: u32, kept: &[String]) -> String {
     let mut parts = Vec::new();
     match moved {
         0 => {}
-        1 => parts.push("Set aside 1 earlier copy (Duplicates, Set aside)".to_owned()),
-        n => parts.push(format!(
-            "Set aside {n} earlier copies (Duplicates, Set aside)"
-        )),
+        1 => parts.push("Set aside 1 copy (Duplicates, Set aside)".to_owned()),
+        n => parts.push(format!("Set aside {n} copies (Duplicates, Set aside)")),
     }
     match kept {
         [] => {}
-        [one] => parts.push(format!("kept your lossless copy of \u{201c}{one}\u{201d}")),
-        many => parts.push(format!(
-            "kept your lossless copies of {} tracks",
-            many.len()
-        )),
+        [one] => parts.push(format!("kept your better copy of \u{201c}{one}\u{201d}")),
+        many => parts.push(format!("kept your better copies of {} tracks", many.len())),
+    }
+    if !kept.is_empty() {
+        parts.push("Lidarr no longer monitors this album".to_owned());
     }
     let mut note = parts.join("; ");
     if let Some(first) = note.get(..1) {
@@ -434,19 +467,27 @@ impl Inner {
             }
             (_, None, _) | (_, _, None) => String::new(),
             (Some(dir), Some(lib), Some(dups)) => {
-                match earlier_copies(&lib.raw_index(), dir, &c.files) {
+                let root = &self.music_root;
+                let size = |uri: &str| std::fs::metadata(root.join(uri)).map_or(0, |m| m.len());
+                match earlier_copies(&lib.raw_index(), dir, &c.files, size) {
                     None if waited < self.arrival_wait_ms => return,
                     None => "The album did not show in the library; your earlier tracks are kept"
                         .to_owned(),
-                    Some(found) if found.aside.is_empty() => aside_note(0, &found.kept),
+                    Some(found) if found.aside.is_empty() => String::new(),
                     Some(found) => {
                         self.unmonitor_old(client, &e.id, &found.aside).await;
+                        if !found.kept.is_empty()
+                            && let Some(album) = e.album_id
+                            && let Err(err) = self.monitor(client, &[album], false).await
+                        {
+                            tracing::warn!(error = %err, "Lidarr: could not stop monitoring the album");
+                        }
                         match dups.set_aside_replaced(found.aside).await {
                             Ok(done) if done.failed.is_empty() => {
                                 aside_note(done.done, &found.kept)
                             }
                             Ok(done) => format!(
-                                "Could not set aside every earlier copy: {}",
+                                "Could not set aside every copy: {}",
                                 done.failed.join("; ")
                             ),
                             Err(err) => format!("Your earlier tracks are kept: {}", err.0),
@@ -477,8 +518,7 @@ impl Inner {
         if ids.is_empty() {
             return;
         }
-        let body = json!({ "albumIds": ids, "monitored": false });
-        if let Err(err) = client.put("/album/monitor", &body).await {
+        if let Err(err) = self.monitor(client, &ids, false).await {
             tracing::warn!(error = %err, "Lidarr: could not stop monitoring the replaced album");
         }
     }
@@ -631,7 +671,10 @@ mod tests {
     fn earlier_copies_wait_for_the_album_then_skip_its_own_folder() {
         let before = one_track_album();
         let files = vec!["Singles/Two.flac".to_owned(), "Gone.flac".to_owned()];
-        assert_eq!(earlier_copies(&before, "The Band/Record", &files), None);
+        assert_eq!(
+            earlier_copies(&before, "The Band/Record", &files, no_size),
+            None
+        );
         let after = Index::build(
             vec![
                 song("Singles/Two.flac", "Record", "Two!", 2),
@@ -642,12 +685,12 @@ mod tests {
             2,
         );
         assert_eq!(
-            earlier_copies(&after, "The Band/Record", &files),
+            earlier_copies(&after, "The Band/Record", &files, no_size),
             aside(&["Singles/Two.flac"])
         );
         let inside = vec!["The Band/Record/02.flac".to_owned()];
         assert_eq!(
-            earlier_copies(&after, "The Band/Record/", &inside),
+            earlier_copies(&after, "The Band/Record/", &inside, no_size),
             aside(&[])
         );
         let unrelated = Index::build(
@@ -659,13 +702,17 @@ mod tests {
             2,
         );
         assert_eq!(
-            earlier_copies(&unrelated, "The Band/Record", &files),
+            earlier_copies(&unrelated, "The Band/Record", &files, no_size),
             aside(&[])
         );
     }
 
+    fn no_size(_: &str) -> u64 {
+        0
+    }
+
     #[test]
-    fn a_lossless_copy_is_kept_when_the_album_came_lossy() {
+    fn the_better_copy_stays_whichever_came_first() {
         let files = vec!["Singles/Two.flac".to_owned(), "Singles/One.mp3".to_owned()];
         let lossy = Index::build(
             vec![
@@ -678,11 +725,49 @@ mod tests {
             2,
         );
         assert_eq!(
-            earlier_copies(&lossy, "The Band/Record", &files),
+            earlier_copies(&lossy, "The Band/Record", &files, no_size),
             Some(Earlier {
-                aside: vec!["Singles/One.mp3".to_owned()],
+                aside: vec![
+                    "The Band/Record/02.mp3".to_owned(),
+                    "Singles/One.mp3".to_owned()
+                ],
                 kept: vec!["Two".to_owned()],
-            })
+            }),
+            "an earlier FLAC stays over a new MP3; an MP3 against an MP3 of the same rate goes"
+        );
+        let files = vec!["Singles/Two.mp3".to_owned()];
+        let lossless = Index::build(
+            vec![
+                song("Singles/Two.mp3", "Record", "Two", 2),
+                song("The Band/Record/02.flac", "Record", "Two", 2),
+            ],
+            2,
+            2,
+        );
+        assert_eq!(
+            earlier_copies(&lossless, "The Band/Record", &files, no_size),
+            aside(&["Singles/Two.mp3"]),
+            "a new FLAC stays over an earlier MP3"
+        );
+        let mut low = song("Singles/Two.mp3", "Record", "Two", 2);
+        low.duration_ms = 100_000;
+        let mut high = song("The Band/Record/02.mp3", "Record", "Two", 2);
+        high.duration_ms = 100_000;
+        let rates = Index::build(vec![low, high], 2, 2);
+        let size = |uri: &str| {
+            if uri.starts_with("Singles") {
+                4_000_000
+            } else {
+                1_600_000
+            }
+        };
+        assert_eq!(
+            earlier_copies(&rates, "The Band/Record", &files, size),
+            Some(Earlier {
+                aside: vec!["The Band/Record/02.mp3".to_owned()],
+                kept: vec!["Two".to_owned()],
+            }),
+            "an earlier 320 kbit/s copy stays over a new 128 kbit/s one"
         );
     }
 
@@ -691,15 +776,15 @@ mod tests {
         assert_eq!(aside_note(0, &[]), "");
         assert_eq!(
             aside_note(1, &[]),
-            "Set aside 1 earlier copy (Duplicates, Set aside)"
+            "Set aside 1 copy (Duplicates, Set aside)"
         );
         assert_eq!(
             aside_note(2, &["Two".to_owned()]),
-            "Set aside 2 earlier copies (Duplicates, Set aside); kept your lossless copy of \u{201c}Two\u{201d}"
+            "Set aside 2 copies (Duplicates, Set aside); kept your better copy of \u{201c}Two\u{201d}; Lidarr no longer monitors this album"
         );
         assert_eq!(
-            aside_note(0, &["A".to_owned(), "B".to_owned()]),
-            "Kept your lossless copies of 2 tracks"
+            aside_note(2, &["A".to_owned(), "B".to_owned()]),
+            "Set aside 2 copies (Duplicates, Set aside); kept your better copies of 2 tracks; Lidarr no longer monitors this album"
         );
     }
 

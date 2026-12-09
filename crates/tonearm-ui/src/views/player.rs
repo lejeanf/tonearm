@@ -4,12 +4,13 @@
 use std::time::Duration;
 
 use leptos::prelude::*;
-use tonearm_proto::library::{THUMB_LARGE, THUMB_SMALL};
+use tonearm_proto::library::{LibItem, THUMB_LARGE, THUMB_SMALL};
 use tonearm_proto::playlist::AddSource;
-use tonearm_proto::{Command, Track};
+use tonearm_proto::{Command, Rating, Track};
 use wasm_bindgen::JsCast;
 use web_sys::{Element, MouseEvent, PointerEvent};
 
+use super::rate::{IN_MUSIC, rate_button};
 use crate::library::{Lib, lib, track_cover};
 use crate::live::{
     Live, fmt_audio, fmt_ms, fmt_total, live as live_ctx, next_repeat, plural, repeat_mode,
@@ -192,9 +193,14 @@ pub fn Player(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
                         }
                         None => shown.sub.clone().into_any(),
                     };
+                    let item = LibItem::Track { uri: t.uri.clone() };
                     view! {
                         {cover}
-                        <h2 class="p-title">{shown.title.clone()}</h2>
+                        <div class="p-head">
+                            {rate_button::<IN_MUSIC>(conn, item.clone(), "this track", Rating::Dislike, "tg")}
+                            <h2 class="p-title">{shown.title.clone()}</h2>
+                            {rate_button::<IN_MUSIC>(conn, item, "this track", Rating::Like, "tg")}
+                        </div>
                         <p class="p-sub">{line}</p>
                         {fmt.map(|f| view! { <p class="p-sub muted">{f}</p> })}
                     }
