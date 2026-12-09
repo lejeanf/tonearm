@@ -8,6 +8,16 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Added
+- **Likes and dislikes** for tracks and albums: a heart and a ban button on track rows, album
+  pages and the full player, and a **Liked & disliked** page under Music > Artists, with a
+  download of all ratings. Shuffle leaves disliked tracks out and favours liked ones and
+  their artists and genres, random mode skips disliked tracks, and Requests > Discover
+  follows your ratings.
+- **Remove album from disk** (album page, ⋯): shows the files and size, moves the album to a
+  trash inside the music folder and can tell Lidarr to stop monitoring it. Restore it any
+  time; the space is freed only when you empty the trash.
+
 ### Fixed
 - **Back from an album opened through Now Playing** leads to the album's artist, then to the
   artists, instead of reopening the player.
