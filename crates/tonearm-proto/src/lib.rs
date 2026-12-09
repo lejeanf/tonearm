@@ -535,7 +535,7 @@ pub struct Audio {
 }
 
 /// The second sound card's volume (Settings, Playback), which Tonearm sets on the card itself.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct HeadphonesState {
     /// A second card is set up and its volume control answers.
     pub available: bool,

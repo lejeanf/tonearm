@@ -112,6 +112,8 @@ impl Default for Log {
 pub struct Mpd {
     /// Unix socket of the private MPD daemon.
     pub socket: PathBuf,
+    /// Unix socket of `tonearm-mixer.socket`, which turns a second sound card's volume.
+    pub mixer_socket: PathBuf,
     /// `host:port` of an MPD of your own, reached over TCP instead of the socket. The installer
     /// never makes its own MPD listen on TCP.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -122,6 +124,7 @@ impl Default for Mpd {
     fn default() -> Self {
         Self {
             socket: PathBuf::from("/run/tonearm-mpd/socket"),
+            mixer_socket: PathBuf::from("/run/tonearm-mixer.sock"),
             tcp: None,
         }
     }
@@ -326,6 +329,9 @@ impl Config {
         }
         if let Some(v) = get("TONEARM_MUSIC_ROOT") {
             self.library.music_root = PathBuf::from(v.trim());
+        }
+        if let Some(v) = get("TONEARM_MIXER_SOCKET") {
+            self.mpd.mixer_socket = PathBuf::from(v.trim());
         }
         if let Some(v) = get("TONEARM_MPD_SOCKET") {
             self.mpd.socket = PathBuf::from(v.trim());
