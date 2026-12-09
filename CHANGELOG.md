@@ -8,6 +8,14 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Added
+- **Search all** (Music > Covers): one tap looks for a cover for every album listed, or only
+  the count you selected (missing, low-res or wanted); **Search selected** does it for the rows
+  you ticked. The search runs on the server: the bar shows "Searching 42 of 104… · 12 found"
+  with **Stop**, rows fill in as results arrive ("No source knows this album" when nothing was
+  found), and it carries on after a restart. **Fix all found** writes every cover found; nothing
+  is written before you tap it.
+
 ## [0.1.7] - 2026-12-08
 
 ### Added
