@@ -131,8 +131,9 @@ next or add it to the queue. Covers come from the album folder or from the pictu
 in the files; without one the album shows its initials, and a **Find cover** button on the
 cover (always shown on a phone, on hover with a mouse) opens the cover finder for that album.
 
-With Lidarr set up (see **Requests** below), an album with only one track, or with gaps in
-its track numbers (only 3 and 7, say), says so under its facts, with **Find the rest**. Nothing
+With Lidarr set up (see **Requests** below), an album with gaps in its track numbers (only 3
+and 7, say), or with one track whose tags say there is more (a track number above 1, or an
+album title other than the track's), says so under its facts, with **Find the rest**. Nothing
 is looked up until you tap it. Tonearm then asks MusicBrainz and Lidarr once which release the
 album is, and opens a page with the release's tracks: the ones you have are marked, the others
 say *Missing*. It only offers the album when it is sure which release it is:
@@ -145,7 +146,9 @@ say *Missing*. It only offers the album when it is sure which release it is:
 the edition it downloads, which may differ a little. When the album is in your library, the
 copies of its tracks you had before, in another folder, are set aside (as Duplicates does: to
 the hidden `.tonearm-removed` folder); **Duplicates > Set aside** lists them, with **Put back**.
-The request in Requests says how many were set aside. If Lidarr put the album in the same
+A lossless copy (FLAC, say) is kept when Lidarr brought that track in a lossy format (MP3);
+Duplicates then lists both. The request in Requests says how many were set aside and which
+were kept. If Lidarr put the album in the same
 folder as your track, nothing is moved. When Tonearm is not sure (several releases of that
 name, a track title the release does not have), it says why and offers **Search Requests**,
 which searches for the artist and title so you can choose.

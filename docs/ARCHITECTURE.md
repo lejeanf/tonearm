@@ -879,7 +879,8 @@ version can extend.
 `lidarr/complete.rs`, `GET /api/lidarr/complete/{album}` (a library album id), and the page
 `views/complete.rs` (route `#/music/requests/complete/{album}`, Requests chunk). The album page
 only links to it: it shows **Find the rest** when Lidarr is configured and the loaded track list
-has one track or a gap in a disc's track numbers (`views/music.rs`, `partial`). Nothing runs
+has a gap in a disc's track numbers, or one track numbered above 1 or titled other than the
+album (`views/music.rs`, `partial`). Nothing runs
 until the page is opened, and then one lookup, at most two MusicBrainz calls (`Budget`):
 
 1. The album has a valid `MUSICBRAINZ_ALBUMID`: `release/{id}?inc=recordings+release-groups`
@@ -899,9 +900,14 @@ page requests through the usual `POST /api/lidarr/request`, with `completes: <al
 The request then remembers the album's files (`Entry.completes`, at most 200 paths). After the
 import and the rescan the follower keeps polling fast until the new album's folder
 (`library_dir`) is in the index (10 minutes at most), then `earlier_copies` picks the files
-outside that folder whose title is a track of the new album, and
+outside that folder whose title is a track of the new album, except a lossless one when every
+arrived copy of that title is lossy (`duplicates::rank`; it is kept and named in the note), and
 `Duplicates::set_aside_replaced` moves them into `.tonearm-removed` and lists them under Set
-aside (put back as any other; unlike `set_aside` the audio need not be the same). Files Lidarr
+aside (put back as any other; unlike `set_aside` the audio need not be the same). Like the
+manual set aside, it relies on `check_request`'s text-only path check until the shared trash
+adds the real-folder check. Tests: `tests/lidarr.rs` runs the whole path against the mock
+Lidarr (set aside, lossless kept, no folder from Lidarr, album never shows, music folder
+read-only); The ten-minute wait is shortened there through `WebConfig::lidarr_arrival_wait`. Files Lidarr
 took into the album's own folder are left alone. If an earlier Tonearm request's album lived in
 that folder, Lidarr stops monitoring it (`PUT /album/monitor`), so it is not downloaded again.
 What was done becomes the request's note once imported. The Lidarr follower holds the

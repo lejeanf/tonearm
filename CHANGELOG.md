@@ -9,12 +9,13 @@ means nothing has been released yet.
 ## [Unreleased]
 
 ### Added
-- **Find the rest of an album**: an album with one track, or with gaps in its track numbers,
-  says so with **Find the rest** (Lidarr set up). Tonearm looks the release up once, on
+- **Find the rest of an album**: an album with gaps in its track numbers, or one track whose
+  tags say there is more, says so with **Find the rest** (Lidarr set up). Tonearm looks the release up once, on
   MusicBrainz and in Lidarr, and lists its tracks next to the ones you have, with **Request
   the full album**. It offers it only when the release is identified for sure; otherwise it
   offers a search in Requests. When the album arrives, the copies you had before are set aside
-  (Duplicates, Set aside), where you can put them back.
+  (Duplicates, Set aside), where you can put them back; a lossless copy is kept when the
+  download is lossy.
 
 ## [0.1.8] - 2026-12-09
 

@@ -131,6 +131,10 @@ pub struct LidarrConfig {
     pub import: Option<(std::path::PathBuf, String)>,
     /// Where the earlier copies of a completed album are set aside.
     pub duplicates: Option<Arc<crate::duplicates::Duplicates>>,
+    /// Tests only: how long an imported album may take to show in the library before its
+    /// earlier copies are kept (the default is ten minutes).
+    #[doc(hidden)]
+    pub arrival_wait: Option<Duration>,
 }
 
 /// What the last look at Lidarr said about one request.
@@ -159,6 +163,7 @@ struct Inner {
     memory_key: Mutex<Option<Secret>>,
     library: Option<crate::library::Handle>,
     duplicates: Option<Arc<crate::duplicates::Duplicates>>,
+    arrival_wait_ms: u64,
     music_root: std::path::PathBuf,
     fast: Duration,
     slow: Duration,
@@ -200,6 +205,12 @@ impl Lidarr {
             memory_key: Mutex::new(None),
             library: cfg.library,
             duplicates: cfg.duplicates,
+            arrival_wait_ms: u64::try_from(
+                cfg.arrival_wait
+                    .unwrap_or(complete::ARRIVAL_WAIT)
+                    .as_millis(),
+            )
+            .unwrap_or(u64::MAX),
             music_root: cfg.music_root,
             store: Mutex::new(Store::open(cfg.state_dir.as_deref())),
             seen: Mutex::new(HashMap::new()),

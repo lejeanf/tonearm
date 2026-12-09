@@ -61,6 +61,8 @@ struct Mock {
     log: Vec<(String, String, String, String)>,
     /// How long searches and lookups take (Lidarr asking its metadata server).
     slow: Duration,
+    /// `GET /trackfile` lists nothing (Lidarr does not say where it put the album).
+    no_files: bool,
 }
 
 impl Mock {
@@ -254,6 +256,7 @@ impl Mock {
                     json!({"page": 1, "pageSize": 200, "totalRecords": records.len(), "records": records}),
                 )
             }
+            ("GET", "/api/v1/trackfile") if self.no_files => ok(json!([])),
             ("GET", "/api/v1/trackfile") => ok(json!([
                 {"id": 1, "albumId": 21, "path": "/music/Example Artist/First Light (2019)/01 Song.flac"}
             ])),
@@ -1245,5 +1248,187 @@ async fn a_link_goes_to_lidarr_and_a_file_is_downloaded_into_the_import_folder()
             .is_file()
     );
     std::fs::remove_dir_all(&import)?;
+    Ok(())
+}
+
+/// How one "Find the rest of an album" request ends.
+#[derive(Clone, Copy)]
+struct Rest {
+    /// The track the library had before, under the music folder.
+    earlier: &'static str,
+    /// The imported track, in the folder Lidarr names; `None`: the album never shows.
+    arrived: Option<&'static str>,
+    no_files: bool,
+    read_only: bool,
+}
+
+const LANTERN: &str = "Singles/Lantern.mp3";
+const ARRIVED_FLAC: &str = "Example Artist/First Light (2019)/03 Lantern.flac";
+
+/// Requests First Light as the rest of the library album holding `earlier`, has Lidarr import
+/// it, and returns the request's note once the earlier copy is dealt with, and the music folder.
+async fn find_the_rest(case: Rest) -> Result<(String, PathBuf, Rig), Box<dyn std::error::Error>> {
+    let music = std::env::temp_dir().join(format!(
+        "tonearm-rest-{}-{}",
+        std::process::id(),
+        RIGS.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&music);
+    let file = music.join(case.earlier);
+    std::fs::create_dir_all(file.parent().ok_or("no parent")?)?;
+    std::fs::write(&file, b"earlier copy")?;
+    let root = music.clone();
+    let r = rig_tuned(None, move |cfg| {
+        cfg.music_root = root;
+        cfg.lidarr_arrival_wait = Some(Duration::from_millis(300));
+    })
+    .await?;
+    r.mock.lock().unwrap().no_files = case.no_files;
+    let song =
+        |uri: &str| FakeSong::new(uri, "Lantern", "Example Artist", "First Light", 200).track(3);
+    let mut songs = demo_library();
+    songs.push(song(case.earlier));
+    r.mpd.set_library(songs.clone());
+    let t0 = Instant::now();
+    let album = loop {
+        let (_, hits) = r.get("/api/library/search?q=lantern").await?;
+        if let Some(id) = hits["hits"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|h| h["track"]["uri"] == case.earlier)
+            .and_then(|h| h["album"].as_u64())
+        {
+            break id;
+        }
+        assert!(
+            t0.elapsed() < Duration::from_secs(5),
+            "the earlier track never showed"
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    };
+    let mut ws = connect(&r.web).await?;
+    r.configure(&mut ws).await?;
+    let (status, body) = r
+        .post(
+            "/api/lidarr/request",
+            json!({"kind": "album", "artist": ARTIST, "album": ALBUM1, "completes": album}),
+        )
+        .await?;
+    assert_eq!(status, 202, "{body}");
+    wait_state(&mut ws, "requested", |s| item(s, ALBUM1).is_some()).await?;
+    if case.read_only {
+        set_mode(&music, 0o555)?;
+    }
+    r.mock.lock().unwrap().albums[0].files = 10;
+    wait_state(&mut ws, "imported", |s| {
+        item(s, ALBUM1).is_some_and(|i| i["stage"] == "imported")
+    })
+    .await?;
+    if let Some(arrived) = case.arrived {
+        songs.push(song(arrived));
+        r.mpd.set_library(songs);
+    }
+    let st = wait_state(&mut ws, "the earlier copy dealt with", |s| {
+        item(s, ALBUM1).is_some_and(|i| i["note"].is_string())
+    })
+    .await?;
+    let note = item(&st, ALBUM1).unwrap()["note"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    if case.read_only {
+        set_mode(&music, 0o755)?;
+    }
+    Ok((note, music, r))
+}
+
+#[cfg(unix)]
+fn set_mode(dir: &std::path::Path, mode: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode))
+}
+
+#[cfg(not(unix))]
+fn set_mode(_: &std::path::Path, _: u32) -> std::io::Result<()> {
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_rest_of_an_album_arrives_and_the_earlier_copy_is_set_aside() -> TestResult {
+    let (note, music, _r) = find_the_rest(Rest {
+        earlier: LANTERN,
+        arrived: Some(ARRIVED_FLAC),
+        no_files: false,
+        read_only: false,
+    })
+    .await?;
+    assert_eq!(note, "Set aside 1 earlier copy (Duplicates, Set aside)");
+    assert!(!music.join(LANTERN).exists());
+    assert!(
+        music
+            .join(tonearm::duplicates::ASIDE_DIR)
+            .join(LANTERN)
+            .exists()
+    );
+    let _ = std::fs::remove_dir_all(&music);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_lossless_earlier_copy_is_kept_when_the_album_came_lossy() -> TestResult {
+    let earlier = "Singles/Lantern.flac";
+    let (note, music, _r) = find_the_rest(Rest {
+        earlier,
+        arrived: Some("Example Artist/First Light (2019)/03 Lantern.mp3"),
+        no_files: false,
+        read_only: false,
+    })
+    .await?;
+    assert_eq!(note, "Kept your lossless copy of \u{201c}Lantern\u{201d}");
+    assert!(music.join(earlier).exists());
+    let _ = std::fs::remove_dir_all(&music);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_earlier_copy_is_kept_when_the_album_cannot_be_placed() -> TestResult {
+    let (note, music, _r) = find_the_rest(Rest {
+        earlier: LANTERN,
+        arrived: Some(ARRIVED_FLAC),
+        no_files: true,
+        read_only: false,
+    })
+    .await?;
+    assert!(note.contains("Lidarr did not say where"), "{note}");
+    assert!(music.join(LANTERN).exists());
+    let _ = std::fs::remove_dir_all(&music);
+
+    let (note, music, _r) = find_the_rest(Rest {
+        earlier: LANTERN,
+        arrived: None,
+        no_files: false,
+        read_only: false,
+    })
+    .await?;
+    assert!(note.contains("did not show in the library"), "{note}");
+    assert!(music.join(LANTERN).exists());
+    let _ = std::fs::remove_dir_all(&music);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_earlier_copy_is_kept_when_the_music_folder_is_read_only() -> TestResult {
+    let (note, music, _r) = find_the_rest(Rest {
+        earlier: LANTERN,
+        arrived: Some(ARRIVED_FLAC),
+        no_files: false,
+        read_only: true,
+    })
+    .await?;
+    assert!(note.starts_with("Your earlier tracks are kept"), "{note}");
+    assert!(music.join(LANTERN).exists());
+    let _ = std::fs::remove_dir_all(&music);
     Ok(())
 }

@@ -2,7 +2,7 @@
 //! comes from; and, once the requested album is imported, the earlier copies of its tracks set
 //! aside. See docs/ARCHITECTURE.md, "Find the rest of an album".
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
 use tonearm_proto::lidarr::{Completion, MatchedBy, ReleaseTrack, valid_mbid};
@@ -12,6 +12,7 @@ use super::mb::{Budget, compact};
 use super::model::{Album, SearchItem};
 use super::store::{Completes, Entry};
 use super::{Inner, Lidarr, LidarrError, album_hit, clip, lock, now_ms};
+use crate::duplicates::rank;
 use crate::library::model::{Album as LibAlbum, Index, album_dir, parent};
 use crate::net::fetch::encode;
 
@@ -20,7 +21,7 @@ const LOOKUP_CALLS: usize = 2;
 /// Releases of a release group read at most.
 const BROWSED: usize = 25;
 /// How long after the import the new album may take to show in the library.
-const ARRIVAL_WAIT_MS: u64 = 10 * 60 * 1000;
+pub(super) const ARRIVAL_WAIT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 /// Files of one library album remembered for a request.
 const MAX_FILES: usize = 200;
 
@@ -151,34 +152,77 @@ pub(super) fn same_names(album: &LibAlbum, a: &Album) -> bool {
         && compact(artist) == compact(&album.artist_name)
 }
 
-/// Once the album in `new_dir` is in the index: which of `files` to set aside, the ones outside
-/// that folder whose title is one of its tracks. `None` while the album has not shown up yet.
-pub(super) fn earlier_copies(
-    index: &Index,
-    new_dir: &str,
-    files: &[String],
-) -> Option<Vec<String>> {
+/// What to do with the earlier copies once the album is in the library.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Earlier {
+    /// Set aside: outside the album's folder, with the title of one of its tracks.
+    pub aside: Vec<String>,
+    /// Kept: lossless while every arrived copy of that title is lossy (their titles).
+    pub kept: Vec<String>,
+}
+
+fn lossless(t: &crate::library::model::Track) -> bool {
+    let (_, bits) = rank::rate_bits(&t.fmt);
+    rank::is_lossless(&rank::extension(&t.uri), bits)
+}
+
+/// Once the album in `new_dir` is in the index: which of `files` to set aside and which to keep.
+/// `None` while the album has not shown up yet.
+pub(super) fn earlier_copies(index: &Index, new_dir: &str, files: &[String]) -> Option<Earlier> {
     let prefix = format!("{}/", new_dir.trim_end_matches('/'));
-    let arrived: HashSet<String> = index
+    let mut arrived: HashMap<String, bool> = HashMap::new();
+    for t in index
         .albums
         .iter()
         .flat_map(|a| a.tracks.iter())
         .filter(|t| t.uri.starts_with(&prefix))
-        .map(|t| compact(&t.title))
-        .filter(|t| !t.is_empty())
-        .collect();
+    {
+        let title = compact(&t.title);
+        if !title.is_empty() {
+            *arrived.entry(title).or_default() |= lossless(t);
+        }
+    }
     if arrived.is_empty() {
         return None;
     }
-    Some(
-        files
-            .iter()
-            .filter(|f| !f.starts_with(&prefix))
-            .filter_map(|f| index.track(f))
-            .filter(|(_, t)| arrived.contains(&compact(&t.title)))
-            .map(|(_, t)| t.uri.clone())
-            .collect(),
-    )
+    let mut out = Earlier::default();
+    for (_, t) in files
+        .iter()
+        .filter(|f| !f.starts_with(&prefix))
+        .filter_map(|f| index.track(f))
+    {
+        match arrived.get(&compact(&t.title)) {
+            None => {}
+            Some(false) if lossless(t) => out.kept.push(t.title.clone()),
+            Some(_) => out.aside.push(t.uri.clone()),
+        }
+    }
+    Some(out)
+}
+
+/// The words for the request once done: what was set aside and what was kept.
+pub(super) fn aside_note(moved: u32, kept: &[String]) -> String {
+    let mut parts = Vec::new();
+    match moved {
+        0 => {}
+        1 => parts.push("Set aside 1 earlier copy (Duplicates, Set aside)".to_owned()),
+        n => parts.push(format!(
+            "Set aside {n} earlier copies (Duplicates, Set aside)"
+        )),
+    }
+    match kept {
+        [] => {}
+        [one] => parts.push(format!("kept your lossless copy of \u{201c}{one}\u{201d}")),
+        many => parts.push(format!(
+            "kept your lossless copies of {} tracks",
+            many.len()
+        )),
+    }
+    let mut note = parts.join("; ");
+    if let Some(first) = note.get(..1) {
+        note = first.to_uppercase() + &note[1..];
+    }
+    note
 }
 
 fn verdict(
@@ -226,49 +270,75 @@ impl Lidarr {
             .album(album)
             .ok_or_else(|| LidarrError::Invalid("that album is not in the library".into()))?;
         let client = self.inner.client()?;
-        let tracked = self.inner.tracked();
-        let mut budget = Budget::new(LOOKUP_CALLS);
         let query = clip(&format!("{} {}", a.artist_name, a.title), 100);
+        if valid_mbid(a.mb_album.trim()) {
+            self.by_release_id(&client, a, query).await
+        } else {
+            self.by_names(&client, a, query).await
+        }
+    }
+
+    /// The release named by the MusicBrainz release id in the files.
+    async fn by_release_id(
+        &self,
+        client: &Client,
+        a: &LibAlbum,
+        query: String,
+    ) -> Result<Completion, LidarrError> {
+        let unsure = |why: &str| Completion::Unsure {
+            why: why.into(),
+            query: query.clone(),
+        };
+        let mut budget = Budget::new(LOOKUP_CALLS);
+        let path = format!(
+            "release/{}?inc=recordings+release-groups&fmt=json",
+            a.mb_album.trim().to_ascii_lowercase()
+        );
+        let Some(release) = self
+            .inner
+            .discover
+            .ask(&path, &mut budget)
+            .await
+            .and_then(|v| parse_release(&v, None))
+        else {
+            return Ok(unsure(
+                "MusicBrainz did not answer about the release id in your files",
+            ));
+        };
+        let found: Vec<Album> = client
+            .get(&format!(
+                "/album/lookup?term={}",
+                encode(&format!("lidarr:{}", release.group))
+            ))
+            .await?;
+        let tracked = self.inner.tracked();
+        let Some(hit) = found
+            .iter()
+            .find(|x| x.foreign_album_id.eq_ignore_ascii_case(&release.group))
+            .and_then(|x| album_hit(x, None, &tracked))
+        else {
+            return Ok(unsure("Lidarr does not know this release"));
+        };
+        Ok(verdict(
+            hit,
+            MatchedBy::ReleaseId,
+            rows(&release, a),
+            a.tracks.len(),
+        ))
+    }
+
+    /// The one release group with the album's artist and title, and its edition that holds
+    /// every track title of the album.
+    async fn by_names(
+        &self,
+        client: &Client,
+        a: &LibAlbum,
+        query: String,
+    ) -> Result<Completion, LidarrError> {
         let unsure = |why: String| Completion::Unsure {
             why,
             query: query.clone(),
         };
-        if valid_mbid(a.mb_album.trim()) {
-            let path = format!(
-                "release/{}?inc=recordings+release-groups&fmt=json",
-                a.mb_album.trim().to_ascii_lowercase()
-            );
-            let Some(release) = self
-                .inner
-                .discover
-                .ask(&path, &mut budget)
-                .await
-                .and_then(|v| parse_release(&v, None))
-            else {
-                return Ok(unsure(
-                    "MusicBrainz did not answer about the release id in your files".into(),
-                ));
-            };
-            let found: Vec<Album> = client
-                .get(&format!(
-                    "/album/lookup?term={}",
-                    encode(&format!("lidarr:{}", release.group))
-                ))
-                .await?;
-            let Some(hit) = found
-                .iter()
-                .find(|x| x.foreign_album_id.eq_ignore_ascii_case(&release.group))
-                .and_then(|x| album_hit(x, None, &tracked))
-            else {
-                return Ok(unsure("Lidarr does not know this release".into()));
-            };
-            return Ok(verdict(
-                hit,
-                MatchedBy::ReleaseId,
-                rows(&release, a),
-                a.tracks.len(),
-            ));
-        }
         if compact(&a.title).is_empty() || compact(&a.artist_name).is_empty() {
             return Ok(unsure("The album has no artist or title to look up".into()));
         }
@@ -300,11 +370,13 @@ impl Lidarr {
                 )));
             }
         };
+        let tracked = self.inner.tracked();
         let Some(hit) = album_hit(group, None, &tracked) else {
             return Ok(unsure("Lidarr does not know this release".into()));
         };
         let id = group.foreign_album_id.to_ascii_lowercase();
         let path = format!("release?release-group={id}&inc=recordings&fmt=json&limit={BROWSED}");
+        let mut budget = Budget::new(LOOKUP_CALLS);
         let Some(v) = self.inner.discover.ask(&path, &mut budget).await else {
             return Ok(unsure("MusicBrainz did not answer".into()));
         };
@@ -363,20 +435,16 @@ impl Inner {
             (_, None, _) | (_, _, None) => String::new(),
             (Some(dir), Some(lib), Some(dups)) => {
                 match earlier_copies(&lib.raw_index(), dir, &c.files) {
-                    None if waited < ARRIVAL_WAIT_MS => return,
+                    None if waited < self.arrival_wait_ms => return,
                     None => "The album did not show in the library; your earlier tracks are kept"
                         .to_owned(),
-                    Some(paths) if paths.is_empty() => String::new(),
-                    Some(paths) => {
-                        self.unmonitor_old(client, &e.id, &paths).await;
-                        match dups.set_aside_replaced(paths).await {
-                            Ok(done) if done.failed.is_empty() => format!(
-                                "Set aside {} (Duplicates, Set aside)",
-                                match done.done {
-                                    1 => "1 earlier copy".to_owned(),
-                                    n => format!("{n} earlier copies"),
-                                }
-                            ),
+                    Some(found) if found.aside.is_empty() => aside_note(0, &found.kept),
+                    Some(found) => {
+                        self.unmonitor_old(client, &e.id, &found.aside).await;
+                        match dups.set_aside_replaced(found.aside).await {
+                            Ok(done) if done.failed.is_empty() => {
+                                aside_note(done.done, &found.kept)
+                            }
                             Ok(done) => format!(
                                 "Could not set aside every earlier copy: {}",
                                 done.failed.join("; ")
@@ -552,6 +620,13 @@ mod tests {
         assert!(!same_names(a, &other));
     }
 
+    fn aside(paths: &[&str]) -> Option<Earlier> {
+        Some(Earlier {
+            aside: paths.iter().map(|p| (*p).to_owned()).collect(),
+            kept: Vec::new(),
+        })
+    }
+
     #[test]
     fn earlier_copies_wait_for_the_album_then_skip_its_own_folder() {
         let before = one_track_album();
@@ -568,12 +643,12 @@ mod tests {
         );
         assert_eq!(
             earlier_copies(&after, "The Band/Record", &files),
-            Some(vec!["Singles/Two.flac".to_owned()])
+            aside(&["Singles/Two.flac"])
         );
         let inside = vec!["The Band/Record/02.flac".to_owned()];
         assert_eq!(
             earlier_copies(&after, "The Band/Record/", &inside),
-            Some(vec![])
+            aside(&[])
         );
         let unrelated = Index::build(
             vec![
@@ -585,7 +660,46 @@ mod tests {
         );
         assert_eq!(
             earlier_copies(&unrelated, "The Band/Record", &files),
-            Some(vec![])
+            aside(&[])
+        );
+    }
+
+    #[test]
+    fn a_lossless_copy_is_kept_when_the_album_came_lossy() {
+        let files = vec!["Singles/Two.flac".to_owned(), "Singles/One.mp3".to_owned()];
+        let lossy = Index::build(
+            vec![
+                song("Singles/Two.flac", "Record", "Two", 2),
+                song("Singles/One.mp3", "Record", "One", 1),
+                song("The Band/Record/01.mp3", "Record", "One", 1),
+                song("The Band/Record/02.mp3", "Record", "Two", 2),
+            ],
+            2,
+            2,
+        );
+        assert_eq!(
+            earlier_copies(&lossy, "The Band/Record", &files),
+            Some(Earlier {
+                aside: vec!["Singles/One.mp3".to_owned()],
+                kept: vec!["Two".to_owned()],
+            })
+        );
+    }
+
+    #[test]
+    fn the_note_says_what_was_set_aside_and_kept() {
+        assert_eq!(aside_note(0, &[]), "");
+        assert_eq!(
+            aside_note(1, &[]),
+            "Set aside 1 earlier copy (Duplicates, Set aside)"
+        );
+        assert_eq!(
+            aside_note(2, &["Two".to_owned()]),
+            "Set aside 2 earlier copies (Duplicates, Set aside); kept your lossless copy of \u{201c}Two\u{201d}"
+        );
+        assert_eq!(
+            aside_note(0, &["A".to_owned(), "B".to_owned()]),
+            "Kept your lossless copies of 2 tracks"
         );
     }
 

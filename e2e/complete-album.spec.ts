@@ -2,7 +2,8 @@
  * Find the rest of an album, on a real server against the fake Lidarr and MusicBrainz
  * (fake-lidarr.mjs) and the fake MPD's `duplicates` library, where "Best Of" holds one track:
  * the album page offers to find the rest, the page lists the release's five tracks with the one
- * you have, and "Request the full album" sends the request. An album Lidarr cannot find offers
+ * you have, and "Request the full album" sends the request. The fake knows "Best Of" by The
+ * Example Band: one official release of five tracks, found only when searched by name. An album Lidarr cannot find offers
  * a search in Requests instead. Needs the Tonearm binary (TONEARM_BIN).
  */
 import AxeBuilder from "@axe-core/playwright";

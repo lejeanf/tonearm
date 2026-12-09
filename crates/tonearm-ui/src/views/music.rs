@@ -6,7 +6,7 @@ use leptos::prelude::*;
 use tonearm_proto::covers::CoverAlbum;
 use tonearm_proto::library::{
     ArtistImage, CoverFlag, IndexAlbum, IndexArtist, LibItem, LibTrack, THUMB_LARGE, THUMB_SMALL,
-    TrackHit,
+    TrackHit, fold,
 };
 use tonearm_proto::playlist::AddSource;
 use tonearm_proto::{Command, setting};
@@ -739,14 +739,16 @@ pub fn AlbumPage(id: u32) -> impl IntoView {
                         {year}
                     </p>
                     <p class="muted">{facts.join(" \u{b7} ")}</p>
-                    {move || {
+                    {
+                        let title = album.title.clone();
+                        move || {
                         let partial = tracks.with(|t| match t {
-                            Some((_, Ok(list))) => partial(list),
+                            Some((_, Ok(list))) => partial(list, &title),
                             _ => None,
                         })?;
                         conn.lidarr.with(|l| l.configured).then(|| {
                             view! {
-                                <p class="muted rest">
+                                <p class="muted al-rest">
                                     {partial}
                                     " \u{b7} "
                                     <a class="link" href=Route::RequestComplete(id).href()>"Find the rest"</a>
@@ -795,10 +797,20 @@ pub fn AlbumPage(id: u32) -> impl IntoView {
     }
 }
 
-/// What says an album lacks tracks: a single track, or gaps in the track numbers of a disc.
-fn partial(list: &[LibTrack]) -> Option<&'static str> {
-    if list.len() == 1 {
-        return Some("Only 1 track here");
+/// What says an album lacks tracks: gaps in the track numbers of a disc, or a single track
+/// whose tags say there is more (a track number above 1, or an album title of its own).
+fn partial(list: &[LibTrack], album: &str) -> Option<&'static str> {
+    if let [one] = list {
+        let same = |a: &str, b: &str| {
+            let k = |s: &str| {
+                fold(s)
+                    .chars()
+                    .filter(|c| c.is_alphanumeric())
+                    .collect::<String>()
+            };
+            k(a) == k(b)
+        };
+        return (one.no > 1 || !same(&one.title, album)).then_some("Only 1 track here");
     }
     let mut discs: Vec<(u16, u16, u16)> = Vec::new();
     for t in list {
@@ -879,7 +891,7 @@ mod tests {
     fn t(disc: u16, no: u16) -> LibTrack {
         LibTrack {
             uri: format!("{disc}-{no}.flac"),
-            title: String::new(),
+            title: "Song".into(),
             disc,
             no,
             ms: 0,
@@ -889,17 +901,23 @@ mod tests {
 
     #[test]
     fn single_tracks_and_gaps_say_the_album_is_partial() {
-        assert_eq!(partial(&[t(1, 4)]), Some("Only 1 track here"));
+        assert_eq!(partial(&[t(1, 4)], "Song"), Some("Only 1 track here"));
+        assert_eq!(partial(&[t(1, 1)], "Record"), Some("Only 1 track here"));
+        assert_eq!(partial(&[t(1, 1)], "SONG!"), None, "a single");
+        assert_eq!(partial(&[t(1, 0)], "Song"), None, "a single");
         assert_eq!(
-            partial(&[t(1, 3), t(1, 7)]),
+            partial(&[t(1, 3), t(1, 7)], "Record"),
             Some("Some tracks are missing")
         );
         assert_eq!(
-            partial(&[t(1, 1), t(1, 2), t(2, 1), t(2, 3)]),
+            partial(&[t(1, 1), t(1, 2), t(2, 1), t(2, 3)], "Record"),
             Some("Some tracks are missing")
         );
-        assert_eq!(partial(&[t(1, 1), t(1, 2), t(2, 1), t(2, 2)]), None);
-        assert_eq!(partial(&[t(1, 0), t(1, 9)]), None);
-        assert_eq!(partial(&[]), None);
+        assert_eq!(
+            partial(&[t(1, 1), t(1, 2), t(2, 1), t(2, 2)], "Record"),
+            None
+        );
+        assert_eq!(partial(&[t(1, 0), t(1, 9)], "Record"), None);
+        assert_eq!(partial(&[], "Record"), None);
     }
 }
