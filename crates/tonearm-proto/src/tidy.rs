@@ -18,6 +18,8 @@ pub enum Issue {
     MixedYear,
     Placeholder,
     Spelling,
+    /// "01 - Artist - Title" as a title.
+    TitlePattern,
 }
 
 impl Issue {
@@ -36,6 +38,7 @@ impl Issue {
             Self::MixedYear => "Mixed year",
             Self::Placeholder => "Placeholder name",
             Self::Spelling => "Artist spelled several ways",
+            Self::TitlePattern => "Number and artist in titles",
         }
     }
 }
@@ -132,6 +135,57 @@ pub struct Change {
     pub field: String,
     pub old: String,
     pub new: String,
+}
+
+/// One file's tags, as the editor of an album page shows them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TagRow {
+    pub file: String,
+    pub title: String,
+    pub artist: String,
+    pub album_artist: String,
+    pub album: String,
+    pub genre: String,
+    pub track: u16,
+    pub disc: u16,
+    pub year: Option<u16>,
+}
+
+impl TagRow {
+    /// The value of an editable tag, in the words of [`Change::field`]; `None` for any other.
+    pub fn value(&self, field: &str) -> Option<String> {
+        let number = |n: u16| if n == 0 { String::new() } else { n.to_string() };
+        Some(match field {
+            "Title" => self.title.clone(),
+            "Artist" => self.artist.clone(),
+            "Album artist" => self.album_artist.clone(),
+            "Album" => self.album.clone(),
+            "Genre" => self.genre.clone(),
+            "Track" => number(self.track),
+            "Disc" => number(self.disc),
+            "Year" => number(self.year.unwrap_or(0)),
+            _ => return None,
+        })
+    }
+}
+
+/// `POST /api/tidy/tags`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TagsOf {
+    pub files: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tags {
+    pub writable: bool,
+    pub why: String,
+    pub rows: Vec<TagRow>,
+}
+
+/// `POST /api/tidy/edit`: each change names the value it replaces.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EditTags {
+    pub changes: Vec<Change>,
 }
 
 /// What tells one pressing from another.
@@ -312,4 +366,32 @@ pub struct Work {
     pub why: String,
     pub status: WorkStatus,
     pub batches: Vec<BatchInfo>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_row_answers_for_the_editable_tags_only() {
+        let row = TagRow {
+            file: "A/a.flac".into(),
+            title: "T".into(),
+            artist: "Ar".into(),
+            album_artist: String::new(),
+            album: "Al".into(),
+            genre: "G".into(),
+            track: 3,
+            disc: 0,
+            year: Some(1999),
+        };
+        let of = |f: &str| row.value(f);
+        assert_eq!(of("Title").as_deref(), Some("T"));
+        assert_eq!(of("Album artist").as_deref(), Some(""));
+        assert_eq!(of("Track").as_deref(), Some("3"));
+        assert_eq!(of("Disc").as_deref(), Some(""));
+        assert_eq!(of("Year").as_deref(), Some("1999"));
+        assert_eq!(of("Composer"), None);
+        assert_eq!(of("MusicBrainz album id"), None);
+    }
 }
