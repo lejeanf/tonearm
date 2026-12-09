@@ -82,6 +82,14 @@ means nothing has been released yet.
 - Requests: album covers fetched at the same time could be saved under each other's album,
   showing the wrong picture. Lidarr album covers now also need a paired device when pairing is
   on, like the other Lidarr requests.
+- In the full player, the cover, the album name and **Show album** now open the album's page,
+  and the artist name opens the artist's. **Show album** no longer unfolds a track list inside
+  the player.
+
+### Fixed
+- **Show album** was missing for files without an album tag.
+- A yellow outline could stay on the now-playing bar or the player's close button after using
+  the mouse. It now shows only when you move around with the keyboard.
 
 ## [0.1.7] - 2026-12-08
 

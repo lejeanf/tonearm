@@ -1028,6 +1028,14 @@ found, otherwise one of the artist's own album covers.
   `[library] cover_sources = false`, turns the online part off: no request is made, no photo is shown or served (cached files are
   kept), and artists show their album covers.
 
+## Focus rings
+
+Rings are styled on `:focus-visible` only, but a browser also matches it for focus moved by
+script and for a mouse-focused button once any key is pressed. So `keys.rs` takes the focus
+off a button or link after a pointer click (inside a dialog, onto the dialog), and remembers
+whether a key or a pointer was used last: the player focuses its close button, and gives the
+focus back to the bar, only for the keyboard.
+
 ## Seek bar and waveform
 
 The progress bar of the full player and the line on top of the now-playing bar are one slider
@@ -1059,11 +1067,11 @@ The envelope is computed by the server (`waveform/`), never in the browser, so t
 stays small.
 
 **What is playing** is one memo, `Lib::playing`: the (album, artist) of the current library
-track, found from its album and artist tags (`album_of_track`). It marks the album and artist
-links in lists and grids and gives the player its album.
-
-**Show album** in the full player reuses the album page's tracklist inline, and tapping a row
-does what it does on the album page: the queue becomes the album, from that track.
+track. The browser asks the server which album holds the file
+(`GET /api/library/track?uri=`, answered from the index by path), so untagged files and two
+albums with the same title are told apart; it asks again after a rescan. The memo marks the
+album and artist links in lists and grids, and gives the full player its links: the cover,
+the album name and **Show album** open the album page, the artist name the artist page.
 
 - **Envelope.** 600 bytes: the loudest absolute sample of each 1/600 of the track across all
   channels, scaled so the loudest slice is 255. The length of the track need not be known:
