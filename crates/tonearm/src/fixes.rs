@@ -62,7 +62,10 @@ impl Fixes {
 async fn recount(src: &Sources, was: FixCounts, changed: bool) -> FixCounts {
     let started = std::time::Instant::now();
     let (tags, names) = src.tidy.to_fix().await.unwrap_or((was.tags, was.names));
-    tracing::debug!(ms = started.elapsed().as_millis(), "fix counts: tags and names counted");
+    tracing::debug!(
+        ms = started.elapsed().as_millis(),
+        "fix counts: tags and names counted"
+    );
     FixCounts {
         covers: src.covers.subscribe_status().borrow().counts.to_fix(),
         tags,
