@@ -33,6 +33,8 @@ pub enum Screen {
     /// The "Find cover" sheet of an album page.
     CoverFinder(RwSignal<Option<CoverAlbum>>),
     Tidy,
+    /// The tag editor of an album page: the album and its files.
+    TagEditor(u32, RwSignal<Option<Vec<String>>>),
     Duplicates,
     Rated,
     /// The "Remove album from disk" sheet of an album page.
@@ -89,7 +91,7 @@ impl Screen {
             Screen::SettingsTab => Chunk::Settings,
             Screen::Player(_) | Screen::Queue => Chunk::Player,
             Screen::Covers | Screen::CoverFinder(_) => Chunk::Covers,
-            Screen::Tidy => Chunk::Tidy,
+            Screen::Tidy | Screen::TagEditor(..) => Chunk::Tidy,
             Screen::Duplicates | Screen::Rated | Screen::RemoveAlbum(_) => Chunk::Duplicates,
             Screen::Requests | Screen::RequestArtist(_) | Screen::RequestLabel(_) => {
                 Chunk::Requests
@@ -197,8 +199,13 @@ fn load_tidy() -> Loaded {
     Ok(tidy)
 }
 
-fn tidy(_: Screen) -> AnyView {
-    view! { <crate::views::tidy::Tidy/> }.into_any()
+fn tidy(screen: Screen) -> AnyView {
+    match screen {
+        Screen::TagEditor(album, editing) => {
+            view! { <crate::views::tag_editor::TagEditor album=album editing=editing/> }.into_any()
+        }
+        _ => view! { <crate::views::tidy::Tidy/> }.into_any(),
+    }
 }
 
 #[wasm_split(duplicates, fallible)]
