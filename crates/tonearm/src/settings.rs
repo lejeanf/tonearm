@@ -12,12 +12,8 @@ pub const FILE_NAME: &str = "settings.json";
 
 pub type Values = BTreeMap<String, String>;
 
-/// The address from the operator (`config.toml`, environment, installer): well formed is
-/// enough, it may name this machine. What users save from the interface is held to more.
-pub use tonearm_proto::validate::cuemix_url_syntax as validate_cuemix_url;
-
 /// Every key the server knows and its built-in default, so a snapshot always lists them all.
-const KNOWN: [(&str, &str); 16] = [
+const KNOWN: [(&str, &str); 17] = [
     (setting::LIDARR_URL, ""),
     (setting::SLSKD_URL, ""),
     (setting::SLSKD_DOWNLOADS, ""),
@@ -27,6 +23,7 @@ const KNOWN: [(&str, &str); 16] = [
     (setting::DISCOVER_SIMILAR, "on"),
     (setting::DISCOVER_RELATED, "on"),
     (setting::ROOM_CUEMIX_URL, ""),
+    (setting::ROOM_HEADPHONES, "on"),
     (setting::UPDATE_CHECK, "on"),
     (setting::UPDATE_INTERVAL_H, "24"),
     (setting::UPDATE_AUTO_INSTALL, "off"),
@@ -53,7 +50,7 @@ fn on_off(value: &str) -> Result<String, String> {
 pub fn validate(key: &str, value: &str, allow_local: bool) -> Result<String, String> {
     match key {
         setting::ROOM_CUEMIX_URL if allow_local => {
-            validate_cuemix_url(value).map_err(str::to_owned)
+            tonearm_proto::validate::cuemix_url_syntax(value).map_err(str::to_owned)
         }
         setting::ROOM_CUEMIX_URL => {
             tonearm_proto::validate::cuemix_url(value).map_err(str::to_owned)
@@ -63,6 +60,7 @@ pub fn validate(key: &str, value: &str, allow_local: bool) -> Result<String, Str
         | setting::DISCOVER_SIMILAR
         | setting::ARTIST_PHOTOS
         | setting::PLAYBACK_GAPLESS
+        | setting::ROOM_HEADPHONES
         | setting::DISCOVER_RELATED => on_off(value),
         setting::PLAYBACK_CROSSFADE if setting::CROSSFADES.contains(&value) => Ok(value.to_owned()),
         setting::PLAYBACK_CROSSFADE => Err("Expected 0, 2, 4 or 8 seconds".to_owned()),
@@ -113,6 +111,12 @@ pub struct Settings {
 }
 
 impl Settings {
+    /// The settings as the server has them: what was saved over `config.toml`'s room address.
+    pub fn load_with_room(state_dir: &Path, cuemix_url: &str) -> Result<(Arc<Self>, Vec<String>)> {
+        let defaults = Values::from([(setting::ROOM_CUEMIX_URL.to_owned(), cuemix_url.to_owned())]);
+        Self::load(state_dir, defaults)
+    }
+
     /// Loads `<state_dir>/settings.json` (absent = none saved) on top of `defaults`. A saved
     /// value that no longer validates is ignored with a warning (a file from another version).
     pub fn load(state_dir: &Path, defaults: Values) -> Result<(Arc<Self>, Vec<String>)> {

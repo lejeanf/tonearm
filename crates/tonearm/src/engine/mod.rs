@@ -25,6 +25,8 @@ const FANOUT_CAPACITY: usize = 128;
 const FLUSH_EVERY: Duration = Duration::from_secs(2);
 /// Wait before trying again after a refresh failed on a live idle connection.
 const REFRESH_RETRY: Duration = Duration::from_secs(1);
+/// Where unmuting goes when nothing says what the level was.
+const UNMUTE_PERCENT: u8 = 25;
 /// Previous restarts the track when it is further along than this.
 const RESTART_AFTER_MS: u32 = 3000;
 const MAX_CROSSFADE_S: u32 = 60;
@@ -33,6 +35,8 @@ enum Req {
     Subscribe(oneshot::Sender<(Snapshot, broadcast::Receiver<ServerMsg>)>),
     Player(oneshot::Sender<PlayerView>),
     Log(NewEntry),
+    /// A volume or mute command; the answer is the MPD lines it takes.
+    Audio(Command, oneshot::Sender<Vec<String>>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -183,7 +187,16 @@ impl Handle {
                 elapsed_ms: 0,
             }
         };
-        let lines = plan(cmd, view)?;
+        let lines = if matches!(cmd, Command::SetVolume { .. } | Command::SetMute { .. }) {
+            let (tx, rx) = oneshot::channel();
+            self.tx
+                .send(Req::Audio(cmd.clone(), tx))
+                .await
+                .map_err(|_| "The player is not running")?;
+            rx.await.map_err(|_| "The player is not running")?
+        } else {
+            plan(cmd, view)?
+        };
         let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
         let result = async {
             let mut lease = self.client.lease().await;
@@ -356,8 +369,40 @@ impl Actor {
         self.flush().await;
     }
 
+    /// The MPD lines for an audio command. Muting lives here: MPD has no mute.
+    fn audio_command(&mut self, cmd: &Command) -> Vec<String> {
+        let audio = &mut self.mirror.audio;
+        match *cmd {
+            Command::SetVolume { percent } if audio.muted_from.is_some() => {
+                audio.muted_from = Some(percent.min(100));
+                let audio = Some(audio.clone());
+                self.send(Patch {
+                    audio,
+                    ..Patch::default()
+                });
+                Vec::new()
+            }
+            Command::SetVolume { percent } => vec![format!("setvol {}", percent.min(100))],
+            Command::SetMute { on: true } => match audio.volume {
+                Some(v) if v > 0 => {
+                    audio.muted_from = Some(v);
+                    vec!["setvol 0".into()]
+                }
+                _ => Vec::new(),
+            },
+            Command::SetMute { on: false } if audio.volume == Some(0) => {
+                let back = audio.muted_from.filter(|v| *v > 0);
+                vec![format!("setvol {}", back.unwrap_or(UNMUTE_PERCENT))]
+            }
+            _ => Vec::new(),
+        }
+    }
+
     fn on_request(&mut self, req: Req) {
         match req {
+            Req::Audio(cmd, reply) => {
+                let _ = reply.send(self.audio_command(&cmd));
+            }
             Req::Subscribe(reply) => {
                 let snap = self.mirror.snapshot(self.log.latest(SNAPSHOT_ACTIVITY));
                 let _ = reply.send((snap, self.fanout.subscribe()));
@@ -385,7 +430,10 @@ impl Actor {
                 let relevant = subs.iter().any(|s| {
                     matches!(
                         s,
-                        Subsystem::Player | Subsystem::Playlist | Subsystem::Options
+                        Subsystem::Player
+                            | Subsystem::Playlist
+                            | Subsystem::Options
+                            | Subsystem::Mixer
                     )
                 });
                 if relevant {
@@ -502,6 +550,7 @@ impl Actor {
             let mut patch = Patch {
                 queue: queue_patch,
                 player: self.mirror.apply_player(&status, current, Instant::now()),
+                audio: self.mirror.apply_audio(status.volume),
                 ..Patch::default()
             };
             self.note_connected(&mut patch);

@@ -4,7 +4,6 @@
 
 mod support;
 
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use futures_util::SinkExt;
@@ -26,17 +25,14 @@ const STREAM: &str = "http://radio.example/stream";
 struct Rig {
     mpd: FakeMpd,
     _server: Server,
-    dir: PathBuf,
     library: library::Handle,
     web: Harness,
+    dir: TempDir,
 }
 
 impl Rig {
     async fn start() -> Result<Self, Box<dyn std::error::Error>> {
-        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("tonearm-pl-{}-{n}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TempDir::new("pl")?;
         std::fs::create_dir_all(dir.join("state"))?;
         let mpd = FakeMpd::new(demo_library());
         let socket = dir.join("mpd.sock");
@@ -67,9 +63,9 @@ impl Rig {
         let rig = Self {
             mpd,
             _server: server,
-            dir,
             library,
             web,
+            dir,
         };
         // Paths are only accepted when the index knows them.
         let t0 = Instant::now();
@@ -123,33 +119,6 @@ impl Rig {
     }
 }
 
-impl Drop for Rig {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
-
-async fn next_msg(ws: &mut Ws) -> Result<ServerMsg, Box<dyn std::error::Error>> {
-    Ok(serde_json::from_value(next_json(ws).await?)?)
-}
-
-async fn send(
-    ws: &mut Ws,
-    id: u32,
-    cmd: Command,
-) -> Result<Option<String>, Box<dyn std::error::Error>> {
-    let msg = ClientMsg::Command { id, cmd };
-    ws.send(Message::text(serde_json::to_string(&msg)?)).await?;
-    for _ in 0..500 {
-        if let ServerMsg::Ack(a) = next_msg(ws).await?
-            && a.id == id
-        {
-            return Ok(a.error);
-        }
-    }
-    Err("no ack".into())
-}
-
 /// Sends a command that must succeed; its note ("" without one).
 async fn noted(ws: &mut Ws, id: u32, cmd: Command) -> Result<String, Box<dyn std::error::Error>> {
     let msg = ClientMsg::Command { id, cmd };
@@ -186,19 +155,6 @@ async fn queue_stream(rig: &Rig, uri: &str) -> Result<u32, Box<dyn std::error::E
     Ok(id)
 }
 
-async fn until<T>(
-    ws: &mut Ws,
-    mut pick: impl FnMut(&ServerMsg) -> Option<T>,
-) -> Result<T, Box<dyn std::error::Error>> {
-    for _ in 0..500 {
-        let m = next_msg(ws).await?;
-        if let Some(t) = pick(&m) {
-            return Ok(t);
-        }
-    }
-    Err("the message never came".into())
-}
-
 /// The next pushed list in which `ok` holds.
 async fn list_where(
     ws: &mut Ws,
@@ -209,17 +165,6 @@ async fn list_where(
         _ => None,
     })
     .await
-}
-
-async fn wait_until(what: &str, mut ok: impl FnMut() -> bool) -> TestResult {
-    let t0 = Instant::now();
-    while !ok() {
-        if t0.elapsed() > Duration::from_secs(5) {
-            return Err(format!("{what}: never happened").into());
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    Ok(())
 }
 
 fn uri_of(rig: &Rig, album: &str, n: usize) -> Result<String, Box<dyn std::error::Error>> {
@@ -432,7 +377,10 @@ async fn a_playlist_goes_from_creation_to_deletion_and_every_client_is_told() ->
         .await?,
         None
     );
-    wait_until("the queue", || rig.mpd.queue_uris().len() == 7).await?;
+    eventually("the queue", Duration::from_secs(5), || {
+        rig.mpd.queue_uris().len() == 7
+    })
+    .await?;
     assert_eq!(rig.mpd.queue_uris()[0], night);
     assert!(rig.mpd.is_playing());
     // Shuffled play keeps every track.
@@ -610,7 +558,10 @@ async fn the_queue_and_new_playlists_fill_playlists_from_anywhere() -> TestResul
         .await?,
         None
     );
-    wait_until("six queued", || rig.mpd.queue_uris().len() == 6).await?;
+    eventually("six queued", Duration::from_secs(5), || {
+        rig.mpd.queue_uris().len() == 6
+    })
+    .await?;
     Ok(())
 }
 
@@ -645,7 +596,10 @@ async fn missing_files_are_shown_dimmed_kept_and_skipped_when_playing() -> TestR
         .await?,
         None
     );
-    wait_until("two queued", || rig.mpd.queue_uris().len() == 2).await?;
+    eventually("two queued", Duration::from_secs(5), || {
+        rig.mpd.queue_uris().len() == 2
+    })
+    .await?;
     let err = send(
         &mut ws,
         2,

@@ -1,0 +1,16 @@
+[Unit]
+Description=Tonearm: the volume of a second sound card
+Documentation=https://github.com/lejeanf/tonearm/blob/main/docs/ARCHITECTURE.md
+
+[Socket]
+# Only the tonearm service (group tonearm) can connect. Each connection is one
+# tonearm-mixer@.service, which alone may open the sound cards' controls.
+ListenStream=/run/tonearm-mixer.sock
+SocketUser=root
+SocketGroup=tonearm
+SocketMode=0660
+Accept=yes
+MaxConnections=4
+
+[Install]
+WantedBy=sockets.target

@@ -177,6 +177,9 @@ a.chip{margin:4px 0 12px}
 .onoff:disabled{opacity:.5;cursor:default}
 @media (max-width:359px){.dial{width:92px;height:92px}}
 @media (min-width:700px){.levels{max-width:374px}}
+.levels.solo{grid-template-columns:minmax(0,1fr);max-width:274px}
+.levels.wait{min-height:240px}
+@media (min-width:700px){.levels.solo{max-width:181px}}
 @media (prefers-reduced-motion:no-preference){.dial .arc,.dial .needle{transition:stroke .2s}}
 .gsec{margin:0 0 8px}
 .group{overflow:hidden;border-radius:var(--r2);background:var(--surface)}
@@ -498,7 +501,8 @@ h2.gh,h3.gh{margin:20px 0 6px;font-size:1.25rem;font-weight:700;letter-spacing:-
 .hcv .cv .badge{display:none}
 @media (hover:hover) and (pointer:fine){.findcv{opacity:0;transition:opacity .12s}.hcv:hover .findcv,.findcv:focus-visible{opacity:1}.hcv .cv .badge{display:block}.hcv:hover .cv .badge{display:none}}
 li.miss>.row:disabled{opacity:.45}
-@media (max-width:420px){.hbtns{gap:6px}.hbtns .ib{width:36px}}
+@media (max-width:420px){.hbtns{gap:6px}.hbtns .ib{width:36px}.hbtns .btn{flex:1 1 auto;padding:0 8px}}
+@media (max-width:380px){.hbtns .btn .ic{display:none}}
 
 .head.plain{display:block}
 .head.plain .htxt{display:block}
@@ -767,3 +771,13 @@ button.more{display:block;width:100%;min-height:44px;padding:0;border:0;border-b
 .ctbl.rel .why-not{opacity:.8;font-style:italic}
 .elsewhere{margin:8px 0 0}
 .elsewhere a{color:var(--accent)}
+.te-album{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px;margin:0 0 8px}
+.te-album label{display:grid;gap:2px;color:var(--dim);font-size:.75rem}
+.tagedit .inp{width:100%;min-width:0;min-height:34px;height:34px;padding:0 8px;font-size:.875rem;color:var(--text)}
+.te-tracks{margin:0;padding:0;list-style:none}
+.te-tracks li{display:grid;grid-template-columns:48px minmax(0,3fr) minmax(0,2fr);gap:6px;padding:3px 0;border-top:.5px solid var(--line)}
+.tagedit .te-no{text-align:center;padding:0}
+@media (max-width:520px){.te-tracks li{grid-template-columns:44px minmax(0,1fr)}.te-tracks .te-artist{grid-column:2}}
+.te-changes{max-height:40vh;overflow:auto;margin:0 0 8px;padding:0;list-style:none;font-size:.875rem;overflow-wrap:anywhere}
+.te-changes li{padding:4px 0;border-top:.5px solid var(--line)}
+.te-changes small{display:block;color:var(--dim);font-size:.75rem}

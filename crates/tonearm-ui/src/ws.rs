@@ -9,8 +9,8 @@ use leptos::prelude::*;
 use tonearm_proto::library::{FixCounts, LibraryStatus};
 use tonearm_proto::playlist::PlaylistList;
 use tonearm_proto::{
-    AutomationReply, ClientMsg, Command, CoverSearch, CoverStatus, LidarrState, PROTOCOL_VERSION,
-    RoomState, ServerMsg, Station, UpdateState,
+    AutomationReply, ClientMsg, Command, CoverSearch, CoverStatus, HeadphonesState, LidarrState,
+    PROTOCOL_VERSION, RoomState, ServerMsg, Station, UpdateState,
 };
 use wasm_bindgen::{JsCast, closure::Closure};
 use web_sys::{CloseEvent, MessageEvent, WebSocket};
@@ -56,6 +56,10 @@ pub struct Conn {
     pub live: Live,
     pub refused: RwSignal<Option<String>>,
     pub room: RwSignal<RoomState>,
+    /// The second sound card's volume.
+    pub headphones: RwSignal<HeadphonesState>,
+    /// The server has said what the room is, so "not configured" is a fact.
+    pub room_known: RwSignal<bool>,
     /// The latest meter bytes (main L/R, phones L/R); read by the meters' own frame loop, so
     /// not a signal. Fed only while some card asked for them ([`Conn::watch_meters`]).
     pub meters: StoredValue<[u8; 4]>,
@@ -113,6 +117,8 @@ impl Conn {
             live: Live::new(),
             refused: RwSignal::new(None),
             room: RwSignal::new(RoomState::default()),
+            headphones: RwSignal::new(HeadphonesState::default()),
+            room_known: RwSignal::new(false),
             meters: StoredValue::new(crate::room::QUIET),
             meter_watchers: StoredValue::new(0),
             meters_on: StoredValue::new(false),
@@ -426,7 +432,11 @@ impl Conn {
                     self.hello();
                 }
             }
-            Some(ServerMsg::Room(r)) => self.room.set(r),
+            Some(ServerMsg::Room(r)) => {
+                self.room.set(r);
+                self.room_known.set(true);
+            }
+            Some(ServerMsg::Headphones(h)) => self.headphones.set(h),
             Some(ServerMsg::RoomMeters(m)) => self.meters.set_value(crate::room::meter_bytes(&m)),
             Some(ServerMsg::Radios(list)) => self.radios.set(Some(list.stations)),
             Some(ServerMsg::Settings(s)) => self.settings.set(s.values),

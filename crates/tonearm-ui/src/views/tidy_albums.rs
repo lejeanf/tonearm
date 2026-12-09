@@ -11,7 +11,7 @@ use tonearm_proto::tidy::{
     SpellingGroup, Sure, TidyAlbum,
 };
 
-use super::tidy::{Ask, POLL, Writes};
+use super::tidy::{Ask, POLL, Writes, plural};
 use crate::http;
 use crate::ui::{Ic, Store, store};
 
@@ -32,6 +32,7 @@ fn short(i: Issue) -> &'static str {
         Issue::MixedAlbumArtist => "album artists differ",
         Issue::MixedYear => "years differ",
         Issue::Placeholder => "placeholder name",
+        Issue::TitlePattern => "number and artist in titles",
         // Said elsewhere: the folded group and the Artists tab.
         Issue::MbId | Issue::Spelling => "",
     }
@@ -717,7 +718,10 @@ pub fn Albums(w: Writes, tab: RwSignal<usize>) -> impl IntoView {
         };
         let ask = sure.with(|v| {
             apply_ask(
-                format!("Write tags into the files of {n} albums?{warn} It can be undone."),
+                format!(
+                    "Write tags into the files of {}?{warn} It can be undone.",
+                    plural(n as u32, "album")
+                ),
                 v,
             )
         });
@@ -850,7 +854,10 @@ pub fn Albums(w: Writes, tab: RwSignal<usize>) -> impl IntoView {
                         .then(|| {
                             view! {
                                 <p class="muted">
-                                    {s.read(|o| format!("All {} albums are complete.", o.scanned))}
+                                    {s.read(|o| match o.scanned {
+                                        1 => "The album is complete.".to_owned(),
+                                        n => format!("All {} are complete.", plural(n, "album")),
+                                    })}
                                 </p>
                             }
                         })
@@ -949,7 +956,10 @@ fn artist_row(w: Writes, writable: Memo<bool>, g: SpellingGroup) -> impl IntoVie
         let name = keep.get_untracked();
         let n = changed();
         w.ask.set(Some(Ask {
-            text: format!("Change {n} tracks to \u{201c}{name}\u{201d}? It can be undone."),
+            text: format!(
+                "Change {} to \u{201c}{name}\u{201d}? It can be undone.",
+                plural(n, "track")
+            ),
             button: "Write tags",
             url: "/api/tidy/spelling".into(),
             body: Some(json!({ "name": name })),
@@ -1009,7 +1019,7 @@ fn artist_row(w: Writes, writable: Memo<bool>, g: SpellingGroup) -> impl IntoVie
                                             prop:checked=move || name.with_value(|v| *v == keep.get())
                                             on:change=move |_| keep.set(name.get_value())
                                         />
-                                        {format!("{} · {} tracks", n.name, n.tracks)}
+                                        {format!("{} · {}", n.name, plural(n.tracks, "track"))}
                                     </label>
                                 }
                             })
@@ -1142,7 +1152,7 @@ fn by_field(changes: &[Change]) -> Vec<(String, Cell)> {
         ids.dedup();
         let cell = Cell {
             value: "added".into(),
-            was: format!("{} tracks", ids.len()),
+            was: plural(ids.len() as u32, "track"),
             lines: Vec::new(),
         };
         out.push((IDS.into(), cell));

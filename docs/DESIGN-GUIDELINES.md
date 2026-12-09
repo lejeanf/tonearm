@@ -66,7 +66,8 @@ as *Add to playlist* or adding a station.
 ## Touch, pointer and keyboard
 
 - Touch targets are at least **44 px** (`.btn`, `.chip`, inputs, list actions). The compact
-  table is the exception: its rows are 40 to 52 px high and their buttons 34 px.
+  table is the exception: its rows are 40 to 52 px high and their buttons 34 px. So are the
+  tag editor's rows on an album page, whose inputs are 34 px high.
 - **Drag and scrub targets are generous**: the whole now-playing bar scrubs, not only its thin
   line. A gesture must not steal a tap or a vertical scroll.
 - Focus rings are drawn on **`:focus-visible`** only, in the accent colour; a tap or a click
