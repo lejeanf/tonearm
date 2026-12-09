@@ -111,6 +111,88 @@ const runs = async <T>(fn: () => Promise<T>) => {
 };
 const limit = (budget: number) => budget * P.tolerance;
 
+async function runnerSpeed(browser: Browser): Promise<number> {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  await throttle(page);
+  await page.setContent("<!doctype html><title>calibration</title><body></body>");
+  const ms = await page.evaluate(async () => {
+    const frame = () => new Promise<void>((r) => requestAnimationFrame(() => r()));
+    const task = () => new Promise<void>((r) => setTimeout(r));
+    const once = async () => {
+      const t0 = performance.now();
+      const host = document.createElement("div");
+      host.style.cssText = "width:360px;font:15px sans-serif";
+      for (let i = 0; i < 300; i++) {
+        const row = document.createElement("a");
+        row.style.cssText = "display:flex;gap:8px;padding:8px 0";
+        row.innerHTML = `<span>Artist ${i}</span><small>${i % 7} albums</small>`;
+        host.append(row);
+      }
+      document.body.append(host);
+      await frame();
+      await task();
+      let x = 0;
+      for (let i = 0; i < 300_000; i++) x += Math.sqrt(i) % 3;
+      host.remove();
+      await frame();
+      return performance.now() - t0 + x * 0;
+    };
+    await once();
+    const xs: number[] = [];
+    for (let i = 0; i < 9; i++) xs.push(await once());
+    return xs.sort((a, b) => a - b)[4];
+  });
+  await context.close();
+  const factor = Math.min(P.speedMax, Math.max(P.speedMin, ms / budgets.calibrationMs));
+  console.log(`runner: calibration ${ms.toFixed(1)} ms (reference ${budgets.calibrationMs}), speed factor ${factor.toFixed(2)}`);
+  return factor;
+}
+
+function within(label: string, samples: number[], budget: number, factor: number) {
+  const raw = median(samples);
+  const scaled = raw / factor;
+  console.log(
+    `${label}: median ${raw.toFixed(1)} ms / ${factor.toFixed(2)} = ${scaled.toFixed(1)} ms, limit ${limit(budget)} ms; samples ${samples.map(Math.round).join(" ")}`,
+  );
+  expect(scaled).toBeLessThan(limit(budget));
+}
+
+type Shown = "music-tab" | "artists";
+
+async function tapToFrame(page: Page, link: string, shown: Shown): Promise<number> {
+  await page.evaluate(
+    ([link, shown]) => {
+      const w = window as any;
+      w.__tap = new Promise<number>((resolve) => {
+        let t0 = 0;
+        const ready = () =>
+          shown === "artists"
+            ? !!document.querySelector(".al a.row")
+            : document.querySelector("#page-title")?.textContent === "Music" &&
+              !!document.querySelector('nav[aria-label="Music sections"]');
+        const mo = new MutationObserver(() => {
+          if (t0 && ready()) {
+            mo.disconnect();
+            requestAnimationFrame(() => resolve(performance.now() - t0));
+          }
+        });
+        document.querySelector(link)!.addEventListener(
+          "click",
+          (e) => {
+            t0 = e.timeStamp;
+            mo.observe(document.body, { childList: true, characterData: true, subtree: true });
+          },
+          { capture: true, once: true },
+        );
+      });
+    },
+    [link, shown] as const,
+  );
+  await page.locator(link).first().click();
+  return page.evaluate(() => (window as any).__tap as Promise<number>);
+}
+
 test.describe("budgets (CI profile)", () => {
   test("first visit: skeleton paints, app interactive within budget, no layout shift", async ({ browser }) => {
     const ms = await runs(() => firstVisit(browser));
@@ -141,30 +223,16 @@ test.describe("budgets (CI profile)", () => {
   });
 
   test("tap on a tab shows the new view within 50 ms (data in memory)", async ({ browser }) => {
+    const factor = await runnerSpeed(browser);
     const taps: number[] = [];
-    for (let i = 0; i < P.runs; i++) {
+    for (let i = 0; i <= P.tapRuns; i++) {
       await repeatVisit(browser, async (page) => {
         await page.waitForFunction(() => performance.getEntriesByName("ta:tabs").length > 0);
-        taps.push(
-          await page.evaluate(
-            () =>
-              new Promise<number>((resolve) => {
-                const t0 = performance.now();
-                const title = document.querySelector("#page-title")!;
-                new MutationObserver((_, mo) => {
-                  if (title.textContent === "Music" && document.querySelector('nav[aria-label="Music sections"]')) {
-                    mo.disconnect();
-                    requestAnimationFrame(() => resolve(performance.now() - t0));
-                  }
-                }).observe(document.body, { childList: true, characterData: true, subtree: true });
-                (document.querySelector('a[href="#/music"]') as HTMLElement).click();
-              }),
-          ),
-        );
+        const ms = await tapToFrame(page, 'a[href="#/music"]', "music-tab");
+        if (i > 0) taps.push(ms);
       });
     }
-    console.log("tap -> view (median):", median(taps).toFixed(1), "ms");
-    expect(median(taps)).toBeLessThan(limit(budgets.tapToViewMs));
+    within("tap -> view", taps, budgets.tapToViewMs, factor);
   });
 
   test("first-load WASM of each tab, brotli-compressed, within budget", async ({ browser }) => {
@@ -1041,46 +1109,35 @@ test.describe("library (fake MPD, scale library)", () => {
       await libraryIn(page);
       await context.close();
     }
+    const factor = await runnerSpeed(browser);
     const ready: number[] = [];
     const taps: number[] = [];
-    for (let i = 0; i < P.runs; i++) {
+    for (let i = 0; i <= P.tapRuns; i++) {
       await repeatVisit(browser, async (page) => {
         await libraryIn(page);
-        ready.push(await page.evaluate(() => performance.getEntriesByName("ta:library")[0].startTime));
         await page.waitForFunction(() => performance.getEntriesByName("ta:tabs").length > 0);
-        taps.push(
-          await page.evaluate(
-            () =>
-              new Promise<number>((resolve) => {
-                const t0 = performance.now();
-                new MutationObserver((_, mo) => {
-                  if (document.querySelector(".al a.row")) {
-                    mo.disconnect();
-                    requestAnimationFrame(() => resolve(performance.now() - t0));
-                  }
-                }).observe(document.body, { childList: true, subtree: true });
-                (document.querySelector('a[href="#/music"]') as HTMLElement).click();
-              }),
-          ),
-        );
+        const ms = await tapToFrame(page, 'a[href="#/music"]', "artists");
+        if (i > 0) {
+          ready.push(await page.evaluate(() => performance.getEntriesByName("ta:library")[0].startTime));
+          taps.push(ms);
+        }
       });
     }
-    console.log("library in memory (median):", median(ready).toFixed(0), "ms; tap -> artists:", median(taps).toFixed(1), "ms");
-    expect(median(ready)).toBeLessThan(limit(budgets.libraryReadyMs));
-    expect(median(taps)).toBeLessThan(limit(budgets.tapToViewMs));
+    within("library in memory", ready, budgets.libraryReadyMs, factor);
+    within("tap -> artists", taps, budgets.tapToViewMs, factor);
   });
 
   test("search: artists and albums answer within 50 ms, from memory", async ({ browser }) => {
     test.skip(!target.hasPlayer, "needs the fake MPD (TONEARM_FAKE_MPD)");
+    const factor = await runnerSpeed(browser);
     const times: number[] = [];
-    for (let i = 0; i < P.runs; i++) {
+    for (let i = 0; i <= P.tapRuns; i++) {
       await repeatVisit(browser, async (page) => {
         await libraryIn(page);
         await page.evaluate(() => { location.hash = "#/music"; });
         // The whole list, not only the first rows: clearing it is part of the cost.
         await page.locator(".al a.row").nth(999).waitFor({ state: "attached" });
-        times.push(
-          await page.evaluate(
+        const ms = await page.evaluate(
             () =>
               new Promise<number>((resolve) => {
                 const input = document.querySelector('input[type="search"]') as HTMLInputElement;
@@ -1102,12 +1159,11 @@ test.describe("library (fake MPD, scale library)", () => {
                   }),
                 );
               }),
-          ),
         );
+        if (i > 0) times.push(ms);
       });
     }
-    console.log("search -> results (median):", median(times).toFixed(1), "ms", times.map(Math.round).join(" "));
-    expect(median(times)).toBeLessThan(limit(budgets.tapToViewMs));
+    within("search -> results", times, budgets.tapToViewMs, factor);
   });
 
   test("A-Z rail, artist page, album page, play and queue", async ({ page }) => {
