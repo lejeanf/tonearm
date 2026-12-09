@@ -2,6 +2,7 @@
 //! the library (docs/ARCHITECTURE.md, "Requests (Lidarr)").
 
 pub mod client;
+mod complete;
 pub mod discover;
 mod explore;
 mod mb;
@@ -128,6 +129,8 @@ pub struct LidarrConfig {
     /// `[lidarr] import_dir`: the folder direct links are downloaded into, and the same
     /// folder as Lidarr sees it.
     pub import: Option<(std::path::PathBuf, String)>,
+    /// Where the earlier copies of a completed album are set aside.
+    pub duplicates: Option<Arc<crate::duplicates::Duplicates>>,
 }
 
 /// What the last look at Lidarr said about one request.
@@ -155,6 +158,7 @@ struct Inner {
     secrets: Option<Arc<Mutex<Secrets>>>,
     memory_key: Mutex<Option<Secret>>,
     library: Option<crate::library::Handle>,
+    duplicates: Option<Arc<crate::duplicates::Duplicates>>,
     music_root: std::path::PathBuf,
     fast: Duration,
     slow: Duration,
@@ -195,6 +199,7 @@ impl Lidarr {
             secrets: cfg.secrets,
             memory_key: Mutex::new(None),
             library: cfg.library,
+            duplicates: cfg.duplicates,
             music_root: cfg.music_root,
             store: Mutex::new(Store::open(cfg.state_dir.as_deref())),
             seen: Mutex::new(HashMap::new()),
@@ -518,7 +523,11 @@ impl Lidarr {
     pub async fn request(&self, body: RequestBody) -> Result<usize, LidarrError> {
         let client = self.inner.client()?;
         match body {
-            RequestBody::Album { artist, album } => {
+            RequestBody::Album {
+                artist,
+                album,
+                completes,
+            } => {
                 check_mbid(&artist)?;
                 check_mbid(&album)?;
                 let found: Vec<Album> = client
@@ -543,8 +552,12 @@ impl Lidarr {
                     return Ok(0);
                 }
                 self.inner.ensure_artist(&client, &artist, false).await?;
-                self.inner
-                    .track(entry_for(&a, &artist, &owner.artist_name, None));
+                let entry = entry_for(&a, &artist, &owner.artist_name, None);
+                let id = entry.id.clone();
+                self.inner.track(entry);
+                if let Some(album) = completes {
+                    self.inner.remember_completes(&id, album);
+                }
                 Ok(1)
             }
             RequestBody::Artist {
@@ -652,6 +665,7 @@ fn entry_for(a: &Album, artist_id: &str, artist: &str, album_id: Option<i64>) ->
         setup_ms: None,
         removed_ms: None,
         soulseek: None,
+        completes: None,
     }
 }
 
@@ -841,6 +855,10 @@ impl Inner {
                         (Some(i), Some(dir)) => i.albums.iter().any(|a| &a.dir == dir),
                         _ => false,
                     };
+                let note = match e.completes.as_ref().and_then(|c| c.done.as_ref()) {
+                    Some(done) if s.stage == Stage::Imported && !done.is_empty() => done.clone(),
+                    _ => s.note,
+                };
                 RequestItem {
                     id: e.id.clone(),
                     artist: e.artist.clone(),
@@ -848,7 +866,7 @@ impl Inner {
                     year: e.year,
                     stage: s.stage,
                     pct: s.pct,
-                    note: s.note,
+                    note,
                     last_search_ms: s.last_search_ms,
                     finished_ms: e.finished_ms,
                     removed_ms: e.removed_ms,
@@ -1034,6 +1052,9 @@ impl Inner {
         {
             self.imported(client, e).await;
         }
+        for e in entries.iter().filter(|e| Self::pending_aside(e)) {
+            self.set_aside_earlier(client, e).await;
+        }
         let now = now_ms();
         let mut next = None;
         for e in lock(&self.store)
@@ -1047,7 +1068,7 @@ impl Inner {
                 (false, Some(_)) if e.soulseek.is_some() => Some(self.slow),
                 (false, Some(s)) => match s.stage {
                     Stage::Downloading | Stage::Importing => Some(self.fast),
-                    Stage::Imported if !e.rescanned => Some(self.fast),
+                    Stage::Imported if !e.rescanned || Self::pending_aside(e) => Some(self.fast),
                     Stage::Requested if now.saturating_sub(e.at_ms) < STALL_AFTER_MS => {
                         Some(self.slow)
                     }
@@ -1436,6 +1457,7 @@ mod tests {
             setup_ms: None,
             removed_ms: None,
             soulseek: None,
+            completes: None,
         }
     }
 

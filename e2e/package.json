@@ -12,7 +12,7 @@
     "waveform": "playwright test waveform.spec.ts",
     "playback": "playwright test playback.spec.ts",
     "album-links": "playwright test album-links.spec.ts focus.spec.ts",
-    "requests": "playwright test requests.spec.ts",
+    "requests": "playwright test requests.spec.ts complete-album.spec.ts",
     "tidy": "playwright test tidy.spec.ts",
     "duplicates": "playwright test duplicates.spec.ts",
     "icons": "node scripts/gen-icons.mjs"

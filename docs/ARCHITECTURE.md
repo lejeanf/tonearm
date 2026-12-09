@@ -874,6 +874,39 @@ version can extend.
   folder. A path outside the chosen root folder skips the folder match (the rescan still
   happens).
 
+### Find the rest of an album
+
+`lidarr/complete.rs`, `GET /api/lidarr/complete/{album}` (a library album id), and the page
+`views/complete.rs` (route `#/music/requests/complete/{album}`, Requests chunk). The album page
+only links to it: it shows **Find the rest** when Lidarr is configured and the loaded track list
+has one track or a gap in a disc's track numbers (`views/music.rs`, `partial`). Nothing runs
+until the page is opened, and then one lookup, at most two MusicBrainz calls (`Budget`):
+
+1. The album has a valid `MUSICBRAINZ_ALBUMID`: `release/{id}?inc=recordings+release-groups`
+   gives the release group and the track list; `GET /album/lookup?term=lidarr:{group}` must
+   know the group. Matched by the release id.
+2. Otherwise one Lidarr `/search` for "artist album". Exactly one release group whose artist
+   and title equal the library's (`mb::compact`: letters and digits, case and accents folded)
+   is required, then `release?release-group={id}&inc=recordings` (25 releases at most) and
+   `pick_release`: the editions holding every library track title; official first, then the
+   track count most of them share, then the shortest. Any other outcome is `Unsure`, with the
+   reason and the search text for Requests.
+
+A release track is had when its recording id equals a file's `MUSICBRAINZ_TRACKID` or its
+title equals a file's title. All had: `Whole`; otherwise `Found`, with the `AlbumHit` that the
+page requests through the usual `POST /api/lidarr/request`, with `completes: <album id>`.
+
+The request then remembers the album's files (`Entry.completes`, at most 200 paths). After the
+import and the rescan the follower keeps polling fast until the new album's folder
+(`library_dir`) is in the index (10 minutes at most), then `earlier_copies` picks the files
+outside that folder whose title is a track of the new album, and
+`Duplicates::set_aside_replaced` moves them into `.tonearm-removed` and lists them under Set
+aside (put back as any other; unlike `set_aside` the audio need not be the same). Files Lidarr
+took into the album's own folder are left alone. If an earlier Tonearm request's album lived in
+that folder, Lidarr stops monitoring it (`PUT /album/monitor`), so it is not downloaded again.
+What was done becomes the request's note once imported. The Lidarr follower holds the
+`Duplicates` handle, so `web/server.rs` starts Duplicates first.
+
 ### Stuck requests
 
 `lidarr/unstick.rs`. The types are `tonearm_proto::unstick`, read over HTTP by the Requests

@@ -54,6 +54,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/api/lidarr/request", post(request))
         .route("/api/lidarr/retry", post(retry))
         .route("/api/lidarr/why", get(why))
+        .route("/api/lidarr/complete/{album}", get(complete))
         .route("/api/lidarr/releases/{id}", get(releases))
         .route("/api/lidarr/grab", post(grab))
         .route("/api/lidarr/blocklist", post(blocklist))
@@ -279,6 +280,19 @@ async fn why(
         return r;
     }
     no_store(Json(app.lidarr.why().await).into_response())
+}
+
+/// `GET /api/lidarr/complete/{album}`: the release a library album comes from, looked up once.
+async fn complete(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(album): Path<u32>,
+    req: Request,
+) -> Response {
+    if let Err(r) = gate(&app, peer, req.headers()) {
+        return r;
+    }
+    answer(app.lidarr.complete(album).await)
 }
 
 /// `GET /api/lidarr/releases/{id}[?refresh=1]`: what the indexers offer for a request.

@@ -288,6 +288,12 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
             allow_loopback: cfg.shelly_allow_loopback,
         },
     });
+    let duplicates = crate::duplicates::Duplicates::start(crate::duplicates::Config {
+        library: cfg.library.clone(),
+        music_root: cfg.music_root.clone(),
+        state_dir: cfg.state_dir.clone(),
+        mpd: cfg.mpd.clone(),
+    });
     let lidarr = crate::lidarr::Lidarr::start(crate::lidarr::LidarrConfig {
         settings: cfg.settings.clone(),
         secrets: cfg.secrets.clone(),
@@ -306,6 +312,7 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         musicbrainz_mirror: !cfg.musicbrainz_mirror.is_empty(),
         activity: cfg.player.clone(),
         import: cfg.lidarr_import.clone(),
+        duplicates: Some(duplicates.clone()),
     });
     let waveforms =
         crate::waveform::Waveforms::new(cfg.music_root.clone(), cfg.state_dir.as_deref());
@@ -325,12 +332,6 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         online: cfg.cover_sources,
         lidarr: Some(lidarr.clone()),
         activity: cfg.player.clone(),
-    });
-    let duplicates = crate::duplicates::Duplicates::start(crate::duplicates::Config {
-        library: cfg.library.clone(),
-        music_root: cfg.music_root.clone(),
-        state_dir: cfg.state_dir.clone(),
-        mpd: cfg.mpd.clone(),
     });
     let state = AppState {
         host: Arc::new(crate::host::Host::new(

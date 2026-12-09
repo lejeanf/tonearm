@@ -2,6 +2,7 @@
 
 pub mod artist_pictures;
 pub mod automations;
+pub mod complete;
 pub mod covers;
 pub mod discover;
 pub mod duplicates;

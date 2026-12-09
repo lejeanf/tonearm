@@ -209,6 +209,35 @@ async fn exact_copies_are_set_aside_and_put_back_and_other_copies_are_compared()
 }
 
 #[tokio::test]
+async fn the_earlier_copy_of_a_completed_album_is_set_aside_and_can_be_put_back() -> TestResult {
+    let rig = start("replaced").await?;
+    let root = rig.root();
+    let d = rig.finder(root.clone());
+    assert!(
+        d.set_aside_replaced(vec!["Nowhere/01 Gone.flac".into()])
+            .await
+            .is_err(),
+        "only tracks of the library"
+    );
+    assert!(
+        d.set_aside_replaced(vec!["../escape.flac".into()])
+            .await
+            .is_err()
+    );
+    let done = d.set_aside_replaced(vec![REMASTER.into()]).await?;
+    assert_eq!((done.done, done.failed.len()), (1, 0), "{done:?}");
+    assert!(!exists(&root, REMASTER));
+    assert!(exists(&root, &format!("{ASIDE_DIR}/{REMASTER}")));
+    let aside = d.list(List::Aside);
+    assert_eq!(aside.items.len(), 1);
+    assert_eq!(aside.items[0].path, REMASTER);
+    assert_eq!(aside.items[0].title, "Heroes (Remastered 2011)");
+    assert_eq!(d.put_back(vec![REMASTER.into()]).await?.done, 1);
+    assert!(exists(&root, REMASTER));
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_music_folder_that_cannot_be_written_is_only_previewed() -> TestResult {
     let rig = start("ro").await?;
     let d = rig.finder(rig.dir.join("not-mounted"));

@@ -311,7 +311,7 @@ test.describe("chunks", () => {
       await page.evaluate((h) => (location.hash = "#/" + h), hash);
       await expect.poll(() => chunks(page), { message: hash }).toContain(chunk);
     }
-    for (const hash of ["radios", "settings", "music/covers", "music/tags", "music/duplicates", "music/requests"]) {
+    for (const hash of ["radios", "settings", "music/covers", "music/tags", "music/duplicates", "music/requests", "music/requests/complete/1"]) {
       await page.evaluate((h) => (location.hash = "#/" + h), hash);
       await expect(page.locator("#main")).not.toContainText("Loading…");
       await expect(page.locator("#main")).not.toContainText("could not be loaded");
@@ -368,6 +368,7 @@ test.describe("accessibility (axe-core)", () => {
     "music/playlist/0",
     "music/requests",
     "music/requests/artist/0f5a2f3c-1b2a-4c3d-9e8f-0123456789ab",
+    "music/requests/complete/1",
     "settings/requests",
     "music/covers",
     "music/tags",
