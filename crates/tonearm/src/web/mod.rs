@@ -1,7 +1,6 @@
 pub mod admin;
 mod automation_ws;
 mod body;
-pub mod cidr;
 mod covers_api;
 mod duplicates_api;
 mod host_api;

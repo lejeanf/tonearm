@@ -43,13 +43,9 @@ pub fn host_is_forbidden(host: &str) -> bool {
 
 /// Only `http://host[:port]`, normalised; empty means none.
 pub fn cuemix_url_syntax(raw: &str) -> Result<String, &'static str> {
-    let v = raw.trim();
-    if v.is_empty() {
+    let Some(v) = typed(raw)? else {
         return Ok(String::new());
-    }
-    if v.len() > 255 || v.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return Err("The address can't contain spaces");
-    }
+    };
     let lower = v.to_ascii_lowercase();
     let Some(rest) = lower.strip_prefix("http://") else {
         return Err(if lower.starts_with("https://") {
@@ -76,6 +72,15 @@ pub fn cuemix_url_syntax(raw: &str) -> Result<String, &'static str> {
         Some(p) => format!("http://{host}:{p}"),
         None => format!("http://{host}"),
     })
+}
+
+/// The address as typed, trimmed; `None` when empty.
+fn typed(raw: &str) -> Result<Option<&str>, &'static str> {
+    let v = raw.trim();
+    if v.len() > 255 || v.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("The address can't contain spaces");
+    }
+    Ok((!v.is_empty()).then_some(v))
 }
 
 fn host_is_well_formed(host: &str) -> bool {
@@ -109,13 +114,9 @@ pub fn is_forbidden_lidarr_ip(ip: std::net::IpAddr) -> bool {
 
 /// `http(s)://host[:port][/base]` without trailing slash; empty means not set.
 pub fn lidarr_url(raw: &str) -> Result<String, &'static str> {
-    let v = raw.trim();
-    if v.is_empty() {
+    let Some(v) = typed(raw)? else {
         return Ok(String::new());
-    }
-    if v.len() > 255 || v.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return Err("The address can't contain spaces");
-    }
+    };
     let lower = v.to_ascii_lowercase();
     let (scheme, rest) = if let Some(r) = lower.strip_prefix("http://") {
         ("http", &v[v.len() - r.len()..])
