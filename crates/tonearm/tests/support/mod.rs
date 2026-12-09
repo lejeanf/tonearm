@@ -4,9 +4,12 @@
 
 use std::io::Write as _;
 use std::net::SocketAddr;
-use std::time::Duration;
+use std::ops::Deref;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -16,6 +19,7 @@ use tonearm::assets::{Asset, AssetSet};
 use tonearm::inline_hashes::inline_hashes;
 use tonearm::web::admin::AdminToken;
 use tonearm::web::server::{WebConfig, serve};
+use tonearm_proto::{ClientMsg, Command, ServerMsg};
 
 pub const T: Duration = Duration::from_secs(3);
 
@@ -159,6 +163,88 @@ pub async fn next_json(ws: &mut Ws) -> Result<Value, Box<dyn std::error::Error>>
             return Ok(serde_json::from_str(t.as_ref())?);
         }
     }
+}
+
+/// A fresh temporary directory, removed when dropped.
+pub struct TempDir(PathBuf);
+
+impl TempDir {
+    /// `tonearm-<tag>-<pid>-<n>` under the system temp directory, created empty.
+    pub fn new(tag: &str) -> std::io::Result<Self> {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let n = N.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("tonearm-{tag}-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        Ok(Self(dir))
+    }
+}
+
+impl Deref for TempDir {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Next message from the server, parsed.
+pub async fn next_msg(ws: &mut Ws) -> Result<ServerMsg, Box<dyn std::error::Error>> {
+    Ok(serde_json::from_value(next_json(ws).await?)?)
+}
+
+/// Sends a command and waits for its `Ack`; the error it carries, if any.
+pub async fn send(
+    ws: &mut Ws,
+    id: u32,
+    cmd: Command,
+) -> Result<Option<String>, Box<dyn std::error::Error>> {
+    let msg = ClientMsg::Command { id, cmd };
+    ws.send(Message::text(serde_json::to_string(&msg)?)).await?;
+    for _ in 0..500 {
+        if let ServerMsg::Ack(a) = next_msg(ws).await?
+            && a.id == id
+        {
+            return Ok(a.error);
+        }
+    }
+    Err("no ack".into())
+}
+
+/// Reads messages until `pick` returns something.
+pub async fn until<T>(
+    ws: &mut Ws,
+    mut pick: impl FnMut(&ServerMsg) -> Option<T>,
+) -> Result<T, Box<dyn std::error::Error>> {
+    for _ in 0..500 {
+        let m = next_msg(ws).await?;
+        if let Some(t) = pick(&m) {
+            return Ok(t);
+        }
+    }
+    Err("the message never came".into())
+}
+
+/// Polls every 20 ms until `ok` holds; an error naming `what` after `limit`.
+pub async fn eventually(
+    what: &str,
+    limit: Duration,
+    mut ok: impl FnMut() -> bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let t0 = Instant::now();
+    while !ok() {
+        if t0.elapsed() > limit {
+            return Err(format!("{what}: never happened").into());
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    Ok(())
 }
 
 pub struct HttpResp {

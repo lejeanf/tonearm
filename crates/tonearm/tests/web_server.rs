@@ -55,6 +55,9 @@ async fn ws_sends_welcome_then_acknowledges_pings() -> TestResult {
     assert_eq!(room["type"], "room");
     assert_eq!(room["configured"], false);
     assert_eq!(room["connected"], false);
+    let phones = next_json(&mut ws).await?;
+    assert_eq!(phones["type"], "headphones");
+    assert_eq!(phones["available"], false);
     let settings = next_json(&mut ws).await?;
     assert_eq!(settings["type"], "settings");
     assert_eq!(settings["values"]["room.cuemix_url"], "");

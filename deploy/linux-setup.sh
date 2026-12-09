@@ -20,7 +20,7 @@ SCRIPT_PATH="${BASH_SOURCE[0]:-}"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${SCRIPT_PATH:-.}")" && pwd)"
 REPO_DIR="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 UNIT_SRC="${SCRIPT_DIR}/tonearm.service"
-HELPER_UNITS=(tonearm-update.service tonearm-update.path tonearm-host.service tonearm-host.path)
+HELPER_UNITS=(tonearm-update.service tonearm-update.path tonearm-host.service tonearm-host.path tonearm-mixer.socket "tonearm-mixer@.service")
 PUBKEY_SRC="${SCRIPT_DIR}/minisign.pub"
 PUBKEY_DST="/etc/tonearm/minisign.pub"
 CONFIG_EXAMPLE="${REPO_DIR}/config.example.toml"
@@ -708,11 +708,15 @@ ensure_packages() {
 
 ensure_mpd_package() {
   [[ "${MPD}" -eq 1 ]] || return 0
-  if have mpd; then
+  local -a wanted=()
+  have mpd || wanted+=(mpd)
+  # amixer finds the card's volume control; without it MPD scales the sound itself.
+  [[ "${MPD_OUTPUT}" != "alsa" || -n "${CUEMIX_URL}" ]] || have amixer || wanted+=(alsa-utils)
+  if [[ ${#wanted[@]} -eq 0 ]]; then
     log_info "mpd is installed"
     return 0
   fi
-  run install_packages mpd
+  run install_packages "${wanted[@]}"
 }
 
 ensure_user() {
@@ -986,7 +990,7 @@ mpd_password() {
 # Prints the MPD configuration. The password is taken from the argument.
 render_mpd_conf() {
   local password="$1" spec="null"
-  local -a keep=()
+  local -a flags=()
   printf '# Written by Tonearm'"'"'s installer. Settings (or a re-run of the installer) changes the\n'
   printf '# folder and the output; other edits are lost on a re-run.\n'
   printf '# Tonearm talks to MPD over the socket below; the password comes from\n'
@@ -1005,12 +1009,14 @@ render_mpd_conf() {
   printf '# After a restart the queue comes back, paused instead of starting to play.\n'
   printf 'restore_paused        "yes"\n\n'
   printf 'decoder {\n  plugin "ffmpeg"\n  enabled "yes"\n}\n\n'
-  [[ "${MPD_RELEASE_CARD}" -eq 1 ]] || keep=(--keep-card)
+  [[ "${MPD_RELEASE_CARD}" -eq 1 ]] || flags+=(--keep-card)
+  # Without cuemix-web the player turns the volume itself.
+  [[ -n "${CUEMIX_URL}" ]] || flags+=(--volume)
   case "${MPD_OUTPUT}" in
     alsa) spec="alsa:${MPD_ALSA_DEVICE}" ;;
     httpd) spec="httpd:${MPD_HTTPD_PORT}" ;;
   esac
-  "$(tool)" setup render-output "${spec}" "${keep[@]}"
+  "$(tool)" setup render-output "${spec}" "${flags[@]}"
 }
 
 # The systemd drop-in for Debian's mpd.service.
@@ -1196,7 +1202,7 @@ install_helpers() {
     fi
   fi
   [[ "${changed}" -eq 0 ]] || run systemctl daemon-reload
-  run systemctl enable --now tonearm-update.path tonearm-host.path
+  run systemctl enable --now tonearm-update.path tonearm-host.path tonearm-mixer.socket
 }
 
 # Runs the helpers once without a request: they write their status files, so the interface

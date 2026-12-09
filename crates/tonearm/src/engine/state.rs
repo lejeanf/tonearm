@@ -3,8 +3,8 @@
 use std::time::Instant;
 
 use tonearm_proto::{
-    ActivityEntry, MAX_QUEUE_LEN, MpdState, Options, Patch, PlayState, Player, Queue, QueuePatch,
-    Snapshot, Track,
+    ActivityEntry, Audio, MAX_QUEUE_LEN, MpdState, Options, Patch, PlayState, Player, Queue,
+    QueuePatch, Snapshot, Track,
 };
 
 use crate::mpd::protocol::Status;
@@ -29,6 +29,7 @@ pub struct Mirror {
     pub player: Player,
     pub queue: Queue,
     pub mpd: MpdState,
+    pub audio: Audio,
     /// When `player.elapsed_ms` was read.
     elapsed_at: Instant,
 }
@@ -39,6 +40,7 @@ impl Mirror {
             player: Player::default(),
             queue: Queue::default(),
             mpd: MpdState::default(),
+            audio: Audio::default(),
             elapsed_at: now,
         }
     }
@@ -49,7 +51,21 @@ impl Mirror {
             queue: self.queue.clone(),
             mpd: self.mpd,
             activity,
+            audio: self.audio.clone(),
         }
+    }
+
+    /// What MPD says about its volume. A volume above zero ends a mute, whoever
+    /// raised it. `None` when nothing changed.
+    pub fn apply_audio(&mut self, volume: Option<u8>) -> Option<Audio> {
+        let next = Audio {
+            volume,
+            muted_from: self.audio.muted_from.filter(|_| volume == Some(0)),
+        };
+        (next != self.audio).then(|| {
+            self.audio = next.clone();
+            next
+        })
     }
 
     pub fn elapsed_now_ms(&self, now: Instant) -> Option<u32> {
@@ -207,6 +223,7 @@ mod tests {
             single: Single::Off,
             consume: false,
             crossfade_s: 0,
+            volume: None,
             playlist: version,
             playlist_length: len,
             song: None,

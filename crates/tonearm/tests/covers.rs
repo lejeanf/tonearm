@@ -146,12 +146,7 @@ struct Rig {
     album: String,
     seen: Arc<std::sync::Mutex<Vec<String>>>,
     port: u16,
-}
-
-impl Drop for Rig {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(self.root.parent().unwrap_or(&self.root));
-    }
+    _base: TempDir,
 }
 
 static RIGS: AtomicUsize = AtomicUsize::new(0);
@@ -193,12 +188,7 @@ async fn rig_with(
     admin: Option<tonearm::web::admin::AdminToken>,
     custom: impl FnOnce(u16) -> Vec<CustomSource>,
 ) -> Result<Rig, Box<dyn std::error::Error>> {
-    let base = std::env::temp_dir().join(format!(
-        "tonearm-covers-{}-{}",
-        std::process::id(),
-        RIGS.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&base);
+    let base = TempDir::new("covers")?;
     let root = base.join("music");
     let state = base.join("state");
     for album in ["Artist/Album", "Artist/Second"] {
@@ -234,6 +224,7 @@ async fn rig_with(
         album,
         seen,
         port,
+        _base: base,
     };
     // The first scan runs in the background.
     for _ in 0..100 {

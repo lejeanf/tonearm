@@ -694,6 +694,8 @@ pub fn AlbumPage(id: u32) -> impl IntoView {
             }
         });
     };
+    let editing = RwSignal::new(None::<Vec<String>>);
+    let editor = Memo::new(move |_| editing.with(Option::is_some));
     // The tracks of this album for the index in hand: (hash, result).
     let tracks = RwSignal::new(None::<(String, Result<Vec<LibTrack>, String>)>);
     Effect::new(move |_| {
@@ -792,6 +794,13 @@ pub fn AlbumPage(id: u32) -> impl IntoView {
                                 add: AddSource::Library { item: LibItem::Album { id } },
                             })
                         })}
+                        {ib("pencil", "Edit tags".into(), move || {
+                            tracks.with_untracked(|t| {
+                                if let Some((_, Ok(list))) = t {
+                                    editing.set(Some(list.iter().map(|t| t.uri.clone()).collect()));
+                                }
+                            })
+                        })}
                     </div>
                     <div class="hbtns">
                         {rate_button::<IN_MUSIC>(conn, LibItem::Album { id }, "album", Rating::Like, "ib")}
@@ -816,6 +825,7 @@ pub fn AlbumPage(id: u32) -> impl IntoView {
                 </div>
             </section>
             {move || match tracks.get().map(|(_, r)| r) {
+                _ if editor.get() => ().into_any(),
                 None => view! { <p class="muted pad" role="status">"Loading tracks\u{2026}"</p> }.into_any(),
                 Some(Err(e)) => view! { <p class="muted pad" role="status">{format!("Could not load the tracks: {e}")}</p> }.into_any(),
                 Some(Ok(list)) => track_list(conn, st, id, &list).into_any(),
@@ -825,6 +835,7 @@ pub fn AlbumPage(id: u32) -> impl IntoView {
     };
     view! {
         {page}
+        {move || editor.get().then(|| on_demand(Screen::TagEditor(id, editing)))}
         {move || wanted.get().then(|| on_demand(Screen::CoverFinder(finding)))}
         {move || remove_wanted.get().then(|| on_demand(Screen::RemoveAlbum(removing)))}
     }

@@ -4,7 +4,8 @@ use std::time::Duration;
 
 use leptos::prelude::*;
 use tonearm_proto::{
-    ActivityEntry, Command, Options, Patch, PlayState, Player, Queue, Single, Snapshot, Track,
+    ActivityEntry, Audio, Command, Options, Patch, PlayState, Player, Queue, Single, Snapshot,
+    Track,
 };
 
 use crate::perf;
@@ -21,6 +22,7 @@ pub struct Live {
     pub stale: RwSignal<bool>,
     pub elapsed_ms: RwSignal<u32>,
     pub activity: RwSignal<Vec<ActivityEntry>>,
+    pub audio: RwSignal<Audio>,
     anchor: StoredValue<(f64, u32)>,
 }
 
@@ -34,6 +36,7 @@ impl Live {
             stale: RwSignal::new(true),
             elapsed_ms: RwSignal::new(0),
             activity: RwSignal::new(Vec::new()),
+            audio: RwSignal::new(Audio::default()),
             anchor: StoredValue::new((0.0, 0)),
         };
         // Handle dropped on purpose: lives as long as the page.
@@ -71,6 +74,7 @@ impl Live {
         self.queue.set(s.queue);
         self.mpd_up.set(s.mpd.connected);
         self.activity.set(s.activity);
+        self.audio.set(s.audio);
         self.stale.set(false);
         self.reanchor();
         self.ready.set(true);
@@ -87,6 +91,9 @@ impl Live {
         if let Some(player) = p.player {
             self.player.set(player);
             self.reanchor();
+        }
+        if let Some(audio) = p.audio {
+            self.audio.set(audio);
         }
         if !p.activity.is_empty() {
             self.activity.update(|log| merge_activity(log, p.activity));
