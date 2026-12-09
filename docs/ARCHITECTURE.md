@@ -742,8 +742,7 @@ only talks to Tonearm; the server does the rest (`radio/directory.rs`, `radio/re
 
 `lidarr/` asks [Lidarr](https://lidarr.audio/) (API v1, Lidarr 3.x) for music
 that is not in the library and follows each request to the import. `web/lidarr_api.rs` is its
-HTTP face (`/api/lidarr…`; admin-gated except the `GET /api/lidarr` state and the album cover proxy
-`/api/lidarr/cover/{id}`); the
+HTTP face (`/api/lidarr…`; admin-gated except the `GET /api/lidarr` state); the
 WebSocket pushes `ServerMsg::Lidarr` (`LidarrState`: configured, key set, the last problem, the
 followed requests) on every change. Auto-importing is Lidarr's job (Completed Download
 Handling on): Tonearm builds no manual-import gate and no upgrades yet, only what a later
@@ -926,7 +925,9 @@ version can extend.
   `archive.org` (and its sub-domains, where the Cover Art Archive redirects), `assets.fanart.tv`,
   `imagecache.lidarr.audio` and `images.lidarr.audio`, checked on every redirect, https only, at most 2 MB, PNG,
   JPEG or WebP by content. It is kept in `lidarr-covers/` in the state directory (the folder
-  is trimmed to 40 MB, oldest first) and served with a long cache header; a failure is
+  is trimmed to 40 MB, oldest first; each write has its own temporary file, so covers fetched at
+the same time never swap) and served, to a paired device only (the admin cookie goes with an
+`<img>` request), with a long private cache header; a failure is
   remembered for 15 minutes. The interface shows a 40 px picture only for rows whose album
   has one, and only once it has loaded.
 

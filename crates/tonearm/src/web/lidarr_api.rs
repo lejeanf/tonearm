@@ -1,6 +1,6 @@
-//! Requests through Lidarr over HTTP (`/api/lidarr…`). All but the state and the album covers
-//! need a paired device when the admin token is on and refuse cross-site requests. The API key
-//! is write-only: it is never sent back.
+//! Requests through Lidarr over HTTP (`/api/lidarr…`). All but the state need a paired device
+//! when the admin token is on and refuse cross-site requests. The API key is write-only: it is
+//! never sent back.
 
 use std::net::SocketAddr;
 
@@ -305,7 +305,15 @@ async fn add_artists(
 }
 
 /// `GET /api/lidarr/cover/{id}`: the cover of an album (a MusicBrainz release group id).
-async fn cover(State(app): State<AppState>, Path(id): Path<String>) -> Response {
+async fn cover(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(id): Path<String>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    if let Err(r) = gate(&app, peer, &headers) {
+        return r;
+    }
     let Some((kind, bytes)) = app.lidarr.cover(&id).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -314,7 +322,7 @@ async fn cover(State(app): State<AppState>, Path(id): Path<String>) -> Response 
             (axum::http::header::CONTENT_TYPE, kind.content_type()),
             (
                 axum::http::header::CACHE_CONTROL,
-                "public, max-age=2592000, immutable",
+                "private, max-age=2592000, immutable",
             ),
             (axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         ],
