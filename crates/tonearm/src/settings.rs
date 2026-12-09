@@ -12,9 +12,6 @@ pub const FILE_NAME: &str = "settings.json";
 
 pub type Values = BTreeMap<String, String>;
 
-/// The address from the operator (`config.toml`, environment, installer): well formed is
-/// enough, it may name this machine. What users save from the interface is held to more.
-
 /// Every key the server knows and its built-in default, so a snapshot always lists them all.
 const KNOWN: [(&str, &str); 16] = [
     (setting::LIDARR_URL, ""),

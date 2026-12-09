@@ -42,6 +42,8 @@ pub fn host_is_forbidden(host: &str) -> bool {
 }
 
 /// Only `http://host[:port]`, normalised; empty means none.
+/// This is all that is asked of the operator's address (`config.toml`, environment,
+/// installer), which may name this machine; what users save is held to [`cuemix_url`].
 pub fn cuemix_url_syntax(raw: &str) -> Result<String, &'static str> {
     let Some(v) = typed(raw)? else {
         return Ok(String::new());
