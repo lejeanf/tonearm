@@ -716,10 +716,10 @@ a.row.now .rt::before,.tile.now .tt::before{content:"\25B6\FE0E\00A0";font-size:
 .ctbl.hist .c-main>*{white-space:normal;overflow-wrap:anywhere}
 .ctbl.hist .c-more{padding:0 0 6px 16px;list-style:none}
 .ctbl.hist .c-more>.ctr{border-top:.5px solid var(--line);font-size:.875rem}
-.job{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:4px 12px;margin:8px 0;padding:10px 12px;border-radius:var(--r2);background:var(--surface)}
-.job p{margin:0}
-.job .btn{grid-column:2;grid-row:1;min-height:34px;width:auto;padding:0 14px;font-size:.875rem}
-.job progress{grid-column:1/-1;width:100%;height:6px;accent-color:var(--accent)}
+.run-card{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:4px 12px;margin:8px 0;padding:10px 12px;border-radius:var(--r2);background:var(--surface)}
+.run-card p{margin:0}
+.run-card .btn{grid-column:2;grid-row:1;min-height:34px;width:auto;padding:0 14px;font-size:.875rem}
+.run-card progress{grid-column:1/-1;width:100%;height:6px;accent-color:var(--accent)}
 .job-head{font-variant-numeric:tabular-nums}
 .job-sub{grid-column:1/-1;min-height:1.2em;color:var(--dim);font-size:.75rem;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .job-end{margin:8px 0;font-size:.875rem}
