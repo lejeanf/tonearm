@@ -34,6 +34,8 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/api/tidy/spelling", post(spelling))
         .route("/api/tidy/rename", post(rename))
         .route("/api/tidy/batch/{id}/undo", post(undo))
+        .route("/api/tidy/run/{id}/undo", post(undo_run))
+        .route("/api/tidy/stop", post(stop))
         .layer(DefaultBodyLimit::max(1024))
 }
 
@@ -189,6 +191,29 @@ async fn undo(
         return r;
     }
     done(app.tidy.undo(id))
+}
+
+async fn stop(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+) -> Response {
+    if let Err(r) = gate(&app, peer, req.headers()) {
+        return r;
+    }
+    done(app.tidy.stop())
+}
+
+async fn undo_run(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(id): Path<u64>,
+    req: Request,
+) -> Response {
+    if let Err(r) = gate(&app, peer, req.headers()) {
+        return r;
+    }
+    done(app.tidy.undo_run(id))
 }
 
 async fn apply_lidarr(

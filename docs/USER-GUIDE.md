@@ -339,15 +339,27 @@ Fix the tags first, then rename: files with missing tags are not renamed.
 - **File names** previews one convention for the whole library:
   `Album Artist/Year - Album/01 - Title`, with `1-01` for several discs and
   `01 - Artist - Title` in compilations. Albums are listed by artist, with what changes in the
-  artist folder and in the album folder; unfold one to see each track the same way, file name
+  artist folder and in the album folder: the old name above the new one, letter under letter,
+  with what changes highlighted. Unfold one to see each track the same way, file name
   included. **Rename** does one album, **Rename all**
   everything. Covers and booklets move along, and your playlists, ratings, play counts and queue
-  follow. Folders it would leave alone are folded at the bottom, with the reason.
-- **Changes** lists what was done, in small batches, each with **Undo**.
+  follow. Folders it would leave alone are folded at the bottom, with the reason and **Fix tags**,
+  which opens that album on the **Albums** tab.
+- **Changes** lists what was done, each with **Undo**. A rename of several albums is one line
+  that undoes all of it; unfold it to undo one group of albums.
 
-With Lidarr set up, the File names tab shows which of its naming settings differ and offers
-**Apply to Lidarr**; renaming waits until they match, so Lidarr keeps finding your files.
-Lidarr's "write audio tags" stays as you have it. Try one artist first and check it in Lidarr
+A change runs on the server, so you can leave the page or close the app. A bar above the tabs
+shows how far it is, the album it is on and how many files were moved, skipped and failed.
+**Stop** finishes the current album and halts; what is done stays in **Changes**.
+At the end it says what happened and lists each problem with its reason (a name already taken,
+no permission). Nothing is ever overwritten. Renames are also written in
+**Settings > Activity log**.
+
+With Lidarr set up, while it would name new downloads differently the File names tab says so
+at the top, with **Show differences** and **Apply to Lidarr**; renaming waits until they match,
+so Lidarr keeps finding your files. An artist folder Lidarr manages is renamed whole: if one of
+its albums cannot be renamed yet, **Rename all** leaves that folder alone, renames the rest and
+lists the album to fix. Lidarr's "write audio tags" stays as you have it. Try one artist first and check it in Lidarr
 before **Rename all**.
 
 ### Duplicates
@@ -517,8 +529,8 @@ all or part. A few worth knowing:
   shown again.
 
 - **Activity log**: compact rows (time, a coloured dot with the source, the message) under day
-  headings, with a filter by source. The page is still a **preview**: the entries shown are
-  made-up samples, not what your server did. **Security** is a preview too.
+  headings, newest first, with a filter by source. Warnings and errors are coloured.
+  **Security** is still a **preview**.
 
 ![Updates](images/settings-updates.png)
 
@@ -556,8 +568,7 @@ all or part. A few worth knowing:
     trigger reads, which conditions pass and why the others fail, and the steps, flagging
     one that would fail (no playlist by that name, room not reachable). It changes nothing.
   - Each card says when the rule last fired and what came of it ("ran", or "skipped" with the
-    reason). The server also records every run and every skip in its activity log, which the
-    **Activity log** page does not show yet. Times are the server's local time; the page
+    reason). Every run and every skip is also in the **Activity log**. Times are the server's local time; the page
     shows its time zone.
   - A plug that stays busy (a coffee machine reheating) does not fire again until it has been
     clearly idle for 30 s.
