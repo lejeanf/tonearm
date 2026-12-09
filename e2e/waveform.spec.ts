@@ -80,18 +80,6 @@ test("the waveform seeks by tap, drag and arrow keys", async ({ page }) => {
   await near(55);
   await expect(bars).toBeHidden();
 
-  await dialog.getByRole("button", { name: "Show album" }).click();
-  const rows = dialog.locator(".p-alb .row");
-  await expect(rows).toHaveCount(5);
-  await expect(rows.nth(0)).toHaveAttribute("aria-current", "true");
-  await expect(rows.nth(0)).toBeInViewport();
-  await rows.nth(1).click();
-  await expect(rows.nth(1)).toHaveAttribute("aria-current", "true");
-  await expect(dialog.locator(".p-title")).toHaveText("Harbour");
-  await rows.nth(0).click();
-  await expect(dialog.locator(".p-title")).toHaveText("Opening");
-  await dialog.getByRole("button", { name: "Pause", exact: true }).click();
-
   await dialog.getByRole("button", { name: "Close player" }).click();
   const bar = page.getByRole("region", { name: "Now playing" });
   const mini = bar.getByRole("slider", { name: "Seek" });

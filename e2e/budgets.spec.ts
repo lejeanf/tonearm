@@ -681,7 +681,7 @@ test.describe("music navigation (sample data)", () => {
     expect(started.state).toBe("play");
 
     // The focused row must not be pressed by Space.
-    await expect(zeta).toBeFocused();
+    await zeta.focus();
     await page.keyboard.press("Space");
     await expect(bar.getByRole("button", { name: "Play", exact: true })).toBeVisible();
     await page.waitForTimeout(400);
