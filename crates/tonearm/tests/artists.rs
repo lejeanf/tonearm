@@ -6,7 +6,6 @@
 mod support;
 
 use std::io::{Cursor, Read as _};
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -71,13 +70,11 @@ fn fake_lidarr() -> Arc<FakeLidarr> {
 struct Rig {
     mpd: FakeMpd,
     _server: Server,
-    dir: PathBuf,
     library: library::Handle,
     settings: Arc<Settings>,
     web: Harness,
+    dir: TempDir,
 }
-
-static RIGS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 impl Rig {
     async fn start(
@@ -85,9 +82,7 @@ impl Rig {
         fake: Arc<FakeLidarr>,
         photos: bool,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        let n = RIGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("tonearm-artists-{}-{n}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TempDir::new("artists")?;
         std::fs::create_dir_all(dir.join("state"))?;
         let socket = dir.join("mpd.sock");
         let server = mpd.serve_unix(&socket)?;
@@ -122,10 +117,10 @@ impl Rig {
         Ok(Self {
             mpd,
             _server: server,
-            dir,
             library,
             settings,
             web,
+            dir,
         })
     }
 
@@ -166,12 +161,6 @@ impl Rig {
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
-    }
-}
-
-impl Drop for Rig {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 

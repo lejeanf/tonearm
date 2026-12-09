@@ -3,7 +3,6 @@
 
 mod support;
 
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use support::*;
@@ -29,19 +28,11 @@ fn wav(rate: u32, n: u32, f: impl Fn(u32) -> i16) -> Vec<u8> {
 
 struct Rig {
     web: Harness,
-    dir: PathBuf,
-}
-
-impl Drop for Rig {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
+    dir: TempDir,
 }
 
 async fn rig() -> Result<Rig, Box<dyn std::error::Error>> {
-    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("tonearm-wave-{}-{n}", std::process::id()));
+    let dir = TempDir::new("wave")?;
     std::fs::create_dir_all(dir.join("music/Artist/Album"))?;
     // A file next to the music folder: what a traversal would reach.
     std::fs::write(dir.join("secret.wav"), wav(8000, 800, |_| 9))?;
