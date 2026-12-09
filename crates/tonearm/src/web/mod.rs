@@ -3,6 +3,7 @@ mod automation_ws;
 mod body;
 mod covers_api;
 mod duplicates_api;
+mod guard;
 mod host_api;
 mod library_api;
 mod lidarr_api;
