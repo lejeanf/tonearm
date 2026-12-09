@@ -3,6 +3,7 @@
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use tonearm_proto::lidarr::{KeyRequest, Options, Problem, TestResult};
+use tonearm_proto::unstick::WhyState;
 use tonearm_proto::{Command, setting};
 
 use super::settings::Group;
@@ -153,6 +154,7 @@ pub fn LidarrSettings() -> impl IntoView {
                 .then(|| {
                     view! {
                         <Folders options=options/>
+                        <Slskd/>
                         <DiscoverSettings/>
                     }
                 })
@@ -160,25 +162,45 @@ pub fn LidarrSettings() -> impl IntoView {
     }
 }
 
-/// The API key: write-only. The server says whether one is set, never what it is.
 #[component]
 fn ApiKey() -> impl IntoView {
     let conn = expect_context::<Conn>();
+    let is_set = Signal::derive(move || conn.lidarr.with(|l| l.key_set));
+    view! {
+        <SecretKey path="/api/lidarr/key" label="Lidarr API key" caption="API key" add="Add key" is_set=is_set/>
+    }
+}
+
+/// An API key: write-only. The server says whether one is set, never what it is.
+#[component]
+fn SecretKey(
+    path: &'static str,
+    label: &'static str,
+    caption: &'static str,
+    add: &'static str,
+    is_set: Signal<bool>,
+    #[prop(optional)] saved: Option<Callback<()>>,
+) -> impl IntoView {
     let st = store();
     let editing = RwSignal::new(false);
     let text = RwSignal::new(String::new());
-    let is_set = move || conn.lidarr.with(|l| l.key_set);
+    let is_set = move || is_set.get();
     let save = move |key: String| {
         spawn_local(async move {
-            match http::post("/api/lidarr/key", &KeyRequest { key }).await {
-                Ok(_) => st.flash("Saved"),
+            match http::post(path, &KeyRequest { key }).await {
+                Ok(_) => {
+                    st.flash("Saved");
+                    if let Some(saved) = saved {
+                        saved.run(());
+                    }
+                }
                 Err(e) => st.flash(&lidarr_words(e)),
             }
         });
     };
     view! {
         <div class="setrow col">
-            <span>"API key"</span>
+            <span>{caption}</span>
             <div class="inline">
                 {move || {
                     if editing.get() {
@@ -186,7 +208,7 @@ fn ApiKey() -> impl IntoView {
                             <input
                                 class="inp"
                                 type="password"
-                                aria-label="Lidarr API key"
+                                aria-label=label
                                 autocomplete="off"
                                 spellcheck="false"
                                 prop:value=move || text.get()
@@ -212,7 +234,7 @@ fn ApiKey() -> impl IntoView {
                         view! {
                             <span class="val grow">{move || if is_set() { "Set" } else { "Not set" }}</span>
                             <button class="btn ghost" type="button" on:click=move |_| editing.set(true)>
-                                {move || if is_set() { "Replace" } else { "Add key" }}
+                                {move || if is_set() { "Replace" } else { add }}
                             </button>
                             {move || {
                                 is_set()
@@ -234,6 +256,78 @@ fn ApiKey() -> impl IntoView {
                 }}
             </div>
         </div>
+    }
+}
+
+/// slskd, optional: what Soulseek is doing about a request, and a folder the user gives.
+#[component]
+fn Slskd() -> impl IntoView {
+    let conn = expect_context::<Conn>();
+    let address = RwSignal::new(String::new());
+    let folder = RwSignal::new(String::new());
+    let follow = move |key: &'static str, into: RwSignal<String>| {
+        Effect::new(move |_| {
+            let v = conn
+                .settings
+                .with(|s| s.get(key).cloned())
+                .unwrap_or_default();
+            if into.get_untracked() != v {
+                into.set(v);
+            }
+        });
+    };
+    follow(setting::SLSKD_URL, address);
+    follow(setting::SLSKD_DOWNLOADS, folder);
+    let save = move |key: &'static str| -> Submit {
+        Callback::new(
+            move |(value, done): (String, Callback<Result<(), String>>)| {
+                conn.send(
+                    Command::SetSetting {
+                        key: key.to_owned(),
+                        value,
+                    },
+                    move |r| done.run(r),
+                );
+            },
+        )
+    };
+    let key_set = RwSignal::new(false);
+    let load = Callback::new(move |()| {
+        spawn_local(async move {
+            if let Ok(w) = http::get::<WhyState>("/api/lidarr/why").await {
+                key_set.try_set(w.slskd_key_set);
+            }
+        });
+    });
+    load.run(());
+    view! {
+        <Group title="Soulseek (slskd), optional">
+            <Field
+                label="slskd URL"
+                kind="url"
+                value=address
+                placeholder="http://192.0.2.20:5030"
+                check=address_check
+                submit=save(setting::SLSKD_URL)
+            />
+            <SecretKey
+                path="/api/lidarr/slskd-key"
+                label="slskd API key"
+                caption="slskd API key"
+                add="Add slskd key"
+                is_set=key_set.into()
+                saved=load
+            />
+            <Field
+                label="slskd downloads, as Lidarr sees them"
+                value=folder
+                placeholder="/data/music/slskd"
+                submit=save(setting::SLSKD_DOWNLOADS)
+            />
+        </Group>
+        <p class="muted pad">
+            "Shows in Requests what slskd is doing about an album. A read-only key is enough for that; saying that a user is offline, and downloading a folder you give, need a read-write key."
+        </p>
     }
 }
 

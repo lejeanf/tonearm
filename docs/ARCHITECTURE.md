@@ -76,7 +76,7 @@ is sample data (the Activity log page entirely); `shows_sample` in
 | `playlists/` | Stored playlists: the watched list (`mod`) and the MPD command planning (`plan`). |
 | `covers/` | Cover finder: search `sources`, `image` decoding, safe `write` of `cover.jpg`, `store` of marks, the `album` source trait, the admin's `custom` sources. |
 | `radio/` | `store` of favourites, `validate`, `import` and `cli`, `directory` (radio-browser), `resolve` (pasted address), `logo` proxy, `ssrf` address rules. |
-| `lidarr/` | HTTP `client`, JSON `model`, request `store`, the request follower (`mod`); `discover` and `related` (suggestions), `explore` (projects and labels), `mb` (the cached MusicBrainz reads). |
+| `lidarr/` | HTTP `client`, JSON `model`, request `store`, the request follower (`mod`); `unstick` ([Stuck requests](#stuck-requests)), its `slskd` client and `unzip`; `discover` and `related` (suggestions), `explore` (projects and labels), `mb` (the cached MusicBrainz reads). |
 | `tidy/` | [Tags and names](#tags-and-names): `analyze` and `naming` (pure), `suggest`, `tags` and `files` (writing), `work` (fixes, renames, undo), `journal`, `sync` (MPD follows renamed files). |
 | `duplicates/` | [Duplicates](#duplicates): `detect` and `norm` (grouping), `audio` (exact copies), `rank` (the copy to keep), `store`, the work (`mod`). |
 | `waveform/` | Peak envelopes for the seek bar ([Seek bar and waveform](#seek-bar-and-waveform)). |
@@ -102,7 +102,7 @@ is sample data (the Activity log page entirely); `shows_sample` in
 | `now_playing.rs`, `perf.rs` | The now-playing text saved for the skeleton; performance marks for the budgets. |
 | `ui.rs` | Shared components: icons, app store, bottom sheet, knob, settings controls. |
 | `preview.rs` | Sample data for the pages not wired yet, and small text helpers (initials, hue). |
-| `views/` | One file per page or page group: `player` (also the queue), `seek` (its slider), `music`, `playlists`, `radios`, `radio_import`, `requests` with `discover` and `explore`, `lidarr` (its settings), `covers`, `artist_pictures`, `tidy` (Tags & names), `duplicates`, `settings`, `automations`, `updates`. |
+| `views/` | One file per page or page group: `player` (also the queue), `seek` (its slider), `music`, `playlists`, `radios`, `radio_import`, `requests` with `unstick`, `discover` and `explore`, `lidarr` (its settings), `covers`, `artist_pictures`, `tidy` (Tags & names), `duplicates`, `settings`, `automations`, `updates`. |
 
 Outside `src/`: `index.html` (critical CSS and skeleton), `style/app.css`,
 `sw/sw.template.js` (service worker, filled in by `scripts/gen-sw.sh`), `scripts/split-wasm.sh`
@@ -113,7 +113,7 @@ Outside `src/`: `index.html` (critical CSS and skeleton), `style/app.css`,
 | Module | Role |
 |---|---|
 | `lib.rs` | `ServerMsg`, `ClientMsg`, `Command`, `Snapshot`, `Patch`, `PROTOCOL_VERSION`, setting keys, room and Activity types. |
-| `library.rs`, `playlist.rs`, `radio.rs`, `covers.rs`, `lidarr.rs`, `automation.rs`, `update.rs`, `tidy.rs`, `duplicates.rs` | The types of that feature, with the pure rules both sides use. |
+| `library.rs`, `playlist.rs`, `radio.rs`, `covers.rs`, `lidarr.rs`, `unstick.rs`, `automation.rs`, `update.rs`, `tidy.rs`, `duplicates.rs` | The types of that feature, with the pure rules both sides use. |
 | `validate.rs` | Checks the server enforces and the interface shows before sending. |
 
 ## Data flows
@@ -820,8 +820,9 @@ version can extend.
   finished, import pending) or imported (every track has a file); a failed download or an
   import Lidarr blocked is **failed** with Lidarr's words, and **Search again** repeats the
   `AlbumSearch`. It polls every 5 s only while something is downloading or being set up, every
-  30 s while a request just waits for Lidarr to find a release (for three days), and not at
-  all when nothing is in flight; a request, a settings change or a library change wakes it.
+  30 s while a request just waits for Lidarr to find a release (for three days, then every
+  6 h), and not at all when nothing is in flight. A queue warning on a download still running
+  (stalled) keeps it downloading. A request, a settings change or a library change wakes it.
 - **Import and rescan.** The first time an album is seen imported, Tonearm asks Lidarr for
   its track files, cuts the chosen **Lidarr root folder** (else the first) off the front of the
   first path and so gets the album's folder under Tonearm's music root (`lidarr_root →
@@ -832,6 +833,34 @@ version can extend.
   /srv/music.". The request shows "In your library" once the index lists an album in that
   folder. A path outside the chosen root folder skips the folder match (the rescan still
   happens).
+
+### Stuck requests
+
+`lidarr/unstick.rs`. The types are `tonearm_proto::unstick`, read over HTTP by the Requests
+screen only, so they stay out of the first load; the WebSocket state only carries `rev`, which
+moves when `GET /api/lidarr/why` would answer differently.
+
+- **Why.** Per request: the releases of Lidarr's interactive search (`GET
+  /release?albumId=`, rejections counted by kind), the queue record's reason (`errorMessage`,
+  `statusMessages`, `status`), and slskd's transfers when set up. The interactive search is
+  slow and asks every indexer, so it runs one at a time, after a search command ends, and again
+  only after six hours or on demand. It is kept in memory.
+- **Search again** (`POST /api/lidarr/retry`) repeats the `AlbumSearch` and follows the command
+  (`GET /command/{id}`).
+- **Releases and grab.** `GET /api/lidarr/releases/{id}`; `POST /api/lidarr/grab` accepts only
+  a release listed there (`POST /release`), asking again when Lidarr's 30-minute cache is
+  gone. **Blocklist** is `DELETE /queue/{id}?removeFromClient=true&blocklist=true`.
+- **Links** (`POST /api/lidarr/link`):
+  - magnet or `.torrent`: `POST /release/push` with a title built from the request, so Lidarr
+    matches and judges it; Lidarr does the downloading;
+  - Soulseek folder: slskd lists and downloads it; the follower then sends
+    `DownloadedAlbumsScan` for `slskd.downloads_folder/<folder name>`;
+  - file or zip address: `Fetcher::download` (public `https` addresses only, on every redirect,
+    3 GB) into `[lidarr] import_dir`, unpacked by `lidarr/unzip.rs` (audio and pictures only,
+    flat, no paths from the archive, size limits), then the same command. The folder is a
+    config option, not a setting, so the interface cannot choose where the server writes.
+- **slskd** (`lidarr/slskd.rs`): only the saved address, the key only as `X-API-Key`, no
+  redirects. The key is the secret `slskd_api_key`.
 
 ### Discover (Requests)
 
@@ -1160,7 +1189,8 @@ Summary; the policy is in [SECURITY.md](../SECURITY.md).
   be JPEG, PNG or WebP both by content type and by their first bytes; the file name is never
   used.
 - **Outbound requests:** only to the services the features need (radio directory, cover
-  sources, Lidarr, cuemix-web, Shelly devices on the local network only, see Automations;
+  sources, Lidarr, slskd and the file addresses you give in [Stuck requests](#stuck-requests),
+  cuemix-web, Shelly devices on the local network only, see Automations;
   Discover's suggestions: MusicBrainz and ListenBrainz, see Requests).
   Pasted URLs pass an SSRF guard (http(s), no local
   addresses unless allowlisted, redirects checked at each hop) before anything uses them.

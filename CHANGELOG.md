@@ -8,6 +8,24 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Added
+- **Stuck requests explain themselves**: a row says why no source was taken (how many releases
+  were rejected and for what) or why a download does not move. **Why and options** offers
+  **Search again**, **Pick another source** (the releases with Lidarr's rejections; a rejected
+  one can still be taken after a confirmation) and **Remove and blocklist**.
+- **Use a link** to provide a requested album yourself: a magnet or .torrent link, a Soulseek
+  folder (with slskd), or the address of an audio file or zip (with an import folder, `[lidarr]
+  import_dir`). **Find elsewhere** opens a search on Bandcamp or Qobuz.
+- Optional **slskd** connection (Settings > Requests) to show what Soulseek is doing about a
+  request.
+- Searches, grabs, blocklists and links are recorded in the server's activity log.
+
+### Fixed
+- A download that stalls with a warning stays under **In progress** instead of being reported
+  as an import problem.
+- **New from your artists** and search answer a request alike: *Already in Lidarr* when there
+  was nothing new to ask for, *In your library* once the album is imported.
+
 ## [0.1.7] - 2026-12-08
 
 ### Added

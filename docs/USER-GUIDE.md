@@ -284,9 +284,10 @@ while they are looked up; they are refreshed once a day. Both sources are on by 
 can be switched off in Settings, Requests: each sends only the MusicBrainz ids of your
 artists.
 
-The page lists what is **in progress**, in plain words: *Looking for a source* (with when
-Lidarr last searched, and *No source found yet* when it found nothing), *Downloading* with a
-percentage and a bar, *Waiting for Lidarr to import*, and how long ago you asked. What
+The page lists what is **in progress**, in plain words: why no source was taken (*No source
+taken · 8 rejected*, *No results from any indexer*), *Downloading* with a percentage and a bar
+(and why it does not move: *stalled, no seeders or connections*), *Waiting for Lidarr to
+import*, and how long ago you asked. **Why and options** opens a row (see below). What
 **needs attention** says why in one line (for example *Downloaded, but Lidarr couldn't import
 it*); Lidarr's own words are under **Details**. There you can **Open in Lidarr** (its queue,
 when its address is saved in Settings), **Search again**, or **Remove from list**. Albums
@@ -294,6 +295,40 @@ Lidarr has imported are listed under **Imported**: the library is rescanned by i
 few moments later they are in your music. **Remove from list** only stops Tonearm following
 a request; it is kept for 30 days under **Recently requested** (in your library, or
 removed, and when). Nothing is replaced or deleted from here.
+
+#### When a request is stuck
+
+**Why and options** on a row says what is known: how many releases the indexers offered and why
+Lidarr rejected them (*quality profile ×5, track count ×3*), and when they were asked. Tonearm
+asks them after a search and again every six hours at most. It also offers:
+
+- **Search again**: Lidarr searches now; the row says *Searching…* until it is done.
+- **Pick another source** (shown at once when the answer is already known): the releases, with
+  format, size, seeders, indexer and Lidarr's reasons for rejecting them. **Get** sends one to
+  Lidarr's download client; for a rejected one it first asks, naming the rejection.
+- **Remove and blocklist** (for a download): deletes it, never takes that release again, and
+  lets Lidarr look for another.
+- **Use a link**, to provide the album yourself. Only use sources you have the right to
+  download from.
+  - A **magnet or .torrent link**, with the format of its files. Lidarr takes it like any
+    release and may refuse it (its quality profile, say); the row then says why.
+  - A **Soulseek user and folder** (needs slskd, see Settings): slskd downloads it, then
+    Lidarr is asked to import it from slskd's download folder.
+  - The **https address of an audio file or a zip** (needs an import folder, see
+    [Deployment](DEPLOYMENT.md#direct-links-in-requests)): Tonearm downloads it there and asks
+    Lidarr to import it. Up to 3 GB; a restart of Tonearm stops a running download.
+
+  If Lidarr cannot match the files, the row says so after ten minutes: import them in Lidarr
+  under **Wanted, Manual Import**.
+- **Find elsewhere**: opens a search for the album on Bandcamp or Qobuz in your browser, to buy
+  it.
+
+The server records searches, grabs, blocklists and links in its activity log, which the
+**Activity log** page does not show yet.
+
+Soulseek downloads are made by [Soularr](https://github.com/mrusse/soularr), outside Tonearm.
+With slskd set up in Settings, a row also says what slskd is doing about the album (*queued
+remotely at …*, *downloading from … · 40 %*).
 
 ![Choosing albums to request](images/request-albums.png)
 
@@ -493,6 +528,10 @@ all or part. A few worth knowing:
   the paths differ: a line under it reads, for example, "Lidarr's /music is Tonearm's
   /srv/music.", and what Lidarr imported under `/music` is looked for in the same place
   under `/srv/music`.
+  **Soulseek (slskd), optional**, appears once Lidarr is connected: slskd's address and API key
+  (from `web.authentication.api_keys` in slskd's configuration; the key is write-only here), and
+  slskd's download folder as Lidarr sees it. A read-only key is enough to show transfers; saying
+  that a user is offline, and downloading a folder you give, need a read-write key.
 - **Radios**: import your favourites from myMPD (or from `.m3u` / `.pls` playlists) once.
 - **Devices**: your Shelly plugs (Gen2 or newer), with a live power reading each. **Add
   device** asks for the plug's address on your network (the one the Shelly app shows), the

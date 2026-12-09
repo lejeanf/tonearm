@@ -54,7 +54,8 @@ the admin token to. MPD is reached over a local unix socket only and is never ex
 
 Tonearm has no accounts, no telemetry, and sends nothing to its authors. Your server does
 ask other services for some things; each of them sees your public IP address and the client
-name `Tonearm/<version>` with the project's address. Your browser talks only to your server.
+name `Tonearm/<version>` with the project's address. Your browser talks only to your server,
+except for links you follow.
 
 | When | Goes to | What is sent | Default and how to stop it |
 |---|---|---|---|
@@ -67,11 +68,13 @@ name `Tonearm/<version>` with the project's address. Your browser talks only to 
 | Searching in **Requests** (needs Lidarr) | Your Lidarr; MusicBrainz | What you type, MusicBrainz ids of the artists and labels shown | Only when you search |
 | Album covers in **Requests** | Cover Art Archive, Internet Archive, fanart.tv, Lidarr's image cache | The cover's address | With Lidarr set up |
 | **You might like** (needs Lidarr) | MusicBrainz, ListenBrainz | MusicBrainz ids of your artists | On. Two switches under **Settings > Advanced > Requests (Lidarr)** |
+| A link you give in **Requests** | The host of a file or zip address; for a torrent link, whatever your Lidarr does with it; for a Soulseek folder, your slskd | A request for the file | Only when you give a link |
+| **Find elsewhere** in Requests | Bandcamp or Qobuz, from your browser | The artist and album name | Only when you follow the link |
 | Station search and pasted addresses | radio-browser; the host you pasted | The search text and filters, or the address | Only on request. Nothing about what you play is reported |
 | Station logos | The logo's host and the station's website | A request for the picture | For favourites that have a logo or website |
 | Playing a station | The station (MPD connects to it) | What any radio player sends | Only when you play it |
 
-Lidarr, cuemix-web and smart plugs are your own devices on your network; what Lidarr then
+Lidarr, slskd, cuemix-web and smart plugs are your own devices on your network; what Lidarr then
 asks the internet is set in Lidarr.
 
 ## Releases and supply chain

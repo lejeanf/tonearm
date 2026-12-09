@@ -489,6 +489,32 @@ pct exec <CTID> -- sh -c 'nsenter -t "$(systemctl show -p MainPID --value mpd)" 
 pct exec <CTID> -- systemctl restart mpd           # the interface reconnects within a few seconds, queue intact
 ```
 
+## Direct links in Requests
+
+Optional. For **Use a link** with the address of an audio file or zip, Tonearm needs a folder it
+can write and Lidarr can read and move files out of, usually a folder on the share both see,
+outside Lidarr's root folder. Inside the container:
+
+1. In `/etc/tonearm/config.toml`:
+
+   ```toml
+   [lidarr]
+   import_dir = "/srv/import"                  # as Tonearm sees it
+   import_dir_in_lidarr = "/data/music/import" # as Lidarr sees it
+   ```
+
+2. Allow the service to write there: `systemctl edit tonearm`, then
+
+   ```ini
+   [Service]
+   ReadWritePaths=/srv/import
+   ```
+
+3. `systemctl restart tonearm`.
+
+Tonearm makes folders mode 0775 and files 0664, so give the folder a group that both Tonearm
+and Lidarr belong to.
+
 ## 13. Uninstall
 
 The scripts never delete anything. To remove the test install, run these yourself on the
