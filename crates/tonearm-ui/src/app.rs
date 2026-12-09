@@ -3,7 +3,7 @@ use tonearm_proto::library::THUMB_LARGE;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::Storage;
 
-use std::cell::Cell;
+use std::cell::RefCell;
 
 use tonearm_proto::Command;
 
@@ -55,24 +55,24 @@ fn page_of(route: Route) -> Route {
 }
 
 thread_local! {
-    /// Zero on a deep link or reload: Back then goes to the parent page, not browser history.
-    static DEPTH: Cell<u32> = const { Cell::new(0) };
-    static GOING_BACK: Cell<bool> = const { Cell::new(false) };
+    static TRAIL: RefCell<Vec<Route>> = const { RefCell::new(Vec::new()) };
 }
 
-fn note_navigation() {
-    if GOING_BACK.replace(false) {
-        DEPTH.set(DEPTH.get().saturating_sub(1));
-    } else {
-        DEPTH.set(DEPTH.get() + 1);
-    }
+fn note_navigation(to: Route) {
+    TRAIL.with_borrow_mut(|trail| {
+        if trail.len() >= 2 && trail[trail.len() - 2] == to {
+            trail.pop();
+        } else {
+            trail.push(to);
+        }
+    });
 }
 
 fn go_back(parent: Route) {
+    let previous_is_parent = TRAIL.with_borrow(|t| t.len() >= 2 && t[t.len() - 2] == parent);
     let history = web_sys::window().and_then(|w| w.history().ok());
     match history {
-        Some(h) if DEPTH.get() > 0 => {
-            GOING_BACK.set(true);
+        Some(h) if previous_is_parent => {
             let _ = h.back();
         }
         _ => go(parent),
@@ -228,12 +228,12 @@ pub fn App() -> impl IntoView {
     });
 
     let route = RwSignal::new(current_route());
-    // Handle dropped on purpose: the listener lives as long as the page.
     let start = route.get_untracked();
     let base = RwSignal::new(page_of(start));
+    TRAIL.with_borrow_mut(|trail| *trail = vec![start]);
     let _ = window_event_listener(leptos::ev::hashchange, move |_| {
-        note_navigation();
         let r = current_route();
+        note_navigation(r);
         route.set(r);
         if r != Route::Player {
             base.set(r);
