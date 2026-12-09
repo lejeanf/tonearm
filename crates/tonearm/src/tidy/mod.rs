@@ -38,6 +38,8 @@ pub struct Config {
     pub online: bool,
     /// Told about renames, and asked how it names files.
     pub lidarr: Option<crate::lidarr::Lidarr>,
+    /// Where renames are written down for the Activity log.
+    pub activity: Option<crate::engine::Handle>,
 }
 
 struct Scan {
@@ -63,6 +65,9 @@ pub struct Tidy {
     job: Mutex<Job>,
     cancel: AtomicBool,
     status: Mutex<WorkStatus>,
+    /// Asks the running change to halt after the album it is on.
+    stop: AtomicBool,
+    listed: journal::Listed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,6 +132,8 @@ impl Tidy {
             found: Mutex::new(found),
             job: Mutex::new(Job::default()),
             cancel: AtomicBool::new(false),
+            stop: AtomicBool::new(false),
+            listed: journal::Listed::default(),
             status: Mutex::new(WorkStatus::default()),
         })
     }
