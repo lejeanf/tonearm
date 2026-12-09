@@ -14,7 +14,9 @@ use tonearm::mpd::fake::{FakeMpd, Server, demo_library};
 use tonearm::mpd::{Client, Conn, Endpoint, MpdError};
 use tonearm::secrets::Secret;
 use tonearm::settings::Settings;
-use tonearm_proto::{Command, PlayState, Queue, ServerMsg, Severity, Single, Snapshot, setting};
+use tonearm_proto::{
+    Audio, Command, PlayState, Queue, ServerMsg, Severity, Single, Snapshot, setting,
+};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -238,6 +240,65 @@ async fn options_are_set_and_reported() -> TestResult {
     assert_eq!(o.single, Single::Oneshot);
     assert_eq!(o.crossfade_s, 4);
     assert!(!o.random && !o.consume);
+    Ok(())
+}
+
+async fn next_audio(
+    ws: &mut Ws,
+    want: impl Fn(&Audio) -> bool,
+) -> Result<Audio, Box<dyn std::error::Error>> {
+    until(ws, |m| match m {
+        ServerMsg::Patch(p) => p.audio.clone().filter(|a| want(a)),
+        _ => None,
+    })
+    .await
+}
+
+#[tokio::test]
+async fn the_volume_is_set_and_muting_remembers_the_level() -> TestResult {
+    let rig = Rig::start(1).await?;
+    rig.wait_connected(true).await?;
+    let (mut ws, snap) = rig.client().await?;
+    assert_eq!(snap.audio.volume, Some(100));
+
+    assert_eq!(
+        send(&mut ws, 1, Command::SetVolume { percent: 40 }).await?,
+        None
+    );
+    next_audio(&mut ws, |a| a.volume == Some(40)).await?;
+
+    assert_eq!(send(&mut ws, 2, Command::SetMute { on: true }).await?, None);
+    let a = next_audio(&mut ws, |a| a.volume == Some(0)).await?;
+    assert_eq!(a.muted_from, Some(40));
+
+    // Turned while muted: nothing is heard, unmuting goes there.
+    assert_eq!(
+        send(&mut ws, 3, Command::SetVolume { percent: 55 }).await?,
+        None
+    );
+    assert_eq!(
+        send(&mut ws, 4, Command::SetMute { on: false }).await?,
+        None
+    );
+    let a = next_audio(&mut ws, |a| a.volume == Some(55)).await?;
+    assert_eq!(a.muted_from, None);
+    let seen = rig.mpd.commands_seen();
+    assert_eq!(
+        seen.iter().filter(|c| c.starts_with("setvol")).count(),
+        3,
+        "{seen:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_output_without_a_mixer_says_so() -> TestResult {
+    let rig = Rig::start_with(FakeMpd::new(demo_library()).without_mixer(), None, 0).await?;
+    rig.wait_connected(true).await?;
+    let (mut ws, snap) = rig.client().await?;
+    assert_eq!(snap.audio.volume, None);
+    let error = send(&mut ws, 1, Command::SetVolume { percent: 10 }).await?;
+    assert_eq!(error.as_deref(), Some("problems setting volume"));
     Ok(())
 }
 

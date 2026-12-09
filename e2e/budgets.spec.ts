@@ -278,11 +278,17 @@ test.describe("on-demand screens", () => {
     await page.goto(target.url + "/#/music/artists");
     await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
     expect(await chunks(page)).toEqual([]);
-    for (const tab of ["Radios", "Settings", "Music"]) {
+    const open = async (tab: string) => {
       await page.locator("nav.tabs a", { hasText: tab }).click();
       await expect(page.locator("#page-title")).toHaveText(tab);
-    }
-    expect(await chunks(page), "the tabs need no chunk").toEqual([]);
+    };
+    for (const tab of ["Radios", "Music"]) await open(tab);
+    expect(await chunks(page), "these tabs need no chunk").toEqual([]);
+    // This server has no cuemix-web: Settings fetches the plain volume, not the room card.
+    await open("Settings");
+    await expect.poll(() => chunks(page)).toContain("volume");
+    expect(await chunks(page)).not.toContain("room-card");
+    await open("Music");
     const screens: [string, string][] = [
       ["music/covers", "covers"],
       ["music/tags", "tidy"],
@@ -1001,12 +1007,11 @@ test.describe("music navigation (sample data)", () => {
     await expect(page).toHaveURL(/#\/settings$/);
   });
 
-  test("without a room, Settings invites to connect one instead of showing dials", async ({ page }) => {
+  test("without a room, Settings shows the player's volume instead of the room's dials", async ({ page }) => {
     await page.goto(`${target.url}/#/settings`);
     await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
+    await expect(page.getByRole("slider", { name: "Volume" })).toBeVisible();
     await expect(page.getByRole("slider", { name: "Monitors" })).toHaveCount(0);
-    await page.getByRole("link", { name: /Connect cuemix-web/ }).click();
-    await expect(page).toHaveURL(/#\/settings\/room-audio$/);
   });
 });
 

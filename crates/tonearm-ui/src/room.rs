@@ -1,7 +1,8 @@
 use leptos::prelude::*;
-use tonearm_proto::{METER_SILENCE, RoomFade, RoomLevel, RoomMeters, RoomState};
+use tonearm_proto::{METER_SILENCE, RoomFade, RoomLevel, RoomMeters, RoomState, setting};
 
 use crate::perf;
+use crate::ws::Conn;
 
 /// An off channel (or one fading out) shows, and a drag sets, the level its next On returns
 /// to; `prev` is what the knob showed until now, kept when no level is remembered.
@@ -99,6 +100,33 @@ impl Throttle {
     }
 }
 
+/// The switch under Settings, Playback; on until the server says otherwise.
+pub fn headphones_shown(conn: Conn) -> bool {
+    conn.settings
+        .with(|s| s.get(setting::ROOM_HEADPHONES).is_none_or(|v| v != "off"))
+}
+
+/// What the top of Settings shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Card {
+    /// The server has not said yet.
+    Waiting,
+    /// cuemix-web's two outputs, reachable or not: a hiccup does not change the page.
+    Room,
+    /// No cuemix-web: MPD's own volume.
+    Volume,
+}
+
+pub fn card(known: bool, state: &RoomState) -> Card {
+    if state.configured {
+        Card::Room
+    } else if known {
+        Card::Volume
+    } else {
+        Card::Waiting
+    }
+}
+
 /// The meter scale: -60 dBFS (empty) to 0, as in cuemix-web.
 const METER_FLOOR_DB: f64 = -60.0;
 /// How fast a bar falls, in scale units a second (instant attack).
@@ -160,6 +188,24 @@ impl Bar {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_room_that_was_never_configured_gives_the_plain_volume() {
+        let none = RoomState::default();
+        assert_eq!(card(false, &none), Card::Waiting);
+        assert_eq!(card(true, &none), Card::Volume);
+        let down = RoomState {
+            configured: true,
+            error: Some("Cannot connect".to_owned()),
+            ..RoomState::default()
+        };
+        assert_eq!(card(true, &down), Card::Room);
+        let up = RoomState {
+            connected: true,
+            ..down
+        };
+        assert_eq!(card(true, &up), Card::Room);
+    }
 
     fn level(db: i32, on: bool, fading: Option<RoomFade>, ret: Option<i32>) -> RoomLevel {
         RoomLevel {

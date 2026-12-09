@@ -443,9 +443,19 @@ grey, while something is playing into it. The meters run only while this page is
 and step a few times a second instead of sweeping if your device asks for reduced motion. The meter positions are those of the
 MOTU UltraLite-mk5; with another interface the bars stay empty.
 
-Until a cuemix-web server is set up, the top of Settings shows a **Connect cuemix-web** row:
-tap it and type the server's address (Advanced settings, **cuemix-web**). If the server can't
-be reached later, a line says so and the dials are disabled until it answers again.
+The two boxes need a cuemix-web server (Advanced settings, **cuemix-web**). Once one is set
+up they stay: if it can't be reached, a line says so and the dials are disabled until it
+answers again.
+
+**Show headphones** (Advanced settings, **Playback**) takes the Headphones box away, with the
+*When headphones turn off* choice, if you never use that output.
+
+**Without cuemix-web**, for any other sound card, the top of Settings is a single **Volume**
+dial from 0 to 100 %, which turns the player's own volume (the card's hardware control when it
+has one). **On** mutes: the box turns grey, reads **Muted** and keeps the level it will come
+back to; a drag then changes that level. There are no level meters here. If the box says the
+output has no volume control, the player was installed to leave the volume alone: use your
+amplifier, or run the installer again without a cuemix-web address.
 
 **Advanced settings** opens a list of pages for everything else: Playback, Library,
 cuemix-web, Requests (Lidarr), Cover sources, Radios, Devices, Automations, Activity log, Updates,
