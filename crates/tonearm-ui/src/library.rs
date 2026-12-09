@@ -284,11 +284,7 @@ pub fn cover_url(al: &IndexAlbum, size: u32) -> String {
     }
 }
 
-/// "3:07".
-pub fn fmt_ms(ms: u32) -> String {
-    let s = ms / 1000;
-    format!("{}:{:02}", s / 60, s % 60)
-}
+pub use crate::live::fmt_ms;
 
 /// "1 h 12 min" / "42 min".
 pub fn fmt_total(secs: u32) -> String {
@@ -401,6 +397,7 @@ mod tests {
     #[test]
     fn times_and_urls() {
         assert_eq!(fmt_ms(187_400), "3:07");
+        assert_eq!(fmt_ms(4_323_000), "1:12:03");
         assert_eq!(fmt_total(4320), "1 h 12 min");
         assert_eq!(fmt_total(2500), "42 min");
         let mut a = album(5, "X", 1);

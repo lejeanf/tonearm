@@ -5,16 +5,33 @@
 use std::net::SocketAddr;
 
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State};
-use axum::http::{StatusCode, Uri};
+use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use serde::de::DeserializeOwned;
 use tonearm_proto::lidarr::{FollowRequest, KeyRequest, RequestBody};
 
-use super::covers_api::{gate, json_body, no_store};
+use super::covers_api::{gate_for, json_body_for, no_store};
 use super::library_api::query_param;
 use super::server::AppState;
 use crate::lidarr::LidarrError;
+
+/// How a refusal names this area.
+const WHAT: &str = "requests";
+
+fn gate(app: &AppState, peer: SocketAddr, headers: &HeaderMap) -> Result<(), Response> {
+    gate_for(WHAT, app, peer, headers)
+}
+
+async fn json_body<T: DeserializeOwned>(
+    app: &AppState,
+    peer: SocketAddr,
+    req: Request,
+    empty: Option<T>,
+) -> Result<T, Response> {
+    json_body_for(WHAT, app, peer, req, empty).await
+}
 
 pub(super) const MAX_BODY: usize = 16 * 1024;
 
