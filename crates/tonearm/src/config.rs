@@ -112,8 +112,8 @@ impl Default for Log {
 pub struct Mpd {
     /// Unix socket of the private MPD daemon.
     pub socket: PathBuf,
-    /// `host:port` of an MPD reached over TCP instead of the socket. A test and development
-    /// option: the installer never makes MPD listen on TCP.
+    /// `host:port` of an MPD of your own, reached over TCP instead of the socket. The installer
+    /// never makes its own MPD listen on TCP.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tcp: Option<String>,
 }

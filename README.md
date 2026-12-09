@@ -64,7 +64,8 @@ More in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 ## Documentation
 
 - [User guide](docs/USER-GUIDE.md): how the app looks and works, with screenshots.
-- [Deployment](docs/DEPLOYMENT.md): installing Tonearm on a server.
+- [Install](docs/INSTALL.md): on any Linux machine with systemd, one guided script.
+- [Deployment](docs/DEPLOYMENT.md): in a Proxmox container.
 - [Development](docs/DEVELOPMENT.md): a throwaway local instance per branch or worktree.
 - [Architecture](docs/ARCHITECTURE.md) and [roadmap](docs/ROADMAP.md).
 
