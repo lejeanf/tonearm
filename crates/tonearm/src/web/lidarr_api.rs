@@ -18,7 +18,6 @@ use super::library_api::query_param;
 use super::server::AppState;
 use crate::lidarr::LidarrError;
 
-/// How a refusal names this area.
 const WHAT: &str = "requests";
 
 fn gate(app: &AppState, peer: SocketAddr, headers: &HeaderMap) -> Result<(), Response> {

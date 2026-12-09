@@ -62,8 +62,8 @@ socket = "/run/tonearm-mpd/socket"
 # folder, pictures come through MPD (cover.* files and embedded art).
 [library]
 # Root of the music files, as the server sees it (the same folder as MPD's music_directory;
-# also TONEARM_MUSIC_ROOT). Settings > Library changes it, with MPD's, on an installed server. The cover finder writes cover.jpg into album folders under it, and
-# never anywhere else.
+# also TONEARM_MUSIC_ROOT). Settings > Library changes it, with MPD's, on an installed server.
+# The cover finder writes cover.jpg into album folders under it, and never anywhere else.
 music_root = "/srv/music"
 
 # The cover finder asks MusicBrainz / Cover Art Archive (and fanart.tv, Discogs, Last.fm when

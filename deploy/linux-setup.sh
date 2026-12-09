@@ -133,7 +133,6 @@ parse_args() {
   [[ -z "${BINARY_SRC}" || -z "${RELEASE_VERSION}" ]] || { echo "give either --binary or --version" >&2; exit 2; }
 }
 
-# --- Getting a release ----------------------------------------------------------------------
 # These run before lib/common.sh exists, when this file is all there is.
 
 say()  { printf '%s\n' "$*"; }
@@ -221,7 +220,6 @@ fetch_and_run() {
   exit "${rc}"
 }
 
-# --- Questions --------------------------------------------------------------------------------
 # On the terminal itself (fd 3), so that `curl ... | sudo bash` can still ask.
 
 open_terminal() {
@@ -259,8 +257,6 @@ yes_no() {
   answer="$(ask "$1 (y/n)" "$2")"
   [[ "${answer}" =~ ^[Yy] ]]
 }
-
-# --- Settings ---------------------------------------------------------------------------------
 
 # Remember what was given before the defaults hide it.
 declare -A GIVEN=()
@@ -462,8 +458,6 @@ check_settings() {
   tidy="$("$(tool)" setup folder "${MUSIC_DIR}")" || die "the music folder ${MUSIC_DIR} cannot be used"
   MUSIC_DIR="${tidy}"
 }
-
-# --- The music folder -------------------------------------------------------------------------
 
 # probe USER : what USER finds in the music folder; fails when it cannot read it.
 probe() {
@@ -689,8 +683,6 @@ ask_all() {
   ask_web
   ask_extras
 }
-
-# --- Installing -------------------------------------------------------------------------------
 
 preflight() {
   log_step "Preflight"

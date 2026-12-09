@@ -15,7 +15,6 @@ use super::server::AppState;
 use crate::duplicates::DupError;
 use crate::duplicates::store::List;
 
-/// How a refusal names this area.
 const WHAT: &str = "duplicate changes";
 
 async fn json_body<T: DeserializeOwned>(

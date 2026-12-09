@@ -19,7 +19,6 @@ use crate::tidy::TidyError;
 /// A list of album ids: some thousands fit.
 const MAX_PICKS: usize = 512 * 1024;
 
-/// How a refusal names this area.
 const WHAT: &str = "tag and file name changes";
 
 fn gate(app: &AppState, peer: SocketAddr, headers: &HeaderMap) -> Result<(), Response> {
