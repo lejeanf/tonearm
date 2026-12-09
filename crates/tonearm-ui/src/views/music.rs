@@ -401,7 +401,7 @@ fn plain_artist_row(c: &Catalog, a: &IndexArtist) -> impl IntoView + use<> {
     let pic = c.artist_pic(a, THUMB_SMALL);
     view! {
         <li>
-            <a class="row" id=format!("ar-{}", a.id) href=Route::Artist(a.id).href()>
+            <a class="row" id=format!("ar-{}", a.id) href=Route::Artist(a.id).href() draggable="false">
                 <span
                     class="av"
                     style:background=format!("hsl({} 35% 28%)", preview::hue(&a.name))
@@ -409,7 +409,7 @@ fn plain_artist_row(c: &Catalog, a: &IndexArtist) -> impl IntoView + use<> {
                 >
                     {preview::initials(&a.name)}
                     {(!pic.is_empty())
-                        .then(|| view! { <img class="logo" src=pic alt="" loading="lazy" decoding="async"/> })}
+                        .then(|| view! { <img class="logo" src=pic alt="" loading="lazy" decoding="async" draggable="false"/> })}
                 </span>
                 <span class="rt">{a.name.clone()}<small>{plural(a.albums.len(), "album")}</small></span>
                 <Ic n="chevron-right"/>
