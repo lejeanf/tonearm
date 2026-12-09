@@ -68,6 +68,32 @@ pub struct TidyAlbum {
     pub tracks: u32,
     pub issues: Vec<Issue>,
     pub lookup: Lookup,
+    /// Set when the match is confident and would write something.
+    pub sure: Option<Sure>,
+}
+
+/// What a confident match would write, by tag name. Ids are in neither list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sure {
+    /// Of the tags and changes: a write is refused when they differ by then.
+    pub version: u32,
+    /// Tags that are empty now.
+    pub adds: Vec<String>,
+    /// Tags where some file has another value now.
+    pub replaces: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pick {
+    pub id: String,
+    /// [`Sure::version`].
+    pub version: u32,
+}
+
+/// The albums of the bulk fix: exactly the ones the page listed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApplyConfident {
+    pub albums: Vec<Pick>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,11 +134,25 @@ pub struct Change {
     pub new: String,
 }
 
+/// What tells one pressing from another.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseInfo {
+    pub artist: String,
+    pub title: String,
+    pub year: Option<u16>,
+    pub format: String,
+    pub country: String,
+    pub tracks: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FixCandidate {
     /// "MusicBrainz id", "MusicBrainz search" or "File and folder names".
     pub source: String,
     pub label: String,
+    /// None when the values come from file and folder names.
+    #[serde(default)]
+    pub release: Option<ReleaseInfo>,
     pub confident: bool,
     pub changes: Vec<Change>,
 }
@@ -148,9 +188,25 @@ pub struct Rename {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Blocked {
+    /// The album, as the Albums tab knows it.
+    pub id: String,
     pub folder: String,
     pub files: u32,
     pub reason: String,
+}
+
+/// An album with files to rename; the files themselves are read when it is opened.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenameAlbum {
+    /// [`TidyAlbum::id`].
+    pub id: String,
+    pub artist: String,
+    pub title: String,
+    /// The deepest folder its files are all in now.
+    pub from: String,
+    /// Where they go.
+    pub folder: String,
+    pub files: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -161,7 +217,7 @@ pub struct NamePlan {
     /// Other files (covers, booklets) that would move with their album.
     pub others: u32,
     pub folders: u32,
-    pub items: Vec<Rename>,
+    pub albums: Vec<RenameAlbum>,
     pub blocked_items: Vec<Blocked>,
 }
 
@@ -201,12 +257,38 @@ pub struct RenameRequest {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct WorkStatus {
     pub running: bool,
     pub what: String,
     pub done: u32,
     pub total: u32,
+    /// The album being worked on.
+    pub current: String,
+    /// Of a rename: files moved, left alone, and that failed.
+    pub moved: u32,
+    pub skipped: u32,
+    pub errors: u32,
+    pub stoppable: bool,
+    pub stopping: bool,
+    /// What the last run came to; empty while it runs.
+    pub summary: String,
     pub failed: Vec<String>,
+    /// Albums that cannot be renamed yet and kept their artist folder out of a rename.
+    pub held: Vec<Blocked>,
+}
+
+/// "12,305".
+pub fn grouped(n: u32) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -217,6 +299,11 @@ pub struct BatchInfo {
     pub undone: bool,
     /// Interrupted before MPD and the playlists followed.
     pub unfinished: bool,
+    /// Shared by the batches of one rename of several albums; 0 for the others.
+    #[serde(default)]
+    pub run: u64,
+    #[serde(default)]
+    pub albums: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

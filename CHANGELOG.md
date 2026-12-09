@@ -9,6 +9,13 @@ means nothing has been released yet.
 ## [Unreleased]
 
 ### Added
+- **Rename all shows its progress**: how many files of how many, the current album, and what
+  was moved, skipped and failed, with **Stop**. It keeps running if you close the app. At the
+  end it lists each failure with its reason, and **Changes** has one **Undo** for the whole
+  rename.
+- **Settings > Activity log** shows what your server really did, renames included, instead of
+  sample entries.
+- **File names**: each left-alone folder has **Fix tags**, which opens that album.
 - **Install on any Linux machine** with systemd: `install.sh` from a release downloads and
   verifies Tonearm, then asks for the music folder, the player, the audio output, the port and
   the addresses, and offers the optional connections. Running it again keeps what is
@@ -24,11 +31,30 @@ means nothing has been released yet.
   box.
 
 ### Changed
+- **File names** shows each old name right above the new one, aligned letter for letter, with
+  what changes highlighted.
+- A Lidarr naming mismatch is shown at the top of **File names**, with **Apply to Lidarr**.
+- **Rename all** no longer refuses everything when one album of a Lidarr artist cannot be
+  renamed: it leaves that artist folder alone, renames the rest and lists what to fix. A folder
+  that only loses a stray compilation is no longer held at all.
+- **Tags & names** has compact tables on separate **Albums** and **Artists** tabs. Certain
+  matches sit on top under **Ready to fix**, each row saying what it adds or replaces, and the
+  bulk fix writes exactly those. The rest has one action per row and a problem filter, and the
+  list keeps its place after a write. An album unfolds in place instead of opening a window,
+  with the matching releases side by side and one **Write** button. **File names** lists albums
+  by artist with a search, showing old and new folder and file names side by side, and **Changes**
+  has its **Undo** buttons in one column.
 - An existing install needs the installer's upgrade once (`sudo tonearm-install --upgrade`, or
   `proxmox-setup.sh --ctid N` on Proxmox) before the folder and output can be saved from
   Settings. An update from the app does not add the helper.
+- **Each tab loads its own code.** Radios, Music and Settings are fetched separately: the app
+  starts with the tab you open and brings in the player and the other two right after. Covers, Requests,
+  Duplicates and Tags & names are then fetched in the background, so they open without a wait.
 - The room card's level meters use less battery: they redraw 30 times a second at most, and
   stop, with their updates from the server, while scrolled out of view.
+- Scrubbing from the now-playing bar no longer needs the thin line at its top: slide sideways
+  anywhere on the bar, buttons and title included, and let go to seek. A tap still does what
+  it did. Press **Esc**, or slide well above the bar, to call it off.
 
 ## [0.1.7] - 2026-12-08
 

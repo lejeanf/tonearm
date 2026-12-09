@@ -1,32 +1,45 @@
 //! Tag fixes, renames and their undo.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{Hash as _, Hasher as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
-use tonearm_proto::tidy::{Change, FixCandidate, Lookup, Work, WorkStatus};
+use tonearm_proto::tidy::{Blocked, Change, FixCandidate, Pick, Work, WorkStatus, grouped};
+use tonearm_proto::{Severity, Source};
 
 use super::analyze::{Group, spelling_key};
 use super::journal::{Batch, Journal, Move, TagEdit};
 use super::tags::{self, Field, Values};
 use super::{Scan, Tidy, TidyError, count, files, lock, naming, sync, tags_of};
+use crate::engine::activity::NewEntry;
 use crate::library::model::parent;
 
 const ALBUMS_PER_BATCH: usize = 10;
 const FILES_PER_BATCH: usize = 50;
-const MAX_FAILED: usize = 20;
+const MAX_FAILED: usize = 500;
+/// Failures that get a line of their own in the Activity log.
+const MAX_LOGGED: usize = 20;
 
 struct Moving {
     label: String,
     moves: Vec<Move>,
 }
 
+impl Moving {
+    fn tracks(&self) -> usize {
+        self.moves.iter().filter(|m| m.track).count()
+    }
+}
+
 enum Job {
     /// Tag batches: a label and the changes.
     Tags(Vec<(String, Vec<Change>)>),
-    Renames(Vec<Moving>),
-    Undo(Box<Batch>),
+    /// Albums with their music; covers and the like are added when the run starts.
+    Renames(Vec<Moving>, Held),
+    /// Newest first.
+    Undo(Vec<Batch>),
 }
 
 struct Ready {
@@ -90,7 +103,7 @@ impl Tidy {
             .ok_or_else(|| refuse("there is no state folder for the undo log"))?;
         Ok(Ready {
             root,
-            journal: Journal::new(state),
+            journal: Journal::new(state, &self.listed),
         })
     }
 
@@ -109,7 +122,7 @@ impl Tidy {
                 .cfg
                 .state_dir
                 .as_ref()
-                .map(|d| Journal::new(d).recent())
+                .map(|d| Journal::new(d, &self.listed).recent())
                 .unwrap_or_default(),
         }
     }
@@ -143,22 +156,25 @@ impl Tidy {
         )
     }
 
-    pub async fn fix_confident(self: &Arc<Self>) -> Result<(), TidyError> {
+    /// Writes the confident matches of the albums picked, as they were shown.
+    pub async fn fix_confident(self: &Arc<Self>, picks: &[Pick]) -> Result<(), TidyError> {
         let ready = self.ready()?;
         let s = self.scan().await?;
         let found = lock(&self.found).clone();
+        let picked: HashMap<&str, u32> = picks.iter().map(|p| (p.id.as_str(), p.version)).collect();
         let albums: Vec<(&Group, Vec<Change>)> = s
             .groups
             .iter()
             .filter_map(|g| {
-                let f = found.get(&g.id)?;
-                (f.state == Lookup::Confident && f.tags == tags_of(g)).then_some(())?;
-                let changes = f.candidates.first()?.changes.clone();
-                (!changes.is_empty()).then_some((g, changes))
+                let version = picked.get(g.id.as_str())?;
+                let (sure, changes) = Self::sure_of(g, found.get(&g.id)?)?;
+                (sure.version == *version).then_some((g, changes))
             })
             .collect();
-        if albums.is_empty() {
-            return Err(refuse("no confident match to write: look up first"));
+        if albums.is_empty() || albums.len() < picked.len() {
+            return Err(refuse(
+                "the matches changed since you looked: check the list again",
+            ));
         }
         let batches = albums
             .chunks(ALBUMS_PER_BATCH)
@@ -210,9 +226,9 @@ impl Tidy {
         self.start(ready, Job::Tags(vec![(label, changes)]), "Writing tags")
     }
 
-    /// Which albums a rename run takes: the one asked for, or all of them. With Lidarr, an
-    /// artist whose folder changes goes in one piece, so Lidarr never loses half of it.
-    async fn select(&self, s: &Scan, only: Option<&str>) -> Result<Vec<usize>, TidyError> {
+    /// Which albums a rename run takes: the one asked for, or all of them. With Lidarr, see
+    /// [`whole_folders`].
+    async fn select(&self, s: &Scan, only: Option<&str>) -> Result<(Vec<usize>, Held), TidyError> {
         let plan = naming::plan(&s.groups);
         let renameable: BTreeSet<&str> = plan.renames.iter().map(|r| r.album.as_str()).collect();
         let mut chosen: Vec<usize> = (0..s.groups.len())
@@ -225,83 +241,55 @@ impl Tidy {
             return Err(refuse("there is nothing to rename"));
         }
         let Some(lidarr) = &self.cfg.lidarr else {
-            return Ok(chosen);
+            return Ok((chosen, Held::default()));
         };
         let read = naming::lidarr_naming(lidarr.naming().await);
         if !read.set_up {
-            return Ok(chosen);
+            return Ok((chosen, Held::default()));
         }
         if let Some(e) = read.error {
             return Err(refuse(format!("{e} Nothing was renamed.")));
         }
         if !read.matches {
             return Err(refuse(
-                "Lidarr names files differently: apply the naming to Lidarr first (File names page).",
+                "Lidarr names files differently: apply the naming to Lidarr first (top of File names).",
             ));
         }
         let folders = lidarr
             .artist_folders()
             .await
             .map_err(|e| refuse(format!("{} Nothing was renamed.", e.problem().words())))?;
-        let changing: BTreeSet<&str> = plan
-            .renames
-            .iter()
-            .filter(|r| chosen.iter().any(|i| s.groups[*i].id == r.album))
-            .filter(|r| top(&r.from) != top(&r.to) && folders.contains(top(&r.from)))
-            .map(|r| top(&r.from))
-            .collect();
-        for folder in changing {
-            if let Some(b) = plan.blocked.iter().find(|b| top(&b.folder) == folder) {
-                return Err(refuse(format!(
-                    "Lidarr manages {folder}, and {} cannot be renamed yet ({}): fix it first.",
-                    b.folder, b.reason
-                )));
-            }
-            for (i, g) in s.groups.iter().enumerate() {
-                if top(&g.dir) == folder && renameable.contains(g.id.as_str()) {
-                    chosen.push(i);
-                }
-            }
-        }
-        chosen.sort_unstable();
-        chosen.dedup();
-        Ok(chosen)
+        let held = whole_folders(&s.groups, &plan, &folders, &mut chosen, only.is_some())
+            .map_err(refuse)?;
+        Ok((chosen, held))
     }
 
     pub async fn rename(self: &Arc<Self>, album: Option<&str>) -> Result<(), TidyError> {
         let ready = self.ready()?;
         let s = self.scan().await?;
-        let chosen = self.select(&s, album).await?;
+        let (chosen, held) = self.select(&s, album).await?;
         let plan = naming::plan(&s.groups);
-        let root = ready.root.clone();
         let albums: Vec<Moving> = chosen
             .into_iter()
             .map(|i| {
                 let g = &s.groups[i];
-                let renames: Vec<(String, String)> = plan
-                    .renames
-                    .iter()
-                    .filter(|r| r.album == g.id)
-                    .map(|r| (r.from.clone(), r.to.clone()))
-                    .collect();
-                let others = files::companions(&root, &renames);
-                let track = |(from, to), track| Move {
-                    from,
-                    to,
-                    track,
-                    stickers: Vec::new(),
-                };
                 Moving {
                     label: label_of(g),
-                    moves: renames
-                        .into_iter()
-                        .map(|r| track(r, true))
-                        .chain(others.into_iter().map(|r| track(r, false)))
+                    moves: plan
+                        .renames
+                        .iter()
+                        .filter(|r| r.album == g.id)
+                        .map(|r| Move {
+                            from: r.from.clone(),
+                            to: r.to.clone(),
+                            track: true,
+                            stickers: Vec::new(),
+                        })
                         .collect(),
                 }
             })
             .collect();
-        self.start(ready, Job::Renames(albums), "Renaming")
+        self.start(ready, Job::Renames(albums, held), "Preparing")
     }
 
     pub fn undo(self: &Arc<Self>, id: u64) -> Result<(), TidyError> {
@@ -310,13 +298,50 @@ impl Tidy {
         if batch.undone {
             return Err(refuse("that change is already undone"));
         }
-        if let Some(later) = ready.journal.blocker(&batch) {
-            return Err(refuse(format!(
-                "undo the later change first: {}",
-                later.label
-            )));
+        self.start_undo(ready, vec![batch])
+    }
+
+    /// Everything one run changed that still stands.
+    pub fn undo_run(self: &Arc<Self>, run: u64) -> Result<(), TidyError> {
+        let ready = self.ready()?;
+        let batches = ready.journal.run_batches(run);
+        if run == 0 || batches.is_empty() {
+            return Err(TidyError::NotFound);
         }
-        self.start(ready, Job::Undo(Box::new(batch)), "Undoing")
+        self.start_undo(ready, batches)
+    }
+
+    fn start_undo(self: &Arc<Self>, ready: Ready, batches: Vec<Batch>) -> Result<(), TidyError> {
+        // A single batch of a run is blocked by its later ones like by any other change.
+        let whole = batches.len() > 1;
+        for batch in &batches {
+            let mut asked = batch.clone();
+            if !whole {
+                asked.run = 0;
+            }
+            if let Some(later) = ready.journal.blocker(&asked) {
+                return Err(refuse(format!(
+                    "undo the later change first: {}",
+                    later.label
+                )));
+            }
+        }
+        self.start(ready, Job::Undo(batches), "Undoing")
+    }
+
+    /// Halts the running change after the album it is on.
+    pub fn stop(&self) -> Result<(), TidyError> {
+        let mut status = lock(&self.status);
+        if !status.running || !status.stoppable {
+            return Err(refuse("there is nothing to stop"));
+        }
+        self.stop.store(true, Ordering::SeqCst);
+        status.stopping = true;
+        Ok(())
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
     }
 
     fn start(self: &Arc<Self>, ready: Ready, job: Job, what: &str) -> Result<(), TidyError> {
@@ -328,28 +353,36 @@ impl Tidy {
             if status.running {
                 return Err(TidyError::Busy("another change is running"));
             }
+            self.stop.store(false, Ordering::SeqCst);
             *status = WorkStatus {
                 running: true,
+                stoppable: !matches!(job, Job::Tags(_)),
                 what: what.to_owned(),
                 ..WorkStatus::default()
             };
         }
         let this = self.clone();
         tokio::spawn(async move {
-            let failed = this.run(ready, job).await;
+            let (summary, failed) = this.run(ready, job).await;
             this.forget_scan().await;
             let mut status = lock(&this.status);
             status.running = false;
-            status.failed.extend(failed);
+            status.stoppable = false;
+            status.stopping = false;
+            status.current.clear();
+            status.summary = summary;
+            status.failed = failed;
             status.failed.truncate(MAX_FAILED);
         });
         Ok(())
     }
 
-    fn progress(&self, done: usize, total: usize) {
+    fn progress(&self, what: &str, total: usize) {
         let mut status = lock(&self.status);
-        status.done = count(done);
+        status.what = what.to_owned();
+        status.done = 0;
         status.total = count(total);
+        status.current.clear();
     }
 
     fn step(&self) {
@@ -357,19 +390,159 @@ impl Tidy {
         status.done = status.done.saturating_add(1);
     }
 
-    async fn run(&self, ready: Ready, job: Job) -> Vec<String> {
+    async fn log(&self, severity: Severity, code: &'static str, message: &str, why: &[String]) {
+        let Some(activity) = &self.cfg.activity else {
+            return;
+        };
+        let mut entry = NewEntry::new(severity, Source::Library, code, message);
+        if !why.is_empty() {
+            entry = entry.detail(&why[..why.len().min(3)].join(" \u{b7} "));
+        }
+        activity.log(entry).await;
+    }
+
+    /// Adds to each album the covers and booklets that go with it. All are looked for before
+    /// anything moves: two albums sharing a folder then both see all of its music.
+    async fn companions(&self, root: &Path, albums: &mut [Moving]) {
+        self.progress("Preparing", albums.len());
+        for album in albums {
+            if self.stopped() {
+                return;
+            }
+            lock(&self.status).current.clone_from(&album.label);
+            let root = root.to_path_buf();
+            let renames: Vec<(String, String)> = album
+                .moves
+                .iter()
+                .map(|m| (m.from.clone(), m.to.clone()))
+                .collect();
+            let others = tokio::task::spawn_blocking(move || files::companions(&root, &renames))
+                .await
+                .unwrap_or_default();
+            album
+                .moves
+                .extend(others.into_iter().map(|(from, to)| Move {
+                    from,
+                    to,
+                    track: false,
+                    stickers: Vec::new(),
+                }));
+            self.step();
+        }
+    }
+
+    /// Renames the albums in batches, and says what that came to.
+    async fn rename_all(
+        &self,
+        ready: &Ready,
+        client: &crate::mpd::Client,
+        mut albums: Vec<Moving>,
+        held: Held,
+        batches: &mut Vec<Batch>,
+        failed: &mut Vec<String>,
+    ) -> (&'static str, String) {
+        let total: usize = albums.iter().map(Moving::tracks).sum();
+        let about = match albums.as_slice() {
+            [one] => one.label.clone(),
+            many => format!("{} albums", grouped(count(many.len()))),
+        };
+        let files = |n: u32| match n {
+            1 => "1 file".to_owned(),
+            n => format!("{} files", grouped(n)),
+        };
+        let started = format!("Renaming {}: {about}", files(count(total)));
+        self.log(Severity::Info, "tidy.rename.started", &started, &[])
+            .await;
+        self.companions(&ready.root, &mut albums).await;
+        let run = match albums.len() {
+            1 => 0,
+            _ => ready.journal.next_id(),
+        };
+        self.progress("Renaming", total);
+        {
+            let mut status = lock(&self.status);
+            status.skipped = held.files;
+            status.held.clone_from(&held.albums);
+        }
+        for b in held.albums.iter().take(MAX_LOGGED) {
+            let message = format!(
+                "Left alone: {} (managed by Lidarr), because {} cannot be renamed yet ({})",
+                top(&b.folder),
+                b.folder,
+                b.reason
+            );
+            self.log(Severity::Warn, "tidy.rename.skipped", &message, &[])
+                .await;
+        }
+        let mut pending: Vec<Moving> = Vec::new();
+        let mut size = 0;
+        let last = albums.len();
+        for (n, album) in albums.into_iter().enumerate() {
+            if self.stopped() {
+                break;
+            }
+            size += album.moves.len();
+            pending.push(album);
+            if size >= FILES_PER_BATCH || n + 1 == last {
+                let chunk = std::mem::take(&mut pending);
+                size = 0;
+                match self.move_files(ready, client, run, chunk, failed).await {
+                    Ok(b) => batches.extend(b),
+                    Err(e) => {
+                        failed.push(e);
+                        break;
+                    }
+                }
+            }
+        }
+        let (moved, skipped, errors, done) = {
+            let s = lock(&self.status);
+            (s.moved, s.skipped, s.errors, s.done)
+        };
+        let stopped = self.stopped() && (done as usize) < total;
+        let moved = format!("{} of {}", grouped(moved), files(count(total)));
+        let mut summary = if stopped {
+            format!("Rename stopped: {moved} moved ({about})")
+        } else {
+            format!("Renamed {moved}: {about}")
+        };
+        if skipped > 0 {
+            summary.push_str(&format!(" \u{b7} {} left alone", grouped(skipped)));
+        }
+        if errors > 0 {
+            summary.push_str(&format!(" \u{b7} {} failed", grouped(errors)));
+        }
+        let artists: BTreeSet<&str> = held.albums.iter().map(|b| top(&b.folder)).collect();
+        match artists.len() {
+            0 => {}
+            1 => summary.push_str(" \u{b7} 1 artist folder waits for tags"),
+            n => summary.push_str(&format!(" \u{b7} {n} artist folders wait for tags")),
+        }
+        let code = if stopped {
+            "tidy.rename.stopped"
+        } else {
+            "tidy.rename.finished"
+        };
+        (code, summary)
+    }
+
+    async fn run(&self, ready: Ready, job: Job) -> (String, Vec<String>) {
+        let mut failed = Vec::new();
         let Some(client) = self.cfg.mpd.clone() else {
-            return vec!["no player".into()];
+            return (String::new(), vec!["no player".into()]);
         };
         let first = sync::queue(&client).await.unwrap_or_default();
-        let mut failed = Vec::new();
         let earlier = ready.journal.unsynced();
         let mut batches = Vec::new();
-        let mut undoing = None;
-        let mut undone = false;
+        // The batches reverted, and whether all of each went back.
+        let mut undoing: Vec<(Batch, bool)> = Vec::new();
+        let mut report = None;
         match job {
             Job::Tags(list) => {
-                self.progress(0, list.iter().map(|(_, c)| per_file(c).len()).sum());
+                self.progress(
+                    "Writing tags",
+                    list.iter().map(|(_, c)| per_file(c).len()).sum(),
+                );
                 for (label, changes) in list {
                     match self.write_tags(&ready, label, &changes, &mut failed).await {
                         Ok(b) => batches.extend(b),
@@ -380,55 +553,118 @@ impl Tidy {
                     }
                 }
             }
-            Job::Renames(albums) => {
-                self.progress(0, albums.iter().map(|a| a.moves.len()).sum());
-                let mut pending: Vec<Moving> = Vec::new();
-                let mut size = 0;
-                let total = albums.len();
-                for (n, album) in albums.into_iter().enumerate() {
-                    size += album.moves.len();
-                    pending.push(album);
-                    if size >= FILES_PER_BATCH || n + 1 == total {
-                        let chunk = std::mem::take(&mut pending);
-                        size = 0;
-                        match self.move_files(&ready, &client, chunk, &mut failed).await {
-                            Ok(b) => batches.extend(b),
-                            Err(e) => {
-                                failed.push(e);
-                                break;
+            Job::Renames(albums, held) => {
+                report = Some(
+                    self.rename_all(&ready, &client, albums, held, &mut batches, &mut failed)
+                        .await,
+                );
+            }
+            Job::Undo(list) => {
+                self.progress(
+                    "Undoing",
+                    list.iter().map(|b| b.tags.len() + b.moves.len()).sum(),
+                );
+                let renames = list.iter().any(|b| !b.moves.is_empty());
+                let (all, mut done) = (list.len(), 0);
+                let name = list.first().map(|b| b.label.clone()).unwrap_or_default();
+                for mut batch in list {
+                    if self.stopped() {
+                        break;
+                    }
+                    if let Ok(mut conn) = client.connect().await {
+                        for m in batch.moves.iter_mut().filter(|m| m.track) {
+                            let now = sync::stickers(&mut conn, &m.to).await;
+                            if !now.is_empty() {
+                                m.stickers = now;
                             }
                         }
                     }
+                    lock(&self.status).current.clone_from(&batch.label);
+                    let before = failed.len();
+                    self.revert(&ready, &batch, &mut failed).await;
+                    undoing.push((batch, failed.len() == before));
+                    done += 1;
                 }
-            }
-            Job::Undo(mut batch) => {
-                self.progress(0, batch.tags.len() + batch.moves.len());
-                if let Ok(mut conn) = client.connect().await {
-                    for m in batch.moves.iter_mut().filter(|m| m.track) {
-                        let now = sync::stickers(&mut conn, &m.to).await;
-                        if !now.is_empty() {
-                            m.stickers = now;
-                        }
-                    }
+                if renames {
+                    let summary = if done < all {
+                        format!("Undo stopped: {done} of {all} groups of albums put back")
+                    } else if all > 1 {
+                        format!("Undone: a rename of {all} groups of albums")
+                    } else {
+                        format!(
+                            "Rename undone: {}",
+                            name.strip_prefix("Rename: ").unwrap_or(&name)
+                        )
+                    };
+                    report = Some(("tidy.undo.finished", summary));
                 }
-                let before = failed.len();
-                self.revert(&ready, &batch, &mut failed).await;
-                undone = failed.len() == before;
-                undoing = Some(*batch);
             }
         }
 
-        let queue = match sync::queue(&client).await {
+        {
+            let mut status = lock(&self.status);
+            status.what = "Updating the library and playlists".into();
+            status.done = 0;
+            status.total = 0;
+            status.current.clear();
+            status.stoppable = false;
+        }
+        self.follow(
+            &ready,
+            &client,
+            first,
+            earlier,
+            batches,
+            undoing,
+            &mut failed,
+        )
+        .await;
+
+        let Some((code, summary)) = report else {
+            return (String::new(), failed);
+        };
+        let what = if code.starts_with("tidy.undo") {
+            "Problem undoing"
+        } else {
+            "Problem renaming"
+        };
+        for why in failed.iter().take(MAX_LOGGED) {
+            let message = format!("{what}: {why}");
+            self.log(Severity::Warn, "tidy.rename.failed", &message, &[])
+                .await;
+        }
+        let severity = if failed.is_empty() && lock(&self.status).held.is_empty() {
+            Severity::Info
+        } else {
+            Severity::Warn
+        };
+        self.log(severity, code, &summary, &failed).await;
+        (summary, failed)
+    }
+
+    /// Has MPD read the files again, then the playlists, stickers and queue follow.
+    #[allow(clippy::too_many_arguments)]
+    async fn follow(
+        &self,
+        ready: &Ready,
+        client: &crate::mpd::Client,
+        first: sync::Queue,
+        earlier: Vec<Batch>,
+        batches: Vec<Batch>,
+        undoing: Vec<(Batch, bool)>,
+        failed: &mut Vec<String>,
+    ) {
+        let queue = match sync::queue(client).await {
             Ok(later) if later.keeps(&first) => later,
             _ => first,
         };
-        if let Err(e) = sync::rescan(&client).await {
+        if let Err(e) = sync::rescan(client).await {
             failed.push(format!("MPD did not rescan: {e}"));
-            return failed;
+            return;
         }
         let mut moved: Vec<sync::Moved> = Vec::new();
         for b in earlier.iter().chain(&batches) {
-            if undoing.as_ref().is_some_and(|u| u.id == b.id) {
+            if undoing.iter().any(|(u, _)| u.id == b.id) {
                 continue;
             }
             moved.extend(
@@ -438,7 +674,7 @@ impl Tidy {
                     .map(|m| (m.from.clone(), m.to.clone(), m.stickers.clone())),
             );
         }
-        if let Some(b) = &undoing {
+        for (b, _) in &undoing {
             moved.extend(
                 b.moves
                     .iter()
@@ -446,22 +682,21 @@ impl Tidy {
                     .map(|m| (m.to.clone(), m.from.clone(), m.stickers.clone())),
             );
         }
-        failed.extend(sync::follow(&client, &moved, &queue).await);
+        failed.extend(sync::follow(client, &moved, &queue).await);
 
-        for mut b in earlier.into_iter().chain(batches) {
-            b.synced = true;
-            if let Err(e) = ready.journal.save(&b) {
-                failed.push(e);
-            }
-        }
-        if let Some(mut b) = undoing {
+        let undone_ids: BTreeSet<u64> = undoing.iter().map(|(b, _)| b.id).collect();
+        let written = earlier
+            .into_iter()
+            .chain(batches)
+            .filter(|b| !undone_ids.contains(&b.id))
+            .map(|b| (b, false));
+        for (mut b, undone) in written.chain(undoing) {
             b.synced = true;
             b.undone = undone;
             if let Err(e) = ready.journal.save(&b) {
                 failed.push(e);
             }
         }
-        failed
     }
 
     async fn write_tags(
@@ -518,23 +753,23 @@ impl Tidy {
         ready.keep(batch)
     }
 
+    /// One batch: the albums up to where the run is stopped.
     async fn move_files(
         &self,
         ready: &Ready,
         client: &crate::mpd::Client,
+        run: u64,
         albums: Vec<Moving>,
         failed: &mut Vec<String>,
     ) -> Result<Option<Batch>, String> {
         let mut conn = client.connect().await.map_err(|e| e.to_string())?;
-        let label = match albums.as_slice() {
-            [one] => format!("Rename: {}", one.label),
-            [first, rest @ ..] => {
-                format!("Rename: {} and {} more albums", first.label, rest.len())
-            }
-            [] => return Err("there is nothing to rename".into()),
+        let label = |labels: &[String]| match labels {
+            [] => "Rename".to_owned(),
+            [one] => format!("Rename: {one}"),
+            [first, rest @ ..] => format!("Rename: {first} and {} more albums", rest.len()),
         };
-        let mut moves = Vec::new();
-        for album in albums {
+        let mut kept = Vec::new();
+        for mut album in albums {
             if let Some(m) = album
                 .moves
                 .iter()
@@ -544,36 +779,62 @@ impl Tidy {
                     "{}: left alone, {} already exists",
                     album.label, m.to
                 ));
+                let tracks = count(album.tracks());
+                let mut status = lock(&self.status);
+                status.skipped = status.skipped.saturating_add(tracks);
+                status.done = status.done.saturating_add(tracks);
                 continue;
             }
-            for mut m in album.moves {
-                if m.track {
-                    m.stickers = sync::stickers(&mut conn, &m.from).await;
-                }
-                moves.push(m);
+            for m in album.moves.iter_mut().filter(|m| m.track) {
+                m.stickers = sync::stickers(&mut conn, &m.from).await;
             }
+            kept.push(album);
         }
+        let labels: Vec<String> = kept.iter().map(|a| a.label.clone()).collect();
+        // Written down before anything moves, so an interrupted run can still be undone.
         let mut batch = Batch {
             id: ready.journal.next_id(),
-            label,
-            moves,
+            label: label(&labels),
+            moves: kept.iter().flat_map(|a| a.moves.clone()).collect(),
+            run,
+            albums: count(kept.len()),
             ..Batch::default()
         };
         ready.journal.save(&batch)?;
         let mut done = Vec::new();
         let mut left = BTreeSet::new();
-        for m in std::mem::take(&mut batch.moves) {
-            match files::rename(&ready.root, &m.from, &m.to) {
-                Ok(()) => {
-                    left.insert(parent(&m.from).to_owned());
-                    done.push(m);
-                }
-                Err(e) => failed.push(e),
+        let mut albums = 0;
+        for album in kept {
+            if self.stopped() {
+                break;
             }
-            self.step();
-            tokio::task::yield_now().await;
+            lock(&self.status).current.clone_from(&album.label);
+            for m in album.moves {
+                let result = files::rename(&ready.root, &m.from, &m.to);
+                {
+                    let mut status = lock(&self.status);
+                    if m.track {
+                        status.done = status.done.saturating_add(1);
+                        match result {
+                            Ok(()) => status.moved = status.moved.saturating_add(1),
+                            Err(_) => status.errors = status.errors.saturating_add(1),
+                        }
+                    }
+                }
+                match result {
+                    Ok(()) => {
+                        left.insert(parent(&m.from).to_owned());
+                        done.push(m);
+                    }
+                    Err(e) => failed.push(e),
+                }
+                tokio::task::yield_now().await;
+            }
+            albums += 1;
         }
         files::prune(&ready.root, &left);
+        batch.label = label(&labels[..albums]);
+        batch.albums = count(albums);
         batch.moves = done;
         if let Some(lidarr) = &self.cfg.lidarr {
             let pairs: Vec<(String, String)> = batch
@@ -642,5 +903,130 @@ impl Tidy {
             }
         }
         format!("{:08x}-{:016x}", tags_of(g), h.finish())
+    }
+}
+
+/// Albums a rename of all leaves for later, and how many files that is.
+#[derive(Debug, Default)]
+struct Held {
+    albums: Vec<Blocked>,
+    files: u32,
+}
+
+/// An artist folder Lidarr manages is renamed in one piece, so Lidarr never loses half of it:
+/// its other albums join `chosen`, and while one of them cannot be renamed the whole folder
+/// waits (`one` album asked for: refused). A folder that keeps its name, such as one with a
+/// stray compilation leaving it, is not held.
+fn whole_folders(
+    groups: &[Group],
+    plan: &naming::Plan,
+    managed: &BTreeSet<String>,
+    chosen: &mut Vec<usize>,
+    one: bool,
+) -> Result<Held, String> {
+    let renamed: BTreeSet<&str> = plan.renames.iter().map(|r| r.from.as_str()).collect();
+    let blocked: BTreeSet<&str> = plan.blocked.iter().map(|b| b.id.as_str()).collect();
+    let renameable: BTreeSet<&str> = plan.renames.iter().map(|r| r.album.as_str()).collect();
+    let keeps_its_name = |folder: &str| {
+        plan.renames
+            .iter()
+            .any(|r| top(&r.from) == folder && top(&r.to) == folder)
+            || groups.iter().any(|g| {
+                top(&g.dir) == folder
+                    && !blocked.contains(g.id.as_str())
+                    && g.songs.iter().any(|s| !renamed.contains(s.uri.as_str()))
+            })
+    };
+    let changing: BTreeSet<&str> = plan
+        .renames
+        .iter()
+        .filter(|r| chosen.iter().any(|i| groups[*i].id == r.album))
+        .filter(|r| top(&r.from) != top(&r.to) && managed.contains(top(&r.from)))
+        .map(|r| top(&r.from))
+        .filter(|f| !keeps_its_name(f))
+        .collect();
+    let mut held = Held::default();
+    for folder in changing {
+        let waiting: Vec<&Blocked> = plan
+            .blocked
+            .iter()
+            .filter(|b| top(&b.folder) == folder)
+            .collect();
+        if let Some(b) = waiting.first() {
+            if one {
+                return Err(format!(
+                    "Lidarr manages {folder}, and {} cannot be renamed yet ({}): fix it first.",
+                    b.folder, b.reason
+                ));
+            }
+            chosen.retain(|i| top(&groups[*i].dir) != folder);
+            held.files += count(
+                plan.renames
+                    .iter()
+                    .filter(|r| top(&r.from) == folder)
+                    .count(),
+            );
+            held.albums.extend(waiting.into_iter().cloned());
+            continue;
+        }
+        for (i, g) in groups.iter().enumerate() {
+            if top(&g.dir) == folder && renameable.contains(g.id.as_str()) {
+                chosen.push(i);
+            }
+        }
+    }
+    chosen.sort_unstable();
+    chosen.dedup();
+    Ok(held)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tidy::analyze::{analyze, tests::song};
+
+    fn run(songs: Vec<crate::library::model::DbSong>, one: bool) -> (Vec<String>, Vec<String>) {
+        let groups = analyze(songs).0;
+        let plan = naming::plan(&groups);
+        let managed = BTreeSet::from(["Old".to_owned()]);
+        let mut chosen: Vec<usize> = (0..groups.len())
+            .filter(|i| plan.renames.iter().any(|r| r.album == groups[*i].id))
+            .collect();
+        match whole_folders(&groups, &plan, &managed, &mut chosen, one) {
+            Ok(held) => (
+                chosen.iter().map(|i| groups[*i].dir.clone()).collect(),
+                held.albums.into_iter().map(|b| b.folder).collect(),
+            ),
+            Err(e) => (Vec::new(), vec![e]),
+        }
+    }
+
+    #[test]
+    fn a_blocked_album_holds_its_managed_folder_and_the_rest_is_renamed() {
+        let songs = || {
+            vec![
+                song("Old/First/1.mp3", "New", "First", 1, "One"),
+                song("Old/Loose/x.mp3", "New", "Loose", 0, "Two"),
+                song("Other/Third/1.mp3", "Other", "Third", 1, "Three"),
+            ]
+        };
+        let (renamed, held) = run(songs(), false);
+        assert_eq!(renamed, ["Other/Third"]);
+        assert_eq!(held, ["Old/Loose"]);
+        assert!(run(songs(), true).1[0].starts_with("Lidarr manages Old"));
+    }
+
+    #[test]
+    fn a_stray_nested_folder_does_not_hold_an_artist_that_keeps_its_name() {
+        let (renamed, held) = run(
+            vec![
+                song("Old/First/1.mp3", "Old", "First", 1, "One"),
+                song("Old/Bach/Hits/1.mp3", "Beach", "Hits", 1, "Two"),
+                song("Old/Bach/Mix/x.mp3", "Beach", "Mix", 0, "Three"),
+            ],
+            false,
+        );
+        assert_eq!(renamed.len(), 2);
+        assert!(held.is_empty());
     }
 }

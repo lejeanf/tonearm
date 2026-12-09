@@ -206,6 +206,36 @@ pub fn duplicate_library() -> Vec<FakeSong> {
     out
 }
 
+/// An artist folder to be renamed (tagged "Renamed Artist") that holds a track without a
+/// number, beside an album that only needs its files renamed.
+pub fn managed_library() -> Vec<FakeSong> {
+    let song = |uri: &str, title: &str, artist: &str, album: &str| {
+        FakeSong::new(uri, title, artist, album, 200).date("2001")
+    };
+    vec![
+        song(
+            "Old Name/Winter Songs/01 Frost.flac",
+            "Frost",
+            "Renamed Artist",
+            "Winter Songs",
+        )
+        .track(1),
+        song(
+            "Old Name/Loose Tracks/Thaw.flac",
+            "Thaw",
+            "Renamed Artist",
+            "Loose Tracks",
+        ),
+        song(
+            "Sample Quartet/Night Trains/01 Platform.flac",
+            "Platform",
+            "Sample Quartet",
+            "Night Trains",
+        )
+        .track(1),
+    ]
+}
+
 /// Made-up library for scale tests; few albums have a picture, so the cover pass stays cheap.
 pub fn generated_library(albums: usize, tracks: usize) -> Vec<FakeSong> {
     const A: [&str; 16] = [
