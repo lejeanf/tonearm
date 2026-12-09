@@ -188,6 +188,8 @@ pub struct Rename {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Blocked {
+    /// The album, as the Albums tab knows it.
+    pub id: String,
     pub folder: String,
     pub files: u32,
     pub reason: String,
@@ -255,12 +257,38 @@ pub struct RenameRequest {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct WorkStatus {
     pub running: bool,
     pub what: String,
     pub done: u32,
     pub total: u32,
+    /// The album being worked on.
+    pub current: String,
+    /// Of a rename: files moved, left alone, and that failed.
+    pub moved: u32,
+    pub skipped: u32,
+    pub errors: u32,
+    pub stoppable: bool,
+    pub stopping: bool,
+    /// What the last run came to; empty while it runs.
+    pub summary: String,
     pub failed: Vec<String>,
+    /// Albums that cannot be renamed yet and kept their artist folder out of a rename.
+    pub held: Vec<Blocked>,
+}
+
+/// "12,305".
+pub fn grouped(n: u32) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -271,6 +299,11 @@ pub struct BatchInfo {
     pub undone: bool,
     /// Interrupted before MPD and the playlists followed.
     pub unfinished: bool,
+    /// Shared by the batches of one rename of several albums; 0 for the others.
+    #[serde(default)]
+    pub run: u64,
+    #[serde(default)]
+    pub albums: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

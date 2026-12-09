@@ -3,7 +3,7 @@
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::json;
-use tonearm_proto::tidy::{Blocked, LidarrNaming, NamePlan, Rename, RenameAlbum};
+use tonearm_proto::tidy::{Blocked, LidarrNaming, NamePlan, Rename, RenameAlbum, grouped};
 
 use super::tidy::{Ask, Writes};
 use crate::http;
@@ -17,20 +17,39 @@ fn folders(dir: &str) -> (&str, &str) {
     dir.split_once('/').unwrap_or(("", dir))
 }
 
-/// One path part, before and after; dim alone when it stays.
-fn part(from: &str, to: &str) -> AnyView {
-    if from == to {
-        return view! { <span class="was">{to.to_owned()}</span> }.into_any();
-    }
-    let from = if from.is_empty() { "—" } else { from };
+/// How many characters two names share at their start and, after that, at their end.
+fn common(a: &[char], b: &[char]) -> (usize, usize) {
+    let head = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    let tail = a[head..]
+        .iter()
+        .rev()
+        .zip(b[head..].iter().rev())
+        .take_while(|(x, y)| x == y)
+        .count();
+    (head, tail)
+}
+
+fn marked(name: &[char], (head, tail): (usize, usize)) -> impl IntoView {
+    let text = |c: &[char]| c.iter().collect::<String>();
+    let end = name.len() - tail;
     view! {
-        <span>
-            <span class="was">{from.to_owned()}</span>
-            " → "
-            {to.to_owned()}
+        <span class="line">
+            {text(&name[..head])}<b>{text(&name[head..end])}</b>{text(&name[end..])}
         </span>
     }
-    .into_any()
+}
+
+/// One path part: the old name over the new one from the same left edge, with what changes
+/// marked; alone and dim when it stays.
+fn part(from: &str, to: &str) -> AnyView {
+    if from == to {
+        return view! { <span class="name"><span class="line">{to.to_owned()}</span></span> }
+            .into_any();
+    }
+    let from = if from.is_empty() { "\u{2014}" } else { from };
+    let (a, b): (Vec<char>, Vec<char>) = (from.chars().collect(), to.chars().collect());
+    let same = common(&a, &b);
+    view! { <span class="name changes">{marked(&a, same)}{marked(&b, same)}</span> }.into_any()
 }
 
 fn files_table(files: Vec<Rename>) -> impl IntoView {
@@ -67,9 +86,30 @@ fn files_table(files: Vec<Rename>) -> impl IntoView {
     }
 }
 
+/// Waits while Lidarr names files differently, which the server refuses too.
+fn rename_button(
+    w: Writes,
+    differs: Memo<bool>,
+    class: &'static str,
+    text: &'static str,
+    ask: Ask,
+) -> impl IntoView {
+    view! {
+        <button
+            class=class
+            type="button"
+            disabled=move || !w.open() || differs.get()
+            on:click=move |_| w.ask.set(Some(ask.clone()))
+        >
+            {text}
+        </button>
+    }
+}
+
 /// An album's row, under its artist's name when it is that artist's first.
 fn album_row(
     w: Writes,
+    differs: Memo<bool>,
     open: RwSignal<Option<String>>,
     a: RenameAlbum,
     first: bool,
@@ -117,7 +157,7 @@ fn album_row(
                     <small>{n.clone()} {moved.map(|m| view! { " · " {m} })}</small>
                 </button>
                 <span class="c-meta">{n}</span>
-                <div class="c-act">{w.button("btn ghost", "Rename".into(), ask)}</div>
+                <div class="c-act">{rename_button(w, differs, "btn ghost", "Rename", ask)}</div>
                 <button
                     class="c-tog"
                     type="button"
@@ -141,7 +181,7 @@ fn album_row(
     }
 }
 
-fn left_alone(blocked: Vec<Blocked>, files: u32) -> impl IntoView {
+fn left_alone(w: Writes, blocked: Vec<Blocked>, files: u32) -> impl IntoView {
     let shown = RwSignal::new(false);
     let blocked = StoredValue::new(blocked);
     view! {
@@ -149,12 +189,13 @@ fn left_alone(blocked: Vec<Blocked>, files: u32) -> impl IntoView {
             {format!("Left alone: {files} files, fix their tags first")}
         </button>
         <Show when=move || shown.get()>
-            <table class="files why" aria-label="Left alone">
+            <table class="files why left" aria-label="Left alone">
                 <thead>
                     <tr>
                         <th scope="col">"Folder"</th>
                         <th scope="col">"Files"</th>
                         <th scope="col">"Why"</th>
+                        <th scope="col" aria-label="Fix"></th>
                     </tr>
                 </thead>
                 <tbody>
@@ -162,11 +203,17 @@ fn left_alone(blocked: Vec<Blocked>, files: u32) -> impl IntoView {
                         .get_value()
                         .into_iter()
                         .map(|b| {
+                            let label = format!("Fix tags: {}", b.folder);
                             view! {
                                 <tr>
                                     <td>{b.folder}</td>
                                     <td>{b.files}</td>
                                     <td>{b.reason}</td>
+                                    <td>
+                                        <button class="link" type="button" aria-label=label on:click=move |_| w.fix.set(Some(b.id.clone()))>
+                                            "Fix tags"
+                                        </button>
+                                    </td>
                                 </tr>
                             }
                         })
@@ -177,7 +224,7 @@ fn left_alone(blocked: Vec<Blocked>, files: u32) -> impl IntoView {
     }
 }
 
-fn plan_view(w: Writes, p: NamePlan) -> impl IntoView {
+fn plan_view(w: Writes, differs: Memo<bool>, p: NamePlan) -> impl IntoView {
     let albums = StoredValue::new(p.albums);
     let query = RwSignal::new(String::new());
     let all = RwSignal::new(false);
@@ -199,7 +246,8 @@ fn plan_view(w: Writes, p: NamePlan) -> impl IntoView {
     let ask = Ask {
         text: format!(
             "Rename {} files into {} folders? Playlists, ratings and play counts follow, and each batch can be undone.",
-            p.renames, p.folders,
+            grouped(p.renames),
+            grouped(p.folders),
         ),
         button: "Rename",
         url: "/api/tidy/rename".into(),
@@ -210,16 +258,16 @@ fn plan_view(w: Writes, p: NamePlan) -> impl IntoView {
         <section>
             <div class="sumbar">
                 <p class="grow">
-                    <strong>{format!("{} files to rename", p.renames)}</strong>
+                    <strong>{format!("{} files to rename", grouped(p.renames))}</strong>
                     {format!(
                         " · {} folders · {} others move along · {} already right",
-                        p.folders,
-                        p.others,
-                        p.ok,
+                        grouped(p.folders),
+                        grouped(p.others),
+                        grouped(p.ok),
                     )}
                     <small>"Album Artist / Year - Album / 01 - Title"</small>
                 </p>
-                {some.then(|| w.button("btn", "Rename all".into(), ask))}
+                {some.then(|| rename_button(w, differs, "btn", "Rename all", ask))}
             </div>
             {some
                 .then(|| {
@@ -255,7 +303,7 @@ fn plan_view(w: Writes, p: NamePlan) -> impl IntoView {
                                         .collect::<Vec<_>>()
                                 }
                                 key=|(a, first)| (a.id.clone(), a.files, *first)
-                                children=move |(a, first)| album_row(w, open, a, first)
+                                children=move |(a, first)| album_row(w, differs, open, a, first)
                             />
                         </ul>
                         <Show when=move || !all.get() && found.with(|f| f.len() > FIRST)>
@@ -265,72 +313,83 @@ fn plan_view(w: Writes, p: NamePlan) -> impl IntoView {
                         </Show>
                     }
                 })}
-            {(p.blocked > 0).then(|| left_alone(p.blocked_items, p.blocked))}
+            {(p.blocked > 0).then(|| left_alone(w, p.blocked_items, p.blocked))}
         </section>
     }
 }
 
+/// Shown only while Lidarr's naming differs or cannot be read.
 fn lidarr_view(w: Writes, l: LidarrNaming) -> impl IntoView {
-    let apply = (l.error.is_none() && !l.matches).then(|| {
-        let ask = Ask {
-            text:
-                "Change Lidarr's naming to the values shown? Its other settings stay as they are."
-                    .into(),
-            button: "Apply to Lidarr",
-            url: "/api/tidy/lidarr/apply".into(),
-            body: None,
-        };
-        view! {
-            <button class="btn" type="button" on:click=move |_| w.ask.set(Some(ask.clone()))>
-                "Apply to Lidarr"
-            </button>
-        }
-    });
+    if let Some(e) = l.error {
+        return view! { <p class="err-msg" role="alert">{e}</p> }.into_any();
+    }
+    let shown = RwSignal::new(false);
+    let settings = StoredValue::new(l.settings);
+    let write_tags = StoredValue::new(l.write_tags);
+    let ask = Ask {
+        text: "Change Lidarr's naming to the values shown? Its other settings stay as they are."
+            .into(),
+        button: "Apply to Lidarr",
+        url: "/api/tidy/lidarr/apply".into(),
+        body: None,
+    };
     view! {
-        <section>
-            <div class="sect-h">
-                <h2>
-                    "Lidarr's naming"
-                    {l.matches.then(|| view! { <small>"Lidarr names files the same way."</small> })}
-                </h2>
-                {apply}
+        <section class="lidarr" aria-label="Lidarr's naming">
+            <div class="sumbar">
+                <p class="grow">
+                    "Lidarr would name new downloads differently"
+                    <button
+                        class="link"
+                        type="button"
+                        aria-expanded=move || shown.get().to_string()
+                        on:click=move |_| shown.update(|s| *s = !*s)
+                    >
+                        {move || if shown.get() { "Hide differences" } else { "Show differences" }}
+                    </button>
+                </p>
+                <button class="btn" type="button" on:click=move |_| w.ask.set(Some(ask.clone()))>
+                    "Apply to Lidarr"
+                </button>
             </div>
-            {l.error.map(|e| view! { <p class="err-msg" role="alert">{e}</p> })}
-            <table class="files why lidarr" aria-label="Lidarr's naming">
-                <thead>
-                    <tr>
-                        <th scope="col">"Setting"</th>
-                        <th scope="col">"Now"</th>
-                        <th scope="col">"Becomes"</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {l
-                        .settings
-                        .into_iter()
-                        .map(|s| {
-                            let wanted = if s.current == s.wanted { "—".to_owned() } else { s.wanted };
-                            view! {
-                                <tr>
-                                    <td>{s.name}</td>
-                                    <td>{s.current}</td>
-                                    <td>{wanted}</td>
-                                </tr>
-                            }
-                        })
-                        .collect_view()}
-                </tbody>
-            </table>
-            {(!l.write_tags.is_empty())
-                .then(|| {
-                    view! {
-                        <p class="muted">
-                            "Lidarr's \u{201c}write audio tags\u{201d} is " {l.write_tags} " and stays that way."
-                        </p>
-                    }
-                })}
+            <Show when=move || shown.get()>
+                <table class="files why lidarr" aria-label="Differences">
+                    <thead>
+                        <tr>
+                            <th scope="col">"Setting"</th>
+                            <th scope="col">"Now"</th>
+                            <th scope="col">"Becomes"</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {settings
+                            .get_value()
+                            .into_iter()
+                            .filter(|s| s.current != s.wanted)
+                            .map(|s| {
+                                view! {
+                                    <tr>
+                                        <td>{s.name}</td>
+                                        <td>{s.current}</td>
+                                        <td>{s.wanted}</td>
+                                    </tr>
+                                }
+                            })
+                            .collect_view()}
+                    </tbody>
+                </table>
+                {(!write_tags.with_value(String::is_empty))
+                    .then(|| {
+                        view! {
+                            <p class="muted">
+                                "Lidarr's \u{201c}write audio tags\u{201d} is " {write_tags.get_value()}
+                                " and stays that way."
+                            </p>
+                        }
+                    })}
+            </Show>
         </section>
     }
+    .into_any()
 }
 
 #[component]
@@ -349,12 +408,14 @@ pub fn Names(w: Writes) -> impl IntoView {
             }
         });
     });
+    let differs =
+        Memo::new(move |_| lidarr.with(|l| l.as_ref().is_some_and(|l| l.set_up && !l.matches)));
     view! {
+        {move || lidarr.get().filter(|l| l.set_up && !l.matches).map(|l| lidarr_view(w, l))}
         {move || match plan.get() {
             None => view! { <p class="muted" role="status">"Working out the new names…"</p> }.into_any(),
             Some(Err(e)) => view! { <p class="err-msg" role="alert">{e}</p> }.into_any(),
-            Some(Ok(p)) => plan_view(w, p).into_any(),
+            Some(Ok(p)) => plan_view(w, differs, p).into_any(),
         }}
-        {move || lidarr.get().filter(|l| l.set_up).map(|l| lidarr_view(w, l))}
     }
 }
