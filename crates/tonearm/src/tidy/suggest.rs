@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 use tonearm_proto::library::fold;
-use tonearm_proto::tidy::{Change, FixCandidate, Issue};
+use tonearm_proto::tidy::{Change, FixCandidate, Issue, ReleaseInfo};
 
 use super::analyze::{Group, is_placeholder, spelling_key};
 use crate::covers::sources::{PACE, is_mbid, lucene_escape, search_names};
@@ -42,6 +42,7 @@ pub struct MbRelease {
     pub genre: String,
     pub discs: u16,
     pub label: String,
+    pub info: ReleaseInfo,
     pub tracks: Vec<MbTrack>,
 }
 
@@ -84,6 +85,28 @@ fn top_genre(v: &Value) -> Option<String> {
                 .unwrap_or_default()
         })
         .filter(|s: &String| !s.is_empty())
+}
+
+/// "CD", "2×CD", "CD + DVD".
+fn formats(media: &[Value]) -> String {
+    let mut seen: Vec<(&str, usize)> = Vec::new();
+    for f in media
+        .iter()
+        .map(|m| text(m, "format"))
+        .filter(|f| !f.is_empty())
+    {
+        match seen.iter_mut().find(|s| s.0 == f) {
+            Some(s) => s.1 += 1,
+            None => seen.push((f, 1)),
+        }
+    }
+    seen.into_iter()
+        .map(|(f, n)| match n {
+            1 => f.to_owned(),
+            n => format!("{n}×{f}"),
+        })
+        .collect::<Vec<_>>()
+        .join(" + ")
 }
 
 pub fn parse_release(v: &Value) -> Option<MbRelease> {
@@ -131,6 +154,14 @@ pub fn parse_release(v: &Value) -> Option<MbRelease> {
             .or_else(|| top_genre(&group))
             .unwrap_or_default(),
         discs: u16::try_from(media.len()).unwrap_or(1),
+        info: ReleaseInfo {
+            artist: credit(v),
+            title: text(v, "title").to_owned(),
+            year: year_of(text(v, "date")),
+            format: formats(media),
+            country: country.to_owned(),
+            tracks: u32::try_from(tracks.len()).unwrap_or(u32::MAX),
+        },
         label: [
             format!("{} · {}", credit(v), text(v, "title")),
             text(v, "date").to_owned(),
@@ -268,6 +299,7 @@ pub fn candidate(g: &Group, r: &MbRelease, source: &str) -> FixCandidate {
     FixCandidate {
         source: source.to_owned(),
         label: r.label.clone(),
+        release: Some(r.info.clone()),
         confident: exact,
         changes: out.0,
     }
@@ -478,6 +510,7 @@ pub fn from_names(g: &Group) -> Option<FixCandidate> {
     (!out.0.is_empty()).then(|| FixCandidate {
         source: BY_NAMES.to_owned(),
         label: g.dir.clone(),
+        release: None,
         confident: false,
         changes: out.0,
     })
@@ -486,6 +519,13 @@ pub fn from_names(g: &Group) -> Option<FixCandidate> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_formats_of_a_release_are_counted() {
+        let media =
+            serde_json::json!([{ "format": "CD" }, { "format": "CD" }, { "format": "DVD" }, {}]);
+        assert_eq!(formats(media.as_array().unwrap()), "2×CD + DVD");
+    }
     use crate::tidy::analyze::{analyze, tests::song};
     use serde_json::json;
 

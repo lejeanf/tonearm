@@ -321,19 +321,28 @@ read-only the page says so and only previews.
 
 Fix the tags first, then rename: files with missing tags are not renamed.
 
-- **Tags** lists the albums with something missing or inconsistent. Filter by problem; albums
-  that only lack a MusicBrainz id come last. Tap an album to see suggested values (before →
-  after), then **Write these tags** for the one you want. **Look up on MusicBrainz** asks about
-  that album, **Look up all on MusicBrainz** about every album in the list, one request a
-  second. "Confident match" means the track count and every track length agree, and **Fix all
-  confident ones** writes those. Otherwise choose the release yourself; values read from file
-  and folder names are never counted as confident. Under **Artist spelled several ways**,
-  **Use** writes one spelling over the others.
+- **Albums** lists what is missing or inconsistent, in two groups.
+  - **Ready to fix** holds the certain matches: the track count and every track length agree.
+    Each row says what it adds or replaces. **Fix** writes one album, **Fix N** all of them
+    (exactly the ones counted, also those folded under **Show all**).
+  - **Needs you** is everything else, one row each: **Choose** between several releases,
+    **Look up** an album not asked about yet, or **Review** what there is. Filter it by problem
+    or search it. Albums whose only gap is a MusicBrainz id are folded at the bottom.
+
+  **Look up N** asks MusicBrainz about every album not asked about yet, one a second. Tap an
+  album to unfold it: one line per release that could match, the best one selected, with a column
+  for each field it would write (the new value, what was there, how many tracks).
+  **Write** on the row writes the selected one. Values read from file and folder names are never
+  counted as certain.
+- **Artists** lists each artist spelled several ways. **Merge** writes the most used spelling
+  over the others; unfold the row first to keep another one.
 - **File names** previews one convention for the whole library:
   `Album Artist/Year - Album/01 - Title`, with `1-01` for several discs and
-  `01 - Artist - Title` in compilations. **Rename** does one album, **Rename all** everything
-  listed. Covers and booklets move along, and your playlists, ratings, play counts and queue
-  follow. Albums it would leave alone are listed with the reason.
+  `01 - Artist - Title` in compilations. Albums are listed by artist, with what changes in the
+  artist folder and in the album folder; unfold one to see each track the same way, file name
+  included. **Rename** does one album, **Rename all**
+  everything. Covers and booklets move along, and your playlists, ratings, play counts and queue
+  follow. Folders it would leave alone are folded at the bottom, with the reason.
 - **Changes** lists what was done, in small batches, each with **Undo**.
 
 With Lidarr set up, the File names tab shows which of its naming settings differ and offers
@@ -380,11 +389,15 @@ album of the playing track, with that track marked; tap another to play the albu
 The playing album and artist are marked the same way, in yellow with a ▶, in the artist
 list, on the artist's page and in search results.
 
-**Finding a moment.** This works in the full player and on the thin progress line along the
-top of the now-playing bar. Tap it to jump there, or put a finger on it and slide: a
-bubble shows the time you would land on, and the track jumps when you let go. With the bar
-selected (Tab), the left and right arrows move 5 seconds, **Home** goes to the start and
-**End** to just before the end. A radio stream cannot be sought, so it has no seek bar.
+**Finding a moment.** This works in the full player and on the now-playing bar. In the full
+player, tap the seek bar to jump there, or put a finger on it and slide. On the now-playing
+bar, slide sideways anywhere, even starting on the cover, the title or a button; a tap there
+still does what it did, and a tap on the thin line along its top jumps to that spot. While
+you slide, a bubble shows the time you would land on (the left edge is the start, the right
+edge the end), and the track jumps when you let go. To call it off, press **Esc** or slide
+well above or below before letting go. With the seek bar selected (Tab), the left and right
+arrows move 5 seconds, **Home** goes to the start and **End** to just before the end. A
+radio stream cannot be sought, so there is nothing to slide.
 
 **The waveform.** While you scrub, the track is drawn as thin vertical bars as tall as the
 music is loud (in the now-playing bar, behind the cover, title and buttons), so you can find the chorus or the end of a long intro by eye. The part before
