@@ -110,18 +110,21 @@ impl Catalog {
         out
     }
 
-    /// The rail letter an artist is filed under.
-    pub fn letter_of(&self, id: u32) -> Option<usize> {
-        self.artist(id).map(|a| letter_rank(bucket(a.sort_key())))
-    }
-
-    /// First artist at or after a rail letter, so a dimmed letter still jumps somewhere.
-    pub fn first_from(&self, letter_idx: usize) -> Option<u32> {
+    /// The list position of the first artist at or after a rail letter, so a dimmed letter
+    /// still jumps somewhere.
+    pub fn row_from(&self, letter_idx: usize) -> Option<usize> {
         self.idx
             .artists
             .iter()
-            .find(|a| letter_rank(bucket(a.sort_key())) >= letter_idx)
-            .map(|a| a.id)
+            .position(|a| letter_rank(bucket(a.sort_key())) >= letter_idx)
+    }
+
+    /// The rail letter of the artist at a list position.
+    pub fn letter_at(&self, row: usize) -> Option<usize> {
+        self.idx
+            .artists
+            .get(row)
+            .map(|a| letter_rank(bucket(a.sort_key())))
     }
 
     /// Artists and albums whose folded name contains the folded query, `limit` of each;
@@ -402,9 +405,15 @@ mod tests {
         let l = c.letters();
         assert!(l[letter_rank('B')] && l[letter_rank('Z')] && l[letter_rank('#')]);
         assert!(!l[letter_rank('T')], "The Beatles files under B");
-        assert_eq!(c.first_from(letter_rank('C')), Some(4));
-        assert_eq!(c.first_from(letter_rank('B')), Some(2));
-        assert_eq!(c.first_from(letter_rank('#')), Some(1));
+        let id_from = |l: char| c.row_from(letter_rank(l)).map(|r| c.idx.artists[r].id);
+        assert_eq!(id_from('C'), Some(4));
+        assert_eq!(id_from('B'), Some(2));
+        assert_eq!(id_from('#'), Some(1));
+        let row = c.row_from(letter_rank('B')).unwrap();
+        assert_eq!(c.letter_at(row), Some(letter_rank('B')));
+        let after_c = c.row_from(letter_rank('C')).unwrap();
+        assert!(c.letter_at(after_c) > Some(letter_rank('C')));
+        assert_eq!(c.letter_at(c.idx.artists.len()), None);
     }
 
     #[test]
