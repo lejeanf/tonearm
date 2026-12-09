@@ -13,7 +13,6 @@ use tonearm_proto::update::Job;
 
 pub use service::{Updater, UpdaterConfig};
 
-pub const REPO: &str = "lejeanf/tonearm";
 pub const DEFAULT_API_URL: &str = "https://api.github.com/repos/lejeanf/tonearm/releases";
 pub const SUMS: &str = "SHA256SUMS";
 /// The request file (in the state directory) the helper's path unit watches.
