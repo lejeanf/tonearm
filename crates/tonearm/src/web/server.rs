@@ -226,7 +226,9 @@ pub(super) struct AppState {
     pub(super) waveforms: Arc<crate::waveform::Waveforms>,
     pub(super) tidy: Arc<crate::tidy::Tidy>,
     pub(super) duplicates: Arc<crate::duplicates::Duplicates>,
-    pub(super) fixes: tokio::sync::watch::Receiver<tonearm_proto::library::FixCounts>,
+    pub(super) fixes: crate::fixes::Fixes,
+    pub(super) ratings: Arc<crate::ratings::Ratings>,
+    pub(super) trash: Arc<crate::trash::Trash>,
     pub(super) host: Arc<crate::host::Host>,
 }
 
@@ -317,6 +319,23 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
     if let Some(library) = &cfg.library {
         library.use_artist_images(std::sync::Arc::new(lidarr.clone()));
     }
+    let ratings = crate::ratings::Ratings::start(cfg.library.clone(), cfg.state_dir.clone());
+    if let Some(player) = &cfg.player {
+        crate::ratings::spawn_skip(ratings.clone(), player.clone());
+    }
+    if let Some(playlists) = &cfg.playlists {
+        playlists.use_ratings(ratings.clone());
+    }
+    lidarr.use_ratings(ratings.clone());
+    let trash = crate::trash::Trash::new(crate::trash::Config {
+        library: cfg.library.clone(),
+        music_root: cfg.music_root.clone(),
+        state_dir: cfg.state_dir.clone(),
+        mpd: cfg.mpd.clone(),
+        lidarr: lidarr.clone(),
+        ratings: ratings.clone(),
+        activity: cfg.player.clone(),
+    });
     let tidy = crate::tidy::Tidy::new(crate::tidy::Config {
         mpd: cfg.mpd.clone(),
         music_root: Some(cfg.music_root.clone()),
@@ -346,6 +365,8 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
             cfg.music_root.clone(),
         )),
         duplicates,
+        ratings,
+        trash,
         room,
         automations,
         covers,
@@ -406,6 +427,7 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         .merge(super::lidarr_api::routes())
         .merge(super::tidy_api::routes())
         .merge(super::duplicates_api::routes())
+        .merge(super::ratings_api::routes())
         .merge(super::host_api::routes())
         .fallback(get(static_handler))
         // Inside the host guard, so a 408 carries the security headers too.

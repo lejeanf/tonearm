@@ -13,6 +13,7 @@ use axum::response::{IntoResponse, Response};
 use futures_util::{Sink, SinkExt};
 use tokio::sync::{Semaphore, broadcast, mpsc};
 use tokio::time::Instant;
+use tonearm_proto::library::LibItem;
 use tonearm_proto::{
     Ack, ClientMsg, Command, PROTOCOL_VERSION, RadioList, RoomMeters, ServerMsg,
     Settings as SettingsMsg, Welcome,
@@ -155,6 +156,7 @@ fn is_library_command(cmd: &Command) -> bool {
             | Command::LibraryQueue { .. }
             | Command::LibraryRescan
             | Command::LibraryArtistImage { .. }
+            | Command::Rate { .. }
     )
 }
 
@@ -204,6 +206,12 @@ async fn library_command(
         }
         return lib.artist_image(id, image).await;
     }
+    if let Command::Rate { item, rating } = cmd {
+        let ratings = app.ratings.clone();
+        return tokio::task::spawn_blocking(move || ratings.rate(&item, rating))
+            .await
+            .map_err(|_| "The rating was not saved".to_owned())?;
+    }
     let player = player.ok_or("The player is not available")?;
     let index = lib.index();
     match cmd {
@@ -212,7 +220,15 @@ async fn library_command(
             shuffle,
             from,
         } => {
-            let lines = lib_play::plan_play(&index, &item, shuffle, from.as_deref(), seed())?;
+            if !shuffle {
+                match (&from, &item) {
+                    (Some(uri), _) | (None, LibItem::Track { uri }) => app.ratings.chose_uri(uri),
+                    _ => {}
+                }
+            }
+            let taste = app.ratings.taste();
+            let lines =
+                lib_play::plan_play(&index, &item, shuffle, from.as_deref(), &taste, seed())?;
             player
                 .run_list(&lines)
                 .await
@@ -482,7 +498,7 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
     let mut cover_status = app.covers.subscribe_status();
     let mut cover_searches = app.covers.subscribe_searches();
     let mut lidarr = app.lidarr.subscribe();
-    let mut fixes = app.fixes.clone();
+    let mut fixes = app.fixes.subscribe();
     // Marked seen before sending, so only a later change wakes the loop.
     let first = [
         ServerMsg::Room(room.borrow_and_update().clone()),
@@ -531,6 +547,15 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
             return;
         }
     }
+    let mut ratings = app.ratings.subscribe();
+    let first = ratings.borrow_and_update().clone();
+    if !first.is_empty()
+        && send_server(&mut socket, &ServerMsg::Ratings { list: first })
+            .await
+            .is_err()
+    {
+        return;
+    }
     let (ack_tx, mut acks) = mpsc::channel::<Ack>(MAX_IN_FLIGHT);
     let (reply_tx, mut replies) = mpsc::channel::<Vec<ServerMsg>>(MAX_IN_FLIGHT);
     let in_flight = Arc::new(Semaphore::new(MAX_IN_FLIGHT));
@@ -555,6 +580,9 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
                         }
                         Action::Run { id, cmd } if is_player_command(&cmd) => {
                             // In order, one at a time: a seek drag ends on its last value.
+                            if let Command::PlayFrom { id } = cmd {
+                                app.ratings.chose_id(id);
+                            }
                             let error = match &player {
                                 Some(p) => p.command(&cmd).await.err(),
                                 None => Some("The player is not available".to_owned()),
@@ -691,6 +719,16 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
                     failed = failed || send_server(&mut socket, msg).await.is_err();
                 }
                 if failed {
+                    break;
+                }
+            }
+            changed = ratings.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                let list = ratings.borrow_and_update().clone();
+                let msg = ServerMsg::Ratings { list };
+                if send_server(&mut socket, &msg).await.is_err() {
                     break;
                 }
             }

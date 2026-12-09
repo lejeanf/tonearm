@@ -50,6 +50,8 @@ struct Shared {
     /// One read of the list at a time, so an older read cannot overwrite a newer one.
     reading: tokio::sync::Mutex<()>,
     removed: Mutex<Option<Removed>>,
+    /// Plugged in once the ratings are loaded.
+    ratings: std::sync::OnceLock<Arc<crate::ratings::Ratings>>,
 }
 
 pub struct PlaylistsConfig {
@@ -81,6 +83,7 @@ pub fn spawn(cfg: PlaylistsConfig) -> Handle {
             list,
             reading: tokio::sync::Mutex::new(()),
             removed: Mutex::new(None),
+            ratings: std::sync::OnceLock::new(),
         }),
         client: client.clone(),
         player: cfg.player,
@@ -248,6 +251,11 @@ fn seed() -> u64 {
 }
 
 impl Handle {
+    /// Ratings, for shuffled plays from now on.
+    pub fn use_ratings(&self, ratings: Arc<crate::ratings::Ratings>) {
+        let _ = self.shared.ratings.set(ratings);
+    }
+
     pub fn subscribe(&self) -> watch::Receiver<PlaylistList> {
         self.shared.list.subscribe()
     }
@@ -307,7 +315,13 @@ impl Handle {
     /// playable. The error text is for the user.
     pub async fn play(&self, name: &str, shuffle: bool, from: Option<u32>) -> Result<(), String> {
         let tracks = self.tracks_of(name, &self.index()).await?;
-        let lines = plan::play_lines(&tracks, shuffle, from, seed())?;
+        let taste = self
+            .shared
+            .ratings
+            .get()
+            .map(|r| r.taste())
+            .unwrap_or_default();
+        let lines = plan::play_lines(&tracks, shuffle, from, &taste, seed())?;
         self.player.run_list(&lines).await.map_err(user)
     }
 

@@ -66,7 +66,6 @@ async fn ws_sends_welcome_then_acknowledges_pings() -> TestResult {
     let lidarr = next_json(&mut ws).await?;
     assert_eq!(lidarr["type"], "lidarr");
     assert_eq!(lidarr["configured"], false);
-    // Then what the fixing pages have left to do (nothing here).
     let fixes = next_json(&mut ws).await?;
     assert_eq!(fixes["type"], "fixes");
     assert_eq!(
@@ -76,7 +75,8 @@ async fn ws_sends_welcome_then_acknowledges_pings() -> TestResult {
             &fixes["names"],
             &fixes["duplicates"]
         ),
-        (&0.into(), &0.into(), &0.into(), &0.into())
+        (&0.into(), &0.into(), &0.into(), &0.into()),
+        "the fixing pages have nothing left to do in an empty library"
     );
     // Then the automations (none yet) and the devices' live readings.
     let autos = next_json(&mut ws).await?;

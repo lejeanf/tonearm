@@ -735,6 +735,15 @@ a.row.now .rt::before,.tile.now .tt::before{content:"\25B6\FE0E\00A0";font-size:
 .filters select{flex:0 1 46%;min-width:0}
 .filters input{flex:1;min-width:0}
 button.more{display:block;width:100%;min-height:44px;padding:0;border:0;border-bottom:.5px solid var(--line);background:none;color:var(--accent);font:inherit;text-align:left;cursor:pointer}
+.like[aria-pressed=true] .ic{fill:currentColor}
+.ib.dislike[aria-pressed=true],.tg.dislike[aria-pressed=true]{color:var(--err)}
+.ib.like,.ib.dislike,.tg.like,.tg.dislike{flex:none}
+.tg.like:not([aria-pressed=true]),.tg.dislike:not([aria-pressed=true]){color:var(--dim)}
+.tracks li:has(.dislike[aria-pressed=true])>.row *,#main:has(.hbtns .dislike[aria-pressed=true]) .tracks li:not(:has(.like[aria-pressed=true]))>.row *{color:var(--dim)}
+.hbtns+.hbtns{margin-top:8px}
+.hbtns .ib.like[aria-pressed=true]{color:var(--accent)}
+.p-head{display:flex;align-items:center;gap:8px;width:100%;max-width:420px}
+.p-head .p-title{flex:1;min-width:0}
 .sumbar .grow{flex:1}
 .sumbar .btn{flex:0 0 auto;width:auto;min-height:32px;padding:0 12px;font-size:.875rem}
 .sumbar>.muted{font-size:.875rem}
