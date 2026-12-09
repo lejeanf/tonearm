@@ -366,10 +366,13 @@ fn album_row(c: &Catalog, al: &IndexAlbum) -> impl IntoView + use<> {
 }
 
 /// Rows drawn beyond each edge of the screen at rest.
-const BUFFER: usize = 8;
+const BUFFER: usize = 6;
 /// A fling also draws, ahead of it, the rows it covers in this many frames.
-const AHEAD_FRAMES: f64 = 10.0;
-const MAX_AHEAD: usize = 80;
+const AHEAD_FRAMES: f64 = 3.0;
+const MAX_AHEAD: usize = 24;
+/// Pictures preloaded ahead of a fling: the rows it covers in this many frames.
+const PRELOAD_FRAMES: f64 = 30.0;
+const MAX_PRELOAD: usize = 48;
 /// Pictures preloaded for each rail letter ahead of the finger.
 const PER_LETTER: usize = 8;
 
@@ -441,7 +444,9 @@ fn Artists() -> impl IntoView {
         } else {
             0.0
         };
-        let ahead = ((v.abs() * 16.7 * AHEAD_FRAMES / p) as usize).min(MAX_AHEAD);
+        let rows_per_frame = v.abs() * 16.7 / p;
+        let ahead = ((rows_per_frame * AHEAD_FRAMES) as usize).min(MAX_AHEAD);
+        let preload = ((rows_per_frame * PRELOAD_FRAMES) as usize).min(MAX_PRELOAD);
         let first = (y.max(0.0) / p) as usize;
         let seen = (f64::from(shell.client_height()) / p).ceil() as usize + 1;
         let start = first.saturating_sub(BUFFER + if v < 0.0 { ahead } else { 0 });
@@ -458,11 +463,11 @@ fn Artists() -> impl IntoView {
         {
             range.set(Some((a, b)));
         }
-        if ahead > 0 {
+        if preload > 0 {
             let rows: Vec<usize> = if v > 0.0 {
-                (end..(end + ahead).min(n)).collect()
+                (end..(end + preload).min(n)).collect()
             } else {
-                (start.saturating_sub(ahead)..start).rev().collect()
+                (start.saturating_sub(preload)..start).rev().collect()
             };
             crate::preload::predict(rows.into_iter().filter_map(|r| thumb_of(&c, r)));
         }
