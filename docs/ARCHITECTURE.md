@@ -78,7 +78,7 @@ data; `shows_sample` in `crates/tonearm-ui/src/app.rs` is the list. Planned work
 | `engine/` | The player actor (`mod`), its mirror of MPD and the patches (`state`), the Activity log (`activity`). |
 | `library/` | `scan` reads MPD, `model` groups albums and artists, `snapshot` saves the index, `art` makes thumbnails, `photos` finds artist photos ([Artist images](#artist-images)), `play` turns library items into MPD commands. |
 | `playlists/` | Stored playlists: the watched list (`mod`) and the MPD command planning (`plan`). |
-| `covers/` | Cover finder: search `sources`, `image` decoding, safe `write` of `cover.jpg`, `store` of marks, the `album` source trait, the admin's `custom` sources. |
+| `covers/` | Cover finder. `mod` holds `Covers` (overview, keys, saving, undo, marks); its other methods are in `search` (one album: ask the sources, keep, pick the best), `bulk` (many albums, approval, the weekly re-check, the job file) and `saved` (`cover-suggestions.json`). `candidates` keeps the pictures, `sources` asks the online sources, `image` decodes, `write` writes `cover.jpg` safely, `store` keeps the marks, `album` is the library trait, `custom` the admin's sources. |
 | `radio/` | `store` of favourites, `validate`, `import` and `cli`, `directory` (radio-browser), `resolve` (pasted address), `logo` proxy, `ssrf` address rules. |
 | `lidarr/` | HTTP `client`, JSON `model`, request `store`, the request follower (`mod`); `unstick` ([Stuck requests](#stuck-requests)), its `slskd` client and `unzip`; `discover` and `related` (suggestions), `explore` (projects and labels), `mb` (the cached MusicBrainz reads). |
 | `tidy/` | [Tags and names](#tags-and-names): `analyze` and `naming` (pure), `suggest`, `tags` and `files` (writing), `work` (fixes, renames, undo), `journal`, `sync` (MPD follows renamed files). |
@@ -567,6 +567,26 @@ face (`/api/tidy…`). Nothing is written without a confirmed request, and no fi
   different values. Requests go through the cover finder's `net::Fetcher`, so MusicBrainz is
   paced once for both; `cover_sources = false` switches them off. Results are kept in
   `<state>/tidy-lookups.json` and dropped when the album's tags change.
+- **Titles that repeat the number and artist** (`parse::embedded`) are an issue of their own.
+  When every track of an album has one, the artist is one its tags or folders know and the
+  numbers neither repeat nor contradict the tags, taking them apart is certain without a lookup
+  (`suggest::from_titles`) and comes before any MusicBrainz match.
+- **The album page's editor** (`views/tag_editor.rs`, in the `tidy` chunk) reads the files' tags
+  with `POST /api/tidy/tags` and writes with `POST /api/tidy/edit`. Each change names the value
+  it replaces and is refused when MPD's database (the scan the page was built from, not the
+  file) no longer holds it; `tidy/edit.rs` also refuses other fields than the eight of
+  `TagRow::value`, titles emptied, numbers that are not above zero, control characters and more
+  than 300 characters. It then runs as any tag write: journal, Undo in Changes, an Activity entry
+  ("Wrote tags in N files"; every tag write logs one, the bulk fix and the artist spelling too).
+  An empty new value removes the tag (`per_file`); only this path can carry one, because the
+  others take their changes from `Changes::set`, which skips empty values, or from an artist
+  name that exists. Undo writes back the values the journal read before, empty meaning absent.
+  The editor lives in the album page, not under the `Tidy` component, so it does its own wait on
+  `/api/tidy/work` (the same `POLL`); the track list is replaced rather than hidden, and the
+  editor is mounted outside the page's `match` so that what was typed survives a change of the
+  library. After a write the album can change id (a new title or album artist makes it another
+  album to the library): once the catalog has changed the editor leaves for the album with the
+  typed title and artist, or for Artists, and after eight seconds it closes anyway.
 - **The bulk fix** writes only what the page listed. A confident match that would change
   something is sent with a summary (tags it adds, tags it replaces) and a version of the tags
   and changes; `POST /api/tidy/apply-confident` takes those albums and versions and refuses the
@@ -616,7 +636,7 @@ server"), which leaves every preview working.
   its state (phase, counts, current album, then the summary and up to 500 failures), which the
   page polls while it runs; the state is in memory. `POST /api/tidy/stop` halts a rename or an
   undo (a rename between albums, an undo between batches). A rename logs its start, its end and
-  up to 20 failures in the Activity log.
+  up to 20 failures in the Activity log; a tag write logs how many files it wrote.
 - **Runs**: the batches of a rename of several albums share a `run` id. Changes shows them as
   one row, and `POST /api/tidy/run/{id}/undo` undoes those still standing, newest first.
 - **Undo log** (`tidy/journal.rs`): `<state>/tidy-journal/<id>.json`, written before the first
@@ -1116,6 +1136,19 @@ text and an optional detail) and the entry reaches every client in the next patc
   raises a count instead of adding a row, and long texts are cut: they can carry file names
   and words from other programs.
 
+## Back arrow
+
+The arrow on a page names its parent (an album's is its artist, an artist's is the artists). It
+goes through browser history only when the entry before the current one is that parent, so
+Back never lands on a page that merely sits earlier in the history (the player, an album seen
+through a link). Otherwise it opens the parent as a new entry. The page cannot tell a forward link
+from a Back from `hashchange` alone, so each history entry carries its index in `history.state`
+(`trail.rs`): an entry without one is new, one with an index is a traversal. After a reload the
+indexes survive but the trail does not, and the arrow then opens the parent directly, as on a
+deep link. An entry left by an earlier load in the same tab can carry the same index as a
+current one; it matters only when a jump through the browser's history menu lands on it with
+the same page, and the arrow can then step back to the wrong page.
+
 ## Focus rings
 
 Rings are styled on `:focus-visible` only, but a browser also matches it for focus moved by
@@ -1459,6 +1492,15 @@ when a feature makes a new outbound request.
 
 ## Configuration and state
 
+- **Writing state:** `fsutil::write_atomic(path, data, mode)` replaces a file of the state and
+  cache directories: a new temporary file next to it (`.<name>.tmp`, created exclusively,
+  so never through an existing file or link), `fsync`, then a rename. A leftover temporary file
+  (a crash) is removed first, and the temporary file is removed when the write fails, so none
+  stays behind. Two writes of one path at the same time would share the temporary file: each
+  caller must serialise its writes (a lock or a single writing task). The library
+  caches, which several tasks may write at once, still use `library::write_atomic` (a
+  temporary file per call). `fsutil::read_limited` reads a bounded regular file without
+  following a link, and `fsutil::take_request` is how both root helpers pick up their request.
 - **Config:** `/etc/tonearm/config.toml` (`--config` or `TONEARM_CONFIG` for another path),
   written once from `config.example.toml` and never overwritten; `TONEARM_*` environment
   variables override it. Sections: `[web]`, `[storage]`, `[log]`, `[room]`, `[mpd]`,
