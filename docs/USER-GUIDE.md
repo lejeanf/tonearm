@@ -131,6 +131,12 @@ next or add it to the queue. Covers come from the album folder or from the pictu
 in the files; without one the album shows its initials, and a **Find cover** button on the
 cover (always shown on a phone, on hover with a mouse) opens the cover finder for that album.
 
+The pencil button, **Edit tags**, turns the track list into editable rows: number, title and
+artist per track, with the album, album artist, year and genre above (a field marked *differs*
+is left alone unless you type in it). **Save** lists what will change before **Write tags**
+writes it into the files. The change is listed in **Tags & names > Changes** with **Undo**, and
+in the Activity log. A read-only library cannot be edited.
+
 ### Covers
 
 The **Covers** page (Music › the "missing covers" line, or `#/music/covers`) has two tabs.
@@ -363,7 +369,9 @@ read-only the page says so and only previews.
 Fix the tags first, then rename: files with missing tags are not renamed.
 
 - **Albums** lists what is missing or inconsistent, in two groups.
-  - **Ready to fix** holds the certain matches: the track count and every track length agree.
+  - **Ready to fix** holds the certain matches: the track count and every track length agree,
+    or titles such as `01 - Artist - Title` that every track has and that agree with its tags or
+    folders, to be taken apart into number, artist and title.
     Each row says what it adds or replaces. **Fix** writes one album, **Fix N** all of them
     (exactly the ones counted, also those folded under **Show all**).
   - **Needs you** is everything else, one row each: **Choose** between several releases,

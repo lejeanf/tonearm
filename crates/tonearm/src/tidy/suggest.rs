@@ -1,12 +1,14 @@
 //! Suggested tag values, from MusicBrainz or from the path.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use serde_json::Value;
 use tonearm_proto::library::fold;
 use tonearm_proto::tidy::{Change, FixCandidate, Issue, ReleaseInfo};
 
-use super::analyze::{Group, is_placeholder, spelling_key};
+use super::analyze::{Group, is_placeholder, known_artist, spelling_key};
+use super::parse::{embedded, parse_file_name, parse_folder_name};
 use crate::covers::sources::{PACE, is_mbid, lucene_escape, search_names};
 use crate::library::model::DbSong;
 use crate::net::Fetcher;
@@ -399,54 +401,6 @@ pub async fn online(http: &Fetcher, base: &str, g: &Group) -> Result<Vec<FixCand
     Ok(out)
 }
 
-/// `1-01 - Title`, `01. Title`, `01 Title`: the numbers and the rest.
-pub fn parse_file_name(stem: &str) -> (Option<u16>, Option<u16>, String) {
-    let digits = |s: &str| s.chars().take_while(char::is_ascii_digit).count();
-    let stem = stem.trim();
-    let n = digits(stem);
-    if n == 0 || n > 3 {
-        return (None, None, stem.replace('_', " "));
-    }
-    let (mut disc, mut track, mut rest) = (None, stem[..n].parse().ok(), &stem[n..]);
-    if n == 1
-        && let Some(after) = rest.strip_prefix(['-', '.'])
-        && digits(after) == 2
-    {
-        disc = track;
-        track = after[..2].parse().ok();
-        rest = &after[2..];
-    }
-    let title = rest.trim_start_matches([' ', '.', '-', '_', ')']);
-    if title.len() == rest.len() && !rest.is_empty() {
-        return (None, None, stem.replace('_', " "));
-    }
-    (disc, track, title.replace('_', " ").trim().to_owned())
-}
-
-/// `1999 - Album`, `Album (1999)`, `Album [1999]`: the year and the album.
-pub fn parse_folder_name(name: &str) -> (Option<u16>, String) {
-    let year = |s: &str| {
-        (s.len() == 4 && (s.starts_with("19") || s.starts_with("20")))
-            .then(|| s.parse::<u16>().ok())
-            .flatten()
-    };
-    let name = name.trim();
-    if let Some((head, rest)) = name.split_once(" - ")
-        && let Some(y) = year(head.trim())
-    {
-        return (Some(y), rest.trim().to_owned());
-    }
-    for (open, shut) in [('(', ')'), ('[', ']')] {
-        if let Some(inner) = name.strip_suffix(shut)
-            && let Some((head, y)) = inner.rsplit_once(open)
-            && let Some(y) = year(y)
-        {
-            return (Some(y), head.trim().to_owned());
-        }
-    }
-    (None, name.to_owned())
-}
-
 /// Folders that sort files rather than name an artist.
 const SORTING_FOLDERS: [&str; 9] = [
     "downloads",
@@ -459,6 +413,45 @@ const SORTING_FOLDERS: [&str; 9] = [
     "unknown",
     "unsorted",
 ];
+
+/// Titles that repeat the track number and the artist, taken apart. Certain, so offered only
+/// when every track has them, each artist is one its tags or folders know, and the numbers
+/// neither repeat nor contradict the track tags.
+pub fn from_titles(g: &Group) -> Option<FixCandidate> {
+    let mut numbers = BTreeSet::new();
+    let mut parts = Vec::new();
+    for s in &g.songs {
+        let (n, name, title) = embedded(&s.title)?;
+        let artist = known_artist(s, &g.dir, &name)?;
+        if !numbers.insert((s.disc, n)) || (s.track != 0 && s.track != n) {
+            return None;
+        }
+        parts.push((s, n, artist, title));
+    }
+    let one_artist = parts
+        .windows(2)
+        .all(|w| spelling_key(w[0].2) == spelling_key(w[1].2));
+    let mut out = Changes(Vec::new());
+    for (s, n, artist, title) in &parts {
+        out.set(s, "Title", &s.title, title);
+        if s.track == 0 {
+            out.set(s, "Track", "", &num(*n));
+        }
+        if bad(&s.artist) {
+            out.set(s, "Artist", &s.artist, artist);
+        }
+        if bad(&s.album_artist) && one_artist {
+            out.set(s, "Album artist", &s.album_artist, artist);
+        }
+    }
+    (!out.0.is_empty()).then(|| FixCandidate {
+        source: BY_NAMES.to_owned(),
+        label: g.dir.clone(),
+        release: None,
+        confident: true,
+        changes: out.0,
+    })
+}
 
 /// What the path says, for the tags that are missing. Never confident.
 pub fn from_names(g: &Group) -> Option<FixCandidate> {
@@ -480,8 +473,15 @@ pub fn from_names(g: &Group) -> Option<FixCandidate> {
     for s in &g.songs {
         let file = file_name(&s.uri);
         let stem = file.rsplit_once('.').map_or(file, |(s, _)| s);
-        let (disc, track, title) = parse_file_name(stem);
-        if bad(&s.title) && !bad(&title) {
+        let (disc, mut track, mut title) = parse_file_name(stem);
+        let mut artist = artist.clone();
+        let mut title_is_bad = bad(&s.title);
+        if let Some((n, name, rest)) = embedded(&s.title)
+            && let Some(known) = known_artist(s, &g.dir, &name)
+        {
+            (track, title, artist, title_is_bad) = (Some(n), rest, known.to_owned(), true);
+        }
+        if title_is_bad && !bad(&title) {
             out.set(s, "Title", &s.title, &title);
         }
         if bad(&s.artist) && !bad(&artist) {
@@ -530,31 +530,6 @@ mod tests {
     use serde_json::json;
 
     const ID: &str = "0f5a2f3c-1b2a-4c3d-9e8f-0123456789ab";
-
-    #[test]
-    fn names_are_read() {
-        for (stem, disc, track, title) in [
-            ("01 - Title", None, Some(1), "Title"),
-            ("1-02 - Two", Some(1), Some(2), "Two"),
-            ("03. Three_words", None, Some(3), "Three words"),
-            ("99 Luftballons", None, Some(99), "Luftballons"),
-            ("1999", None, None, "1999"),
-            ("7th Sign", None, None, "7th Sign"),
-            ("Just a title", None, None, "Just a title"),
-        ] {
-            assert_eq!(
-                parse_file_name(stem),
-                (disc, track, title.to_owned()),
-                "{stem}"
-            );
-        }
-        assert_eq!(parse_folder_name("1989 - Disintegration").0, Some(1989));
-        assert_eq!(
-            parse_folder_name("Disintegration (1989)"),
-            (Some(1989), "Disintegration".into())
-        );
-        assert_eq!(parse_folder_name("Vol. 4"), (None, "Vol. 4".into()));
-    }
 
     fn release_json() -> Value {
         json!({
@@ -629,6 +604,55 @@ mod tests {
             c.changes
                 .iter()
                 .any(|c| c.field == "Artist" && c.new == "Band")
+        );
+    }
+
+    #[test]
+    fn titles_that_repeat_number_and_artist_are_taken_apart() {
+        let album = |titles: [&str; 2]| {
+            analyze(vec![
+                song(
+                    "Adem/Unknown Album/a.mp3",
+                    "Adem",
+                    "Unknown Album",
+                    0,
+                    titles[0],
+                ),
+                song(
+                    "Adem/Unknown Album/b.mp3",
+                    "Adem",
+                    "Unknown Album",
+                    0,
+                    titles[1],
+                ),
+            ])
+            .0
+            .remove(0)
+        };
+        let g = album(["01 - ADEM - Warning Call", "02 - ADEM - Statued"]);
+        assert!(g.issues.contains(&Issue::TitlePattern));
+        let changes = from_titles(&g).expect("certain").changes;
+        let of = |file: &str| {
+            changes
+                .iter()
+                .filter(|c| c.file.ends_with(file))
+                .map(|c| (c.field.as_str(), c.new.as_str()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(of("a.mp3"), [("Title", "Warning Call"), ("Track", "1")]);
+        assert_eq!(of("b.mp3"), [("Title", "Statued"), ("Track", "2")]);
+
+        for unsure in [
+            ["01 - ADEM - Warning Call", "Statued"],
+            ["01 - ADEM - Warning Call", "01 - ADEM - Statued"],
+            ["01 - ADEM - Warning Call", "02 - Someone - Statued"],
+        ] {
+            assert!(from_titles(&album(unsure)).is_none(), "{unsure:?}");
+        }
+        assert!(
+            !album(["99 Luftballons - Live", "Statued"])
+                .issues
+                .contains(&Issue::TitlePattern)
         );
     }
 }

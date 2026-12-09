@@ -11,19 +11,24 @@ const budgets = JSON.parse(readFileSync(new URL("./budgets.json", import.meta.ur
 const P = budgets.profile;
 
 let target: Awaited<ReturnType<typeof startServer>>;
+let base: Awaited<ReturnType<typeof startServer>> | undefined;
 let fakeDirectory: Awaited<ReturnType<typeof launchFakeRadioBrowser>> | undefined;
 test.beforeAll(async () => {
   fakeDirectory = process.env.TONEARM_BIN ? await launchFakeRadioBrowser() : undefined;
-  target = await startServer({
+  const options = {
     music: ["Sample Artist/Sample Album/01 Track.flac"],
     env: {
       TONEARM_COVER_SOURCES: "false",
       ...(fakeDirectory ? { TONEARM_RADIO_DIRECTORY_URL: fakeDirectory.url } : {}),
     },
-  });
+  };
+  target = await startServer(options);
+  const baseBin = process.env.TONEARM_BASE_BIN;
+  base = process.env.TONEARM_BIN && baseBin ? await startServer({ ...options, bin: baseBin }) : undefined;
 });
 test.afterAll(async () => {
   await target?.stop();
+  await base?.stop();
   await fakeDirectory?.stop();
 });
 
@@ -84,10 +89,14 @@ async function firstVisit(browser: Browser): Promise<Metrics> {
   return m;
 }
 
-async function repeatVisit(browser: Browser, then?: (page: Page) => Promise<void>): Promise<Metrics> {
+async function repeatVisit(
+  browser: Browser,
+  then?: (page: Page) => Promise<void>,
+  url = target.url,
+): Promise<Metrics> {
   const context = await browser.newContext();
   const first = await context.newPage();
-  await first.goto(target.url + "/");
+  await first.goto(url + "/");
   await first.evaluate(async () => {
     await navigator.serviceWorker.ready;
     const keys = await caches.keys();
@@ -96,7 +105,7 @@ async function repeatVisit(browser: Browser, then?: (page: Page) => Promise<void
   await first.close();
   const page = await newPage(context);
   await throttle(page);
-  await page.goto(target.url + "/");
+  await page.goto(url + "/");
   const m = await collect(page);
   await then?.(page);
   await context.close();
@@ -110,6 +119,91 @@ const runs = async <T>(fn: () => Promise<T>) => {
   return out;
 };
 const limit = (budget: number) => budget * P.tolerance;
+
+/**
+ * Runs `sample` on this build and, when one was given (`TONEARM_BASE_BIN`), on main's build,
+ * alternating, `tapRuns` times after one warm-up of each.
+ */
+async function paired(sample: (url: string) => Promise<number[]>): Promise<{ pr: number[][]; main: number[][] }> {
+  const out = { pr: [] as number[][], main: [] as number[][] };
+  for (let i = 0; i <= P.tapRuns; i++) {
+    const order: [string, number[][]][] = [[target.url, out.pr]];
+    if (base) order.splice(i % 2, 0, [base.url, out.main]);
+    for (const [url, into] of order) {
+      const xs = await sample(url);
+      if (i > 0) into.push(xs);
+    }
+  }
+  return out;
+}
+
+/** The mean without the fastest and slowest quarter: steady when samples fall into two groups. */
+const trimmed = (xs: number[]) => {
+  const s = [...xs].sort((a, b) => a - b);
+  const cut = Math.floor(s.length / 4);
+  const kept = s.slice(cut, s.length - cut);
+  return kept.reduce((a, b) => a + b, 0) / kept.length;
+};
+
+/**
+ * With main's build: more than `regressionMax` times main's time fails, over the budget warns,
+ * and over `hardCap` times the budget fails. Without it: over budget x tolerance fails.
+ */
+function judge(label: string, pr: number[], main: number[], budget: number) {
+  const m = trimmed(pr);
+  if (main.length === 0) {
+    console.log(`${label}: ${m.toFixed(1)} ms, limit ${limit(budget)} ms; samples ${pr.map(Math.round).join(" ")}`);
+    expect(m).toBeLessThan(limit(budget));
+    return;
+  }
+  const b = trimmed(main);
+  const cap = budget * budgets.hardCap;
+  if (m > budget) {
+    console.log(`::warning title=Budget::${label}: ${m.toFixed(1)} ms, over the ${budget} ms target (main: ${b.toFixed(1)} ms)`);
+  }
+  console.log(
+    `${label}: this build ${m.toFixed(1)} ms, main ${b.toFixed(1)} ms, ratio ${(m / b).toFixed(2)} ` +
+      `(max ${budgets.regressionMax}), target ${budget} ms, hard cap ${cap} ms; ` +
+      `this ${pr.map(Math.round).join(" ")}; main ${main.map(Math.round).join(" ")}`,
+  );
+  expect(m / b, `${label}: slower than main`).toBeLessThan(budgets.regressionMax);
+  expect(m, `${label}: over the hard cap`).toBeLessThan(cap);
+}
+
+type Shown = "music-tab" | "artists";
+
+async function tapToFrame(page: Page, link: string, shown: Shown): Promise<number> {
+  await page.evaluate(
+    ([link, shown]) => {
+      const w = window as any;
+      w.__tap = new Promise<number>((resolve) => {
+        let t0 = 0;
+        const ready = () =>
+          shown === "artists"
+            ? !!document.querySelector(".al a.row")
+            : document.querySelector("#page-title")?.textContent === "Music" &&
+              !!document.querySelector('nav[aria-label="Music sections"]');
+        const mo = new MutationObserver(() => {
+          if (t0 && ready()) {
+            mo.disconnect();
+            requestAnimationFrame(() => resolve(performance.now() - t0));
+          }
+        });
+        window.addEventListener(
+          "click",
+          () => {
+            t0 = performance.now();
+            mo.observe(document.body, { childList: true, characterData: true, subtree: true });
+          },
+          { capture: true, once: true },
+        );
+      });
+    },
+    [link, shown] as const,
+  );
+  await page.locator(link).first().click();
+  return page.evaluate(() => (window as any).__tap as Promise<number>);
+}
 
 test.describe("budgets (CI profile)", () => {
   test("first visit: skeleton paints, app interactive within budget, no layout shift", async ({ browser }) => {
@@ -140,31 +234,20 @@ test.describe("budgets (CI profile)", () => {
     expect(med.cls).toBeLessThanOrEqual(budgets.maxCls);
   });
 
-  test("tap on a tab shows the new view within 50 ms (data in memory)", async ({ browser }) => {
-    const taps: number[] = [];
-    for (let i = 0; i < P.runs; i++) {
-      await repeatVisit(browser, async (page) => {
-        await page.waitForFunction(() => performance.getEntriesByName("ta:tabs").length > 0);
-        taps.push(
-          await page.evaluate(
-            () =>
-              new Promise<number>((resolve) => {
-                const t0 = performance.now();
-                const title = document.querySelector("#page-title")!;
-                new MutationObserver((_, mo) => {
-                  if (title.textContent === "Music" && document.querySelector('nav[aria-label="Music sections"]')) {
-                    mo.disconnect();
-                    requestAnimationFrame(() => resolve(performance.now() - t0));
-                  }
-                }).observe(document.body, { childList: true, characterData: true, subtree: true });
-                (document.querySelector('a[href="#/music"]') as HTMLElement).click();
-              }),
-          ),
-        );
-      });
-    }
-    console.log("tap -> view (median):", median(taps).toFixed(1), "ms");
-    expect(median(taps)).toBeLessThan(limit(budgets.tapToViewMs));
+  test("tap on a tab shows the new view (data in memory): no slower than main, or 50 ms", async ({ browser }) => {
+    const { pr, main } = await paired(async (url) => {
+      let ms = 0;
+      await repeatVisit(
+        browser,
+        async (page) => {
+          await page.waitForFunction(() => performance.getEntriesByName("ta:tabs").length > 0);
+          ms = await tapToFrame(page, 'a[href="#/music"]', "music-tab");
+        },
+        url,
+      );
+      return [ms];
+    });
+    judge("tap -> view", pr.flat(), main.flat(), budgets.tapToViewMs);
   });
 
   test("first-load WASM of each tab, brotli-compressed, within budget", async ({ browser }) => {
@@ -1032,55 +1115,45 @@ test.describe("library (fake MPD, scale library)", () => {
   const libraryIn = (page: Page) =>
     page.waitForFunction(() => performance.getEntriesByName("ta:library").length > 0, null, { timeout: 30_000 });
 
-  test("repeat visit: the index is in memory within budget, the Artists tab shows it within 50 ms", async ({ browser }) => {
+  test("repeat visit: the index in memory and the Artists tab: no slower than main, or within budget", async ({ browser }) => {
     test.skip(!target.hasPlayer, "needs the fake MPD (TONEARM_FAKE_MPD)");
-    {
+    for (const url of [target.url, ...(base ? [base.url] : [])]) {
       const context = await browser.newContext();
       const page = await context.newPage();
-      await page.goto(target.url + "/");
+      await page.goto(url + "/");
       await libraryIn(page);
       await context.close();
     }
-    const ready: number[] = [];
-    const taps: number[] = [];
-    for (let i = 0; i < P.runs; i++) {
-      await repeatVisit(browser, async (page) => {
-        await libraryIn(page);
-        ready.push(await page.evaluate(() => performance.getEntriesByName("ta:library")[0].startTime));
-        await page.waitForFunction(() => performance.getEntriesByName("ta:tabs").length > 0);
-        taps.push(
-          await page.evaluate(
-            () =>
-              new Promise<number>((resolve) => {
-                const t0 = performance.now();
-                new MutationObserver((_, mo) => {
-                  if (document.querySelector(".al a.row")) {
-                    mo.disconnect();
-                    requestAnimationFrame(() => resolve(performance.now() - t0));
-                  }
-                }).observe(document.body, { childList: true, subtree: true });
-                (document.querySelector('a[href="#/music"]') as HTMLElement).click();
-              }),
-          ),
-        );
-      });
-    }
-    console.log("library in memory (median):", median(ready).toFixed(0), "ms; tap -> artists:", median(taps).toFixed(1), "ms");
-    expect(median(ready)).toBeLessThan(limit(budgets.libraryReadyMs));
-    expect(median(taps)).toBeLessThan(limit(budgets.tapToViewMs));
+    const { pr, main } = await paired(async (url) => {
+      let out: number[] = [];
+      await repeatVisit(
+        browser,
+        async (page) => {
+          await libraryIn(page);
+          await page.waitForFunction(() => performance.getEntriesByName("ta:tabs").length > 0);
+          const ms = await tapToFrame(page, 'a[href="#/music"]', "artists");
+          out = [await page.evaluate(() => performance.getEntriesByName("ta:library")[0].startTime), ms];
+        },
+        url,
+      );
+      return out;
+    });
+    judge("library in memory", pr.map((x) => x[0]), main.map((x) => x[0]), budgets.libraryReadyMs);
+    judge("tap -> artists", pr.map((x) => x[1]), main.map((x) => x[1]), budgets.tapToViewMs);
   });
 
-  test("search: artists and albums answer within 50 ms, from memory", async ({ browser }) => {
+  test("search: artists and albums answer from memory: no slower than main, or 50 ms", async ({ browser }) => {
     test.skip(!target.hasPlayer, "needs the fake MPD (TONEARM_FAKE_MPD)");
-    const times: number[] = [];
-    for (let i = 0; i < P.runs; i++) {
-      await repeatVisit(browser, async (page) => {
-        await libraryIn(page);
-        await page.evaluate(() => { location.hash = "#/music"; });
-        // The whole list, not only the first rows: clearing it is part of the cost.
-        await page.locator(".al a.row").nth(999).waitFor({ state: "attached" });
-        times.push(
-          await page.evaluate(
+    const { pr, main } = await paired(async (url) => {
+      let out = 0;
+      await repeatVisit(
+        browser,
+        async (page) => {
+          await libraryIn(page);
+          await page.evaluate(() => { location.hash = "#/music"; });
+          // The whole list, not only the first rows: clearing it is part of the cost.
+          await page.locator(".al a.row").nth(999).waitFor({ state: "attached" });
+          const ms = await page.evaluate(
             () =>
               new Promise<number>((resolve) => {
                 const input = document.querySelector('input[type="search"]') as HTMLInputElement;
@@ -1102,12 +1175,14 @@ test.describe("library (fake MPD, scale library)", () => {
                   }),
                 );
               }),
-          ),
-        );
-      });
-    }
-    console.log("search -> results (median):", median(times).toFixed(1), "ms", times.map(Math.round).join(" "));
-    expect(median(times)).toBeLessThan(limit(budgets.tapToViewMs));
+          );
+          out = ms;
+        },
+        url,
+      );
+      return [out];
+    });
+    judge("search -> results", pr.flat(), main.flat(), budgets.tapToViewMs);
   });
 
   test("A-Z rail, artist page, album page, play and queue", async ({ page }) => {

@@ -18,6 +18,7 @@ pub mod rated;
 pub mod requests;
 pub mod seek;
 pub mod settings;
+pub mod tag_editor;
 pub mod tidy;
 mod tidy_albums;
 mod tidy_names;
