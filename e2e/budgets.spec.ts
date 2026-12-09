@@ -1208,11 +1208,13 @@ test.describe("library (fake MPD, scale library)", () => {
             const w = window as any;
             const rail = document.querySelector(".rail")!;
             w.__lit = [] as number[];
+            w.__letters = new Set<string>();
             let t0 = 0;
             let seen = "";
             rail.addEventListener("pointermove", () => { t0 = performance.now(); }, { capture: true });
             const check = () => {
               const lit = (rail.querySelector(".at") ?? rail.querySelector(".on"))?.textContent ?? "";
+              if (rail.querySelector(".at")) w.__letters.add(rail.querySelector(".at")!.textContent);
               if (t0 && lit && lit !== seen) {
                 seen = lit;
                 const start = t0;
@@ -1231,8 +1233,12 @@ test.describe("library (fake MPD, scale library)", () => {
             await page.waitForTimeout(60);
           }
           await page.mouse.up();
-          const lit: number[] = await page.evaluate(() => (window as any).__lit);
-          out = [median(lit), 13 - lit.length];
+          const [lit, letters]: [number[], string[]] = await page.evaluate(() => [
+            (window as any).__lit,
+            [...(window as any).__letters],
+          ]);
+          const missed = [..."BCDEFGHIJKLMN"].filter((l) => !letters.includes(l)).length;
+          out = [median(lit), missed];
         },
         url,
       );
