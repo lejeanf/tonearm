@@ -560,13 +560,26 @@ face (`/api/tidy…`). Nothing is written without a confirmed request, and no fi
   different values. Requests go through the cover finder's `net::Fetcher`, so MusicBrainz is
   paced once for both; `cover_sources = false` switches them off. Results are kept in
   `<state>/tidy-lookups.json` and dropped when the album's tags change.
-- **Titles that repeat the number and artist** (`analyze::embedded`) are an issue of their own.
+- **Titles that repeat the number and artist** (`parse::embedded`) are an issue of their own.
   When every track of an album has one, the artist is one its tags or folders know and the
   numbers neither repeat nor contradict the tags, taking them apart is certain without a lookup
   (`suggest::from_titles`) and comes before any MusicBrainz match.
 - **The album page's editor** (`views/tag_editor.rs`, in the `tidy` chunk) reads the files' tags
-  with `POST /api/tidy/tags` and writes with `POST /api/tidy/edit`, where each change names the
-  value it replaces and is refused when the file no longer holds it. It runs as any tag write.
+  with `POST /api/tidy/tags` and writes with `POST /api/tidy/edit`. Each change names the value
+  it replaces and is refused when MPD's database (the scan the page was built from, not the
+  file) no longer holds it; `tidy/edit.rs` also refuses other fields than the eight of
+  `TagRow::value`, titles emptied, numbers that are not above zero, control characters and more
+  than 300 characters. It then runs as any tag write: journal, Undo in Changes, an Activity entry
+  ("Wrote tags in N files"; every tag write logs one, the bulk fix and the artist spelling too).
+  An empty new value removes the tag (`per_file`); only this path can carry one, because the
+  others take their changes from `Changes::set`, which skips empty values, or from an artist
+  name that exists. Undo writes back the values the journal read before, empty meaning absent.
+  The editor lives in the album page, not under the `Tidy` component, so it does its own wait on
+  `/api/tidy/work` (the same `POLL`); the track list is replaced rather than hidden, and the
+  editor is mounted outside the page's `match` so that what was typed survives a change of the
+  library. After a write the album can change id (a new title or album artist makes it another
+  album to the library): once the catalog has changed the editor leaves for the album with the
+  typed title and artist, or for Artists, and after eight seconds it closes anyway.
 - **The bulk fix** writes only what the page listed. A confident match that would change
   something is sent with a summary (tags it adds, tags it replaces) and a version of the tags
   and changes; `POST /api/tidy/apply-confident` takes those albums and versions and refuses the

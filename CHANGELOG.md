@@ -12,6 +12,8 @@ means nothing has been released yet.
 - **Edit tags** on an album page: change the album, album artist, year, genre and each track's
   number, title and artist, check the changes, and write them, with **Undo** in Changes.
 - **Tags & names** spots titles such as `01 - Artist - Title` and offers to take them apart.
+- Every tag write is now in **Settings > Activity log** ("Wrote tags in N files"), the bulk fix and
+  the artist spelling included.
 
 ### Fixed
 - **Tags & names** counts say "1 file" and "1 track", not "1 files" or "1 tracks".

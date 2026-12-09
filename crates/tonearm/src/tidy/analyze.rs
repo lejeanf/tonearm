@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use tonearm_proto::library::fold;
 use tonearm_proto::tidy::{Issue, Spelling, SpellingGroup};
 
-use super::suggest::parse_file_name;
+use super::parse::embedded;
 use crate::library::model::{DbSong, album_dir, fnv, song_dir};
 
 /// One album as it lies on disk: one folder (disc folders joined) and one album tag.
@@ -66,15 +66,6 @@ pub fn is_placeholder(v: &str) -> bool {
             .map(|r| r.trim_start_matches([' ', '_', '-']))
             .is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_digit()))
     })
-}
-
-/// The number, artist and title that a title such as `01 - ADEM - Warning Call` repeats.
-pub fn embedded(title: &str) -> Option<(u16, String, String)> {
-    let (_, number, rest) = parse_file_name(title);
-    let (artist, title) = rest.split_once(" - ")?;
-    let (artist, title) = (artist.trim(), title.trim());
-    let number = number?;
-    (!artist.is_empty() && !title.is_empty()).then(|| (number, artist.to_owned(), title.to_owned()))
 }
 
 /// `name` as the song's tags or its folders spell it, if they know it.
