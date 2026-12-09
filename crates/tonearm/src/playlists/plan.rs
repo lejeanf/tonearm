@@ -10,6 +10,7 @@ use tonearm_proto::playlist::{MAX_TRACKS, PlaylistTrack, clean_name, existing_na
 use crate::library::model::Index;
 use crate::library::play as lib_play;
 use crate::mpd::protocol::quote;
+use crate::ratings::Taste;
 
 pub fn new_name(raw: &str) -> Result<String, String> {
     clean_name(raw).map_err(str::to_owned)
@@ -118,6 +119,7 @@ pub fn play_lines(
     tracks: &[PlaylistTrack],
     shuffle: bool,
     from: Option<u32>,
+    taste: &Taste,
     seed: u64,
 ) -> Result<Vec<String>, String> {
     let mut playable: Vec<(usize, &str)> = tracks
@@ -129,7 +131,7 @@ pub fn play_lines(
     check_size(tracks, playable.len())?;
     let mut start = 0;
     if shuffle {
-        lib_play::shuffle(&mut playable, seed);
+        taste.shuffle(&mut playable, |t| t.1, seed);
     } else if let Some(f) = from {
         let f = f as usize;
         if tracks.get(f).is_some_and(|t| t.missing) {
@@ -280,29 +282,29 @@ clear",
             t("gone.flac", true),
             t("a/2.flac", false),
         ];
-        let lines = play_lines(&tracks, false, None, 1).unwrap();
+        let lines = play_lines(&tracks, false, None, &Taste::default(), 1).unwrap();
         assert_eq!(
             lines,
             ["clear", r#"add "a/1.flac""#, r#"add "a/2.flac""#, "play 0"]
         );
         // Entry 2 is the second playable one.
         assert_eq!(
-            play_lines(&tracks, false, Some(2), 1)
+            play_lines(&tracks, false, Some(2), &Taste::default(), 1)
                 .unwrap()
                 .last()
                 .unwrap(),
             "play 1"
         );
-        assert!(play_lines(&tracks, false, Some(1), 1).is_err());
+        assert!(play_lines(&tracks, false, Some(1), &Taste::default(), 1).is_err());
         // Out of range starts at the top; shuffling keeps every playable track.
         assert_eq!(
-            play_lines(&tracks, false, Some(99), 1)
+            play_lines(&tracks, false, Some(99), &Taste::default(), 1)
                 .unwrap()
                 .last()
                 .unwrap(),
             "play 0"
         );
-        let mut shuffled = play_lines(&tracks, true, Some(2), 7).unwrap();
+        let mut shuffled = play_lines(&tracks, true, Some(2), &Taste::default(), 7).unwrap();
         assert_eq!(
             (shuffled.len(), shuffled.last().unwrap().as_str()),
             (4, "play 0")
@@ -314,7 +316,7 @@ clear",
     #[test]
     fn empty_and_all_missing_playlists_say_so() {
         assert_eq!(
-            play_lines(&[], false, None, 1),
+            play_lines(&[], false, None, &Taste::default(), 1),
             Err("The playlist is empty".into())
         );
         let err = queue_lines(&[t("gone", true)], false).unwrap_err();

@@ -11,7 +11,11 @@ use tonearm_proto::library::{
 
 /// Bumped when the snapshot's shape or the grouping rules change: an older snapshot is
 /// rebuilt instead of loaded.
-pub const FORMAT: u32 = 4;
+pub const FORMAT: u32 = 5;
+
+/// Top-level folders of the music folder that start with this are Tonearm's own and are not
+/// part of the library.
+pub const OWN_PREFIX: &str = ".tonearm-";
 /// The album artist of a compilation without an `AlbumArtist` tag.
 pub const VARIOUS: &str = "Various Artists";
 pub const UNKNOWN_ARTIST: &str = "Unknown artist";
@@ -75,6 +79,9 @@ pub struct Album {
     pub format: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mb_album: String,
+    /// The most common `Genre` tag of its files.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub genre: String,
     /// Latest `Last-Modified` of its files (what the cover cache is keyed by).
     pub modified: String,
     /// In disc and track order.
@@ -252,7 +259,7 @@ impl Index {
         let mut groups: Vec<Vec<DbSong>> = Vec::new();
         let mut by_key: HashMap<String, usize> = HashMap::new();
         for s in songs {
-            if s.uri.contains("://") {
+            if s.uri.contains("://") || s.uri.starts_with(OWN_PREFIX) {
                 continue;
             }
             let dir = song_dir(&s.uri);
@@ -337,6 +344,9 @@ impl Index {
                 let format = most_common(g.iter().map(|s| s.format.as_str()))
                     .map(|f| describe_format(&g[0].uri, f))
                     .unwrap_or_else(|| describe_format(&g[0].uri, ""));
+                let genre = most_common(g.iter().map(|s| s.genre.as_str()))
+                    .map(|v| v.trim().to_owned())
+                    .unwrap_or_default();
                 let modified = g
                     .iter()
                     .map(|s| s.modified.as_str())
@@ -380,6 +390,7 @@ impl Index {
                         discs,
                         format,
                         mb_album,
+                        genre,
                         modified,
                         tracks,
                     },
@@ -699,6 +710,13 @@ fn file_stem(uri: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn own_folders_share_the_prefix_the_index_skips() {
+        for dir in [crate::duplicates::ASIDE_DIR, crate::trash::TRASH_DIR] {
+            assert!(dir.starts_with(OWN_PREFIX), "{dir}");
+        }
+    }
+
     use super::*;
 
     fn song(uri: &str, artist: &str, album: &str, track: u16) -> DbSong {
