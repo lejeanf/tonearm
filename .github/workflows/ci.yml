@@ -247,11 +247,16 @@ jobs:
           TONEARM_BIN: ${{ github.workspace }}/bin/tonearm
           TONEARM_FAKE_MPD: ${{ github.workspace }}/bin/fake_mpd
         run: npm --prefix e2e run requests
-      - name: Tags and names (scan list and rename dry run; no online sources)
+      - name: Tags and names (scan list, rename dry run, rename with Lidarr; no online sources)
         env:
           TONEARM_BIN: ${{ github.workspace }}/bin/tonearm
           TONEARM_FAKE_MPD: ${{ github.workspace }}/bin/fake_mpd
         run: npm --prefix e2e run tidy
+      - name: Tag editor (album page edit, check, write, undo; titles that repeat number and artist)
+        env:
+          TONEARM_BIN: ${{ github.workspace }}/bin/tonearm
+          TONEARM_FAKE_MPD: ${{ github.workspace }}/bin/fake_mpd
+        run: npm --prefix e2e run tag-editor
       - name: Duplicates (compare, flag, set aside and put back)
         env:
           TONEARM_BIN: ${{ github.workspace }}/bin/tonearm

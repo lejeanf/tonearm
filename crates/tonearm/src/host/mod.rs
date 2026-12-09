@@ -72,7 +72,7 @@ pub struct Status {
 }
 
 pub fn read_status(state_dir: &Path) -> Option<Status> {
-    let raw = crate::update::read_limited(&state_dir.join(STATUS_FILE), 64 * 1024).ok()?;
+    let raw = crate::fsutil::read_limited(&state_dir.join(STATUS_FILE), 64 * 1024).ok()?;
     serde_json::from_slice(&raw).ok()
 }
 
@@ -235,7 +235,7 @@ impl Host {
             (Some(dir), true, action) => {
                 let json =
                     serde_json::to_vec(&Request { id, action }).map_err(|e| e.to_string())?;
-                crate::update::write_atomic(&dir.join(REQUEST_FILE), &json, 0o600).map_err(
+                crate::fsutil::write_atomic(&dir.join(REQUEST_FILE), &json, 0o600).map_err(
                     |e| {
                         tracing::warn!(error = %e, "cannot write the helper request");
                         "Could not ask the server's helper".to_owned()
