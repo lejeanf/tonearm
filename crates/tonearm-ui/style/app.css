@@ -593,8 +593,9 @@ a.row.now .rt::before,.tile.now .tt::before{content:"\25B6\FE0E\00A0";font-size:
 .ctbl .c-err{margin:0 0 6px 34px;font-size:.8125rem;color:var(--err);overflow-wrap:anywhere}
 .ctbl-head{display:flex;align-items:center;gap:10px;min-height:36px;border-bottom:.5px solid var(--line);font-size:.8125rem;color:var(--dim)}
 .ctbl-head .grow{flex:1}
-.ctbl-bar .grow{flex:1;white-space:nowrap}
-.ctbl-bar{position:sticky;bottom:calc(var(--tab) + var(--np) + var(--safe) + 8px);z-index:5;display:flex;align-items:center;gap:10px;margin:8px 0;padding:8px 12px;border-radius:var(--r2);background:var(--raised);box-shadow:0 4px 16px #0006}
+.ctbl-bar .grow{flex:1 0 auto;white-space:nowrap}
+.ctbl-bar .btn{white-space:nowrap}
+.ctbl-bar{position:sticky;bottom:calc(var(--tab) + var(--np) + var(--safe) + 8px);z-index:5;display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:8px 0;padding:8px 12px;border-radius:var(--r2);background:var(--raised);box-shadow:0 4px 16px #0006}
 @media (max-width:520px){.ctr .c-meta{display:none}.ctbl .c-more,.ctbl .c-err{padding-left:0;margin-left:0}}
 .sumbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:8px 0}
 .sumbar .chip{min-height:32px;padding:0 12px}
@@ -700,3 +701,6 @@ a.row.now .rt::before,.tile.now .tt::before{content:"\25B6\FE0E\00A0";font-size:
 .filters select{flex:0 1 46%;min-width:0}
 .filters input{flex:1;min-width:0}
 button.more{display:block;width:100%;min-height:44px;padding:0;border:0;border-bottom:.5px solid var(--line);background:none;color:var(--accent);font:inherit;text-align:left;cursor:pointer}
+.sumbar .grow{flex:1}
+.sumbar .btn{flex:0 0 auto;width:auto;min-height:32px;padding:0 12px;font-size:.875rem}
+.sumbar>.muted{font-size:.875rem}

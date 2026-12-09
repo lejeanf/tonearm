@@ -21,6 +21,13 @@ means nothing has been released yet.
 - Scrubbing from the now-playing bar no longer needs the thin line at its top: slide sideways
   anywhere on the bar, buttons and title included, and let go to seek. A tap still does what
   it did. Press **Esc**, or slide well above the bar, to call it off.
+### Added
+- **Search all** (Music > Covers): one tap looks for a cover for every album listed, or only
+  the count you selected (missing, low-res or wanted); **Search selected** does it for the rows
+  you ticked. The search runs on the server: the bar shows "Searching 42 of 104… · 12 found"
+  with **Stop**, rows fill in as results arrive ("No source knows this album" when nothing was
+  found), and it carries on after a restart. **Fix all found** writes every cover found; nothing
+  is written before you tap it.
 
 ## [0.1.7] - 2026-12-08
 

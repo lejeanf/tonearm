@@ -154,6 +154,15 @@ pub struct BulkJob {
     pub total: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current: Option<String>,
+    /// The album being searched now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_id: Option<String>,
+    /// Albums of this job that got a suggestion.
+    #[serde(default)]
+    pub found: u32,
+    /// Albums of this job no source knows (kept until the next job starts).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nothing: Vec<String>,
     /// The best candidate of each album that got one, waiting for approval.
     pub suggestions: Vec<Suggestion>,
     /// Albums for which nothing was found (they went on the Wanted list).
@@ -185,10 +194,15 @@ pub struct Suggestion {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum BulkRequest {
-    /// Search every missing (and, with `low_res`, low-res) album.
+    /// Search `albums` when given, else every album in `states`, else every missing and
+    /// wanted (and, with `low_res`, low-res) album.
     Start {
         #[serde(default)]
         low_res: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        states: Vec<CoverState>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        albums: Vec<String>,
     },
     Cancel,
     Approve {
@@ -246,7 +260,14 @@ mod tests {
         let s: SaveRequest = serde_json::from_str(r#"{"candidate":"a"}"#).unwrap();
         assert!(!s.replace);
         let b: BulkRequest = serde_json::from_str(r#"{"action":"start"}"#).unwrap();
-        assert_eq!(b, BulkRequest::Start { low_res: false });
+        assert_eq!(
+            b,
+            BulkRequest::Start {
+                low_res: false,
+                states: Vec::new(),
+                albums: Vec::new()
+            }
+        );
         let m: MarkRequest = serde_json::from_str(r#"{"mark":"no_cover"}"#).unwrap();
         assert_eq!(m.mark, Mark::NoCover);
         assert!(serde_json::from_str::<KeysRequest>(r#"{"other":"k"}"#).is_err());
