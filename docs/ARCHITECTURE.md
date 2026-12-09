@@ -80,6 +80,7 @@ data; `shows_sample` in `crates/tonearm-ui/src/app.rs` is the list. Planned work
 | `lidarr/` | HTTP `client`, JSON `model`, request `store`, the request follower (`mod`); `unstick` ([Stuck requests](#stuck-requests)), its `slskd` client and `unzip`; `discover` and `related` (suggestions), `explore` (projects and labels), `mb` (the cached MusicBrainz reads). |
 | `tidy/` | [Tags and names](#tags-and-names): `analyze` and `naming` (pure), `suggest`, `tags` and `files` (writing), `work` (fixes, renames, undo), `journal`, `sync` (MPD follows renamed files). |
 | `duplicates/` | [Duplicates](#duplicates): `detect` and `norm` (grouping), `audio` (exact copies), `rank` (the copy to keep), `store`, the work (`mod`). |
+| `fixes.rs` | [Fix counts](#fix-counts): what each fixing page has left to do, counted in one place. |
 | `waveform/` | Peak envelopes for the seek bar ([Seek bar and waveform](#seek-bar-and-waveform)). |
 | `room.rs`, `room_meters.rs` | The cuemix-web link and its output meters. |
 | `automation/` | Runner (`mod`), pure trigger and condition `logic`, `shelly` devices, `store`. |
@@ -700,6 +701,31 @@ and the comparison working.
   atomically).
 - **Compare** shows each copy's waveform (`/api/waveform`) and plays it on the room player
   (`LibraryPlay`), which replaces the queue.
+
+## Fix counts
+
+The Music page's chips and the fixing pages (Covers, Tags & names, Duplicates) show the same
+numbers because one task counts them (`fixes.rs`) and sends them to every browser as
+`ServerMsg::Fixes` (`FixCounts`):
+
+| Count | What it is | Where it comes from |
+|---|---|---|
+| `covers` | Albums whose cover is missing or low-res and that are not marked "wanted" or "no cover" | `CoverCounts::to_fix` of the cover finder's status |
+| `tags` | Albums under "Ready to fix" and "Needs you" | `Tidy::to_fix` (`TidyAlbum::to_fix`, the rule the page lists by) |
+| `names` | Files that Rename all would rename | `Tidy::to_fix` (the length of `naming::plan`) |
+| `duplicates` | Songs with copies to review | `Duplicates::to_review` (no file is read) |
+
+The task counts again when the library index was rebuilt (`LibraryStatus.built_ms` changed)
+and when a fixing module rings its `Bell`: Tags & names after a write, an undo or a lookup,
+Duplicates after it looked through the library and after every flag, unflag, dismissal or
+move. Each of those counts gives a new `rev`; a fixing page that is open reads its lists again
+when `rev` changes (`Conn::on_fixes_changed`), so a rescan or a change made in another window
+shows without a reload. The cover count follows the cover finder's status on its own and does
+not change `rev` (the Covers page already follows that status). The first count after a start
+keeps `rev`. A count that cannot be made (MPD unreachable) keeps the last numbers.
+
+The library's own `LibraryStatus.covers` counts flags before the user's marks; the interface
+does not show it.
 
 ## Station directory
 

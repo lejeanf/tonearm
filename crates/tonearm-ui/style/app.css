@@ -261,7 +261,7 @@ h2.gh,h3.gh{margin:14px 16px 6px;font-size:.8125rem}
 .chips.mini{gap:10px 6px}
 .mini .chip{position:relative;min-height:28px;padding:0 10px;font-size:.8125rem}
 .mini .chip::after{content:"";position:absolute;inset:-8px -3px}
-a.chip{margin:2px 0 8px}
+a.chip{margin:2px 8px 8px 0}
 .rt small{font-size:.8125rem}
 
 li.split{display:flex;align-items:center}

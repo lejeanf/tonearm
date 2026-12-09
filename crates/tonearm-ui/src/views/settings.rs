@@ -273,8 +273,8 @@ fn LibraryPage() -> impl IntoView {
             <Info label="Artists" value=count(|l| l.artists)/>
             <Info label="Albums" value=count(|l| l.albums)/>
             <Info label="Tracks" value=count(|l| l.tracks)/>
-            <Info label="Missing covers" value=count(|l| l.covers.missing)/>
-            <Info label="Low-res covers" value=count(|l| l.covers.low_res)/>
+            <Info label="Missing covers" value=Signal::derive(move || conn.covers.with(|c| c.counts.missing).to_string())/>
+            <Info label="Low-res covers" value=Signal::derive(move || conn.covers.with(|c| c.counts.low_res).to_string())/>
         </Group>
     }
 }
