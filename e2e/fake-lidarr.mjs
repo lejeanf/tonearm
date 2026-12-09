@@ -76,9 +76,10 @@ const band = {
   images: [],
 };
 
-export function launchFakeLidarr() {
+// `folders`: artists with a folder under the root. `naming`: Lidarr's naming settings.
+export function launchFakeLidarr({ folders = [], naming } = {}) {
   const posted = [];
-  const extra = [...[band]];
+  const extra = [band, ...folders.map((f, i) => ({ ...artist(60 + i), artistName: f, path: `/music/${f}` }))];
   const albums = [];
   for (let i = 1; i <= 10; i++) {
     albums.push({
@@ -203,6 +204,9 @@ export function launchFakeLidarr() {
       return {};
     }
     if (method === "GET" && p === "/queue") return { page: 1, pageSize: 200, totalRecords: queue.length, records: queue };
+    if (naming && method === "GET" && p === "/config/naming") return naming;
+    if (naming && method === "PUT" && p.startsWith("/config/naming/")) return Object.assign(naming, body);
+    if (naming && method === "GET" && p === "/config/metadataprovider") return { writeAudioTags: "no" };
     if (method === "GET" && p === "/rootfolder") return [{ id: 1, path: "/music" }];
     if (method === "GET" && (p === "/qualityprofile" || p === "/metadataprofile")) return [{ id: 1, name: "Standard" }];
     return null;
