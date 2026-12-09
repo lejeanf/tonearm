@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { type Locator, expect, test } from "@playwright/test";
 import { startServer } from "./start-server.mjs";
 
 let target: Awaited<ReturnType<typeof startServer>>;
@@ -49,3 +49,52 @@ for (const [kind, album, track, artist] of [
     await expect(page.locator("#page-title")).toHaveText(artist);
   });
 }
+
+for (const [via, link] of [
+  ["Show album", (d: Locator) => d.getByRole("link", { name: "Show album" })],
+  ["the cover", (d: Locator) => d.getByRole("link", { name: "Open album" })],
+] as const) {
+  test(`Back from an album opened with ${via} leads to its artist, then to the artists`, async ({ page }) => {
+    test.skip(!target.hasPlayer, "needs the Tonearm server and the fake MPD");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${target.url}/#/music`);
+    await page.getByRole("searchbox").fill("First Light");
+    await page.locator('main a[href^="#/music/album/"]', { hasText: "First Light" }).first().click();
+    await page.locator("main button", { hasText: "Harbour" }).first().click();
+    const bar = page.getByRole("region", { name: "Now playing" });
+    await expect(bar).toContainText("Harbour");
+    const dialog = page.getByRole("dialog", { name: "Player" });
+    const back = page.locator("a.back");
+
+    await page.goto(`${target.url}/#/radios`);
+    await bar.locator(".np-open").click();
+    await link(dialog).click();
+    await expect(page).toHaveURL(/#\/music\/album\/\d+$/);
+    await back.click();
+    await expect(page).toHaveURL(/#\/music\/artist\/\d+$/);
+    await expect(dialog).toHaveCount(0);
+    await expect(page.locator("#page-title")).toHaveText("The Example Band");
+    await back.click();
+    await expect(page).toHaveURL(/#\/music\/artists$/);
+    await expect(dialog).toHaveCount(0);
+  });
+}
+
+test("Back from the artist opened in the player leads to the artists", async ({ page }) => {
+  test.skip(!target.hasPlayer, "needs the Tonearm server and the fake MPD");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`${target.url}/#/music`);
+  await page.getByRole("searchbox").fill("First Light");
+  await page.locator('main a[href^="#/music/album/"]', { hasText: "First Light" }).first().click();
+  await page.locator("main button", { hasText: "Harbour" }).first().click();
+  const bar = page.getByRole("region", { name: "Now playing" });
+  await expect(bar).toContainText("Harbour");
+  const dialog = page.getByRole("dialog", { name: "Player" });
+  await page.goto(`${target.url}/#/radios`);
+  await bar.locator(".np-open").click();
+  await dialog.getByRole("link", { name: "The Example Band", exact: true }).click();
+  await expect(page).toHaveURL(/#\/music\/artist\/\d+$/);
+  await page.locator("a.back").click();
+  await expect(page).toHaveURL(/#\/music\/artists$/);
+  await expect(dialog).toHaveCount(0);
+});

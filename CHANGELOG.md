@@ -8,6 +8,10 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Fixed
+- **Back from an album opened through Now Playing** leads to the album's artist, then to the
+  artists, instead of reopening the player.
+
 ## [0.1.8] - 2026-12-09
 
 ### Added
