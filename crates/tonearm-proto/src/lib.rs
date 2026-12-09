@@ -3,6 +3,7 @@
 pub mod host;
 pub mod library;
 pub mod playlist;
+pub mod ratings;
 pub mod validate;
 
 use std::collections::BTreeMap;
@@ -14,6 +15,7 @@ pub use radio::{
     FilterValue, ImportCommit, ImportItem, ImportPreview, ImportProblem, ImportResult,
     RadioFilters, RadioHit, RadioList, RadioSearch, Station, StationDraft, looks_like_url,
 };
+pub use ratings::Rating;
 
 pub mod unstick;
 pub mod update;
@@ -65,6 +67,12 @@ pub enum ServerMsg {
     AutomationReply(AutomationReply),
     /// Sent after `Welcome` and on every change.
     Lidarr(LidarrState),
+    /// Every rating that matches the library now, one line each: `+` (liked) or `-`, then a
+    /// track's path, or a tab and an album id. One string, so that it adds little to the
+    /// interface's first load. Sent after `Welcome` when there are any, and on every change.
+    Ratings {
+        list: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -198,6 +206,12 @@ pub enum Command {
         next: bool,
     },
     LibraryRescan,
+    /// A track or an album; `None` clears the rating.
+    Rate {
+        item: library::LibItem,
+        #[serde(default)]
+        rating: Option<Rating>,
+    },
     // `DeviceSave` to `RuleDryRun` are admin actions when the admin token is on.
     /// `id` 0 adds. `password`: `None` keeps the saved one, `Some("")` removes it.
     DeviceSave {

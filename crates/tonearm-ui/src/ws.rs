@@ -69,6 +69,7 @@ pub struct Conn {
     /// `None` until the first list.
     pub radios: RwSignal<Option<Vec<Station>>>,
     pub playlists: RwSignal<PlaylistList>,
+    pub ratings: RwSignal<String>,
     pub settings: RwSignal<BTreeMap<String, String>>,
     pub update: RwSignal<Option<UpdateState>>,
     pub library: RwSignal<Option<LibraryStatus>>,
@@ -109,6 +110,7 @@ impl Conn {
             meters_on: StoredValue::new(false),
             radios: RwSignal::new(None),
             playlists: RwSignal::new(PlaylistList::default()),
+            ratings: RwSignal::new(String::new()),
             settings: RwSignal::new(BTreeMap::new()),
             update: RwSignal::new(None),
             library: RwSignal::new(None),
@@ -403,6 +405,7 @@ impl Conn {
                 self.server_ui_build.set(w.ui_build);
                 self.protocol_ok.set(w.protocol == PROTOCOL_VERSION);
                 self.status.set(Status::Connected);
+                self.ratings.set(String::new());
                 // A new connection starts without meters.
                 self.meters_on.set_value(false);
                 self.sync_meters();
@@ -425,6 +428,7 @@ impl Conn {
             Some(ServerMsg::Update(u)) => self.update.set(Some(u)),
             Some(ServerMsg::Library(l)) => self.library.set(Some(l)),
             Some(ServerMsg::Playlists(p)) => self.playlists.set(p),
+            Some(ServerMsg::Ratings { list }) => self.ratings.set(list),
             Some(ServerMsg::CoverStatus(c)) => self.covers.set(c),
             Some(ServerMsg::CoverSearch(s)) => self.cover_search.set(Some(s)),
             Some(ServerMsg::Automations(s)) => self.auto.set_state(s),

@@ -34,6 +34,9 @@ internet, and it has no user accounts. What it defends against:
 - losing music while clearing duplicates (only copies with the same audio can be moved, after
   a confirmation, to a hidden folder in the music root, never the copy that is kept; only the
   files listed there can be deleted for good, after another confirmation);
+- losing music by removing an album (after a confirmation it is only moved to a hidden folder
+  in the music root, the browser naming the album, never a path; it is deleted only when the
+  trash is emptied, after another confirmation);
 - server-side request forgery through pasted radio or cover URLs and the cover sources
   (http(s) only, local addresses refused unless allowlisted, redirects checked at every hop);
 - leaking who you are to outside services (cover and logo lookups go out from the server
@@ -50,7 +53,8 @@ internet, and it has no user accounts. What it defends against:
   of a second sound card is turned by `tonearm-mixer@.service`, started per connection by
   `tonearm-mixer.socket` (only the `tonearm` group may connect): a dynamic user in the `audio`
   group that may open only the ALSA character devices, with no network, no capabilities and a
-  read-only system. It reads one request a line (`get`, `set`, `switch`) and checks every word:
+  read-only system. It reads one request a line (`get`, `set`, `switch`, and `probe`, which the root helper
+  uses to learn a card's control, so that no other unit opens a card) and checks every word:
   a card number or id of a card that exists, a level from 0 to 100; everything else is refused.
   The server's own sandbox is unchanged, and the request needs a paired device when the admin
   token is on.

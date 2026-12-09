@@ -1,5 +1,4 @@
-// A stand-in for tonearm-mixer.socket with one card (number 1) that has a volume and a mute
-// switch. The server is pointed at it with TONEARM_MIXER_SOCKET.
+/** A stand-in for tonearm-mixer.socket: card 1 has a volume and a mute switch (TONEARM_MIXER_SOCKET). */
 import { mkdtempSync, rmSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";

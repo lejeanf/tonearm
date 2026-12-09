@@ -23,9 +23,7 @@ CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_SETUID CAP_SETGID
 AmbientCapabilities=
 NoNewPrivileges=yes
 PrivateTmp=yes
-# Only the sound cards' controls, to find the volume of an output (amixer).
-DevicePolicy=closed
-DeviceAllow=char-alsa rw
+PrivateDevices=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
