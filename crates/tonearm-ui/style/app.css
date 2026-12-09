@@ -93,6 +93,9 @@ a.chip{margin:4px 0 12px}
 
 .al{position:relative;display:flex;align-items:flex-start;gap:6px}
 .al>.grow{margin-bottom:16px}
+.al>.grow{user-select:none;-webkit-user-select:none}
+.al>.grow.grabbing{cursor:grabbing}
+.al>.grow.grabbing a{pointer-events:none}
 .al .list{margin:0;content-visibility:auto;contain-intrinsic-size:auto var(--chunk,2080px)}
 .al .list+.list>li:first-child{background:linear-gradient(var(--line),var(--line)) no-repeat 56px 0/calc(100% - 56px) .5px}
 .rail{position:sticky;top:176px;flex:none;display:flex;flex-direction:column;align-items:center;width:24px;height:calc(100dvh - 176px - var(--tab) - var(--np) - var(--safe) - 16px);max-height:460px;color:var(--text);font-size:.6875rem;font-weight:600;touch-action:none;user-select:none;-webkit-user-select:none;cursor:pointer}

@@ -487,6 +487,45 @@ fn fit_rail(rail: &HtmlElement) {
     }
 }
 
+/// A mouse press on the artist list, which becomes a drag once it moves a few pixels.
+#[derive(Clone, Copy, Default)]
+struct Grab {
+    id: i32,
+    y: f64,
+    t: f64,
+    speed: f64,
+    moved: bool,
+}
+
+/// How far a press moves before it scrolls instead of clicking.
+const GRAB_SLOP: f64 = 6.0;
+/// The share of the glide's speed kept after each millisecond.
+const GLIDE_KEEP: f64 = 0.997;
+
+fn now_ms() -> f64 {
+    window().performance().map_or(0.0, |p| p.now())
+}
+
+/// Keeps scrolling after a mouse drag, slowing down, until another press or a wheel turn.
+fn glide(shell: HtmlElement, speed: f64, t: f64, run: StoredValue<u32>, mine: u32) {
+    request_animation_frame(move || {
+        if run.try_get_value() != Some(mine) {
+            return;
+        }
+        let now = now_ms();
+        let dt = (now - t).clamp(1.0, 50.0);
+        let speed = speed * GLIDE_KEEP.powf(dt);
+        if speed.abs() < 0.02 {
+            return;
+        }
+        let before = shell.scroll_top();
+        shell.set_scroll_top(before + (speed * dt).round() as i32);
+        if shell.scroll_top() != before {
+            glide(shell, speed, now, run, mine);
+        }
+    });
+}
+
 #[component]
 fn Artists() -> impl IntoView {
     let conn = expect_context::<Conn>();
@@ -774,6 +813,95 @@ fn Artists() -> impl IntoView {
         light(None);
         bubble.set(None);
     };
+    let grab = StoredValue::new(None::<Grab>);
+    let run = StoredValue::new(0u32);
+    let stop_glide = move || run.update_value(|r| *r = r.wrapping_add(1));
+    let press = move |e: &PointerEvent| {
+        stop_glide();
+        if e.pointer_type() == "mouse" && e.button() == 0 {
+            grab.set_value(Some(Grab {
+                id: e.pointer_id(),
+                y: f64::from(e.client_y()),
+                t: now_ms(),
+                ..Grab::default()
+            }));
+        }
+    };
+    let drag = move |e: &PointerEvent| {
+        let Some(mut g) = grab.get_value().filter(|g| g.id == e.pointer_id()) else {
+            return;
+        };
+        if e.buttons() & 1 == 0 {
+            grab.set_value(None);
+            return;
+        }
+        let y = f64::from(e.client_y());
+        if !g.moved {
+            if (y - g.y).abs() < GRAB_SLOP {
+                return;
+            }
+            g.moved = true;
+            if let Some(el) = e
+                .current_target()
+                .and_then(|t| t.dyn_into::<HtmlElement>().ok())
+            {
+                let _ = el.set_pointer_capture(e.pointer_id());
+                let _ = el.class_list().add_1("grabbing");
+            }
+        }
+        let now = now_ms();
+        let dy = y - g.y;
+        if let Some(shell) = shell() {
+            shell.set_scroll_top(shell.scroll_top() - dy.round() as i32);
+        }
+        let dt = (now - g.t).max(1.0);
+        g.speed = 0.7 * (-dy / dt) + 0.3 * g.speed;
+        g.y = y;
+        g.t = now;
+        grab.set_value(Some(g));
+    };
+    let letgo = move |e: &PointerEvent| {
+        let Some(g) = grab.get_value().filter(|g| g.id == e.pointer_id()) else {
+            return;
+        };
+        grab.set_value(None);
+        if !g.moved {
+            return;
+        }
+        if let Some(el) = e
+            .current_target()
+            .and_then(|t| t.dyn_into::<HtmlElement>().ok())
+        {
+            let _ = el.class_list().remove_1("grabbing");
+        }
+        let swallow = Closure::once_into_js(|c: web_sys::MouseEvent| {
+            c.prevent_default();
+            c.stop_propagation();
+        });
+        let opts = web_sys::AddEventListenerOptions::new();
+        opts.set_capture(true);
+        opts.set_once(true);
+        let _ = window().add_event_listener_with_callback_and_add_event_listener_options(
+            "click",
+            swallow.unchecked_ref(),
+            &opts,
+        );
+        set_timeout(
+            move || {
+                let _ = window().remove_event_listener_with_callback_and_bool(
+                    "click",
+                    swallow.unchecked_ref(),
+                    true,
+                );
+            },
+            Duration::from_millis(50),
+        );
+        let still = now_ms() - g.t > 80.0;
+        if let Some(shell) = shell().filter(|_| !still) {
+            let mine = run.get_value();
+            glide(shell, g.speed, now_ms(), run, mine);
+        }
+    };
     let warm = move |e: &PointerEvent| {
         let id = e
             .target()
@@ -834,7 +962,16 @@ fn Artists() -> impl IntoView {
                                 warm(&e);
                             }
                         }
-                        on:pointerdown=move |e| warm(&e)
+                        on:pointerdown=move |e| {
+                            warm(&e);
+                            press(&e);
+                        }
+                        on:pointermove=move |e| drag(&e)
+                        on:pointerup=move |e| letgo(&e)
+                        on:pointercancel=move |e| letgo(&e)
+                        on:lostpointercapture=move |e| letgo(&e)
+                        on:wheel=move |_| stop_glide()
+                        on:dragstart=move |e| e.prevent_default()
                     >
                         <For
                             each=move || 0..chunks.get().min(count)
