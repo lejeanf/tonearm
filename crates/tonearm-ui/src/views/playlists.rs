@@ -7,6 +7,7 @@ use tonearm_proto::playlist::{
 
 use super::music::{album_cover, ib, ib_off};
 use crate::library::{fetch_text, fmt_ms, fmt_total, lib};
+use crate::live::plural;
 use crate::route::Route;
 use crate::ui::{Ic, Sheet, Store, go, store};
 use crate::ws::Conn;
@@ -21,15 +22,15 @@ fn send(conn: Conn, st: Store, cmd: Command, ok: &'static str) {
     });
 }
 
-fn plural(n: u32) -> String {
-    format!("{n} {}", if n == 1 { "track" } else { "tracks" })
+fn tracks(n: u32) -> String {
+    plural(n as usize, "track")
 }
 
 fn facts(p: &PlaylistInfo) -> String {
     if p.tracks == 0 {
         return "Empty".to_owned();
     }
-    let mut s = plural(p.tracks);
+    let mut s = tracks(p.tracks);
     if p.secs > 0 {
         s.push_str(" \u{b7} ");
         s.push_str(&fmt_total(p.secs));
@@ -499,7 +500,7 @@ pub fn AddToPlaylist() -> impl IntoView {
                             {list
                                 .into_iter()
                                 .map(|p| {
-                                    let (n, sub) = (p.name.clone(), plural(p.tracks));
+                                    let (n, sub) = (p.name.clone(), tracks(p.tracks));
                                     view! {
                                         <li>
                                             <button class="row" type="button" on:click=move |_| add(n.clone(), false)>

@@ -667,7 +667,7 @@ fn hit_sub(hit: &AlbumHit, with_artist: bool) -> String {
         with_artist.then(|| hit.artist.clone()),
         hit.year.map(|y| y.to_string()),
         Some(kind_text(hit.kind).to_owned()),
-        (hit.tracks > 0).then(|| format!("{} tracks", hit.tracks)),
+        (hit.tracks > 0).then(|| crate::live::plural(hit.tracks as usize, "track")),
     ]
     .into_iter()
     .flatten()
@@ -885,7 +885,7 @@ fn Picker(
         <section class="head plain" aria-labelledby="h-ra">
             <div class="htxt">
                 <h2 id="h-ra">{detail.name.clone()}</h2>
-                <p class="muted">{format!("{total} releases")}</p>
+                <p class="muted">{crate::live::plural(total, "release")}</p>
             </div>
         </section>
         {(total == 0)
