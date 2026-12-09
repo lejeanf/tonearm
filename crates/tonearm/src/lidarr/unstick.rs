@@ -453,7 +453,6 @@ impl Lidarr {
         })
     }
 
-    /// Search again, now.
     pub async fn search_again(&self, id: &str) -> Result<(), LidarrError> {
         let e = self.entry(id)?;
         self.inner.unstick.search_wanted(id);

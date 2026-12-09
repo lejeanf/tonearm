@@ -27,7 +27,7 @@ test("the mouse leaves no focus ring; the keyboard shows one", async ({ page }) 
   const open = bar.locator(".np-open");
   const dialog = page.getByRole("dialog", { name: "Player" });
   const close = dialog.getByRole("button", { name: "Close player" });
-  // A key after a click is what used to draw the ring.
+  // A key press after a click must not draw a ring.
   const none = async () => {
     expect(await ringed(page)).toBe("");
     await page.keyboard.press("Shift");
