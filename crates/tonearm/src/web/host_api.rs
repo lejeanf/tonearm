@@ -10,11 +10,12 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use tonearm_proto::host::{Accepted, FolderRequest, Output};
 
-use super::covers_api::{gate, json_body, no_store};
+use super::covers_api::{gate_for, json_body_for, no_store};
 use super::server::AppState;
 use crate::host::Action;
 
 const MAX_JSON: usize = 4 * 1024;
+const WHAT: &str = "folder and audio output changes";
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -42,7 +43,7 @@ async fn test(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
 ) -> Response {
-    match json_body::<FolderRequest>(&app, peer, req, None).await {
+    match json_body_for::<FolderRequest>(WHAT, &app, peer, req, None).await {
         Ok(b) => submit(&app, Action::Test { path: b.path }),
         Err(refused) => refused,
     }
@@ -53,7 +54,7 @@ async fn folder(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
 ) -> Response {
-    match json_body::<FolderRequest>(&app, peer, req, None).await {
+    match json_body_for::<FolderRequest>(WHAT, &app, peer, req, None).await {
         Ok(b) => submit(&app, Action::Folder { path: b.path }),
         Err(refused) => refused,
     }
@@ -64,7 +65,7 @@ async fn output(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
 ) -> Response {
-    match json_body::<Output>(&app, peer, req, None).await {
+    match json_body_for::<Output>(WHAT, &app, peer, req, None).await {
         Ok(output) => submit(&app, Action::Output { output }),
         Err(refused) => refused,
     }
@@ -75,7 +76,7 @@ async fn refresh(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
 ) -> Response {
-    match gate(&app, peer, req.headers()) {
+    match gate_for(WHAT, &app, peer, req.headers()) {
         Ok(()) => submit(&app, Action::Refresh),
         Err(refused) => refused,
     }
