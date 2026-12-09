@@ -302,6 +302,12 @@ impl Scrub {
         }
         self.swallow.set_value(true);
         self.dragging.set(None);
+        if let Some(el) = e
+            .current_target()
+            .and_then(|t| t.dyn_into::<Element>().ok())
+        {
+            crate::keys::release_focus(&el);
+        }
         if self.dur.get_untracked() != Some(press.dur) {
             return;
         }
