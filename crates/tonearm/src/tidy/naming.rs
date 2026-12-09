@@ -7,6 +7,7 @@ use tonearm_proto::library::fold;
 use tonearm_proto::tidy::{Blocked, Issue, LidarrNaming, LidarrSetting, Rename};
 
 use super::analyze::{Group, is_placeholder};
+use super::parse::unscrambled;
 use crate::library::model::{VARIOUS, parent, song_dir};
 use crate::lidarr::LidarrError;
 
@@ -81,13 +82,20 @@ fn blocked(g: &Group) -> Option<&'static str> {
         (Issue::Track, "tracks without a number"),
         (Issue::Disc, "tracks without a disc number"),
         (Issue::Placeholder, "placeholder names"),
-        (Issue::Garbled, "garbled tag text"),
         (Issue::MixedAlbumArtist, "mixed album artist"),
         (Issue::Spelling, "artist spelled several ways"),
     ] {
         if g.issues.contains(&issue) {
             return Some(why);
         }
+    }
+    let readable = |v: &str| matches!(unscrambled(v), Some(Some(_)));
+    if g.songs.iter().any(|s| {
+        [&s.artist, &s.album_artist, &s.album, &s.title]
+            .into_iter()
+            .any(|v| readable(v))
+    }) {
+        return Some("garbled tag text");
     }
     if g.filing_artist().is_empty() {
         return Some("no album artist, and the artists differ");
@@ -401,6 +409,28 @@ mod tests {
         let p = plan_of(vec![untitled, cue]);
         assert!(p.renames.is_empty());
         assert_eq!(p.blocked_files(), 2);
+    }
+
+    #[test]
+    fn only_garbled_text_that_reads_back_blocks_a_rename() {
+        use crate::mpd::fake::wrong_byte_order;
+        let garbled = plan_of(vec![song(
+            "x/1.mp3",
+            &wrong_byte_order("Piet Stevens"),
+            "B",
+            1,
+            "C",
+        )]);
+        assert!(garbled.renames.is_empty());
+        assert_eq!(garbled.blocked_files(), 1);
+        let chinese = plan_of(vec![song(
+            "x/1.mp3",
+            "\u{4e00}\u{4e00}\u{4e00}",
+            "B",
+            1,
+            "C",
+        )]);
+        assert_eq!(chinese.renames.len(), 1, "never in the way of correct tags");
     }
 
     #[test]
