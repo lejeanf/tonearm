@@ -88,10 +88,10 @@ data; `shows_sample` in `crates/tonearm-ui/src/app.rs` is the list. Planned work
 | `waveform/` | Peak envelopes for the seek bar ([Seek bar and waveform](#seek-bar-and-waveform)). |
 | `room.rs`, `room_meters.rs` | The cuemix-web link and its output meters. |
 | `automation/` | Runner (`mod`), pure trigger and condition `logic`, `shelly` devices, `store`. |
-| `net/` | `fetch` is the guarded client for third-party fetches; `http` the small status-aware client of the updater and Lidarr. |
+| `net/` | `fetch` is the guarded client for third-party fetches; `http` the small status-aware client of the updater and Lidarr; `cidr` the address ranges of `[web] trusted_proxies`, read by the configuration and the web server. |
 | `update/` | `github`, `verify`, `service` (unprivileged), `apply` (root helper). |
 | `host/` | [Host helper](#host-helper): the server's side (`mod`), `apply` (root), `probe` (a look at a folder), `files` (the text of `mpd.conf` and the drop-ins), `setup` (the installer's commands). |
-| `web/` | `server` (router, host and origin checks, headers, timeouts), `ws` (the socket), `admin` (pairing token), `body` and `cidr` helpers, and one `*_api` file per HTTP area (`library`, `playlist`, `radio`, `covers`, `lidarr`, `tidy`, `duplicates`, `ratings` with the trash, `waveform`, `host`) plus `automation_ws`. |
+| `web/` | `server` (router, host and origin checks, headers, timeouts), `ws` (the socket), `admin` (pairing token), `guard` (the same-origin check, the pairing gate of changing routes with their JSON body, `no-store`: every `*_api` file uses these and writes none of its own), the `body` helper, and one `*_api` file per HTTP area (`library`, `playlist`, `radio`, `covers`, `lidarr`, `tidy`, `duplicates`, `ratings` with the trash, `waveform`, `host`) plus `automation_ws`. |
 
 ### Interface (`crates/tonearm-ui/src/`)
 
@@ -567,6 +567,26 @@ face (`/api/tidy…`). Nothing is written without a confirmed request, and no fi
   different values. Requests go through the cover finder's `net::Fetcher`, so MusicBrainz is
   paced once for both; `cover_sources = false` switches them off. Results are kept in
   `<state>/tidy-lookups.json` and dropped when the album's tags change.
+- **Titles that repeat the number and artist** (`parse::embedded`) are an issue of their own.
+  When every track of an album has one, the artist is one its tags or folders know and the
+  numbers neither repeat nor contradict the tags, taking them apart is certain without a lookup
+  (`suggest::from_titles`) and comes before any MusicBrainz match.
+- **The album page's editor** (`views/tag_editor.rs`, in the `tidy` chunk) reads the files' tags
+  with `POST /api/tidy/tags` and writes with `POST /api/tidy/edit`. Each change names the value
+  it replaces and is refused when MPD's database (the scan the page was built from, not the
+  file) no longer holds it; `tidy/edit.rs` also refuses other fields than the eight of
+  `TagRow::value`, titles emptied, numbers that are not above zero, control characters and more
+  than 300 characters. It then runs as any tag write: journal, Undo in Changes, an Activity entry
+  ("Wrote tags in N files"; every tag write logs one, the bulk fix and the artist spelling too).
+  An empty new value removes the tag (`per_file`); only this path can carry one, because the
+  others take their changes from `Changes::set`, which skips empty values, or from an artist
+  name that exists. Undo writes back the values the journal read before, empty meaning absent.
+  The editor lives in the album page, not under the `Tidy` component, so it does its own wait on
+  `/api/tidy/work` (the same `POLL`); the track list is replaced rather than hidden, and the
+  editor is mounted outside the page's `match` so that what was typed survives a change of the
+  library. After a write the album can change id (a new title or album artist makes it another
+  album to the library): once the catalog has changed the editor leaves for the album with the
+  typed title and artist, or for Artists, and after eight seconds it closes anyway.
 - **The bulk fix** writes only what the page listed. A confident match that would change
   something is sent with a summary (tags it adds, tags it replaces) and a version of the tags
   and changes; `POST /api/tidy/apply-confident` takes those albums and versions and refuses the
@@ -616,7 +636,7 @@ server"), which leaves every preview working.
   its state (phase, counts, current album, then the summary and up to 500 failures), which the
   page polls while it runs; the state is in memory. `POST /api/tidy/stop` halts a rename or an
   undo (a rename between albums, an undo between batches). A rename logs its start, its end and
-  up to 20 failures in the Activity log.
+  up to 20 failures in the Activity log; a tag write logs how many files it wrote.
 - **Runs**: the batches of a rename of several albums share a `run` id. Changes shows them as
   one row, and `POST /api/tidy/run/{id}/undo` undoes those still standing, newest first.
 - **Undo log** (`tidy/journal.rs`): `<state>/tidy-journal/<id>.json`, written before the first
@@ -1116,6 +1136,19 @@ text and an optional detail) and the entry reaches every client in the next patc
   raises a count instead of adding a row, and long texts are cut: they can carry file names
   and words from other programs.
 
+## Back arrow
+
+The arrow on a page names its parent (an album's is its artist, an artist's is the artists). It
+goes through browser history only when the entry before the current one is that parent, so
+Back never lands on a page that merely sits earlier in the history (the player, an album seen
+through a link). Otherwise it opens the parent as a new entry. The page cannot tell a forward link
+from a Back from `hashchange` alone, so each history entry carries its index in `history.state`
+(`trail.rs`): an entry without one is new, one with an index is a traversal. After a reload the
+indexes survive but the trail does not, and the arrow then opens the parent directly, as on a
+deep link. An entry left by an earlier load in the same tab can carry the same index as a
+current one; it matters only when a jump through the browser's history menu lands on it with
+the same page, and the arrow can then step back to the wrong page.
+
 ## Focus rings
 
 Rings are styled on `:focus-visible` only, but a browser also matches it for focus moved by
@@ -1534,7 +1567,7 @@ mixing, so both sides of a fade keep their own level.
 |---|---|---|
 | A player command | `Command` in `tonearm-proto/src/lib.rs`, `plan` in `engine/mod.rs` | `web/ws.rs` (routing, admin gating), `live.rs` (optimistic effect), `mpd/fake.rs`, `tests/player.rs` |
 | A message pushed to clients | `ServerMsg` in `tonearm-proto` | `web/ws.rs` (initial send and change arm), `ws.rs` in the UI |
-| An HTTP route | `router` in `web/server.rs` or the feature's `web/*_api.rs` | body limit, admin and origin checks |
+| An HTTP route | `router` in `web/server.rs` or the feature's `web/*_api.rs` | body limit, admin and origin checks (`web/guard.rs`: one `Gate` per area) |
 | A setting | key and check in `tonearm-proto`, `settings.rs` | the page in `views/` |
 | A config key | `config.rs` | `config.example.toml`, [DEPLOYMENT.md](DEPLOYMENT.md) |
 | A page or route | `route.rs`, `app.rs`, `views/` | `shows_sample` in `app.rs` |
@@ -1650,7 +1683,30 @@ The volume curve of cuemix-web's Monitor and Phones knobs, ported from its `fron
 
 Run with Node 22: `TONEARM_BIN=/path/to/tonearm npm --prefix e2e ci`, `npx --prefix e2e playwright install --with-deps chromium`, then `TONEARM_BIN=/path/to/tonearm npm --prefix e2e run budgets`. `TONEARM_WSL` runs a Linux binary from a Windows host. Without `TONEARM_BIN` the built interface is served statically and tests that need `/ws` are skipped.
 
-Profile and budgets live in `e2e/budgets.json`: 4x CPU slowdown, 20 Mbit/s, 20 ms latency; timings are the median of 5 runs against budget x 1.2. "Skeleton painted" is First Contentful Paint (or the `ta:skeleton` mark). The app also sets `ta:swap-start`, `ta:mounted`, the `ta:swap` measure, `ta:interactive` and `ta:library`. axe-core checks run in the same file.
+Profile and budgets live in `e2e/budgets.json`: 4x CPU slowdown, 20 Mbit/s, 20 ms latency; timings are the median of 5 runs against budget x 1.2.
+
+The interaction budgets (tap to view, tap to Artists, search, library in memory) compare with
+main instead of a fixed number, because a shared CI runner's speed varies from run to run by
+more than the budgets' margin (the same tap measured 36 to 78 ms), while the samples of one run
+agree to within a few milliseconds:
+- **In the page.** A tap is a real click; its time runs from the moment the page handles the
+  click to the first frame that shows the new view, so the runner's delays in sending the click
+  do not count.
+- **Against main, in the same job.** CI downloads the server that main's latest successful run
+  built (kept 30 days; `TONEARM_BASE_BIN`) and starts it next to this build. Each test takes one
+  warm-up and then `tapRuns` (11) samples on each, alternating, so both see the same runner. It
+  fails when this build's trimmed mean (without the fastest and slowest quarter, because a tap
+  lands one frame earlier or later, so samples often fall into two groups) is more than
+  `regressionMax` (1.15) times main's. The log shows both means, the ratio, every sample, and
+  the budget and the hard cap.
+- **Without main's build** (none in the last 20 runs of main, or a local run without
+  `TONEARM_BASE_BIN`), the means are held to budget x 1.2.
+- **Targets and a hard cap.** With main's build, a mean over its budget (50 ms for a tap or a
+  search, 600 ms for the library in memory) is a warning on the run's summary, and a mean over
+  `hardCap` (2) times the budget fails even when main is as slow, so 15% steps cannot add up
+  unnoticed.
+
+"Skeleton painted" is First Contentful Paint (or the `ta:skeleton` mark). The app also sets `ta:swap-start`, `ta:mounted`, the `ta:swap` measure, `ta:interactive` and `ta:library`. axe-core checks run in the same file.
 
 ## Licences
 
