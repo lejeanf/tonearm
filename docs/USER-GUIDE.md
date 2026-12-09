@@ -524,6 +524,11 @@ back to; a drag then changes that level. There are no level meters here. If the 
 output has no volume control, the player was installed to leave the volume alone: use your
 amplifier, or run the installer again without a cuemix-web address.
 
+With a **second sound card** (Settings, **Playback**, **Audio output**, **Headphones card**),
+a **Headphones** dial and **On** button join it. The music plays on both cards; the dial
+turns the second card's own volume, the first one turns the player's. Only cards with a
+volume control are offered. **Show headphones** hides the box.
+
 **Advanced settings** opens a list of pages for everything else: Playback, Library,
 cuemix-web, Requests (Lidarr), Cover sources, Radios, Devices, Automations, Activity log, Updates,
 Security and About. An orange **Preview** pill marks a page that still shows sample data in
@@ -531,7 +536,7 @@ all or part. A few worth knowing:
 
 - **Playback**: **Crossfade** (Off, 2, 4 or 8 s; **2 s** unless you choose otherwise),
   **ReplayGain** (Off, Track or Album; Off by default), **Gapless albums** and
-  **Show headphones** (with cuemix-web). The server keeps your choices and puts them back on MPD after a
+  **Show headphones** (with cuemix-web or a second sound card). The server keeps your choices and puts them back on MPD after a
   restart of either one. With **Gapless albums** on (the default) there is no fade between
   two tracks of the same album played in order, so a live record or a continuous mix runs on
   as pressed; with it off, the fade applies there too. With shuffle on, every change of track

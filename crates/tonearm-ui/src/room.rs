@@ -58,6 +58,44 @@ pub fn status_short(room: &RoomState) -> &'static str {
 /// The server coalesces too.
 const EVERY_MS: f64 = 60.0;
 
+/// How long older echoes from the server are ignored after a dial was turned.
+const HOLD_MS: u64 = 800;
+
+/// Keeps a dial from being pulled back by older echoes while it is turned.
+#[derive(Clone, Copy)]
+pub struct Hold {
+    held: RwSignal<bool>,
+    grip: StoredValue<u32>,
+}
+
+impl Hold {
+    pub fn new() -> Self {
+        Self {
+            held: RwSignal::new(false),
+            grip: StoredValue::new(0),
+        }
+    }
+
+    pub fn held(self) -> bool {
+        self.held.get()
+    }
+
+    /// The dial was turned: held until it has been left alone for a moment.
+    pub fn turned(self) {
+        self.held.set(true);
+        let n = self.grip.get_value().wrapping_add(1);
+        self.grip.set_value(n);
+        set_timeout(
+            move || {
+                if self.grip.try_get_value() == Some(n) {
+                    self.held.try_set(false);
+                }
+            },
+            std::time::Duration::from_millis(HOLD_MS),
+        );
+    }
+}
+
 /// Always ends on the last value.
 #[derive(Clone, Copy)]
 pub struct Throttle {

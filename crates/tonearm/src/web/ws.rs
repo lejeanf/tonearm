@@ -19,6 +19,7 @@ use tonearm_proto::{
 };
 
 use crate::engine::Handle as Player;
+use crate::headphones::Cmd;
 use crate::library::play as lib_play;
 use crate::mpd::MpdError;
 use crate::radio;
@@ -293,6 +294,10 @@ fn start_command(app: &AppState, admin: bool, cmd: Command) -> Outcome {
         Command::RoomSet { channel, db } => room(RoomCmd::Set { channel, db }),
         Command::RoomPower { channel, on } => room(RoomCmd::Power { channel, on }),
         Command::RoomReturnLevel { channel, db } => room(RoomCmd::ReturnLevel { channel, db }),
+        Command::HeadphonesSet { percent } => {
+            Outcome::Later(app.headphones.submit(Cmd::Volume(percent)))
+        }
+        Command::HeadphonesMute { on } => Outcome::Later(app.headphones.submit(Cmd::Mute(on))),
         Command::SetSetting { key, value } => {
             // Room commands stay open, like the room controller's own; settings need a paired
             // device whenever the admin token is on.
@@ -473,6 +478,7 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
     }
     radio_changes.borrow_and_update();
     let mut room = app.room.subscribe();
+    let mut headphones = app.headphones.subscribe();
     let mut settings = app.cfg.settings.subscribe();
     let mut updates = app.cfg.updater.as_ref().map(|u| u.subscribe());
     if let Some(rx) = &mut updates {
@@ -487,6 +493,7 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
     // Marked seen before sending, so only a later change wakes the loop.
     let first = [
         ServerMsg::Room(room.borrow_and_update().clone()),
+        ServerMsg::Headphones(headphones.borrow_and_update().clone()),
         ServerMsg::Settings(SettingsMsg {
             values: settings.borrow_and_update().clone(),
         }),
@@ -718,6 +725,15 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
                     break;
                 }
                 let msg = ServerMsg::Room(room.borrow_and_update().clone());
+                if send_server(&mut socket, &msg).await.is_err() {
+                    break;
+                }
+            }
+            changed = headphones.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                let msg = ServerMsg::Headphones(headphones.borrow_and_update().clone());
                 if send_server(&mut socket, &msg).await.is_err() {
                     break;
                 }

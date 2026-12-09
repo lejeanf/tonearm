@@ -201,8 +201,8 @@ Without a configured cuemix-web (`RoomState::configured`), the top of Settings i
 volume. The choice is made by the interface (`room::card`): **configured** keeps the room card
 even while unreachable, so a hiccup never changes the layout; nothing is drawn until the server
 has said which it is. Each card is its own on-demand chunk, so a setup downloads only the one it
-uses. `room.headphones` (`on`, `off`) hides the Headphones box; without cuemix-web the switch is
-disabled, because MPD has one volume.
+uses. `room.headphones` (`on`, `off`) hides the Headphones box; the switch is disabled unless
+cuemix-web or a second sound card has a second box.
 
 - The engine mirrors `status`'s `volume` (absent or -1: no output has a mixer)
   into `Audio`, refreshed on MPD's `mixer` events, sent in the `Snapshot` and as
@@ -215,6 +215,21 @@ disabled, because MPD has one volume.
   installer, or Settings > Playback): `none` with cuemix-web; else `hardware` on the card's
   playback control (`amixer`, hence the helper's access to ALSA devices), else `software`.
   Adding or removing cuemix-web later takes effect at the next such write.
+
+### A second sound card
+
+Settings > Playback can add a **Headphones card** (without cuemix-web, a card with a playback
+control): `Output::headphones`, a second `audio_output` named `Tonearm headphones` with
+`mixer_type "none"`, because MPD's `setvol` reaches every output that has a mixer. The
+`headphones` module turns that card's own control: it finds it as the installer does
+(`host::control_device`, `host::playback_control`), runs `amixer sset` on a single worker so
+commands keep their order, and sends `ServerMsg::Headphones` (`available`, `volume`, `muted`)
+after the welcome and on every change. The server runs `amixer` itself, in the `audio` group,
+which is why `tonearm.service` allows `char-alsa`. A card with a mute switch is muted with it;
+one without is set to 0 and the level is kept in memory (unmuting goes to 25 % after a
+restart). The level is read when the card changes and after each command, not followed
+afterwards. `Command::HeadphonesSet` and `HeadphonesMute` are open to any client, like the
+room's. The Volume box then gets a second dial, hidden by `room.headphones`.
 
 ## Room audio
 
@@ -1405,7 +1420,8 @@ when a feature makes a new outbound request.
   reaches MPD. Playing goes through the WebSocket commands, which send only indexed paths.
 - **systemd sandbox:** no capabilities, no devices (MPD owns the sound card), a syscall
   filter, restricted address families, no writable-and-executable memory.
-  See `deploy/tonearm.service`.
+  See `deploy/tonearm.service`: the sound cards' control devices (`char-alsa`, group `audio`)
+  are the only ones the server may open, for the second card's volume.
 - **Secrets:** entered in the interface, write-only toward clients, stored with mode 0600
   (or provisioned with systemd credentials), never logged or exported.
 - **Supply chain:** signed releases, pinned CI actions, `cargo deny` and `cargo audit`,

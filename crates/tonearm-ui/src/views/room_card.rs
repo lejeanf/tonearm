@@ -1,7 +1,5 @@
 //! The room card of a cuemix-web setup: Monitors and, unless switched off, Headphones.
 
-use std::time::Duration;
-
 use leptos::prelude::*;
 use tonearm_proto::{Command, RoomChannel};
 
@@ -44,12 +42,10 @@ fn Level(name: &'static str, icon: &'static str, channel: RoomChannel) -> impl I
     });
     let connected = Memo::new(move |_| conn.room.with(|r| r.connected));
     let value = RwSignal::new(room::shown_db(&level.get_untracked(), -100));
-    // The room's older echoes must not pull the knob back while it is turned.
-    let held = RwSignal::new(false);
-    let grip = StoredValue::new(0u32);
+    let hold = room::Hold::new();
     Effect::new(move |_| {
         let l = level.get();
-        if !held.get() {
+        if !hold.held() {
             value.set(room::shown_db(&l, value.get_untracked()));
         }
     });
@@ -63,17 +59,7 @@ fn Level(name: &'static str, icon: &'static str, channel: RoomChannel) -> impl I
         conn.send_toast(cmd);
     };
     let on_input = Callback::new(move |db: i32| {
-        held.set(true);
-        let n = grip.get_value().wrapping_add(1);
-        grip.set_value(n);
-        set_timeout(
-            move || {
-                if grip.try_get_value() == Some(n) {
-                    held.try_set(false);
-                }
-            },
-            Duration::from_millis(800),
-        );
+        hold.turned();
         throttle.push(db, send);
     });
     let on = Memo::new(move |_| room::intent(&level.get()));

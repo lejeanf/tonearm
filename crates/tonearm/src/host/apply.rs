@@ -246,11 +246,21 @@ impl<S: System> Helper<S> {
         if output.kind == OutputKind::Httpd && self.web_port() == Some(output.port) {
             return Err("That is the port of Tonearm's web interface: choose another".into());
         }
+        let cuemix = self.has_cuemix();
+        if !output.headphones.is_empty() {
+            if cuemix {
+                return Err("cuemix-web already has the headphones".into());
+            }
+            let has_volume = super::control_device(&output.headphones)
+                .and_then(|card| self.system.mixer_contents(&card))
+                .is_some_and(|c| super::playback_control(&c).is_some());
+            if !has_volume {
+                return Err("That card has no volume control Tonearm can turn".into());
+            }
+        }
         self.running(id, JobKind::Output, "Restarting the player");
         let release = files::read_output(&conf).is_none_or(|o| o.1);
-        let mixer = super::mixer(&output, !self.has_cuemix(), |card| {
-            self.system.mixer_contents(card)
-        });
+        let mixer = super::mixer(&output, !cuemix, |card| self.system.mixer_contents(card));
         let next = files::replace_output(&conf, &files::render_output(&output, release, &mixer));
         self.change(&[(Before::read(&self.mpd_conf)?, next)], &["mpd.service"])?;
         Ok(("Audio output changed".into(), None, false))
@@ -345,7 +355,13 @@ impl System for Machine {
     }
 
     fn devices(&self) -> Vec<Device> {
-        super::devices()
+        let mut devices = super::devices();
+        for d in &mut devices {
+            d.volume = super::control_device(&d.id)
+                .and_then(|card| super::amixer(&card))
+                .is_some_and(|c| super::playback_control(&c).is_some());
+        }
+        devices
     }
 
     fn mixer_contents(&self, device: &str) -> Option<String> {
@@ -535,6 +551,7 @@ mod tests {
             kind: OutputKind::Alsa,
             device: "hw:2,0".into(),
             port: 0,
+            ..Output::default()
         };
         let (r, _) = ask(
             &h,
@@ -555,6 +572,7 @@ mod tests {
             kind: OutputKind::Httpd,
             device: String::new(),
             port: 8080,
+            ..Output::default()
         };
         let (r, job) = ask(&h, Action::Output { output: stream });
         assert!(r.is_err());
@@ -583,6 +601,7 @@ mod tests {
             kind: OutputKind::Null,
             device: String::new(),
             port: 0,
+            ..Output::default()
         };
         for (tag, config, mixer) in [
             ("volume", CONFIG.to_owned(), "software"),

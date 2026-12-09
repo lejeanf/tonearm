@@ -44,6 +44,8 @@ pub enum ServerMsg {
     Room(RoomState),
     /// Only while this client asked ([`Command::RoomMeters`]), when they change.
     RoomMeters(RoomMeters),
+    /// Sent after `Welcome` and on every change.
+    Headphones(HeadphonesState),
     /// No secrets. Sent after `Welcome` and on every change.
     Settings(Settings),
     /// Sent after `Welcome` and on change.
@@ -162,6 +164,14 @@ pub enum Command {
         percent: u8,
     },
     SetMute {
+        on: bool,
+    },
+    /// The second sound card's own volume, 0..=100. While muted it sets the level unmuting
+    /// returns to.
+    HeadphonesSet {
+        percent: u8,
+    },
+    HeadphonesMute {
         on: bool,
     },
     SetSetting {
@@ -522,6 +532,16 @@ pub struct Audio {
     /// Set while Tonearm has muted: the level unmuting returns to.
     #[serde(default)]
     pub muted_from: Option<u8>,
+}
+
+/// The second sound card's volume (Settings, Playback), which Tonearm sets on the card itself.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct HeadphonesState {
+    /// A second card is set up and its volume control answers.
+    pub available: bool,
+    /// 0..=100, the level the card is at, or the one unmuting returns to.
+    pub volume: u8,
+    pub muted: bool,
 }
 
 /// A `Delta` applies only to version `from`; otherwise the client asks for a new snapshot.

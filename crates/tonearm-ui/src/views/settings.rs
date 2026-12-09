@@ -115,16 +115,18 @@ fn Playback() -> impl IntoView {
     }
 }
 
-/// The second box of the room card. The player has one volume, so without cuemix-web there
-/// is nothing for it to turn.
+/// The second box of the volume card: cuemix-web's Headphones, or a second sound card's. The
+/// player has one volume, so with neither there is nothing for it to turn.
 #[component]
 fn HeadphonesSwitch() -> impl IntoView {
     let conn = expect_context::<Conn>();
-    let configured = Memo::new(move |_| conn.room.with(|r| r.configured));
+    let has_box = Memo::new(move |_| {
+        conn.room.with(|r| r.configured) || conn.headphones.with(|h| h.available)
+    });
     let shown = bound_switch(conn, setting::ROOM_HEADPHONES);
     view! {
         {move || {
-            if configured.get() {
+            if has_box.get() {
                 view! { <Toggle label="Show headphones" on=shown/> }.into_any()
             } else {
                 view! {
@@ -133,7 +135,7 @@ fn HeadphonesSwitch() -> impl IntoView {
                         on=RwSignal::new(false)
                         disabled=true
                         quiet=true
-                        hint="Needs cuemix-web: the player has one volume"
+                        hint="Needs cuemix-web or a second sound card"
                     />
                 }
                     .into_any()

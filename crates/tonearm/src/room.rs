@@ -120,6 +120,10 @@ impl Room {
 pub struct Outcome(oneshot::Receiver<Result<(), String>>);
 
 impl Outcome {
+    pub fn new(answer: oneshot::Receiver<Result<(), String>>) -> Self {
+        Self(answer)
+    }
+
     pub async fn wait(self) -> Result<(), String> {
         self.0
             .await
