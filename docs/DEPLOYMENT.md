@@ -202,11 +202,11 @@ returns `{"status":"ok","version":"...","uptime_s":...,"mpd_connected":true}`; t
 
 ### 7a. Connect the room (cuemix-web)
 
-The room card at the top of Settings (Monitors and Headphones) controls your **cuemix-web**
+This is optional: without it the top of Settings is the player's own volume. The room card
+(Monitors and Headphones) controls your **cuemix-web**
 server. There is nothing to install or pair on its side: Tonearm only needs its address.
 
-- **In the interface:** Settings, **Connect cuemix-web** (or Advanced settings, then
-  **cuemix-web**), type the address (for example `http://192.0.2.20:8080`) and press Enter or
+- **In the interface:** Settings, Advanced settings, then **cuemix-web**, type the address (for example `http://192.0.2.20:8080`) and press Enter or
   leave the field. A check says it was saved; the status line under it reads **Connected**
   with the cuemix-web version once the link is up. It applies at once and survives restarts
   (it is saved in `/var/lib/tonearm/settings.json`). An empty address turns the room off.

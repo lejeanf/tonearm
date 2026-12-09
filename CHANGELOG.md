@@ -8,6 +8,12 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Added
+- **Any sound card.** Without cuemix-web, the top of Settings is one **Volume** dial with a
+  mute button, driving the player's own volume. With a cuemix-web server set up, the Monitors and Headphones card is
+  as before, reachable or not, and **Show headphones** (Settings, Playback) can hide its second
+  box.
+
 ### Changed
 - The room card's level meters use less battery: they redraw 30 times a second at most, and
   stop, with their updates from the server, while scrolled out of view.

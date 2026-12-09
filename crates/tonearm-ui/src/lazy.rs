@@ -24,6 +24,9 @@ pub enum Screen {
     RequestLabel(&'static str),
     /// A Settings sub-page other than Devices and Automations.
     Settings(Section),
+    /// The top of Settings with cuemix-web, and without: a setup only fetches its own.
+    Room,
+    Volume,
     Devices,
     Device(u32),
     Automations,
@@ -92,6 +95,24 @@ fn settings(screen: Screen) -> AnyView {
     }
 }
 
+#[wasm_split(room_card, fallible)]
+fn load_room_card() -> Loaded {
+    Ok(room_card)
+}
+
+fn room_card(_: Screen) -> AnyView {
+    view! { <crate::views::room_card::RoomCard/> }.into_any()
+}
+
+#[wasm_split(volume, fallible)]
+fn load_volume() -> Loaded {
+    Ok(volume)
+}
+
+fn volume(_: Screen) -> AnyView {
+    view! { <crate::views::volume::Volume/> }.into_any()
+}
+
 #[wasm_split(automations, fallible)]
 fn load_automations() -> Loaded {
     Ok(automations)
@@ -121,6 +142,8 @@ pub fn on_demand(screen: Screen) -> AnyView {
                 load_requests().await
             }
             Screen::Settings(_) => load_settings().await,
+            Screen::Room => load_room_card().await,
+            Screen::Volume => load_volume().await,
             Screen::Devices | Screen::Device(_) | Screen::Automations | Screen::Automation(_) => {
                 load_automations().await
             }
@@ -129,6 +152,10 @@ pub fn on_demand(screen: Screen) -> AnyView {
         loaded.try_set(Some(result.ok()));
     });
     (move || match loaded.get() {
+        // The cards keep their room, so the page below does not jump.
+        None if matches!(screen, Screen::Room | Screen::Volume) => {
+            view! { <section class="levels wait" aria-hidden="true"></section> }.into_any()
+        }
         None => view! { <p class="muted pad" role="status">"Loading\u{2026}"</p> }.into_any(),
         Some(Some(render)) => untrack(|| render(screen)),
         Some(None) => view! {

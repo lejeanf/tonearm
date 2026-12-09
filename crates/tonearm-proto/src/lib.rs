@@ -155,6 +155,13 @@ pub enum Command {
     RoomMeters {
         on: bool,
     },
+    /// MPD's volume, 0..=100. While muted it sets the level unmuting returns to.
+    SetVolume {
+        percent: u8,
+    },
+    SetMute {
+        on: bool,
+    },
     SetSetting {
         key: String,
         value: String,
@@ -269,6 +276,8 @@ pub enum Command {
 pub mod setting {
     /// `http://host[:port]`, or empty for none.
     pub const ROOM_CUEMIX_URL: &str = "room.cuemix_url";
+    /// `on` (default) or `off`: whether the room card has its Headphones box.
+    pub const ROOM_HEADPHONES: &str = "room.headphones";
     /// `on` (default) or `off`.
     pub const UPDATE_CHECK: &str = "update.check";
     /// Hours: `6`, `12`, `24` (default) or `168`.
@@ -495,6 +504,18 @@ pub struct Snapshot {
     pub mpd: MpdState,
     /// Oldest first.
     pub activity: Vec<ActivityEntry>,
+    #[serde(default)]
+    pub audio: Audio,
+}
+
+/// MPD's own volume: what a setup without cuemix-web has to turn.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Audio {
+    /// 0..=100; `None` when no enabled output has a mixer.
+    pub volume: Option<u8>,
+    /// Set while Tonearm has muted: the level unmuting returns to.
+    #[serde(default)]
+    pub muted_from: Option<u8>,
 }
 
 /// A `Delta` applies only to version `from`; otherwise the client asks for a new snapshot.
@@ -521,6 +542,8 @@ pub struct Patch {
     pub queue: Option<QueuePatch>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mpd: Option<MpdState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<Audio>,
     /// Matched by `id`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub activity: Vec<ActivityEntry>,
@@ -531,6 +554,7 @@ impl Patch {
         self.player.is_none()
             && self.queue.is_none()
             && self.mpd.is_none()
+            && self.audio.is_none()
             && self.activity.is_empty()
     }
 }
@@ -866,6 +890,7 @@ mod tests {
             },
             mpd: MpdState { connected: true },
             activity: vec![],
+            audio: Audio::default(),
         };
         let json = serde_json::to_string(&ServerMsg::Snapshot(snap.clone())).unwrap();
         assert!(json.starts_with(r#"{"type":"snapshot""#), "{json}");

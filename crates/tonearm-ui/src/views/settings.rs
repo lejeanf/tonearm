@@ -1,13 +1,12 @@
 use leptos::prelude::*;
-use tonearm_proto::{Command, RoomChannel, setting};
+use tonearm_proto::{Command, setting};
 
 use super::updates::{bound_choice, bound_switch};
-use std::time::Duration;
 
 use crate::preview;
 use crate::room;
 use crate::route::{Route, Section};
-use crate::ui::{Choice, Field, Ic, Info, Knob, Meter, Sheet, Submit, Toggle, fmt_db, store};
+use crate::ui::{Choice, Field, Ic, Info, Sheet, Submit, Toggle, store};
 use crate::ws::{Conn, Status};
 
 fn summary(s: Section, conn: Conn) -> String {
@@ -28,38 +27,16 @@ fn static_summary(s: Section) -> &'static str {
 pub fn Settings() -> impl IntoView {
     let st = store();
     let conn = expect_context::<Conn>();
-    let configured = Memo::new(move |_| conn.room.with(|r| r.configured));
-    let connected = Memo::new(move |_| conn.room.with(|r| r.connected));
+    let card = Memo::new(move |_| {
+        let known = conn.room_known.get();
+        conn.room.with(|r| room::card(known, r))
+    });
     view! {
-        {move || {
-            if configured.get() {
-                view! {
-                    <p class="roomnote" role="status" hidden=move || connected.get()>
-                        <i></i>
-                        {move || conn.room.with(|r| format!("The room isn't reachable: {}", room::status(r)))}
-                    </p>
-                    <section class="levels" aria-label="Room audio">
-                        <Level name="Monitors" icon="volume" channel=RoomChannel::Main/>
-                        <Level name="Headphones" icon="headphones" channel=RoomChannel::Phones/>
-                    </section>
-                }
-                    .into_any()
-            } else {
-                view! {
-                    <ul class="list" aria-label="Room audio">
-                        <li>
-                            <a class="row" href=Route::Section(Section::RoomAudio).href()>
-                                <span class="ico"><Ic n="volume"/></span>
-                                <span class="rt">
-                                    "Connect cuemix-web"
-                                    <small>"Monitors and headphones, here"</small>
-                                </span>
-                                <Ic n="chevron-right"/>
-                            </a>
-                        </li>
-                    </ul>
-                }
-                    .into_any()
+        {move || match card.get() {
+            room::Card::Room => crate::lazy::on_demand(crate::lazy::Screen::Room),
+            room::Card::Volume => crate::lazy::on_demand(crate::lazy::Screen::Volume),
+            room::Card::Waiting => {
+                view! { <section class="levels wait" aria-hidden="true"></section> }.into_any()
             }
         }}
         <button
@@ -91,85 +68,6 @@ pub fn Settings() -> impl IntoView {
                     .collect_view()}
             </ul>
         </section>
-    }
-}
-
-/// An off channel is grey and keeps showing the level its next On returns to.
-#[component]
-fn Level(name: &'static str, icon: &'static str, channel: RoomChannel) -> impl IntoView {
-    let conn = expect_context::<Conn>();
-    let level = Memo::new(move |_| {
-        conn.room.with(|r| match channel {
-            RoomChannel::Main => r.main,
-            RoomChannel::Phones => r.phones,
-        })
-    });
-    let connected = Memo::new(move |_| conn.room.with(|r| r.connected));
-    let value = RwSignal::new(room::shown_db(&level.get_untracked(), -100));
-    // The room's older echoes must not pull the knob back while it is turned.
-    let held = RwSignal::new(false);
-    let grip = StoredValue::new(0u32);
-    Effect::new(move |_| {
-        let l = level.get();
-        if !held.get() {
-            value.set(room::shown_db(&l, value.get_untracked()));
-        }
-    });
-    let throttle = room::Throttle::new();
-    let send = move |db: i32| {
-        let cmd = if room::drag_sets_return_level(&level.get_untracked()) {
-            Command::RoomReturnLevel { channel, db }
-        } else {
-            Command::RoomSet { channel, db }
-        };
-        conn.send_toast(cmd);
-    };
-    let on_input = Callback::new(move |db: i32| {
-        held.set(true);
-        let n = grip.get_value().wrapping_add(1);
-        grip.set_value(n);
-        set_timeout(
-            move || {
-                if grip.try_get_value() == Some(n) {
-                    held.try_set(false);
-                }
-            },
-            Duration::from_millis(800),
-        );
-        throttle.push(db, send);
-    });
-    let on = Memo::new(move |_| room::intent(&level.get()));
-    let grey = Memo::new(move |_| room::greyed(&level.get()));
-    let first = if channel == RoomChannel::Main { 0 } else { 2 };
-    view! {
-        <div class="lvl" class:off=move || grey.get()>
-            <Knob
-                value=value
-                label=name
-                disabled=Signal::derive(move || !connected.get())
-                grey=Signal::derive(move || grey.get())
-                on_input=on_input
-            />
-            <Meter first=first/>
-            <div class="dbv">{move || fmt_db(value.get())}</div>
-            <div class="lbl">{name}</div>
-            <button
-                class="onoff"
-                type="button"
-                disabled=move || !connected.get()
-                aria-label=format!("{name} power")
-                aria-pressed=move || if on.get() { "true" } else { "false" }
-                on:click=move |_| {
-                    conn.send_toast(Command::RoomPower {
-                        channel,
-                        on: !on.get_untracked(),
-                    })
-                }
-            >
-                <Ic n=icon/>
-                {move || if on.get() { "On" } else { "Off" }}
-            </button>
-        </div>
     }
 }
 
@@ -219,8 +117,36 @@ fn Playback() -> impl IntoView {
             <Choice label="ReplayGain" options=&["Off", "Track", "Album"] value=replaygain/>
             <Toggle label="Gapless albums" on=gapless hint="No crossfade between the tracks of an album"/>
             <Info label="MPD output" value=output/>
+            <HeadphonesSwitch/>
         </Group>
         <p class="muted pad">"The output is set on the server and shown here for reference."</p>
+    }
+}
+
+/// The second box of the room card. The player has one volume, so without cuemix-web there
+/// is nothing for it to turn.
+#[component]
+fn HeadphonesSwitch() -> impl IntoView {
+    let conn = expect_context::<Conn>();
+    let configured = Memo::new(move |_| conn.room.with(|r| r.configured));
+    let shown = bound_switch(conn, setting::ROOM_HEADPHONES);
+    view! {
+        {move || {
+            if configured.get() {
+                view! { <Toggle label="Show headphones" on=shown/> }.into_any()
+            } else {
+                view! {
+                    <Toggle
+                        label="Show headphones"
+                        on=RwSignal::new(false)
+                        disabled=true
+                        quiet=true
+                        hint="Needs cuemix-web: the player has one volume"
+                    />
+                }
+                    .into_any()
+            }
+        }}
     }
 }
 
@@ -346,13 +272,20 @@ fn RoomAudio() -> impl IntoView {
         <p class="muted pad">
             "The address of your cuemix-web server, such as http://192.0.2.10:8080. Leave it empty to turn the room off."
         </p>
-        <Group title="Behaviour">
-            <Choice
-                label="When headphones turn off"
-                options=&["Fade to silence", "Pause", "Keep playing"]
-                value=RwSignal::new(0)
-            />
-        </Group>
+        {move || {
+            room::headphones_shown(conn)
+                .then(|| {
+                    view! {
+                        <Group title="Behaviour">
+                            <Choice
+                                label="When headphones turn off"
+                                options=&["Fade to silence", "Pause", "Keep playing"]
+                                value=RwSignal::new(0)
+                            />
+                        </Group>
+                    }
+                })
+        }}
     }
 }
 

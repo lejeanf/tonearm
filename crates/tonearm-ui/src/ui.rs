@@ -365,9 +365,53 @@ fn arc_path(from: f64, to: f64) -> String {
     format!("M{x0:.2} {y0:.2}A16 16 0 {large} 1 {x1:.2} {y1:.2}")
 }
 
-/// Always on the circle, whatever the server sends.
-fn norm(v: i32) -> f64 {
-    vol_to_norm(f64::from(v))
+/// What a dial's numbers are.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Scale {
+    /// The room's outputs, on cuemix-web's curve.
+    #[default]
+    Db,
+    /// MPD's volume.
+    Percent,
+}
+
+impl Scale {
+    fn range(self) -> (i32, i32) {
+        match self {
+            Self::Db => (KNOB_MIN, KNOB_MAX),
+            Self::Percent => (0, 100),
+        }
+    }
+
+    /// Always on the circle, whatever the server sends.
+    fn norm(self, v: i32) -> f64 {
+        match self {
+            Self::Db => vol_to_norm(f64::from(v)),
+            Self::Percent => f64::from(v.clamp(0, 100)) / 100.0,
+        }
+    }
+
+    fn at(self, norm: f64) -> i32 {
+        match self {
+            Self::Db => vol_from_norm(norm),
+            Self::Percent => (sanitize(norm) * 100.0).round() as i32,
+        }
+    }
+
+    /// What Page Up and Page Down move.
+    fn page(self) -> i32 {
+        match self {
+            Self::Db => 6,
+            Self::Percent => 10,
+        }
+    }
+
+    pub fn text(self, v: i32) -> String {
+        match self {
+            Self::Db => fmt_db(v),
+            Self::Percent => format!("{v} %"),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -387,15 +431,17 @@ pub fn Knob(
     /// Off: grey arc and needle, still turnable (it sets the return level).
     #[prop(optional, into)]
     grey: Signal<bool>,
+    #[prop(optional)] scale: Scale,
     /// Not called when `value` is set from outside, so a server update does not echo back.
     #[prop(optional)]
     on_input: Option<Callback<i32>>,
 ) -> impl IntoView {
     let drag = StoredValue::new(None::<Drag>);
     let drag_norm = RwSignal::new(None::<f64>);
-    let shown = move || drag_norm.get().unwrap_or_else(|| norm(value.get()));
+    let (min, max) = scale.range();
+    let shown = move || drag_norm.get().unwrap_or_else(|| scale.norm(value.get()));
     let set = move |v: i32| {
-        let v = clamp_db(v);
+        let v = v.clamp(min, max);
         if v != value.get_untracked() {
             value.set(v);
             if let Some(f) = on_input {
@@ -411,10 +457,10 @@ pub fn Knob(
             role="slider"
             tabindex=move || if disabled.get() { "-1" } else { "0" }
             aria-label=label
-            aria-valuemin=KNOB_MIN
-            aria-valuemax=KNOB_MAX
+            aria-valuemin=min
+            aria-valuemax=max
             aria-valuenow=move || value.get()
-            aria-valuetext=move || fmt_db(value.get())
+            aria-valuetext=move || scale.text(value.get())
             aria-disabled=move || disabled.get().then_some("true")
             on:pointerdown=move |e: PointerEvent| {
                 if disabled.get_untracked() {
@@ -423,7 +469,7 @@ pub fn Knob(
                 if let Some(el) = e.current_target().and_then(|t| t.dyn_into::<HtmlElement>().ok()) {
                     let _ = el.set_pointer_capture(e.pointer_id());
                 }
-                let start = norm(value.get_untracked());
+                let start = scale.norm(value.get_untracked());
                 drag.set_value(Some(Drag {
                     x: f64::from(e.client_x()),
                     y: f64::from(e.client_y()),
@@ -452,7 +498,7 @@ pub fn Knob(
                 let delta = if horizontal { dx } else { dy };
                 let n = (d.start + delta / KNOB_TRAVEL).clamp(0.0, 1.0);
                 drag_norm.set(Some(n));
-                set(vol_from_norm(n));
+                set(scale.at(n));
             }
             on:pointerup=move |_| {
                 drag.set_value(None);
@@ -470,10 +516,10 @@ pub fn Knob(
                 let next = match e.key().as_str() {
                     "ArrowUp" | "ArrowRight" => v + 1,
                     "ArrowDown" | "ArrowLeft" => v - 1,
-                    "PageUp" => v + 6,
-                    "PageDown" => v - 6,
-                    "Home" => KNOB_MIN,
-                    "End" => KNOB_MAX,
+                    "PageUp" => v + scale.page(),
+                    "PageDown" => v - scale.page(),
+                    "Home" => min,
+                    "End" => max,
                     _ => return,
                 };
                 e.prevent_default();
@@ -878,11 +924,11 @@ mod tests {
 
     #[test]
     fn arc_ends_where_the_value_says() {
-        assert_eq!(norm(KNOB_MIN), 0.0);
-        assert_eq!(norm(KNOB_MAX), 1.0);
+        assert_eq!(Scale::Db.norm(KNOB_MIN), 0.0);
+        assert_eq!(Scale::Db.norm(KNOB_MAX), 1.0);
         // A fade can pass below the floor.
-        assert_eq!(norm(-180), 0.0);
-        assert_eq!(norm(6), 1.0);
+        assert_eq!(Scale::Db.norm(-180), 0.0);
+        assert_eq!(Scale::Db.norm(6), 1.0);
         let (x, y) = arc_point(0.0);
         assert!(x < 20.0 && y > 20.0, "starts lower left");
         let (x, y) = arc_point(0.5);

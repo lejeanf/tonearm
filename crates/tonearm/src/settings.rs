@@ -17,7 +17,7 @@ pub type Values = BTreeMap<String, String>;
 pub use tonearm_proto::validate::cuemix_url_syntax as validate_cuemix_url;
 
 /// Every key the server knows and its built-in default, so a snapshot always lists them all.
-const KNOWN: [(&str, &str); 14] = [
+const KNOWN: [(&str, &str); 15] = [
     (setting::LIDARR_URL, ""),
     (setting::LIDARR_ROOT_FOLDER, ""),
     (setting::LIDARR_QUALITY_PROFILE, ""),
@@ -25,6 +25,7 @@ const KNOWN: [(&str, &str); 14] = [
     (setting::DISCOVER_SIMILAR, "on"),
     (setting::DISCOVER_RELATED, "on"),
     (setting::ROOM_CUEMIX_URL, ""),
+    (setting::ROOM_HEADPHONES, "on"),
     (setting::UPDATE_CHECK, "on"),
     (setting::UPDATE_INTERVAL_H, "24"),
     (setting::UPDATE_AUTO_INSTALL, "off"),
@@ -61,6 +62,7 @@ pub fn validate(key: &str, value: &str, allow_local: bool) -> Result<String, Str
         | setting::DISCOVER_SIMILAR
         | setting::ARTIST_PHOTOS
         | setting::PLAYBACK_GAPLESS
+        | setting::ROOM_HEADPHONES
         | setting::DISCOVER_RELATED => on_off(value),
         setting::PLAYBACK_CROSSFADE if setting::CROSSFADES.contains(&value) => Ok(value.to_owned()),
         setting::PLAYBACK_CROSSFADE => Err("Expected 0, 2, 4 or 8 seconds".to_owned()),

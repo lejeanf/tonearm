@@ -275,6 +275,8 @@ pub struct Status {
     pub single: Single,
     pub consume: bool,
     pub crossfade_s: u32,
+    /// `None`: no enabled output has a mixer (MPD says -1, or nothing).
+    pub volume: Option<u8>,
     pub playlist: u32,
     pub playlist_length: u32,
     pub song: Option<u32>,
@@ -295,6 +297,7 @@ impl Status {
             single: Single::Off,
             consume: false,
             crossfade_s: 0,
+            volume: None,
             playlist: 0,
             playlist_length: 0,
             song: None,
@@ -328,6 +331,7 @@ impl Status {
                     }
                 }
                 "xfade" => s.crossfade_s = parse_u32("xfade", v)?,
+                "volume" => s.volume = v.parse::<u8>().ok().filter(|v| *v <= 100),
                 "playlist" => s.playlist = parse_u32("playlist", v)?,
                 "playlistlength" => s.playlist_length = parse_u32("playlistlength", v)?,
                 "song" => s.song = Some(parse_u32("song", v)?),

@@ -102,7 +102,7 @@ is sample data (the Activity log page entirely); `shows_sample` in
 | `now_playing.rs`, `perf.rs` | The now-playing text saved for the skeleton; performance marks for the budgets. |
 | `ui.rs` | Shared components: icons, app store, bottom sheet, knob, settings controls. |
 | `preview.rs` | Sample data for the pages not wired yet, and small text helpers (initials, hue). |
-| `views/` | One file per page or page group: `player` (also the queue), `seek` (its slider), `music`, `playlists`, `radios`, `radio_import`, `requests` with `discover` and `explore`, `lidarr` (its settings), `covers`, `artist_pictures`, `tidy` (Tags & names), `duplicates`, `settings`, `automations`, `updates`. |
+| `views/` | One file per page or page group: `player` (also the queue), `seek` (its slider), `music`, `playlists`, `radios`, `radio_import`, `requests` with `discover` and `explore`, `lidarr` (its settings), `covers`, `artist_pictures`, `tidy` (Tags & names), `duplicates`, `settings`, `room_card` (the cuemix-web card), `volume` (the dial without cuemix-web), `automations`, `updates`. |
 
 Outside `src/`: `index.html` (critical CSS and skeleton), `style/app.css`,
 `sw/sw.template.js` (service worker, filled in by `scripts/gen-sw.sh`), `scripts/split-wasm.sh`
@@ -192,6 +192,23 @@ meter to the right, the level, the output's name, the On/Off button.
   with the boxes disabled and their meters empty while it lasts; it is gone when connected.
 - **Colour.** Meter segments use the status tokens: green up to −18 dBFS, accent to −6, orange
   to −0.9, red at the top (clip).
+
+## The player's own volume
+
+Without a configured cuemix-web (`RoomState::configured`), the top of Settings is MPD's own
+volume. The choice is made by the interface (`room::card`): **configured** keeps the room card
+even while unreachable, so a hiccup never changes the layout; nothing is drawn until the server
+has said which it is. Each card is its own on-demand chunk, so a setup downloads only the one it
+uses; the Settings tab is therefore the one tab that fetches something. `room.headphones` (`on`, `off`) hides the Headphones box; without cuemix-web the switch is
+disabled, because MPD has one volume.
+
+- The engine mirrors `status`'s `volume` (absent or -1: no output has a mixer)
+  into `Audio`, refreshed on MPD's `mixer` events, sent in the `Snapshot` and as
+  patches.
+- `SetVolume` is `setvol`. MPD has no mute, so `SetMute` sets 0 and remembers the level
+  (`muted_from`, not saved: after a restart unmuting goes to 25 %). A volume above 0, from
+  anywhere, ends the mute. Open to any client, like the room's commands.
+- No meters: they come from the interface's meter bank, which only cuemix-web relays.
 
 ## Room audio
 
