@@ -12,7 +12,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use tonearm_proto::{Health, HealthStatus};
 
-use super::cidr::Cidr;
+use crate::net::cidr::Cidr;
 use super::ws::WsSlots;
 use crate::assets::{self, AssetSet};
 use crate::config::Config;

@@ -14,7 +14,6 @@ pub type Values = BTreeMap<String, String>;
 
 /// The address from the operator (`config.toml`, environment, installer): well formed is
 /// enough, it may name this machine. What users save from the interface is held to more.
-pub use tonearm_proto::validate::cuemix_url_syntax as validate_cuemix_url;
 
 /// Every key the server knows and its built-in default, so a snapshot always lists them all.
 const KNOWN: [(&str, &str); 16] = [
@@ -53,7 +52,7 @@ fn on_off(value: &str) -> Result<String, String> {
 pub fn validate(key: &str, value: &str, allow_local: bool) -> Result<String, String> {
     match key {
         setting::ROOM_CUEMIX_URL if allow_local => {
-            validate_cuemix_url(value).map_err(str::to_owned)
+            tonearm_proto::validate::cuemix_url_syntax(value).map_err(str::to_owned)
         }
         setting::ROOM_CUEMIX_URL => {
             tonearm_proto::validate::cuemix_url(value).map_err(str::to_owned)
