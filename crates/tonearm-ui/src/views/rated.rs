@@ -11,13 +11,10 @@ use tonearm_proto::ratings::{
 
 use super::rate::{IN_LISTS, rate_button};
 use crate::http;
+use crate::live::plural;
 use crate::route::Route;
 use crate::ui::{Ic, Sheet, go, store};
 use crate::ws::Conn;
-
-fn files(n: u32) -> String {
-    format!("{n} {}", if n == 1 { "file" } else { "files" })
-}
 
 /// Restores an album and says how it went; `then` runs afterwards.
 fn restore(id: u64, then: impl FnOnce() + 'static) {
@@ -62,7 +59,6 @@ pub fn Rated() -> impl IntoView {
 fn Listed(wanted: Rating) -> impl IntoView {
     let conn = expect_context::<Conn>();
     let list = RwSignal::new(None::<Result<RatedList, String>>);
-    // Read again after every change, so an unrated row leaves.
     Effect::new(move |_| {
         conn.ratings.track();
         spawn_local(async move {
@@ -182,13 +178,8 @@ fn Trash() -> impl IntoView {
     let what = Memo::new(move |_| {
         list.with(|l| match l {
             Some(Ok(l)) => format!(
-                "{} {} \u{b7} {}",
-                l.items.len(),
-                if l.items.len() == 1 {
-                    "album"
-                } else {
-                    "albums"
-                },
+                "{} \u{b7} {}",
+                plural(l.items.len(), "album"),
                 fmt_bytes(l.bytes)
             ),
             _ => String::new(),
@@ -209,7 +200,7 @@ fn Trash() -> impl IntoView {
                         .into_iter()
                         .map(|i| {
                             let id = i.id;
-                            let sub = format!("{} \u{b7} {} \u{b7} {}", i.artist, files(i.files), fmt_bytes(i.bytes));
+                            let sub = format!("{} \u{b7} {} \u{b7} {}", i.artist, plural(i.files as usize, "file"), fmt_bytes(i.bytes));
                             view! {
                                 <li class="split">
                                     <div class="row">
@@ -303,7 +294,7 @@ pub fn RemoveSheet(sel: RwSignal<Option<u32>>) -> impl IntoView {
                     let (lidarr, title) = (p.lidarr, p.title.clone());
                     view! {
                         <p>{format!("{} by {}", p.title, p.artist)}</p>
-                        <p>{format!("{}, {}", files(p.files), fmt_bytes(p.bytes))}</p>
+                        <p>{format!("{}, {}", plural(p.files as usize, "file"), fmt_bytes(p.bytes))}</p>
                         <p class="muted">
                             "The files move to Tonearm's trash, where you can restore them. The space is freed when you empty the trash. The album is also marked disliked, so it is not suggested again."
                         </p>

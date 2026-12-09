@@ -58,7 +58,6 @@ impl Taste {
                 }
             }
         }
-        // Albums no longer on disk still count: a removed album stays unwanted.
         for a in data.albums.iter().filter(|a| a.rating == Rating::Dislike) {
             let artist = fold(&a.key.artist);
             me.disliked_albums
@@ -124,14 +123,11 @@ impl Taste {
             crate::library::play::shuffle(items, seed);
             return;
         }
-        // Weighted sampling without replacement (Efraimidis and Spirakis).
         let mut x = seed | 1;
         let mut keyed: Vec<(f64, T)> = std::mem::take(items)
             .into_iter()
             .map(|t| {
-                x ^= x << 13;
-                x ^= x >> 7;
-                x ^= x << 17;
+                x = crate::library::play::xorshift(x);
                 let u = ((x >> 11) as f64 + 1.0) / ((1u64 << 53) as f64 + 1.0);
                 (u.ln() / self.weight(uri(&t)), t)
             })
@@ -229,7 +225,6 @@ mod tests {
             assert_eq!(v.len(), 2);
             first[usize::from(v[0] == "plain")] += 1;
         }
-        // 3 to 1.
         assert!(first[0] > 1300 && first[1] > 350, "{first:?}");
     }
 

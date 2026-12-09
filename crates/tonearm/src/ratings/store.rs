@@ -96,21 +96,8 @@ pub struct Data {
     pub albums: Vec<Saved<AlbumKey>>,
 }
 
-/// A missing file is no ratings. A damaged one is kept as `ratings.json.damaged`, so the next
-/// rating does not overwrite it.
 pub fn load(path: &Path) -> Data {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return Data::default();
-    };
-    match serde_json::from_str(&text) {
-        Ok(d) => d,
-        Err(e) => {
-            let aside = path.with_extension("json.damaged");
-            tracing::warn!(error = %e, kept = %aside.display(), "ratings.json is damaged");
-            let _ = std::fs::rename(path, aside);
-            Data::default()
-        }
-    }
+    crate::secrets::load_json(path)
 }
 
 pub fn save(path: Option<&PathBuf>, data: &Data) -> Result<(), String> {

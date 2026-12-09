@@ -399,7 +399,6 @@ impl Conn {
                 self.server_ui_build.set(w.ui_build);
                 self.protocol_ok.set(w.protocol == PROTOCOL_VERSION);
                 self.status.set(Status::Connected);
-                // The server only sends ratings on connect when it has some.
                 self.ratings.set(String::new());
                 // A new connection starts without meters.
                 self.meters_on.set_value(false);

@@ -13,7 +13,7 @@ use tonearm_proto::ratings::{RemoveRequest, TrashDone, TrashRequest};
 use super::covers_api::{json_body_for, no_store};
 use super::server::AppState;
 
-const WHAT: &str = "ratings";
+const WHAT: &str = "trash changes";
 
 async fn json_body<T: serde::de::DeserializeOwned>(
     app: &AppState,
@@ -78,7 +78,6 @@ async fn remove(
         Ok(b) => b,
         Err(r) => return r,
     };
-    // Not dropped with the request: a half-done move must finish or be undone.
     let trash = app.trash.clone();
     let done = tokio::spawn(async move { trash.remove(body.album, body.unmonitor).await }).await;
     answer(done.unwrap_or_else(|_| Err("The removal stopped".into())))

@@ -739,7 +739,6 @@ button.more{display:block;width:100%;min-height:44px;padding:0;border:0;border-b
 .ib.dislike[aria-pressed=true],.tg.dislike[aria-pressed=true]{color:var(--err)}
 .ib.like,.ib.dislike,.tg.like,.tg.dislike{flex:none}
 .tg.like:not([aria-pressed=true]),.tg.dislike:not([aria-pressed=true]){color:var(--dim)}
-/* Dimmed when shuffle leaves a track out: disliked itself, or its album is and it is not liked. */
 .tracks li:has(.dislike[aria-pressed=true])>.row *,#main:has(.hbtns .dislike[aria-pressed=true]) .tracks li:not(:has(.like[aria-pressed=true]))>.row *{color:var(--dim)}
 .hbtns+.hbtns{margin-top:8px}
 .hbtns .ib.like[aria-pressed=true]{color:var(--accent)}

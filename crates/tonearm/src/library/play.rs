@@ -49,15 +49,21 @@ fn add_line(uri: &str, pos: Option<&str>) -> Result<String, String> {
     })
 }
 
+/// One step of a xorshift generator.
+pub fn xorshift(mut x: u64) -> u64 {
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    x
+}
+
 /// A small, seeded shuffle (Fisher-Yates with xorshift): no extra dependency, and testable.
 pub fn shuffle<T>(v: &mut [T], mut seed: u64) {
     if seed == 0 {
         seed = 0x9E37_79B9_7F4A_7C15;
     }
     for i in (1..v.len()).rev() {
-        seed ^= seed << 13;
-        seed ^= seed >> 7;
-        seed ^= seed << 17;
+        seed = xorshift(seed);
         let j = (seed % (i as u64 + 1)) as usize;
         v.swap(i, j);
     }
