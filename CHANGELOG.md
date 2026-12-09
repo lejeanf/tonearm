@@ -16,6 +16,10 @@ means nothing has been released yet.
 - **Settings > Activity log** shows what your server really did, renames included, instead of
   sample entries.
 - **File names**: each left-alone folder has **Fix tags**, which opens that album.
+- **Edit tags** on an album page: change the album, album artist, year, genre and each track's
+  number, title and artist, check the changes, and write them, with **Undo** in Changes.
+- **Tags & names** spots titles such as `01 - Artist - Title` and offers to take them apart.
+- **Tags & names** counts read "1 track" and "1 file", not "1 tracks".
 
 ### Changed
 - **Each tab loads its own code.** Radios, Music and Settings are fetched separately: the app

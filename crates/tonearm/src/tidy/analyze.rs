@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use tonearm_proto::library::fold;
 use tonearm_proto::tidy::{Issue, Spelling, SpellingGroup};
 
+use super::suggest::parse_file_name;
 use crate::library::model::{DbSong, album_dir, fnv, song_dir};
 
 /// One album as it lies on disk: one folder (disc folders joined) and one album tag.
@@ -65,6 +66,33 @@ pub fn is_placeholder(v: &str) -> bool {
             .map(|r| r.trim_start_matches([' ', '_', '-']))
             .is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_digit()))
     })
+}
+
+/// The number, artist and title that a title such as `01 - ADEM - Warning Call` repeats.
+pub fn embedded(title: &str) -> Option<(u16, String, String)> {
+    let (_, number, rest) = parse_file_name(title);
+    let (artist, title) = rest.split_once(" - ")?;
+    let (artist, title) = (artist.trim(), title.trim());
+    let number = number?;
+    (!artist.is_empty() && !title.is_empty()).then(|| (number, artist.to_owned(), title.to_owned()))
+}
+
+/// `name` as the song's tags or its folders spell it, if they know it.
+pub fn known_artist<'a>(song: &'a DbSong, dir: &'a str, name: &str) -> Option<&'a str> {
+    let key = spelling_key(name);
+    let mut folders = dir.rsplit('/');
+    let folder = folders.next().unwrap_or_default();
+    let above = folders.next().unwrap_or_default();
+    let in_folder = folder.split_once(" - ").map_or("", |(a, _)| a);
+    [
+        song.album_artist.as_str(),
+        song.artist.as_str(),
+        above,
+        in_folder,
+    ]
+    .into_iter()
+    .map(str::trim)
+    .find(|a| !is_placeholder(a) && !key.is_empty() && spelling_key(a) == key)
 }
 
 fn common<'a>(values: impl Iterator<Item = &'a str>) -> (String, usize) {
@@ -149,6 +177,11 @@ fn issues_of(g: &Group, misspelled: &BTreeSet<&str>) -> BTreeSet<Issue> {
                 .iter()
                 .any(|v| is_placeholder(v)),
             Issue::Placeholder,
+        );
+        miss(
+            embedded(&s.title)
+                .is_some_and(|(_, artist, _)| known_artist(s, &g.dir, &artist).is_some()),
+            Issue::TitlePattern,
         );
         miss(
             misspelled.contains(s.artist.trim()) || misspelled.contains(s.album_artist.trim()),

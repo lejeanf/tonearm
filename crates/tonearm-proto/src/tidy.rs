@@ -18,6 +18,8 @@ pub enum Issue {
     MixedYear,
     Placeholder,
     Spelling,
+    /// "01 - Artist - Title" as a title.
+    TitlePattern,
 }
 
 impl Issue {
@@ -36,6 +38,7 @@ impl Issue {
             Self::MixedYear => "Mixed year",
             Self::Placeholder => "Placeholder name",
             Self::Spelling => "Artist spelled several ways",
+            Self::TitlePattern => "Number and artist in titles",
         }
     }
 }
@@ -132,6 +135,39 @@ pub struct Change {
     pub field: String,
     pub old: String,
     pub new: String,
+}
+
+/// One file's tags, as the editor of an album page shows them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TagRow {
+    pub file: String,
+    pub title: String,
+    pub artist: String,
+    pub album_artist: String,
+    pub album: String,
+    pub genre: String,
+    pub track: u16,
+    pub disc: u16,
+    pub year: Option<u16>,
+}
+
+/// `POST /api/tidy/tags`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TagsOf {
+    pub files: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tags {
+    pub writable: bool,
+    pub why: String,
+    pub rows: Vec<TagRow>,
+}
+
+/// `POST /api/tidy/edit`: each change names the value it replaces.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EditTags {
+    pub changes: Vec<Change>,
 }
 
 /// What tells one pressing from another.

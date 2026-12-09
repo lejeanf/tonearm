@@ -357,7 +357,7 @@ fn state(batches: &[BatchInfo]) -> &'static str {
     }
 }
 
-fn plural(n: u32, one: &str) -> String {
+pub(super) fn plural(n: u32, one: &str) -> String {
     format!("{} {one}{}", grouped(n), if n == 1 { "" } else { "s" })
 }
 
