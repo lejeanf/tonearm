@@ -1196,7 +1196,8 @@ node scripts/wasm-sizes.mjs
 ```
 
 It prints what each tab downloads before its first frame and the size of every module;
-`npm --prefix e2e run budgets` enforces the limit.
+`npm --prefix e2e run budgets` enforces the limit. CI's interface job puts the same report in
+its run summary.
 
 ## Security model
 
