@@ -144,6 +144,7 @@ test.describe("budgets (CI profile)", () => {
     const taps: number[] = [];
     for (let i = 0; i < P.runs; i++) {
       await repeatVisit(browser, async (page) => {
+        await page.waitForFunction(() => performance.getEntriesByName("ta:tabs").length > 0);
         taps.push(
           await page.evaluate(
             () =>
@@ -151,11 +152,11 @@ test.describe("budgets (CI profile)", () => {
                 const t0 = performance.now();
                 const title = document.querySelector("#page-title")!;
                 new MutationObserver((_, mo) => {
-                  if (title.textContent === "Music") {
+                  if (title.textContent === "Music" && document.querySelector('nav[aria-label="Music sections"]')) {
                     mo.disconnect();
                     requestAnimationFrame(() => resolve(performance.now() - t0));
                   }
-                }).observe(title, { childList: true, characterData: true, subtree: true });
+                }).observe(document.body, { childList: true, characterData: true, subtree: true });
                 (document.querySelector('a[href="#/music"]') as HTMLElement).click();
               }),
           ),
@@ -166,28 +167,44 @@ test.describe("budgets (CI profile)", () => {
     expect(median(taps)).toBeLessThan(limit(budgets.tapToViewMs));
   });
 
-  test("first-load WASM, brotli-compressed, within budget", async () => {
+  test("first-load WASM of each tab, brotli-compressed, within budget", async ({ browser }) => {
     test.skip(!budgets.wasmBrotliBytes, "wasmBrotliBytes not set in budgets.json");
-    const html = await (await fetch(target.url + "/")).text();
-    const wasm = html.match(/href="(\/[^"]+\.wasm)"/)?.[1];
-    expect(wasm, "wasm preload link in index.html").toBeTruthy();
-    const size = await new Promise<number>((resolve, reject) => {
-      request(target.url + wasm, { headers: { "accept-encoding": "br" } }, (res) => {
-        const chunks: Buffer[] = [];
-        res.on("data", (c) => chunks.push(c));
-        res.on("end", () => {
-          const body = Buffer.concat(chunks);
-          // The budget is about the brotli size.
-          expect(res.headers["content-encoding"]).toBe("br");
-          brotliDecompressSync(body);
-          resolve(body.length);
-        });
-      })
-        .on("error", reject)
-        .end();
-    });
-    console.log("wasm brotli bytes:", size);
-    expect(size).toBeLessThanOrEqual(budgets.wasmBrotliBytes);
+    const compressed = (path: string) =>
+      new Promise<number>((resolve, reject) => {
+        request(target.url + path, { headers: { "accept-encoding": "br" } }, (res) => {
+          const chunks: Buffer[] = [];
+          res.on("data", (c) => chunks.push(c));
+          res.on("end", () => {
+            const body = Buffer.concat(chunks);
+            // The budget is about the brotli size.
+            expect(res.headers["content-encoding"]).toBe("br");
+            brotliDecompressSync(body);
+            resolve(body.length);
+          });
+        })
+          .on("error", reject)
+          .end();
+      });
+    for (const tab of ["radios", "music/artists", "settings", "player"]) {
+      const context = await browser.newContext({ serviceWorkers: "block" });
+      const page = await context.newPage();
+      await page.goto(`${target.url}/#/${tab}`);
+      await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
+      const modules = await page.evaluate(() => {
+        const painted = performance.getEntriesByName("ta:interactive")[0].startTime;
+        const names = performance
+          .getEntriesByType("resource")
+          .filter((e) => e.startTime < painted && e.name.endsWith(".wasm"))
+          .map((e) => new URL(e.name).pathname);
+        return [...new Set(names)];
+      });
+      await context.close();
+      let size = 0;
+      for (const m of modules) size += await compressed(m);
+      console.log(`first load, ${tab}: ${size} bytes in ${modules.length} modules`);
+      expect(modules.length, tab).toBeGreaterThan(1);
+      expect(size, tab).toBeLessThanOrEqual(budgets.wasmBrotliBytes);
+    }
   });
 });
 
@@ -257,47 +274,78 @@ test.describe("shell", () => {
   });
 });
 
-test.describe("on-demand screens", () => {
+test.describe("chunks", () => {
   // Without the service worker, which would fetch every chunk ahead.
   test.use({ serviceWorkers: "block" });
 
-  const chunks = (page: Page) =>
-    page.evaluate(() =>
-      performance
+  const chunks = (page: Page, before?: string) =>
+    page.evaluate((mark) => {
+      const limit = mark ? performance.getEntriesByName(mark)[0].startTime : Infinity;
+      return performance
         .getEntriesByType("resource")
+        .filter((e) => e.startTime < limit)
         .map((e) => e.name.split("/").pop()!)
         .filter((n) => n.endsWith(".wasm") && !n.startsWith("tonearm-ui-"))
-        .map((n) => n.replace(/-[0-9a-f]{16}\.wasm$/, "")),
-    );
+        .map((n) => n.replace(/-[0-9a-f]{16}\.wasm$/, ""))
+        .filter((n) => !n.startsWith("chunk-"))
+        .sort();
+    }, before);
+  const marked = (page: Page, mark: string) =>
+    page.waitForFunction((m) => performance.getEntriesByName(m).length > 0, mark);
 
-  test("the first load fetches no chunk; each screen loads its own, without errors", async ({ page }) => {
+  test("the opening tab first, then the tabs, then the tools; the rest on first use", async ({ page }) => {
     test.skip(!target.hasServer, "static mode has no /ws, which logs a connection error");
     const problems: string[] = [];
     page.on("console", (m) => m.type() === "error" && problems.push(m.text()));
     page.on("pageerror", (e) => problems.push(e.message));
     await page.goto(target.url + "/#/music/artists");
-    await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
-    expect(await chunks(page)).toEqual([]);
-    for (const tab of ["Radios", "Settings", "Music"]) {
-      await page.locator("nav.tabs a", { hasText: tab }).click();
-      await expect(page.locator("#page-title")).toHaveText(tab);
-    }
-    expect(await chunks(page), "the tabs need no chunk").toEqual([]);
-    const screens: [string, string][] = [
-      ["music/covers", "covers"],
-      ["music/tags", "tidy"],
-      ["music/duplicates", "duplicates"],
-      ["music/requests", "requests"],
-      ["settings/updates", "settings"],
+    await marked(page, "ta:prefetched");
+    expect(await chunks(page, "ta:interactive")).toEqual(["music"]);
+    expect(await chunks(page, "ta:tabs")).toEqual(["music", "player", "radios", "settings"]);
+    const prefetched = ["covers", "duplicates", "music", "player", "radios", "requests", "settings", "tidy"];
+    expect(await chunks(page)).toEqual(prefetched);
+    for (const [hash, chunk] of [
+      ["settings/updates", "sections"],
       ["settings/automations", "automations"],
-    ];
-    for (const [hash, chunk] of screens) {
+      ["music/rated", "rated"],
+    ]) {
       await page.evaluate((h) => (location.hash = "#/" + h), hash);
       await expect.poll(() => chunks(page), { message: hash }).toContain(chunk);
+    }
+    for (const hash of ["radios", "settings", "music/covers", "music/tags", "music/duplicates", "music/requests"]) {
+      await page.evaluate((h) => (location.hash = "#/" + h), hash);
       await expect(page.locator("#main")).not.toContainText("Loading…");
       await expect(page.locator("#main")).not.toContainText("could not be loaded");
     }
     expect(problems).toEqual([]);
+  });
+
+  test("a tab tapped before its chunk has arrived appears when it does", async ({ page }) => {
+    let release = () => {};
+    const held = new Promise<void>((r) => (release = r));
+    await page.route(/\/music-[0-9a-f]{16}\.wasm$/, async (route) => {
+      await held;
+      await route.continue();
+    });
+    await page.goto(target.url + "/#/radios");
+    await page.locator("nav.tabs a", { hasText: "Music" }).click();
+    await expect(page.locator("#page-title")).toHaveText("Music");
+    await expect(page.locator("#main")).toContainText("Loading…");
+    release();
+    await expect(page.getByRole("navigation", { name: "Music sections" })).toBeVisible();
+  });
+
+  test("a chunk that failed is fetched again the next time its page opens", async ({ page }) => {
+    let fail = true;
+    await page.route(/\/tidy-[0-9a-f]{16}\.wasm$/, (route) => (fail ? route.abort() : route.continue()));
+    await page.goto(target.url + "/#/music/tags");
+    await expect(page.locator("#main")).toContainText("This page could not be loaded.");
+    fail = false;
+    await page.evaluate(() => (location.hash = "#/radios"));
+    await expect(page.locator("#page-title")).toHaveText("Radios");
+    await page.evaluate(() => (location.hash = "#/music/tags"));
+    await expect(page.locator("#main")).not.toContainText("could not be loaded");
+    await expect(page.locator("#main")).not.toContainText("Loading…");
   });
 
   test("a chunk that cannot be fetched offers a reload, and the app goes on", async ({ page }) => {
@@ -1031,6 +1079,7 @@ test.describe("library (fake MPD, scale library)", () => {
       await repeatVisit(browser, async (page) => {
         await libraryIn(page);
         ready.push(await page.evaluate(() => performance.getEntriesByName("ta:library")[0].startTime));
+        await page.waitForFunction(() => performance.getEntriesByName("ta:tabs").length > 0);
         taps.push(
           await page.evaluate(
             () =>
