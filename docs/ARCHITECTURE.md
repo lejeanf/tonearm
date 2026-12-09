@@ -40,10 +40,9 @@ reference.
  mpd  (distribution package + hardening drop-in): reads the music share, plays through ALSA
 ```
 
-Most screens work against the server. The Library, Cover sources, Activity log and Security
-pages under Settings > Advanced still carry the orange **Preview** pill: all or part of them
-is sample data (the Activity log page entirely); `shows_sample` in
-`crates/tonearm-ui/src/app.rs` is the list. Planned work is in [ROADMAP.md](ROADMAP.md).
+Most screens work against the server. The Library, Cover sources and Security pages under
+Settings > Advanced still carry the orange **Preview** pill: all or part of them is sample
+data; `shows_sample` in `crates/tonearm-ui/src/app.rs` is the list. Planned work is in [ROADMAP.md](ROADMAP.md).
 
 ## Code map
 
@@ -588,6 +587,13 @@ One change runs at a time (`tidy/work.rs`), in batches (10 albums of tag fixes, 
 files of renames). It is refused when the music root cannot be written ("read-only on this
 server"), which leaves every preview working.
 
+- **The job** answers the request at once and runs on the server. `GET /api/tidy/work` carries
+  its state (phase, counts, current album, then the summary and up to 500 failures), which the
+  page polls while it runs; the state is in memory. `POST /api/tidy/stop` halts a rename or an
+  undo (a rename between albums, an undo between batches). A rename logs its start, its end and
+  up to 20 failures in the Activity log.
+- **Runs**: the batches of a rename of several albums share a `run` id. Changes shows them as
+  one row, and `POST /api/tidy/run/{id}/undo` undoes those still standing, newest first.
 - **Undo log** (`tidy/journal.rs`): `<state>/tidy-journal/<id>.json`, written before the first
   file of a batch is touched, with the old tag values or old paths and MPD's stickers. A batch
   can be undone unless a later one still standing touched the same files. An undo that fails
@@ -629,8 +635,10 @@ may rewrite tags on files it manages. Lidarr has one format for all artists: it 
 track artist for compilations, and writes "Unknown" for a missing year.
 
 With Lidarr set up, renaming is refused until its naming matches. An artist folder Lidarr
-manages is renamed in one piece, or not at all when part of it is blocked; Tonearm then gives
-Lidarr the artist's new path (without moving files) and asks it to rescan.
+manages whose name changes is renamed in one piece: while part of it is blocked, one album is
+refused and a rename of all leaves the folder alone (`WorkStatus.held`, logged) and renames the
+rest. A folder that keeps its name, such as one a stray compilation leaves, is not held. Tonearm
+then gives Lidarr the artist's new path (without moving files) and asks it to rescan.
 
 ## Duplicates
 
