@@ -5,7 +5,6 @@
 mod support;
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -268,17 +267,14 @@ async fn room_answer(
 struct Rig {
     mpd: FakeMpd,
     _server: Server,
-    dir: PathBuf,
     web: Harness,
     clock: Arc<FixedClock>,
+    dir: TempDir,
 }
 
 impl Rig {
     async fn start(room_url: Option<String>) -> Result<Self, Box<dyn std::error::Error>> {
-        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("tonearm-auto-{}-{n}", std::process::id()));
-        std::fs::create_dir_all(&dir)?;
+        let dir = TempDir::new("auto")?;
         let socket = dir.join("mpd.sock");
         let lib = demo_library();
         let songs: Vec<&str> = lib.iter().take(3).map(|s| s.uri.as_str()).collect();
@@ -288,7 +284,7 @@ impl Rig {
         let client = Client::new(Endpoint::Unix(socket), None);
         let player = engine::spawn(EngineConfig {
             client: client.clone(),
-            state_dir: Some(dir.clone()),
+            state_dir: Some(dir.to_path_buf()),
         });
         let playlists = tonearm::playlists::spawn(tonearm::playlists::PlaylistsConfig {
             client,
@@ -304,7 +300,7 @@ impl Rig {
         }
         let clock = FixedClock::at(at(7, 45));
         let (secrets, _) = Secrets::load(&dir, None)?;
-        let (c, d) = (clock.clone(), dir.clone());
+        let (c, d) = (clock.clone(), dir.to_path_buf());
         let settings = Settings::in_memory(Values::from([(
             ROOM_CUEMIX_URL.to_owned(),
             room_url.unwrap_or_default(),
@@ -326,16 +322,10 @@ impl Rig {
         Ok(Self {
             mpd,
             _server: server,
-            dir,
             web,
             clock,
+            dir,
         })
-    }
-}
-
-impl Drop for Rig {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 

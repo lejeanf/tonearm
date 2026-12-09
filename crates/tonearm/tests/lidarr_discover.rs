@@ -8,7 +8,6 @@
 mod support;
 
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -142,18 +141,10 @@ struct Rig {
     settings: Arc<Settings>,
     lidarr: Log,
     other: Log,
-    dir: std::path::PathBuf,
     _mpd: FakeMpd,
     _server: Server,
+    dir: TempDir,
 }
-
-impl Drop for Rig {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
-
-static RIGS: AtomicU32 = AtomicU32::new(0);
 
 async fn rig(
     lidarr_artists: Vec<Value>,
@@ -162,12 +153,7 @@ async fn rig(
     similar: Value,
     links: Vec<(&'static str, Value)>,
 ) -> Result<Rig, Box<dyn std::error::Error>> {
-    let dir = std::env::temp_dir().join(format!(
-        "tonearm-discover-{}-{}",
-        std::process::id(),
-        RIGS.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = TempDir::new("discover")?;
     let state = dir.join("state");
     std::fs::create_dir_all(&state)?;
     let lidarr = Log::default();
@@ -243,9 +229,9 @@ async fn rig(
         settings,
         lidarr,
         other,
-        dir,
         _mpd: mpd,
         _server: server,
+        dir,
     };
     assert_eq!(r.post("/api/lidarr/key", json!({"key": KEY})).await?.0, 204);
     Ok(r)
