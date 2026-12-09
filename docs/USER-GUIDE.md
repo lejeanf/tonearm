@@ -583,8 +583,10 @@ all or part. A few worth knowing:
   shown again.
 
 - **Activity log**: compact rows (time, a coloured dot with the source, the message) under day
-  headings, newest first, with a filter by source. Warnings and errors are coloured.
-  **Security** is still a **preview**.
+  headings, newest first, with a filter by source. Warnings and errors are coloured. It lists
+  player errors, automation runs, cover searches and writes, what was done about requests, and
+  renames.
+- **Security** is still a **preview**.
 
 ![Updates](images/settings-updates.png)
 

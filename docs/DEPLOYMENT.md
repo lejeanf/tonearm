@@ -302,7 +302,7 @@ and `tonearm X.Y.Z running`.
 | `Address already in use` after changing the port | Another process holds it: `ss -ltnp` in the container. |
 | `/api/health` does not answer within 30 s | `journalctl -u tonearm -n 50`. A config error is printed at the start. Typos in `config.toml` keys are warnings, bad values are errors. |
 | The SHA-256 or signature check fails (`--version`) | Do not install it. Re-download; if it repeats, report it ([SECURITY.md](../SECURITY.md)). |
-| A warning that `minisign.pub` is the placeholder or that minisign is missing | Only the SHA-256 sum was checked, and it comes from the same place as the binary. Acceptable for a test with a binary you built yourself; install `minisign` (and wait for the real key) before relying on a download. |
+| A warning that `minisign.pub` is the placeholder or that minisign is missing | Only the SHA-256 sum was checked, and it comes from the same place as the binary. Acceptable for a test with a binary you built yourself; install `minisign` before relying on a download. |
 
 ## 11. Upgrade the binary
 

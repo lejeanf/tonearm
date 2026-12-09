@@ -59,6 +59,7 @@ except for links you follow.
 
 | When | Goes to | What is sent | Default and how to stop it |
 |---|---|---|---|
+| Running the installer | GitHub; your distribution's package mirrors | A request for the release files and packages | Only when you run it |
 | Checking for a new release | GitHub | A request for the list of releases; installing one downloads it | On, daily. **Settings > Advanced > Updates** |
 | Searching for album covers (when you ask, and a weekly retry of the Wanted list) | MusicBrainz, Cover Art Archive (Internet Archive) | Artist and album names, MusicBrainz ids | Only on request. `cover_sources = false` under `[library]` |
 | The same, with a key you added | fanart.tv, Discogs, Last.fm | Artist and album names or ids, your key | Off until you add a key |
