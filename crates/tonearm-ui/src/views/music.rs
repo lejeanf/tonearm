@@ -365,66 +365,117 @@ fn album_row(c: &Catalog, al: &IndexAlbum) -> impl IntoView + use<> {
     }
 }
 
+/// Rows drawn beyond each edge of the screen at rest.
+const BUFFER: usize = 8;
+/// A fling also draws, ahead of it, the rows it covers in this many frames.
+const AHEAD_FRAMES: f64 = 10.0;
+const MAX_AHEAD: usize = 80;
+/// Pictures preloaded for each rail letter ahead of the finger.
+const PER_LETTER: usize = 8;
+
+fn shell() -> Option<HtmlElement> {
+    document()
+        .query_selector(".shell")
+        .ok()
+        .flatten()
+        .and_then(|e| e.dyn_into().ok())
+}
+
+fn thumb_of(c: &Catalog, row: usize) -> Option<String> {
+    c.idx.artists.get(row).map(|a| c.artist_pic(a, THUMB_SMALL))
+}
+
+/// What the artist page opens with: its album covers.
+fn warm_artist(c: &Catalog, id: u32) {
+    crate::preload::predict(
+        c.albums_of(id)
+            .iter()
+            .rev()
+            .take(8)
+            .map(|al| cover_url(al, THUMB_LARGE)),
+    );
+}
+
 #[component]
 fn Artists() -> impl IntoView {
     let conn = expect_context::<Conn>();
     let lib = lib();
-    let shown = RwSignal::new(FIRST_ROWS);
-    set_timeout(move || shown.set(usize::MAX), Duration::from_millis(80));
+    let win = RwSignal::new((0usize, FIRST_ROWS));
+    let pitch = RwSignal::new(56.0_f64);
     let bubble = RwSignal::new(None::<char>);
-    // The rail letters of the first and last rows on screen.
     let range = RwSignal::new(None::<(usize, usize)>);
-    let queued = StoredValue::new(false);
     let rail = NodeRef::<leptos::html::Div>::new();
-    // Returns whether a row was found; a miss (rows not laid out yet) keeps the last range.
-    let measure = move || -> bool {
-        let Some(el) = rail.get_untracked() else {
-            return false;
+    let list = NodeRef::<leptos::html::Div>::new();
+    let queued = StoredValue::new(false);
+    let last = StoredValue::new((0.0_f64, 0.0_f64));
+    let at = StoredValue::new(None::<usize>);
+    let target = StoredValue::new(None::<usize>);
+    let warmed = StoredValue::new(None::<u32>);
+
+    let update = move || {
+        let (Some(shell), Some(el)) = (shell(), list.get_untracked()) else {
+            return;
         };
-        let r = el.get_bounding_client_rect();
-        let x = (r.left() - 40.0) as f32;
-        let letter = |y: f64| {
-            document()
-                .element_from_point(x, y as f32)
-                .and_then(|e| e.closest("a[id^='ar-']").ok().flatten())
-                .and_then(|e| e.id().strip_prefix("ar-")?.parse::<u32>().ok())
-                .and_then(|id| lib.catalog.with_untracked(|c| c.as_ref()?.letter_of(id)))
+        let Some(c) = lib.catalog.get_untracked() else {
+            return;
         };
-        let bottom = window()
-            .inner_height()
+        let n = c.idx.artists.len();
+        if let Some(row) = el
+            .query_selector("li")
             .ok()
-            .and_then(|h| h.as_f64())
-            .unwrap_or(r.bottom());
-        let first = (0..8).find_map(|i| letter(r.top() + 4.0 + f64::from(i) * 40.0));
-        let last = (0..8).find_map(|i| letter(bottom - 8.0 - f64::from(i) * 40.0));
-        let now = match (first, last) {
-            (Some(a), Some(b)) => (a.min(b), a.max(b)),
-            (a, b) => match a.or(b) {
-                Some(l) => (l, l),
-                None => return false,
-            },
-        };
-        if range.get_untracked() != Some(now) {
-            range.set(Some(now));
+            .flatten()
+            .and_then(|li| li.dyn_into::<HtmlElement>().ok())
+        {
+            let h = f64::from(row.offset_height());
+            if h > 0.0 && (h - pitch.get_untracked()).abs() > 0.5 {
+                pitch.set(h);
+            }
         }
-        true
+        let p = pitch.get_untracked();
+        let y = shell.get_bounding_client_rect().top() - el.get_bounding_client_rect().top();
+        let now = window().performance().map_or(0.0, |t| t.now());
+        let (ly, lt) = last.get_value();
+        last.set_value((y, now));
+        let v = if now > lt && now - lt < 200.0 {
+            (y - ly) / (now - lt)
+        } else {
+            0.0
+        };
+        let ahead = ((v.abs() * 16.7 * AHEAD_FRAMES / p) as usize).min(MAX_AHEAD);
+        let first = (y.max(0.0) / p) as usize;
+        let seen = (f64::from(shell.client_height()) / p).ceil() as usize + 1;
+        let start = first.saturating_sub(BUFFER + if v < 0.0 { ahead } else { 0 });
+        let end = (first + seen + BUFFER + if v > 0.0 { ahead } else { 0 }).min(n);
+        if win.get_untracked() != (start, end) {
+            win.set((start, end));
+        }
+        let shown = (
+            c.letter_at(first.min(n.saturating_sub(1))),
+            c.letter_at((first + seen.saturating_sub(2)).min(n.saturating_sub(1))),
+        );
+        if let (Some(a), Some(b)) = shown
+            && range.get_untracked() != Some((a, b))
+        {
+            range.set(Some((a, b)));
+        }
+        if ahead > 0 {
+            let rows: Vec<usize> = if v > 0.0 {
+                (end..(end + ahead).min(n)).collect()
+            } else {
+                (start.saturating_sub(ahead)..start).rev().collect()
+            };
+            crate::preload::predict(rows.into_iter().filter_map(|r| thumb_of(&c, r)));
+        }
     };
-    // The list scrolls inside `.shell`; scroll does not bubble, so listen in the capture phase.
     let scrolled = Closure::<dyn FnMut()>::new(move || {
         if queued.get_value() {
             return;
         }
         queued.set_value(true);
-        // Once per frame, and after that frame's paint, so a tab switch never waits on it.
         request_animation_frame(move || {
-            set_timeout(
-                move || {
-                    if queued.try_update_value(|q| *q = false).is_some() {
-                        let _ = measure();
-                    }
-                },
-                Duration::ZERO,
-            );
+            if queued.try_update_value(|q| *q = false).is_some() {
+                update();
+            }
         });
     });
     let _ = document().add_event_listener_with_callback_and_bool(
@@ -442,23 +493,33 @@ fn Artists() -> impl IntoView {
             );
         }
     });
-    // Measure once the rows are drawn, after the tab has shown (not on the tap-to-view path).
-    fn settle(measure: impl Fn() -> bool + Copy + 'static, alive: StoredValue<bool>, tries: u8) {
-        request_animation_frame(move || {
-            if alive.try_get_value().is_some() && !measure() && tries > 1 {
-                settle(measure, alive, tries - 1);
-            }
-        });
-    }
     Effect::new(move |_| {
-        shown.track();
-        if rail.get().is_some() && lib.catalog.with(Option::is_some) {
-            set_timeout(
-                move || settle(measure, queued, 30),
-                Duration::from_millis(150),
-            );
+        if list.get().is_some() && lib.catalog.with(Option::is_some) {
+            request_animation_frame(move || {
+                if queued.try_get_value().is_some() {
+                    update();
+                }
+            });
         }
     });
+
+    let light = move |idx: Option<usize>| {
+        let before = at.get_value();
+        if before == idx {
+            return;
+        }
+        at.set_value(idx);
+        let Some(el) = rail.get_untracked() else {
+            return;
+        };
+        let letters = el.children();
+        if let Some(b) = before.and_then(|i| letters.item(i as u32)) {
+            let _ = b.class_list().remove_1("at");
+        }
+        if let Some(a) = idx.and_then(|i| letters.item(i as u32)) {
+            let _ = a.class_list().add_1("at");
+        }
+    };
     let jump = move |e: &PointerEvent| {
         let Some(el) = e
             .current_target()
@@ -469,20 +530,65 @@ fn Artists() -> impl IntoView {
         let r = el.get_bounding_client_rect();
         let f = ((f64::from(e.client_y()) - r.top()) / r.height()).clamp(0.0, 0.999);
         let idx = (f * RAIL.len() as f64) as usize;
-        bubble.set(Some(RAIL[idx]));
-        shown.set(usize::MAX);
-        let catalog = lib.catalog;
-        let scroll = move || {
-            catalog
-                .with_untracked(|c| c.as_ref().and_then(|c| c.first_from(idx)))
-                .and_then(|id| document().get_element_by_id(&format!("ar-{id}")))
-                .map(|row| row.scroll_into_view())
-                .is_some()
-        };
-        if !scroll() {
+        let before = at.get_value();
+        light(Some(idx));
+        if bubble.get_untracked() != Some(RAIL[idx]) {
+            bubble.set(Some(RAIL[idx]));
+        }
+        if before == Some(idx) {
+            return;
+        }
+        if let Some(c) = lib.catalog.get_untracked() {
+            let down = before.is_none_or(|b| idx >= b);
+            let next: Vec<usize> = if down {
+                (idx + 1..RAIL.len()).take(2).collect()
+            } else {
+                (0..idx).rev().take(2).collect()
+            };
+            crate::preload::predict(
+                std::iter::once(idx)
+                    .chain(next)
+                    .filter_map(|l| c.row_from(l))
+                    .flat_map(|row| row..row + PER_LETTER)
+                    .filter_map(|row| thumb_of(&c, row)),
+            );
+        }
+        let scheduled = target.get_value().is_some();
+        target.set_value(Some(idx));
+        if !scheduled {
             request_animation_frame(move || {
-                scroll();
+                let Some(idx) = target.try_update_value(Option::take).flatten() else {
+                    return;
+                };
+                let row = lib
+                    .catalog
+                    .with_untracked(|c| c.as_ref().and_then(|c| c.row_from(idx)));
+                if let (Some(row), Some(shell), Some(el)) = (row, shell(), list.get_untracked()) {
+                    let top = el.get_bounding_client_rect().top()
+                        - shell.get_bounding_client_rect().top()
+                        + f64::from(shell.scroll_top());
+                    shell.set_scroll_top((top + row as f64 * pitch.get_untracked()) as i32);
+                }
             });
+        }
+    };
+    let release = move || {
+        light(None);
+        bubble.set(None);
+    };
+    let warm = move |e: &PointerEvent| {
+        let id = e
+            .target()
+            .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+            .and_then(|t| t.closest("a[id^='ar-']").ok().flatten())
+            .and_then(|a| a.id().strip_prefix("ar-")?.parse::<u32>().ok());
+        if let Some(id) = id
+            && warmed.get_value() != Some(id)
+        {
+            warmed.set_value(Some(id));
+            if let Some(c) = lib.catalog.get_untracked() {
+                warm_artist(&c, id);
+            }
         }
     };
     let missing = move || {
@@ -518,24 +624,34 @@ fn Artists() -> impl IntoView {
                 return waiting(conn).into_any();
             };
             let present = c.letters();
+            let n = c.idx.artists.len();
+            let rows = c.clone();
             view! {
                 <div class="al">
-                    // Several lists, so the browser skips the ones off screen (app.css).
-                    <div class="grow">
-                        {move || {
-                            let n = shown.get().min(c.idx.artists.len());
-                            c.idx
-                                .artists[..n]
-                                .chunks(FIRST_ROWS)
-                                .map(|rows| {
-                                    view! {
-                                        <ul class="list">
-                                            {rows.iter().map(|a| artist_row(&c, a)).collect_view()}
-                                        </ul>
-                                    }
-                                })
-                                .collect_view()
-                        }}
+                    <div
+                        class="grow vl"
+                        node_ref=list
+                        style:height=move || format!("{}px", n as f64 * pitch.get())
+                        on:pointerover=move |e| {
+                            if e.pointer_type() == "mouse" {
+                                warm(&e);
+                            }
+                        }
+                        on:pointerdown=move |e| warm(&e)
+                    >
+                        <ul
+                            class="list"
+                            style:transform=move || format!("translateY({}px)", win.get().0 as f64 * pitch.get())
+                        >
+                            <For
+                                each=move || {
+                                    let (a, b) = win.get();
+                                    a..b.min(n)
+                                }
+                                key=|i| *i
+                                children=move |i| artist_row(&rows, &rows.idx.artists[i])
+                            />
+                        </ul>
                     </div>
                     <div
                         class="rail"
@@ -552,8 +668,8 @@ fn Artists() -> impl IntoView {
                                 jump(&e);
                             }
                         }
-                        on:pointerup=move |_| bubble.set(None)
-                        on:pointercancel=move |_| bubble.set(None)
+                        on:pointerup=move |_| release()
+                        on:pointercancel=move |_| release()
                     >
                         {RAIL
                             .iter()
@@ -565,7 +681,9 @@ fn Artists() -> impl IntoView {
                             })
                             .collect_view()}
                     </div>
-                    {move || bubble.get().map(|c| view! { <div class="bubble" aria-hidden="true">{c.to_string()}</div> })}
+                    <div class="bubble" class:hide=move || bubble.get().is_none() aria-hidden="true">
+                        {move || bubble.get().map(String::from).unwrap_or_default()}
+                    </div>
                 </div>
             }
             .into_any()

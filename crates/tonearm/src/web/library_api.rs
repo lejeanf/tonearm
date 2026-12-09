@@ -173,26 +173,37 @@ pub(super) async fn cover(
     let Some(lib) = app.cfg.library.clone() else {
         return not_found();
     };
-    let bytes = tokio::task::spawn_blocking(move || lib.thumb(album, size, &v))
+    let t0 = std::time::Instant::now();
+    let read = tokio::task::spawn_blocking(move || lib.thumb(album, size, &v))
         .await
         .ok()
         .flatten();
-    let Some(bytes) = bytes else {
-        return not_found();
-    };
-    jpeg(bytes)
+    match read {
+        Some(r) => jpeg(r, t0),
+        None => not_found(),
+    }
 }
 
-fn jpeg(bytes: Vec<u8>) -> Response {
-    (
+/// A thumbnail with a `Server-Timing` entry: how long it took and whether it came from memory.
+fn jpeg((bytes, memory): (std::sync::Arc<[u8]>, bool), t0: std::time::Instant) -> Response {
+    let timing = format!(
+        "thumb;dur={:.2};desc={}",
+        t0.elapsed().as_secs_f64() * 1000.0,
+        if memory { "memory" } else { "disk" }
+    );
+    let mut r = (
         [
             (header::CONTENT_TYPE, "image/jpeg"),
             (header::CACHE_CONTROL, IMMUTABLE),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         ],
-        bytes,
+        bytes.to_vec(),
     )
-        .into_response()
+        .into_response();
+    if let Ok(v) = HeaderValue::from_str(&timing) {
+        r.headers_mut().insert("server-timing", v);
+    }
+    r
 }
 
 pub(super) async fn artist_pictures(State(app): State<AppState>) -> Response {
@@ -214,12 +225,13 @@ pub(super) async fn artist_photo(
     let Some(lib) = app.cfg.library.clone() else {
         return not_found();
     };
-    let bytes = tokio::task::spawn_blocking(move || lib.artist_thumb(id, size, &v))
+    let t0 = std::time::Instant::now();
+    let read = tokio::task::spawn_blocking(move || lib.artist_thumb(id, size, &v))
         .await
         .ok()
         .flatten();
-    match bytes {
-        Some(b) => jpeg(b),
+    match read {
+        Some(r) => jpeg(r, t0),
         None => not_found(),
     }
 }

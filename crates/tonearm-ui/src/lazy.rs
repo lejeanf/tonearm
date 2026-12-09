@@ -355,7 +355,7 @@ fn when_idle(run: fn()) {
     }
 }
 
-fn save_data() -> bool {
+pub(crate) fn save_data() -> bool {
     js_sys::Reflect::get(&window().navigator(), &"connection".into())
         .and_then(|c| js_sys::Reflect::get(&c, &"saveData".into()))
         .is_ok_and(|v| v.is_truthy())
