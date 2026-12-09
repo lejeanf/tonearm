@@ -9,15 +9,15 @@ pub mod sync;
 pub mod tags;
 mod work;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use tonearm_proto::tidy::{
-    AlbumFix, FixCandidate, Issue, IssueCount, Job, Lookup, NamePlan, Overview, SpellingGroup,
-    TidyAlbum, WorkStatus,
+    AlbumFix, Change, FixCandidate, Issue, IssueCount, Job, Lookup, NamePlan, Overview, Rename,
+    RenameAlbum, SpellingGroup, Sure, TidyAlbum, WorkStatus,
 };
 
 use self::analyze::Group;
@@ -27,7 +27,6 @@ use crate::mpd::Client;
 use crate::net::Fetcher;
 
 const LOOKUPS_FILE: &str = "tidy-lookups.json";
-pub const PAGE: usize = 200;
 const SAVE_EVERY: u32 = 10;
 pub struct Config {
     pub mpd: Option<Client>,
@@ -177,7 +176,36 @@ impl Tidy {
             .cloned()
     }
 
+    /// What the confident match of `g` would write, if it still holds and writes anything.
+    fn sure_of(g: &Group, f: &Found) -> Option<(Sure, Vec<Change>)> {
+        (f.state == Lookup::Confident && f.tags == tags_of(g)).then_some(())?;
+        let changes = f.candidates.first()?.changes.clone();
+        if changes.is_empty() {
+            return None;
+        }
+        let mut adds = BTreeSet::new();
+        let mut replaces = BTreeSet::new();
+        let mut all = f.tags.to_string();
+        for c in &changes {
+            all.push_str(&format!("|{}|{}|{}", c.file, c.field, c.new));
+            if !c.field.starts_with("MusicBrainz") {
+                if c.old.is_empty() {
+                    adds.insert(c.field.clone());
+                } else {
+                    replaces.insert(c.field.clone());
+                }
+            }
+        }
+        let sure = Sure {
+            version: fnv(&all),
+            adds: adds.difference(&replaces).cloned().collect(),
+            replaces: replaces.into_iter().collect(),
+        };
+        Some((sure, changes))
+    }
+
     fn album_view(&self, g: &Group) -> TidyAlbum {
+        let found = self.lookup_of(g);
         TidyAlbum {
             id: g.id.clone(),
             artist: g.filing_artist().to_owned(),
@@ -185,7 +213,11 @@ impl Tidy {
             folder: g.dir.clone(),
             tracks: count(g.songs.len()),
             issues: g.issues.iter().copied().collect(),
-            lookup: self.lookup_of(g).map(|f| f.state).unwrap_or_default(),
+            sure: found
+                .as_ref()
+                .and_then(|f| Self::sure_of(g, f))
+                .map(|s| s.0),
+            lookup: found.map(|f| f.state).unwrap_or_default(),
         }
     }
 
@@ -316,7 +348,9 @@ impl Tidy {
         let todo: Vec<usize> = (0..s.groups.len())
             .filter(|i| {
                 let g = &s.groups[*i];
-                !g.issues.is_empty() && self.lookup_of(g).is_none_or(|f| f.state == Lookup::Not)
+                // A spelling alone is settled on the Artists tab, without a release.
+                g.issues.iter().any(|i| *i != Issue::Spelling)
+                    && self.lookup_of(g).is_none_or(|f| f.state == Lookup::Not)
             })
             .collect();
         {
@@ -359,7 +393,7 @@ impl Tidy {
         self.cancel.store(true, Ordering::SeqCst);
     }
 
-    pub async fn names(&self, offset: usize) -> Result<NamePlan, TidyError> {
+    pub async fn names(&self) -> Result<NamePlan, TidyError> {
         let s = self.scan().await?;
         let root = self.cfg.music_root.clone();
         tokio::task::spawn_blocking(move || {
@@ -370,25 +404,52 @@ impl Tidy {
                 blocked: plan.blocked_files(),
                 others: root.map_or(0, |r| other_files(&r, &plan)),
                 folders: count(plan.folders()),
-                items: plan
-                    .renames
-                    .iter()
-                    .skip(offset)
-                    .take(PAGE)
-                    .cloned()
-                    .collect(),
-                blocked_items: plan
-                    .blocked
-                    .iter()
-                    .skip(offset)
-                    .take(PAGE)
-                    .cloned()
-                    .collect(),
+                albums: renamed_albums(&s.groups, &plan),
+                blocked_items: plan.blocked,
             }
         })
         .await
         .map_err(|e| TidyError::Unavailable(e.to_string()))
     }
+
+    pub async fn renames_of(&self, id: &str) -> Result<Vec<Rename>, TidyError> {
+        let s = self.scan().await?;
+        let id = id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let mut files = naming::plan(&s.groups).renames;
+            files.retain(|r| r.album == id);
+            files
+        })
+        .await
+        .map_err(|e| TidyError::Unavailable(e.to_string()))
+    }
+}
+
+/// By artist, then album.
+fn renamed_albums(groups: &[Group], plan: &naming::Plan) -> Vec<RenameAlbum> {
+    let known: HashMap<&str, &Group> = groups.iter().map(|g| (g.id.as_str(), g)).collect();
+    let parent = |p: &str| p.rsplit_once('/').map_or("", |p| p.0).to_owned();
+    let mut albums: BTreeMap<&str, RenameAlbum> = BTreeMap::new();
+    for r in &plan.renames {
+        let Some(g) = known.get(r.album.as_str()) else {
+            continue;
+        };
+        let album = albums.entry(&r.album).or_insert_with(|| RenameAlbum {
+            id: r.album.clone(),
+            artist: g.filing_artist().to_owned(),
+            title: g.album.clone(),
+            from: parent(&r.from),
+            folder: parent(&r.to),
+            files: 0,
+        });
+        album.files += 1;
+        while !album.from.is_empty() && !r.from.starts_with(&format!("{}/", album.from)) {
+            album.from = parent(&album.from);
+        }
+    }
+    let mut albums: Vec<RenameAlbum> = albums.into_values().collect();
+    albums.sort_by_cached_key(|a| (a.artist.to_lowercase(), a.title.to_lowercase()));
+    albums
 }
 
 fn other_files(root: &std::path::Path, plan: &naming::Plan) -> u32 {
@@ -405,4 +466,57 @@ fn other_files(root: &std::path::Path, plan: &naming::Plan) -> u32 {
             .map(|moves| files::companions(root, moves).len())
             .sum(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::analyze::{analyze, tests::song};
+    use super::*;
+
+    #[test]
+    fn a_confident_match_says_what_it_adds_and_replaces() {
+        let g = analyze(vec![song("A/B/1.flac", "One", "B", 1, "A")])
+            .0
+            .remove(0);
+        let change = |field: &str, old: &str| Change {
+            file: "A/B/1.flac".into(),
+            field: field.into(),
+            old: old.into(),
+            new: "new".into(),
+        };
+        let mut found = Found {
+            tags: tags_of(&g),
+            state: Lookup::Confident,
+            candidates: vec![FixCandidate {
+                source: String::new(),
+                label: String::new(),
+                release: None,
+                confident: true,
+                changes: vec![
+                    change("Genre", ""),
+                    change("Year", "1998"),
+                    change("MusicBrainz album id", ""),
+                ],
+            }],
+            note: None,
+        };
+        let (sure, changes) = Tidy::sure_of(&g, &found).expect("sure");
+        assert_eq!(
+            (sure.adds, sure.replaces),
+            (vec!["Genre".to_owned()], vec!["Year".to_owned()])
+        );
+        assert_eq!(changes.len(), 3);
+
+        found.candidates[0].changes[0].new = "other".into();
+        let again = Tidy::sure_of(&g, &found).expect("sure").0;
+        assert_ne!(
+            again.version, sure.version,
+            "another answer is another version"
+        );
+
+        found.candidates[0].changes.clear();
+        assert!(Tidy::sure_of(&g, &found).is_none(), "nothing to write");
+        found.state = Lookup::Choose;
+        assert!(Tidy::sure_of(&g, &found).is_none());
+    }
 }

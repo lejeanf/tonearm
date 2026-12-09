@@ -103,22 +103,23 @@ impl Ratings {
         if changed && let Err(e) = store::save(self.path.as_ref(), &inner.data) {
             tracing::warn!(error = %e, "cannot save ratings.json");
         }
-        let mut view = tonearm_proto::Ratings {
-            tracks: inner
-                .found
-                .tracks
-                .iter()
-                .map(|(uri, &i)| (uri.clone(), inner.data.tracks[i].rating))
-                .collect(),
-            albums: inner
-                .found
-                .albums
-                .iter()
-                .map(|(&id, &i)| (id, inner.data.albums[i].rating))
-                .collect(),
-        };
-        view.tracks.sort_by(|a, b| a.0.cmp(&b.0));
-        view.albums.sort_by_key(|a| a.0);
+        let mut view = tonearm_proto::Ratings::default();
+        for (uri, &i) in &inner.found.tracks {
+            match inner.data.tracks[i].rating {
+                Rating::Like => view.liked_tracks.push(uri.clone()),
+                Rating::Dislike => view.disliked_tracks.push(uri.clone()),
+            }
+        }
+        for (&id, &i) in &inner.found.albums {
+            match inner.data.albums[i].rating {
+                Rating::Like => view.liked_albums.push(id),
+                Rating::Dislike => view.disliked_albums.push(id),
+            }
+        }
+        view.liked_tracks.sort();
+        view.disliked_tracks.sort();
+        view.liked_albums.sort_unstable();
+        view.disliked_albums.sort_unstable();
         self.view.send_if_modified(|old| {
             let differs = *old != view;
             if differs {
