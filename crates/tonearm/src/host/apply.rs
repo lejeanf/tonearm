@@ -7,9 +7,13 @@ use std::path::{Path, PathBuf};
 use tonearm_proto::host::{
     Device, FolderReport, Job, JobKind, JobState, Output, OutputKind, folder_path,
 };
+use tonearm_proto::setting;
 
 use super::{Action, REQUEST_FILE, Request, STATUS_FILE, Status, files};
+use crate::config::Config;
 use crate::fsutil::{take_request, write_atomic};
+use crate::mixer::Socket;
+use crate::settings::Settings;
 
 const MAX_REQUEST: usize = 8 * 1024;
 
@@ -28,6 +32,8 @@ pub trait System {
     /// Whether the unit still runs a moment after its restart.
     fn stays_up(&self, unit: &str) -> bool;
     fn devices(&self) -> Vec<Device>;
+    /// The playback control of a card (`hw:1`), as the mixer service names it.
+    fn control(&self, device: &str) -> Option<String>;
 }
 
 pub struct Helper<S> {
@@ -234,11 +240,36 @@ impl<S: System> Helper<S> {
         if output.kind == OutputKind::Httpd && self.web_port() == Some(output.port) {
             return Err("That is the port of Tonearm's web interface: choose another".into());
         }
+        let cuemix = self.has_cuemix();
+        if !output.headphones.is_empty() {
+            if cuemix {
+                return Err("cuemix-web already has the headphones".into());
+            }
+            let has_volume = super::control_device(&output.headphones)
+                .is_some_and(|card| self.system.control(&card).is_some());
+            if !has_volume {
+                return Err("That card has no volume control Tonearm can turn".into());
+            }
+        }
         self.running(id, JobKind::Output, "Restarting the player");
         let release = files::read_output(&conf).is_none_or(|o| o.1);
-        let next = files::replace_output(&conf, &files::render_output(&output, release));
+        let mixer = super::mixer(&output, !cuemix, |card| self.system.control(card));
+        let next = files::replace_output(&conf, &files::render_output(&output, release, &mixer));
         self.change(&[(Before::read(&self.mpd_conf)?, next)], &["mpd.service"])?;
         Ok(("Audio output changed".into(), None, false))
+    }
+
+    /// As the server decides it: the setting saved from the interface, else the file.
+    fn has_cuemix(&self) -> bool {
+        let from_file = std::fs::read_to_string(&self.config)
+            .ok()
+            .and_then(|t| Config::parse_with_warnings(&t).ok())
+            .map(|(c, _)| c.room.cuemix_url)
+            .unwrap_or_default();
+        match Settings::load_with_room(&self.state_dir, &from_file) {
+            Ok((settings, _)) => !settings.get(setting::ROOM_CUEMIX_URL).is_empty(),
+            Err(_) => !from_file.is_empty(),
+        }
     }
 
     /// Writes the files and restarts the units; puts everything back when one does not stay up.
@@ -274,7 +305,9 @@ impl<S: System> Helper<S> {
 }
 
 /// The real machine.
-pub struct Machine;
+pub struct Machine {
+    pub mixer: Socket,
+}
 
 impl System for Machine {
     fn probe(&self, user: &str, path: &str) -> Result<FolderReport, String> {
@@ -315,7 +348,16 @@ impl System for Machine {
     }
 
     fn devices(&self) -> Vec<Device> {
-        super::devices()
+        let mut devices = super::devices();
+        for d in &mut devices {
+            d.volume =
+                super::control_device(&d.id).is_some_and(|card| self.control(&card).is_some());
+        }
+        devices
+    }
+
+    fn control(&self, device: &str) -> Option<String> {
+        self.mixer.probe(device.strip_prefix("hw:")?).ok()
     }
 }
 
@@ -368,6 +410,9 @@ mod tests {
         }
         fn devices(&self) -> Vec<Device> {
             Vec::new()
+        }
+        fn control(&self, _: &str) -> Option<String> {
+            None
         }
     }
 
@@ -498,6 +543,7 @@ mod tests {
             kind: OutputKind::Alsa,
             device: "hw:2,0".into(),
             port: 0,
+            ..Output::default()
         };
         let (r, _) = ask(
             &h,
@@ -518,6 +564,7 @@ mod tests {
             kind: OutputKind::Httpd,
             device: String::new(),
             port: 8080,
+            ..Output::default()
         };
         let (r, job) = ask(&h, Action::Output { output: stream });
         assert!(r.is_err());
@@ -538,5 +585,30 @@ mod tests {
         assert!(h.run().is_err());
         assert!(!d.join(REQUEST_FILE).exists());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_output_gets_a_volume_only_without_cuemix() {
+        let output = Output {
+            kind: OutputKind::Null,
+            device: String::new(),
+            port: 0,
+            ..Output::default()
+        };
+        for (tag, config, mixer) in [
+            ("volume", CONFIG.to_owned(), "software"),
+            (
+                "cuemix",
+                format!("{CONFIG}[room]\ncuemix_url = \"http://192.0.2.9:8080\"\n"),
+                "none",
+            ),
+        ] {
+            let (d, h) = helper(tag, Fake::default());
+            std::fs::write(&h.config, config).unwrap();
+            h.set_output(1, &output).unwrap();
+            let conf = std::fs::read_to_string(&h.mpd_conf).unwrap();
+            assert!(conf.contains(&format!("mixer_type \"{mixer}\"")), "{conf}");
+            let _ = std::fs::remove_dir_all(d);
+        }
     }
 }

@@ -12,7 +12,8 @@ use serde_json::json;
 use std::net::SocketAddr;
 
 use super::body::{check_json_content_type, parse_json};
-use super::server::{AppState, WebConfig, last_value, origin_allowed};
+use super::guard::{check_origin, no_store};
+use super::server::{AppState, WebConfig, last_value};
 use crate::secrets::{Secret, Secrets};
 
 pub const COOKIE: &str = "tonearm_admin";
@@ -122,21 +123,14 @@ pub(super) fn is_admin(headers: &HeaderMap, cfg: &WebConfig) -> bool {
     }
 }
 
-fn no_store(mut resp: Response) -> Response {
-    resp.headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    resp
-}
-
 /// `GET /api/admin`: `{"required":bool,"paired":bool}`.
 pub(super) async fn status(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Response {
-    let trusted = app.cfg.trusts_forwarded_from(peer.ip());
-    if !origin_allowed(&headers, &app.cfg, trusted) {
-        return (StatusCode::FORBIDDEN, "origin not allowed").into_response();
+    if let Err(refused) = check_origin(&app, peer, &headers) {
+        return refused;
     }
     no_store(
         Json(json!({
@@ -177,10 +171,10 @@ pub(super) async fn pair(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let trusted = app.cfg.trusts_forwarded_from(peer.ip());
-    if !origin_allowed(&headers, &app.cfg, trusted) {
-        return (StatusCode::FORBIDDEN, "origin not allowed").into_response();
+    if let Err(refused) = check_origin(&app, peer, &headers) {
+        return refused;
     }
+    let trusted = app.cfg.trusts_forwarded_from(peer.ip());
     let Some(token) = &app.cfg.admin_token else {
         return (StatusCode::NOT_FOUND, "the admin token is not enabled").into_response();
     };
@@ -221,10 +215,10 @@ pub(super) async fn unpair(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Response {
-    let trusted = app.cfg.trusts_forwarded_from(peer.ip());
-    if !origin_allowed(&headers, &app.cfg, trusted) {
-        return (StatusCode::FORBIDDEN, "origin not allowed").into_response();
+    if let Err(refused) = check_origin(&app, peer, &headers) {
+        return refused;
     }
+    let trusted = app.cfg.trusts_forwarded_from(peer.ip());
     let mut resp = Json(json!({
         "required": app.cfg.admin_token.is_some(),
         "paired": false,

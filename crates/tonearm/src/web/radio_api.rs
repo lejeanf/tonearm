@@ -10,34 +10,15 @@ use axum::response::{IntoResponse, Response};
 use tonearm_proto::{ImportCommit, looks_like_url};
 
 use super::body::{check_json_content_type, parse_json, refuse};
+use super::guard::{Gate, check_origin, no_store};
 use super::library_api::query_param;
-use super::server::{AppState, origin_allowed};
+use super::server::AppState;
 use crate::radio::directory::SearchQuery;
 use crate::radio::store::RadioError;
 use crate::radio::{import, resolve};
 
 pub(super) const MAX_BODY_BYTES: usize = import::MAX_FILE_BYTES;
-
-fn check_origin(app: &AppState, peer: SocketAddr, headers: &HeaderMap) -> Result<(), Response> {
-    let trusted = app.cfg.trusts_forwarded_from(peer.ip());
-    if origin_allowed(headers, &app.cfg, trusted) {
-        Ok(())
-    } else {
-        Err((StatusCode::FORBIDDEN, "origin not allowed").into_response())
-    }
-}
-
-fn gate(app: &AppState, peer: SocketAddr, headers: &HeaderMap) -> Result<(), Response> {
-    check_origin(app, peer, headers)?;
-    if !super::admin::is_admin(headers, &app.cfg) {
-        return Err((
-            StatusCode::FORBIDDEN,
-            "importing needs a paired device: open the pairing link on this device first",
-        )
-            .into_response());
-    }
-    Ok(())
-}
+const GATE: Gate = Gate::new("importing needs");
 
 fn file_name(query: Option<&str>) -> String {
     let raw = query
@@ -94,7 +75,7 @@ pub(super) async fn preview(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
 ) -> Response {
-    if let Err(r) = gate(&app, peer, req.headers()) {
+    if let Err(r) = GATE.check(&app, peer, req.headers()) {
         return r;
     }
     let (_, query, bytes) = match read_body(req).await {
@@ -120,7 +101,7 @@ pub(super) async fn commit(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
 ) -> Response {
-    if let Err(r) = gate(&app, peer, req.headers()) {
+    if let Err(r) = GATE.check(&app, peer, req.headers()) {
         return r;
     }
     let (headers, _, bytes) = match read_body(req).await {
@@ -249,14 +230,6 @@ pub(super) async fn filters(
             bad_gateway(DIRECTORY_DOWN)
         }
     }
-}
-
-fn no_store(mut resp: Response) -> Response {
-    resp.headers_mut().insert(
-        axum::http::header::CACHE_CONTROL,
-        axum::http::HeaderValue::from_static("no-store"),
-    );
-    resp
 }
 
 #[cfg(test)]

@@ -4,20 +4,20 @@
 use std::net::SocketAddr;
 
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde::de::DeserializeOwned;
 use tonearm_proto::covers::{
     BulkRequest, KeysRequest, MarkRequest, SaveRequest, SearchRequest, UrlRequest,
 };
 
-use super::body::{check_json_content_type, parse_json, refuse};
-use super::server::{AppState, origin_allowed};
+use super::body::refuse;
+use super::guard::{Gate, MAX_JSON, no_store};
+use super::server::AppState;
 use crate::covers::{CoverError, image, valid_album_id};
 
-const MAX_JSON: usize = 16 * 1024;
+const GATE: Gate = Gate::new("covers need");
 pub(super) const MAX_UPLOAD: usize = image::MAX_INPUT_BYTES;
 
 pub(super) fn routes() -> Router<AppState> {
@@ -39,12 +39,6 @@ pub(super) fn routes() -> Router<AppState> {
         .layer(DefaultBodyLimit::max(MAX_JSON))
 }
 
-pub(super) fn no_store(mut resp: Response) -> Response {
-    resp.headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    resp
-}
-
 fn error(e: CoverError) -> Response {
     let status = match &e {
         CoverError::NotFound(_) => StatusCode::NOT_FOUND,
@@ -57,31 +51,6 @@ fn error(e: CoverError) -> Response {
     no_store((status, e.to_string()).into_response())
 }
 
-fn gate(app: &AppState, peer: SocketAddr, headers: &HeaderMap) -> Result<(), Response> {
-    gate_for("covers", app, peer, headers)
-}
-
-/// Origin and admin checks of a changing route; `what` names the area in the refusal.
-pub(super) fn gate_for(
-    what: &str,
-    app: &AppState,
-    peer: SocketAddr,
-    headers: &HeaderMap,
-) -> Result<(), Response> {
-    let trusted = app.cfg.trusts_forwarded_from(peer.ip());
-    if !origin_allowed(headers, &app.cfg, trusted) {
-        return Err((StatusCode::FORBIDDEN, "origin not allowed").into_response());
-    }
-    if !super::admin::is_admin(headers, &app.cfg) {
-        return Err((
-            StatusCode::FORBIDDEN,
-            format!("{what} need a paired device: open the pairing link on this device first"),
-        )
-            .into_response());
-    }
-    Ok(())
-}
-
 fn check_id(id: &str) -> Result<(), Response> {
     if valid_album_id(id) {
         Ok(())
@@ -90,54 +59,6 @@ fn check_id(id: &str) -> Result<(), Response> {
             "that album is not in the library".into(),
         )))
     }
-}
-
-/// `json_body_for` with a larger limit and no default.
-pub(super) async fn json_body_up_to<T: DeserializeOwned>(
-    what: &str,
-    app: &AppState,
-    peer: SocketAddr,
-    req: Request,
-    max: usize,
-) -> Result<T, Response> {
-    gate_for(what, app, peer, req.headers())?;
-    let (parts, body) = req.into_parts();
-    let bytes = axum::body::to_bytes(body, max).await.map_err(|_| {
-        refuse(StatusCode::PAYLOAD_TOO_LARGE, "the body is too large").into_response()
-    })?;
-    check_json_content_type(&parts.headers).map_err(IntoResponse::into_response)?;
-    parse_json(&bytes, max, "unexpected request body").map_err(IntoResponse::into_response)
-}
-
-async fn json_body<T: DeserializeOwned>(
-    app: &AppState,
-    peer: SocketAddr,
-    req: Request,
-    empty: Option<T>,
-) -> Result<T, Response> {
-    json_body_for("covers", app, peer, req, empty).await
-}
-
-/// Gate, id and a typed JSON body (an empty body is the default value when `T` has one).
-pub(super) async fn json_body_for<T: DeserializeOwned>(
-    what: &str,
-    app: &AppState,
-    peer: SocketAddr,
-    req: Request,
-    empty: Option<T>,
-) -> Result<T, Response> {
-    gate_for(what, app, peer, req.headers())?;
-    let (parts, body) = req.into_parts();
-    let bytes = axum::body::to_bytes(body, MAX_JSON).await.map_err(|_| {
-        refuse(StatusCode::PAYLOAD_TOO_LARGE, "the body is too large").into_response()
-    })?;
-    if bytes.is_empty()
-        && let Some(v) = empty
-    {
-        return Ok(v);
-    }
-    check_json_content_type(&parts.headers).map_err(IntoResponse::into_response)?;
-    parse_json(&bytes, MAX_JSON, "unexpected request body").map_err(IntoResponse::into_response)
 }
 
 async fn overview(State(app): State<AppState>) -> Response {
@@ -177,7 +98,9 @@ async fn search(
     if let Err(r) = check_id(&id) {
         return r;
     }
-    let body: SearchRequest = match json_body(&app, peer, req, Some(SearchRequest::default())).await
+    let body: SearchRequest = match GATE
+        .json(&app, peer, req, Some(SearchRequest::default()))
+        .await
     {
         Ok(b) => b,
         Err(r) => return r,
@@ -204,7 +127,7 @@ async fn url(
     if let Err(r) = check_id(&id) {
         return r;
     }
-    let body: UrlRequest = match json_body(&app, peer, req, None).await {
+    let body: UrlRequest = match GATE.json(&app, peer, req, None).await {
         Ok(b) => b,
         Err(r) => return r,
     };
@@ -253,7 +176,7 @@ async fn upload(
     if let Err(r) = check_id(&id) {
         return r;
     }
-    if let Err(r) = gate(&app, peer, req.headers()) {
+    if let Err(r) = GATE.check(&app, peer, req.headers()) {
         return r;
     }
     let declared = req
@@ -325,7 +248,7 @@ async fn save(
     if let Err(r) = check_id(&id) {
         return r;
     }
-    let body: SaveRequest = match json_body(&app, peer, req, None).await {
+    let body: SaveRequest = match GATE.json(&app, peer, req, None).await {
         Ok(b) => b,
         Err(r) => return r,
     };
@@ -341,7 +264,7 @@ async fn undo(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(r) = check_id(&id).and_then(|()| gate(&app, peer, &headers)) {
+    if let Err(r) = check_id(&id).and_then(|()| GATE.check(&app, peer, &headers)) {
         return r;
     }
     match app.covers.undo(&id).await {
@@ -360,7 +283,7 @@ async fn mark(
     if let Err(r) = check_id(&id) {
         return r;
     }
-    let body: MarkRequest = match json_body(&app, peer, req, None).await {
+    let body: MarkRequest = match GATE.json(&app, peer, req, None).await {
         Ok(b) => b,
         Err(r) => return r,
     };
@@ -376,7 +299,7 @@ async fn bulk(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
 ) -> Response {
-    let body: BulkRequest = match json_body(&app, peer, req, None).await {
+    let body: BulkRequest = match GATE.json(&app, peer, req, None).await {
         Ok(b) => b,
         Err(r) => return r,
     };
@@ -406,7 +329,7 @@ async fn set_keys(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
 ) -> Response {
-    let body: KeysRequest = match json_body(&app, peer, req, None).await {
+    let body: KeysRequest = match GATE.json(&app, peer, req, None).await {
         Ok(b) => b,
         Err(r) => return r,
     };

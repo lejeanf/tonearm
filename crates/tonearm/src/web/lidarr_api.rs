@@ -9,29 +9,15 @@ use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde::de::DeserializeOwned;
 use tonearm_proto::lidarr::{FollowRequest, KeyRequest, RequestBody};
 use tonearm_proto::unstick::{GrabRequest, LinkRequest};
 
-use super::covers_api::{gate_for, json_body_for, no_store};
+use super::guard::{Gate, no_store};
 use super::library_api::query_param;
 use super::server::AppState;
 use crate::lidarr::LidarrError;
 
-const WHAT: &str = "requests";
-
-fn gate(app: &AppState, peer: SocketAddr, headers: &HeaderMap) -> Result<(), Response> {
-    gate_for(WHAT, app, peer, headers)
-}
-
-async fn json_body<T: DeserializeOwned>(
-    app: &AppState,
-    peer: SocketAddr,
-    req: Request,
-    empty: Option<T>,
-) -> Result<T, Response> {
-    json_body_for(WHAT, app, peer, req, empty).await
-}
+const GATE: Gate = Gate::new("requests need");
 
 pub(super) const MAX_BODY: usize = 16 * 1024;
 
@@ -101,7 +87,7 @@ async fn set_key(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
 ) -> Response {
-    let body: KeyRequest = match json_body(&app, peer, req, None).await {
+    let body: KeyRequest = match GATE.json(&app, peer, req, None).await {
         Ok(b) => b,
         Err(r) => return r,
     };
@@ -117,7 +103,7 @@ async fn test(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
 ) -> Response {
-    if let Err(r) = gate(&app, peer, req.headers()) {
+    if let Err(r) = GATE.check(&app, peer, req.headers()) {
         return r;
     }
     no_store(Json(app.lidarr.test().await).into_response())
@@ -129,7 +115,7 @@ async fn options(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
 ) -> Response {
-    if let Err(r) = gate(&app, peer, req.headers()) {
+    if let Err(r) = GATE.check(&app, peer, req.headers()) {
         return r;
     }
     answer(app.lidarr.options().await)
@@ -140,7 +126,7 @@ async fn search(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
 ) -> Response {
-    if let Err(r) = gate(&app, peer, req.headers()) {
+    if let Err(r) = GATE.check(&app, peer, req.headers()) {
         return r;
     }
     let uri: &Uri = req.uri();
@@ -154,7 +140,7 @@ async fn artist(
     Path(id): Path<String>,
     req: Request,
 ) -> Response {
-    if let Err(r) = gate(&app, peer, req.headers()) {
+    if let Err(r) = GATE.check(&app, peer, req.headers()) {
         return r;
     }
     answer(app.lidarr.artist(&id).await)
@@ -167,7 +153,7 @@ async fn projects(
     Path(id): Path<String>,
     req: Request,
 ) -> Response {
-    if let Err(r) = gate(&app, peer, req.headers()) {
+    if let Err(r) = GATE.check(&app, peer, req.headers()) {
         return r;
     }
     answer(app.lidarr.projects(&id).await)
@@ -179,7 +165,7 @@ async fn labels(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
 ) -> Response {
-    if let Err(r) = gate(&app, peer, req.headers()) {
+    if let Err(r) = GATE.check(&app, peer, req.headers()) {
         return r;
     }
     let q = query_param(req.uri(), "q").unwrap_or_default();
@@ -193,7 +179,7 @@ async fn label(
     Path(id): Path<String>,
     req: Request,
 ) -> Response {
-    if let Err(r) = gate(&app, peer, req.headers()) {
+    if let Err(r) = GATE.check(&app, peer, req.headers()) {
         return r;
     }
     answer(app.lidarr.label(&id).await)
@@ -206,7 +192,7 @@ async fn label_releases(
     Path(id): Path<String>,
     req: Request,
 ) -> Response {
-    if let Err(r) = gate(&app, peer, req.headers()) {
+    if let Err(r) = GATE.check(&app, peer, req.headers()) {
         return r;
     }
     let page = query_param(req.uri(), "page")
@@ -222,7 +208,7 @@ async fn add_artist(
     Path(id): Path<String>,
     req: Request,
 ) -> Response {
-    if let Err(r) = gate(&app, peer, req.headers()) {
+    if let Err(r) = GATE.check(&app, peer, req.headers()) {
         return r;
     }
     answer(app.lidarr.add_artist(&id).await)
@@ -234,7 +220,7 @@ async fn request(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
 ) -> Response {
-    let body: RequestBody = match json_body(&app, peer, req, None).await {
+    let body: RequestBody = match GATE.json(&app, peer, req, None).await {
         Ok(b) => b,
         Err(r) => return r,
     };
@@ -256,7 +242,7 @@ async fn retry(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
 ) -> Response {
-    let body: FollowRequest = match json_body(&app, peer, req, None).await {
+    let body: FollowRequest = match GATE.json(&app, peer, req, None).await {
         Ok(b) => b,
         Err(r) => return r,
     };
@@ -276,7 +262,7 @@ async fn why(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
 ) -> Response {
-    if let Err(r) = gate(&app, peer, req.headers()) {
+    if let Err(r) = GATE.check(&app, peer, req.headers()) {
         return r;
     }
     no_store(Json(app.lidarr.why().await).into_response())
@@ -289,7 +275,7 @@ async fn complete(
     Path(album): Path<u32>,
     req: Request,
 ) -> Response {
-    if let Err(r) = gate(&app, peer, req.headers()) {
+    if let Err(r) = GATE.check(&app, peer, req.headers()) {
         return r;
     }
     answer(app.lidarr.complete(album).await)
@@ -302,7 +288,7 @@ async fn releases(
     Path(id): Path<String>,
     req: Request,
 ) -> Response {
-    if let Err(r) = gate(&app, peer, req.headers()) {
+    if let Err(r) = GATE.check(&app, peer, req.headers()) {
         return r;
     }
     let refresh = query_param(req.uri(), "refresh").is_some_and(|v| v == "1");
@@ -315,7 +301,7 @@ async fn grab(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
 ) -> Response {
-    let body: GrabRequest = match json_body(&app, peer, req, None).await {
+    let body: GrabRequest = match GATE.json(&app, peer, req, None).await {
         Ok(b) => b,
         Err(r) => return r,
     };
@@ -328,7 +314,7 @@ async fn blocklist(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
 ) -> Response {
-    let body: FollowRequest = match json_body(&app, peer, req, None).await {
+    let body: FollowRequest = match GATE.json(&app, peer, req, None).await {
         Ok(b) => b,
         Err(r) => return r,
     };
@@ -341,7 +327,7 @@ async fn link(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
 ) -> Response {
-    let body: LinkRequest = match json_body(&app, peer, req, None).await {
+    let body: LinkRequest = match GATE.json(&app, peer, req, None).await {
         Ok(b) => b,
         Err(r) => return r,
     };
@@ -354,7 +340,7 @@ async fn slskd_key(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
 ) -> Response {
-    let body: KeyRequest = match json_body(&app, peer, req, None).await {
+    let body: KeyRequest = match GATE.json(&app, peer, req, None).await {
         Ok(b) => b,
         Err(r) => return r,
     };
@@ -367,7 +353,7 @@ async fn dismiss(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
 ) -> Response {
-    let body: FollowRequest = match json_body(&app, peer, req, None).await {
+    let body: FollowRequest = match GATE.json(&app, peer, req, None).await {
         Ok(b) => b,
         Err(r) => return r,
     };
@@ -384,7 +370,7 @@ async fn discover(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
 ) -> Response {
-    if let Err(r) = gate(&app, peer, req.headers()) {
+    if let Err(r) = GATE.check(&app, peer, req.headers()) {
         return r;
     }
     let refresh = query_param(req.uri(), "refresh").is_some_and(|v| v == "1");
@@ -397,7 +383,7 @@ async fn add_artists(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
 ) -> Response {
-    if let Err(r) = gate(&app, peer, req.headers()) {
+    if let Err(r) = GATE.check(&app, peer, req.headers()) {
         return r;
     }
     match app.lidarr.add_library_artists().await {
@@ -411,9 +397,9 @@ async fn cover(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Path(id): Path<String>,
-    headers: axum::http::HeaderMap,
+    headers: HeaderMap,
 ) -> Response {
-    if let Err(r) = gate(&app, peer, &headers) {
+    if let Err(r) = GATE.check(&app, peer, &headers) {
         return r;
     }
     let Some((kind, bytes)) = app.lidarr.cover(&id).await else {

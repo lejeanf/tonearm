@@ -10,11 +10,12 @@ use tonearm_proto::tidy::{Blocked, Change, FixCandidate, Pick, Work, WorkStatus,
 use tonearm_proto::{Severity, Source};
 
 use super::analyze::{Group, spelling_key};
+use super::edit;
 use super::journal::{Batch, Journal, Move, TagEdit};
 use super::tags::{self, Field, Values};
 use super::{Scan, Tidy, TidyError, count, files, lock, naming, sync, tags_of};
 use crate::engine::activity::NewEntry;
-use crate::library::model::parent;
+use crate::library::model::{DbSong, parent};
 
 const ALBUMS_PER_BATCH: usize = 10;
 const FILES_PER_BATCH: usize = 50;
@@ -42,7 +43,7 @@ enum Job {
     Undo(Vec<Batch>),
 }
 
-struct Ready {
+pub(super) struct Ready {
     root: PathBuf,
     journal: Journal,
 }
@@ -70,7 +71,8 @@ fn per_file(changes: &[Change]) -> BTreeMap<&str, Values> {
         if let Some(field) = Field::from_words(&c.field) {
             let edits = out.entry(c.file.as_str()).or_default();
             edits.retain(|(f, _)| *f != field);
-            edits.push((field, vec![c.new.clone()]));
+            let value = (!c.new.is_empty()).then(|| c.new.clone());
+            edits.push((field, value.into_iter().collect()));
         }
     }
     out
@@ -89,7 +91,7 @@ fn top(path: &str) -> &str {
 }
 
 impl Tidy {
-    fn ready(&self) -> Result<Ready, TidyError> {
+    pub(super) fn ready(&self) -> Result<Ready, TidyError> {
         let root = self
             .cfg
             .music_root
@@ -167,7 +169,7 @@ impl Tidy {
             .iter()
             .filter_map(|g| {
                 let version = picked.get(g.id.as_str())?;
-                let (sure, changes) = Self::sure_of(g, found.get(&g.id)?)?;
+                let (sure, changes) = Self::certain(g, found.get(&g.id))?;
                 (sure.version == *version).then_some((g, changes))
             })
             .collect();
@@ -190,6 +192,25 @@ impl Tidy {
             })
             .collect();
         self.start(ready, Job::Tags(batches), "Writing tags")
+    }
+
+    /// Writes what was typed on an album page, if the library still holds what it replaces.
+    pub async fn edit(self: &Arc<Self>, changes: Vec<Change>) -> Result<(), TidyError> {
+        edit::bounded(&changes)?;
+        let ready = self.ready()?;
+        let s = self.scan().await?;
+        let known: HashMap<&str, (&Group, &DbSong)> = s
+            .groups
+            .iter()
+            .flat_map(|g| {
+                g.songs
+                    .iter()
+                    .map(move |song| (song.uri.as_str(), (g, song)))
+            })
+            .collect();
+        let checked = edit::checked(changes, |f| known.get(f).map(|(_, s)| edit::row_of(s)))?;
+        let label = format!("Edit: {}", label_of(known[checked[0].file.as_str()].0));
+        self.start(ready, Job::Tags(vec![(label, checked)]), "Writing tags")
     }
 
     pub async fn respell(self: &Arc<Self>, name: &str) -> Result<(), TidyError> {
@@ -543,6 +564,11 @@ impl Tidy {
                     "Writing tags",
                     list.iter().map(|(_, c)| per_file(c).len()).sum(),
                 );
+                let about = match list.as_slice() {
+                    [(one, _)] => one.clone(),
+                    [(first, _), ..] => format!("{first} and more"),
+                    [] => String::new(),
+                };
                 for (label, changes) in list {
                     match self.write_tags(&ready, label, &changes, &mut failed).await {
                         Ok(b) => batches.extend(b),
@@ -552,6 +578,12 @@ impl Tidy {
                         }
                     }
                 }
+                let written: usize = batches.iter().map(|b| b.tags.len()).sum();
+                let s = if written == 1 { "" } else { "s" };
+                report = Some((
+                    "tidy.tags.written",
+                    format!("Wrote tags in {written} file{s}: {about}"),
+                ));
             }
             Job::Renames(albums, held) => {
                 report = Some(
@@ -623,15 +655,14 @@ impl Tidy {
         let Some((code, summary)) = report else {
             return (String::new(), failed);
         };
-        let what = if code.starts_with("tidy.undo") {
-            "Problem undoing"
-        } else {
-            "Problem renaming"
+        let what = match code {
+            "tidy.tags.written" => "Problem writing tags",
+            "tidy.undo.finished" => "Problem undoing",
+            _ => "Problem renaming",
         };
         for why in failed.iter().take(MAX_LOGGED) {
             let message = format!("{what}: {why}");
-            self.log(Severity::Warn, "tidy.rename.failed", &message, &[])
-                .await;
+            self.log(Severity::Warn, "tidy.failed", &message, &[]).await;
         }
         let severity = if failed.is_empty() && lock(&self.status).held.is_empty() {
             Severity::Info
@@ -1028,5 +1059,25 @@ mod tests {
         );
         assert_eq!(renamed.len(), 2);
         assert!(held.is_empty());
+    }
+
+    #[test]
+    fn an_empty_new_value_is_a_tag_to_remove() {
+        let change = |field: &str, new: &str| Change {
+            file: "A/a.flac".into(),
+            field: field.into(),
+            old: "x".into(),
+            new: new.into(),
+        };
+        let changes = [change("Genre", ""), change("Title", "T")];
+        let edits = per_file(&changes);
+        let of = |f: Field| {
+            edits["A/a.flac"]
+                .iter()
+                .find(|e| e.0 == f)
+                .map(|e| e.1.clone())
+        };
+        assert_eq!(of(Field::Genre), Some(Vec::new()));
+        assert_eq!(of(Field::Title), Some(vec!["T".to_owned()]));
     }
 }

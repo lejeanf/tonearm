@@ -131,6 +131,12 @@ next or add it to the queue. Covers come from the album folder or from the pictu
 in the files; without one the album shows its initials, and a **Find cover** button on the
 cover (always shown on a phone, on hover with a mouse) opens the cover finder for that album.
 
+The pencil button, **Edit tags**, turns the track list into editable rows: number, title and
+artist per track, with the album, album artist, year and genre above (a field marked *differs*
+is left alone unless you type in it). **Save** lists what will change before **Write tags**
+writes it into the files. The change is listed in **Tags & names > Changes** with **Undo**, and
+in the Activity log. A read-only library cannot be edited.
+
 With Lidarr set up (see **Requests** below), an album with gaps in its track numbers (only 3
 and 7, say), or with one track whose tags say there is more (a track number above 1, or an
 album title other than the track's), says so under its facts, with **Find the rest**. Nothing
@@ -145,16 +151,17 @@ say *Missing*. It only offers the album when it is sure which release it is:
 **Request the full album** then requests it like any other album in Requests. Lidarr chooses
 the edition it downloads, which may differ a little. When the album is in your library, each
 track you had before, in another folder, is compared with the copy Lidarr brought: the better
-one stays (lossless first, FLAC over MP3, say; then sample rate, bit depth and bit rate; the new
-copy on a tie) and the other is set aside (as Duplicates does: to the hidden `.tonearm-removed`
-folder, never deleted); **Duplicates > Set aside** lists it, with **Put back**. When your copy
-was the better one, it stays where it was: the new album's folder then lacks that track, and
-Lidarr stops monitoring the album for good, so it does not download the track again. The request in Requests says how many copies were set aside and which of yours were
-kept. If Lidarr put the album in the same folder as your track, nothing is moved. The
+one stays (lossless first, FLAC over MP3, say; then sample rate, bit depth and bit rate; the
+new copy on a tie) and the other is set aside (as Duplicates does: to the hidden
+`.tonearm-removed` folder, never deleted); **Duplicates > Set aside** lists it, with **Put
+back**. When your copy was the better one, it stays where it was: the new album's folder then
+lacks that track, and Lidarr stops monitoring the album for good, so it does not download the
+track again. The request in Requests says how many copies were set aside and which of yours
+were kept. If Lidarr put the album in the same folder as your track, nothing is moved. The
 **Find the rest of this album…** entry of the album's **⋯** menu opens the same page for any
-album. When Tonearm is not sure (several releases of that
-name, a track title the release does not have), it says why and offers **Search Requests**,
-which searches for the artist and title so you can choose.
+album. When Tonearm is not sure (several releases of that name, a track title the release does
+not have), it says why and offers **Search Requests**, which searches for the artist and title
+so you can choose.
 
 ### Covers
 
@@ -390,7 +397,9 @@ read-only the page says so and only previews.
 Fix the tags first, then rename: files with missing tags are not renamed.
 
 - **Albums** lists what is missing or inconsistent, in two groups.
-  - **Ready to fix** holds the certain matches: the track count and every track length agree.
+  - **Ready to fix** holds the certain matches: the track count and every track length agree,
+    or titles such as `01 - Artist - Title` that every track has and that agree with its tags or
+    folders, to be taken apart into number, artist and title.
     Each row says what it adds or replaces. **Fix** writes one album, **Fix N** all of them
     (exactly the ones counted, also those folded under **Show all**).
   - **Needs you** is everything else, one row each: **Choose** between several releases,
@@ -567,9 +576,24 @@ grey, while something is playing into it. The meters run only while this page is
 and step a few times a second instead of sweeping if your device asks for reduced motion. The meter positions are those of the
 MOTU UltraLite-mk5; with another interface the bars stay empty.
 
-Until a cuemix-web server is set up, the top of Settings shows a **Connect cuemix-web** row:
-tap it and type the server's address (Advanced settings, **cuemix-web**). If the server can't
-be reached later, a line says so and the dials are disabled until it answers again.
+The two boxes need a cuemix-web server (Advanced settings, **cuemix-web**). Once one is set
+up they stay: if it can't be reached, a line says so and the dials are disabled until it
+answers again.
+
+**Show headphones** (Advanced settings, **Playback**) takes the Headphones box away, with the
+*When headphones turn off* choice, if you never use that output.
+
+**Without cuemix-web**, for any other sound card, the top of Settings is a single **Volume**
+dial from 0 to 100 %, which turns the player's own volume (the card's hardware control when it
+has one). **On** mutes: the box turns grey, reads **Muted** and keeps the level it will come
+back to; a drag then changes that level. There are no level meters here. If the box says the
+output has no volume control, the player was installed to leave the volume alone: use your
+amplifier, or run the installer again without a cuemix-web address.
+
+With a **second sound card** (Settings, **Playback**, **Audio output**, **Headphones card**),
+a **Headphones** dial and **On** button join it. The music plays on both cards; the dial
+turns the second card's own volume, the first one turns the player's. Only cards with a
+volume control are offered. **Show headphones** hides the box.
 
 **Advanced settings** opens a list of pages for everything else: Playback, Library,
 cuemix-web, Requests (Lidarr), Cover sources, Radios, Devices, Automations, Activity log, Updates,
@@ -577,9 +601,9 @@ Security and About. An orange **Preview** pill marks a page that still shows sam
 all or part. A few worth knowing:
 
 - **Playback**: **Crossfade** (Off, 2, 4 or 8 s; **2 s** unless you choose otherwise),
-  **ReplayGain** (Off, Track or Album; Off by default), **Gapless albums** and the name of
-  the output MPD plays to. The server keeps your choices and puts them back on MPD after a
-  restart of either one. With **Gapless albums** on (the default) there is no fade between
+  **ReplayGain** (Off, Track or Album; Off by default), **Gapless albums** and
+  **Show headphones** (with cuemix-web or a second sound card). The server keeps your choices
+  and puts them back on MPD after a restart of either one. With **Gapless albums** on (the default) there is no fade between
   two tracks of the same album played in order, so a live record or a continuous mix runs on
   as pressed; with it off, the fade applies there too. With shuffle on, every change of track
   fades. ReplayGain evens out loudness using the tags in your files, and each side of a fade
@@ -587,7 +611,8 @@ all or part. A few worth knowing:
   Under **Audio output**, when the [installer](INSTALL.md) set up MPD, **Play on** chooses a
   **Sound card** (pick the device; **Look for sound cards** after plugging one in), a
   **Stream** over the network (choose its port) or **Nothing**. **Apply** restarts the player,
-  so the music stops for a few seconds. With your own MPD, this only shows the output's name.
+  so the music stops for a few seconds, and sets up the volume again to match whether
+  cuemix-web is configured. With your own MPD, this only shows the output's name.
 - **Library**: the **Folder** your music is in, as the server sees it. **Test** says whether
   it exists, whether the server can read it and how many audio files it holds ("Not found",
   "Can't read: permission denied for user tonearm", "0 audio files found"). **Save**, then

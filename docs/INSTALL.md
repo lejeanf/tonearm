@@ -111,7 +111,7 @@ Logs: `journalctl -u tonearm -f`.
 This removes the program and its settings, not your music:
 
 ```sh
-sudo systemctl disable --now tonearm tonearm-update.path tonearm-host.path
+sudo systemctl disable --now tonearm tonearm-update.path tonearm-host.path tonearm-mixer.socket
 sudo rm -r /etc/systemd/system/tonearm* /usr/local/bin/tonearm /usr/local/lib/tonearm \
      /usr/local/sbin/tonearm-install /etc/tonearm /var/lib/tonearm /var/lib/tonearm-update
 sudo systemctl daemon-reload

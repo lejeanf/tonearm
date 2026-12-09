@@ -5,8 +5,6 @@
 mod support;
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -359,16 +357,8 @@ struct Rig {
     mock_addr: SocketAddr,
     mpd: FakeMpd,
     _server: Server,
-    dir: PathBuf,
+    dir: TempDir,
 }
-
-impl Drop for Rig {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
-
-static RIGS: AtomicU32 = AtomicU32::new(0);
 
 async fn rig(
     admin: Option<tonearm::web::admin::AdminToken>,
@@ -381,12 +371,7 @@ async fn rig_tuned(
     admin: Option<tonearm::web::admin::AdminToken>,
     tune: impl FnOnce(&mut tonearm::web::server::WebConfig) + Send + 'static,
 ) -> Result<Rig, Box<dyn std::error::Error>> {
-    let dir = std::env::temp_dir().join(format!(
-        "tonearm-lidarr-{}-{}",
-        std::process::id(),
-        RIGS.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = TempDir::new("lidarr")?;
     let state = dir.join("state");
     std::fs::create_dir_all(&state)?;
     let mock = Arc::new(Mutex::new(Mock::new()));
@@ -1267,13 +1252,8 @@ const ARRIVED_FLAC: &str = "Example Artist/First Light (2019)/03 Lantern.flac";
 
 /// Requests First Light as the rest of the library album holding `earlier`, has Lidarr import
 /// it, and returns the request's note once the earlier copy is dealt with, and the music folder.
-async fn find_the_rest(case: Rest) -> Result<(String, PathBuf, Rig), Box<dyn std::error::Error>> {
-    let music = std::env::temp_dir().join(format!(
-        "tonearm-rest-{}-{}",
-        std::process::id(),
-        RIGS.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&music);
+async fn find_the_rest(case: Rest) -> Result<(String, TempDir, Rig), Box<dyn std::error::Error>> {
+    let music = TempDir::new("rest")?;
     let file = music.join(case.earlier);
     std::fs::create_dir_all(file.parent().ok_or("no parent")?)?;
     std::fs::write(&file, b"earlier copy")?;
@@ -1282,7 +1262,7 @@ async fn find_the_rest(case: Rest) -> Result<(String, PathBuf, Rig), Box<dyn std
         std::fs::create_dir_all(new.parent().ok_or("no parent")?)?;
         std::fs::write(&new, b"new copy")?;
     }
-    let root = music.clone();
+    let root = music.to_path_buf();
     let r = rig_tuned(None, move |cfg| {
         cfg.music_root = root;
         cfg.lidarr_arrival_wait = Some(Duration::from_millis(300));
@@ -1377,7 +1357,6 @@ async fn the_rest_of_an_album_arrives_and_the_earlier_copy_is_set_aside() -> Tes
             .join(LANTERN)
             .exists()
     );
-    let _ = std::fs::remove_dir_all(&music);
     Ok(())
 }
 
@@ -1410,7 +1389,6 @@ async fn a_lossless_earlier_copy_stays_and_the_lossy_download_is_set_aside() -> 
         .ok_or("the album was never unmonitored")?;
     assert_eq!(last["albumIds"], json!([21]));
     assert_eq!(last["monitored"], false);
-    let _ = std::fs::remove_dir_all(&music);
     Ok(())
 }
 
@@ -1425,7 +1403,6 @@ async fn the_earlier_copy_is_kept_when_the_album_cannot_be_placed() -> TestResul
     .await?;
     assert!(note.contains("Lidarr did not say where"), "{note}");
     assert!(music.join(LANTERN).exists());
-    let _ = std::fs::remove_dir_all(&music);
 
     let (note, music, _r) = find_the_rest(Rest {
         earlier: LANTERN,
@@ -1436,7 +1413,6 @@ async fn the_earlier_copy_is_kept_when_the_album_cannot_be_placed() -> TestResul
     .await?;
     assert!(note.contains("did not show in the library"), "{note}");
     assert!(music.join(LANTERN).exists());
-    let _ = std::fs::remove_dir_all(&music);
     Ok(())
 }
 
@@ -1452,6 +1428,5 @@ async fn the_earlier_copy_is_kept_when_the_music_folder_is_read_only() -> TestRe
     .await?;
     assert!(note.starts_with("Your earlier tracks are kept"), "{note}");
     assert!(music.join(LANTERN).exists());
-    let _ = std::fs::remove_dir_all(&music);
     Ok(())
 }

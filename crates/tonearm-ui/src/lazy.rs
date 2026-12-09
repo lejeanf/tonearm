@@ -33,6 +33,8 @@ pub enum Screen {
     /// The "Find cover" sheet of an album page.
     CoverFinder(RwSignal<Option<CoverAlbum>>),
     Tidy,
+    /// The tag editor of an album page: the album and its files.
+    TagEditor(u32, RwSignal<Option<Vec<String>>>),
     Duplicates,
     Rated,
     /// The "Remove album from disk" sheet of an album page.
@@ -44,6 +46,9 @@ pub enum Screen {
     RequestComplete(u32),
     /// A Settings sub-page other than Devices and Automations.
     Section(Section),
+    /// The top of Settings with cuemix-web, and without: a setup only fetches its own.
+    Room,
+    Volume,
     Devices,
     Device(u32),
     Automations,
@@ -61,8 +66,12 @@ enum Chunk {
     Duplicates,
     Requests,
     Sections,
+    Room,
+    Volume,
     Automations,
 }
+
+const CHUNKS: usize = Chunk::Automations as usize + 1;
 
 /// Fetched right after the first frame: what a first tap is likely to open.
 const TABS: [Chunk; 4] = [Chunk::Player, Chunk::Radios, Chunk::Music, Chunk::Settings];
@@ -78,10 +87,20 @@ type Loaded = Result<Render, SplitLoaderError>;
 
 thread_local! {
     /// The render functions of the chunks that are here, by `Chunk`.
-    static READY: [Cell<Option<Render>>; 10] = const { [const { Cell::new(None) }; 10] };
+    static READY: [Cell<Option<Render>>; CHUNKS] = const { [const { Cell::new(None) }; CHUNKS] };
 }
 
 impl Screen {
+    /// What stands in for the screen while its chunk is on its way.
+    pub fn loading(self) -> AnyView {
+        match self {
+            Self::Room | Self::Volume => {
+                view! { <section class="levels wait" aria-hidden="true"></section> }.into_any()
+            }
+            _ => view! { <p class="muted pad" role="status">"Loading\u{2026}"</p> }.into_any(),
+        }
+    }
+
     fn chunk(self) -> Chunk {
         match self {
             Screen::RadiosTab(_) => Chunk::Radios,
@@ -91,13 +110,15 @@ impl Screen {
             Screen::SettingsTab => Chunk::Settings,
             Screen::Player(_) | Screen::Queue => Chunk::Player,
             Screen::Covers | Screen::CoverFinder(_) => Chunk::Covers,
-            Screen::Tidy => Chunk::Tidy,
+            Screen::Tidy | Screen::TagEditor(..) => Chunk::Tidy,
             Screen::Duplicates | Screen::Rated | Screen::RemoveAlbum(_) => Chunk::Duplicates,
             Screen::Requests
             | Screen::RequestArtist(_)
             | Screen::RequestLabel(_)
             | Screen::RequestComplete(_) => Chunk::Requests,
             Screen::Section(_) => Chunk::Sections,
+            Screen::Room => Chunk::Room,
+            Screen::Volume => Chunk::Volume,
             Screen::Devices | Screen::Device(_) | Screen::Automations | Screen::Automation(_) => {
                 Chunk::Automations
             }
@@ -202,8 +223,13 @@ fn load_tidy() -> Loaded {
     Ok(tidy)
 }
 
-fn tidy(_: Screen) -> AnyView {
-    view! { <crate::views::tidy::Tidy/> }.into_any()
+fn tidy(screen: Screen) -> AnyView {
+    match screen {
+        Screen::TagEditor(album, editing) => {
+            view! { <crate::views::tag_editor::TagEditor album=album editing=editing/> }.into_any()
+        }
+        _ => view! { <crate::views::tidy::Tidy/> }.into_any(),
+    }
 }
 
 #[wasm_split(duplicates, fallible)]
@@ -251,6 +277,24 @@ fn sections(screen: Screen) -> AnyView {
     }
 }
 
+#[wasm_split(room_card, fallible)]
+fn load_room_card() -> Loaded {
+    Ok(room_card)
+}
+
+fn room_card(_: Screen) -> AnyView {
+    view! { <crate::views::room_card::RoomCard/> }.into_any()
+}
+
+#[wasm_split(volume, fallible)]
+fn load_volume() -> Loaded {
+    Ok(volume)
+}
+
+fn volume(_: Screen) -> AnyView {
+    view! { <crate::views::volume::Volume/> }.into_any()
+}
+
 #[wasm_split(automations, fallible)]
 fn load_automations() -> Loaded {
     Ok(automations)
@@ -277,6 +321,8 @@ async fn load(chunk: Chunk) -> Option<Render> {
         Chunk::Duplicates => load_duplicates().await,
         Chunk::Requests => load_requests().await,
         Chunk::Sections => load_sections().await,
+        Chunk::Room => load_room_card().await,
+        Chunk::Volume => load_volume().await,
         Chunk::Automations => load_automations().await,
     }
     .ok()?;
@@ -346,7 +392,7 @@ pub fn on_demand(screen: Screen) -> AnyView {
         fetch();
     }
     (move || match loaded.get() {
-        None => view! { <p class="muted pad" role="status">"Loading\u{2026}"</p> }.into_any(),
+        None => screen.loading(),
         Some(Some(render)) => untrack(|| render(screen)),
         Some(None) => view! {
             <p class="muted pad" role="alert">"This page could not be loaded."</p>

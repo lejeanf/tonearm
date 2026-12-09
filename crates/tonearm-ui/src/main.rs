@@ -12,6 +12,7 @@ mod preview;
 mod room;
 mod route;
 mod station;
+mod trail;
 mod ui;
 mod views;
 mod ws;

@@ -3,7 +3,7 @@ use tonearm_proto::library::THUMB_LARGE;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::Storage;
 
-use std::cell::Cell;
+use std::cell::RefCell;
 
 use tonearm_proto::Command;
 
@@ -15,6 +15,7 @@ use crate::media;
 use crate::now_playing::{NowPlaying, STORAGE_KEY};
 use crate::route::{Route, Section, Tab};
 use crate::station;
+use crate::trail::Trail;
 use crate::ui::{Ic, Logo, Store, go};
 use crate::views::playlists::AddToPlaylist;
 use crate::views::seek::{Peaks, Scrub, SeekBar, use_waveform};
@@ -55,24 +56,35 @@ fn page_of(route: Route) -> Route {
 }
 
 thread_local! {
-    /// Zero on a deep link or reload: Back then goes to the parent page, not browser history.
-    static DEPTH: Cell<u32> = const { Cell::new(0) };
-    static GOING_BACK: Cell<bool> = const { Cell::new(false) };
+    static TRAIL: RefCell<Trail> = RefCell::new(Trail::default());
 }
 
-fn note_navigation() {
-    if GOING_BACK.replace(false) {
-        DEPTH.set(DEPTH.get().saturating_sub(1));
-    } else {
-        DEPTH.set(DEPTH.get() + 1);
+fn history() -> Option<web_sys::History> {
+    web_sys::window().and_then(|w| w.history().ok())
+}
+
+fn stored_index(h: &web_sys::History) -> Option<u32> {
+    h.state().ok()?.as_f64().map(|n| n as u32)
+}
+
+fn note_navigation(to: Route, start: bool) {
+    let Some(h) = history() else { return };
+    let state = stored_index(&h);
+    let new = TRAIL.with_borrow_mut(|t| {
+        if start {
+            t.start(state, to)
+        } else {
+            t.arrive(state, to)
+        }
+    });
+    if let Some(index) = new {
+        let _ = h.replace_state(&JsValue::from_f64(f64::from(index)), "");
     }
 }
 
 fn go_back(parent: Route) {
-    let history = web_sys::window().and_then(|w| w.history().ok());
-    match history {
-        Some(h) if DEPTH.get() > 0 => {
-            GOING_BACK.set(true);
+    match history() {
+        Some(h) if TRAIL.with_borrow(Trail::previous) == Some(parent) => {
             let _ = h.back();
         }
         _ => go(parent),
@@ -228,12 +240,12 @@ pub fn App() -> impl IntoView {
     });
 
     let route = RwSignal::new(current_route());
-    // Handle dropped on purpose: the listener lives as long as the page.
     let start = route.get_untracked();
     let base = RwSignal::new(page_of(start));
+    note_navigation(start, true);
     let _ = window_event_listener(leptos::ev::hashchange, move |_| {
-        note_navigation();
         let r = current_route();
+        note_navigation(r, false);
         route.set(r);
         if r != Route::Player {
             base.set(r);
