@@ -1393,9 +1393,11 @@ when a feature makes a new outbound request.
 ## Configuration and state
 
 - **Writing state:** `fsutil::write_atomic(path, data, mode)` replaces a file of the state and
-  cache directories: a new temporary file next to it (`.<name>.tmp-<pid>`, created exclusively,
+  cache directories: a new temporary file next to it (`.<name>.tmp`, created exclusively,
   so never through an existing file or link), `fsync`, then a rename. A leftover temporary file
-  is removed first. It expects one writer per path; the caller holds the lock. The library
+  (a crash) is removed first, and the temporary file is removed when the write fails, so none
+  stays behind. Two writes of one path at the same time would share the temporary file: each
+  caller must serialise its writes (a lock or a single writing task). The library
   caches, which several tasks may write at once, still use `library::write_atomic` (a
   temporary file per call). `fsutil::read_limited` reads a bounded regular file without
   following a link, and `fsutil::take_request` is how both root helpers pick up their request.
