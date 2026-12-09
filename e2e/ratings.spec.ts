@@ -112,6 +112,7 @@ test("an album is moved to the trash after a confirmation, undone, and the trash
   sheet = await ask();
   await sheet.getByRole("button", { name: "Move to trash" }).click();
   await expect.poll(() => target.musicFile(FILES[0])).toBe(false);
+  await expect(page.getByRole("button", { name: "Undo" })).toBeVisible();
   await open(page, "#/music/rated");
   await page.getByRole("button", { name: "Trash", exact: true }).click();
   await expect(page.getByRole("button", { name: "Restore Night Trains" })).toBeVisible();
