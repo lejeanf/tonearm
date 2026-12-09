@@ -5,16 +5,16 @@ use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 
+use super::guard::no_store;
 use super::library_api::query_param;
 use super::server::AppState;
 use crate::waveform::Lookup;
 
 fn plain(status: StatusCode, retry_after: Option<&'static str>) -> Response {
-    let mut r = status.into_response();
-    let h = r.headers_mut();
-    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    let mut r = no_store(status.into_response());
     if let Some(s) = retry_after {
-        h.insert(header::RETRY_AFTER, HeaderValue::from_static(s));
+        r.headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from_static(s));
     }
     r
 }
