@@ -23,6 +23,7 @@ use super::related::{self, Related};
 use super::{Inner, Lidarr, LidarrError, already_there, clip, lock, now_ms};
 use crate::net::fetch::encode;
 use crate::net::{Fetcher, Kind, Request};
+use crate::ratings::Taste;
 
 /// How long what was read from Lidarr is used before it is read again.
 const SNAPSHOT_TTL: Duration = Duration::from_secs(6 * 3600);
@@ -30,7 +31,7 @@ const SNAPSHOT_TTL: Duration = Duration::from_secs(6 * 3600);
 const RECENT_DAYS: i64 = 365;
 const MAX_RELEASES: usize = 60;
 /// The answer allowed for the two big reads (every artist; a year each way of releases).
-const BIG_ANSWER: usize = 48 * 1024 * 1024;
+pub(super) const BIG_ANSWER: usize = 48 * 1024 * 1024;
 /// The pause between two artists added.
 const ADD_PAUSE: Duration = Duration::from_millis(300);
 
@@ -49,6 +50,8 @@ const SIMILAR_FILE: &str = "listenbrainz-similar.json";
 const RELATED_FILE: &str = "musicbrainz-related.json";
 /// Related artists kept from a walk (before what the user has is left out).
 const RELATED_KEPT: usize = 200;
+/// A suggestion reached from a liked artist counts this much more.
+const FROM_LIKED: f64 = 1.5;
 
 /// Where covers are fetched from: the Cover Art Archive and the Internet Archive it
 /// redirects to, fanart.tv and Lidarr's own image cache.
@@ -224,6 +227,12 @@ impl Lidarr {
 
         let today = today_iso();
         let cutoff = days_ago_iso(RECENT_DAYS);
+        let taste = self
+            .inner
+            .ratings
+            .get()
+            .map(|r| r.taste())
+            .unwrap_or_default();
         let mut releases: Vec<NewRelease> = Vec::new();
         for a in &snap.albums {
             let Some(owner) = a
@@ -253,6 +262,8 @@ impl Lidarr {
                 || (a.id > 0 && a.monitored)
                 || tracked.contains(&a.foreign_album_id.to_ascii_lowercase())
                 || have.contains(&(name.clone(), fold(&a.title)))
+                || taste.artist_disliked(&owner.artist_name)
+                || taste.album_disliked(&owner.artist_name, &a.title)
             {
                 continue;
             }
@@ -267,7 +278,13 @@ impl Lidarr {
                 cover: a.cover_url().is_some(),
             });
         }
-        releases.sort_by(|a, b| b.date.cmp(&a.date).then_with(|| a.title.cmp(&b.title)));
+        // Liked artists first, newest first within each.
+        releases.sort_by(|a, b| {
+            (taste.likes_of(&a.artist) == 0)
+                .cmp(&(taste.likes_of(&b.artist) == 0))
+                .then_with(|| b.date.cmp(&a.date))
+                .then_with(|| a.title.cmp(&b.title))
+        });
         releases.truncate(MAX_RELEASES);
 
         let artists = LibraryArtists {
@@ -282,12 +299,20 @@ impl Lidarr {
             let mut seeds: Vec<(String, String, usize)> = lib
                 .iter()
                 .filter_map(|(k, l)| {
-                    let a = lidarr_names.get(k)?;
+                    let a = lidarr_names
+                        .get(k)
+                        .filter(|_| !taste.artist_disliked(&l.name))?;
                     valid_mbid(&a.foreign_artist_id)
                         .then(|| (a.foreign_artist_id.clone(), l.name.clone(), l.albums))
                 })
                 .collect();
-            seeds.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.cmp(&b.1)));
+            seeds.sort_by(|a, b| {
+                taste
+                    .likes_of(&b.1)
+                    .cmp(&taste.likes_of(&a.1))
+                    .then_with(|| b.2.cmp(&a.2))
+                    .then_with(|| a.1.cmp(&b.1))
+            });
             seeds.truncate(SEEDS);
             let known_ids: HashSet<String> = snap
                 .artists
@@ -306,7 +331,7 @@ impl Lidarr {
             } else {
                 Vec::new()
             };
-            merge(lb, mb, &known_ids, &lib)
+            merge(lb, mb, &known_ids, &lib, &taste)
         } else {
             Vec::new()
         };
@@ -838,9 +863,11 @@ fn merge(
     related: Vec<Related>,
     known_ids: &HashSet<String>,
     lib: &HashMap<String, LibArtist>,
+    taste: &Taste,
 ) -> Vec<Suggestion> {
     let new_to_user = |id: &str, name: &str| {
         valid_mbid(id)
+            && !taste.artist_disliked(name)
             && !known_ids.contains(&id.to_ascii_lowercase())
             && !lib.contains_key(&fold(name))
     };
@@ -878,6 +905,19 @@ fn merge(
         }
     }
     let mut out: Vec<Related> = all.into_values().collect();
+    let liked: Vec<&str> = lib
+        .values()
+        .map(|a| a.name.as_str())
+        .filter(|n| taste.likes_of(n) > 0)
+        .collect();
+    for r in &mut out {
+        if r.reasons
+            .iter()
+            .any(|why| liked.iter().any(|n| why.contains(n)))
+        {
+            r.score *= FROM_LIKED;
+        }
+    }
     out.sort_by(|a, b| {
         b.score
             .partial_cmp(&a.score)

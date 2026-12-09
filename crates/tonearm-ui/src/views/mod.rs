@@ -12,6 +12,8 @@ pub mod player;
 pub mod playlists;
 pub mod radio_import;
 pub mod radios;
+pub mod rate;
+pub mod rated;
 pub mod requests;
 pub mod seek;
 pub mod settings;

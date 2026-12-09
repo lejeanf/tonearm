@@ -9,12 +9,13 @@ use tonearm_proto::library::{
     TrackHit,
 };
 use tonearm_proto::playlist::AddSource;
-use tonearm_proto::{Command, setting};
+use tonearm_proto::{Command, Rating, setting};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 use web_sys::{HtmlElement, PointerEvent};
 
 use super::playlists::Playlists;
+use super::rate::{rate_button, rating_of};
 use crate::http;
 use crate::lazy::{Screen, on_demand};
 use crate::library::{self, Catalog, RAIL, cover_url, fmt_ms, fmt_total, lib};
@@ -165,8 +166,11 @@ pub fn ib_off(icon: &'static str, label: String, off: bool, on: Box<dyn Fn()>) -
 
 fn track_actions(conn: Conn, st: Store, t: &LibTrack) -> impl IntoView + use<> {
     let (uri, u2, title) = (t.uri.clone(), t.uri.clone(), t.title.clone());
+    let conn_item = LibItem::Track { uri: t.uri.clone() };
     view! {
         <div class="tact">
+            {rate_button(conn, conn_item.clone(), &t.title, Rating::Like, "ib")}
+            {rate_button(conn, conn_item, &t.title, Rating::Dislike, "ib")}
             {ib("plus", format!("Add {} to queue", t.title), move || {
                 enqueue(conn, st, LibItem::Track { uri: uri.clone() }, false)
             })}
@@ -494,6 +498,10 @@ fn Artists() -> impl IntoView {
             <Ic n="copy"/>
             "Duplicates"
         </a>
+        <a class="chip" href=Route::Rated.href()>
+            <Ic n="heart"/>
+            "Liked & disliked"
+        </a>
         {move || {
             (missing() > 0)
                 .then(|| {
@@ -667,6 +675,11 @@ pub fn AlbumPage(id: u32) -> impl IntoView {
     let conn = expect_context::<Conn>();
     let lib = lib();
     let finding = RwSignal::new(None::<CoverAlbum>);
+    let more = RwSignal::new(false);
+    let removing = RwSignal::new(None::<u32>);
+    let remove_wanted = Memo::new(move |prev: Option<&bool>| {
+        prev.copied().unwrap_or(false) || removing.with(Option::is_some)
+    });
     // The finder's chunk is fetched on first use; the sheet then stays, to close like any other.
     let wanted = Memo::new(move |prev: Option<&bool>| {
         prev.copied().unwrap_or(false) || finding.with(Option::is_some)
@@ -767,6 +780,21 @@ pub fn AlbumPage(id: u32) -> impl IntoView {
                             })
                         })}
                     </div>
+                    <div class="hbtns">
+                        {rate_button(conn, LibItem::Album { id }, "album", Rating::Like, "ib")}
+                        {rate_button(conn, LibItem::Album { id }, "album", Rating::Dislike, "ib")}
+                        {ib("more", "More album actions".into(), move || more.update(|m| *m = !*m))}
+                    </div>
+                    {move || {
+                        more.get()
+                            .then(|| {
+                                view! {
+                                    <button class="link-row alt danger-ghost" type="button" on:click=move |_| removing.set(Some(id))>
+                                        "Remove album from disk\u{2026}"
+                                    </button>
+                                }
+                            })
+                    }}
                 </div>
             </section>
             {move || match tracks.get().map(|(_, r)| r) {
@@ -780,6 +808,7 @@ pub fn AlbumPage(id: u32) -> impl IntoView {
     view! {
         {page}
         {move || wanted.get().then(|| on_demand(Screen::CoverFinder(finding)))}
+        {move || remove_wanted.get().then(|| on_demand(Screen::RemoveAlbum(removing)))}
     }
 }
 
@@ -804,13 +833,19 @@ pub fn track_list(conn: Conn, st: Store, album: u32, list: &[LibTrack]) -> impl 
                         .map(|t| {
                             let uri = t.uri.clone();
                             let mine = t.uri.clone();
+                            let own = LibItem::Track { uri: t.uri.clone() };
+                            // Its own rating, else the album's: dimmed when shuffle leaves it out.
+                            let out = Memo::new(move |_| {
+                                rating_of(conn, &own).or_else(|| rating_of(conn, &LibItem::Album { id: album }))
+                                    == Some(Rating::Dislike)
+                            });
                             let now = Memo::new(move |_| {
                                 live
                                     .player
                                     .with(|p| p.current.as_ref().is_some_and(|c| c.uri == mine))
                             });
                             view! {
-                                <li class="split">
+                                <li class="split" class:out=move || out.get()>
                                     <button
                                         class="row"
                                         class:now=move || now.get()

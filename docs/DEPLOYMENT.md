@@ -537,7 +537,7 @@ set `MUSIC_CT_DIR` to that path. `deploy/linux-setup.sh --help` lists the flags.
 | `/etc/systemd/system/tonearm.service.d/10-mpd.conf` | The credential and the music share for the Tonearm service | root, 0644 |
 | `/run/tonearm-mpd/socket` | MPD's control socket (directory `mpd:tonearm`, 0750) | created by systemd |
 | `/var/lib/mpd/` | MPD's database, playlists, state and sticker file | mpd:audio, 0750 |
-| `/mnt/music` (`MUSIC_CT_DIR`) | The music share: read-write for `tonearm` (covers, and the changes asked for in Tags & names and Duplicates), read-only for MPD | the host's owner, mapped 1:1 |
+| `/mnt/music` (`MUSIC_CT_DIR`) | The music share: read-write for `tonearm` (covers, and the changes asked for in Tags & names, Duplicates and Remove album from disk), read-only for MPD | the host's owner, mapped 1:1 |
 
 The service runs as the `tonearm` system user with no capabilities, a read-only file system
 except its state directory, no devices and a system-call filter; the unit's comments explain

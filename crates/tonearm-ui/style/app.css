@@ -596,3 +596,12 @@ a.row.now .rt::before,.tile.now .tt::before{content:"\25B6\FE0E\00A0";font-size:
 @media (max-width:520px){.ctr .c-meta{display:none}.ctbl .c-more,.ctbl .c-err{padding-left:0;margin-left:0}}
 .sumbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:8px 0}
 .sumbar .chip{min-height:32px;padding:0 12px}
+.like[aria-pressed=true] .ic{fill:currentColor}
+.ib.dislike[aria-pressed=true],.tg.dislike[aria-pressed=true]{color:var(--err)}
+.ib.like,.ib.dislike,.tg.like,.tg.dislike{flex:none}
+.tg.like:not([aria-pressed=true]),.tg.dislike:not([aria-pressed=true]){color:var(--dim)}
+li.split.out>.row,li.split.out>.row *{color:var(--dim)}
+.hbtns+.hbtns{margin-top:8px}
+.hbtns .ib.like[aria-pressed=true]{color:var(--accent)}
+.p-head{display:flex;align-items:center;gap:8px;width:100%;max-width:420px}
+.p-head .p-title{flex:1;min-width:0}

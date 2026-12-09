@@ -8,7 +8,8 @@ reference.
   [Where to change things](#where-to-change-things).
 - Per feature: [Room audio](#room-audio), [Automations](#automations), [Library](#library),
   [Playlists](#playlists), [Cover finder](#cover-finder), [Tags and names](#tags-and-names),
-  [Duplicates](#duplicates), [Station directory](#station-directory),
+  [Duplicates](#duplicates), [Ratings](#ratings), [Album trash](#album-trash),
+  [Station directory](#station-directory),
   [Requests](#requests-lidarr), [Updater](#updater).
 - [Configuration and state](#configuration-and-state), [Security model](#security-model),
   [Design notes](#design-notes).
@@ -29,6 +30,8 @@ reference.
    playlists/  MPD stored playlists: the list pushed to clients, tracks on request, edits
    tidy/       Tags & names: finds tag problems, writes tags and renames files on request
    duplicates/ copies of the same song: compare, flag, set aside
+   ratings/    likes and dislikes, and what they do to shuffle and suggestions
+   trash/      removed albums: moved aside, restored or deleted for good
    radio/      favourites, radio-browser directory search, pasted-address resolver, logo proxy
    lidarr/     requests: ask Lidarr for music, follow it to the import, rescan
    room/       cuemix-web link: one WebSocket mirror plus short HTTP commands (no token)
@@ -79,12 +82,14 @@ is sample data (the Activity log page entirely); `shows_sample` in
 | `lidarr/` | HTTP `client`, JSON `model`, request `store`, the request follower (`mod`); `discover` and `related` (suggestions), `explore` (projects and labels), `mb` (the cached MusicBrainz reads). |
 | `tidy/` | [Tags and names](#tags-and-names): `analyze` and `naming` (pure), `suggest`, `tags` and `files` (writing), `work` (fixes, renames, undo), `journal`, `sync` (MPD follows renamed files). |
 | `duplicates/` | [Duplicates](#duplicates): `detect` and `norm` (grouping), `audio` (exact copies), `rank` (the copy to keep), `store`, the work (`mod`). |
+| `ratings/` | [Ratings](#ratings): `store` (`ratings.json`), `resolve` (finds rated music after renames), `taste` (the weights, pure), `skip` (random mode). |
+| `trash/` | [Album trash](#album-trash): `plan` (what moves), the work (`mod`). |
 | `waveform/` | Peak envelopes for the seek bar ([Seek bar and waveform](#seek-bar-and-waveform)). |
 | `room.rs`, `room_meters.rs` | The cuemix-web link and its output meters. |
 | `automation/` | Runner (`mod`), pure trigger and condition `logic`, `shelly` devices, `store`. |
 | `net/` | `fetch` is the guarded client for third-party fetches; `http` the small status-aware client of the updater and Lidarr. |
 | `update/` | `github`, `verify`, `service` (unprivileged), `apply` (root helper). |
-| `web/` | `server` (router, host and origin checks, headers, timeouts), `ws` (the socket), `admin` (pairing token), `body` and `cidr` helpers, and one `*_api` file per HTTP area (`library`, `playlist`, `radio`, `covers`, `lidarr`, `tidy`, `duplicates`, `waveform`) plus `automation_ws`. |
+| `web/` | `server` (router, host and origin checks, headers, timeouts), `ws` (the socket), `admin` (pairing token), `body` and `cidr` helpers, and one `*_api` file per HTTP area (`library`, `playlist`, `radio`, `covers`, `lidarr`, `tidy`, `duplicates`, `ratings` with the trash, `waveform`) plus `automation_ws`. |
 
 ### Interface (`crates/tonearm-ui/src/`)
 
@@ -102,7 +107,7 @@ is sample data (the Activity log page entirely); `shows_sample` in
 | `now_playing.rs`, `perf.rs` | The now-playing text saved for the skeleton; performance marks for the budgets. |
 | `ui.rs` | Shared components: icons, app store, bottom sheet, knob, settings controls. |
 | `preview.rs` | Sample data for the pages not wired yet, and small text helpers (initials, hue). |
-| `views/` | One file per page or page group: `player` (also the queue), `seek` (its slider), `music`, `playlists`, `radios`, `radio_import`, `requests` with `discover` and `explore`, `lidarr` (its settings), `covers`, `artist_pictures`, `tidy` (Tags & names), `duplicates`, `settings`, `automations`, `updates`. |
+| `views/` | One file per page or page group: `player` (also the queue), `seek` (its slider), `music`, `playlists`, `radios`, `radio_import`, `requests` with `discover` and `explore`, `lidarr` (its settings), `covers`, `artist_pictures`, `tidy` (Tags & names), `duplicates`, `rate` (the heart and ban buttons), `rated` (Liked & disliked, trash, removal sheet), `settings`, `automations`, `updates`. |
 
 Outside `src/`: `index.html` (critical CSS and skeleton), `style/app.css`,
 `sw/sw.template.js` (service worker, filled in by `scripts/gen-sw.sh`), `scripts/split-wasm.sh`
@@ -113,7 +118,7 @@ Outside `src/`: `index.html` (critical CSS and skeleton), `style/app.css`,
 | Module | Role |
 |---|---|
 | `lib.rs` | `ServerMsg`, `ClientMsg`, `Command`, `Snapshot`, `Patch`, `PROTOCOL_VERSION`, setting keys, room and Activity types. |
-| `library.rs`, `playlist.rs`, `radio.rs`, `covers.rs`, `lidarr.rs`, `automation.rs`, `update.rs`, `tidy.rs`, `duplicates.rs` | The types of that feature, with the pure rules both sides use. |
+| `library.rs`, `playlist.rs`, `radio.rs`, `covers.rs`, `lidarr.rs`, `automation.rs`, `update.rs`, `tidy.rs`, `duplicates.rs`, `ratings.rs` | The types of that feature, with the pure rules both sides use. |
 | `validate.rs` | Checks the server enforces and the interface shows before sending. |
 
 ## Data flows
@@ -322,6 +327,8 @@ the interface waits for MPD to answer a browsing question.
 - **Playing:** `LibraryPlay` (an artist, album or track, in order or shuffled, optionally from
   one track) and `LibraryQueue` (append, or play next) turn into one MPD command list of
   `clear`/`add`/`play`. Only paths that are in the index are ever sent, at most 5,000.
+  Shuffled play follows the [ratings](#ratings). Paths starting with `.tonearm-` (the trash
+  and set-aside folders) are never indexed. Each album carries its most common genre.
 - **Covers:** after each build a background pass looks for every album's picture: a
   `cover`/`folder`/`front` image in the album folder (when the music root is readable;
   `cover.jpg` in lowercase, the name the finder writes, before any other spelling), then
@@ -659,6 +666,56 @@ and the comparison working.
   atomically).
 - **Compare** shows each copy's waveform (`/api/waveform`) and plays it on the room player
   (`LibraryPlay`), which replaces the queue.
+
+## Ratings
+
+`ratings/` keeps likes and dislikes of tracks and albums in `<state>/ratings.json` (private,
+replaced atomically). A file that cannot be read is renamed to `ratings.json.damaged`.
+
+- **Protocol:** the command `Rate { item, rating }` (a `rating` of `null` clears it) and the
+  message `Ratings`, sent after `Welcome` when there are any and on every change.
+  `GET /api/ratings/list` names what is rated and in the library;
+  `GET /api/ratings/export` downloads the whole file.
+- **Identity:** a track is saved with its path, MusicBrainz recording id and tags; an album
+  with its MusicBrainz release id, folder, artist and title. After every library build each
+  entry is looked up again (`resolve.rs`): a track by the same path with matching tags or id,
+  else the same recording id, else the same tags, else the path alone; an album by release id,
+  else artist and title, else the only album of its folder. What was found is saved back, so a
+  rating follows a rename or a tag fix. An entry that matches nothing is kept.
+- **Effective rating:** a track's own rating, else its album's.
+- **Shuffle** (`taste.rs`): used by `LibraryPlay` with shuffle and by shuffled playlists,
+  automations included. Disliked tracks are left out, unless nothing else would be left. The
+  rest is drawn without replacement with these weights: liked track 3, unrated track by a
+  liked artist 1.5, of a liked genre 1.2, any other 1. An artist or genre is liked when one
+  of its tracks or albums is. With no ratings the shuffle is a plain one. Playing in order is
+  never changed.
+- **Random mode** (`skip.rs`): MPD picks the next track itself, so the server skips a
+  disliked one as it starts. A track you start yourself plays, and nothing is skipped when
+  the whole queue is disliked. MPD's own order is not weighted.
+- **Discover** ([Requests](#discover-requests)): new releases hide disliked albums and
+  disliked artists and list liked artists first; suggestions start from the most liked
+  artists first, and one that is linked to a liked artist scores 1.5 times as high. An artist
+  is disliked when an album of theirs is, nothing of theirs is liked and the library holds no
+  other album (a removed album counts).
+
+## Album trash
+
+**Remove album from disk** moves an album to `<music root>/.tonearm-trash/<id>/`, keeping the
+path it had, so the move is a rename on the same filesystem. The folder holds a `.mpdignore`
+of `*`. The list is `<state>/trash.json`. Nothing is deleted until the trash is emptied, and
+it is never emptied by itself.
+
+- **What moves** (`trash/plan.rs`): the album's folder, with its covers and booklets, when no
+  other music is in it; else only the album's own files. A CUE sheet that shares its folder is
+  refused. Links are not followed.
+- **Removing:** Lidarr first, when asked to stop monitoring the album (if that fails, nothing
+  moves); then the album is marked disliked, the entry is saved, the files are moved (all or
+  none), empty folders are pruned and MPD rescans.
+- **Restoring** puts the files back, with the earlier rating and Lidarr monitoring. It is
+  refused when something is at the old path again.
+- **HTTP:** `GET /api/trash`, `GET /api/trash/preview/{album}` (files and bytes),
+  `POST /api/trash/remove|restore|empty`, gated like the cover routes. Removing, restoring and
+  emptying are written to the Activity log.
 
 ## Station directory
 
@@ -1117,7 +1174,7 @@ are all needed first.
 
 The interface is one WASM module plus chunks that are fetched the first time a screen opens
 (`crates/tonearm-ui/src/lazy.rs`): `covers` (the Covers page, artist pictures and the cover
-finder), `tidy` (Tags & names), `duplicates` (Music > Duplicates), `requests` (Music > Requests and its artist and label pages),
+finder), `tidy` (Tags & names), `duplicates` (Music > Duplicates), `rated` (Liked & disliked and the removal sheet), `requests` (Music > Requests and its artist and label pages),
 `settings` (the Settings sub-pages) and `automations` (devices and the automations editor).
 Code that several chunks share goes into numbered `chunk-N` files. Everything else, including
 the player, queue and playlists, is in the first load.
@@ -1141,7 +1198,7 @@ the player, queue and playlists, is in the first load.
 Summary; the policy is in [SECURITY.md](../SECURITY.md).
 
 - **Network:** a host allowlist on every request and an origin check on the
-  WebSocket, admin, radio search and import, cover, Lidarr, Tags & names and Duplicates
+  WebSocket, admin, radio search and import, cover, Lidarr, Tags & names, Duplicates and trash
   routes; a strict content security policy (`default-src 'self'`,
   `script-src 'self' 'wasm-unsafe-eval'`, `frame-ancestors 'none'`); header timeouts; connection, per-client and body limits; strict
   JSON; an optional admin token (pairing link, HttpOnly SameSite=Strict cookie, constant-time
@@ -1150,6 +1207,7 @@ Summary; the policy is in [SECURITY.md](../SECURITY.md).
   music root and writes to it only `cover.jpg` in album folders, what
   [Tags and names](#tags-and-names) changes (tags and file names) and what
   [Duplicates](#duplicates) moves to `.tonearm-removed/`, puts back or deletes from there,
+  the albums the [trash](#album-trash) moves to `.tonearm-trash/`, restores or deletes,
   besides the state directory. The album folder is canonicalised and must stay under the (canonical) music root;
   it is opened with `O_DIRECTORY|O_NOFOLLOW` and the open folder is checked again through
   `/proc/self/fd`, so a symlink swapped in between cannot lead out of the root. An existing
@@ -1235,6 +1293,7 @@ State directory (`/var/lib/tonearm/`, mode 0700 under systemd):
 | `tidy-journal/`, `tidy-lookups.json` | Tags & names: the undo log and cached lookups. |
 | `duplicates.json`, `duplicates-audio.json` | Duplicates: flagged and set-aside copies, groups that are not duplicates; the rebuildable audio keys. |
 | `automations.json` | Devices, rules, last runs. |
+| `ratings.json`, `trash.json` | [Ratings](#ratings) (back this up: it cannot be rebuilt) and what is in the [trash](#album-trash). |
 | `update-cache.json`, `update-staged/`, `update-request`, `update-status.json` | The updater and its hand-off to the root helper. |
 
 The root helper keeps the previous binary in `/var/lib/tonearm-update/`, which the service
@@ -1283,6 +1342,8 @@ mixing, so both sides of a fade keep their own level.
 | Which screens load on demand | `crates/tonearm-ui/src/lazy.rs` | [On-demand screens](#on-demand-screens) |
 | Which CI jobs a change runs | `scripts/ci-changes.sh` | `scripts/test-ci-changes.sh`, [DEVELOPMENT.md](DEVELOPMENT.md#continuous-integration) |
 | How duplicates are grouped or kept | `duplicates/detect.rs`, `duplicates/rank.rs` | `tests/duplicates.rs`, [Duplicates](#duplicates) |
+| What a like or dislike weighs | `ratings/taste.rs`, `lidarr/discover.rs` | `e2e/ratings.spec.ts`, [Ratings](#ratings) |
+| What removing an album moves | `trash/plan.rs`, `trash/mod.rs` | `tests/ratings.rs`, [Album trash](#album-trash) |
 | The naming convention of Tags & names | `tidy/naming.rs` | `e2e/tidy.spec.ts`, [The naming convention](#the-naming-convention) |
 | Where the server may connect | `radio/ssrf.rs`, `net/fetch.rs`, `net/http.rs` | [Security model](#security-model) |
 | The sandbox | `deploy/tonearm.service`, `deploy/tonearm-update.service` | `deploy/linux-setup.sh` |
