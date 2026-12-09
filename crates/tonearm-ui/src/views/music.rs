@@ -753,15 +753,16 @@ fn Artists() -> impl IntoView {
             let Some(idx) = target.try_update_value(Option::take).flatten() else {
                 return;
             };
-            let id = catalog.with_untracked(|c| {
+            let found = catalog.with_untracked(|c| {
                 c.as_ref()
-                    .and_then(|c| c.row_from(idx).map(|r| c.idx.artists[r].id))
+                    .and_then(|c| c.row_from(idx).map(|r| (r, c.idx.artists[r].id)))
             });
-            match id.filter(|&id| row_el(id).is_some()) {
-                Some(id) => land(id, target, 4),
+            match found.filter(|&(_, id)| row_el(id).is_some()) {
+                Some((_, id)) => land(id, target, 4),
                 None if tries > 0 => {
-                    if chunks.get_untracked() < all {
-                        chunks.set(all);
+                    let needed = found.map_or(all, |(r, _)| (r / FIRST_ROWS + 2).min(all));
+                    if chunks.get_untracked() < needed {
+                        chunks.set(needed);
                     }
                     target.set_value(Some(idx));
                     scroll_to(target, catalog, chunks, all, tries - 1);
