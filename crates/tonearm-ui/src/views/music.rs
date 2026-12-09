@@ -1,6 +1,5 @@
 //! Music tab: search, the segments, and the artist and album pages.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use leptos::prelude::*;
@@ -366,105 +365,11 @@ fn album_row(c: &Catalog, al: &IndexAlbum) -> impl IntoView + use<> {
     }
 }
 
-/// Rows drawn beyond each edge of the screen at rest.
-const BUFFER: usize = 6;
-/// A fling also draws, ahead of it, the rows it covers in this many frames.
-const AHEAD_FRAMES: f64 = 3.0;
-const MAX_AHEAD: usize = 24;
 /// Pictures preloaded ahead of a fling: the rows it covers in this many frames.
 const PRELOAD_FRAMES: f64 = 30.0;
 const MAX_PRELOAD: usize = 48;
 /// Pictures preloaded for each rail letter ahead of the finger.
 const PER_LETTER: usize = 8;
-/// Row elements of the artist list, reused as it scrolls: enough for a tall screen, both
-/// buffers and the look-ahead.
-const SLOTS: usize = 72;
-
-#[derive(Clone, PartialEq)]
-struct SlotRow {
-    row: usize,
-    id: u32,
-    name: String,
-    albums: usize,
-    pic: String,
-}
-
-/// One reused row: it shows whichever artist of the window falls on it, so scrolling changes
-/// text and pictures but builds no element.
-fn artist_slot(
-    k: usize,
-    c: Arc<Catalog>,
-    win: RwSignal<(usize, usize)>,
-    pitch: RwSignal<f64>,
-) -> impl IntoView {
-    let at = Memo::new(move |_| {
-        let (start, end) = win.get();
-        let row = start + (k + SLOTS - start % SLOTS) % SLOTS;
-        (row < end).then_some(row)
-    });
-    let data = Memo::new(move |_| {
-        at.get()
-            .and_then(|row| c.idx.artists.get(row).map(|a| (row, a)))
-            .map(|(row, a)| SlotRow {
-                row,
-                id: a.id,
-                name: a.name.clone(),
-                albums: a.albums.len(),
-                pic: c.artist_pic(a, THUMB_SMALL),
-            })
-    });
-    let loaded = RwSignal::new(String::new());
-    let playing = lib().playing;
-    let id = move || data.with(|d| d.as_ref().map_or(0, |d| d.id));
-    let on = move || playing.get().is_some_and(|p| p.1 == id());
-    let text = move |f: fn(&SlotRow) -> String| {
-        move || data.with(|d| d.as_ref().map(f).unwrap_or_default())
-    };
-    view! {
-        <li
-            style:display=move || data.with(|d| if d.is_some() { "" } else { "none" })
-            style:transform=move || {
-                let row = data.with(|d| d.as_ref().map_or(0, |d| d.row));
-                format!("translateY({}px)", row as f64 * pitch.get())
-            }
-        >
-            <a
-                class="row"
-                class:now=on
-                aria-current=move || on().then_some("true")
-                id=move || format!("ar-{}", id())
-                href=move || Route::Artist(id()).href()
-            >
-                <span
-                    class="av"
-                    style:background=move || data.with(|d| d.as_ref().map(|d| format!("hsl({} 35% 28%)", preview::hue(&d.name))).unwrap_or_default())
-                    aria-hidden="true"
-                >
-                    {text(|d| preview::initials(&d.name))}
-                    <img
-                        class="logo"
-                        class:on=move || data.with(|d| d.as_ref().is_some_and(|d| !d.pic.is_empty() && loaded.with(|l| *l == d.pic)))
-                        style:display=move || data.with(|d| if d.as_ref().is_some_and(|d| !d.pic.is_empty()) { "" } else { "none" })
-                        src=text(|d| d.pic.clone())
-                        alt=""
-                        decoding="async"
-                        on:load=move |e| {
-                            if let Some(img) = e.target().and_then(|t| t.dyn_into::<web_sys::HtmlImageElement>().ok()) {
-                                let src = img.get_attribute("src").unwrap_or_default();
-                                loaded.set(src);
-                            }
-                        }
-                    />
-                </span>
-                <span class="rt">
-                    {text(|d| d.name.clone())}
-                    <small>{text(|d| plural(d.albums, "album"))}</small>
-                </span>
-                <Ic n="chevron-right"/>
-            </a>
-        </li>
-    }
-}
 
 fn shell() -> Option<HtmlElement> {
     document()
@@ -489,91 +394,164 @@ fn warm_artist(c: &Catalog, id: u32) {
     );
 }
 
+/// A row of the A-Z list, with nothing that reacts: the playing artist and loaded pictures
+/// are marked by the list itself, so a thousand rows are quick to build and to drop.
+fn plain_artist_row(c: &Catalog, a: &IndexArtist) -> impl IntoView + use<> {
+    let pic = c.artist_pic(a, THUMB_SMALL);
+    view! {
+        <li>
+            <a class="row" id=format!("ar-{}", a.id) href=Route::Artist(a.id).href()>
+                <span
+                    class="av"
+                    style:background=format!("hsl({} 35% 28%)", preview::hue(&a.name))
+                    aria-hidden="true"
+                >
+                    {preview::initials(&a.name)}
+                    {(!pic.is_empty())
+                        .then(|| view! { <img class="logo" src=pic alt="" loading="lazy" decoding="async"/> })}
+                </span>
+                <span class="rt">{a.name.clone()}<small>{plural(a.albums.len(), "album")}</small></span>
+                <Ic n="chevron-right"/>
+            </a>
+        </li>
+    }
+}
+
+fn row_el(id: u32) -> Option<web_sys::Element> {
+    document().get_element_by_id(&format!("ar-{id}"))
+}
+
 #[component]
 fn Artists() -> impl IntoView {
     let conn = expect_context::<Conn>();
     let lib = lib();
-    let win = RwSignal::new((0usize, FIRST_ROWS));
-    let pitch = RwSignal::new(56.0_f64);
+    let chunks = RwSignal::new(1usize);
     let bubble = RwSignal::new(None::<char>);
     let range = RwSignal::new(None::<(usize, usize)>);
     let rail = NodeRef::<leptos::html::Div>::new();
     let list = NodeRef::<leptos::html::Div>::new();
-    let offset = StoredValue::new(None::<f64>);
     let queued = StoredValue::new(false);
     let last = StoredValue::new((0.0_f64, 0.0_f64));
     let at = StoredValue::new(None::<usize>);
     let target = StoredValue::new(None::<usize>);
     let warmed = StoredValue::new(None::<u32>);
+    let marked = StoredValue::new(None::<u32>);
+    let total = move || {
+        lib.catalog.with_untracked(|c| {
+            c.as_ref()
+                .map_or(0, |c| c.idx.artists.len().div_ceil(FIRST_ROWS))
+        })
+    };
 
-    let update = move || {
-        let (Some(shell), Some(el)) = (shell(), list.get_untracked()) else {
-            return;
+    fn grow(chunks: RwSignal<usize>, all: usize) {
+        request_animation_frame(move || {
+            let Some(n) = chunks.try_get_untracked() else {
+                return;
+            };
+            if n < all {
+                chunks.set(n + 1);
+                grow(chunks, all);
+            }
+        });
+    }
+    Effect::new(move |_| {
+        if list.get().is_some() {
+            let all = lib.catalog.with(|c| {
+                c.as_ref()
+                    .map_or(0, |c| c.idx.artists.len().div_ceil(FIRST_ROWS))
+            });
+            grow(chunks, all);
+        }
+    });
+
+    Effect::new(move |_| {
+        let now = lib.playing.get().map(|p| p.1);
+        chunks.track();
+        let before = marked.get_value();
+        if let Some(el) = before.filter(|b| Some(*b) != now).and_then(row_el) {
+            let _ = el.class_list().remove_1("now");
+            let _ = el.remove_attribute("aria-current");
+        }
+        if let Some(el) = now.and_then(row_el) {
+            let _ = el.class_list().add_1("now");
+            let _ = el.set_attribute("aria-current", "true");
+        }
+        marked.set_value(now);
+    });
+
+    let shown_load = Closure::<dyn FnMut(web_sys::Event)>::new(|e: web_sys::Event| {
+        if let Some(img) = e
+            .target()
+            .and_then(|t| t.dyn_into::<web_sys::HtmlImageElement>().ok())
+        {
+            let _ = img.class_list().add_1("on");
+        }
+    });
+    Effect::new(move |_| {
+        if let Some(el) = list.get() {
+            let _ = el.add_event_listener_with_callback_and_bool(
+                "load",
+                shown_load.as_ref().unchecked_ref(),
+                true,
+            );
+        }
+    });
+
+    let measure = move || -> bool {
+        let Some(el) = rail.get_untracked() else {
+            return false;
         };
         let Some(c) = lib.catalog.get_untracked() else {
-            return;
+            return false;
         };
-        let n = c.idx.artists.len();
-        let list_top = match offset.get_value() {
-            Some(o) => o,
-            None => {
-                if let Some(row) = el
-                    .query_selector("li")
-                    .ok()
-                    .flatten()
-                    .and_then(|li| li.dyn_into::<HtmlElement>().ok())
-                {
-                    let h = f64::from(row.offset_height());
-                    if h > 0.0 && (h - pitch.get_untracked()).abs() > 0.5 {
-                        pitch.set(h);
-                    }
-                }
-                let o = el.get_bounding_client_rect().top()
-                    - shell.get_bounding_client_rect().top()
-                    + f64::from(shell.scroll_top());
-                offset.set_value(Some(o));
-                o
-            }
+        let r = el.get_bounding_client_rect();
+        let x = (r.left() - 40.0) as f32;
+        let row_at = |y: f64| {
+            document()
+                .element_from_point(x, y as f32)
+                .and_then(|e| e.closest("a[id^='ar-']").ok().flatten())
+                .and_then(|e| e.id().strip_prefix("ar-")?.parse::<u32>().ok())
+                .and_then(|id| c.row_of(id))
         };
-        let p = pitch.get_untracked();
-        let y = f64::from(shell.scroll_top()) - list_top;
-        let now = window().performance().map_or(0.0, |t| t.now());
-        let (ly, lt) = last.get_value();
-        last.set_value((y, now));
-        let v = if now > lt && now - lt < 200.0 {
-            (y - ly) / (now - lt)
-        } else {
-            0.0
+        let bottom = window()
+            .inner_height()
+            .ok()
+            .and_then(|h| h.as_f64())
+            .unwrap_or(r.bottom());
+        let first = (0..8).find_map(|i| row_at(r.top() + 4.0 + f64::from(i) * 40.0));
+        let last_row = (0..8).find_map(|i| row_at(bottom - 8.0 - f64::from(i) * 40.0));
+        let (Some(a), Some(b)) = (first.or(last_row), last_row.or(first)) else {
+            return false;
         };
-        let rows_per_frame = v.abs() * 16.7 / p;
-        let ahead = ((rows_per_frame * AHEAD_FRAMES) as usize).min(MAX_AHEAD);
-        let preload = ((rows_per_frame * PRELOAD_FRAMES) as usize).min(MAX_PRELOAD);
-        let first = (y.max(0.0) / p) as usize;
-        let seen = (f64::from(shell.client_height()) / p).ceil() as usize + 1;
-        let start = first.saturating_sub(BUFFER + if v < 0.0 { ahead } else { 0 });
-        let end = (first + seen + BUFFER + if v > 0.0 { ahead } else { 0 })
-            .min(n)
-            .min(start + SLOTS);
-        if win.get_untracked() != (start, end) {
-            win.set((start, end));
-        }
-        let shown = (
-            c.letter_at(first.min(n.saturating_sub(1))),
-            c.letter_at((first + seen.saturating_sub(2)).min(n.saturating_sub(1))),
-        );
-        if let (Some(a), Some(b)) = shown
-            && range.get_untracked() != Some((a, b))
+        let (a, b) = (a.min(b), a.max(b));
+        if let (Some(la), Some(lb)) = (c.letter_at(a), c.letter_at(b))
+            && range.get_untracked() != Some((la, lb))
         {
-            range.set(Some((a, b)));
+            range.set(Some((la, lb)));
         }
-        if preload > 0 {
-            let rows: Vec<usize> = if v > 0.0 {
-                (end..(end + preload).min(n)).collect()
+        if let Some(shell) = shell() {
+            let y = f64::from(shell.scroll_top());
+            let now = window().performance().map_or(0.0, |t| t.now());
+            let (ly, lt) = last.get_value();
+            last.set_value((y, now));
+            let px_per_frame = if now > lt && now - lt < 300.0 {
+                (y - ly) / (now - lt) * 16.7
             } else {
-                (start.saturating_sub(preload)..start).rev().collect()
+                0.0
             };
-            crate::preload::predict(rows.into_iter().filter_map(|r| thumb_of(&c, r)));
+            let pitch = ((b - a).max(1) as f64).recip() * f64::from(shell.client_height());
+            let ahead =
+                ((px_per_frame.abs() * PRELOAD_FRAMES / pitch.max(1.0)) as usize).min(MAX_PRELOAD);
+            if ahead > 0 {
+                let rows: Vec<usize> = if px_per_frame > 0.0 {
+                    (b + 1..b + 1 + ahead).collect()
+                } else {
+                    (a.saturating_sub(ahead)..a).rev().collect()
+                };
+                crate::preload::predict(rows.into_iter().filter_map(|r| thumb_of(&c, r)));
+            }
         }
+        true
     };
     let scrolled = Closure::<dyn FnMut()>::new(move || {
         if queued.get_value() {
@@ -581,9 +559,14 @@ fn Artists() -> impl IntoView {
         }
         queued.set_value(true);
         request_animation_frame(move || {
-            if queued.try_update_value(|q| *q = false).is_some() {
-                update();
-            }
+            set_timeout(
+                move || {
+                    if queued.try_update_value(|q| *q = false).is_some() {
+                        let _ = measure();
+                    }
+                },
+                Duration::ZERO,
+            );
         });
     });
     let _ = document().add_event_listener_with_callback_and_bool(
@@ -601,13 +584,19 @@ fn Artists() -> impl IntoView {
             );
         }
     });
+    fn settle(measure: impl Fn() -> bool + Copy + 'static, alive: StoredValue<bool>, tries: u8) {
+        request_animation_frame(move || {
+            if alive.try_get_value().is_some() && !measure() && tries > 1 {
+                settle(measure, alive, tries - 1);
+            }
+        });
+    }
     Effect::new(move |_| {
-        if list.get().is_some() && lib.catalog.with(Option::is_some) {
-            request_animation_frame(move || {
-                if queued.try_get_value().is_some() {
-                    update();
-                }
-            });
+        if rail.get().is_some() && lib.catalog.with(Option::is_some) {
+            set_timeout(
+                move || settle(measure, queued, 30),
+                Duration::from_millis(150),
+            );
         }
     });
 
@@ -628,6 +617,33 @@ fn Artists() -> impl IntoView {
             let _ = a.class_list().add_1("at");
         }
     };
+    fn scroll_to(
+        target: StoredValue<Option<usize>>,
+        chunks: RwSignal<usize>,
+        all: usize,
+        tries: u8,
+    ) {
+        request_animation_frame(move || {
+            let Some(idx) = target.try_update_value(Option::take).flatten() else {
+                return;
+            };
+            let id = library::lib().catalog.with_untracked(|c| {
+                c.as_ref()
+                    .and_then(|c| c.row_from(idx).map(|r| c.idx.artists[r].id))
+            });
+            match id.and_then(row_el) {
+                Some(row) => row.scroll_into_view(),
+                None if tries > 0 => {
+                    if chunks.get_untracked() < all {
+                        chunks.set(all);
+                    }
+                    target.set_value(Some(idx));
+                    scroll_to(target, chunks, all, tries - 1);
+                }
+                None => {}
+            }
+        });
+    }
     let jump = move |e: &PointerEvent| {
         let Some(el) = e
             .current_target()
@@ -664,20 +680,7 @@ fn Artists() -> impl IntoView {
         let scheduled = target.get_value().is_some();
         target.set_value(Some(idx));
         if !scheduled {
-            request_animation_frame(move || {
-                let Some(idx) = target.try_update_value(Option::take).flatten() else {
-                    return;
-                };
-                let row = lib
-                    .catalog
-                    .with_untracked(|c| c.as_ref().and_then(|c| c.row_from(idx)));
-                if let (Some(row), Some(shell), Some(el)) = (row, shell(), list.get_untracked()) {
-                    let top = el.get_bounding_client_rect().top()
-                        - shell.get_bounding_client_rect().top()
-                        + f64::from(shell.scroll_top());
-                    shell.set_scroll_top((top + row as f64 * pitch.get_untracked()) as i32);
-                }
-            });
+            scroll_to(target, chunks, total(), 3);
         }
     };
     let release = move || {
@@ -703,14 +706,6 @@ fn Artists() -> impl IntoView {
         conn.library
             .with(|l| l.as_ref().map_or(0, |l| l.covers.missing))
     };
-    Effect::new(move |_| {
-        missing();
-        offset.set_value(None);
-    });
-    let resized = window_event_listener(leptos::ev::resize, move |_| {
-        offset.set_value(None);
-    });
-    on_cleanup(move || resized.remove());
     view! {
         <a class="chip" href=Route::Tidy.href()>
             <Ic n="list"/>
@@ -740,14 +735,13 @@ fn Artists() -> impl IntoView {
                 return waiting(conn).into_any();
             };
             let present = c.letters();
-            let n = c.idx.artists.len();
             let rows = c.clone();
+            let count = rows.idx.artists.len().div_ceil(FIRST_ROWS);
             view! {
                 <div class="al">
                     <div
-                        class="grow vl"
+                        class="grow"
                         node_ref=list
-                        style:height=move || format!("{}px", n as f64 * pitch.get())
                         on:pointerover=move |e| {
                             if e.pointer_type() == "mouse" {
                                 warm(&e);
@@ -755,11 +749,23 @@ fn Artists() -> impl IntoView {
                         }
                         on:pointerdown=move |e| warm(&e)
                     >
-                        <ul
-                            class="list"
-                        >
-                            {(0..SLOTS.min(n)).map(|k| artist_slot(k, rows.clone(), win, pitch)).collect_view()}
-                        </ul>
+                        <For
+                            each=move || 0..chunks.get().min(count)
+                            key=|i| *i
+                            children={
+                                move |i| {
+                                    let end = ((i + 1) * FIRST_ROWS).min(rows.idx.artists.len());
+                                    view! {
+                                        <ul class="list">
+                                            {rows.idx.artists[i * FIRST_ROWS..end]
+                                                .iter()
+                                                .map(|a| plain_artist_row(&rows, a))
+                                                .collect_view()}
+                                        </ul>
+                                    }
+                                }
+                            }
+                        />
                     </div>
                     <div
                         class="rail"

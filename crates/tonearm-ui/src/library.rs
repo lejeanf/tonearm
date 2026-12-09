@@ -119,6 +119,11 @@ impl Catalog {
             .position(|a| letter_rank(bucket(a.sort_key())) >= letter_idx)
     }
 
+    /// An artist's position in the A-Z list.
+    pub fn row_of(&self, id: u32) -> Option<usize> {
+        self.artist_at.get(&id).copied()
+    }
+
     /// The rail letter of the artist at a list position.
     pub fn letter_at(&self, row: usize) -> Option<usize> {
         self.idx
