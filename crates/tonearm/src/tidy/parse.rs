@@ -50,7 +50,15 @@ pub fn parse_folder_name(name: &str) -> (Option<u16>, String) {
 
 /// The number, artist and title that a title such as `01 - ADEM - Warning Call` repeats.
 pub fn embedded(title: &str) -> Option<(u16, String, String)> {
+    let separated = title
+        .trim()
+        .trim_start_matches(|c: char| c.is_ascii_digit())
+        .trim_start()
+        .starts_with(['-', '.', '_', ')']);
     let (_, number, rest) = parse_file_name(title);
+    if !separated {
+        return None;
+    }
     let (artist, title) = rest.split_once(" - ")?;
     let (artist, title) = (artist.trim(), title.trim());
     let number = number?;
