@@ -9,6 +9,18 @@ means nothing has been released yet.
 ## [Unreleased]
 
 ### Changed
+- **Each tab loads its own code.** Radios, Music and Settings are fetched separately: the app
+  starts with the tab you open and brings in the player and the other two right after. Covers, Requests,
+  Duplicates and Tags & names are then fetched in the background, so they open without a wait.
+- The room card's level meters use less battery: they redraw 30 times a second at most, and
+  stop, with their updates from the server, while scrolled out of view.
+- **Tags & names** has compact tables on separate **Albums** and **Artists** tabs. Certain
+  matches sit on top under **Ready to fix**, each row saying what it adds or replaces, and the
+  bulk fix writes exactly those. The rest has one action per row and a problem filter, and the
+  list keeps its place after a write. An album unfolds in place instead of opening a window,
+  with the matching releases side by side and one **Write** button. **File names** lists albums
+  by artist with a search, showing old and new folder and file names side by side, and **Changes**
+  has its **Undo** buttons in one column.
 - Scrubbing from the now-playing bar no longer needs the thin line at its top: slide sideways
   anywhere on the bar, buttons and title included, and let go to seek. A tap still does what
   it did. Press **Esc**, or slide well above the bar, to call it off.
