@@ -122,7 +122,9 @@ pub fn run(args: &[String], config: &Config) -> Result<(String, i32)> {
         ["render-output", spec, rest @ ..] => {
             let release = !rest.contains(&"--keep-card");
             let output = output_spec(spec)?;
-            let mixer = super::mixer(&output, rest.contains(&"--volume"), super::amixer);
+            let mixer = super::mixer(&output, rest.contains(&"--volume"), |card| {
+                super::playback_control(&super::amixer(card)?)
+            });
             ok(files::render_output(&output, release, &mixer)
                 .trim_end()
                 .to_owned())

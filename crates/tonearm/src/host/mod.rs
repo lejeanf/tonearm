@@ -74,7 +74,7 @@ pub struct Status {
 }
 
 pub fn read_status(state_dir: &Path) -> Option<Status> {
-    let raw = crate::update::read_limited(&state_dir.join(STATUS_FILE), 64 * 1024).ok()?;
+    let raw = crate::fsutil::read_limited(&state_dir.join(STATUS_FILE), 64 * 1024).ok()?;
     serde_json::from_slice(&raw).ok()
 }
 
@@ -110,11 +110,12 @@ pub(crate) fn playback_control(contents: &str) -> Option<String> {
 }
 
 /// The mixer of an output. `volume`: Tonearm's own, wanted when no cuemix-web has it; the
-/// card's control when it has one, else MPD's software volume.
+/// card's control when it has one (`control` names it, given the control device), else MPD's
+/// software volume.
 pub fn mixer(
     output: &Output,
     volume: bool,
-    contents: impl Fn(&str) -> Option<String>,
+    control: impl Fn(&str) -> Option<String>,
 ) -> files::Mixer {
     if !volume {
         return files::Mixer::Fixed;
@@ -123,7 +124,7 @@ pub fn mixer(
         .then(|| control_device(&output.device))
         .flatten()
         .and_then(|device| {
-            let control = playback_control(&contents(&device)?)?;
+            let control = control(&device)?;
             Some(files::Mixer::Card { device, control })
         })
         .unwrap_or(files::Mixer::Software)
@@ -300,7 +301,7 @@ impl Host {
             (Some(dir), true, action) => {
                 let json =
                     serde_json::to_vec(&Request { id, action }).map_err(|e| e.to_string())?;
-                crate::update::write_atomic(&dir.join(REQUEST_FILE), &json, 0o600).map_err(
+                crate::fsutil::write_atomic(&dir.join(REQUEST_FILE), &json, 0o600).map_err(
                     |e| {
                         tracing::warn!(error = %e, "cannot write the helper request");
                         "Could not ask the server's helper".to_owned()
@@ -447,7 +448,7 @@ mod tests {
             device: device.into(),
             control: "PCM".into(),
         };
-        let has = |_: &str| Some(contents.to_owned());
+        let has = |_: &str| playback_control(contents);
         assert_eq!(mixer(&alsa("hw:1,0"), true, has), card("hw:1"));
         assert_eq!(
             mixer(&alsa("plughw:CARD=Amp,DEV=0"), true, has),

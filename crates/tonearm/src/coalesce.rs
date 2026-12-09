@@ -154,7 +154,6 @@ mod tests {
         let mut c: Coalescer<u8, u32> = Coalescer::new(Duration::from_millis(50));
         c.push(1, -20, 1);
         assert_eq!(c.due(t0), vec![(1, -20, vec![1])]);
-        // A burst while it is in flight, and after it has landed but within the interval.
         for (i, db) in [-21, -22, -23, -24].into_iter().enumerate() {
             c.push(1, db, 10 + i as u32);
         }
@@ -162,7 +161,6 @@ mod tests {
         c.finished(1);
         assert!(c.due(t0 + Duration::from_millis(20)).is_empty());
         assert_eq!(c.next_due(), Some(t0 + Duration::from_millis(50)));
-        // Last value wins; every asker is answered by that one write.
         assert_eq!(
             c.due(t0 + Duration::from_millis(50)),
             vec![(1, -24, vec![10, 11, 12, 13])]
@@ -176,7 +174,6 @@ mod tests {
         let t0 = Instant::now();
         let mut c: Coalescer<u8, ()> = Coalescer::new(Duration::from_millis(50));
         let mut writes = [0u32; 2];
-        // A drag at 1 kHz for one second on key 0, a single move on key 1.
         c.push(1, -5, ());
         for ms in 0..1000u64 {
             c.push(0, -(ms as i32 % 60), ());
@@ -188,7 +185,6 @@ mod tests {
         assert!(writes[0] <= 21, "{writes:?}");
         assert!(writes[0] >= 15, "{writes:?}");
         assert_eq!(writes[1], 1);
-        // Nothing waiting is lost on a goodbye.
         c.drain();
         c.push(0, -1, ());
         c.push(0, -2, ());

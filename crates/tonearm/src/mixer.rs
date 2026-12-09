@@ -6,6 +6,7 @@
 //!
 //! ```text
 //! get CARD            ->  ok LEVEL on|off|none     (the mute switch, when the card has one)
+//! probe CARD          ->  ok switch|none CONTROL   (the control that is turned)
 //! set CARD PERCENT    ->  ok
 //! switch CARD on|off  ->  ok
 //! ```
@@ -76,7 +77,8 @@ impl Socket {
         Ok(answer.trim_end().to_owned())
     }
 
-    /// One request; a connection that went away is made again once.
+    /// One request; a connection that went away is made again once. It waits on the socket with
+    /// the lock held: never call it from async code.
     fn ask(&self, line: &str) -> Result<String, String> {
         let mut slot = self.conn.lock().unwrap_or_else(|p| p.into_inner());
         for attempt in 0..2 {
@@ -97,6 +99,19 @@ impl Socket {
             }
         }
         Err("The mixer service did not answer".to_owned())
+    }
+}
+
+impl Socket {
+    /// The control that is turned on a card, for the root helper, which asks instead of
+    /// opening the card.
+    pub fn probe(&self, card: &str) -> Result<String, String> {
+        let answer = self.ask(&format!("probe {card}"))?;
+        let mut words = answer.splitn(3, ' ').skip(2);
+        words
+            .next()
+            .map(str::to_owned)
+            .ok_or_else(|| "The mixer service answered something else".to_owned())
     }
 }
 
@@ -135,7 +150,8 @@ pub struct Service<'a> {
     run: Run<'a>,
     /// Whether the card exists, by its number or id.
     exists: &'a dyn Fn(&str) -> bool,
-    /// The control to turn and whether it has a mute switch, by card: `amixer` is asked once.
+    /// The control to turn and whether it has a mute switch, by card: `amixer` is asked once,
+    /// and again after a write it refused, since the card may have changed under its name.
     controls: HashMap<String, (String, bool)>,
 }
 
@@ -201,7 +217,6 @@ impl<'a> Service<'a> {
         let (name, _) = self.control(card)?;
         let device = format!("hw:{card}");
         (self.run)(&["-D", &device, "sset", &name, value]).ok_or_else(|| {
-            // The card may have changed under the name: look again next time.
             self.controls.remove(card);
             "the card did not accept the change".to_owned()
         })
@@ -221,6 +236,13 @@ impl<'a> Service<'a> {
                     None => "none",
                 };
                 Ok(format!("ok {} {on}", level.percent))
+            }
+            ["probe", card] => {
+                let (name, switch) = self.control(card)?;
+                Ok(format!(
+                    "ok {} {name}",
+                    if switch { "switch" } else { "none" }
+                ))
             }
             ["set", card, percent] => {
                 let percent: u8 = percent.parse().map_err(|_| "not a level")?;

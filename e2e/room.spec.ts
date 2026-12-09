@@ -205,7 +205,6 @@ test.describe("a second sound card", () => {
     await dial.press("PageDown");
     await expect(dial).toHaveAttribute("aria-valuenow", "50");
     await expect.poll(mixer.card).toBe("50 on");
-    // The player's own volume is a different dial.
     await expect(page.getByRole("slider", { name: "Volume" })).toHaveAttribute("aria-valuenow", "100");
 
     const power = page.getByRole("button", { name: "Headphones power" });

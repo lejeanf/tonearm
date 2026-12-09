@@ -101,7 +101,6 @@ impl Inner {
         }
         let state = &mut model.state;
         match cmd {
-            // Turned while muted without a switch: the level unmuting goes back to.
             Cmd::Volume(p) if state.muted && !model.switch => state.volume = p.min(100),
             Cmd::Volume(p) => {
                 self.card.set(&id, p.min(100))?;
@@ -334,7 +333,6 @@ mod tests {
         i.apply(Cmd::Mute(true)).unwrap();
         assert_eq!(shown(&i), (60, true));
         assert_eq!(card.level.lock().unwrap().0, 0);
-        // Turned while muted: nothing is heard, unmuting goes there.
         i.apply(Cmd::Volume(35)).unwrap();
         assert_eq!(card.level.lock().unwrap().0, 0);
         i.apply(Cmd::Mute(false)).unwrap();

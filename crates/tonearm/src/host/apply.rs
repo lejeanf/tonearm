@@ -11,6 +11,8 @@ use tonearm_proto::setting;
 
 use super::{Action, REQUEST_FILE, Request, STATUS_FILE, Status, files};
 use crate::config::Config;
+use crate::fsutil::{take_request, write_atomic};
+use crate::mixer::Socket;
 use crate::settings::Settings;
 
 const MAX_REQUEST: usize = 8 * 1024;
@@ -30,8 +32,8 @@ pub trait System {
     /// Whether the unit still runs a moment after its restart.
     fn stays_up(&self, unit: &str) -> bool;
     fn devices(&self) -> Vec<Device>;
-    /// `amixer scontents` of a card.
-    fn mixer_contents(&self, device: &str) -> Option<String>;
+    /// The playback control of a card (`hw:1`), as the mixer service names it.
+    fn control(&self, device: &str) -> Option<String>;
 }
 
 pub struct Helper<S> {
@@ -86,15 +88,7 @@ impl<S: System> Helper<S> {
     /// Runs the pending request, if any, and always leaves a fresh status file. `Ok(true)`:
     /// the music folder changed and the library is to be rescanned.
     pub fn run(&self) -> Result<bool, String> {
-        let request_path = self.state_dir.join(REQUEST_FILE);
-        let raw = match crate::update::read_limited(&request_path, MAX_REQUEST) {
-            Ok(r) => Some(r),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(_) => Some(Vec::new()),
-        };
-        // Gone before anything else: whatever happens, the path unit does not fire again.
-        let _ = std::fs::remove_file(&request_path);
-        let Some(raw) = raw else {
+        let Some(raw) = take_request(&self.state_dir.join(REQUEST_FILE), MAX_REQUEST) else {
             let last = super::read_status(&self.state_dir).and_then(|s| s.job);
             self.write_status(last)?;
             return Ok(false);
@@ -148,7 +142,7 @@ impl<S: System> Helper<S> {
             devices: self.system.devices(),
         };
         let json = serde_json::to_vec(&status).map_err(|e| e.to_string())?;
-        crate::update::write_atomic(&self.state_dir.join(STATUS_FILE), &json, 0o644)
+        write_atomic(&self.state_dir.join(STATUS_FILE), &json, 0o644)
             .map_err(|e| format!("cannot write the status: {e}"))
     }
 
@@ -252,15 +246,14 @@ impl<S: System> Helper<S> {
                 return Err("cuemix-web already has the headphones".into());
             }
             let has_volume = super::control_device(&output.headphones)
-                .and_then(|card| self.system.mixer_contents(&card))
-                .is_some_and(|c| super::playback_control(&c).is_some());
+                .is_some_and(|card| self.system.control(&card).is_some());
             if !has_volume {
                 return Err("That card has no volume control Tonearm can turn".into());
             }
         }
         self.running(id, JobKind::Output, "Restarting the player");
         let release = files::read_output(&conf).is_none_or(|o| o.1);
-        let mixer = super::mixer(&output, !cuemix, |card| self.system.mixer_contents(card));
+        let mixer = super::mixer(&output, !cuemix, |card| self.system.control(card));
         let next = files::replace_output(&conf, &files::render_output(&output, release, &mixer));
         self.change(&[(Before::read(&self.mpd_conf)?, next)], &["mpd.service"])?;
         Ok(("Audio output changed".into(), None, false))
@@ -312,7 +305,9 @@ impl<S: System> Helper<S> {
 }
 
 /// The real machine.
-pub struct Machine;
+pub struct Machine {
+    pub mixer: Socket,
+}
 
 impl System for Machine {
     fn probe(&self, user: &str, path: &str) -> Result<FolderReport, String> {
@@ -355,15 +350,14 @@ impl System for Machine {
     fn devices(&self) -> Vec<Device> {
         let mut devices = super::devices();
         for d in &mut devices {
-            d.volume = super::control_device(&d.id)
-                .and_then(|card| super::amixer(&card))
-                .is_some_and(|c| super::playback_control(&c).is_some());
+            d.volume =
+                super::control_device(&d.id).is_some_and(|card| self.control(&card).is_some());
         }
         devices
     }
 
-    fn mixer_contents(&self, device: &str) -> Option<String> {
-        super::amixer(device)
+    fn control(&self, device: &str) -> Option<String> {
+        self.mixer.probe(device.strip_prefix("hw:")?).ok()
     }
 }
 
@@ -417,7 +411,7 @@ mod tests {
         fn devices(&self) -> Vec<Device> {
             Vec::new()
         }
-        fn mixer_contents(&self, _: &str) -> Option<String> {
+        fn control(&self, _: &str) -> Option<String> {
             None
         }
     }

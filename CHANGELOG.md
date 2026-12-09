@@ -18,6 +18,14 @@ means nothing has been released yet.
   turning that card's own volume through a small unit of its own (`tonearm-mixer.socket`). An
   existing install needs `sudo tonearm-install --upgrade` once (on Proxmox, `proxmox-setup.sh
   --ctid N`), which adds it; the server's own sandbox is unchanged.
+- **Likes and dislikes** for tracks and albums: a heart and a ban button on track rows, album
+  pages and the full player, and a **Liked & disliked** page under Music > Artists, with a
+  download of all ratings. Shuffle leaves disliked tracks out and favours liked ones and
+  their artists and genres, random mode skips disliked tracks, and Requests > Discover
+  follows your ratings.
+- **Remove album from disk** (album page, ⋯): shows the files and size, moves the album to a
+  trash inside the music folder and can tell Lidarr to stop monitoring it. Restore it any
+  time; the space is freed only when you empty the trash.
 
 ## [0.1.8] - 2026-12-09
 

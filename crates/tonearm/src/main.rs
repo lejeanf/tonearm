@@ -249,7 +249,9 @@ async fn host_apply(config: &Config, path: &Path) -> Result<()> {
         unit_dropin: PathBuf::from(apply::UNIT_DROPIN),
         mpd_dropin: PathBuf::from(apply::MPD_DROPIN),
         state_dir: config.storage.state_dir.clone(),
-        system: apply::Machine,
+        system: apply::Machine {
+            mixer: tonearm::mixer::Socket::new(config.mpd.mixer_socket.clone()),
+        },
     };
     let rescan = match helper.run() {
         Ok(rescan) => rescan,
