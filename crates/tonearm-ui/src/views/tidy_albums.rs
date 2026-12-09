@@ -202,7 +202,6 @@ impl Scanned {
 struct Row {
     w: Writes,
     s: Scanned,
-    /// The album unfolded, if any.
     open: RwSignal<Option<String>>,
     writable: Memo<bool>,
     online: Memo<bool>,

@@ -163,7 +163,7 @@ fn Job(w: Writes) -> impl IntoView {
                 (!summary.is_empty()).then(|| view! { <p class="job-end" role="status">{summary}</p> })
             }
         >
-            <section class="job" aria-label="Progress">
+            <section class="run-card" aria-label="Progress">
                 <p class="job-head">
                     {move || {
                         s.with(|s| match (s.what.as_str(), s.total) {

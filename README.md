@@ -35,8 +35,7 @@ well, and light enough to feel instant.
   back or empty.
 - **Requests**: ask for music through [Lidarr](https://lidarr.audio/), choosing the albums;
   browse an artist's projects and a label's artists and releases; new releases by your artists and
-  suggestions linked to them (shared musicians, labels, similar artists). Quality upgrades
-  need an explicit approval before any file is replaced.
+  suggestions linked to them (shared musicians, labels, similar artists).
 - **Settings**: a simple room view (volume and on/off through
   [cuemix-web](https://github.com/lejeanf/cuemix-web)), with everything else under
   Advanced; changes apply instantly. Updates can be checked automatically, installed and
@@ -64,9 +63,11 @@ More in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 ## Documentation
 
 - [User guide](docs/USER-GUIDE.md): how the app looks and works, with screenshots.
-- [Deployment](docs/DEPLOYMENT.md): installing Tonearm on a server.
+- [Install](docs/INSTALL.md): on any Linux machine with systemd, one guided script.
+- [Deployment](docs/DEPLOYMENT.md): in a Proxmox container.
 - [Development](docs/DEVELOPMENT.md): a throwaway local instance per branch or worktree.
-- [Architecture](docs/ARCHITECTURE.md) and [roadmap](docs/ROADMAP.md).
+- [Architecture](docs/ARCHITECTURE.md), [design guidelines](docs/DESIGN-GUIDELINES.md) and
+  [roadmap](docs/ROADMAP.md).
 
 ## Building
 
