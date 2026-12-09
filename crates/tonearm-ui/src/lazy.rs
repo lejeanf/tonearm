@@ -14,6 +14,7 @@ use leptos::task::spawn_local;
 use tonearm_proto::covers::CoverAlbum;
 use wasm_split_helpers::{SplitLoaderError, wasm_split};
 
+use crate::app::current_route;
 use crate::perf;
 use crate::route::{Route, Section};
 
@@ -25,6 +26,9 @@ pub enum Screen {
     Album(u32),
     Playlist(u32),
     SettingsTab,
+    /// The full-screen player, with its "close".
+    Player(Callback<()>),
+    Queue,
     Covers,
     /// The "Find cover" sheet of an album page.
     CoverFinder(RwSignal<Option<CoverAlbum>>),
@@ -46,6 +50,7 @@ enum Chunk {
     Radios,
     Music,
     Settings,
+    Player,
     Covers,
     Tidy,
     Duplicates,
@@ -54,7 +59,8 @@ enum Chunk {
     Automations,
 }
 
-const TABS: [Chunk; 3] = [Chunk::Radios, Chunk::Music, Chunk::Settings];
+/// Fetched right after the first frame: what a first tap is likely to open.
+const TABS: [Chunk; 4] = [Chunk::Player, Chunk::Radios, Chunk::Music, Chunk::Settings];
 const TOOLS: [Chunk; 4] = [
     Chunk::Covers,
     Chunk::Requests,
@@ -67,7 +73,7 @@ type Loaded = Result<Render, SplitLoaderError>;
 
 thread_local! {
     /// The render functions of the chunks that are here, by `Chunk`.
-    static READY: [Cell<Option<Render>>; 9] = const { [const { Cell::new(None) }; 9] };
+    static READY: [Cell<Option<Render>>; 10] = const { [const { Cell::new(None) }; 10] };
 }
 
 impl Screen {
@@ -78,6 +84,7 @@ impl Screen {
                 Chunk::Music
             }
             Screen::SettingsTab => Chunk::Settings,
+            Screen::Player(_) | Screen::Queue => Chunk::Player,
             Screen::Covers | Screen::CoverFinder(_) => Chunk::Covers,
             Screen::Tidy => Chunk::Tidy,
             Screen::Duplicates => Chunk::Duplicates,
@@ -92,9 +99,9 @@ impl Screen {
     }
 }
 
-/// The chunk a page opens with; `None` when the first module has it all.
-fn chunk_of(route: Route) -> Option<Chunk> {
-    Some(match route {
+/// The chunk a page needs.
+fn chunk_of(route: Route) -> Chunk {
+    match route {
         Route::Radios | Route::RadiosDiscover => Chunk::Radios,
         // Requests is a segment of the Music page, which fetches its own chunk.
         Route::Artists
@@ -112,8 +119,8 @@ fn chunk_of(route: Route) -> Option<Chunk> {
         | Route::Device(_)
         | Route::Automation(_) => Chunk::Automations,
         Route::Section(_) => Chunk::Sections,
-        Route::Queue | Route::Player => return None,
-    })
+        Route::Queue | Route::Player => Chunk::Player,
+    }
 }
 
 #[wasm_split(radios, fallible)]
@@ -154,6 +161,19 @@ fn load_settings() -> Loaded {
 
 fn settings(_: Screen) -> AnyView {
     view! { <crate::views::settings::Settings/> }.into_any()
+}
+
+#[wasm_split(player, fallible)]
+fn load_player() -> Loaded {
+    Ok(player)
+}
+
+fn player(screen: Screen) -> AnyView {
+    use crate::views::player::{Player, Queue};
+    match screen {
+        Screen::Player(close) => view! { <Player on_close=close/> }.into_any(),
+        _ => view! { <Queue/> }.into_any(),
+    }
 }
 
 #[wasm_split(covers, fallible)]
@@ -235,6 +255,7 @@ async fn load(chunk: Chunk) -> Option<Render> {
         Chunk::Radios => load_radios().await,
         Chunk::Music => load_music().await,
         Chunk::Settings => load_settings().await,
+        Chunk::Player => load_player().await,
         Chunk::Covers => load_covers().await,
         Chunk::Tidy => load_tidy().await,
         Chunk::Duplicates => load_duplicates().await,
@@ -249,9 +270,7 @@ async fn load(chunk: Chunk) -> Option<Render> {
 
 /// Loads what `route` opens with. A failure is left to the page, which shows it.
 pub async fn load_for(route: Route) {
-    if let Some(chunk) = chunk_of(route) {
-        load(chunk).await;
-    }
+    load(chunk_of(route)).await;
 }
 
 /// Fetches the other tabs, then the tools once the browser is idle, so that opening them does
@@ -297,11 +316,19 @@ pub fn on_demand(screen: Screen) -> AnyView {
     }
     // `None` while loading, `Some(None)` when it failed.
     let loaded = RwSignal::new(None::<Option<Render>>);
-    spawn_local(async move {
-        let render = load(chunk).await;
-        // The user may have left the page meanwhile.
-        loaded.try_set(Some(render));
-    });
+    let fetch = move || {
+        spawn_local(async move {
+            let render = load(chunk).await;
+            // The user may have left the page meanwhile.
+            loaded.try_set(Some(render));
+        });
+    };
+    // The page under the full-screen player is out of sight: let the player paint first.
+    if current_route() == Route::Player && !matches!(chunk, Chunk::Player) {
+        request_animation_frame(move || set_timeout(fetch, Duration::ZERO));
+    } else {
+        fetch();
+    }
     (move || match loaded.get() {
         None => view! { <p class="muted pad" role="status">"Loading\u{2026}"</p> }.into_any(),
         Some(Some(render)) => untrack(|| render(screen)),

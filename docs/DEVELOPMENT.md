@@ -196,7 +196,9 @@ entry above), `BETA_URL` (the address printed at the end), `BETA_REPO` (default
 ## Interface chunks
 
 `trunk build` cuts the interface into a first module and chunks
-([ARCHITECTURE.md](ARCHITECTURE.md#chunks)). A browser test that needs a later chunk to be in
+([ARCHITECTURE.md](ARCHITECTURE.md#chunks), with
+[how to add a lazy screen](ARCHITECTURE.md#how-to-add-a-lazy-screen)); `node scripts/wasm-sizes.mjs`
+reports the sizes. A browser test that needs a later chunk to be in
 place waits for the performance mark `ta:tabs` (the three tabs) or `ta:prefetched` (the tools
 as well). `npm --prefix e2e run budgets` prints what each tab downloads before its first frame.
 
