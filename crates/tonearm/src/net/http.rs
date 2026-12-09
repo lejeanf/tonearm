@@ -318,6 +318,86 @@ impl Body {
         Ok(body)
     }
 
+    /// Writes the body to `out` as it arrives, refusing more than `max` bytes. A read that
+    /// gets nothing for `idle` ends it. `progress` gets the bytes written and the length the
+    /// server announced.
+    pub async fn copy_to<W: AsyncWrite + Unpin>(
+        mut self,
+        out: &mut W,
+        max: u64,
+        idle: std::time::Duration,
+        mut progress: impl FnMut(u64, Option<u64>),
+    ) -> Result<u64, String> {
+        let too_big = || "the file is bigger than Tonearm accepts".to_owned();
+        let cut = || "the connection closed before the end of the file".to_owned();
+        if self.length.is_some_and(|n| n > max) {
+            return Err(too_big());
+        }
+        let mut written = 0u64;
+        // Chunked bodies: bytes left of the current chunk.
+        let mut left = 0u64;
+        loop {
+            if self.chunked && left == 0 {
+                let line_end = loop {
+                    if let Some(i) = self.buffered.windows(2).position(|w| w == b"\r\n") {
+                        break i;
+                    }
+                    if self.buffered.len() > 1024 || !self.fill_within(idle).await? {
+                        return Err(cut());
+                    }
+                };
+                let line = String::from_utf8_lossy(&self.buffered[..line_end]).into_owned();
+                self.buffered.drain(..line_end + 2);
+                if line.is_empty() {
+                    continue;
+                }
+                let size = line.split(';').next().unwrap_or_default().trim();
+                left = u64::from_str_radix(size, 16).map_err(|_| "invalid chunk size")?;
+                if left == 0 {
+                    break;
+                }
+            }
+            if self.buffered.is_empty() && !self.fill_within(idle).await? {
+                if self.chunked {
+                    return Err(cut());
+                }
+                break;
+            }
+            let mut take = self.buffered.len();
+            if self.chunked {
+                take = take.min(usize::try_from(left).unwrap_or(usize::MAX));
+                left -= take as u64;
+            } else if let Some(n) = self.length {
+                take = take.min(usize::try_from(n - written).unwrap_or(usize::MAX));
+            }
+            written += take as u64;
+            if written > max {
+                return Err(too_big());
+            }
+            out.write_all(&self.buffered[..take])
+                .await
+                .map_err(|e| format!("cannot write the file: {e}"))?;
+            self.buffered.drain(..take);
+            progress(written, self.length);
+            if !self.chunked && self.length.is_some_and(|n| written >= n) {
+                break;
+            }
+        }
+        if self.length.is_some_and(|n| written < n) {
+            return Err(cut());
+        }
+        out.flush()
+            .await
+            .map_err(|e| format!("cannot write the file: {e}"))?;
+        Ok(written)
+    }
+
+    async fn fill_within(&mut self, idle: std::time::Duration) -> Result<bool, String> {
+        tokio::time::timeout(idle, self.fill())
+            .await
+            .map_err(|_| "the server stopped sending".to_owned())?
+    }
+
     /// More bytes into `self.buffered`; `false` at the end of the stream.
     async fn fill(&mut self) -> Result<bool, String> {
         let mut buf = [0u8; 16 * 1024];

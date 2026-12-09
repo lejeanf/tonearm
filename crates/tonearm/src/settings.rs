@@ -17,8 +17,10 @@ pub type Values = BTreeMap<String, String>;
 pub use tonearm_proto::validate::cuemix_url_syntax as validate_cuemix_url;
 
 /// Every key the server knows and its built-in default, so a snapshot always lists them all.
-const KNOWN: [(&str, &str); 15] = [
+const KNOWN: [(&str, &str); 17] = [
     (setting::LIDARR_URL, ""),
+    (setting::SLSKD_URL, ""),
+    (setting::SLSKD_DOWNLOADS, ""),
     (setting::LIDARR_ROOT_FOLDER, ""),
     (setting::LIDARR_QUALITY_PROFILE, ""),
     (setting::LIDARR_METADATA_PROFILE, ""),
@@ -75,7 +77,8 @@ pub fn validate(key: &str, value: &str, allow_local: bool) -> Result<String, Str
         }
         setting::UPDATE_INTERVAL_H => Err("Expected 6, 12, 24 or 168 hours".to_owned()),
         setting::LIDARR_URL => tonearm_proto::validate::lidarr_url(value).map_err(str::to_owned),
-        setting::LIDARR_ROOT_FOLDER => {
+        setting::SLSKD_URL => tonearm_proto::validate::lidarr_url(value).map_err(str::to_owned),
+        setting::LIDARR_ROOT_FOLDER | setting::SLSKD_DOWNLOADS => {
             let v = value.trim();
             if v.len() > 512 || v.chars().any(char::is_control) {
                 Err("The folder is not valid".to_owned())

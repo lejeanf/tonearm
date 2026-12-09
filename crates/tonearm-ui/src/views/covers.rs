@@ -137,13 +137,24 @@ fn found(c: &Candidate) -> String {
     format!("{} px · {}{by_id}", c.width.min(c.height), c.source)
 }
 
-fn offer(i: &Item) -> String {
+fn offer(i: &Item, b: &BulkJob) -> String {
+    let id = &i.album.id;
     match (&i.sugg, i.album.state) {
         (Some(s), _) if s.others.is_empty() => found(&s.candidate),
         (Some(s), _) => format!("{} covers to choose from", s.others.len() + 1),
+        (None, _) if b.current_id.as_ref() == Some(id) => "Searching…".into(),
+        (None, _) if b.nothing.contains(id) => "No source knows this album".into(),
         (None, State::Wanted) => "not found, looked for weekly".into(),
         (None, State::NoCover) => String::new(),
         (None, _) => "not looked for yet".into(),
+    }
+}
+
+fn search(albums: Vec<String>, states: Vec<State>) -> BulkRequest {
+    BulkRequest::Start {
+        low_res: false,
+        states,
+        albums,
     }
 }
 
@@ -238,6 +249,61 @@ fn AlbumCovers() -> impl IntoView {
             {chip(State::LowRes, "low-res")}
             {chip(State::Wanted, "wanted")}
             {chip(State::NoCover, "no cover")}
+            <span class="grow"></span>
+            {move || {
+                let (running, done, total, hits) = bulk.with(|b| (b.running, b.done, b.total, b.found));
+                if running {
+                    view! {
+                        <span class="muted" role="status">
+                            {format!("Searching {} of {total}… · {hits} found", (done + 1).min(total))}
+                        </span>
+                        <button class="btn ghost" type="button" on:click=move |_| send_bulk(BulkRequest::Cancel)>
+                            "Stop"
+                        </button>
+                    }
+                    .into_any()
+                } else {
+                    let n = shown.with(|l| l.iter().filter(|i| i.album.state != State::NoCover).count());
+                    (n > 0)
+                        .then(|| {
+                            view! {
+                                <button
+                                    class="btn ghost"
+                                    type="button"
+                                    on:click=move |_| {
+                                        let states = match filter.get_untracked() {
+                                            Some(s) => vec![s],
+                                            None => vec![State::Missing, State::LowRes, State::Wanted],
+                                        };
+                                        send_bulk(search(Vec::new(), states));
+                                    }
+                                >
+                                    {format!("Search all {n}")}
+                                </button>
+                            }
+                        })
+                        .into_any()
+                }
+            }}
+            {move || {
+                let ids = shown.with(|l| {
+                    l.iter().filter(|i| i.sugg.is_some()).map(|i| i.album.id.clone()).collect::<Vec<_>>()
+                });
+                let k = ids.len();
+                (k > 0)
+                    .then(|| {
+                        view! {
+                            <button
+                                class="btn"
+                                type="button"
+                                disabled=move || writing.get()
+                                on:click=move |_| send_bulk(BulkRequest::Approve { albums: ids.clone() })
+                            >
+                                {format!("Fix all found ({k})")}
+                            </button>
+                        }
+                    })
+            }}
             {move || {
                 let (n, failed, errors) = bulk.with(|b| (b.writing, b.failed.clone(), b.errors.len()));
                 view! {
@@ -329,6 +395,25 @@ fn AlbumCovers() -> impl IntoView {
                             >
                                 {if k == n { "Fix selection".to_owned() } else { format!("Fix selection ({k})") }}
                             </button>
+                            <button
+                                class="btn ghost"
+                                type="button"
+                                disabled=move || bulk.with(|b| b.running)
+                                on:click=move |_| {
+                                    let ids = selected.with(|sel| {
+                                        shown.with(|l| {
+                                            l.iter()
+                                                .filter(|i| sel.contains(&i.album.id))
+                                                .map(|i| i.album.id.clone())
+                                                .collect::<Vec<_>>()
+                                        })
+                                    });
+                                    send_bulk(search(ids, Vec::new()));
+                                    selected.set(Default::default());
+                                }
+                            >
+                                "Search selected"
+                            </button>
                             <button class="btn ghost" type="button" on:click=move |_| selected.set(Default::default())>
                                 "Clear"
                             </button>
@@ -374,7 +459,8 @@ fn CovRow(
     });
     let title = item.album.title.clone();
     let sub = format!("{} · {}", item.album.artist, status(&item.album));
-    let meta = offer(&item);
+    let row = item.clone();
+    let meta = move || bulk.with(|b| offer(&row, b));
     let art = item
         .sugg
         .as_ref()
@@ -534,7 +620,11 @@ fn FindCovers(bulk: Memo<BulkJob>, #[prop(into)] unsearched: Signal<usize>) -> i
                     <button
                         class="btn"
                         type="button"
-                        on:click=move |_| send_bulk(BulkRequest::Start { low_res: low_res.get_untracked() })
+                        on:click=move |_| send_bulk(BulkRequest::Start {
+                            low_res: low_res.get_untracked(),
+                            states: Vec::new(),
+                            albums: Vec::new(),
+                        })
                     >
                         "Find covers"
                     </button>
