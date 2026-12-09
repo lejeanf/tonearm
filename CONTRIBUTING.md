@@ -9,6 +9,8 @@ before a large change.
   minute per target; run the targets locally for longer when you change parsing
   (`fuzz/README.md`). A crash found by fuzzing gets a unit test with its input.
 - Keep it small and clear. Comments explain why, not what.
+- Interface changes follow [docs/DESIGN-GUIDELINES.md](docs/DESIGN-GUIDELINES.md); how the
+  code fits together is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 - Examples, docs and tests use only documentation addresses (`192.0.2.x`) and placeholder
   hostnames (`tonearm.example.lan`). CI rejects private addresses and real-looking
   internal hostnames (`scripts/check-private-ips.sh`).

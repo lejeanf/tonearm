@@ -9,9 +9,10 @@ reference.
 - Per feature: [Room audio](#room-audio), [Automations](#automations), [Library](#library),
   [Playlists](#playlists), [Cover finder](#cover-finder), [Tags and names](#tags-and-names),
   [Duplicates](#duplicates), [Station directory](#station-directory),
-  [Requests](#requests-lidarr), [Updater](#updater).
+  [Requests](#requests-lidarr), [Activity log](#activity-log).
+- Running it: [Installer](#installer), [Host helper](#host-helper), [Updater](#updater).
 - [Configuration and state](#configuration-and-state), [Security model](#security-model),
-  [Design notes](#design-notes).
+  [Design notes](#design-notes). Interface rules: [DESIGN-GUIDELINES.md](DESIGN-GUIDELINES.md).
 
 ## Overview
 
@@ -34,16 +35,16 @@ reference.
    room/       cuemix-web link: one WebSocket mirror plus short HTTP commands (no token)
    automation/ triggers -> conditions -> actions
    update/     release check, download, signature check; the root install helper
+   host/       music folder and audio output asked for in Settings; their root helper
    web/        server, hardening, admin token, health and update endpoints
         |  unix socket only (no TCP), password
         v
  mpd  (distribution package + hardening drop-in): reads the music share, plays through ALSA
 ```
 
-Most screens work against the server. The Library, Cover sources, Activity log and Security
-pages under Settings > Advanced still carry the orange **Preview** pill: all or part of them
-is sample data (the Activity log page entirely); `shows_sample` in
-`crates/tonearm-ui/src/app.rs` is the list. Planned work is in [ROADMAP.md](ROADMAP.md).
+Most screens work against the server. The Library, Cover sources and Security pages under
+Settings > Advanced still carry the orange **Preview** pill: all or part of them is sample
+data; `shows_sample` in `crates/tonearm-ui/src/app.rs` is the list. Planned work is in [ROADMAP.md](ROADMAP.md).
 
 ## Code map
 
@@ -64,7 +65,7 @@ is sample data (the Activity log page entirely); `shows_sample` in
 
 | Module | Role |
 |---|---|
-| `main.rs`, `lib.rs` | Command line (serve by default, `--pair-link`, `import-mympd`, `update-apply`), start-up order, shutdown. |
+| `main.rs`, `lib.rs` | Command line (serve by default, `--pair-link`, `import-mympd`, `update-apply`, `host-apply`, `setup`), start-up order, shutdown. |
 | `config.rs` | `config.toml` and the `TONEARM_*` overrides. |
 | `secrets.rs` | `secrets.json` and systemd credentials. |
 | `settings.rs` | Settings changed from the interface (`settings.json`). |
@@ -76,7 +77,7 @@ is sample data (the Activity log page entirely); `shows_sample` in
 | `playlists/` | Stored playlists: the watched list (`mod`) and the MPD command planning (`plan`). |
 | `covers/` | Cover finder: search `sources`, `image` decoding, safe `write` of `cover.jpg`, `store` of marks, the `album` source trait, the admin's `custom` sources. |
 | `radio/` | `store` of favourites, `validate`, `import` and `cli`, `directory` (radio-browser), `resolve` (pasted address), `logo` proxy, `ssrf` address rules. |
-| `lidarr/` | HTTP `client`, JSON `model`, request `store`, the request follower (`mod`); `discover` and `related` (suggestions), `explore` (projects and labels), `mb` (the cached MusicBrainz reads). |
+| `lidarr/` | HTTP `client`, JSON `model`, request `store`, the request follower (`mod`); `unstick` ([Stuck requests](#stuck-requests)), its `slskd` client and `unzip`; `discover` and `related` (suggestions), `explore` (projects and labels), `mb` (the cached MusicBrainz reads). |
 | `tidy/` | [Tags and names](#tags-and-names): `analyze` and `naming` (pure), `suggest`, `tags` and `files` (writing), `work` (fixes, renames, undo), `journal`, `sync` (MPD follows renamed files). |
 | `duplicates/` | [Duplicates](#duplicates): `detect` and `norm` (grouping), `audio` (exact copies), `rank` (the copy to keep), `store`, the work (`mod`). |
 | `waveform/` | Peak envelopes for the seek bar ([Seek bar and waveform](#seek-bar-and-waveform)). |
@@ -84,7 +85,8 @@ is sample data (the Activity log page entirely); `shows_sample` in
 | `automation/` | Runner (`mod`), pure trigger and condition `logic`, `shelly` devices, `store`. |
 | `net/` | `fetch` is the guarded client for third-party fetches; `http` the small status-aware client of the updater and Lidarr. |
 | `update/` | `github`, `verify`, `service` (unprivileged), `apply` (root helper). |
-| `web/` | `server` (router, host and origin checks, headers, timeouts), `ws` (the socket), `admin` (pairing token), `body` and `cidr` helpers, and one `*_api` file per HTTP area (`library`, `playlist`, `radio`, `covers`, `lidarr`, `tidy`, `duplicates`, `waveform`) plus `automation_ws`. |
+| `host/` | [Host helper](#host-helper): the server's side (`mod`), `apply` (root), `probe` (a look at a folder), `files` (the text of `mpd.conf` and the drop-ins), `setup` (the installer's commands). |
+| `web/` | `server` (router, host and origin checks, headers, timeouts), `ws` (the socket), `admin` (pairing token), `body` and `cidr` helpers, and one `*_api` file per HTTP area (`library`, `playlist`, `radio`, `covers`, `lidarr`, `tidy`, `duplicates`, `waveform`, `host`) plus `automation_ws`. |
 
 ### Interface (`crates/tonearm-ui/src/`)
 
@@ -92,7 +94,7 @@ is sample data (the Activity log page entirely); `shows_sample` in
 |---|---|
 | `main.rs`, `app.rs` | Mounts over the skeleton of `index.html`; the shell (header, tabs, now-playing bar) and route switching. |
 | `route.rs` | Hash routes (no router crate). |
-| `lazy.rs` | The [on-demand screens](#on-demand-screens). |
+| `lazy.rs` | The [chunks](#chunks) and when each is fetched. |
 | `ws.rs` | The one WebSocket: reconnect, command delivery, dispatch of every `ServerMsg` into signals. |
 | `live.rs` | Player and queue state: snapshot, patches, optimistic changes. |
 | `library.rs` | The browser copy of the library. |
@@ -102,18 +104,18 @@ is sample data (the Activity log page entirely); `shows_sample` in
 | `now_playing.rs`, `perf.rs` | The now-playing text saved for the skeleton; performance marks for the budgets. |
 | `ui.rs` | Shared components: icons, app store, bottom sheet, knob, settings controls. |
 | `preview.rs` | Sample data for the pages not wired yet, and small text helpers (initials, hue). |
-| `views/` | One file per page or page group: `player` (also the queue), `seek` (its slider), `music`, `playlists`, `radios`, `radio_import`, `requests` with `discover` and `explore`, `lidarr` (its settings), `covers`, `artist_pictures`, `tidy` (Tags & names), `duplicates`, `settings`, `automations`, `updates`. |
+| `views/` | One file per page or page group: `player` (also the queue), `seek` (its slider), `music`, `playlists`, `radios`, `radio_import`, `requests` with `unstick`, `discover` and `explore`, `lidarr` (its settings), `covers`, `artist_pictures`, `tidy` (Tags & names) with its tabs `tidy_albums` and `tidy_names`, `duplicates`, `settings`, `host` (music folder and audio output), `automations`, `updates`. |
 
 Outside `src/`: `index.html` (critical CSS and skeleton), `style/app.css`,
 `sw/sw.template.js` (service worker, filled in by `scripts/gen-sw.sh`), `scripts/split-wasm.sh`
-(cuts out the on-demand screens), `public/`.
+(cuts out the chunks), `public/`.
 
 ### Shared types (`crates/tonearm-proto/src/`)
 
 | Module | Role |
 |---|---|
 | `lib.rs` | `ServerMsg`, `ClientMsg`, `Command`, `Snapshot`, `Patch`, `PROTOCOL_VERSION`, setting keys, room and Activity types. |
-| `library.rs`, `playlist.rs`, `radio.rs`, `covers.rs`, `lidarr.rs`, `automation.rs`, `update.rs`, `tidy.rs`, `duplicates.rs` | The types of that feature, with the pure rules both sides use. |
+| `library.rs`, `playlist.rs`, `radio.rs`, `covers.rs`, `lidarr.rs`, `unstick.rs`, `automation.rs`, `update.rs`, `tidy.rs`, `duplicates.rs`, `host.rs` | The types of that feature, with the pure rules both sides use. |
 | `validate.rs` | Checks the server enforces and the interface shows before sending. |
 
 ## Data flows
@@ -215,7 +217,7 @@ down, why.
   point of the patch bus, level = −byte / 2 dBFS, 255 silence) and its patch table as `patch`.
   `room_meters` reads them without a JSON parse or an allocation: a frame is scanned once for
   the four bytes that matter, and only **while some client asked** (`RoomMeters { on }`, sent by
-  the interface while a room card is on screen and the page is visible; the request is dropped
+  the interface while a meter is on screen and the page is visible; the request is dropped
   with the connection). An output is metered at the source **patched to its destination**
   (Main 38/39, Phones 42/43, so Phones follow Main by default), falling back to the output's
   own point (46/47, 64/65) when the patch is unknown, as in cuemix-web's `meterMap.ts`. Those
@@ -224,7 +226,8 @@ down, why.
   changed**, each reading holding the loudest value since the last so a short peak survives
   the rate limit; clients that did not ask receive nothing, and the readings reset to silence
   when the link drops or the last watcher leaves. The browser keeps the decay: a
-  `requestAnimationFrame` loop moves two CSS-scaled bars (instant attack, 1.2 scale units a
+  `requestAnimationFrame` loop, 30 redraws a second at most and stopped while the card is
+  scrolled out of view (which also stops the stream), moves two CSS-scaled bars (instant attack, 1.2 scale units a
   second fall, a 1.5 s peak mark, marks at −40/−18/−6 dBFS on a −60..0 scale), writes the DOM
   only when a bar moved, and with `prefers-reduced-motion` follows the level in coarse steps
   without peak marks.
@@ -335,6 +338,13 @@ the interface waits for MPD to answer a browsing question.
 The interface remembers the last index hash in `localStorage`, so on a repeat visit it loads
 that copy from the HTTP cache before the WebSocket has answered.
 
+**What is playing** is one memo, `Lib::playing`: the (album, artist) of the current library
+track. The browser asks the server which album holds the file
+(`GET /api/library/track?uri=`, answered from the index by path), so untagged files and two
+albums with the same title are told apart; it asks again after a rescan. The memo marks the
+album and artist links in lists and grids, and gives the full player its links: the cover,
+the album name and **Show album** open the album page, the artist name the artist page.
+
 ## Playlists
 
 MPD's **stored playlists** are the only playlists; Tonearm keeps no copy.
@@ -426,7 +436,15 @@ a revision the page refetches on) and `cover_search` (candidates as they arrive)
   `<state>/covers.json`; Wanted albums are searched again weekly (50 a run, the longest
   waiting first; an album that got a cover some other way, or left the library, leaves the
   list) and what is found becomes a suggestion, never a write.
-- **Bulk job and review.** The bulk job (only when the user taps Find covers) and the weekly
+- **Bulk job and review.** The bulk job runs only when the user asks: **Search all**
+  (`{"action":"start","states":[...]}`, the states of the filter shown), **Search selected**
+  (`"albums":[ids]`, in the table's order) or **Find covers** (missing and wanted, `low_res`
+  adds low-res). One job at a time (`409 Busy` otherwise); `cover_status.bulk` carries
+  `done`/`total`, `found`, `current_id` (the row says "Searching…") and `nothing` (the albums
+  of this job no source knows, until the next job). The queue and those counts are saved to
+  `<state>/cover-search-job.json` after every album; at start a queue that is not empty is
+  resumed once the library is read, so a restart costs at most the album being searched.
+  Stop empties the queue. The bulk job and the weekly
   re-check suggest, for each album, the best suitable candidate (larger than the album's
   current picture and at least 500 px) and up to three others that *look different*: each
   picture gets a difference hash (dHash, 64 bits of a 9 x 8 greyscale copy) and two pictures
@@ -517,7 +535,8 @@ it unfolds the row), `.c-meta` (status), `.c-act` (the one action) and `.c-tog` 
 line (select all), `.ctbl-bar` the sticky bar for the selection, and `.sumbar` the one-line
 bar of counts above. At 520 px of width or less the meta column is hidden. The Covers page uses
 it, and the Activity log a tighter variant (`.ctbl.logs` rows under `.ctbl-head.day` headings);
-other lists should too rather than adding another table style.
+other lists should too rather than adding another table style. Tags & names adds the variants
+`.ctbl.cols` (albums in aligned columns), `.ctbl.paths` (file names) and `.ctbl.hist` (changes).
 
 ## Tags and names
 
@@ -541,6 +560,19 @@ face (`/api/tidy…`). Nothing is written without a confirmed request, and no fi
   different values. Requests go through the cover finder's `net::Fetcher`, so MusicBrainz is
   paced once for both; `cover_sources = false` switches them off. Results are kept in
   `<state>/tidy-lookups.json` and dropped when the album's tags change.
+- **The bulk fix** writes only what the page listed. A confident match that would change
+  something is sent with a summary (tags it adds, tags it replaces) and a version of the tags
+  and changes; `POST /api/tidy/apply-confident` takes those albums and versions and refuses the
+  whole request when one no longer matches.
+- **The page** keeps albums (certain ones apart from the rest), artist spellings and file names
+  on separate tabs, in the compact table (`.ctbl`; `.ctbl.cols` lines the rows up in columns from
+  700 px). An album row unfolds into one table of candidate releases with a column per written
+  field, on the album table's own column grid; there is no separate dialog besides the
+  confirmation of a write. The overview is read again in place after a write, so the list keeps
+  its place.
+- **The dry run** (`GET /api/tidy/names`) answers one summary per album to rename plus the
+  folders left alone; an album's old and new file names (`/api/tidy/names/{id}`) are read when
+  its row is unfolded.
 
 ### The naming convention
 
@@ -573,6 +605,13 @@ One change runs at a time (`tidy/work.rs`), in batches (10 albums of tag fixes, 
 files of renames). It is refused when the music root cannot be written ("read-only on this
 server"), which leaves every preview working.
 
+- **The job** answers the request at once and runs on the server. `GET /api/tidy/work` carries
+  its state (phase, counts, current album, then the summary and up to 500 failures), which the
+  page polls while it runs; the state is in memory. `POST /api/tidy/stop` halts a rename or an
+  undo (a rename between albums, an undo between batches). A rename logs its start, its end and
+  up to 20 failures in the Activity log.
+- **Runs**: the batches of a rename of several albums share a `run` id. Changes shows them as
+  one row, and `POST /api/tidy/run/{id}/undo` undoes those still standing, newest first.
 - **Undo log** (`tidy/journal.rs`): `<state>/tidy-journal/<id>.json`, written before the first
   file of a batch is touched, with the old tag values or old paths and MPD's stickers. A batch
   can be undone unless a later one still standing touched the same files. An undo that fails
@@ -614,8 +653,10 @@ may rewrite tags on files it manages. Lidarr has one format for all artists: it 
 track artist for compilations, and writes "Unknown" for a missing year.
 
 With Lidarr set up, renaming is refused until its naming matches. An artist folder Lidarr
-manages is renamed in one piece, or not at all when part of it is blocked; Tonearm then gives
-Lidarr the artist's new path (without moving files) and asks it to rescan.
+manages whose name changes is renamed in one piece: while part of it is blocked, one album is
+refused and a rename of all leaves the folder alone (`WorkStatus.held`, logged) and renames the
+rest. A folder that keeps its name, such as one a stray compilation leaves, is not held. Tonearm
+then gives Lidarr the artist's new path (without moving files) and asks it to rescan.
 
 ## Duplicates
 
@@ -719,8 +760,7 @@ only talks to Tonearm; the server does the rest (`radio/directory.rs`, `radio/re
 
 `lidarr/` asks [Lidarr](https://lidarr.audio/) (API v1, Lidarr 3.x) for music
 that is not in the library and follows each request to the import. `web/lidarr_api.rs` is its
-HTTP face (`/api/lidarr…`; admin-gated except the `GET /api/lidarr` state and the album cover proxy
-`/api/lidarr/cover/{id}`); the
+HTTP face (`/api/lidarr…`; admin-gated except the `GET /api/lidarr` state); the
 WebSocket pushes `ServerMsg::Lidarr` (`LidarrState`: configured, key set, the last problem, the
 followed requests) on every change. Auto-importing is Lidarr's job (Completed Download
 Handling on): Tonearm builds no manual-import gate and no upgrades yet, only what a later
@@ -820,8 +860,9 @@ version can extend.
   finished, import pending) or imported (every track has a file); a failed download or an
   import Lidarr blocked is **failed** with Lidarr's words, and **Search again** repeats the
   `AlbumSearch`. It polls every 5 s only while something is downloading or being set up, every
-  30 s while a request just waits for Lidarr to find a release (for three days), and not at
-  all when nothing is in flight; a request, a settings change or a library change wakes it.
+  30 s while a request just waits for Lidarr to find a release (for three days, then every
+  6 h), and not at all when nothing is in flight. A queue warning on a download still running
+  (stalled) keeps it downloading. A request, a settings change or a library change wakes it.
 - **Import and rescan.** The first time an album is seen imported, Tonearm asks Lidarr for
   its track files, cuts the chosen **Lidarr root folder** (else the first) off the front of the
   first path and so gets the album's folder under Tonearm's music root (`lidarr_root →
@@ -832,6 +873,34 @@ version can extend.
   /srv/music.". The request shows "In your library" once the index lists an album in that
   folder. A path outside the chosen root folder skips the folder match (the rescan still
   happens).
+
+### Stuck requests
+
+`lidarr/unstick.rs`. The types are `tonearm_proto::unstick`, read over HTTP by the Requests
+screen only, so they stay out of the first load; the WebSocket state only carries `rev`, which
+moves when `GET /api/lidarr/why` would answer differently.
+
+- **Why.** Per request: the releases of Lidarr's interactive search (`GET
+  /release?albumId=`, rejections counted by kind), the queue record's reason (`errorMessage`,
+  `statusMessages`, `status`), and slskd's transfers when set up. The interactive search is
+  slow and asks every indexer, so it runs one at a time, after a search command ends, and again
+  only after six hours or on demand. It is kept in memory.
+- **Search again** (`POST /api/lidarr/retry`) repeats the `AlbumSearch` and follows the command
+  (`GET /command/{id}`).
+- **Releases and grab.** `GET /api/lidarr/releases/{id}`; `POST /api/lidarr/grab` accepts only
+  a release listed there (`POST /release`), asking again when Lidarr's 30-minute cache is
+  gone. **Blocklist** is `DELETE /queue/{id}?removeFromClient=true&blocklist=true`.
+- **Links** (`POST /api/lidarr/link`):
+  - magnet or `.torrent`: `POST /release/push` with a title built from the request, so Lidarr
+    matches and judges it; Lidarr does the downloading;
+  - Soulseek folder: slskd lists and downloads it; the follower then sends
+    `DownloadedAlbumsScan` for `slskd.downloads_folder/<folder name>`;
+  - file or zip address: `Fetcher::download` (public `https` addresses only, on every redirect,
+    3 GB) into `[lidarr] import_dir`, unpacked by `lidarr/unzip.rs` (audio and pictures only,
+    flat, no paths from the archive, size limits), then the same command. The folder is a
+    config option, not a setting, so the interface cannot choose where the server writes.
+- **slskd** (`lidarr/slskd.rs`): only the saved address, the key only as `X-API-Key`, no
+  redirects. The key is the secret `slskd_api_key`.
 
 ### Discover (Requests)
 
@@ -903,8 +972,9 @@ version can extend.
   `archive.org` (and its sub-domains, where the Cover Art Archive redirects), `assets.fanart.tv`,
   `imagecache.lidarr.audio` and `images.lidarr.audio`, checked on every redirect, https only, at most 2 MB, PNG,
   JPEG or WebP by content. It is kept in `lidarr-covers/` in the state directory (the folder
-  is trimmed to 40 MB, oldest first) and served with a long cache header; a failure is
-  remembered for 15 minutes. The interface shows a 40 px picture only for rows whose album
+  is trimmed to 40 MB, oldest first; each write has its own temporary file, so covers fetched at
+  the same time never swap) and served, to a paired device only (the admin cookie goes with an
+  `<img>` request), with a long private cache header; a failure is remembered for 15 minutes. The interface shows a 40 px picture only for rows whose album
   has one, and only once it has loaded.
 
 ## Artist images
@@ -967,6 +1037,27 @@ found, otherwise one of the artist's own album covers.
   `[library] cover_sources = false`, turns the online part off: no request is made, no photo is shown or served (cached files are
   kept), and artists show their album covers.
 
+## Activity log
+
+`engine/activity.rs`, shown in Settings > Activity log. The player actor owns it: a feature
+sends a `NewEntry` through `engine::Handle::log` (severity, source, a stable code, one line of
+text and an optional detail) and the entry reaches every client in the next patch.
+
+- **Written by** the player (MPD connection, playback and queue errors), automations (each run
+  and skip), the cover finder (bulk searches and writes), Requests (searches, grabs,
+  blocklists, links) and a rename in Tags & names (start, end, up to 20 failures).
+- The last 1,000 entries are kept in `<state>/activity.json` (0600). The same entry again
+  raises a count instead of adding a row, and long texts are cut: they can carry file names
+  and words from other programs.
+
+## Focus rings
+
+Rings are styled on `:focus-visible` only, but a browser also matches it for focus moved by
+script and for a mouse-focused button once any key is pressed. So `keys.rs` takes the focus
+off a button or link after a pointer click (inside a dialog, onto the dialog), and remembers
+whether a key or a pointer was used last: the player focuses its close button, and gives the
+focus back to the bar, only for the keyboard.
+
 ## Seek bar and waveform
 
 The progress bar of the full player and the line on top of the now-playing bar are one slider
@@ -978,6 +1069,14 @@ client, fake MPD, tests), the position moves at once and the next server event c
 radio stream or a track without a duration is not seekable: no bar is shown.
 A seek never lands closer than 1 s to the end, which would start the next track.
 
+`Scrub` (same file) is the pointer gesture, used by the slider and by the whole now-playing
+bar. On the slider a press is a scrub at once. On the bar it becomes one only after 8 px of
+mostly sideways travel, so taps, and the click on whatever is under the pointer, are
+untouched; the click that ends a scrub is stopped in the capture phase. The bar is
+`touch-action: pan-y`, which leaves vertical swipes to the browser. Moves are applied once per
+animation frame. Esc, or 64 px above or below the starting point, drops the preview, and
+nothing is sought if released there. A track change during a scrub drops it too.
+
 At rest the slider is a thin line. While it is dragged the page draws the track's loudness as
 one bar per 3 px of the slider (one SVG path, the played part clipped in the accent colour,
 the rest in `--line2`), growing in and out over 180 ms (not under `prefers-reduced-motion`):
@@ -988,13 +1087,6 @@ once per track by the shell and shared by both.
 
 The envelope is computed by the server (`waveform/`), never in the browser, so the WASM size
 stays small.
-
-**What is playing** is one memo, `Lib::playing`: the (album, artist) of the current library
-track, found from its album and artist tags (`album_of_track`). It marks the album and artist
-links in lists and grids and gives the player its album.
-
-**Show album** in the full player reuses the album page's tracklist inline, and tapping a row
-does what it does on the album page: the queue becomes the album, from that track.
 
 - **Envelope.** 600 bytes: the loudest absolute sample of each 1/600 of the track across all
   channels, scaled so the loudest slice is 255. The length of the track need not be known:
@@ -1044,10 +1136,56 @@ Measure on your own files with
 
 ## Deployment
 
-One binary, one hardened systemd unit, a config file and a state directory. The first
-installer creates a separate Proxmox VE container for hardware and release-candidate testing;
-day-to-day testing uses local instances ([DEVELOPMENT.md](DEVELOPMENT.md)). See
-[DEPLOYMENT.md](DEPLOYMENT.md).
+One binary, one hardened systemd unit, two root helpers, a config file and a state directory.
+Guides: [INSTALL.md](INSTALL.md) for any Linux with systemd, [DEPLOYMENT.md](DEPLOYMENT.md)
+for Proxmox VE. Day-to-day testing uses local instances ([DEVELOPMENT.md](DEVELOPMENT.md)).
+
+### Installer
+
+`deploy/linux-setup.sh`, published with each release as `install.sh`.
+`deploy/proxmox-setup.sh` creates a container and runs the same script inside it.
+
+- **Alone on a machine** it installs `curl` and `minisign` if missing, downloads the release's
+  binary and `tonearm-<tag>-installer.tar.gz` (config example, units, this script), checks both
+  against the release key it carries, and runs the installer from the bundle, so units and
+  binary always match. `scripts/package-release.sh` refuses to package when that key is not
+  `deploy/minisign.pub`.
+- **Questions** are asked on the terminal itself, so `curl ... | sudo bash` can still ask.
+  Each starts from what is installed (settings saved from the interface win over
+  `config.toml`), and an untouched answer leaves the file byte for byte. `--yes` takes the
+  environment instead and keeps what is configured unless `--reconfigure` is given.
+- **Secrets** come from the environment, an `--env` file or a hidden prompt, reach the binary
+  on stdin and never appear on a command line.
+- **The files** the installer shares with Settings are produced by the binary
+  (`tonearm setup render-output`, `dropin`, `probe`, `set`, `set-secret`, ...), so a change in
+  Settings and a re-run of the installer give the same text.
+- **The music folder** is checked as the users that will read it. Where one cannot, the
+  installer offers ACLs and leaves owners and groups of the files alone; it never joins a
+  person's own group.
+- A copy stays on the machine as `sudo tonearm-install`; `--upgrade` swaps only the program
+  and the units.
+
+### Host helper
+
+The music folder and MPD's output live in root-owned files, so the service cannot change them
+itself. `host/` splits the work the same way the updater does:
+
+- The service (`web/host_api.rs`, `/api/host`, admin-gated for changes) writes
+  `<state>/host-request` and reads `<state>/host-status.json`.
+- `tonearm-host.path` starts `tonearm-host.service`, which runs `tonearm host-apply` as root.
+  It treats the request as untrusted: the folder must pass `tonearm_proto::host::folder_path`
+  (no system directories, no quotes or specifiers) and be readable by `tonearm` and `mpd`,
+  probed as those users; the output must be one of three kinds with a plain device or port.
+- It then writes `config.toml`, the `music_directory` or `audio_output` block of an
+  `mpd.conf` the installer wrote, and the systemd drop-ins that let each service see the
+  folder (`20-library.conf`, `zz-library.conf`), restarts what changed and, if a service does
+  not stay up, puts the old files back. After a folder change it asks MPD to rescan.
+
+The helper's unit has a read-only system apart from `/etc/tonearm`, `/etc/systemd/system`,
+`/etc/mpd.conf` and the state directory, no devices and only the capabilities needed to write
+those and to look at the music folder as another user (`deploy/tonearm-host.service`). The
+installer writes the same files through `tonearm setup ...`. Without the helper, **Test** runs
+inside the service and saving is refused.
 
 ### Updater
 
@@ -1108,23 +1246,28 @@ the TLS configuration and `User-Agent` of `net::Fetcher`, which accepts only a `
 
 The budgets are enforced in CI (`make budgets`): headless Chromium with a 4x CPU slowdown
 and a 20 Mbit/s, 20 ms network, on a generated library of 3,000 albums and 40,000 tracks.
-The WASM size budget (`e2e/budgets.json`) counts the first-load module, brotli-compressed:
-299.2 KB (290.4 KB measured plus 3 percent). The 121.5 KB goal of M0 is not reachable by
-splitting screens: Leptos, the decoding of every server message, Music, Radios and the player
+The WASM size budget (`e2e/budgets.json`) counts, brotli-compressed, what each of the three
+tabs and the player downloads before its first frame: the first module, the code the chunks
+share and that page's chunk. The limit is the heaviest tab (Music) plus 3 percent. The 121.5 KB goal of M0 is
+not reachable by splitting screens: Leptos, the decoding of every server message and the player
 are all needed first.
 
-### On-demand screens
+### Chunks
 
-The interface is one WASM module plus chunks that are fetched the first time a screen opens
-(`crates/tonearm-ui/src/lazy.rs`): `covers` (the Covers page, artist pictures and the cover
-finder), `tidy` (Tags & names), `duplicates` (Music > Duplicates), `requests` (Music > Requests and its artist and label pages),
-`settings` (the Settings sub-pages) and `automations` (devices and the automations editor).
-Code that several chunks share goes into numbered `chunk-N` files. Everything else, including
-the player, queue and playlists, is in the first load.
+The interface is a first module (shell, now-playing bar, the WebSocket and state)
+plus chunks (`crates/tonearm-ui/src/lazy.rs`). Code that several chunks share goes into
+numbered `chunk-N` files.
 
-- **Adding a screen to a chunk:** add a `Screen` variant and render it in that chunk's
-  function. Nothing outside `lazy.rs` may name the component, or its code stays in the first
-  load.
+| When it is fetched | Chunks |
+|---|---|
+| Before the app replaces the skeleton | the one the opening page needs |
+| Right after the first frame | `player` (full-screen player and queue) and the other tabs: `radios`, `music` (artists, albums, playlists, search), `settings` (the front page) |
+| Then, when the browser is idle (not when it asks to save data) | the tools: `covers` (Covers, artist pictures, the cover finder), `requests`, `duplicates`, `tidy` (Tags & names) |
+| On first use | `sections` (the Settings sub-pages), `automations` (devices and the automations editor) |
+
+A page whose chunk is here renders at once, so a tab tap does not wait for the network. Tapped
+earlier, it shows *Loading…* and appears when the chunk does.
+
 - **Build:** trunk cannot split, so its post-build hook `scripts/split-wasm.sh` replaces the
   WASM and JS it produced: cargo's linked module goes through `wasm-split-cli` (pinned; the
   `#[wasm_split]` macro is `wasm_split_helpers`), `wasm-bindgen` and `wasm-opt`. Every file of
@@ -1132,13 +1275,50 @@ the player, queue and playlists, is in the first load.
   `strip = false`; `.cargo/config.toml` also sets Leptos's `erase_components`, which makes the
   whole interface about a quarter smaller.
 - **Offline and updates:** the service worker precaches the chunks with the rest of the shell.
-  Without one (plain HTTP) a chunk is fetched when first needed. A chunk that cannot be
-  fetched, for instance on a page older than the server, shows a **Reload** button.
+  Without one (plain HTTP) they come over the network as in the table, and the content hash
+  in each name lets the browser keep them. A chunk that cannot be fetched, for instance on a
+  page older than the server, shows a **Reload** button; opening the page again retries.
 - The content security policy is unchanged: chunks are same-origin files.
+
+#### How to add a lazy screen
+
+A new page, tool or sheet goes into a chunk. The first module holds only what every page needs
+at once: the shell (header, tabs, toasts), the now-playing bar and its seek, the WebSocket,
+the state and the decoding of server messages, and the *Add to playlist* sheet.
+
+1. Write the component in `crates/tonearm-ui/src/views/`.
+2. In `lazy.rs`, add a `Screen` variant (it must be `Copy`: pass ids, signals or callbacks).
+3. Give it a chunk in `Screen::chunk` and, if it has a route, in `chunk_of`. Reuse the chunk it
+   belongs to, or add one: a `Chunk` variant, a `#[wasm_split(name, fallible)]` loader with its
+   render function, an arm in `load` and one more slot in `READY`.
+4. In `app.rs`, render the route with `on_demand(Screen::..)`. For a sheet inside a page, call
+   `on_demand` only once it is wanted (the cover finder in `views/music.rs`).
+5. Add the chunk to `TABS` or `TOOLS` only if a first tap on it must not wait.
+6. Add the screen to the `chunks` tests in `e2e/budgets.spec.ts`.
+
+Two things pull code back into the first load:
+
+- **Naming the component outside `lazy.rs`.** Anything the first module calls stays in it, so a
+  helper that the now-playing bar uses is in every first load.
+- **Sharing between chunks.** Code used by several chunks goes into a `chunk-N` file, and the
+  one that all tabs use is part of every first load. Share a helper only when it is worth that.
+
+Check the size before pushing:
+
+```sh
+(cd crates/tonearm-ui && trunk build --release)
+node scripts/wasm-sizes.mjs
+```
+
+It prints what each tab downloads before its first frame and the size of every module;
+`npm --prefix e2e run budgets` enforces the limit. CI's interface job puts the same report in
+its run summary.
 
 ## Security model
 
-Summary; the policy is in [SECURITY.md](../SECURITY.md).
+Summary; the policy is in [SECURITY.md](../SECURITY.md), with the table of
+[what leaves your server](../SECURITY.md#what-leaves-your-server). Keep that table current
+when a feature makes a new outbound request.
 
 - **Network:** a host allowlist on every request and an origin check on the
   WebSocket, admin, radio search and import, cover, Lidarr, Tags & names and Duplicates
@@ -1160,7 +1340,8 @@ Summary; the policy is in [SECURITY.md](../SECURITY.md).
   be JPEG, PNG or WebP both by content type and by their first bytes; the file name is never
   used.
 - **Outbound requests:** only to the services the features need (radio directory, cover
-  sources, Lidarr, cuemix-web, Shelly devices on the local network only, see Automations;
+  sources, Lidarr, slskd and the file addresses you give in [Stuck requests](#stuck-requests),
+  cuemix-web, Shelly devices on the local network only, see Automations;
   Discover's suggestions: MusicBrainz and ListenBrainz, see Requests).
   Pasted URLs pass an SSRF guard (http(s), no local
   addresses unless allowlisted, redirects checked at each hop) before anything uses them.
@@ -1214,7 +1395,8 @@ Summary; the policy is in [SECURITY.md](../SECURITY.md).
 - **Config:** `/etc/tonearm/config.toml` (`--config` or `TONEARM_CONFIG` for another path),
   written once from `config.example.toml` and never overwritten; `TONEARM_*` environment
   variables override it. Sections: `[web]`, `[storage]`, `[log]`, `[room]`, `[mpd]`,
-  `[library]`, `[update]`, `[radio]`. Settings saved from the interface win over the file.
+  `[library]`, `[update]`, `[radio]`, `[lidarr]`. Settings saved from the interface win over the
+  file.
   A `cover-sources/` folder next to the file holds the admin's
   [custom cover sources](#custom-cover-sources).
 - **Logs:** `tracing` to journald, one line per event; `RUST_LOG` sets the level.
@@ -1229,13 +1411,14 @@ State directory (`/var/lib/tonearm/`, mode 0700 under systemd):
 | `radios.json`, `radio-logos/` | Favourites and cached logos. |
 | `activity.json` | The Activity log. |
 | `library.json.gz`, `thumbs/`, `waveform/` | Index snapshot, thumbnail and waveform caches; all rebuildable. Artist photos and `artist-photos.json` are in `thumbs/` too. |
-| `covers.json`, `cover-suggestions.json`, `cover-candidates/`, `cover-backups/` | Cover marks, suggestions waiting for review, their pictures, replaced covers. |
+| `covers.json`, `cover-suggestions.json`, `cover-search-job.json`, `cover-candidates/`, `cover-backups/` | Cover marks, suggestions waiting for review, the running bulk search, their pictures, replaced covers. |
 | `lidarr-requests.json` | Followed requests. |
 | `musicbrainz-cache.json`, `musicbrainz-related.json`, `listenbrainz-similar.json`, `lidarr-covers/` | Rebuildable caches of Requests and Discover. |
 | `tidy-journal/`, `tidy-lookups.json` | Tags & names: the undo log and cached lookups. |
 | `duplicates.json`, `duplicates-audio.json` | Duplicates: flagged and set-aside copies, groups that are not duplicates; the rebuildable audio keys. |
 | `automations.json` | Devices, rules, last runs. |
 | `update-cache.json`, `update-staged/`, `update-request`, `update-status.json` | The updater and its hand-off to the root helper. |
+| `host-request`, `host-status.json` | The hand-off to the [host helper](#host-helper). |
 
 The root helper keeps the previous binary in `/var/lib/tonearm-update/`, which the service
 cannot write.
@@ -1280,12 +1463,14 @@ mixing, so both sides of a fade keep their own level.
 | A page or route | `route.rs`, `app.rs`, `views/` | `shows_sample` in `app.rs` |
 | Album grouping or sorting | `library/model.rs` | `tests/library.rs` |
 | A cover source | `covers/sources.rs` | `covers/mod.rs`, `tests/covers.rs` |
-| Which screens load on demand | `crates/tonearm-ui/src/lazy.rs` | [On-demand screens](#on-demand-screens) |
+| Which screens are in which chunk | `crates/tonearm-ui/src/lazy.rs` | [Chunks](#chunks) |
 | Which CI jobs a change runs | `scripts/ci-changes.sh` | `scripts/test-ci-changes.sh`, [DEVELOPMENT.md](DEVELOPMENT.md#continuous-integration) |
 | How duplicates are grouped or kept | `duplicates/detect.rs`, `duplicates/rank.rs` | `tests/duplicates.rs`, [Duplicates](#duplicates) |
 | The naming convention of Tags & names | `tidy/naming.rs` | `e2e/tidy.spec.ts`, [The naming convention](#the-naming-convention) |
 | Where the server may connect | `radio/ssrf.rs`, `net/fetch.rs`, `net/http.rs` | [Security model](#security-model) |
-| The sandbox | `deploy/tonearm.service`, `deploy/tonearm-update.service` | `deploy/linux-setup.sh` |
+| The sandbox | `deploy/tonearm.service`, `deploy/tonearm-update.service`, `deploy/tonearm-host.service` | `deploy/linux-setup.sh` |
+| What the installer asks or writes | `deploy/linux-setup.sh`, `host/files.rs`, `host/setup.rs` | [INSTALL.md](INSTALL.md), `deploy/proxmox-setup.sh` |
+| The look or behaviour of a screen | `views/`, `style/app.css` | [DESIGN-GUIDELINES.md](DESIGN-GUIDELINES.md) |
 | Size or speed budgets | `e2e/budgets.json`, `e2e/budgets.spec.ts` | [Performance rules](#performance-rules) |
 | The version | `scripts/bump-version.sh` | [RELEASING.md](RELEASING.md) |
 

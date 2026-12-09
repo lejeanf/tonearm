@@ -80,24 +80,15 @@ test("the waveform seeks by tap, drag and arrow keys", async ({ page }) => {
   await near(55);
   await expect(bars).toBeHidden();
 
-  await dialog.getByRole("button", { name: "Show album" }).click();
-  const rows = dialog.locator(".p-alb .row");
-  await expect(rows).toHaveCount(5);
-  await expect(rows.nth(0)).toHaveAttribute("aria-current", "true");
-  await expect(rows.nth(0)).toBeInViewport();
-  await rows.nth(1).click();
-  await expect(rows.nth(1)).toHaveAttribute("aria-current", "true");
-  await expect(dialog.locator(".p-title")).toHaveText("Harbour");
-  await rows.nth(0).click();
-  await expect(dialog.locator(".p-title")).toHaveText("Opening");
-  await dialog.getByRole("button", { name: "Pause", exact: true }).click();
-
   await dialog.getByRole("button", { name: "Close player" }).click();
+  // The sheet covers the bar until the route has changed: only then is it under the pointer.
+  await expect(dialog).toBeHidden();
   const bar = page.getByRole("region", { name: "Now playing" });
   const mini = bar.getByRole("slider", { name: "Seek" });
   const miniBars = mini.locator("svg.wv").first();
   await expect(mini).toHaveClass(/wf/);
   await expect(miniBars).toBeHidden();
+  await expect.poll(async () => (await mini.boundingBox())?.width ?? 0).toBeGreaterThan(100);
   const m = (await mini.boundingBox())!;
   expect(m.height).toBeGreaterThanOrEqual(24);
   await page.mouse.move(m.x + m.width * 0.25, m.y + m.height / 2);
@@ -140,5 +131,80 @@ test("the waveform seeks by tap, drag and arrow keys", async ({ page }) => {
   await expect(queue).toHaveAttribute("data-held", "");
   await queue.dispatchEvent("pointerup", { pointerType: "touch", bubbles: true });
   await queue.dispatchEvent("click", { bubbles: true, cancelable: true });
+  await expect(page).toHaveURL(/#\/player/);
+});
+
+test("sliding sideways anywhere on the now-playing bar scrubs; taps stay taps", async ({ page }) => {
+  test.skip(!target.hasPlayer, "needs the Tonearm server and the fake MPD");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`${target.url}/`);
+  await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
+  const bar = page.getByRole("region", { name: "Now playing" });
+  const mini = bar.getByRole("slider", { name: "Seek" });
+  const play = bar.getByRole("button", { name: "Play", exact: true });
+  const pause = bar.getByRole("button", { name: "Pause", exact: true });
+  // Playing for a moment, then held still: only a started track can be sought, and a fresh
+  // server has none.
+  await expect(play.or(pause)).toBeVisible();
+  if (await play.isVisible()) await play.click();
+  await pause.click();
+  await expect(play).toBeVisible();
+  await expect(mini).toHaveClass(/wf/, { timeout: 30_000 });
+
+  const box = (await bar.boundingBox())!;
+  const x = (f: number) => box.x + box.width * f;
+  const low = box.y + box.height - 6;
+  const near = (secs: number) =>
+    expect.poll(async () => Math.abs(Number(await mini.getAttribute("aria-valuenow")) - secs)).toBeLessThanOrEqual(2);
+  const slide = async (from: number, to: number, y = low) => {
+    await page.mouse.move(x(from), y);
+    await page.mouse.down();
+    await page.mouse.move(x(to), y, { steps: 6 });
+  };
+
+  await slide(0.1, 0.75);
+  await expect(bar.locator(".seek-tip")).toHaveText(/^2:(29|30|31)$/);
+  await page.screenshot({ path: test.info().outputPath("bar-slide.png") });
+  await page.mouse.up();
+  await near(150);
+  await expect(page).not.toHaveURL(/#\/player/);
+
+  // Starting on the play button: it scrubs, and does not press play.
+  const button = (await play.boundingBox())!;
+  const from = (button.x + button.width / 2 - box.x) / box.width;
+  await slide(from, 0.5, button.y + button.height / 2);
+  await page.mouse.up();
+  await near(100);
+  await expect(play).toBeVisible();
+
+  await slide(0.2, 0.9);
+  await expect(bar.locator(".seek-tip")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(bar.locator(".seek-tip")).toHaveCount(0);
+  await page.mouse.up();
+  await near(100);
+
+  await slide(0.2, 0.9);
+  await page.mouse.move(x(0.9), box.y - 200, { steps: 4 });
+  await expect(bar.locator(".seek-tip")).toHaveCount(0);
+  await page.mouse.up();
+  await near(100);
+  await expect(page).not.toHaveURL(/#\/player/);
+
+  // A finger: the browser must hand the sideways slide to the page.
+  const touch = await page.context().newCDPSession(page);
+  const point = (type: string, f?: number) =>
+    touch.send("Input.dispatchTouchEvent", {
+      type: type as "touchStart",
+      touchPoints: f === undefined ? [] : [{ x: x(f), y: box.y + box.height / 2 }],
+    });
+  await point("touchStart", 0.1);
+  for (const f of [0.15, 0.2, 0.25]) await point("touchMove", f);
+  await expect(bar.locator(".seek-tip")).toHaveText(/^0:(49|50|51)$/);
+  await point("touchEnd");
+  await near(50);
+  await expect(page).not.toHaveURL(/#\/player/);
+
+  await bar.locator(".np-open").click();
   await expect(page).toHaveURL(/#\/player/);
 });

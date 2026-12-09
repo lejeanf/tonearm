@@ -1,5 +1,6 @@
 //! Wire types: JSON over one WebSocket (`/ws`), shared by the server and the web interface.
 
+pub mod host;
 pub mod library;
 pub mod playlist;
 pub mod validate;
@@ -14,6 +15,7 @@ pub use radio::{
     RadioFilters, RadioHit, RadioList, RadioSearch, Station, StationDraft, looks_like_url,
 };
 
+pub mod unstick;
 pub mod update;
 pub use update::UpdateState;
 pub mod covers;
@@ -288,6 +290,10 @@ pub mod setting {
     /// `on` (default): no crossfade between the tracks of an album.
     pub const PLAYBACK_GAPLESS: &str = "playback.gapless_albums";
     /// `http://host:8686`, optionally with a URL base, or empty.
+    /// slskd's address, to show what Soulseek is doing; empty: off.
+    pub const SLSKD_URL: &str = "slskd.url";
+    /// slskd's download folder as Lidarr sees it, for a Soulseek folder the user gives.
+    pub const SLSKD_DOWNLOADS: &str = "slskd.downloads_folder";
     pub const LIDARR_URL: &str = "lidarr.url";
     /// As Lidarr names it; empty = the first one.
     pub const LIDARR_ROOT_FOLDER: &str = "lidarr.root_folder";

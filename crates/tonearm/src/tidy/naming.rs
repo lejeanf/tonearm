@@ -182,6 +182,7 @@ pub fn plan(groups: &[Group]) -> Plan {
     let mut wanted: Vec<(&Group, Vec<(String, String)>)> = Vec::new();
     let mut leave = |g: &Group, why: &str| {
         plan.blocked.push(Blocked {
+            id: g.id.clone(),
             folder: g.dir.clone(),
             files: u32::try_from(g.songs.len()).unwrap_or(u32::MAX),
             reason: why.to_owned(),
