@@ -87,6 +87,8 @@ data; `shows_sample` in `crates/tonearm-ui/src/app.rs` is the list. Planned work
 | `trash/` | [Album trash](#album-trash): `plan` (what moves), the work (`mod`). |
 | `waveform/` | Peak envelopes for the seek bar ([Seek bar and waveform](#seek-bar-and-waveform)). |
 | `room.rs`, `room_meters.rs` | The cuemix-web link and its output meters. |
+| `coalesce.rs` | A reply that comes later, and the last-value-wins write of a knob (the room's and the second card's). |
+| `headphones.rs`, `mixer.rs` | The second sound card's volume, and `tonearm mixer`, the process that turns it. |
 | `automation/` | Runner (`mod`), pure trigger and condition `logic`, `shelly` devices, `store`. |
 | `net/` | `fetch` is the guarded client for third-party fetches; `http` the small status-aware client of the updater and Lidarr; `cidr` the address ranges of `[web] trusted_proxies`, read by the configuration and the web server. |
 | `update/` | `github`, `verify`, `service` (unprivileged), `apply` (root helper). |
@@ -109,7 +111,7 @@ data; `shows_sample` in `crates/tonearm-ui/src/app.rs` is the list. Planned work
 | `now_playing.rs`, `perf.rs` | The now-playing text saved for the skeleton; performance marks for the budgets. |
 | `ui.rs` | Shared components: icons, app store, bottom sheet, knob, settings controls. |
 | `preview.rs` | Sample data for the pages not wired yet, and small text helpers (initials, hue). |
-| `views/` | One file per page or page group: `player` (also the queue), `seek` (its slider), `music`, `playlists`, `radios`, `radio_import`, `requests` with `unstick`, `discover` and `explore`, `lidarr` (its settings), `covers`, `artist_pictures`, `tidy` (Tags & names) with its tabs `tidy_albums` and `tidy_names`, `duplicates`, `rate` (the heart and ban buttons), `rated` (Liked & disliked, trash, removal sheet), `settings`, `host` (music folder and audio output), `automations`, `updates`. |
+| `views/` | One file per page or page group: `player` (also the queue), `seek` (its slider), `music`, `playlists`, `radios`, `radio_import`, `requests` with `unstick`, `discover` and `explore`, `lidarr` (its settings), `covers`, `artist_pictures`, `tidy` (Tags & names) with its tabs `tidy_albums` and `tidy_names`, `duplicates`, `rate` (the heart and ban buttons), `rated` (Liked & disliked, trash, removal sheet), `settings`, `host` (music folder and audio output), `room_card` (the cuemix-web card), `volume` (the dial without cuemix-web), `automations`, `updates`. |
 
 Outside `src/`: `index.html` (critical CSS and skeleton), `style/app.css`,
 `sw/sw.template.js` (service worker, filled in by `scripts/gen-sw.sh`), `scripts/split-wasm.sh`
@@ -199,6 +201,56 @@ meter to the right, the level, the output's name, the On/Off button.
   with the boxes disabled and their meters empty while it lasts; it is gone when connected.
 - **Colour.** Meter segments use the status tokens: green up to −18 dBFS, accent to −6, orange
   to −0.9, red at the top (clip).
+
+## The player's own volume
+
+Without a configured cuemix-web (`RoomState::configured`), the top of Settings is MPD's own
+volume. The choice is made by the interface (`room::card`): **configured** keeps the room card
+even while unreachable, so a hiccup never changes the layout; nothing is drawn until the server
+has said which it is. Each card is its own on-demand chunk, so a setup downloads only the one it
+uses. `room.headphones` (`on`, `off`) hides the Headphones box; the switch is disabled unless
+cuemix-web or a second sound card has a second box.
+
+- The engine mirrors `status`'s `volume` (absent or -1: no output has a mixer)
+  into `Audio`, refreshed on MPD's `mixer` events, sent in the `Snapshot` and as
+  patches.
+- `SetVolume` is `setvol`. MPD has no mute, so `SetMute` sets 0 and remembers the level
+  (`muted_from`, not saved: after a restart unmuting goes to 25 %). A volume above 0, from
+  anywhere, ends the mute. Open to any client, like the room's commands.
+- No meters: they come from the interface's meter bank, which only cuemix-web relays.
+- `mpd.conf`'s `mixer_type` is chosen by `host::mixer` whenever the output is written (the
+  installer, or Settings > Playback): `none` with cuemix-web; else `hardware` on the card's
+  playback control (named by the mixer service for the helper, by `amixer` for the installer;
+  MPD finds a control by name, so one whose name is shared by a second control is skipped),
+  else `software`.
+  Adding or removing cuemix-web later takes effect at the next such write.
+
+### A second sound card
+
+Settings > Playback can add a **Headphones card** (without cuemix-web, a card with a playback
+control): `Output::headphones`, a second `audio_output` named `Tonearm headphones` with
+`mixer_type "none"`, because MPD's `setvol` reaches every output that has a mixer. The
+`headphones` module turns that card's own control, and sends `ServerMsg::Headphones`
+(`available`, `volume`, `muted`) after the welcome and on every change.
+
+The server cannot open a sound card (`PrivateDevices=yes`). A separate unit does:
+`tonearm-mixer.socket` (`/run/tonearm-mixer.sock`, group `tonearm`, mode 0660) starts
+`tonearm-mixer@.service` for each connection, a dynamic user in `audio` with `DeviceAllow=char-alsa`,
+no network and no capabilities, running `tonearm mixer` (`mixer.rs`). The server keeps one
+connection and speaks one line a request: `get CARD`, `set CARD PERCENT`, `switch CARD on|off`.
+The process refuses anything else, a card that is not in `/proc/asound` and a level above 100;
+it finds the control as the installer does (`host::playback_control`, `amixer`) and remembers
+it for the connection, so a step of the fader is one `amixer` run. The root helper was not used:
+it answers in seconds and holds far more privilege than a fader needs.
+
+Commands go through the `Coalescer` the room uses (`coalesce.rs`): a drag becomes a write every
+50 ms at most, the last value winning, and everyone who asked is answered by that write; the
+queue is bounded (a full one answers "busy"). A mute never overtakes a level write. They need
+a paired device when the admin token is on. A card with a mute switch is muted with it; one
+without is set to 0 and the level is kept in memory (found at 0 after a restart, unmuting goes
+to 25 %). The card is read at start and when the one chosen in Settings changes, not followed
+afterwards: a card that is unplugged shows as available until the next command, which then
+fails with an error. The Volume box then gets a second dial, hidden by `room.headphones`.
 
 ## Room audio
 
@@ -1282,8 +1334,9 @@ itself. `host/` splits the work the same way the updater does:
 
 The helper's unit has a read-only system apart from `/etc/tonearm`, `/etc/systemd/system`,
 `/etc/mpd.conf` and the state directory, no devices and only the capabilities needed to write
-those and to look at the music folder as another user (`deploy/tonearm-host.service`). The
-installer writes the same files through `tonearm setup ...`. Without the helper, **Test** runs
+those and to look at the music folder as another user (`deploy/tonearm-host.service`). To
+learn which control a sound card has, it asks the mixer service (`probe CARD`) instead of
+opening the card. The installer writes the same files through `tonearm setup ...`. Without the helper, **Test** runs
 inside the service and saving is refused.
 
 ### Updater
@@ -1362,7 +1415,7 @@ numbered `chunk-N` files.
 | Before the app replaces the skeleton | the one the opening page needs |
 | Right after the first frame | `player` (full-screen player and queue) and the other tabs: `radios`, `music` (artists, albums, playlists, search), `settings` (the front page) |
 | Then, when the browser is idle (not when it asks to save data) | the tools: `covers` (Covers, artist pictures, the cover finder), `requests`, `duplicates` (with Liked & disliked, the trash and the removal sheet), `tidy` (Tags & names) |
-| On first use | `sections` (the Settings sub-pages), `automations` (devices and the automations editor) |
+| On first use | `sections` (the Settings sub-pages), `room-card` or `volume` (the top of Settings), `automations` (devices and the automations editor) |
 
 A page whose chunk is here renders at once, so a tab tap does not wait for the network. Tapped
 earlier, it shows *Loading…* and appears when the chunk does.
@@ -1484,7 +1537,8 @@ when a feature makes a new outbound request.
   reaches MPD. Playing goes through the WebSocket commands, which send only indexed paths.
 - **systemd sandbox:** no capabilities, no devices (MPD owns the sound card), a syscall
   filter, restricted address families, no writable-and-executable memory.
-  See `deploy/tonearm.service`.
+  See `deploy/tonearm.service`. A second sound card's volume is turned by a unit of its own
+  ([A second sound card](#a-second-sound-card)).
 - **Secrets:** entered in the interface, write-only toward clients, stored with mode 0600
   (or provisioned with systemd credentials), never logged or exported.
 - **Supply chain:** signed releases, pinned CI actions, `cargo deny` and `cargo audit`,

@@ -366,6 +366,8 @@ struct Model {
     consume: bool,
     single: &'static str,
     xfade: u32,
+    /// `None`: no output has a mixer.
+    volume: Option<u8>,
     password: Option<String>,
     playlists: Vec<StoredPl>,
     /// Ticks once per playlist change: the fake's clock for `Last-Modified`.
@@ -588,6 +590,9 @@ impl Model {
 
     fn status(&self) -> String {
         let mut o = String::new();
+        if let Some(v) = self.volume {
+            let _ = writeln!(o, "volume: {v}");
+        }
         let _ = writeln!(o, "repeat: {}", u8::from(self.repeat));
         let _ = writeln!(o, "random: {}", u8::from(self.random));
         let _ = writeln!(o, "single: {}", self.single);
@@ -651,6 +656,7 @@ impl FakeMpd {
                 consume: false,
                 single: "0",
                 xfade: 0,
+                volume: Some(100),
                 password: None,
                 playlists: Vec::new(),
                 pl_clock: 0,
@@ -665,6 +671,12 @@ impl FakeMpd {
 
     pub fn with_password(self, pw: &str) -> Self {
         self.lock().password = Some(pw.to_owned());
+        self
+    }
+
+    /// As with `mixer_type "none"`.
+    pub fn without_mixer(self) -> Self {
+        self.lock().volume = None;
         self
     }
 
@@ -1358,6 +1370,15 @@ impl FakeMpd {
             "outputs" => {
                 out = "outputid: 0\noutputname: Fake output\nplugin: null\noutputenabled: 1\n"
                     .to_owned()
+            }
+            "setvol" => {
+                let v = u8::try_from(num(0)?).ok().filter(|v| *v <= 100);
+                let v = v.ok_or((2, "Invalid volume value".to_owned()))?;
+                if m.volume.is_none() {
+                    return Err((52, "problems setting volume".into()));
+                }
+                m.volume = Some(v);
+                events.push("mixer");
             }
             "crossfade" => {
                 m.xfade = u32::try_from(num(0)?).map_err(|_| (2, "too large".to_owned()))?;

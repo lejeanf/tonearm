@@ -51,6 +51,8 @@ pub struct WebConfig {
     pub admin_token: Option<super::admin::AdminToken>,
     /// Where `radios.json` lives; `None` keeps the favourites in memory only (tests).
     pub state_dir: Option<std::path::PathBuf>,
+    /// The mixer service's socket (see [`crate::mixer`]).
+    pub mixer_socket: std::path::PathBuf,
     /// Tests only: logo fetches connect here (the guard refuses loopback); URL still checked.
     #[doc(hidden)]
     pub logo_connect_to: Option<SocketAddr>,
@@ -128,6 +130,7 @@ impl Default for WebConfig {
             hostname: String::new(),
             admin_token: None,
             state_dir: None,
+            mixer_socket: std::path::PathBuf::new(),
             logo_connect_to: None,
             directory_url: String::new(),
             directory_servers: Vec::new(),
@@ -175,6 +178,7 @@ impl WebConfig {
             hostname: cfg.web.hostname.clone(),
             admin_token,
             state_dir: Some(cfg.storage.state_dir.clone()),
+            mixer_socket: cfg.mpd.mixer_socket.clone(),
             logo_connect_to: None,
             directory_url: cfg.radio.directory_url.trim().to_owned(),
             directory_servers: Vec::new(),
@@ -229,6 +233,7 @@ pub(super) struct AppState {
     pub(super) ratings: Arc<crate::ratings::Ratings>,
     pub(super) trash: Arc<crate::trash::Trash>,
     pub(super) host: Arc<crate::host::Host>,
+    pub(super) headphones: crate::headphones::Headphones,
 }
 
 fn directory_config(cfg: &WebConfig) -> crate::radio::directory::DirectoryConfig {
@@ -351,11 +356,13 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         state_dir: cfg.state_dir.clone(),
         mpd: cfg.mpd.clone(),
     });
+    let host = Arc::new(crate::host::Host::new(
+        cfg.state_dir.clone(),
+        cfg.music_root.clone(),
+    ));
     let state = AppState {
-        host: Arc::new(crate::host::Host::new(
-            cfg.state_dir.clone(),
-            cfg.music_root.clone(),
-        )),
+        headphones: crate::headphones::Headphones::start(host.clone(), cfg.mixer_socket.clone()),
+        host,
         duplicates,
         ratings,
         trash,
