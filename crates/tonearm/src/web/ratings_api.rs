@@ -10,19 +10,10 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use tonearm_proto::ratings::{RemoveRequest, TrashDone, TrashRequest};
 
-use super::covers_api::{json_body_for, no_store};
+use super::guard::{Gate, no_store};
 use super::server::AppState;
 
-const WHAT: &str = "trash changes";
-
-async fn json_body<T: serde::de::DeserializeOwned>(
-    app: &AppState,
-    peer: SocketAddr,
-    req: Request,
-    empty: Option<T>,
-) -> Result<T, Response> {
-    json_body_for(WHAT, app, peer, req, empty).await
-}
+const GATE: Gate = Gate::new("trash changes need");
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -74,7 +65,7 @@ async fn remove(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
 ) -> Response {
-    let body: RemoveRequest = match json_body(&app, peer, req, None).await {
+    let body: RemoveRequest = match GATE.json(&app, peer, req, None).await {
         Ok(b) => b,
         Err(r) => return r,
     };
@@ -88,7 +79,7 @@ async fn restore(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
 ) -> Response {
-    let body: TrashRequest = match json_body(&app, peer, req, None).await {
+    let body: TrashRequest = match GATE.json(&app, peer, req, None).await {
         Ok(b) => b,
         Err(r) => return r,
     };
@@ -102,7 +93,10 @@ async fn empty(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
 ) -> Response {
-    if let Err(r) = json_body::<Option<TrashRequest>>(&app, peer, req, Some(None)).await {
+    if let Err(r) = GATE
+        .json::<Option<TrashRequest>>(&app, peer, req, Some(None))
+        .await
+    {
         return r;
     }
     let trash = app.trash.clone();
