@@ -8,6 +8,12 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Fixed
+- A track longer than an hour shows as 1:12:03 on album and playlist pages too, not 72:03.
+- Counts say "1 track" and "1 release", not "1 tracks" or "1 releases".
+- An unpaired device is told what needs pairing: requests, tag changes and duplicate changes no
+  longer say "covers need a paired device".
+
 ## [0.1.7] - 2026-12-08
 
 ### Added

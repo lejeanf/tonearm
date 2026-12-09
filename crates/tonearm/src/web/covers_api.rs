@@ -57,8 +57,17 @@ fn error(e: CoverError) -> Response {
     no_store((status, e.to_string()).into_response())
 }
 
-/// Origin and admin checks of every changing route.
-pub(super) fn gate(app: &AppState, peer: SocketAddr, headers: &HeaderMap) -> Result<(), Response> {
+fn gate(app: &AppState, peer: SocketAddr, headers: &HeaderMap) -> Result<(), Response> {
+    gate_for("covers", app, peer, headers)
+}
+
+/// Origin and admin checks of a changing route; `what` names the area in the refusal.
+pub(super) fn gate_for(
+    what: &str,
+    app: &AppState,
+    peer: SocketAddr,
+    headers: &HeaderMap,
+) -> Result<(), Response> {
     let trusted = app.cfg.trusts_forwarded_from(peer.ip());
     if !origin_allowed(headers, &app.cfg, trusted) {
         return Err((StatusCode::FORBIDDEN, "origin not allowed").into_response());
@@ -66,7 +75,7 @@ pub(super) fn gate(app: &AppState, peer: SocketAddr, headers: &HeaderMap) -> Res
     if !super::admin::is_admin(headers, &app.cfg) {
         return Err((
             StatusCode::FORBIDDEN,
-            "covers need a paired device: open the pairing link on this device first",
+            format!("{what} need a paired device: open the pairing link on this device first"),
         )
             .into_response());
     }
@@ -83,14 +92,24 @@ fn check_id(id: &str) -> Result<(), Response> {
     }
 }
 
-/// Gate, id and a typed JSON body (an empty body is the default value when `T` has one).
-pub(super) async fn json_body<T: DeserializeOwned>(
+async fn json_body<T: DeserializeOwned>(
     app: &AppState,
     peer: SocketAddr,
     req: Request,
     empty: Option<T>,
 ) -> Result<T, Response> {
-    gate(app, peer, req.headers())?;
+    json_body_for("covers", app, peer, req, empty).await
+}
+
+/// Gate, id and a typed JSON body (an empty body is the default value when `T` has one).
+pub(super) async fn json_body_for<T: DeserializeOwned>(
+    what: &str,
+    app: &AppState,
+    peer: SocketAddr,
+    req: Request,
+    empty: Option<T>,
+) -> Result<T, Response> {
+    gate_for(what, app, peer, req.headers())?;
     let (parts, body) = req.into_parts();
     let bytes = axum::body::to_bytes(body, MAX_JSON).await.map_err(|_| {
         refuse(StatusCode::PAYLOAD_TOO_LARGE, "the body is too large").into_response()

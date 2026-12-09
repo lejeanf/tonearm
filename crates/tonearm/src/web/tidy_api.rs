@@ -3,15 +3,32 @@
 use std::net::SocketAddr;
 
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use serde::de::DeserializeOwned;
 use tonearm_proto::tidy::{ApplyFix, BulkAction, BulkLookup, RenameRequest, Respell};
 
-use super::covers_api::{gate, json_body, no_store};
+use super::covers_api::{gate_for, json_body_for, no_store};
 use super::server::AppState;
 use crate::tidy::TidyError;
+
+/// How a refusal names this area.
+const WHAT: &str = "tag and file name changes";
+
+fn gate(app: &AppState, peer: SocketAddr, headers: &HeaderMap) -> Result<(), Response> {
+    gate_for(WHAT, app, peer, headers)
+}
+
+async fn json_body<T: DeserializeOwned>(
+    app: &AppState,
+    peer: SocketAddr,
+    req: Request,
+    empty: Option<T>,
+) -> Result<T, Response> {
+    json_body_for(WHAT, app, peer, req, empty).await
+}
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()

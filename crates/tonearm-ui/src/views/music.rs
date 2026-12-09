@@ -18,6 +18,7 @@ use super::playlists::Playlists;
 use crate::http;
 use crate::lazy::{Screen, on_demand};
 use crate::library::{self, Catalog, RAIL, cover_url, fmt_ms, fmt_total, lib};
+use crate::live::plural;
 use crate::preview::CoverState;
 use crate::route::Route;
 use crate::ui::{AddTarget, Avatar, CoverArt, Ic, Store, store};
@@ -590,7 +591,7 @@ pub fn ArtistPage(id: u32) -> impl IntoView {
                 <div class="htxt">
                     <h2 id="h-art">{artist.name.clone()}</h2>
                     <p class="muted">
-                        {n} {if n == 1 { " album · " } else { " albums · " }} {tracks} " tracks"
+                        {plural(n, "album")} " · " {plural(tracks as usize, "track")}
                     </p>
                     <div class="hbtns">
                         <button
@@ -715,11 +716,7 @@ pub fn AlbumPage(id: u32) -> impl IntoView {
         if !album.format.is_empty() {
             facts.push(album.format.clone());
         }
-        facts.push(format!(
-            "{} {}",
-            album.tracks,
-            if album.tracks == 1 { "track" } else { "tracks" }
-        ));
+        facts.push(plural(album.tracks as usize, "track"));
         facts.push(fmt_total(album.secs));
         view! {
             <section class="head" aria-labelledby="h-alb">

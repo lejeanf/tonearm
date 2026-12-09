@@ -11,7 +11,9 @@ use wasm_bindgen::JsCast;
 use web_sys::{Element, MouseEvent, PointerEvent};
 
 use crate::library::{self, lib, track_cover};
-use crate::live::{Live, fmt_audio, fmt_ms, fmt_total, live as live_ctx, next_repeat, repeat_mode};
+use crate::live::{
+    Live, fmt_audio, fmt_ms, fmt_total, live as live_ctx, next_repeat, plural, repeat_mode,
+};
 use crate::preview::CoverState;
 use crate::route::Route;
 use crate::station;
@@ -400,7 +402,7 @@ pub fn Queue() -> impl IntoView {
                     live.queue
                         .with(|q| {
                             let total: u64 = q.tracks.iter().filter_map(|t| t.duration_ms).map(u64::from).sum();
-                            format!("{} tracks · {}", q.tracks.len(), fmt_total(total))
+                            format!("{} · {}", plural(q.tracks.len(), "track"), fmt_total(total))
                         })
                 }}
             </p>
