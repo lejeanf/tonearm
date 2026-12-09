@@ -965,7 +965,7 @@ page requests through the usual `POST /api/lidarr/request`, with `completes: <al
 
 The request then remembers the album's files (`Entry.completes`, at most 200 paths). After the
 import and the rescan the follower keeps polling fast until the new album's folder
-(`library_dir`) is in the index (10 minutes at most), then `earlier_copies` picks the files
+(`library_dir`) is in the index (10 minutes at most), then `earlier_copies` (on `spawn_blocking`: it reads file sizes) picks the files
 outside that folder whose title is a track of the new album and compares each with the arrived
 copy through `duplicates::rank::choose` (lossless, sample rate, bit depth, bit rate from the
 file size; the arrived copy wins a tie). `Duplicates::set_aside_replaced` moves each losing

@@ -148,8 +148,8 @@ track you had before, in another folder, is compared with the copy Lidarr brough
 one stays (lossless first, FLAC over MP3, say; then sample rate, bit depth and bit rate; the new
 copy on a tie) and the other is set aside (as Duplicates does: to the hidden `.tonearm-removed`
 folder, never deleted); **Duplicates > Set aside** lists it, with **Put back**. When your copy
-was the better one, Lidarr stops monitoring the album, so it does not download the track
-again. The request in Requests says how many copies were set aside and which of yours were
+was the better one, it stays where it was: the new album's folder then lacks that track, and
+Lidarr stops monitoring the album for good, so it does not download the track again. The request in Requests says how many copies were set aside and which of yours were
 kept. If Lidarr put the album in the same folder as your track, nothing is moved. The
 **Find the rest of this album…** entry of the album's **⋯** menu opens the same page for any
 album. When Tonearm is not sure (several releases of that
