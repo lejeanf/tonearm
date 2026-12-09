@@ -323,8 +323,7 @@ asks them after a search and again every six hours at most. It also offers:
 - **Find elsewhere**: opens a search for the album on Bandcamp or Qobuz in your browser, to buy
   it.
 
-The server records searches, grabs, blocklists and links in its activity log, which the
-**Activity log** page does not show yet.
+Searches, grabs, blocklists and links are listed in **Settings > Activity log**.
 
 Soulseek downloads are made by [Soularr](https://github.com/mrusse/soularr), outside Tonearm.
 With slskd set up in Settings, a row also says what slskd is doing about the album (*queued
