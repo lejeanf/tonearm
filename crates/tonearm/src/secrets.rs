@@ -140,6 +140,23 @@ impl Secrets {
     }
 }
 
+/// Reads a JSON state file. A missing file is the default; a damaged one is renamed to
+/// `<name>.damaged` (so the next save does not overwrite it) and the default is used.
+pub(crate) fn load_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -> T {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return T::default();
+    };
+    match serde_json::from_str(&text) {
+        Ok(v) => v,
+        Err(e) => {
+            let aside = path.with_extension("json.damaged");
+            tracing::warn!(error = %e, file = %path.display(), kept = %aside.display(), "state file is damaged");
+            let _ = std::fs::rename(path, aside);
+            T::default()
+        }
+    }
+}
+
 /// Atomically replace `path` with `data`, readable by the owner only.
 pub(crate) fn write_private(path: &Path, data: &[u8]) -> Result<()> {
     use std::io::Write as _;

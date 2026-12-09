@@ -9,12 +9,13 @@ use tonearm_proto::library::{
     TrackHit,
 };
 use tonearm_proto::playlist::AddSource;
-use tonearm_proto::{Command, setting};
+use tonearm_proto::{Command, Rating, setting};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 use web_sys::{HtmlElement, PointerEvent};
 
 use super::playlists::Playlists;
+use super::rate::{IN_MUSIC, rate_button};
 use crate::http;
 use crate::lazy::{Screen, on_demand};
 use crate::library::{self, Catalog, RAIL, cover_url, fmt_ms, fmt_total, lib};
@@ -168,6 +169,8 @@ fn track_actions(conn: Conn, st: Store, t: &LibTrack) -> impl IntoView + use<> {
     let (uri, u2, title) = (t.uri.clone(), t.uri.clone(), t.title.clone());
     view! {
         <div class="tact">
+            {rate_button::<IN_MUSIC>(conn, LibItem::Track { uri: t.uri.clone() }, &t.title, Rating::Like, "ib")}
+            {rate_button::<IN_MUSIC>(conn, LibItem::Track { uri: t.uri.clone() }, &t.title, Rating::Dislike, "ib")}
             {ib("plus", format!("Add {} to queue", t.title), move || {
                 enqueue(conn, st, LibItem::Track { uri: uri.clone() }, false)
             })}
@@ -495,6 +498,10 @@ fn Artists() -> impl IntoView {
             <Ic n="copy"/>
             "Duplicates"
         </a>
+        <a class="chip" href=Route::Rated.href()>
+            <Ic n="heart"/>
+            "Liked & disliked"
+        </a>
         {move || {
             (missing() > 0)
                 .then(|| {
@@ -668,6 +675,11 @@ pub fn AlbumPage(id: u32) -> impl IntoView {
     let conn = expect_context::<Conn>();
     let lib = lib();
     let finding = RwSignal::new(None::<CoverAlbum>);
+    let more = RwSignal::new(false);
+    let removing = RwSignal::new(None::<u32>);
+    let remove_wanted = Memo::new(move |prev: Option<&bool>| {
+        prev.copied().unwrap_or(false) || removing.with(Option::is_some)
+    });
     // The finder's chunk is fetched on first use; the sheet then stays, to close like any other.
     let wanted = Memo::new(move |prev: Option<&bool>| {
         prev.copied().unwrap_or(false) || finding.with(Option::is_some)
@@ -764,6 +776,21 @@ pub fn AlbumPage(id: u32) -> impl IntoView {
                             })
                         })}
                     </div>
+                    <div class="hbtns">
+                        {rate_button::<IN_MUSIC>(conn, LibItem::Album { id }, "album", Rating::Like, "ib")}
+                        {rate_button::<IN_MUSIC>(conn, LibItem::Album { id }, "album", Rating::Dislike, "ib")}
+                        {ib("more", "More album actions".into(), move || more.update(|m| *m = !*m))}
+                    </div>
+                    {move || {
+                        more.get()
+                            .then(|| {
+                                view! {
+                                    <button class="link-row alt danger-ghost" type="button" on:click=move |_| removing.set(Some(id))>
+                                        "Remove album from disk\u{2026}"
+                                    </button>
+                                }
+                            })
+                    }}
                 </div>
             </section>
             {move || match tracks.get().map(|(_, r)| r) {
@@ -777,6 +804,7 @@ pub fn AlbumPage(id: u32) -> impl IntoView {
     view! {
         {page}
         {move || wanted.get().then(|| on_demand(Screen::CoverFinder(finding)))}
+        {move || remove_wanted.get().then(|| on_demand(Screen::RemoveAlbum(removing)))}
     }
 }
 
