@@ -72,6 +72,11 @@ pub const SUGGESTIONS_FILE: &str = "cover-suggestions.json";
 /// them hundreds of times).
 const SAVE_SUGGESTIONS_AFTER: Duration = Duration::from_secs(2);
 const MAX_SUGGESTIONS_FILE: u64 = 16 * 1024 * 1024;
+/// The running bulk search: what is left and what it found, so a restart resumes it.
+pub const JOB_FILE: &str = "cover-search-job.json";
+const MAX_JOB_FILE: u64 = 8 * 1024 * 1024;
+/// Albums one request may name (far more than any library here has).
+const MAX_JOB_ALBUMS: usize = 100_000;
 pub const BACKUP_DIR: &str = "cover-backups";
 /// Their terms do not allow keeping copies (dropped in 0.1.6).
 const DROPPED_SOURCES: [&str; 2] = ["Deezer", "iTunes"];
@@ -467,6 +472,24 @@ impl Covers {
                 }
             });
         }
+        let queue = load_job(me.state_dir.as_deref()).queue;
+        if !queue.is_empty() {
+            let weak = Arc::downgrade(&me);
+            tokio::spawn(async move {
+                // The queue names albums by id: they are known once the library is read.
+                loop {
+                    let Some(me) = weak.upgrade() else { return };
+                    if me.library.ready() {
+                        if let Ok(cancel) = me.claim_bulk() {
+                            me.run_bulk(queue, true, cancel).await;
+                        }
+                        return;
+                    }
+                    drop(me);
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+            });
+        }
         let weak = Arc::downgrade(&me);
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(10 * 60)).await;
@@ -493,9 +516,15 @@ impl Covers {
                 s
             })
             .collect();
+        let job = load_job(cfg.state_dir.as_deref());
         let (status, _) = watch::channel(CoverStatus {
             bulk: BulkJob {
                 suggestions: saved,
+                done: job.done,
+                total: job.total,
+                found: job.found,
+                not_found: job.not_found,
+                nothing: job.nothing,
                 ..BulkJob::default()
             },
             ..CoverStatus::default()
@@ -1289,17 +1318,18 @@ impl Covers {
 
     pub async fn bulk(self: &Arc<Self>, req: BulkRequest) -> Result<(), CoverError> {
         match req {
-            BulkRequest::Start { low_res } => {
-                let cancel = Arc::new(AtomicBool::new(false));
-                {
-                    let mut slot = self.bulk_cancel.lock().unwrap_or_else(|e| e.into_inner());
-                    if slot.is_some() {
-                        return Err(CoverError::Busy("the bulk job is already running".into()));
-                    }
-                    *slot = Some(cancel.clone());
+            BulkRequest::Start {
+                low_res,
+                states,
+                albums,
+            } => {
+                if albums.len() > MAX_JOB_ALBUMS || !albums.iter().all(|a| valid_album_id(a)) {
+                    return Err(CoverError::Invalid("not a list of albums".into()));
                 }
+                let cancel = self.claim_bulk()?;
+                let queue = self.job_albums(low_res, &states, &albums);
                 let me = self.clone();
-                tokio::spawn(async move { me.run_bulk(low_res, cancel).await });
+                tokio::spawn(async move { me.run_bulk(queue, false, cancel).await });
                 Ok(())
             }
             BulkRequest::Cancel => {
@@ -1402,40 +1432,111 @@ impl Covers {
         Ok(())
     }
 
-    async fn run_bulk(self: Arc<Self>, low_res: bool, cancel: Arc<AtomicBool>) {
+    fn claim_bulk(&self) -> Result<Arc<AtomicBool>, CoverError> {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut slot = self.bulk_cancel.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_some() {
+            return Err(CoverError::Busy("the bulk job is already running".into()));
+        }
+        *slot = Some(cancel.clone());
+        Ok(cancel)
+    }
+
+    /// The albums a bulk search covers, in the order given (or the library's).
+    fn job_albums(&self, low_res: bool, states: &[CoverState], albums: &[String]) -> Vec<String> {
         let marks = self.marks.get();
-        let albums: Vec<AlbumInfo> = self
-            .library
-            .albums_missing_covers()
-            .into_iter()
-            .filter(|a| match self.state_of(a, &marks) {
-                CoverState::Missing | CoverState::Wanted => true,
-                CoverState::LowRes => low_res,
-                CoverState::NoCover | CoverState::Ok => false,
-            })
-            .collect();
-        let total = u32::try_from(albums.len()).unwrap_or(u32::MAX);
+        let take = |st: CoverState| {
+            if !albums.is_empty() {
+                !matches!(st, CoverState::NoCover | CoverState::Ok)
+            } else if !states.is_empty() {
+                states.contains(&st)
+            } else {
+                match st {
+                    CoverState::Missing | CoverState::Wanted => true,
+                    CoverState::LowRes => low_res,
+                    CoverState::NoCover | CoverState::Ok => false,
+                }
+            }
+        };
+        let list: Vec<AlbumInfo> = if albums.is_empty() {
+            self.library.albums_missing_covers()
+        } else {
+            albums
+                .iter()
+                .filter_map(|id| self.library.album(id))
+                .collect()
+        };
+        let mut seen = std::collections::HashSet::new();
+        list.into_iter()
+            .filter(|a| take(self.state_of(a, &marks)) && seen.insert(a.id.clone()))
+            .map(|a| a.id)
+            .collect()
+    }
+
+    fn save_job(&self, queue: &VecDeque<String>) {
+        let Some(file) = self.state_dir.as_ref().map(|d| d.join(JOB_FILE)) else {
+            return;
+        };
+        let job = {
+            let st = self.status.borrow();
+            JobFile {
+                queue: queue.iter().cloned().collect(),
+                total: st.bulk.total,
+                done: st.bulk.done,
+                found: st.bulk.found,
+                not_found: st.bulk.not_found,
+                nothing: st.bulk.nothing.clone(),
+            }
+        };
+        let written = serde_json::to_vec(&job)
+            .map_err(|e| e.to_string())
+            .and_then(|j| crate::secrets::write_private(&file, &j).map_err(|e| e.to_string()));
+        if let Err(e) = written {
+            tracing::warn!(error = %e, "cannot save {JOB_FILE}");
+        }
+    }
+
+    /// Searches the albums of `queue` one after the other; `resumed` carries on a job a restart
+    /// interrupted, keeping its counts.
+    async fn run_bulk(self: Arc<Self>, queue: Vec<String>, resumed: bool, cancel: Arc<AtomicBool>) {
+        let mut queue = VecDeque::from(queue);
+        let left = u32::try_from(queue.len()).unwrap_or(u32::MAX);
+        let mut total = left;
         self.publish(|s| {
-            s.bulk = BulkJob {
-                running: true,
-                total,
-                suggestions: std::mem::take(&mut s.bulk.suggestions),
-                writing: s.bulk.writing,
-                ..BulkJob::default()
-            };
+            if resumed {
+                s.bulk.running = true;
+                total = s.bulk.total;
+            } else {
+                s.bulk = BulkJob {
+                    running: true,
+                    total,
+                    suggestions: std::mem::take(&mut s.bulk.suggestions),
+                    writing: s.bulk.writing,
+                    ..BulkJob::default()
+                };
+            }
         });
-        self.log(
-            Severity::Info,
-            "cover.bulk_started",
-            &format!("Cover search started for {total} albums"),
-        )
-        .await;
-        for a in albums {
+        self.save_job(&queue);
+        let what = if resumed {
+            format!("Cover search resumed: {left} of {total} albums left")
+        } else {
+            format!("Cover search started for {total} albums")
+        };
+        self.log(Severity::Info, "cover.bulk_started", &what).await;
+        while let Some(id) = queue.front().cloned() {
             if cancel.load(Ordering::Relaxed) {
                 break;
             }
+            let Some(a) = self.library.album(&id).filter(|a| a.cover.needs_cover()) else {
+                queue.pop_front();
+                self.publish(|s| s.bulk.done += 1);
+                continue;
+            };
             let title = format!("{} – {}", a.artist, a.title);
-            self.publish(|s| s.bulk.current = Some(title));
+            self.publish(|s| {
+                s.bulk.current = Some(title);
+                s.bulk.current_id = Some(id.clone());
+            });
             let floor = match a.cover {
                 CoverFlag::Present { px } => px,
                 CoverFlag::Missing => 0,
@@ -1452,6 +1553,8 @@ impl Covers {
             match picked {
                 Some((candidate, others)) => self.publish(|s| {
                     s.bulk.done += 1;
+                    s.bulk.found += 1;
+                    s.bulk.nothing.retain(|x| *x != view.id);
                     s.bulk.suggestions.retain(|x| x.album.id != view.id);
                     s.bulk.suggestions.push(Suggestion {
                         album: view,
@@ -1468,24 +1571,32 @@ impl Covers {
                     self.publish(|s| {
                         s.bulk.done += 1;
                         s.bulk.not_found += 1;
+                        if !s.bulk.nothing.contains(&a.id) {
+                            s.bulk.nothing.push(a.id.clone());
+                        }
                     });
                 }
             }
+            queue.pop_front();
+            self.save_job(&queue);
         }
         let cancelled = cancel.load(Ordering::Relaxed);
+        queue.clear();
         *self.bulk_cancel.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let mut summary = (0, 0, 0);
         self.publish(|s| {
             s.bulk.running = false;
             s.bulk.current = None;
-            summary = (s.bulk.done, s.bulk.suggestions.len(), s.bulk.not_found);
+            s.bulk.current_id = None;
+            summary = (s.bulk.done, s.bulk.found, s.bulk.not_found);
         });
+        self.save_job(&queue);
         let (done, found, wanted) = summary;
         self.log(
             Severity::Info,
             "cover.bulk_done",
             &format!(
-                "Cover search {}: {done} albums searched, {found} suggestions to review, {wanted} added to Wanted",
+                "Cover search {}: {done} albums searched, {found} suggestions to review, {wanted} not found",
                 if cancelled { "stopped" } else { "finished" }
             ),
         )
@@ -1599,6 +1710,51 @@ fn without_dropped_sources(
         s.candidate = s.others.remove(0);
     }
     Some(s)
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct JobFile {
+    #[serde(default)]
+    queue: Vec<String>,
+    #[serde(default)]
+    total: u32,
+    #[serde(default)]
+    done: u32,
+    #[serde(default)]
+    found: u32,
+    #[serde(default)]
+    not_found: u32,
+    #[serde(default)]
+    nothing: Vec<String>,
+}
+
+/// A missing or damaged file is no job (logged).
+fn load_job(state_dir: Option<&Path>) -> JobFile {
+    let Some(file) = state_dir.map(|d| d.join(JOB_FILE)) else {
+        return JobFile::default();
+    };
+    match std::fs::metadata(&file) {
+        Err(_) => return JobFile::default(),
+        Ok(m) if m.len() > MAX_JOB_FILE => {
+            tracing::warn!("{JOB_FILE} is too large: ignored");
+            return JobFile::default();
+        }
+        Ok(_) => {}
+    }
+    match std::fs::read(&file)
+        .map_err(|e| e.to_string())
+        .and_then(|b| serde_json::from_slice::<JobFile>(&b).map_err(|e| e.to_string()))
+    {
+        Ok(mut j) => {
+            j.queue.retain(|id| valid_album_id(id));
+            j.nothing.retain(|id| valid_album_id(id));
+            j
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "cannot read {JOB_FILE}");
+            JobFile::default()
+        }
+    }
 }
 
 fn load_suggestions(state_dir: Option<&Path>) -> Vec<Saved> {
@@ -1902,6 +2058,64 @@ mod tests {
         let mut stale = covers.stale_suggestions().await;
         stale.sort();
         assert_eq!(stale, ["gone", "has"]);
+    }
+
+    #[tokio::test]
+    async fn a_bulk_search_takes_the_albums_asked_for_and_resumes_after_a_restart() {
+        let dir = std::env::temp_dir().join(format!("tonearm-job-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = || CoversConfig {
+            music_root: std::env::temp_dir(),
+            state_dir: Some(dir.clone()),
+            library: Arc::new(Listed(vec![
+                listed("a", CoverFlag::Missing),
+                listed("b", CoverFlag::Missing),
+                listed("c", CoverFlag::Present { px: 300 }),
+                listed("d", CoverFlag::Present { px: 1200 }),
+            ])),
+            http: Fetcher::new(None),
+            urls: SourceUrls::default(),
+            custom: Vec::new(),
+            online: false,
+            secrets: None,
+            activity: None,
+        };
+        let c = Covers::new(cfg());
+        let ids = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            c.job_albums(false, &[], &ids(&["c", "a", "d", "zz", "a"])),
+            ["c", "a"]
+        );
+        assert_eq!(c.job_albums(false, &[CoverState::LowRes], &[]), ["c"]);
+        assert_eq!(c.job_albums(false, &[], &[]), ["a", "b"]);
+        assert_eq!(c.job_albums(true, &[], &[]), ["a", "b", "c"]);
+        drop(c);
+
+        // Stopped by a restart after "a": "b" and "c" are left.
+        std::fs::write(
+            dir.join(JOB_FILE),
+            r#"{"queue":["b","c"],"total":3,"done":1,"found":0,"not_found":1,"nothing":["a"]}"#,
+        )
+        .unwrap();
+        let again = Covers::start(cfg());
+        let mut rx = again.subscribe_status();
+        let job = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let b = rx.borrow_and_update().bulk.clone();
+                if !b.running && b.done == 3 {
+                    return b;
+                }
+                rx.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("the job was resumed and finished");
+        assert_eq!((job.total, job.not_found), (3, 3));
+        assert_eq!(job.nothing, ["a", "b", "c"]);
+        assert!(load_job(Some(&dir)).queue.is_empty());
+        assert_eq!(load_job(Some(&dir)).nothing, ["a", "b", "c"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

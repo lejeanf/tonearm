@@ -144,15 +144,22 @@ found ("1200 px · Cover Art Archive"), with one button:
 
 - **Fix** writes the cover that was found; **Replace** when the album already has one (a
   low-res cover): that tap is the confirmation.
-- **Choose** when several covers were found, **Search** when nothing was looked for or found:
+- **Choose** when several covers were found, **Search** when nothing was looked for or found
+  ("No source knows this album" after a search found nothing):
   the row unfolds in place with the finder (below). Tap the album or the arrow to unfold any
   row; tap again to fold it.
 - **Remove mark** on an album marked "no cover exists" puts it back.
 
 Tick rows (or the box above the table for every row shown) and tap **Fix selection** in the bar
 at the bottom to write the cover found for each of them at once (rows with nothing found yet
-are left out: the button then says how many it will fix). If a cover cannot be written,
-the reason shows on its row.
+are left out: the button then says how many it will fix), or **Search selected** to look for
+covers for just those albums. If a cover cannot be written, the reason shows on its row.
+
+**Search all** in the bar above the table looks for a cover for every album listed (only the
+count you tapped, when one is selected). It runs on the server: the bar says "Searching 42 of
+104… · 12 found" with **Stop**, rows fill in as results arrive, and you can close the page or
+the app meanwhile. If Tonearm restarts, the search carries on where it was. **Fix all found**
+writes every cover found in the list; nothing is written before you tap it or **Fix**.
 
 Below the table, **Find covers** looks for every missing album (tick **Also look for low-res
 covers** for the albums whose best picture is under 500 px); nothing is looked for until you do,
@@ -193,7 +200,7 @@ one).
 
 An album page's **Find cover** button opens the same finder in a sheet.
 
-**Find covers** searches one album after another, with a progress bar and **Stop**. Covers
+**Find covers** (and **Search all**) searches one album after another, with a progress bar and **Stop**. Covers
 are written in the background ("Writing N…" in the bar on top); a cover that cannot be written
 stays in the table. If the music folder is read-only for
 Tonearm (a read-only mount, or no permission), the first cover says so ("the music folder is
