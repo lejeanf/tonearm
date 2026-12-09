@@ -4,6 +4,7 @@ mod body;
 pub mod cidr;
 mod covers_api;
 mod duplicates_api;
+mod host_api;
 mod library_api;
 mod lidarr_api;
 mod playlist_api;

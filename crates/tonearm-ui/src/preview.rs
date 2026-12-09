@@ -32,84 +32,6 @@ pub fn hue(name: &str) -> u32 {
         % 360
 }
 
-pub const BROWSE_ROOTS: [&str; 2] = ["/srv", "/mnt/share"];
-
-const TREE: [(&str, &[&str]); 7] = [
-    ("/srv", &["music", "music2"]),
-    (
-        "/srv/music",
-        &["Albums", "Compilations", "Live", "Podcasts"],
-    ),
-    ("/srv/music2", &["Jazz", "Rock"]),
-    ("/mnt/share", &["Music", "Backups"]),
-    ("/mnt/share/Music", &["Classical", "Pop"]),
-    ("/srv/music/Albums", &[]),
-    ("/mnt/share/Backups", &[]),
-];
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum FolderCheck {
-    Ok,
-    NotFound,
-    NotReadable,
-    Outside,
-}
-
-pub fn normalize_path(p: &str) -> String {
-    let t = p.trim().trim_end_matches('/');
-    if t.is_empty() {
-        "/".to_owned()
-    } else {
-        t.to_owned()
-    }
-}
-
-fn exists(p: &str) -> bool {
-    TREE.iter()
-        .any(|(k, kids)| *k == p || kids.iter().any(|c| format!("{k}/{c}") == p))
-}
-
-pub fn check_folder(raw: &str) -> FolderCheck {
-    let p = normalize_path(raw);
-    let inside = BROWSE_ROOTS
-        .iter()
-        .any(|r| p == *r || p.starts_with(&format!("{r}/")));
-    if !inside {
-        FolderCheck::Outside
-    } else if !exists(&p) {
-        FolderCheck::NotFound
-    } else if p == "/mnt/share/Backups" {
-        FolderCheck::NotReadable
-    } else {
-        FolderCheck::Ok
-    }
-}
-
-pub fn subfolders(raw: &str) -> Vec<&'static str> {
-    let p = normalize_path(raw);
-    TREE.iter()
-        .find(|(k, _)| *k == p)
-        .map(|(_, kids)| kids.to_vec())
-        .unwrap_or_default()
-}
-
-/// `None` at a browse root: the browser never goes higher.
-pub fn folder_parent(raw: &str) -> Option<String> {
-    let p = normalize_path(raw);
-    if BROWSE_ROOTS.contains(&p.as_str()) {
-        return None;
-    }
-    p.rfind('/').filter(|&i| i > 0).map(|i| p[..i].to_owned())
-}
-
-pub fn free_space(raw: &str) -> &'static str {
-    if normalize_path(raw).starts_with("/mnt/share") {
-        "3.4 TB free"
-    } else {
-        "1.2 TB free"
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,21 +42,5 @@ mod tests {
         assert_eq!(initials("Cedar & Salt"), "CS");
         assert_eq!(initials("Osier"), "O");
         assert_eq!(hue("Blue Cairn"), hue("Blue Cairn"));
-    }
-
-    #[test]
-    fn folder_browser_rules() {
-        assert_eq!(check_folder("/srv/music/"), FolderCheck::Ok);
-        assert_eq!(check_folder(" /srv/music/Albums "), FolderCheck::Ok);
-        assert_eq!(check_folder("/srv/nope"), FolderCheck::NotFound);
-        assert_eq!(check_folder("/mnt/share/Backups"), FolderCheck::NotReadable);
-        assert_eq!(check_folder("/etc"), FolderCheck::Outside);
-        assert_eq!(check_folder("/srvx"), FolderCheck::Outside);
-        assert_eq!(
-            folder_parent("/srv/music/Albums").as_deref(),
-            Some("/srv/music")
-        );
-        assert_eq!(folder_parent("/srv"), None);
-        assert_eq!(subfolders("/srv/music2"), ["Jazz", "Rock"]);
     }
 }

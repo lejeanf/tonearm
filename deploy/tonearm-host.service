@@ -1,0 +1,43 @@
+[Unit]
+Description=Tonearm: apply the music folder or audio output asked for in Settings
+Documentation=https://github.com/lejeanf/tonearm/blob/main/docs/INSTALL.md
+# Each change is one start; the path unit has its own limit.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+# `tonearm host-apply` reads the request, checks it again (an absolute folder outside the system
+# folders, readable by tonearm and mpd), writes config.toml, mpd.conf and the two drop-ins,
+# restarts mpd and tonearm, puts the old files back when one does not stay up, and asks MPD to
+# rescan. The result goes to /var/lib/tonearm/host-status.json. Without a request it only
+# writes that file.
+ExecStart=/usr/local/bin/tonearm host-apply --config /etc/tonearm/config.toml
+TimeoutStartSec=5min
+ExecStopPost=-/bin/rm -f /var/lib/tonearm/host-request
+
+# Runs as root. The system stays read-only except the files named below; the music folder is
+# only looked at, as the users tonearm and mpd (hence SETUID and SETGID).
+ProtectSystem=full
+ReadWritePaths=/etc/tonearm /etc/systemd/system /var/lib/tonearm -/etc/mpd.conf
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_SETUID CAP_SETGID
+AmbientCapabilities=
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+# runuser records the session over netlink; MPD is reached over its socket.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+UMask=0022

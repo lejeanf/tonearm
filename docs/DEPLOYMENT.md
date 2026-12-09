@@ -176,8 +176,9 @@ so a later run recognises it); starts it and waits for its network; pushes the b
 unit, the example config and the installer; runs the installer, which creates the `tonearm`
 user, installs `/usr/local/bin/tonearm` and the unit, writes `/etc/tonearm/config.toml`,
 installs and starts MPD, starts the service and waits for `/api/health`; removes the pushed
-files. Running it again is safe: it recognises its own container and reinstalls without
-touching the config. (An existing container's music share, sound card and hook script are
+files. The installer asks nothing here: its answers come from `deploy/proxmox.env`
+([INSTALL.md](INSTALL.md) describes it). Running it again is safe: it recognises its own
+container and reinstalls without touching the config. (An existing container's music share, sound card and hook script are
 **not** applied by a plain re-run: section 12 explains `--configure`.)
 
 It ends with the URL. The script never destroys anything and never modifies a container it
@@ -318,7 +319,7 @@ deploy/proxmox-setup.sh --ctid <CTID> --binary /root/tonearm.bin
 the user, the unit and the container settings are left as they are. If you changed
 `deploy/tonearm.service` in a new checkout, re-run without `--ctid` instead (it recognises
 its own container, keeps the config and reinstalls the unit). `--ctid` also installs or
-refreshes the updater's helper units and the release key (next section), so an upgrade of
+refreshes the helper units (updater and Settings) and the release key (next section), so an upgrade of
 an existing container gains the updater with the same command.
 
 ### 11a. The updater (Settings > Updates)
@@ -532,18 +533,8 @@ with the checkout when you are done.
 
 ## 14. Install on another machine (no Proxmox)
 
-On any Debian or Ubuntu machine with systemd, as root, from a checkout:
-
-```sh
-deploy/linux-setup.sh --dry-run --binary ./tonearm
-HTTP_BIND=0.0.0.0:8080 EXTRA_ALLOWED_HOSTS=tonearm.example.lan deploy/linux-setup.sh --binary ./tonearm
-```
-
-The settings are the same names as in section 4 (`HTTP_BIND`, `EXTRA_ALLOWED_HOSTS`,
-`TRUSTED_PROXIES`, `ADMIN_TOKEN`, `CUEMIX_URL`, plus `SERVER_HOSTNAME`), and for the player `MPD=0` (do not
-install MPD: use your own), `MUSIC_CT_DIR`, `MUSIC_GID`, `MPD_OUTPUT` (`alsa` or `null`),
-`MPD_ALSA_DEVICE` and `MPD_RELEASE_CARD`. The music directory is wherever you mounted it;
-set `MUSIC_CT_DIR` to that path. `deploy/linux-setup.sh --help` lists the flags.
+[INSTALL.md](INSTALL.md): one downloaded file, guided questions. From a checkout, with your
+own build: `sudo deploy/linux-setup.sh --binary ./tonearm`.
 
 ## What is where in the container
 
@@ -560,7 +551,10 @@ set `MUSIC_CT_DIR` to that path. `deploy/linux-setup.sh --help` lists the flags.
 | `/etc/mpd.conf` | MPD's configuration, written by the installer (the original is kept as `mpd.conf.dpkg-orig-tonearm`) | root:tonearm, 0640 |
 | `/etc/tonearm/mpd_password` | The MPD password, given to the service as the credential `mpd_password` | root, 0600 |
 | `/etc/systemd/system/mpd.service.d/tonearm.conf` | MPD's hardening and socket directory | root, 0644 |
-| `/etc/systemd/system/tonearm.service.d/10-mpd.conf` | The credential and the music share for the Tonearm service | root, 0644 |
+| `/etc/systemd/system/tonearm.service.d/10-mpd.conf` | The MPD credential for the Tonearm service | root, 0644 |
+| `/etc/systemd/system/tonearm.service.d/20-library.conf`, `mpd.service.d/zz-library.conf` | The music folder in each service's sandbox; Settings rewrites them | root, 0644 |
+| `/etc/systemd/system/tonearm-host.{path,service}` | The [root helper](ARCHITECTURE.md#host-helper) behind Settings > Library and Playback | root, 0644 |
+| `/usr/local/lib/tonearm/`, `/usr/local/sbin/tonearm-install` | A copy of the installer, to run again | root |
 | `/run/tonearm-mpd/socket` | MPD's control socket (directory `mpd:tonearm`, 0750) | created by systemd |
 | `/var/lib/mpd/` | MPD's database, playlists, state and sticker file | mpd:audio, 0750 |
 | `/mnt/music` (`MUSIC_CT_DIR`) | The music share: read-write for `tonearm` (covers, and the changes asked for in Tags & names and Duplicates), read-only for MPD | the host's owner, mapped 1:1 |

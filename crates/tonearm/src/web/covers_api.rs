@@ -66,7 +66,7 @@ pub(super) fn gate(app: &AppState, peer: SocketAddr, headers: &HeaderMap) -> Res
     if !super::admin::is_admin(headers, &app.cfg) {
         return Err((
             StatusCode::FORBIDDEN,
-            "covers need a paired device: open the pairing link on this device first",
+            "this needs a paired device: open the pairing link on this device first",
         )
             .into_response());
     }
