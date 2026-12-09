@@ -731,3 +731,23 @@ button.more{display:block;width:100%;min-height:44px;padding:0;border:0;border-b
 .sumbar .grow{flex:1}
 .sumbar .btn{flex:0 0 auto;width:auto;min-height:32px;padding:0 12px;font-size:.875rem}
 .sumbar>.muted{font-size:.875rem}
+
+/* Stuck requests: the folded reasons and choices of a row */
+.whyline{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 12px}
+.whyline p{margin:4px 0}
+.whybtn{min-height:34px;font-size:.875rem}
+.whybtn .ic{transition:transform .2s ease}
+.whybtn[aria-expanded=true] .ic{transform:rotate(90deg)}
+.stuck{margin-top:8px;padding-top:8px;border-top:.5px solid var(--line)}
+.whylist{margin:0 0 8px;padding:0;list-style:none;color:var(--dim)}
+.stuck-btns{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
+.stuck-btns .btn,.uselink .btn,.stuck .ctbl-head .btn{min-height:34px;padding:0 14px;font-size:.875rem}
+.confirm{margin:8px 0;padding:8px 12px;border-radius:var(--r2);background:var(--raised)}
+.confirm p{margin:0;overflow-wrap:anywhere}
+.uselink{display:flex;flex-direction:column;align-items:flex-start;gap:8px;margin:8px 0}
+.uselink p{margin:0;font-size:.8125rem}
+.ctbl.rel .c-main{cursor:auto}
+.ctbl.rel .c-main>*{white-space:normal;overflow-wrap:anywhere}
+.ctbl.rel .why-not{opacity:.8;font-style:italic}
+.elsewhere{margin:8px 0 0}
+.elsewhere a{color:var(--accent)}

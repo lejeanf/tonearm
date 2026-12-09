@@ -94,6 +94,8 @@ pub struct WebConfig {
     /// Tests only: how often Lidarr is polled while a download is in flight.
     #[doc(hidden)]
     pub lidarr_poll: Option<Duration>,
+    /// `[lidarr] import_dir` and the same folder as Lidarr sees it.
+    pub lidarr_import: Option<(std::path::PathBuf, String)>,
     /// Tests only: the cover and ListenBrainz fetches connect here; ListenBrainz's address.
     #[doc(hidden)]
     pub discover_connect_to: Option<SocketAddr>,
@@ -144,6 +146,7 @@ impl Default for WebConfig {
             covers_connect_to: None,
             fetcher: None,
             lidarr_poll: None,
+            lidarr_import: None,
             discover_connect_to: None,
             listenbrainz_url: None,
             settings: Settings::in_memory(Values::new()),
@@ -190,6 +193,7 @@ impl WebConfig {
             covers_connect_to: None,
             fetcher: None,
             lidarr_poll: None,
+            lidarr_import: cfg.lidarr.import(),
             discover_connect_to: None,
             listenbrainz_url: None,
             settings,
@@ -299,6 +303,8 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
             cfg.musicbrainz_mirror.clone()
         },
         musicbrainz_mirror: !cfg.musicbrainz_mirror.is_empty(),
+        activity: cfg.player.clone(),
+        import: cfg.lidarr_import.clone(),
     });
     let waveforms =
         crate::waveform::Waveforms::new(cfg.music_root.clone(), cfg.state_dir.as_deref());
