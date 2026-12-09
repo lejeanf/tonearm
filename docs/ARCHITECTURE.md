@@ -542,6 +542,13 @@ face (`/api/tidy…`). Nothing is written without a confirmed request, and no fi
   different values. Requests go through the cover finder's `net::Fetcher`, so MusicBrainz is
   paced once for both; `cover_sources = false` switches them off. Results are kept in
   `<state>/tidy-lookups.json` and dropped when the album's tags change.
+- **Titles that repeat the number and artist** (`analyze::embedded`) are an issue of their own.
+  When every track of an album has one, the artist is one its tags or folders know and the
+  numbers neither repeat nor contradict the tags, taking them apart is certain without a lookup
+  (`suggest::from_titles`) and comes before any MusicBrainz match.
+- **The album page's editor** (`views/tag_editor.rs`, in the `tidy` chunk) reads the files' tags
+  with `POST /api/tidy/tags` and writes with `POST /api/tidy/edit`, where each change names the
+  value it replaces and is refused when the file no longer holds it. It runs as any tag write.
 - **The bulk fix** writes only what the page listed. A confident match that would change
   something is sent with a summary (tags it adds, tags it replaces) and a version of the tags
   and changes; `POST /api/tidy/apply-confident` takes those albums and versions and refuses the
@@ -591,7 +598,7 @@ server"), which leaves every preview working.
   its state (phase, counts, current album, then the summary and up to 500 failures), which the
   page polls while it runs; the state is in memory. `POST /api/tidy/stop` halts a rename or an
   undo (a rename between albums, an undo between batches). A rename logs its start, its end and
-  up to 20 failures in the Activity log.
+  up to 20 failures in the Activity log; a tag write logs how many files it wrote.
 - **Runs**: the batches of a rename of several albums share a `run` id. Changes shows them as
   one row, and `POST /api/tidy/run/{id}/undo` undoes those still standing, newest first.
 - **Undo log** (`tidy/journal.rs`): `<state>/tidy-journal/<id>.json`, written before the first

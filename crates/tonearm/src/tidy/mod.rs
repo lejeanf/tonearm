@@ -17,11 +17,11 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 use tonearm_proto::tidy::{
     AlbumFix, Change, FixCandidate, Issue, IssueCount, Job, Lookup, NamePlan, Overview, Rename,
-    RenameAlbum, SpellingGroup, Sure, TidyAlbum, WorkStatus,
+    RenameAlbum, SpellingGroup, Sure, TagRow, Tags, TidyAlbum, WorkStatus,
 };
 
 use self::analyze::Group;
-use crate::library::model::fnv;
+use crate::library::model::{DbSong, fnv};
 use crate::library::{scan, write_atomic};
 use crate::mpd::Client;
 use crate::net::Fetcher;
@@ -187,12 +187,24 @@ impl Tidy {
     fn sure_of(g: &Group, f: &Found) -> Option<(Sure, Vec<Change>)> {
         (f.state == Lookup::Confident && f.tags == tags_of(g)).then_some(())?;
         let changes = f.candidates.first()?.changes.clone();
+        Self::summed(f.tags, changes)
+    }
+
+    /// What can be written without a look: titles taken apart, else a confident match.
+    fn certain(g: &Group, found: Option<&Found>) -> Option<(Sure, Vec<Change>)> {
+        match suggest::from_titles(g) {
+            Some(c) => Self::summed(tags_of(g), c.changes),
+            None => Self::sure_of(g, found?),
+        }
+    }
+
+    fn summed(tags: u32, changes: Vec<Change>) -> Option<(Sure, Vec<Change>)> {
         if changes.is_empty() {
             return None;
         }
         let mut adds = BTreeSet::new();
         let mut replaces = BTreeSet::new();
-        let mut all = f.tags.to_string();
+        let mut all = tags.to_string();
         for c in &changes {
             all.push_str(&format!("|{}|{}|{}", c.file, c.field, c.new));
             if !c.field.starts_with("MusicBrainz") {
@@ -220,12 +232,41 @@ impl Tidy {
             folder: g.dir.clone(),
             tracks: count(g.songs.len()),
             issues: g.issues.iter().copied().collect(),
-            sure: found
-                .as_ref()
-                .and_then(|f| Self::sure_of(g, f))
-                .map(|s| s.0),
+            sure: Self::certain(g, found.as_ref()).map(|s| s.0),
             lookup: found.map(|f| f.state).unwrap_or_default(),
         }
+    }
+
+    /// The tags of these files, in the order asked; files MPD does not know are left out.
+    pub async fn tags(&self, files: &[String]) -> Result<Tags, TidyError> {
+        let s = self.scan().await?;
+        let known: HashMap<&str, &DbSong> = s
+            .groups
+            .iter()
+            .flat_map(|g| &g.songs)
+            .map(|s| (s.uri.as_str(), s))
+            .collect();
+        let rows = files
+            .iter()
+            .filter_map(|f| known.get(f.as_str()))
+            .map(|s| TagRow {
+                file: s.uri.clone(),
+                title: s.title.clone(),
+                artist: s.artist.clone(),
+                album_artist: s.album_artist.clone(),
+                album: s.album.clone(),
+                genre: s.genre.clone(),
+                track: s.track,
+                disc: s.disc,
+                year: s.year,
+            })
+            .collect();
+        let ready = self.ready();
+        Ok(Tags {
+            writable: ready.is_ok(),
+            why: ready.err().map(|e| e.to_string()).unwrap_or_default(),
+            rows,
+        })
     }
 
     pub async fn overview(&self) -> Result<Overview, TidyError> {

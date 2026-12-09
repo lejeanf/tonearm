@@ -14,10 +14,11 @@ use super::journal::{Batch, Journal, Move, TagEdit};
 use super::tags::{self, Field, Values};
 use super::{Scan, Tidy, TidyError, count, files, lock, naming, sync, tags_of};
 use crate::engine::activity::NewEntry;
-use crate::library::model::parent;
+use crate::library::model::{DbSong, parent};
 
 const ALBUMS_PER_BATCH: usize = 10;
 const FILES_PER_BATCH: usize = 50;
+const MAX_EDITS: usize = 5000;
 const MAX_FAILED: usize = 500;
 /// Failures that get a line of their own in the Activity log.
 const MAX_LOGGED: usize = 20;
@@ -42,7 +43,7 @@ enum Job {
     Undo(Vec<Batch>),
 }
 
-struct Ready {
+pub(super) struct Ready {
     root: PathBuf,
     journal: Journal,
 }
@@ -70,7 +71,9 @@ fn per_file(changes: &[Change]) -> BTreeMap<&str, Values> {
         if let Some(field) = Field::from_words(&c.field) {
             let edits = out.entry(c.file.as_str()).or_default();
             edits.retain(|(f, _)| *f != field);
-            edits.push((field, vec![c.new.clone()]));
+            // An empty value removes the tag.
+            let value = (!c.new.is_empty()).then(|| c.new.clone());
+            edits.push((field, value.into_iter().collect()));
         }
     }
     out
@@ -89,7 +92,7 @@ fn top(path: &str) -> &str {
 }
 
 impl Tidy {
-    fn ready(&self) -> Result<Ready, TidyError> {
+    pub(super) fn ready(&self) -> Result<Ready, TidyError> {
         let root = self
             .cfg
             .music_root
@@ -167,7 +170,7 @@ impl Tidy {
             .iter()
             .filter_map(|g| {
                 let version = picked.get(g.id.as_str())?;
-                let (sure, changes) = Self::sure_of(g, found.get(&g.id)?)?;
+                let (sure, changes) = Self::certain(g, found.get(&g.id))?;
                 (sure.version == *version).then_some((g, changes))
             })
             .collect();
@@ -190,6 +193,62 @@ impl Tidy {
             })
             .collect();
         self.start(ready, Job::Tags(batches), "Writing tags")
+    }
+
+    /// Writes what was typed on an album page, if the files still hold what it replaces.
+    pub async fn edit(self: &Arc<Self>, changes: Vec<Change>) -> Result<(), TidyError> {
+        let ready = self.ready()?;
+        let s = self.scan().await?;
+        let known: HashMap<&str, (&Group, &DbSong)> = s
+            .groups
+            .iter()
+            .flat_map(|g| {
+                g.songs
+                    .iter()
+                    .map(move |song| (song.uri.as_str(), (g, song)))
+            })
+            .collect();
+        if changes.is_empty() || changes.len() > MAX_EDITS {
+            return Err(refuse("there is nothing to write, or too much at once"));
+        }
+        let mut checked = Vec::new();
+        for mut c in changes {
+            let (_, song) = known
+                .get(c.file.as_str())
+                .ok_or_else(|| refuse("that file is not in the library any more"))?;
+            let number = |n: u16| if n == 0 { String::new() } else { n.to_string() };
+            let now = match c.field.as_str() {
+                "Title" => song.title.clone(),
+                "Artist" => song.artist.clone(),
+                "Album artist" => song.album_artist.clone(),
+                "Album" => song.album.clone(),
+                "Genre" => song.genre.clone(),
+                "Track" => number(song.track),
+                "Disc" => number(song.disc),
+                "Year" => number(song.year.unwrap_or(0)),
+                _ => return Err(refuse("that tag cannot be edited")),
+            };
+            if now != c.old {
+                return Err(refuse(
+                    "the tags changed since you looked: open the editor again",
+                ));
+            }
+            c.new = c.new.trim().to_owned();
+            if c.new.chars().count() > 300 || c.new.chars().any(char::is_control) {
+                return Err(refuse(format!("{}: too long, or not text", c.field)));
+            }
+            let numeric = matches!(c.field.as_str(), "Track" | "Disc" | "Year");
+            if numeric && !c.new.is_empty() && !c.new.parse::<u16>().is_ok_and(|n| n > 0) {
+                return Err(refuse(format!("{}: a number is needed", c.field)));
+            }
+            if c.field == "Title" && c.new.is_empty() {
+                return Err(refuse("a title cannot be empty"));
+            }
+            checked.push(c);
+        }
+        let (group, _) = known[checked[0].file.as_str()];
+        let label = format!("Edit: {}", label_of(group));
+        self.start(ready, Job::Tags(vec![(label, checked)]), "Writing tags")
     }
 
     pub async fn respell(self: &Arc<Self>, name: &str) -> Result<(), TidyError> {
@@ -543,6 +602,11 @@ impl Tidy {
                     "Writing tags",
                     list.iter().map(|(_, c)| per_file(c).len()).sum(),
                 );
+                let about = match list.as_slice() {
+                    [(one, _)] => one.clone(),
+                    [(first, _), ..] => format!("{first} and more"),
+                    [] => String::new(),
+                };
                 for (label, changes) in list {
                     match self.write_tags(&ready, label, &changes, &mut failed).await {
                         Ok(b) => batches.extend(b),
@@ -552,6 +616,12 @@ impl Tidy {
                         }
                     }
                 }
+                let written: usize = batches.iter().map(|b| b.tags.len()).sum();
+                let s = if written == 1 { "" } else { "s" };
+                report = Some((
+                    "tidy.tags.written",
+                    format!("Wrote tags in {written} file{s}: {about}"),
+                ));
             }
             Job::Renames(albums, held) => {
                 report = Some(
@@ -623,15 +693,14 @@ impl Tidy {
         let Some((code, summary)) = report else {
             return (String::new(), failed);
         };
-        let what = if code.starts_with("tidy.undo") {
-            "Problem undoing"
-        } else {
-            "Problem renaming"
+        let what = match code {
+            "tidy.tags.written" => "Problem writing tags",
+            "tidy.undo.finished" => "Problem undoing",
+            _ => "Problem renaming",
         };
         for why in failed.iter().take(MAX_LOGGED) {
             let message = format!("{what}: {why}");
-            self.log(Severity::Warn, "tidy.rename.failed", &message, &[])
-                .await;
+            self.log(Severity::Warn, "tidy.failed", &message, &[]).await;
         }
         let severity = if failed.is_empty() && lock(&self.status).held.is_empty() {
             Severity::Info
