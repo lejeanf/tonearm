@@ -1049,6 +1049,26 @@ installer creates a separate Proxmox VE container for hardware and release-candi
 day-to-day testing uses local instances ([DEVELOPMENT.md](DEVELOPMENT.md)). See
 [DEPLOYMENT.md](DEPLOYMENT.md).
 
+### Host helper
+
+The music folder and MPD's output live in root-owned files, so the service cannot change them
+itself. `host/` splits the work the same way the updater does:
+
+- The service (`web/host_api.rs`, `/api/host`, admin-gated for changes) writes
+  `<state>/host-request` and reads `<state>/host-status.json`.
+- `tonearm-host.path` starts `tonearm-host.service`, which runs `tonearm host-apply` as root.
+  It treats the request as untrusted: the folder must pass `tonearm_proto::host::folder_path`
+  (no system directories, no quotes or specifiers) and be readable by `tonearm` and `mpd`,
+  probed as those users; the output must be one of three kinds with a plain device or port.
+- It then writes `config.toml`, the `music_directory` or `audio_output` block of an
+  `mpd.conf` the installer wrote, and the systemd drop-ins that let each service see the
+  folder (`20-library.conf`, `zz-library.conf`), restarts what changed and, if a service does
+  not stay up, puts the old files back. After a folder change it asks MPD to rescan.
+
+The installer writes those same files through `tonearm setup ...`, so there is one
+implementation of each. Without the helper, **Test** runs inside the service and saving is
+refused.
+
 ### Updater
 
 `update/` in the server, split by privilege:

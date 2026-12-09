@@ -7,7 +7,7 @@ use std::time::Duration;
 use crate::preview;
 use crate::room;
 use crate::route::{Route, Section};
-use crate::ui::{Choice, Field, Ic, Info, Knob, Meter, Sheet, Submit, Toggle, fmt_db, store};
+use crate::ui::{Choice, Field, Ic, Info, Knob, Meter, Submit, Toggle, fmt_db, store};
 use crate::ws::{Conn, Status};
 
 fn summary(s: Section, conn: Conn) -> String {
@@ -207,20 +207,13 @@ fn Playback() -> impl IntoView {
     let crossfade = bound_choice(conn, setting::PLAYBACK_CROSSFADE, &setting::CROSSFADES, 1);
     let replaygain = bound_choice(conn, setting::PLAYBACK_REPLAYGAIN, &setting::REPLAYGAINS, 0);
     let gapless = bound_switch(conn, setting::PLAYBACK_GAPLESS);
-    let output = RwSignal::new(String::new());
-    leptos::task::spawn_local(async move {
-        if let Ok(names) = crate::http::get::<Vec<String>>("/api/outputs").await {
-            output.try_set(names.join(", "));
-        }
-    });
     view! {
         <Group title="Playback">
             <Choice label="Crossfade" options=&["Off", "2 s", "4 s", "8 s"] value=crossfade/>
             <Choice label="ReplayGain" options=&["Off", "Track", "Album"] value=replaygain/>
             <Toggle label="Gapless albums" on=gapless hint="No crossfade between the tracks of an album"/>
-            <Info label="MPD output" value=output/>
         </Group>
-        <p class="muted pad">"The output is set on the server and shown here for reference."</p>
+        <super::host::AudioOutput/>
     }
 }
 
@@ -252,17 +245,9 @@ fn LibraryPage() -> impl IntoView {
     let count = move |f: fn(&tonearm_proto::library::LibraryStatus) -> u32| {
         Signal::derive(move || f(&status()).to_string())
     };
-    let choosing = RwSignal::new(false);
     view! {
-        <RootSheet open=choosing/>
         <Group title="Music folder">
-            <button class="row" type="button" aria-haspopup="dialog" on:click=move |_| choosing.set(true)>
-                <span class="rt">
-                    "Root folder"
-                    <small>{move || format!("{} · {}", st.root.get(), preview::free_space(&st.root.get()))}</small>
-                </span>
-                <Ic n="chevron-right"/>
-            </button>
+            <super::host::MusicFolder/>
             <div class="setrow">
                 <span class="grow">
                     "Last scan"
@@ -559,128 +544,5 @@ fn About() -> impl IntoView {
             "Tonearm is MIT-licensed. "
             <a class="link" href="/licenses.txt" target="_blank" rel="noopener">"Third-party licences"</a>
         </p>
-    }
-}
-
-#[component]
-fn RootSheet(open: RwSignal<bool>) -> impl IntoView {
-    let st = store();
-    view! {
-        <Sheet open=open title="Root folder">
-            {move || {
-                let text = RwSignal::new(st.root.get_untracked());
-                let confirming = RwSignal::new(false);
-                let check = move || preview::check_folder(&text.get());
-                let path = move || preview::normalize_path(&text.get());
-                view! {
-                    {move || {
-                        if confirming.get() {
-                            let p = path();
-                            let shown = p.clone();
-                            view! {
-                                <div class="stack">
-                                    <p>
-                                        {format!("Change root folder to {shown}? The library will be rescanned; ")}
-                                        "playlists that point to files outside the new folder will show missing tracks."
-                                    </p>
-                                    <button
-                                        class="btn"
-                                        type="button"
-                                        on:click=move |_| {
-                                            st.root.set(p.clone());
-                                            open.set(false);
-                                            st.say("Root folder changed");
-                                        }
-                                    >
-                                        "Change root folder"
-                                    </button>
-                                    <button class="btn ghost" type="button" on:click=move |_| confirming.set(false)>
-                                        "Back"
-                                    </button>
-                                </div>
-                            }
-                                .into_any()
-                        } else {
-                            view! {
-                                <div class="stack">
-                                    <label class="setrow col">
-                                        <span>"Folder path"</span>
-                                        <input
-                                            class="inp"
-                                            inputmode="url"
-                                            autocomplete="off"
-                                            autocapitalize="off"
-                                            spellcheck="false"
-                                            prop:value=move || text.get()
-                                            on:input=move |e| text.set(event_target_value(&e))
-                                        />
-                                    </label>
-                                    <p
-                                        role="status"
-                                        class=move || if check() == preview::FolderCheck::Ok { "ok-msg" } else { "err-msg" }
-                                    >
-                                        {move || match check() {
-                                            preview::FolderCheck::Ok => {
-                                                format!("Folder exists \u{b7} readable \u{b7} {}", preview::free_space(&path()))
-                                            }
-                                            preview::FolderCheck::NotFound => "Not found".to_owned(),
-                                            preview::FolderCheck::NotReadable => "Not readable by MPD".to_owned(),
-                                            preview::FolderCheck::Outside => {
-                                                "Outside the folders Tonearm may browse".to_owned()
-                                            }
-                                        }}
-                                    </p>
-                                    <ul class="list">
-                                        {move || {
-                                            preview::folder_parent(&path())
-                                                .map(|up| {
-                                                    view! {
-                                                        <li>
-                                                            <button class="row" type="button" on:click=move |_| text.set(up.clone())>
-                                                                <span class="ico"><Ic n="corner-left-up"/></span>
-                                                                <span class="rt">"Up"</span>
-                                                            </button>
-                                                        </li>
-                                                    }
-                                                })
-                                        }}
-                                        {move || {
-                                            let here = path();
-                                            preview::subfolders(&here)
-                                                .into_iter()
-                                                .map(|name| {
-                                                    let next = format!("{}/{name}", here.trim_end_matches('/'));
-                                                    view! {
-                                                        <li>
-                                                            <button class="row" type="button" on:click=move |_| text.set(next.clone())>
-                                                                <span class="ico"><Ic n="folder"/></span>
-                                                                <span class="rt">{name}</span>
-                                                                <Ic n="chevron-right"/>
-                                                            </button>
-                                                        </li>
-                                                    }
-                                                })
-                                                .collect_view()
-                                        }}
-                                    </ul>
-                                    <button
-                                        class="btn"
-                                        type="button"
-                                        disabled=move || check() != preview::FolderCheck::Ok || path() == st.root.get()
-                                        on:click=move |_| confirming.set(true)
-                                    >
-                                        "Choose this folder"
-                                    </button>
-                                    <button class="btn ghost" type="button" on:click=move |_| open.set(false)>
-                                        "Cancel"
-                                    </button>
-                                </div>
-                            }
-                                .into_any()
-                        }
-                    }}
-                }
-            }}
-        </Sheet>
     }
 }

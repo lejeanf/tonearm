@@ -1,5 +1,6 @@
 //! Wire types: JSON over one WebSocket (`/ws`), shared by the server and the web interface.
 
+pub mod host;
 pub mod library;
 pub mod playlist;
 pub mod validate;
