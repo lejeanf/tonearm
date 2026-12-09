@@ -123,7 +123,7 @@ async function runnerSpeed(browser: Browser): Promise<number> {
       const t0 = performance.now();
       const host = document.createElement("div");
       host.style.cssText = "width:360px;font:15px sans-serif";
-      for (let i = 0; i < 300; i++) {
+      for (let i = 0; i < 600; i++) {
         const row = document.createElement("a");
         row.style.cssText = "display:flex;gap:8px;padding:8px 0";
         row.innerHTML = `<span>Artist ${i}</span><small>${i % 7} albums</small>`;
@@ -132,11 +132,11 @@ async function runnerSpeed(browser: Browser): Promise<number> {
       document.body.append(host);
       await frame();
       await task();
-      let x = 0;
-      for (let i = 0; i < 300_000; i++) x += Math.sqrt(i) % 3;
+      for (const row of host.children) (row as HTMLElement).style.paddingLeft = "4px";
+      void host.offsetHeight;
       host.remove();
       await frame();
-      return performance.now() - t0 + x * 0;
+      return performance.now() - t0;
     };
     await once();
     const xs: number[] = [];
