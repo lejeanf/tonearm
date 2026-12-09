@@ -79,7 +79,7 @@ pub fn read_status(state_dir: &Path) -> Option<Status> {
 }
 
 /// The control device of an ALSA device: `hw:1,0` gives `hw:1`, `hw:CARD=x,DEV=0` gives `hw:x`.
-fn control_device(device: &str) -> Option<String> {
+pub(crate) fn control_device(device: &str) -> Option<String> {
     let rest = device.strip_prefix("plug").unwrap_or(device);
     let card = rest.strip_prefix("hw:")?.split(',').next()?;
     let card = card.strip_prefix("CARD=").unwrap_or(card);
@@ -87,7 +87,7 @@ fn control_device(device: &str) -> Option<String> {
 }
 
 /// The playback volume to turn, from `amixer scontents`.
-fn playback_control(contents: &str) -> Option<String> {
+pub(crate) fn playback_control(contents: &str) -> Option<String> {
     const PREFERRED: [&str; 5] = ["Master", "PCM", "Digital", "Speaker", "Headphone"];
     let mut name = None;
     let mut found = Vec::new();
@@ -163,6 +163,7 @@ fn parse_devices(pcm: &str, cards: &str) -> Vec<Device> {
             Some(Device {
                 id: format!("hw:{card},{device}"),
                 name,
+                volume: false,
             })
         })
         .collect()
@@ -441,6 +442,7 @@ mod tests {
             kind: OutputKind::Alsa,
             device: device.into(),
             port: 0,
+            ..Output::default()
         };
         let card = |device: &str| files::Mixer::Card {
             device: device.into(),

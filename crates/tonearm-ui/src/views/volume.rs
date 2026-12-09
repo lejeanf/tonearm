@@ -1,90 +1,124 @@
-//! The volume without cuemix-web: MPD's own, in the box the room's outputs use.
-
-use std::time::Duration;
+//! The volume without cuemix-web: the player's own, and a second sound card's, in the boxes
+//! the room's outputs use.
 
 use leptos::prelude::*;
-use tonearm_proto::{Audio, Command};
+use tonearm_proto::Command;
 
 use crate::room;
 use crate::ui::{Ic, Knob, Scale};
-use crate::ws::Conn;
+use crate::ws::{Conn, Status};
 
-/// The level to show: while muted, the one unmuting returns to.
-fn shown(a: &Audio, prev: i32) -> i32 {
-    a.muted_from.or(a.volume).map_or(prev, i32::from)
+/// One dial with its level and mute button. `level` is the server's: while muted, the level
+/// unmuting returns to.
+#[component]
+fn Dial(
+    label: &'static str,
+    icon: &'static str,
+    level: Signal<i32>,
+    muted: Signal<bool>,
+    disabled: Signal<bool>,
+    /// No control to turn: the level shows a dash.
+    fixed: Signal<bool>,
+    on_set: Callback<u8>,
+    on_mute: Callback<bool>,
+) -> impl IntoView {
+    let value = RwSignal::new(level.get_untracked());
+    let hold = room::Hold::new();
+    Effect::new(move |_| {
+        let v = level.get();
+        if !hold.held() {
+            value.set(v);
+        }
+    });
+    let throttle = room::Throttle::new();
+    let send = move |v: i32| on_set.run(u8::try_from(v.clamp(0, 100)).unwrap_or(0));
+    let on_input = Callback::new(move |v: i32| {
+        hold.turned();
+        throttle.push(v, send);
+    });
+    view! {
+        <div class="lvl" class:off=move || muted.get()>
+            <Knob
+                value=value
+                label=label
+                scale=Scale::Percent
+                disabled=disabled
+                grey=Signal::derive(move || muted.get())
+                on_input=on_input
+            />
+            <div class="dbv">
+                {move || {
+                    if fixed.get() {
+                        "\u{2014}".to_owned()
+                    } else {
+                        Scale::Percent.text(value.get())
+                    }
+                }}
+            </div>
+            <div class="lbl">{label}</div>
+            <button
+                class="onoff"
+                type="button"
+                disabled=disabled
+                // A label has to hold the word on the button.
+                aria-label=move || {
+                    format!("{}: {label} power", if muted.get() { "Muted" } else { "On" })
+                }
+                aria-pressed=move || if muted.get() { "false" } else { "true" }
+                on:click=move |_| on_mute.run(!muted.get_untracked())
+            >
+                <Ic n=icon/>
+                {move || if muted.get() { "Muted" } else { "On" }}
+            </button>
+        </div>
+    }
 }
 
 #[component]
 pub fn Volume() -> impl IntoView {
     let conn = expect_context::<Conn>();
     let live = conn.live;
-    let muted = Memo::new(move |_| live.audio.with(|a| a.volume == Some(0)));
-    let fixed = Memo::new(move |_| live.audio.with(|a| a.volume.is_none()));
     let up = Memo::new(move |_| live.mpd_up.get() && !live.stale.get());
-    let disabled = Signal::derive(move || !up.get() || fixed.get());
-    let value = RwSignal::new(live.audio.with_untracked(|a| shown(a, 0)));
-    // Older echoes must not pull the dial back while it is turned.
-    let held = RwSignal::new(false);
-    let grip = StoredValue::new(0u32);
-    Effect::new(move |_| {
-        let a = live.audio.get();
-        if !held.get() {
-            value.set(shown(&a, value.get_untracked()));
-        }
-    });
-    let throttle = room::Throttle::new();
-    let send = move |v: i32| {
-        let percent = u8::try_from(v.clamp(0, 100)).unwrap_or(0);
-        conn.send_toast(Command::SetVolume { percent });
-    };
-    let on_input = Callback::new(move |v: i32| {
-        held.set(true);
-        let n = grip.get_value().wrapping_add(1);
-        grip.set_value(n);
-        set_timeout(
-            move || {
-                if grip.try_get_value() == Some(n) {
-                    held.try_set(false);
-                }
-            },
-            Duration::from_millis(800),
-        );
-        throttle.push(v, send);
-    });
+    let fixed = Memo::new(move |_| live.audio.with(|a| a.volume.is_none()));
+    let phones =
+        Memo::new(move |_| conn.headphones.with(|h| h.available) && room::headphones_shown(conn));
+    let card_up = Memo::new(move |_| conn.status.get() == Status::Connected);
     view! {
-        <section class="levels solo" aria-label="Volume">
-            <div class="lvl" class:off=move || muted.get()>
-                <Knob
-                    value=value
-                    label="Volume"
-                    scale=Scale::Percent
-                    disabled=disabled
-                    grey=Signal::derive(move || muted.get())
-                    on_input=on_input
-                />
-                <div class="dbv">
-                    {move || {
-                        if fixed.get() {
-                            "\u{2014}".to_owned()
-                        } else {
-                            Scale::Percent.text(value.get())
+        <section class="levels" class:solo=move || !phones.get() aria-label="Volume">
+            <Dial
+                label="Volume"
+                icon="volume"
+                level=Signal::derive(move || {
+                    live.audio.with(|a| a.muted_from.or(a.volume).map_or(0, i32::from))
+                })
+                muted=Signal::derive(move || live.audio.with(|a| a.volume == Some(0)))
+                disabled=Signal::derive(move || !up.get() || fixed.get())
+                fixed=fixed.into()
+                on_set=Callback::new(move |percent| conn.send_toast(Command::SetVolume { percent }))
+                on_mute=Callback::new(move |on| conn.send_toast(Command::SetMute { on }))
+            />
+            {move || {
+                phones
+                    .get()
+                    .then(|| {
+                        view! {
+                            <Dial
+                                label="Headphones"
+                                icon="headphones"
+                                level=Signal::derive(move || i32::from(conn.headphones.with(|h| h.volume)))
+                                muted=Signal::derive(move || conn.headphones.with(|h| h.muted))
+                                disabled=Signal::derive(move || !card_up.get())
+                                fixed=Signal::derive(|| false)
+                                on_set=Callback::new(move |percent| {
+                                    conn.send_toast(Command::HeadphonesSet { percent })
+                                })
+                                on_mute=Callback::new(move |on| {
+                                    conn.send_toast(Command::HeadphonesMute { on })
+                                })
+                            />
                         }
-                    }}
-                </div>
-                <div class="lbl">"Volume"</div>
-                <button
-                    class="onoff"
-                    type="button"
-                    disabled=disabled
-                    // A label has to hold the word on the button.
-                    aria-label=move || if muted.get() { "Muted: Volume power" } else { "On: Volume power" }
-                    aria-pressed=move || if muted.get() { "false" } else { "true" }
-                    on:click=move |_| conn.send_toast(Command::SetMute { on: !muted.get_untracked() })
-                >
-                    <Ic n="volume"/>
-                    {move || if muted.get() { "Muted" } else { "On" }}
-                </button>
-            </div>
+                    })
+            }}
         </section>
         <p class="muted pad" role="status" hidden=move || !(up.get() && fixed.get())>
             "This output has no volume control: use your amplifier, or run the installer again."

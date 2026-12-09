@@ -43,8 +43,11 @@ ProtectHome=yes
 PrivateTmp=yes
 #ReadWritePaths=/srv/music
 
-# No devices (no /dev/snd: MPD owns the sound card), no other processes, no kernel knobs.
-PrivateDevices=yes
+# No devices but the sound cards' controls (the second card's volume, amixer; MPD owns the
+# playback), no other processes, no kernel knobs.
+DevicePolicy=closed
+DeviceAllow=char-alsa rw
+SupplementaryGroups=audio
 ProtectProc=invisible
 ProcSubset=pid
 ProtectKernelTunables=yes

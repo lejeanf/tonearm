@@ -384,7 +384,9 @@ Inside the container (`deploy/linux-setup.sh`, run for you):
   `auto_update "no"`, the ffmpeg decoder, an ALSA output on `MPD_ALSA_DEVICE` and
   `always_on "no"` so that MPD releases the card when playback stops. With a cuemix-web
   server MPD leaves the volume alone (`mixer_type "none"`); without one it turns the card's
-  own volume control, or scales the sound itself when the card has none. Without a sound card (`SOUND=0`) the output is a
+  own volume control, or scales the sound itself when the card has none. A second sound card
+  (Settings > Playback) is a second ALSA output whose volume Tonearm turns itself, so the
+  `tonearm` service is allowed the sound cards' control devices and runs in the `audio` group. Without a sound card (`SOUND=0`) the output is a
   null output: the player runs, silently; with `MPD_HTTPD_PORT` it is an MP3 stream instead.
 - masks Debian's own `mpd.socket`, and hardens `mpd.service` with a drop-in: the socket
   directory is owned by the group `tonearm` (0750), the whole file system is read-only for

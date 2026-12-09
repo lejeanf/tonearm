@@ -13,6 +13,10 @@ means nothing has been released yet.
   mute button, driving the player's own volume. With a cuemix-web server set up, the Monitors and Headphones card is
   as before, reachable or not, and **Show headphones** (Settings, Playback) can hide its second
   box.
+- **A second sound card.** Without cuemix-web, **Headphones card** (Settings, Playback, Audio
+  output) plays on another card too and adds a **Headphones** dial with On to the Volume box,
+  turning that card's own volume. An upgrade of the installer is needed once, for the service's
+  access to the card.
 
 ## [0.1.8] - 2026-12-09
 

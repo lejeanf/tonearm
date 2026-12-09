@@ -43,16 +43,19 @@ fn output_spec(spec: &str) -> Result<Output> {
             kind: OutputKind::Alsa,
             device: rest.to_owned(),
             port: 0,
+            ..Output::default()
         },
         "httpd" => Output {
             kind: OutputKind::Httpd,
             device: String::new(),
             port: rest.parse().context("the stream port is not a number")?,
+            ..Output::default()
         },
         "null" => Output {
             kind: OutputKind::Null,
             device: String::new(),
             port: 0,
+            ..Output::default()
         },
         _ => bail!("an output is alsa:DEVICE, httpd:PORT or null"),
     };

@@ -227,6 +227,7 @@ pub(super) struct AppState {
     pub(super) tidy: Arc<crate::tidy::Tidy>,
     pub(super) duplicates: Arc<crate::duplicates::Duplicates>,
     pub(super) host: Arc<crate::host::Host>,
+    pub(super) headphones: crate::headphones::Headphones,
 }
 
 fn directory_config(cfg: &WebConfig) -> crate::radio::directory::DirectoryConfig {
@@ -332,11 +333,13 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         state_dir: cfg.state_dir.clone(),
         mpd: cfg.mpd.clone(),
     });
+    let host = Arc::new(crate::host::Host::new(
+        cfg.state_dir.clone(),
+        cfg.music_root.clone(),
+    ));
     let state = AppState {
-        host: Arc::new(crate::host::Host::new(
-            cfg.state_dir.clone(),
-            cfg.music_root.clone(),
-        )),
+        headphones: crate::headphones::Headphones::start(host.clone()),
+        host,
         duplicates,
         room,
         automations,

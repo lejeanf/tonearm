@@ -1,5 +1,8 @@
 // Needs TONEARM_BIN; the live tests also need E2E_CUEMIX_URL (a cuemix-web 0.10.x).
 import { expect, test, type Page } from "@playwright/test";
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { startFakeCuemix } from "./fake-cuemix.mjs";
 import { startServer } from "./start-server.mjs";
 
@@ -174,6 +177,74 @@ test.describe("the player's own volume", () => {
     const headphones = page.getByRole("switch", { name: /Show headphones/ });
     await expect(headphones).toBeDisabled();
     await expect(headphones).toContainText("Needs cuemix-web");
+  });
+});
+
+/** An `amixer` with one PCM control (volume and mute switch) whose state is kept in `state`. */
+function fakeAmixer() {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "tonearm-e2e-amixer-"));
+  const script = `#!/bin/sh
+state="${dir}/state"
+[ -f "$state" ] || echo "60 on" > "$state"
+read vol sw < "$state"
+case "$3" in
+  scontents) printf "Simple mixer control 'PCM',0\\n  Capabilities: pvolume pswitch\\n" ;;
+  sget) echo "  Front Left: Playback 60 [$vol%] [-8.00dB] [$sw]" ;;
+  sset) case "$5" in
+    mute) sw=off ;;
+    unmute) sw=on ;;
+    *%) vol=$(echo "$5" | tr -d %) ;;
+  esac
+  echo "$vol $sw" > "$state" ;;
+esac
+`;
+  writeFileSync(path.join(dir, "amixer"), script);
+  chmodSync(path.join(dir, "amixer"), 0o755);
+  return { dir, card: () => readFileSync(path.join(dir, "state"), "utf8").trim() };
+}
+
+test.describe("a second sound card", () => {
+  let server: Awaited<ReturnType<typeof startServer>>;
+  const amixer = fakeAmixer();
+  test.beforeAll(async () => {
+    const status = { job: null, bundled_mpd: true, output: { kind: "alsa", device: "hw:0,0", headphones: "hw:1,0" }, devices: [] };
+    server = await startServer({
+      env: { TONEARM_CUEMIX_URL: "", PATH: `${amixer.dir}:${process.env.PATH}` },
+      files: { "host-status.json": JSON.stringify(status) },
+    });
+  });
+  test.afterAll(async () => {
+    await server?.stop();
+  });
+  test.beforeEach(() => {
+    test.skip(!server.hasPlayer, "needs the fake MPD (TONEARM_FAKE_MPD)");
+  });
+
+  test("a Headphones dial turns the card itself, and the switch hides it", async ({ page }) => {
+    await page.goto(`${server.url}/#/settings`);
+    const dial = page.getByRole("slider", { name: "Headphones" });
+    await expect(page.locator(".lvl")).toHaveCount(2);
+    await expect(dial).toHaveAttribute("aria-valuenow", "60");
+
+    await dial.press("PageDown");
+    await expect(dial).toHaveAttribute("aria-valuenow", "50");
+    await expect.poll(amixer.card).toBe("50 on");
+    // The player's own volume is a different dial.
+    await expect(page.getByRole("slider", { name: "Volume" })).toHaveAttribute("aria-valuenow", "100");
+
+    const power = page.getByRole("button", { name: "Headphones power" });
+    await power.click();
+    await expect(power).toHaveAttribute("aria-pressed", "false");
+    await expect.poll(amixer.card).toBe("50 off");
+    await power.click();
+    await expect.poll(amixer.card).toBe("50 on");
+
+    await page.goto(`${server.url}/#/settings/playback`);
+    const shown = page.getByRole("switch", { name: /Show headphones/ });
+    await expect(shown).toBeEnabled();
+    await shown.click();
+    await page.goto(`${server.url}/#/settings`);
+    await expect(page.locator(".lvl")).toHaveCount(1);
   });
 });
 
