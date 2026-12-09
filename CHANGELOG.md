@@ -9,6 +9,15 @@ means nothing has been released yet.
 ## [Unreleased]
 
 ### Added
+- **Any sound card.** Without cuemix-web, the top of Settings is one **Volume** dial with a
+  mute button, driving the player's own volume. With a cuemix-web server set up, the Monitors
+  and Headphones card is as before, reachable or not, and **Show headphones** (Settings,
+  Playback) can hide its second box.
+- **A second sound card.** Without cuemix-web, **Headphones card** (Settings, Playback, Audio
+  output) plays on another card too and adds a **Headphones** dial with On to the Volume box,
+  turning that card's own volume through a small unit of its own (`tonearm-mixer.socket`). An
+  existing install needs `sudo tonearm-install --upgrade` once (on Proxmox, `proxmox-setup.sh
+  --ctid N`), which adds it; the server's own sandbox is unchanged.
 - **Edit tags** on an album page: change the album, album artist, year, genre and each track's
   number, title and artist, check the changes, and write them, with **Undo** in Changes.
 - **Tags & names** spots titles such as `01 - Artist - Title` and offers to take them apart.

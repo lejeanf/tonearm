@@ -387,6 +387,9 @@ test.describe("chunks", () => {
     expect(await chunks(page, "ta:tabs")).toEqual(["music", "player", "radios", "settings"]);
     const prefetched = ["covers", "duplicates", "music", "player", "radios", "requests", "settings", "tidy"];
     expect(await chunks(page)).toEqual(prefetched);
+    await page.evaluate(() => (location.hash = "#/settings"));
+    await expect.poll(() => chunks(page)).toContain("volume");
+    expect(await chunks(page)).not.toContain("room-card");
     for (const [hash, chunk] of [
       ["settings/updates", "sections"],
       ["settings/automations", "automations"],
@@ -1100,12 +1103,11 @@ test.describe("music navigation (sample data)", () => {
     await expect(page).toHaveURL(/#\/settings$/);
   });
 
-  test("without a room, Settings invites to connect one instead of showing dials", async ({ page }) => {
+  test("without a room, Settings shows the player's volume instead of the room's dials", async ({ page }) => {
     await page.goto(`${target.url}/#/settings`);
     await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
+    await expect(page.getByRole("slider", { name: "Volume" })).toBeVisible();
     await expect(page.getByRole("slider", { name: "Monitors" })).toHaveCount(0);
-    await page.getByRole("link", { name: /Connect cuemix-web/ }).click();
-    await expect(page).toHaveURL(/#\/settings\/room-audio$/);
   });
 });
 

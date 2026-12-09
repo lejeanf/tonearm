@@ -8,7 +8,7 @@ use tonearm::config::{self, Config};
 use tonearm::engine::{self, EngineConfig};
 use tonearm::mpd::{Client, Endpoint};
 use tonearm::secrets::Secrets;
-use tonearm::settings::{self, Settings};
+use tonearm::settings::Settings;
 use tonearm::web::admin::{self, AdminToken};
 use tonearm::web::server::{self, WebConfig};
 use tracing_subscriber::EnvFilter;
@@ -25,6 +25,8 @@ struct Args {
     update_apply: bool,
     /// `tonearm host-apply`: the root helper of Settings (tonearm-host.service).
     host_apply: bool,
+    /// `tonearm mixer`: one connection to tonearm-mixer.socket (tonearm-mixer@.service).
+    mixer: bool,
     /// `tonearm setup …`: the installer's questions; the words after `setup`.
     setup: Option<Vec<String>>,
 }
@@ -38,6 +40,7 @@ fn parse_args() -> Result<Args> {
     let mut dry_run = false;
     let mut update_apply = false;
     let mut host_apply = false;
+    let mut mixer = false;
     let mut setup = None;
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -49,6 +52,7 @@ fn parse_args() -> Result<Args> {
             Some("import-mympd") if !importing => importing = true,
             Some("update-apply") if !importing => update_apply = true,
             Some("host-apply") if !importing => host_apply = true,
+            Some("mixer") if !importing => mixer = true,
             Some("setup") if !importing => {
                 // Everything after it belongs to the command, paths with spaces included.
                 let rest: Option<Vec<String>> =
@@ -69,6 +73,7 @@ fn parse_args() -> Result<Args> {
                      \x20      tonearm import-mympd <file> [--config <path>] [--dry-run]\n\
                      \x20      tonearm update-apply [--config <path>]\n\
                      \x20      tonearm host-apply [--config <path>]\n\
+                     \x20      tonearm mixer\n\
                      \x20      tonearm [--config <path>] setup <command>\n\
                      --config: configuration file (default: $TONEARM_CONFIG, else {})\n\
                      --pair-link: print the admin pairing link ([web] admin_token = true) and exit\n\
@@ -78,6 +83,7 @@ fn parse_args() -> Result<Args> {
                      \x20 install or rollback asked for in the interface, then reports in update-status.json\n\
                      host-apply: the root helper started by tonearm-host.service: changes the music folder\n\
                      \x20 or the audio output asked for in Settings, then reports in host-status.json\n\
+                     mixer: one connection to tonearm-mixer.socket, which turns a sound card's volume\n\
                      setup: used by the installer (`tonearm setup help` lists its commands)\n\
                      Env: TONEARM_CONFIG, TONEARM_BIND, TONEARM_ALLOWED_HOSTS, TONEARM_TRUSTED_PROXIES,\n\
                      TONEARM_STATE_DIR, TONEARM_MPD_SOCKET, TONEARM_MPD_TCP,\n\
@@ -101,6 +107,7 @@ fn parse_args() -> Result<Args> {
         import,
         update_apply,
         host_apply,
+        mixer,
         setup,
     })
 }
@@ -242,7 +249,9 @@ async fn host_apply(config: &Config, path: &Path) -> Result<()> {
         unit_dropin: PathBuf::from(apply::UNIT_DROPIN),
         mpd_dropin: PathBuf::from(apply::MPD_DROPIN),
         state_dir: config.storage.state_dir.clone(),
-        system: apply::Machine,
+        system: apply::Machine {
+            mixer: tonearm::mixer::Socket::new(config.mpd.mixer_socket.clone()),
+        },
     };
     let rescan = match helper.run() {
         Ok(rescan) => rescan,
@@ -264,6 +273,10 @@ async fn host_apply(config: &Config, path: &Path) -> Result<()> {
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = parse_args()?;
+    if args.mixer {
+        tonearm::mixer::run();
+        return Ok(());
+    }
     let path = config::config_path(args.config.as_deref(), std::env::var_os("TONEARM_CONFIG"));
     if let Some(command) = &args.setup {
         // The folder is also checked as the `mpd` user, which cannot read the configuration:
@@ -365,12 +378,8 @@ async fn main() -> Result<()> {
         client: client.clone(),
         state_dir: Some(config.storage.state_dir.clone()),
     });
-    // Saved settings win over config.toml; the room address is the first of them.
-    let defaults = settings::Values::from([(
-        tonearm_proto::setting::ROOM_CUEMIX_URL.to_owned(),
-        config.room.cuemix_url.clone(),
-    )]);
-    let (saved_settings, warnings) = Settings::load(&config.storage.state_dir, defaults)?;
+    let (saved_settings, warnings) =
+        Settings::load_with_room(&config.storage.state_dir, &config.room.cuemix_url)?;
     for w in warnings {
         tracing::warn!("{w}");
     }
