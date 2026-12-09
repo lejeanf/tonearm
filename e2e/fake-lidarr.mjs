@@ -9,8 +9,6 @@
 // It also plays MusicBrainz (`/ws/2/`, the server's `TONEARM_MUSICBRAINZ_URL`): Example Artist
 // has a duo and an alias, and the label "Sunday Tapes" releases the duo, Sample Quartet
 // ("Night Trains", in the demo library) and Example Artist ("Studio Album 1").
-// "Best Of" by The Example Band (one track of it is in the `duplicates` library) has one
-// official release of five tracks, for "Find the rest of an album".
 import http from "node:http";
 
 export const ARTIST = "11111111-aaaa-4bbb-8ccc-000000000001";

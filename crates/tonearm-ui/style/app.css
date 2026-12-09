@@ -514,7 +514,7 @@ a.row .chev{flex:none}
 .recent>summary::-webkit-details-marker{display:none}
 .recent>summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:8px}
 /* Find the rest of an album: the release's tracks, the ones you have dimmed */
-.rest .link{display:inline-block;padding:4px 0}
+.al-rest .link{display:inline-block;padding:4px 0}
 .cmp-head{display:flex;align-items:center;gap:12px;padding:8px 0}
 .cmp-head .rt{font-size:1.125rem;font-weight:600}
 .cmp-head .rt small{display:block;font-weight:400}

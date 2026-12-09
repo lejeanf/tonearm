@@ -67,6 +67,7 @@ except for links you follow.
 | Looking for artist photos (in the background) | Your Lidarr; fanart.tv with a key | Artist names to your Lidarr; MusicBrainz artist ids to fanart.tv | On. **Settings > Advanced > Cover sources**, or `cover_sources = false` |
 | Looking up tags (**Tags & names**) | MusicBrainz | Artist, album and track-list details of the albums you look up | Only on request |
 | Searching in **Requests** (needs Lidarr) | Your Lidarr; MusicBrainz | What you type, MusicBrainz ids of the artists and labels shown | Only when you search |
+| **Find the rest** of an album (needs Lidarr) | Your Lidarr; MusicBrainz | To Lidarr: the album's release group id, or its artist and title; to MusicBrainz: the release id from your files, or the release group id | Only when you open the page, once |
 | Album covers in **Requests** | Cover Art Archive, Internet Archive, fanart.tv, Lidarr's image cache | The cover's address | With Lidarr set up |
 | **You might like** (needs Lidarr) | MusicBrainz, ListenBrainz | MusicBrainz ids of your artists | On. Two switches under **Settings > Advanced > Requests (Lidarr)** |
 | A link you give in **Requests** | The host of a file or zip address; for a torrent link, whatever your Lidarr does with it; for a Soulseek folder, your slskd | A request for the file | Only when you give a link |
