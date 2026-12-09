@@ -317,6 +317,7 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         musicbrainz: cfg.cover_urls.musicbrainz.clone(),
         online: cfg.cover_sources,
         lidarr: Some(lidarr.clone()),
+        activity: cfg.player.clone(),
     });
     let duplicates = crate::duplicates::Duplicates::start(crate::duplicates::Config {
         library: cfg.library.clone(),
