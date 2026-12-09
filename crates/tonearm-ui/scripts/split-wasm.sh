@@ -1,6 +1,6 @@
 #!/bin/sh
 # Trunk post_build hook, run before gen-sw.sh: splits the interface into the first-load module
-# and the on-demand chunks of src/lazy.rs. trunk cannot do this itself, so the WASM and JS it
+# and the chunks of src/lazy.rs. trunk cannot do this itself, so the WASM and JS it
 # produced are replaced: cargo's linked module -> wasm-split-cli -> wasm-bindgen -> wasm-opt.
 # wasm-bindgen and wasm-opt are the ones trunk downloaded (or installed ones of that version).
 #
