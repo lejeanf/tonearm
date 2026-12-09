@@ -5,8 +5,6 @@
 mod support;
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -356,16 +354,8 @@ struct Rig {
     mock_addr: SocketAddr,
     mpd: FakeMpd,
     _server: Server,
-    dir: PathBuf,
+    dir: TempDir,
 }
-
-impl Drop for Rig {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
-
-static RIGS: AtomicU32 = AtomicU32::new(0);
 
 async fn rig(
     admin: Option<tonearm::web::admin::AdminToken>,
@@ -378,12 +368,7 @@ async fn rig_tuned(
     admin: Option<tonearm::web::admin::AdminToken>,
     tune: impl FnOnce(&mut tonearm::web::server::WebConfig) + Send + 'static,
 ) -> Result<Rig, Box<dyn std::error::Error>> {
-    let dir = std::env::temp_dir().join(format!(
-        "tonearm-lidarr-{}-{}",
-        std::process::id(),
-        RIGS.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = TempDir::new("lidarr")?;
     let state = dir.join("state");
     std::fs::create_dir_all(&state)?;
     let mock = Arc::new(Mutex::new(Mock::new()));

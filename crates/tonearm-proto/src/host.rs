@@ -36,6 +36,9 @@ pub struct Output {
     /// The stream's port, for `httpd`.
     #[serde(default)]
     pub port: u16,
+    /// A second sound card that plays too, with its own volume (empty: none). `alsa` only.
+    #[serde(default)]
+    pub headphones: String,
 }
 
 /// A playback device of the server, as ALSA names it (`hw:0,0`).
@@ -43,6 +46,9 @@ pub struct Output {
 pub struct Device {
     pub id: String,
     pub name: String,
+    /// The card has a volume control Tonearm can turn.
+    #[serde(default)]
+    pub volume: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -159,7 +165,15 @@ impl Output {
             ..Self::default()
         };
         match self.kind {
-            OutputKind::Alsa => out.device = alsa_device(&self.device)?,
+            OutputKind::Alsa => {
+                out.device = alsa_device(&self.device)?;
+                if !self.headphones.trim().is_empty() {
+                    out.headphones = alsa_device(&self.headphones)?;
+                    if out.headphones == out.device {
+                        return Err("The headphones card must be another card");
+                    }
+                }
+            }
             OutputKind::Httpd if self.port >= 1024 => out.port = self.port,
             OutputKind::Httpd => return Err("Choose a port from 1024 to 65535"),
             OutputKind::Null => {}
@@ -208,6 +222,7 @@ mod tests {
             kind: OutputKind::Alsa,
             device: " hw:1,0 ".into(),
             port: 9,
+            headphones: String::new(),
         };
         assert_eq!(alsa.checked().unwrap().device, "hw:1,0");
         assert_eq!(alsa.checked().unwrap().port, 0);
@@ -218,6 +233,7 @@ mod tests {
             kind: OutputKind::Httpd,
             device: String::new(),
             port: 80,
+            headphones: String::new(),
         };
         assert!(low.checked().is_err());
     }

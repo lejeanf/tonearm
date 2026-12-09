@@ -53,6 +53,9 @@ level = "info"
 # secret: the installer provisions it as the systemd credential `mpd_password`; it can also be
 # stored under that name in <state_dir>/secrets.json.
 socket = "/run/tonearm-mpd/socket"
+# The socket of tonearm-mixer.socket, through which a second sound card's volume is turned
+# (Settings, Playback). Also TONEARM_MIXER_SOCKET.
+# mixer_socket = "/run/tonearm-mixer.sock"
 # Reach an MPD of your own over TCP instead of the socket, as "host:port" (the installer never
 # makes its own MPD listen on TCP). Also TONEARM_MPD_TCP; TONEARM_MPD_SOCKET sets the socket.
 # tcp = "127.0.0.1:6600"

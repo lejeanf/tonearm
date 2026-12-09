@@ -3,36 +3,22 @@
 use std::net::SocketAddr;
 
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde::de::DeserializeOwned;
 use tonearm_proto::tidy::{
-    ApplyConfident, ApplyFix, BulkAction, BulkLookup, RenameRequest, Respell,
+    ApplyConfident, ApplyFix, BulkAction, BulkLookup, EditTags, RenameRequest, Respell, TagsOf,
 };
 
-use super::covers_api::{gate_for, json_body_for, json_body_up_to, no_store};
+use super::guard::{Gate, no_store};
 use super::server::AppState;
 use crate::tidy::TidyError;
 
 /// A list of album ids: some thousands fit.
 const MAX_PICKS: usize = 512 * 1024;
 
-const WHAT: &str = "tag and file name changes";
-
-fn gate(app: &AppState, peer: SocketAddr, headers: &HeaderMap) -> Result<(), Response> {
-    gate_for(WHAT, app, peer, headers)
-}
-
-async fn json_body<T: DeserializeOwned>(
-    app: &AppState,
-    peer: SocketAddr,
-    req: Request,
-    empty: Option<T>,
-) -> Result<T, Response> {
-    json_body_for(WHAT, app, peer, req, empty).await
-}
+const GATE: Gate = Gate::new("tag and file name changes need");
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -48,6 +34,8 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/api/tidy/album/{id}/apply", post(apply))
         .route("/api/tidy/apply-confident", post(apply_confident))
         .route("/api/tidy/spelling", post(spelling))
+        .route("/api/tidy/tags", post(tags))
+        .route("/api/tidy/edit", post(edit))
         .route("/api/tidy/rename", post(rename))
         .route("/api/tidy/batch/{id}/undo", post(undo))
         .route("/api/tidy/run/{id}/undo", post(undo_run))
@@ -93,7 +81,7 @@ async fn search(
     Path(id): Path<String>,
     req: Request,
 ) -> Response {
-    if let Err(r) = gate(&app, peer, req.headers()) {
+    if let Err(r) = GATE.check(&app, peer, req.headers()) {
         return r;
     }
     match app.tidy.search(&id).await {
@@ -107,7 +95,7 @@ async fn lookup_all(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
 ) -> Response {
-    let body: BulkLookup = match json_body(&app, peer, req, None).await {
+    let body: BulkLookup = match GATE.json(&app, peer, req, None).await {
         Ok(b) => b,
         Err(r) => return r,
     };
@@ -154,7 +142,7 @@ async fn apply(
     Path(id): Path<String>,
     req: Request,
 ) -> Response {
-    let body: ApplyFix = match json_body(&app, peer, req, None).await {
+    let body: ApplyFix = match GATE.json(&app, peer, req, None).await {
         Ok(b) => b,
         Err(r) => return r,
     };
@@ -166,11 +154,38 @@ async fn apply_confident(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
 ) -> Response {
-    let body: ApplyConfident = match json_body_up_to(WHAT, &app, peer, req, MAX_PICKS).await {
+    let body: ApplyConfident = match GATE.json_up_to(&app, peer, req, MAX_PICKS).await {
         Ok(b) => b,
         Err(r) => return r,
     };
     done(app.tidy.fix_confident(&body.albums).await)
+}
+
+async fn tags(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+) -> Response {
+    let body: TagsOf = match GATE.json_up_to(&app, peer, req, MAX_PICKS).await {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    match app.tidy.tags(&body.files).await {
+        Ok(t) => no_store(Json(t).into_response()),
+        Err(e) => error(e),
+    }
+}
+
+async fn edit(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+) -> Response {
+    let body: EditTags = match GATE.json_up_to(&app, peer, req, MAX_PICKS).await {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    done(app.tidy.edit(body.changes).await)
 }
 
 async fn spelling(
@@ -178,7 +193,7 @@ async fn spelling(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
 ) -> Response {
-    let body: Respell = match json_body(&app, peer, req, None).await {
+    let body: Respell = match GATE.json(&app, peer, req, None).await {
         Ok(b) => b,
         Err(r) => return r,
     };
@@ -190,7 +205,7 @@ async fn rename(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
 ) -> Response {
-    let body: RenameRequest = match json_body(&app, peer, req, None).await {
+    let body: RenameRequest = match GATE.json(&app, peer, req, None).await {
         Ok(b) => b,
         Err(r) => return r,
     };
@@ -203,7 +218,7 @@ async fn undo(
     Path(id): Path<u64>,
     req: Request,
 ) -> Response {
-    if let Err(r) = gate(&app, peer, req.headers()) {
+    if let Err(r) = GATE.check(&app, peer, req.headers()) {
         return r;
     }
     done(app.tidy.undo(id))
@@ -214,7 +229,7 @@ async fn stop(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
 ) -> Response {
-    if let Err(r) = gate(&app, peer, req.headers()) {
+    if let Err(r) = GATE.check(&app, peer, req.headers()) {
         return r;
     }
     done(app.tidy.stop())
@@ -226,7 +241,7 @@ async fn undo_run(
     Path(id): Path<u64>,
     req: Request,
 ) -> Response {
-    if let Err(r) = gate(&app, peer, req.headers()) {
+    if let Err(r) = GATE.check(&app, peer, req.headers()) {
         return r;
     }
     done(app.tidy.undo_run(id))
@@ -237,7 +252,7 @@ async fn apply_lidarr(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
 ) -> Response {
-    if let Err(r) = gate(&app, peer, req.headers()) {
+    if let Err(r) = GATE.check(&app, peer, req.headers()) {
         return r;
     }
     match app
