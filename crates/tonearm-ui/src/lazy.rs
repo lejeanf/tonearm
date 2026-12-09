@@ -1,19 +1,34 @@
-//! The screens that are not part of the first load. Each `#[wasm_split]` loader is a chunk of
-//! its own, fetched the first time one of its screens opens; `scripts/split-wasm.sh` cuts the
-//! chunks out after cargo (see docs/ARCHITECTURE.md, "On-demand screens").
+//! The screens that are not in the first module. Each `#[wasm_split]` loader is a chunk of its
+//! own; `scripts/split-wasm.sh` cuts the chunks out after cargo. The opening page's chunk is
+//! loaded before the app replaces the skeleton, the other tabs right after the first frame, the
+//! tools when the browser is idle, and the rest on first use (docs/ARCHITECTURE.md, "Chunks").
 //!
 //! A loader only hands back the chunk's render function. The page calls it from its own render
-//! closure, so a screen is built under the same reactive owner as one of the first load.
+//! closure, so a screen is built under the same reactive owner as one of the first module.
+
+use std::cell::Cell;
+use std::time::Duration;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use tonearm_proto::covers::CoverAlbum;
 use wasm_split_helpers::{SplitLoaderError, wasm_split};
 
-use crate::route::Section;
+use crate::app::current_route;
+use crate::perf;
+use crate::route::{Route, Section};
 
 #[derive(Clone, Copy)]
 pub enum Screen {
+    RadiosTab(RwSignal<Route>),
+    MusicTab(RwSignal<Route>),
+    Artist(u32),
+    Album(u32),
+    Playlist(u32),
+    SettingsTab,
+    /// The full-screen player, with its "close".
+    Player(Callback<()>),
+    Queue,
     Covers,
     /// The "Find cover" sheet of an album page.
     CoverFinder(RwSignal<Option<CoverAlbum>>),
@@ -23,15 +38,143 @@ pub enum Screen {
     RequestArtist(&'static str),
     RequestLabel(&'static str),
     /// A Settings sub-page other than Devices and Automations.
-    Settings(Section),
+    Section(Section),
     Devices,
     Device(u32),
     Automations,
     Automation(u32),
 }
 
+#[derive(Clone, Copy)]
+enum Chunk {
+    Radios,
+    Music,
+    Settings,
+    Player,
+    Covers,
+    Tidy,
+    Duplicates,
+    Requests,
+    Sections,
+    Automations,
+}
+
+/// Fetched right after the first frame: what a first tap is likely to open.
+const TABS: [Chunk; 4] = [Chunk::Player, Chunk::Radios, Chunk::Music, Chunk::Settings];
+const TOOLS: [Chunk; 4] = [
+    Chunk::Covers,
+    Chunk::Requests,
+    Chunk::Duplicates,
+    Chunk::Tidy,
+];
+
 type Render = fn(Screen) -> AnyView;
 type Loaded = Result<Render, SplitLoaderError>;
+
+thread_local! {
+    /// The render functions of the chunks that are here, by `Chunk`.
+    static READY: [Cell<Option<Render>>; 10] = const { [const { Cell::new(None) }; 10] };
+}
+
+impl Screen {
+    fn chunk(self) -> Chunk {
+        match self {
+            Screen::RadiosTab(_) => Chunk::Radios,
+            Screen::MusicTab(_) | Screen::Artist(_) | Screen::Album(_) | Screen::Playlist(_) => {
+                Chunk::Music
+            }
+            Screen::SettingsTab => Chunk::Settings,
+            Screen::Player(_) | Screen::Queue => Chunk::Player,
+            Screen::Covers | Screen::CoverFinder(_) => Chunk::Covers,
+            Screen::Tidy => Chunk::Tidy,
+            Screen::Duplicates => Chunk::Duplicates,
+            Screen::Requests | Screen::RequestArtist(_) | Screen::RequestLabel(_) => {
+                Chunk::Requests
+            }
+            Screen::Section(_) => Chunk::Sections,
+            Screen::Devices | Screen::Device(_) | Screen::Automations | Screen::Automation(_) => {
+                Chunk::Automations
+            }
+        }
+    }
+}
+
+/// The chunk a page needs.
+fn chunk_of(route: Route) -> Chunk {
+    match route {
+        Route::Radios | Route::RadiosDiscover => Chunk::Radios,
+        // Requests is a segment of the Music page, which fetches its own chunk.
+        Route::Artists
+        | Route::Playlists
+        | Route::Requests
+        | Route::Artist(_)
+        | Route::Album(_)
+        | Route::Playlist(_) => Chunk::Music,
+        Route::Settings => Chunk::Settings,
+        Route::Covers => Chunk::Covers,
+        Route::Tidy => Chunk::Tidy,
+        Route::Duplicates => Chunk::Duplicates,
+        Route::RequestArtist(_) | Route::RequestLabel(_) => Chunk::Requests,
+        Route::Section(Section::Devices | Section::Automations)
+        | Route::Device(_)
+        | Route::Automation(_) => Chunk::Automations,
+        Route::Section(_) => Chunk::Sections,
+        Route::Queue | Route::Player => Chunk::Player,
+    }
+}
+
+#[wasm_split(radios, fallible)]
+fn load_radios() -> Loaded {
+    Ok(radios)
+}
+
+fn radios(screen: Screen) -> AnyView {
+    match screen {
+        Screen::RadiosTab(route) => {
+            view! { <crate::views::radios::Radios route=route/> }.into_any()
+        }
+        _ => ().into_any(),
+    }
+}
+
+#[wasm_split(music, fallible)]
+fn load_music() -> Loaded {
+    Ok(music)
+}
+
+fn music(screen: Screen) -> AnyView {
+    use crate::views::music::{AlbumPage, ArtistPage, Home};
+    use crate::views::playlists::PlaylistPage;
+    match screen {
+        Screen::MusicTab(route) => view! { <Home route=route/> }.into_any(),
+        Screen::Artist(id) => view! { <ArtistPage id=id/> }.into_any(),
+        Screen::Album(id) => view! { <AlbumPage id=id/> }.into_any(),
+        Screen::Playlist(id) => view! { <PlaylistPage id=id/> }.into_any(),
+        _ => ().into_any(),
+    }
+}
+
+#[wasm_split(settings, fallible)]
+fn load_settings() -> Loaded {
+    Ok(settings)
+}
+
+fn settings(_: Screen) -> AnyView {
+    view! { <crate::views::settings::Settings/> }.into_any()
+}
+
+#[wasm_split(player, fallible)]
+fn load_player() -> Loaded {
+    Ok(player)
+}
+
+fn player(screen: Screen) -> AnyView {
+    use crate::views::player::{Player, Queue};
+    match screen {
+        Screen::Player(close) => view! { <Player on_close=close/> }.into_any(),
+        _ => view! { <Queue/> }.into_any(),
+    }
+}
 
 #[wasm_split(covers, fallible)]
 fn load_covers() -> Loaded {
@@ -79,15 +222,15 @@ fn requests(screen: Screen) -> AnyView {
     }
 }
 
-#[wasm_split(settings, fallible)]
-fn load_settings() -> Loaded {
-    Ok(settings)
+#[wasm_split(sections, fallible)]
+fn load_sections() -> Loaded {
+    Ok(sections)
 }
 
-fn settings(screen: Screen) -> AnyView {
+fn sections(screen: Screen) -> AnyView {
     use crate::views::settings::SectionPage;
     match screen {
-        Screen::Settings(section) => view! { <SectionPage section=section/> }.into_any(),
+        Screen::Section(section) => view! { <SectionPage section=section/> }.into_any(),
         _ => ().into_any(),
     }
 }
@@ -107,27 +250,85 @@ fn automations(screen: Screen) -> AnyView {
     }
 }
 
-/// `screen`, once its chunk is here. A chunk that cannot be fetched (the server is away, or was
-/// updated under this page) leaves a button that reloads.
+async fn load(chunk: Chunk) -> Option<Render> {
+    let render = match chunk {
+        Chunk::Radios => load_radios().await,
+        Chunk::Music => load_music().await,
+        Chunk::Settings => load_settings().await,
+        Chunk::Player => load_player().await,
+        Chunk::Covers => load_covers().await,
+        Chunk::Tidy => load_tidy().await,
+        Chunk::Duplicates => load_duplicates().await,
+        Chunk::Requests => load_requests().await,
+        Chunk::Sections => load_sections().await,
+        Chunk::Automations => load_automations().await,
+    }
+    .ok()?;
+    READY.with(|ready| ready[chunk as usize].set(Some(render)));
+    Some(render)
+}
+
+/// Loads what `route` opens with. A failure is left to the page, which shows it.
+pub async fn load_for(route: Route) {
+    load(chunk_of(route)).await;
+}
+
+/// Fetches the other tabs, then the tools once the browser is idle, so that opening them does
+/// not wait for the network. The tools are left alone when the browser asks to save data.
+pub fn prefetch() {
+    spawn_local(async {
+        for chunk in TABS {
+            load(chunk).await;
+        }
+        perf::mark("ta:tabs");
+        if !save_data() {
+            when_idle(|| {
+                spawn_local(async {
+                    for chunk in TOOLS {
+                        load(chunk).await;
+                    }
+                    perf::mark("ta:prefetched");
+                });
+            });
+        }
+    });
+}
+
+fn when_idle(run: fn()) {
+    // Safari has no `requestIdleCallback`.
+    if request_idle_callback_with_handle(run).is_err() {
+        set_timeout(run, Duration::from_secs(2));
+    }
+}
+
+fn save_data() -> bool {
+    js_sys::Reflect::get(&window().navigator(), &"connection".into())
+        .and_then(|c| js_sys::Reflect::get(&c, &"saveData".into()))
+        .is_ok_and(|v| v.is_truthy())
+}
+
+/// `screen`: at once when its chunk is here, else when it arrives. A chunk that cannot be
+/// fetched (the server is away, or was updated under this page) leaves a button that reloads.
 pub fn on_demand(screen: Screen) -> AnyView {
+    let chunk = screen.chunk();
+    if let Some(render) = READY.with(|ready| ready[chunk as usize].get()) {
+        return render(screen);
+    }
     // `None` while loading, `Some(None)` when it failed.
     let loaded = RwSignal::new(None::<Option<Render>>);
-    spawn_local(async move {
-        let result = match screen {
-            Screen::Covers | Screen::CoverFinder(_) => load_covers().await,
-            Screen::Tidy => load_tidy().await,
-            Screen::Duplicates => load_duplicates().await,
-            Screen::Requests | Screen::RequestArtist(_) | Screen::RequestLabel(_) => {
-                load_requests().await
-            }
-            Screen::Settings(_) => load_settings().await,
-            Screen::Devices | Screen::Device(_) | Screen::Automations | Screen::Automation(_) => {
-                load_automations().await
-            }
-        };
-        // The user may have left the page meanwhile.
-        loaded.try_set(Some(result.ok()));
-    });
+    let fetch = move || {
+        spawn_local(async move {
+            let render = load(chunk).await;
+            // The user may have left the page meanwhile.
+            loaded.try_set(Some(render));
+        });
+    };
+    // The page under the full-screen player is out of sight: let the player paint first.
+    if current_route() == Route::Player && !matches!(chunk, Chunk::Player) {
+        request_animation_frame(move || set_timeout(fetch, Duration::ZERO));
+    } else {
+        fetch();
+    }
     (move || match loaded.get() {
         None => view! { <p class="muted pad" role="status">"Loading\u{2026}"</p> }.into_any(),
         Some(Some(render)) => untrack(|| render(screen)),
