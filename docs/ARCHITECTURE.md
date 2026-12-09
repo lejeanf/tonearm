@@ -78,7 +78,7 @@ data; `shows_sample` in `crates/tonearm-ui/src/app.rs` is the list. Planned work
 | `engine/` | The player actor (`mod`), its mirror of MPD and the patches (`state`), the Activity log (`activity`). |
 | `library/` | `scan` reads MPD, `model` groups albums and artists, `snapshot` saves the index, `art` makes thumbnails, `photos` finds artist photos ([Artist images](#artist-images)), `play` turns library items into MPD commands. |
 | `playlists/` | Stored playlists: the watched list (`mod`) and the MPD command planning (`plan`). |
-| `covers/` | Cover finder: search `sources`, `image` decoding, safe `write` of `cover.jpg`, `store` of marks, the `album` source trait, the admin's `custom` sources. |
+| `covers/` | Cover finder. `mod` holds `Covers` (overview, keys, saving, undo, marks); its other methods are in `search` (one album: ask the sources, keep, pick the best), `bulk` (many albums, approval, the weekly re-check, the job file) and `saved` (`cover-suggestions.json`). `candidates` keeps the pictures, `sources` asks the online sources, `image` decodes, `write` writes `cover.jpg` safely, `store` keeps the marks, `album` is the library trait, `custom` the admin's sources. |
 | `radio/` | `store` of favourites, `validate`, `import` and `cli`, `directory` (radio-browser), `resolve` (pasted address), `logo` proxy, `ssrf` address rules. |
 | `lidarr/` | HTTP `client`, JSON `model`, request `store`, the request follower (`mod`); `unstick` ([Stuck requests](#stuck-requests)), its `slskd` client and `unzip`; `discover` and `related` (suggestions), `explore` (projects and labels), `mb` (the cached MusicBrainz reads). |
 | `tidy/` | [Tags and names](#tags-and-names): `analyze` and `naming` (pure), `suggest`, `tags` and `files` (writing), `work` (fixes, renames, undo), `journal`, `sync` (MPD follows renamed files). |
@@ -1136,6 +1136,19 @@ text and an optional detail) and the entry reaches every client in the next patc
   raises a count instead of adding a row, and long texts are cut: they can carry file names
   and words from other programs.
 
+## Back arrow
+
+The arrow on a page names its parent (an album's is its artist, an artist's is the artists). It
+goes through browser history only when the entry before the current one is that parent, so
+Back never lands on a page that merely sits earlier in the history (the player, an album seen
+through a link). Otherwise it opens the parent as a new entry. The page cannot tell a forward link
+from a Back from `hashchange` alone, so each history entry carries its index in `history.state`
+(`trail.rs`): an entry without one is new, one with an index is a traversal. After a reload the
+indexes survive but the trail does not, and the arrow then opens the parent directly, as on a
+deep link. An entry left by an earlier load in the same tab can carry the same index as a
+current one; it matters only when a jump through the browser's history menu lands on it with
+the same page, and the arrow can then step back to the wrong page.
+
 ## Focus rings
 
 Rings are styled on `:focus-visible` only, but a browser also matches it for focus moved by
@@ -1479,6 +1492,15 @@ when a feature makes a new outbound request.
 
 ## Configuration and state
 
+- **Writing state:** `fsutil::write_atomic(path, data, mode)` replaces a file of the state and
+  cache directories: a new temporary file next to it (`.<name>.tmp`, created exclusively,
+  so never through an existing file or link), `fsync`, then a rename. A leftover temporary file
+  (a crash) is removed first, and the temporary file is removed when the write fails, so none
+  stays behind. Two writes of one path at the same time would share the temporary file: each
+  caller must serialise its writes (a lock or a single writing task). The library
+  caches, which several tasks may write at once, still use `library::write_atomic` (a
+  temporary file per call). `fsutil::read_limited` reads a bounded regular file without
+  following a link, and `fsutil::take_request` is how both root helpers pick up their request.
 - **Config:** `/etc/tonearm/config.toml` (`--config` or `TONEARM_CONFIG` for another path),
   written once from `config.example.toml` and never overwritten; `TONEARM_*` environment
   variables override it. Sections: `[web]`, `[storage]`, `[log]`, `[room]`, `[mpd]`,

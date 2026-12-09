@@ -25,6 +25,8 @@ means nothing has been released yet.
 
 ### Fixed
 - **Tags & names** counts say "1 file" and "1 track", not "1 files" or "1 tracks".
+- **Back from an album opened through Now Playing** leads to the album's artist, then to the
+  artists, instead of reopening the player.
 
 ## [0.1.8] - 2026-12-09
 

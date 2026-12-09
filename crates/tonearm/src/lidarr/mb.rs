@@ -195,10 +195,7 @@ impl Discover {
         });
         let Some(bytes) = bytes else { return };
         let _one_writer = lock(&self.cache_file);
-        let tmp = dir.join(format!("{CACHE_FILE}.tmp"));
-        if std::fs::write(&tmp, bytes).is_ok() {
-            let _ = std::fs::rename(&tmp, dir.join(CACHE_FILE));
-        }
+        let _ = crate::fsutil::write_atomic(&dir.join(CACHE_FILE), &bytes, 0o644);
     }
 
     /// One MusicBrainz web service call (`path` after `/ws/2/`).
