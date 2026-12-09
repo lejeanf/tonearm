@@ -1650,7 +1650,21 @@ The volume curve of cuemix-web's Monitor and Phones knobs, ported from its `fron
 
 Run with Node 22: `TONEARM_BIN=/path/to/tonearm npm --prefix e2e ci`, `npx --prefix e2e playwright install --with-deps chromium`, then `TONEARM_BIN=/path/to/tonearm npm --prefix e2e run budgets`. `TONEARM_WSL` runs a Linux binary from a Windows host. Without `TONEARM_BIN` the built interface is served statically and tests that need `/ws` are skipped.
 
-Profile and budgets live in `e2e/budgets.json`: 4x CPU slowdown, 20 Mbit/s, 20 ms latency; timings are the median of 5 runs against budget x 1.2. "Skeleton painted" is First Contentful Paint (or the `ta:skeleton` mark). The app also sets `ta:swap-start`, `ta:mounted`, the `ta:swap` measure, `ta:interactive` and `ta:library`. axe-core checks run in the same file.
+Profile and budgets live in `e2e/budgets.json`: 4x CPU slowdown, 20 Mbit/s, 20 ms latency; timings are the median of 5 runs against budget x 1.2.
+
+The interaction budgets (tap to view, tap to Artists, search, library in memory) are steadier,
+because a shared CI runner's speed varies by about ±15 ms around a 50 ms limit:
+- **From the input.** A tap is a real click; its time runs from the click event's own timestamp
+  to the first frame that shows the new view, measured in the page, so the runner's own delays
+  in sending the click do not count.
+- **More samples.** Each page is a fresh repeat visit; the first tap of a test is a warm-up and
+  is dropped, then the median of `tapRuns` (9) taps is taken.
+- **Runner speed.** Before its samples, each test times a fixed piece of work in a page under the
+  same slowdown (300 rows built, laid out over a frame, a script loop, another frame). Its median
+  over `calibrationMs`, the reference on GitHub's runner, is the run's speed factor, kept between
+  `speedMin` and `speedMax`. The median is divided by it before the comparison with budget x 1.2,
+  so a slow runner does not fail a PR while a slower interface still does. The log shows the raw
+  median, the factor and every sample. "Skeleton painted" is First Contentful Paint (or the `ta:skeleton` mark). The app also sets `ta:swap-start`, `ta:mounted`, the `ta:swap` measure, `ta:interactive` and `ta:library`. axe-core checks run in the same file.
 
 ## Licences
 
