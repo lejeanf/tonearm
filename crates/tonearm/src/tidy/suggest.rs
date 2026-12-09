@@ -687,11 +687,7 @@ mod tests {
 
     #[test]
     fn text_read_in_the_wrong_byte_order_is_read_back() {
-        let scrambled = |s: &str| -> String {
-            s.encode_utf16()
-                .filter_map(|u| char::from_u32(u32::from(u.swap_bytes())))
-                .collect()
-        };
+        use crate::mpd::fake::wrong_byte_order as scrambled;
         let album = |artist: &str| {
             analyze(vec![
                 song("A/a.mp3", artist, "Warm Rooms", 1, "First"),

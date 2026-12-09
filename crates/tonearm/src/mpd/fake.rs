@@ -272,14 +272,20 @@ pub fn titles_library() -> Vec<FakeSong> {
         .collect()
 }
 
+/// `s` as a tagger shows it when UTF-16 text is read in the wrong byte order; a swap that is not
+/// a character becomes U+FFFD.
+pub fn wrong_byte_order(s: &str) -> String {
+    s.encode_utf16()
+        .map(|u| char::from_u32(u32::from(u.swap_bytes())).unwrap_or('\u{fffd}'))
+        .collect()
+}
+
 /// Tags that are UTF-16 read in the wrong byte order: one album that reads back, one that does not.
 pub fn garbled_library() -> Vec<FakeSong> {
-    let scrambled = |s: &str| -> String {
-        s.encode_utf16()
-            .filter_map(|u| char::from_u32(u32::from(u.swap_bytes())))
-            .collect()
-    };
-    let (artist, album) = (scrambled("Piet Stevens"), scrambled("Warm Rooms"));
+    let (artist, album) = (
+        wrong_byte_order("Piet Stevens"),
+        wrong_byte_order("Warm Rooms"),
+    );
     let lost =
         "\u{7dcb}\u{6978}\u{7400}\u{2000}\u{5300}\u{7400}\u{6500}\u{7600}\u{6500}\u{6e00}\u{7300}";
     let mut out = Vec::new();
