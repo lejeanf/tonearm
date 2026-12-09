@@ -90,6 +90,10 @@ means nothing has been released yet.
 - **Show album** was missing for files without an album tag.
 - A yellow outline could stay on the now-playing bar or the player's close button after using
   the mouse. It now shows only when you move around with the keyboard.
+- A track longer than an hour shows as 1:12:03 on album and playlist pages too, not 72:03.
+- Counts say "1 track" and "1 release", not "1 tracks" or "1 releases".
+- An unpaired device is told what needs pairing: requests, tag changes and duplicate changes no
+  longer say "covers need a paired device".
 
 ## [0.1.7] - 2026-12-08
 

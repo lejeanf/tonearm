@@ -242,6 +242,11 @@ pub fn fmt_ms(ms: u32) -> String {
     }
 }
 
+/// "1 track", "2 tracks": for nouns that take an "s".
+pub fn plural(n: usize, one: &str) -> String {
+    format!("{n} {one}{}", if n == 1 { "" } else { "s" })
+}
+
 pub fn fmt_total(ms: u64) -> String {
     let m = (ms / 1000 + 30) / 60;
     if m >= 60 {
@@ -433,6 +438,8 @@ mod tests {
         assert_eq!(fmt_ms(3_723_000), "1:02:03");
         assert_eq!(fmt_total(42 * 60_000), "42 min");
         assert_eq!(fmt_total(72 * 60_000), "1 h 12 min");
+        assert_eq!(plural(1, "track"), "1 track");
+        assert_eq!(plural(0, "release"), "0 releases");
         assert_eq!(percent(50_000, Some(200_000)), 25);
         assert_eq!(percent(500_000, Some(200_000)), 100);
         assert_eq!(percent(5, None), 0);
