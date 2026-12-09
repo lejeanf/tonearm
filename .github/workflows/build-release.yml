@@ -82,5 +82,6 @@ jobs:
             release/tonearm-v*
             release/SHA256SUMS
             release/THIRD-PARTY-LICENSES.txt
+            release/install.sh
           if-no-files-found: error
           retention-days: 7

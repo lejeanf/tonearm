@@ -50,6 +50,15 @@ pub struct Entry {
     /// When the user took it off the list (Unix ms): it is no longer followed, only remembered.
     #[serde(default)]
     pub removed_ms: Option<u64>,
+    /// A Soulseek folder the user gave, being downloaded by slskd.
+    #[serde(default)]
+    pub soulseek: Option<SoulseekFetch>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SoulseekFetch {
+    pub user: String,
+    pub folder: String,
 }
 
 impl Entry {
@@ -157,6 +166,7 @@ mod tests {
             finished_ms: None,
             setup_ms: None,
             removed_ms: None,
+            soulseek: None,
         }
     }
 

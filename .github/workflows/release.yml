@@ -155,6 +155,10 @@ jobs:
             release/SHA256SUMS.minisig
             release/THIRD-PARTY-LICENSES.txt
             release/THIRD-PARTY-LICENSES.txt.minisig
+            release/install.sh
+            release/install.sh.minisig
+            release/tonearm-${{ github.ref_name }}-installer.tar.gz
+            release/tonearm-${{ github.ref_name }}-installer.tar.gz.minisig
           generate_release_notes: true
           fail_on_unmatched_files: true
           prerelease: ${{ contains(github.ref_name, '-') }}

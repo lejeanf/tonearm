@@ -3,15 +3,36 @@
 use std::net::SocketAddr;
 
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use tonearm_proto::tidy::{ApplyFix, BulkAction, BulkLookup, RenameRequest, Respell};
+use serde::de::DeserializeOwned;
+use tonearm_proto::tidy::{
+    ApplyConfident, ApplyFix, BulkAction, BulkLookup, RenameRequest, Respell,
+};
 
-use super::covers_api::{gate, json_body, no_store};
+use super::covers_api::{gate_for, json_body_for, json_body_up_to, no_store};
 use super::server::AppState;
 use crate::tidy::TidyError;
+
+/// A list of album ids: some thousands fit.
+const MAX_PICKS: usize = 512 * 1024;
+
+const WHAT: &str = "tag and file name changes";
+
+fn gate(app: &AppState, peer: SocketAddr, headers: &HeaderMap) -> Result<(), Response> {
+    gate_for(WHAT, app, peer, headers)
+}
+
+async fn json_body<T: DeserializeOwned>(
+    app: &AppState,
+    peer: SocketAddr,
+    req: Request,
+    empty: Option<T>,
+) -> Result<T, Response> {
+    json_body_for(WHAT, app, peer, req, empty).await
+}
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -19,7 +40,8 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/api/tidy/lookup", post(lookup_all))
         .route("/api/tidy/album/{id}", get(album))
         .route("/api/tidy/album/{id}/search", post(search))
-        .route("/api/tidy/names/{offset}", get(names))
+        .route("/api/tidy/names", get(names))
+        .route("/api/tidy/names/{id}", get(renames))
         .route("/api/tidy/lidarr", get(lidarr))
         .route("/api/tidy/lidarr/apply", post(apply_lidarr))
         .route("/api/tidy/work", get(work))
@@ -28,6 +50,8 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/api/tidy/spelling", post(spelling))
         .route("/api/tidy/rename", post(rename))
         .route("/api/tidy/batch/{id}/undo", post(undo))
+        .route("/api/tidy/run/{id}/undo", post(undo_run))
+        .route("/api/tidy/stop", post(stop))
         .layer(DefaultBodyLimit::max(1024))
 }
 
@@ -55,8 +79,12 @@ async fn album(State(app): State<AppState>, Path(id): Path<String>) -> Response 
     answer(app.tidy.album(&id).await)
 }
 
-async fn names(State(app): State<AppState>, Path(offset): Path<u32>) -> Response {
-    answer(app.tidy.names(offset as usize).await)
+async fn names(State(app): State<AppState>) -> Response {
+    answer(app.tidy.names().await)
+}
+
+async fn renames(State(app): State<AppState>, Path(id): Path<String>) -> Response {
+    answer(app.tidy.renames_of(&id).await)
 }
 
 async fn search(
@@ -138,10 +166,11 @@ async fn apply_confident(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
 ) -> Response {
-    if let Err(r) = gate(&app, peer, req.headers()) {
-        return r;
-    }
-    done(app.tidy.fix_confident().await)
+    let body: ApplyConfident = match json_body_up_to(WHAT, &app, peer, req, MAX_PICKS).await {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    done(app.tidy.fix_confident(&body.albums).await)
 }
 
 async fn spelling(
@@ -178,6 +207,29 @@ async fn undo(
         return r;
     }
     done(app.tidy.undo(id))
+}
+
+async fn stop(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+) -> Response {
+    if let Err(r) = gate(&app, peer, req.headers()) {
+        return r;
+    }
+    done(app.tidy.stop())
+}
+
+async fn undo_run(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(id): Path<u64>,
+    req: Request,
+) -> Response {
+    if let Err(r) = gate(&app, peer, req.headers()) {
+        return r;
+    }
+    done(app.tidy.undo_run(id))
 }
 
 async fn apply_lidarr(

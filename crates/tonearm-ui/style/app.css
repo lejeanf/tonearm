@@ -155,7 +155,7 @@ a.chip{margin:4px 0 12px}
 .mtr{grid-area:mtr;justify-self:start;align-self:stretch;display:flex;gap:3px;margin-left:4px;padding:4px 0}
 .mbar{--l:0;--p:0;position:relative;display:block;width:6px;border-radius:3px;overflow:hidden;background:linear-gradient(to top,var(--ok) 0 70%,var(--accent) 70% 90%,var(--warn) 90% 99%,var(--err) 99% 100%)}
 .mbar i{position:absolute;inset:0;background:var(--field);transform-origin:50% 0;transform:scaleY(calc(1 - var(--l)))}
-.mbar b{position:absolute;left:0;right:0;height:2px;bottom:calc(var(--p) * 100% - 1px);background:var(--text);opacity:min(1,calc(var(--p) * 30))}
+.mbar b{position:absolute;inset:0;border-top:2px solid var(--text);transform:translateY(calc((1 - var(--p)) * 100% - 1px));opacity:min(1,calc(var(--p) * 30))}
 /* Marks at -40, -18 and -6 dBFS of the -60..0 scale. */
 .mbar::after{content:"";position:absolute;inset:0;background:linear-gradient(rgba(18,18,18,.7),rgba(18,18,18,.7)) 0 66.7%/100% 1px no-repeat,linear-gradient(rgba(18,18,18,.7),rgba(18,18,18,.7)) 0 30%/100% 1px no-repeat,linear-gradient(rgba(18,18,18,.7),rgba(18,18,18,.7)) 0 10%/100% 1px no-repeat}
 /* Off: what comes in still moves, in grey: it is not being heard. */
@@ -202,6 +202,10 @@ a.chip{margin:4px 0 12px}
 .ctbl.logs time{flex:none;width:2.75rem;color:var(--dim);font-size:.75rem;font-variant-numeric:tabular-nums}
 .ctbl.logs .src{flex:none;width:7rem}
 .ctbl.logs .c-main{overflow-wrap:anywhere;cursor:auto}
+.ctbl.logs .c-main>*{display:block;white-space:normal}
+.ctbl.logs .c-main small{color:var(--dim);font-size:.75rem}
+.ctbl.logs .warn-text{color:var(--warn)}
+.ctbl.logs .err-text{color:var(--err)}
 .ctbl-head.day{min-height:28px;margin:8px 0 0;font-weight:600}
 @media (max-width:599px){.ctbl.logs .ctr{flex-wrap:wrap;row-gap:0}.ctbl.logs .src{width:auto}.ctbl.logs .c-main{flex-basis:100%}}
 
@@ -332,17 +336,21 @@ button.link-row{padding:0;border:0;background:none;font:inherit;cursor:pointer}
 .row.add .ic{color:var(--accent)}
 .steps-list{margin:8px 0;padding-left:20px}
 .err-msg{margin:0;color:var(--err);overflow-wrap:anywhere}
+.ok-msg.note,.err-msg.note{margin:8px 16px 0}
 
 .player{position:fixed;inset:0;z-index:50;display:flex;flex-direction:column;align-items:center;overflow:auto;padding:calc(var(--sat) + 4px) 24px calc(var(--safe) + 16px);background:var(--bg);animation:rise .28s ease-out}
 @keyframes rise{from{transform:translateY(100%)}to{transform:none}}
 .p-top{display:flex;align-items:center;justify-content:space-between;width:100%;max-width:420px}
 .p-top .btn-ic{color:var(--text);text-decoration:none}
 .p-act{display:flex;gap:4px}
-.p-cv{width:min(100%,360px,calc(100dvh - 440px));min-width:150px;margin:4px 0 14px}
+/* --pg: the one gap between the player's groups; auto margins centre them in what is left */
+.p-cv{width:min(100%,360px,calc(100dvh - 480px));min-width:150px;margin:auto 0 var(--pg)}
+.player{--pg:clamp(12px,3dvh,28px)}
+.player>:last-child{margin-bottom:auto}
 .p-title{margin:0;font-size:1.375rem;text-align:center;overflow-wrap:anywhere}
-.p-sub{margin:4px 0 10px;text-align:center}
+.p-sub{margin:4px 0 0;text-align:center}
 .p-time{display:flex;justify-content:space-between;width:100%;max-width:420px;font-size:.8125rem;font-variant-numeric:tabular-nums;color:var(--dim)}
-.p-ctl{display:flex;align-items:center;justify-content:space-between;width:100%;max-width:420px;margin-top:10px}
+.p-ctl{display:flex;align-items:center;justify-content:space-between;width:100%;max-width:420px;margin-top:var(--pg)}
 .tg{position:relative;display:grid;place-items:center;width:48px;height:48px;border:0;border-radius:50%;background:none;color:var(--text);cursor:pointer}
 .tg[aria-pressed=true]{color:var(--accent)}
 .tg .ic{width:24px;height:24px}
@@ -543,6 +551,8 @@ a.row .chev{flex:none}
 .seek.mini .wv{top:12px;height:var(--np);z-index:-1}
 .seek.mini .wv{opacity:.7}
 .seek.mini .wv.on{opacity:.25}
+.np{touch-action:pan-y;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.np:has(.seek.drag){background:var(--field);cursor:ew-resize}
 .np:has(.seek.drag) .np-artist{color:var(--text)}
 .seek.mini.wf.drag .thumb{display:block;top:12px;height:var(--np);z-index:-1;box-shadow:none}
 .seek.mini .seek-tip{bottom:24px}
@@ -550,14 +560,17 @@ a.row .chev{flex:none}
 .p-act [data-tip]::after{content:attr(data-tip);position:absolute;top:calc(100% + 4px);right:0;z-index:5;display:none;padding:6px 10px;border:1px solid var(--line2);border-radius:8px;background:var(--surface);color:var(--text);font-size:.8125rem;white-space:nowrap;pointer-events:none}
 .p-act [data-tip][data-held]::after,.p-act [data-tip]:focus-visible::after{display:block}
 @media (hover:hover){.p-act [data-tip]:hover::after{display:block}}
-.p-albbtn{flex:none;margin-top:12px}
-.p-alb{flex:none;width:100%;max-width:420px;margin-top:8px}
+.p-albbtn{flex:none;margin-top:var(--pg);text-decoration:none}
+a.p-cv{display:block;flex:none}
+.player:focus-visible{outline:none}
+.p-sub a{display:inline-block;padding:4px 0;color:inherit;text-decoration:none}
+@media (hover:hover){.p-sub a:hover{text-decoration:underline}}
 .row.now .rt,.row.now .no,.tile.now .tt{color:var(--accent)}
 a.row.now .rt::before,.tile.now .tt::before{content:"\25B6\FE0E\00A0";font-size:.75rem}
 .row.now .no{font-size:0}
 .row.now .no::before{content:"\25B6\FE0E";font-size:.75rem}
 .path{margin:8px 0;overflow-wrap:anywhere;font-size:.875rem}
-.path small,.path .to{display:block}
+.path small{display:block}
 .list>li.path{margin:0;padding:8px 0}
 .tidy .val{flex:none;font-size:.75rem}
 .list>li.split{display:flex;gap:8px;align-items:center;justify-content:space-between}
@@ -591,8 +604,157 @@ a.row.now .rt::before,.tile.now .tt::before{content:"\25B6\FE0E\00A0";font-size:
 .ctbl .c-err{margin:0 0 6px 34px;font-size:.8125rem;color:var(--err);overflow-wrap:anywhere}
 .ctbl-head{display:flex;align-items:center;gap:10px;min-height:36px;border-bottom:.5px solid var(--line);font-size:.8125rem;color:var(--dim)}
 .ctbl-head .grow{flex:1}
-.ctbl-bar .grow{flex:1;white-space:nowrap}
-.ctbl-bar{position:sticky;bottom:calc(var(--tab) + var(--np) + var(--safe) + 8px);z-index:5;display:flex;align-items:center;gap:10px;margin:8px 0;padding:8px 12px;border-radius:var(--r2);background:var(--raised);box-shadow:0 4px 16px #0006}
+.ctbl-bar .grow{flex:1 0 auto;white-space:nowrap}
+.ctbl-bar .btn{white-space:nowrap}
+.ctbl-bar{position:sticky;bottom:calc(var(--tab) + var(--np) + var(--safe) + 8px);z-index:5;display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:8px 0;padding:8px 12px;border-radius:var(--r2);background:var(--raised);box-shadow:0 4px 16px #0006}
 @media (max-width:520px){.ctr .c-meta{display:none}.ctbl .c-more,.ctbl .c-err{padding-left:0;margin-left:0}}
 .sumbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:8px 0}
 .sumbar .chip{min-height:32px;padding:0 12px}
+.seg.four>*{font-size:.875rem;white-space:nowrap}
+/* .ctbl.cols: from 700px the rows, their head and the table in an unfolded row share one column
+   grid (Tags & names). */
+.ctbl-head.cols,.ctbl.cols .c-meta{display:none}
+.ctbl-head.cols,.ctbl.cols{--c-artist:22%;--c-tracks:64px;--c-what:26%;--c-act:96px;--c-tog:44px}
+@media (min-width:700px){
+.ctbl-head.cols,.ctbl.cols .ctr{display:grid;grid-template-columns:var(--c-artist) minmax(0,1fr) var(--c-tracks) var(--c-what) var(--c-act) var(--c-tog);gap:0}
+.ctbl.cols .c-main small{display:none}
+.ctbl.cols .c-meta{display:block;max-width:none;text-align:left}
+.ctbl.cols .ctr>*,.ctbl-head.cols>*{min-width:0;padding-right:10px}
+.ctbl-head.cols>.c-end{grid-column:5/-1}
+.ctbl.cols .c-act{justify-content:flex-end;padding-right:0}
+.ctbl.cols .c-tog{justify-self:end;padding:0}
+}
+.ctbl.cols .ctr{min-height:40px;padding:2px 0}
+.ctbl.cols .c-main{font-size:.9375rem;line-height:1.2}
+.ctr .c-main i{font-style:normal;color:var(--dim)}
+.ctbl fieldset{margin:0;padding:0;border:0}
+.ctbl legend{color:var(--dim);font-size:.75rem}
+.ctbl label{display:flex;align-items:center;gap:10px;min-height:44px}
+/* The table inside an unfolded row, on the same grid: --n field columns share what is right of
+   Tracks. On a phone each release stacks, its fields labelled. */
+.ctbl.cols .c-more{padding:0 0 8px}
+.ctbl table.releases{display:block;margin:0;border-collapse:collapse;font-size:.8125rem}
+.releases tbody,.releases tr{display:block}
+.releases th,.releases td{padding:0 10px 0 0;text-align:left;overflow-wrap:break-word;min-width:0}
+.releases th{color:var(--dim);font-size:.75rem;font-weight:400}
+.releases label{min-height:0;gap:8px}
+.releases label input{flex:none;margin:0;accent-color:var(--accent)}
+.releases small,.releases .dim{color:var(--dim)}
+.releases td small{display:block;font-size:.75rem;line-height:1.25}
+.releases tbody tr{border-top:.5px solid var(--line)}
+@media (min-width:700px){
+.releases thead{display:block}
+.releases tr{display:grid;grid-template-columns:var(--c-artist) minmax(0,1fr) var(--c-tracks) repeat(var(--n),calc((var(--c-what) + var(--c-act) + var(--c-tog)) / var(--n)));align-items:center;min-height:40px}
+.releases thead tr{min-height:36px}
+.releases tr.names td:first-child{grid-column:1/3}
+.releases tr.names td:nth-child(2){display:none}
+}
+@media (max-width:699px){
+.releases thead{display:none}
+.releases tbody tr{display:grid;grid-template-columns:minmax(0,1fr) auto;align-content:center;min-height:40px;padding:4px 0}
+.releases td:nth-child(2){grid-column:1;grid-row:2;padding-left:25px}
+.releases td:nth-child(2) small,.releases td[data-f] small{display:inline;margin-left:8px}
+.releases td.num{grid-column:2;grid-row:1;padding:0;color:var(--dim)}
+.releases td.num span:not(:empty)::after{content:" tracks"}
+.releases tr.names td:nth-child(2){display:none}
+.releases td[data-f]{display:flex;grid-column:1/-1;gap:8px;padding-left:25px}
+.releases td[data-f]::before{content:attr(data-f);flex:0 0 88px;color:var(--dim)}
+.releases td.none{display:none}
+}
+/* File names (.paths): artist folder, album folder and file name in columns, grouped by artist;
+   the track rows of an unfolded album use the same ones. */
+.sumbar>.grow{flex:1;min-width:0;margin:0;font-size:.875rem}
+.sumbar>.grow small{display:block;color:var(--dim);font-size:.75rem}
+.sumbar>.btn{min-height:34px;padding:0 14px;font-size:.875rem}
+.name{display:block;font-family:ui-monospace,SFMono-Regular,Consolas,"DejaVu Sans Mono",monospace;font-size:.75rem;font-weight:400;line-height:1.35;overflow-wrap:anywhere}
+.name .line{display:block;padding-left:2ch;text-indent:-2ch;white-space:pre-wrap}
+.name .line::before{content:"  ";color:var(--dim)}
+.name.changes .line+.line::before{content:"\2192\a0"}
+.name.changes b{color:var(--accent);font-weight:400}
+.name:not(.changes){color:var(--dim)}
+.lidarr .sumbar{padding:6px 12px;border-radius:var(--r2);background:var(--warn-bg);color:var(--warn)}
+.lidarr .sumbar .link{display:block;min-height:24px;padding:0;border:0;background:none;color:inherit;font:inherit;font-size:.75rem;text-decoration:underline;cursor:pointer}
+.lidarr .muted{margin:4px 0 8px;font-size:.75rem}
+.files.why.left tr{grid-template-columns:minmax(0,2fr) 48px minmax(0,2fr) 76px}
+.files .link,.job-errs .link{min-height:34px;padding:0;border:0;background:none;color:var(--accent);font:inherit;cursor:pointer}
+.job-errs li.held{display:flex;align-items:center;justify-content:space-between;gap:12px;color:var(--warn)}
+.job-errs li.held .link{flex:none}
+.ctbl.paths>li.who{padding:12px 0 4px;font-size:.8125rem;font-weight:600}
+.ctbl.paths .ctr{min-height:40px;padding:2px 0}
+.ctbl.paths .c-main{font-size:.875rem;line-height:1.2}
+.ctbl.paths .c-main>*{white-space:normal;overflow-wrap:anywhere}
+.ctbl.paths .c-act{justify-content:flex-end}
+.ctbl.paths .c-more{padding:0 0 8px}
+.ctbl-head.paths{display:none}
+.files{display:block;border-collapse:collapse;font-size:.8125rem}
+.files thead,.files tbody{display:block}
+.files tr{display:grid;align-items:center;min-height:40px;border-top:.5px solid var(--line)}
+.files th{color:var(--dim);font-size:.75rem;font-weight:400}
+.files th,.files td{padding:2px 10px 2px 0;text-align:left;overflow-wrap:anywhere;min-width:0}
+.files.why tr{grid-template-columns:minmax(0,2fr) 64px minmax(0,2fr)}
+.files.why.lidarr tr{grid-template-columns:repeat(3,minmax(0,1fr))}
+.ctbl-head.paths,.ctbl.paths{--p-artist:20%;--p-album:30%;--p-end:140px}
+@media (min-width:700px){
+.ctbl.paths .ctr,.ctbl.paths .files tr,.ctbl-head.paths{display:grid;grid-template-columns:var(--p-artist) var(--p-album) minmax(0,1fr) 96px 44px;gap:0}
+.ctbl.paths .ctr>*,.ctbl-head.paths>*{min-width:0;padding-right:10px}
+.ctbl.paths .c-meta{display:block;max-width:none;text-align:left;white-space:normal;overflow-wrap:anywhere}
+.ctbl.paths .c-main small{display:none}
+.ctbl.paths .c-act,.ctbl.paths .c-tog{padding-right:0}
+.ctbl.paths .c-tog{justify-self:end}
+.ctbl.paths .files thead{display:none}
+.ctbl.paths .files td:nth-child(3){grid-column:3/-1}
+}
+@media (max-width:699px){
+.ctbl.paths .c-meta{display:none}
+.ctbl.paths .files thead,.ctbl.paths .files td:nth-child(-n+2){display:none}
+.ctbl.paths .files tr{min-height:32px}
+}
+.ctbl.hist .ctr{min-height:40px;padding:2px 0}
+.ctbl.hist .c-main{cursor:default;font-size:.9375rem;line-height:1.2}
+.ctbl.hist .c-meta{display:block;flex:0 0 88px;text-align:left}
+.ctbl.hist .c-act{width:96px;justify-content:flex-end}
+.ctbl.hist .c-main>*{white-space:normal;overflow-wrap:anywhere}
+.ctbl.hist .c-more{padding:0 0 6px 16px;list-style:none}
+.ctbl.hist .c-more>.ctr{border-top:.5px solid var(--line);font-size:.875rem}
+.run-card{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:4px 12px;margin:8px 0;padding:10px 12px;border-radius:var(--r2);background:var(--surface)}
+.run-card p{margin:0}
+.run-card .btn{grid-column:2;grid-row:1;min-height:34px;width:auto;padding:0 14px;font-size:.875rem}
+.run-card progress{grid-column:1/-1;width:100%;height:6px;accent-color:var(--accent)}
+.job-head{font-variant-numeric:tabular-nums}
+.job-sub{grid-column:1/-1;min-height:1.2em;color:var(--dim);font-size:.75rem;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.job-end{margin:8px 0;font-size:.875rem}
+.job-errs{max-height:30vh;overflow:auto;margin:0 0 8px;padding:0;list-style:none;font-size:.8125rem}
+.job-errs li{margin:0;padding:6px 0;border-top:.5px solid var(--line)}
+@media (max-width:699px){.ctbl.hist .c-meta{flex-basis:56px}.ctbl.hist .c-act{width:68px}}
+.c-note{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0 12px;margin:0 0 6px;color:var(--dim);font-size:.8125rem;overflow-wrap:anywhere}
+.c-note .link{min-height:34px;padding:0;border:0;background:none;color:var(--accent);font:inherit;cursor:pointer}
+.sect-h h2{flex:1;min-width:0;margin:0;font-size:1.125rem}
+.sect-h p{flex:1;min-width:0;margin:0}
+.sect-h small{display:block;color:var(--dim);font-size:.75rem;font-weight:400}
+.filters{display:flex;gap:8px;margin:0 0 4px}
+.filters select{flex:0 1 46%;min-width:0}
+.filters input{flex:1;min-width:0}
+button.more{display:block;width:100%;min-height:44px;padding:0;border:0;border-bottom:.5px solid var(--line);background:none;color:var(--accent);font:inherit;text-align:left;cursor:pointer}
+.sumbar .grow{flex:1}
+.sumbar .btn{flex:0 0 auto;width:auto;min-height:32px;padding:0 12px;font-size:.875rem}
+.sumbar>.muted{font-size:.875rem}
+
+/* Stuck requests: the folded reasons and choices of a row */
+.whyline{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 12px}
+.whyline p{margin:4px 0}
+.whybtn{min-height:34px;font-size:.875rem}
+.whybtn .ic{transition:transform .2s ease}
+.whybtn[aria-expanded=true] .ic{transform:rotate(90deg)}
+.stuck{margin-top:8px;padding-top:8px;border-top:.5px solid var(--line)}
+.whylist{margin:0 0 8px;padding:0;list-style:none;color:var(--dim)}
+.stuck-btns{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
+.stuck-btns .btn,.uselink .btn,.stuck .ctbl-head .btn{min-height:34px;padding:0 14px;font-size:.875rem}
+.confirm{margin:8px 0;padding:8px 12px;border-radius:var(--r2);background:var(--raised)}
+.confirm p{margin:0;overflow-wrap:anywhere}
+.uselink{display:flex;flex-direction:column;align-items:flex-start;gap:8px;margin:8px 0}
+.uselink p{margin:0;font-size:.8125rem}
+.ctbl.rel .c-main{cursor:auto}
+.ctbl.rel .c-main>*{white-space:normal;overflow-wrap:anywhere}
+.ctbl.rel .why-not{opacity:.8;font-style:italic}
+.elsewhere{margin:8px 0 0}
+.elsewhere a{color:var(--accent)}

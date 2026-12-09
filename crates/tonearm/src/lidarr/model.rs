@@ -189,6 +189,8 @@ pub struct Queue {
 #[serde(rename_all = "camelCase")]
 pub struct QueueRecord {
     #[serde(default, deserialize_with = "nz")]
+    pub id: i64,
+    #[serde(default, deserialize_with = "nz")]
     pub album_id: Option<i64>,
     #[serde(default, deserialize_with = "nz")]
     pub size: f64,
@@ -214,6 +216,48 @@ pub struct StatusMessage {
     pub messages: Vec<String>,
 }
 
+/// One entry of `/api/v1/release`: something an indexer offers.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Release {
+    #[serde(default, deserialize_with = "nz")]
+    pub guid: String,
+    #[serde(default, deserialize_with = "nz")]
+    pub indexer_id: i64,
+    #[serde(default, deserialize_with = "nz")]
+    pub indexer: String,
+    #[serde(default, deserialize_with = "nz")]
+    pub title: String,
+    #[serde(default, deserialize_with = "nz")]
+    pub quality: Quality,
+    #[serde(default, deserialize_with = "nz")]
+    pub size: f64,
+    #[serde(default)]
+    pub seeders: Option<u32>,
+    #[serde(default, deserialize_with = "nz")]
+    pub protocol: String,
+    #[serde(default, deserialize_with = "nz")]
+    pub rejections: Vec<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct Quality {
+    #[serde(default, deserialize_with = "nz")]
+    pub quality: QualityName,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct QualityName {
+    #[serde(default, deserialize_with = "nz")]
+    pub name: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct Command {
+    #[serde(default, deserialize_with = "nz")]
+    pub status: String,
+}
+
 #[derive(Debug, Default, Deserialize)]
 pub struct TrackFile {
     #[serde(default, deserialize_with = "nz")]
@@ -229,6 +273,8 @@ pub fn parse_everything(bytes: &[u8]) {
     let _ = parse::<Vec<Album>>(bytes);
     let _ = parse::<Vec<SearchItem>>(bytes);
     let _ = parse::<Vec<TrackFile>>(bytes);
+    let _ = parse::<Vec<Release>>(bytes);
+    let _ = parse::<Command>(bytes);
     if let Ok(q) = parse::<Queue>(bytes) {
         for r in &q.records {
             let _ = queue_stage(r);
@@ -280,7 +326,10 @@ pub fn queue_stage(r: &QueueRecord) -> (Stage, u8, String) {
     {
         return (Stage::Failed, 0, say("The download failed"));
     }
-    if state == "importblocked" || r.tracked_download_status.eq_ignore_ascii_case("warning") {
+    // A warning while still downloading (stalled) is not an import problem.
+    if state == "importblocked"
+        || (state != "downloading" && r.tracked_download_status.eq_ignore_ascii_case("warning"))
+    {
         return (
             Stage::Failed,
             100,

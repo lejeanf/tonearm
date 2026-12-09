@@ -2,53 +2,43 @@ use std::time::Duration;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use serde_json::{Value, json};
-use tonearm_proto::tidy::{
-    AlbumFix, Blocked, BulkAction, BulkLookup, Issue, LidarrNaming, Lookup, NamePlan, Overview,
-    Rename, TidyAlbum, Work,
-};
+use serde_json::Value;
+use tonearm_proto::tidy::{BatchInfo, Work, WorkStatus, grouped};
 
+use super::tidy_albums::{Albums, Artists};
+use super::tidy_names::Names;
 use crate::http;
-use crate::ui::{Sheet, store};
+use crate::ui::{Ic, Sheet, store};
 
-const PAGE: usize = 100;
-const POLL: Duration = Duration::from_millis(1500);
-
-fn lookup_words(l: Lookup) -> &'static str {
-    match l {
-        Lookup::Not => "",
-        Lookup::Searching => "searching…",
-        Lookup::Confident => "confident match",
-        Lookup::Choose => "choose a match",
-        Lookup::Nothing => "no match",
-    }
-}
+pub(super) const POLL: Duration = Duration::from_millis(1500);
 
 #[derive(Clone)]
-struct Ask {
-    text: String,
-    button: &'static str,
-    url: String,
-    body: Option<Value>,
+pub(super) struct Ask {
+    pub text: String,
+    pub button: &'static str,
+    pub url: String,
+    pub body: Option<Value>,
 }
 
 #[derive(Clone, Copy)]
-struct Writes {
-    work: RwSignal<Option<Work>>,
-    ask: RwSignal<Option<Ask>>,
+pub(super) struct Writes {
+    pub work: RwSignal<Option<Work>>,
+    pub ask: RwSignal<Option<Ask>>,
     /// Bumped to read the work state again.
-    poll: RwSignal<u32>,
+    pub poll: RwSignal<u32>,
     /// Bumped when the library changed: the lists are read again.
-    rev: RwSignal<u32>,
+    pub rev: RwSignal<u32>,
+    /// An album to show on the Albums tab.
+    pub fix: RwSignal<Option<String>>,
 }
 
 impl Writes {
-    fn open(self) -> bool {
+    pub fn open(self) -> bool {
         self.work
             .with(|w| w.as_ref().is_some_and(|w| w.writable && !w.status.running))
     }
 
-    fn button(self, class: &'static str, text: String, ask: Ask) -> impl IntoView {
+    pub fn button(self, class: &'static str, text: String, ask: Ask) -> impl IntoView {
         view! {
             <button
                 class=class
@@ -69,13 +59,18 @@ fn bump(s: RwSignal<u32>) {
 #[component]
 pub fn Tidy() -> impl IntoView {
     let tab = RwSignal::new(0usize);
-    let filter = RwSignal::new(None::<Issue>);
     let w = Writes {
         work: RwSignal::new(None),
         ask: RwSignal::new(None),
         poll: RwSignal::new(0),
         rev: RwSignal::new(0),
+        fix: RwSignal::new(None),
     };
+    Effect::new(move |_| {
+        if w.fix.with(Option::is_some) {
+            tab.set(0);
+        }
+    });
     Effect::new(move |_| {
         w.poll.get();
         spawn_local(async move {
@@ -102,55 +97,156 @@ pub fn Tidy() -> impl IntoView {
         }
     };
     view! {
-        <div class="seg" role="group" aria-label="Show" style:--n="3" style:--i=move || tab.get().to_string()>
-            {seg(0, "Tags")}
-            {seg(1, "File names")}
-            {seg(2, "Changes")}
+        <div class="seg four" role="group" aria-label="Show" style:--n="4" style:--i=move || tab.get().to_string()>
+            {seg(0, "Albums")}
+            {seg(1, "Artists")}
+            {seg(2, "File names")}
+            {seg(3, "Changes")}
         </div>
         {move || {
             w.work
-                .get()
-                .map(|now| {
-                    let words = if now.writable {
-                        "Nothing is written until you confirm it. No file is ever deleted.".to_owned()
-                    } else {
-                        now.why
-                    };
-                    view! {
-                        <p class="muted">{words}</p>
-                        {now
-                            .status
-                            .running
-                            .then(|| {
-                                view! {
-                                    <p role="status">
-                                        {format!(
-                                            "{}: {} of {}",
-                                            now.status.what,
-                                            now.status.done,
-                                            now.status.total,
-                                        )}
-                                    </p>
-                                }
-                            })}
-                        {now
-                            .status
-                            .failed
-                            .into_iter()
-                            .map(|f| view! { <p class="err-msg path" role="alert">{f}</p> })
-                            .collect_view()}
-                    }
-                })
+                .with(|o| o.as_ref().filter(|o| !o.writable).map(|o| o.why.clone()))
+                .map(|why| view! { <p class="muted">{why}</p> })
         }}
-        {move || {
-            w.rev.get();
-            match tab.get() {
-                0 => view! { <Tags w=w filter=filter/> }.into_any(),
-                1 => view! { <Names w=w/> }.into_any(),
-                _ => view! { <Changes w=w/> }.into_any(),
+        <Job w=w/>
+        {move || match tab.get() {
+            0 => view! { <Albums w=w tab=tab/> }.into_any(),
+            1 => view! { <Artists w=w/> }.into_any(),
+            2 => {
+                // The dry run is worked out afresh after a write; the tables update in place.
+                w.rev.get();
+                view! { <Names w=w/> }.into_any()
             }
+            _ => view! { <Changes w=w/> }.into_any(),
         }}
         <Confirm w=w/>
+    }
+}
+
+fn set_status(w: Writes, status: WorkStatus) {
+    w.work.try_update(|o| {
+        if let Some(o) = o {
+            o.status = status;
+        }
+    });
+}
+
+/// The running job and its Stop button, then what it came to and what it could not do.
+#[component]
+fn Job(w: Writes) -> impl IntoView {
+    let st = store();
+    let s = Memo::new(move |_| {
+        w.work
+            .with(|o| o.as_ref().map(|o| o.status.clone()).unwrap_or_default())
+    });
+    let running = Memo::new(move |_| s.with(|s| s.running));
+    let stoppable = Memo::new(move |_| s.with(|s| s.stoppable));
+    let failed = Memo::new(move |_| s.with(|s| s.failed.clone()));
+    let held = Memo::new(move |_| s.with(|s| s.held.clone()));
+    let stop = move |_| {
+        w.work.try_update(|o| {
+            if let Some(o) = o {
+                o.status.stopping = true;
+            }
+        });
+        spawn_local(async move {
+            if let Err(e) = http::post_empty("/api/tidy/stop").await {
+                st.flash(&e.text);
+            }
+        });
+    };
+    view! {
+        <Show
+            when=move || running.get()
+            fallback=move || {
+                let summary = s.with(|s| s.summary.clone());
+                (!summary.is_empty()).then(|| view! { <p class="job-end" role="status">{summary}</p> })
+            }
+        >
+            <section class="run-card" aria-label="Progress">
+                <p class="job-head">
+                    {move || {
+                        s.with(|s| match (s.what.as_str(), s.total) {
+                            ("", _) => "Starting\u{2026}".to_owned(),
+                            (what, 0) => format!("{what}\u{2026}"),
+                            (what, total) => {
+                                format!("{what} {} of {}\u{2026}", grouped(s.done), grouped(total))
+                            }
+                        })
+                    }}
+                </p>
+                <Show when=move || stoppable.get()>
+                    <button
+                        class="btn ghost"
+                        type="button"
+                        disabled=move || s.with(|s| s.stopping)
+                        on:click=stop
+                    >
+                        "Stop"
+                    </button>
+                </Show>
+                <progress
+                    aria-label="Progress"
+                    max=move || s.with(|s| s.total.max(1).to_string())
+                    value=move || s.with(|s| (s.total > 0).then(|| s.done.to_string()))
+                ></progress>
+                <p class="job-sub">
+                    {move || {
+                        s.with(|s| {
+                            if s.stopping {
+                                return "Stopping after this album\u{2026}".to_owned();
+                            }
+                            let counts = (s.moved + s.skipped + s.errors > 0 || s.what == "Renaming")
+                                .then(|| {
+                                    format!(
+                                        "{} moved \u{b7} {} skipped \u{b7} {} failed",
+                                        grouped(s.moved),
+                                        grouped(s.skipped),
+                                        grouped(s.errors),
+                                    )
+                                });
+                            [Some(s.current.clone()).filter(|c| !c.is_empty()), counts]
+                                .into_iter()
+                                .flatten()
+                                .collect::<Vec<_>>()
+                                .join(" \u{b7} ")
+                        })
+                    }}
+                </p>
+            </section>
+        </Show>
+        <Show when=move || !running.get() && (failed.with(|f| !f.is_empty()) || held.with(|h| !h.is_empty()))>
+            <ul class="job-errs" aria-label="Problems" tabindex="0">
+                {move || {
+                    held.get()
+                        .into_iter()
+                        .map(|b| {
+                            let folder = b.folder.clone();
+                            view! {
+                                <li class="held">
+                                    <span>{format!("{}: {}, so its artist folder was left alone", b.folder, b.reason)}</span>
+                                    <button
+                                        class="link"
+                                        type="button"
+                                        aria-label=format!("Fix tags: {folder}")
+                                        on:click=move |_| w.fix.set(Some(b.id.clone()))
+                                    >
+                                        "Fix tags"
+                                    </button>
+                                </li>
+                            }
+                        })
+                        .collect_view()
+                }}
+                {move || {
+                    failed
+                        .get()
+                        .into_iter()
+                        .map(|f| view! { <li class="err-msg path">{f}</li> })
+                        .collect_view()
+                }}
+            </ul>
+        </Show>
     }
 }
 
@@ -169,22 +265,33 @@ fn Confirm(w: Writes) -> impl IntoView {
             return;
         };
         w.ask.set(None);
+        // The progress panel is up before the server answers.
+        let job = a.url != "/api/tidy/lidarr/apply";
+        let before = w
+            .work
+            .with_untracked(|o| o.as_ref().map(|o| o.status.clone()));
+        if job {
+            set_status(
+                w,
+                WorkStatus {
+                    running: true,
+                    ..Default::default()
+                },
+            );
+        }
         spawn_local(async move {
             let r = match &a.body {
                 Some(body) => http::post(&a.url, body).await,
                 None => http::post_empty(&a.url).await,
             };
             match r {
-                Ok(_) if a.url == "/api/tidy/lidarr/apply" => bump(w.poll),
-                Ok(_) => {
-                    w.work.try_update(|o| {
-                        if let Some(o) = o {
-                            o.status.running = true;
-                        }
-                    });
-                    bump(w.poll);
+                Ok(_) => bump(w.poll),
+                Err(e) => {
+                    if let Some(before) = before.filter(|_| job) {
+                        set_status(w, before);
+                    }
+                    st.flash(&e.text);
                 }
-                Err(e) => st.flash(&e.text),
             }
         });
     };
@@ -213,43 +320,23 @@ fn Confirm(w: Writes) -> impl IntoView {
 
 #[component]
 fn Changes(w: Writes) -> impl IntoView {
+    // The runs that are unfolded: the list is drawn again whenever a job ends.
+    let open = RwSignal::new(Vec::<u64>::new());
     view! {
         {move || {
             let batches = w.work.with(|o| o.as_ref().map(|o| o.batches.clone()).unwrap_or_default());
             if batches.is_empty() {
                 return view! { <p class="muted">"No change yet."</p> }.into_any();
             }
+            let runs: Vec<Vec<BatchInfo>> = batches
+                .chunk_by(|a, b| a.run != 0 && a.run == b.run)
+                .map(<[BatchInfo]>::to_vec)
+                .collect();
+            // Rows without a chevron keep its place, so every Undo lines up.
+            let spacer = runs.iter().any(|r| r.len() > 1);
             view! {
-                <ul class="list changes">
-                    {batches
-                        .into_iter()
-                        .map(|b| {
-                            let state = if b.undone {
-                                " · undone"
-                            } else if b.unfinished {
-                                " · not finished"
-                            } else {
-                                ""
-                            };
-                            let undo = Ask {
-                                text: format!("Undo \u{201c}{}\u{201d}?", b.label),
-                                button: "Undo",
-                                url: format!("/api/tidy/batch/{}/undo", b.id),
-                                body: None,
-                            };
-                            view! {
-                                <li class="path split">
-                                    <span>
-                                        {b.label}
-                                        <small class="muted">
-                                            {format!("{} file{}{state}", b.files, if b.files == 1 { "" } else { "s" })}
-                                        </small>
-                                    </span>
-                                    {(!b.undone).then(|| w.button("btn ghost sm", "Undo".into(), undo))}
-                                </li>
-                            }
-                        })
-                        .collect_view()}
+                <ul class="ctbl hist" aria-label="Changes">
+                    {runs.into_iter().map(|r| change(w, open, r, spacer)).collect_view()}
                 </ul>
             }
                 .into_any()
@@ -257,527 +344,122 @@ fn Changes(w: Writes) -> impl IntoView {
     }
 }
 
-#[component]
-fn Tags(w: Writes, filter: RwSignal<Option<Issue>>) -> impl IntoView {
-    let st = store();
-    let data = RwSignal::new(None::<Result<Overview, String>>);
-    let shown = RwSignal::new(PAGE);
-    let sel = RwSignal::new(None::<String>);
-    let tick = RwSignal::new(0u32);
-    Effect::new(move |_| {
-        tick.get();
-        spawn_local(async move {
-            let r = http::get::<Overview>("/api/tidy")
-                .await
-                .map_err(String::from);
-            let running = matches!(&r, Ok(o) if o.job.running);
-            data.try_set(Some(r));
-            if running {
-                set_timeout(
-                    move || {
-                        tick.try_update(|t| *t = t.wrapping_add(1));
-                    },
-                    POLL,
-                );
-            }
-        });
-    });
-    let send = move |action: BulkAction| {
-        spawn_local(async move {
-            if let Err(e) = http::post("/api/tidy/lookup", &BulkLookup { action }).await {
-                st.flash(&e.text);
-            }
-            tick.try_update(|t| *t = t.wrapping_add(1));
-        });
+fn state(batches: &[BatchInfo]) -> &'static str {
+    let undone = batches.iter().filter(|b| b.undone).count();
+    if undone == batches.len() {
+        "undone"
+    } else if undone > 0 {
+        "partly undone"
+    } else if batches.iter().any(|b| b.unfinished) {
+        "not finished"
+    } else {
+        "done"
+    }
+}
+
+fn plural(n: u32, one: &str) -> String {
+    format!("{} {one}{}", grouped(n), if n == 1 { "" } else { "s" })
+}
+
+/// One row of Changes: a change, or all the batches of one rename of several albums.
+fn change(
+    w: Writes,
+    open: RwSignal<Vec<u64>>,
+    batches: Vec<BatchInfo>,
+    spacer: bool,
+) -> impl IntoView {
+    let run = batches[0].run;
+    let label = if run == 0 {
+        batches[0].label.clone()
+    } else {
+        format!(
+            "Rename of {}",
+            plural(batches.iter().map(|b| b.albums).sum(), "album")
+        )
     };
+    let files = plural(batches.iter().map(|b| b.files).sum(), "file");
+    let state = state(&batches);
+    let undo = Ask {
+        text: format!("Undo \u{201c}{label}\u{201d}?"),
+        button: "Undo",
+        url: if run == 0 {
+            format!("/api/tidy/batch/{}/undo", batches[0].id)
+        } else {
+            format!("/api/tidy/run/{run}/undo")
+        },
+        body: None,
+    };
+    let unfolds = batches.len() > 1;
+    let unfolded = move || open.with(|o| o.contains(&run));
+    let parts = StoredValue::new(batches);
     view! {
-        {move || match data.get() {
-            None => view! { <p class="muted" role="status">"Reading the tags…"</p> }.into_any(),
-            Some(Err(e)) => view! { <p class="err-msg" role="alert">{e}</p> }.into_any(),
-            Some(Ok(o)) => {
-                let f = filter.get();
-                let list: Vec<TidyAlbum> = o
-                    .albums
-                    .iter()
-                    .filter(|a| f.is_none_or(|i| a.issues.contains(&i)))
-                    .cloned()
-                    .collect();
-                let more = list.len().saturating_sub(shown.get());
-                let job = o.job.clone();
-                let confident = o.albums.iter().filter(|a| a.lookup == Lookup::Confident).count();
-                let chip = move |i: Option<Issue>, text: String| {
+        <li class:open=move || unfolds && unfolded()>
+            <div class="ctr">
+                <div class="c-main">
+                    <span>{label.clone()}</span>
+                    <small>{files}</small>
+                </div>
+                <span class="c-meta">{state}</span>
+                <div class="c-act">
+                    {(state != "undone").then(|| w.button("btn ghost", "Undo".into(), undo))}
+                </div>
+                {if unfolds {
                     view! {
                         <button
-                            class="chip"
+                            class="c-tog"
                             type="button"
-                            aria-pressed=(filter.get() == i).to_string()
+                            aria-label=format!("Details: {label}")
+                            aria-expanded=move || unfolded().to_string()
                             on:click=move |_| {
-                                shown.set(PAGE);
-                                filter.set(i);
+                                open.update(|o| match o.iter().position(|r| *r == run) {
+                                    Some(i) => {
+                                        o.remove(i);
+                                    }
+                                    None => o.push(run),
+                                })
                             }
                         >
-                            {text}
+                            <Ic n="chevron-right"/>
                         </button>
                     }
-                };
-                view! {
-                    <h2 class="big-h">
-                        {format!("{} of {} albums to fix", o.albums.len(), o.scanned)}
-                    </h2>
-                    <div class="chips" role="group" aria-label="Filter by problem">
-                        {chip(None, format!("All · {}", o.albums.len()))}
-                        {o
-                            .counts
-                            .iter()
-                            .map(|c| chip(Some(c.issue), format!("{} · {}", c.issue.words(), c.albums)))
-                            .collect_view()}
-                    </div>
-                    {o
-                        .online
-                        .then(|| {
-                            if job.running {
-                                view! {
-                                    <div class="job" role="status">
-                                        <p class="rt">{format!("Looked up {} of {}", job.done, job.total)}</p>
-                                        <p class="muted">{job.current.clone()}</p>
-                                        <button class="btn ghost" type="button" on:click=move |_| send(BulkAction::Cancel)>
-                                            "Stop"
-                                        </button>
-                                    </div>
-                                }
-                                    .into_any()
-                            } else {
-                                view! {
-                                    <button class="btn" type="button" on:click=move |_| send(BulkAction::Start)>
-                                        "Look up all on MusicBrainz"
-                                    </button>
-                                }
-                                    .into_any()
-                            }
-                        })}
-                    {(confident > 0 && !job.running)
-                        .then(|| {
-                            let ask = Ask {
-                                text: format!(
-                                    "Write the suggested tags into the files of {confident} albums? Each batch can be undone.",
-                                ),
-                                button: "Write tags",
-                                url: "/api/tidy/apply-confident".into(),
-                                body: None,
-                            };
-                            w.button("btn", format!("Fix all confident ones ({confident})"), ask)
-                        })}
-                    {(f == Some(Issue::Spelling))
-                        .then(|| {
-                            view! {
-                                <h3 class="gh">"Spellings"</h3>
-                                <ul class="list">
-                                    {o
-                                        .spellings
-                                        .iter()
-                                        .flat_map(|g| {
-                                            let others = g.names.len().saturating_sub(1);
-                                            g.names
-                                                .iter()
-                                                .map(|n| {
-                                                    let ask = Ask {
-                                                        text: format!(
-                                                            "Write \u{201c}{}\u{201d} over {others} other spelling(s)?",
-                                                            n.name,
-                                                        ),
-                                                        button: "Write tags",
-                                                        url: "/api/tidy/spelling".into(),
-                                                        body: Some(json!({ "name": n.name })),
-                                                    };
-                                                    view! {
-                                                        <li class="path split">
-                                                            <span>
-                                                                {n.name.clone()}
-                                                                <small class="muted">
-                                                                    {n.tracks} {if n.tracks == 1 { " track" } else { " tracks" }}
-                                                                </small>
-                                                            </span>
-                                                            {w.button("btn ghost sm", "Use".into(), ask)}
-                                                        </li>
-                                                    }
-                                                })
-                                                .collect::<Vec<_>>()
-                                        })
-                                        .collect_view()}
-                                </ul>
-                                <h3 class="gh">"Albums"</h3>
-                            }
-                        })}
-                    <ul class="list tidy">
-                        {list
-                            .into_iter()
-                            .take(shown.get())
-                            .map(|a| {
-                                let id = a.id.clone();
-                                let title = if a.title.is_empty() { a.folder.clone() } else { a.title.clone() };
-                                let what = a.issues.iter().map(|i| i.words()).collect::<Vec<_>>().join(" · ");
-                                view! {
-                                    <li>
-                                        <button class="row" type="button" on:click=move |_| sel.set(Some(id.clone()))>
-                                            <span class="rt">
-                                                {title}
-                                                {(!a.artist.is_empty())
-                                                    .then(|| view! { <span class="muted">" · " {a.artist.clone()}</span> })}
-                                                <small>{what}</small>
-                                            </span>
-                                            <span class="val">{lookup_words(a.lookup)}</span>
-                                        </button>
-                                    </li>
-                                }
-                            })
-                            .collect_view()}
-                    </ul>
-                    {(more > 0)
-                        .then(|| {
-                            view! {
-                                <button class="btn ghost" type="button" on:click=move |_| shown.update(|n| *n += PAGE)>
-                                    {format!("Show more ({more})")}
-                                </button>
-                            }
-                        })}
-                }
-                    .into_any()
-            }
-        }}
-        <Fix w=w sel=sel online=Signal::derive(move || matches!(data.get(), Some(Ok(o)) if o.online)) changed=tick/>
-    }
-}
-
-#[component]
-fn Fix(
-    w: Writes,
-    sel: RwSignal<Option<String>>,
-    online: Signal<bool>,
-    changed: RwSignal<u32>,
-) -> impl IntoView {
-    let st = store();
-    let open = RwSignal::new(false);
-    let fix = RwSignal::new(None::<Result<AlbumFix, String>>);
-    let tick = RwSignal::new(0u32);
-    Effect::new(move |_| {
-        tick.get();
-        let Some(id) = sel.get() else {
-            return;
-        };
-        open.set(true);
-        spawn_local(async move {
-            let url = format!("/api/tidy/album/{}", http::seg(&id));
-            let r = http::get::<AlbumFix>(&url).await.map_err(String::from);
-            if sel.try_get_untracked().flatten() != Some(id) {
-                return;
-            }
-            if matches!(&r, Ok(f) if f.album.lookup == Lookup::Searching) {
-                set_timeout(
-                    move || {
-                        tick.try_update(|t| *t = t.wrapping_add(1));
-                    },
-                    POLL,
-                );
-            }
-            fix.try_set(Some(r));
-        });
-    });
-    Effect::new(move |_| {
-        if !open.get() && sel.with_untracked(Option::is_some) {
-            sel.set(None);
-            fix.set(None);
-            changed.update(|t| *t = t.wrapping_add(1));
-        }
-    });
-    Effect::new(move |_| {
-        if w.work
-            .with(|o| o.as_ref().is_some_and(|o| o.status.running))
-        {
-            open.set(false);
-        }
-    });
-    let search = move || {
-        let Some(id) = sel.get_untracked() else {
-            return;
-        };
-        spawn_local(async move {
-            let url = format!("/api/tidy/album/{}/search", http::seg(&id));
-            if let Err(e) = http::post_empty(&url).await {
-                st.flash(&e.text);
-            }
-            tick.try_update(|t| *t = t.wrapping_add(1));
-        });
-    };
-    view! {
-        <Sheet open=open title="Suggested tags">
-            {move || match fix.get() {
-                None => view! { <p class="muted" role="status">"Loading…"</p> }.into_any(),
-                Some(Err(e)) => view! { <p class="err-msg" role="alert">{e}</p> }.into_any(),
-                Some(Ok(f)) => {
-                    let searching = f.album.lookup == Lookup::Searching;
-                    let version = f.version.clone();
-                    let apply = format!("/api/tidy/album/{}/apply", http::seg(&f.album.id));
-                    view! {
-                        <p class="path">{f.album.folder.clone()} " · " {f.album.tracks} " tracks"</p>
-                        <p class="muted">
-                            {f.album.issues.iter().map(|i| i.words()).collect::<Vec<_>>().join(" · ")}
-                        </p>
-                        {online
-                            .get()
-                            .then(|| {
-                                view! {
-                                    <button class="btn" type="button" disabled=searching on:click=move |_| search()>
-                                        {if searching { "Asking MusicBrainz…" } else { "Look up on MusicBrainz" }}
-                                    </button>
-                                }
-                            })}
-                        {f.note.clone().map(|n| view! { <p class="err-msg" role="alert">{n}</p> })}
-                        {(f.candidates.is_empty() && !searching)
-                            .then(|| view! { <p class="muted">"No suggestion yet."</p> })}
-                        {f
-                            .candidates
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, c)| {
-                                let write = (!c.changes.is_empty())
-                                    .then(|| {
-                                        let ask = Ask {
-                                            text: format!(
-                                                "Write {} tag changes from {} into the files?",
-                                                c.changes.len(),
-                                                c.source,
-                                            ),
-                                            button: "Write tags",
-                                            url: apply.clone(),
-                                            body: Some(json!({ "version": version, "candidate": i })),
-                                        };
-                                        w.button("btn", "Write these tags".into(), ask)
-                                    });
-                                view! {
-                                    <h3 class="gh">
-                                        {c.source.clone()} {c.confident.then_some(" · confident")}
-                                    </h3>
-                                    <p class="path muted">{c.label.clone()}</p>
-                                    {write}
-                                    {c
-                                        .changes
-                                        .is_empty()
-                                        .then(|| view! { <p class="muted">"Nothing to add from this one."</p> })}
-                                    <ul class="list">
-                                        {c
-                                            .changes
-                                            .into_iter()
-                                            .map(|ch| {
-                                                let old = if ch.old.is_empty() { "empty".to_owned() } else { ch.old };
-                                                let file = ch.file.rsplit('/').next().unwrap_or_default().to_owned();
-                                                view! {
-                                                    <li class="path">
-                                                        <small class="muted">{file} " · " {ch.field}</small>
-                                                        <span class="muted">{old} " → "</span>
-                                                        {ch.new}
-                                                    </li>
-                                                }
-                                            })
-                                            .collect_view()}
-                                    </ul>
-                                }
-                            })
-                            .collect_view()}
-                    }
                         .into_any()
-                }
-            }}
-        </Sheet>
-    }
-}
-
-#[component]
-fn Names(w: Writes) -> impl IntoView {
-    let plan = RwSignal::new(None::<Result<NamePlan, String>>);
-    let renames = RwSignal::new(Vec::<Rename>::new());
-    let blocked = RwSignal::new(Vec::<Blocked>::new());
-    let offset = RwSignal::new(0usize);
-    let lidarr = RwSignal::new(None::<LidarrNaming>);
-    Effect::new(move |_| {
-        let at = offset.get();
-        spawn_local(async move {
-            let r = http::get::<NamePlan>(&format!("/api/tidy/names/{at}")).await;
-            if let Ok(p) = &r {
-                renames.try_update(|v| v.extend(p.items.iter().cloned()));
-                blocked.try_update(|v| v.extend(p.blocked_items.iter().cloned()));
-            }
-            plan.try_set(Some(r.map_err(String::from)));
-        });
-    });
-    Effect::new(move |_| {
-        w.poll.get();
-        spawn_local(async move {
-            if let Ok(l) = http::get::<LidarrNaming>("/api/tidy/lidarr").await {
-                lidarr.try_set(Some(l));
-            }
-        });
-    });
-    view! {
-        {move || match plan.get() {
-            None => view! { <p class="muted" role="status">"Working out the new names…"</p> }.into_any(),
-            Some(Err(e)) => view! { <p class="err-msg" role="alert">{e}</p> }.into_any(),
-            Some(Ok(p)) => {
-                let more = renames.with(Vec::len) < p.renames as usize || p.blocked_items.len() == 200;
-                view! {
-                    <h2 class="big-h">{format!("{} files to rename", p.renames)}</h2>
-                    <p class="muted">
-                        {format!(
-                            "Into {} folders · {} other files move along · {} already right · {} left alone",
-                            p.folders,
-                            p.others,
-                            p.ok,
-                            p.blocked,
-                        )}
-                    </p>
-                    <p class="path muted">
-                        "Album Artist / Year - Album / 01 - Title (discs: 1-01 · compilations: 01 - Artist - Title)"
-                    </p>
-                    {(p.renames > 0)
-                        .then(|| {
-                            let ask = Ask {
-                                text: format!(
-                                    "Rename {} files into {} folders? Playlists, ratings and play counts follow, and each batch can be undone.",
-                                    p.renames,
-                                    p.folders,
-                                ),
-                                button: "Rename",
-                                url: "/api/tidy/rename".into(),
-                                body: Some(json!({ "album": null })),
-                            };
-                            w.button("btn", "Rename all".into(), ask)
-                        })}
-                    {(p.blocked > 0)
-                        .then(|| {
-                            view! {
-                                <p class="muted">
-                                    "Fix the tags first: files with missing tags are left alone (listed at the end)."
-                                </p>
-                            }
-                        })}
-                    <ul class="list names">
-                        {move || {
-                            let mut last = String::new();
-                            renames
-                                .get()
-                                .into_iter()
-                                .map(|r| {
-                                    let head = (r.album != last)
-                                        .then(|| {
-                                            last.clone_from(&r.album);
-                                            let folder = r.to.rsplit_once('/').map_or("", |p| p.0).to_owned();
-                                            let ask = Ask {
-                                                text: format!("Rename the files of this album into {folder}?"),
-                                                button: "Rename",
-                                                url: "/api/tidy/rename".into(),
-                                                body: Some(json!({ "album": r.album })),
-                                            };
-                                            view! {
-                                                <li class="path split">
-                                                    <strong>{folder}</strong>
-                                                    {w.button("btn ghost sm", "Rename".into(), ask)}
-                                                </li>
-                                            }
-                                        });
-                                    view! {
-                                        {head}
-                                        <li class="path">
-                                            <small class="muted">{r.from}</small>
-                                            "→ " {r.to}
-                                        </li>
-                                    }
-                                })
-                                .collect_view()
-                        }}
-                    </ul>
-                    {(p.blocked > 0)
-                        .then(|| {
-                            view! {
-                                <h3 class="gh">"Left alone until fixed"</h3>
-                                <ul class="list blocked">
-                                    {blocked
-                                        .get()
-                                        .into_iter()
-                                        .map(|b| {
-                                            view! {
-                                                <li class="path">
-                                                    {b.folder}
-                                                    <small class="muted">{format!("{} files · {}", b.files, b.reason)}</small>
-                                                </li>
-                                            }
-                                        })
-                                        .collect_view()}
-                                </ul>
-                            }
-                        })}
-                    {more
-                        .then(|| {
-                            view! {
-                                <button class="btn ghost" type="button" on:click=move |_| offset.update(|n| *n += 200)>
-                                    "Show more"
-                                </button>
-                            }
-                        })}
-                }
-                    .into_any()
-            }
-        }}
-        {move || {
-            lidarr
-                .get()
-                .filter(|l| l.set_up)
-                .map(|l| {
-                    let apply = (l.error.is_none() && !l.matches)
-                        .then(|| {
-                            let ask = Ask {
-                                text: "Change Lidarr's naming to the values shown? Its other settings stay as they are."
-                                    .into(),
-                                button: "Apply to Lidarr",
-                                url: "/api/tidy/lidarr/apply".into(),
+                } else {
+                    spacer.then(|| view! { <span class="c-tog" aria-hidden="true"></span> }).into_any()
+                }}
+            </div>
+            <Show when=move || unfolds && unfolded()>
+                <ul class="c-more" aria-label="Albums">
+                    {parts
+                        .get_value()
+                        .into_iter()
+                        .map(|b| {
+                            let undo = Ask {
+                                text: format!("Undo \u{201c}{}\u{201d}?", b.label),
+                                button: "Undo",
+                                url: format!("/api/tidy/batch/{}/undo", b.id),
                                 body: None,
                             };
                             view! {
-                                <button class="btn" type="button" on:click=move |_| w.ask.set(Some(ask.clone()))>
-                                    "Apply to Lidarr"
-                                </button>
+                                <li class="ctr">
+                                    <div class="c-main">
+                                        <span>{b.label.clone()}</span>
+                                        <small>{plural(b.files, "file")}</small>
+                                    </div>
+                                    <span class="c-meta">{state_of(&b)}</span>
+                                    <div class="c-act">
+                                        {(!b.undone).then(|| w.button("btn ghost", "Undo".into(), undo))}
+                                    </div>
+                                    <span class="c-tog" aria-hidden="true"></span>
+                                </li>
                             }
-                        });
-                    view! {
-                        <h3 class="gh">"Lidarr's naming"</h3>
-                        {l.error.map(|e| view! { <p class="err-msg" role="alert">{e}</p> })}
-                        {l.matches.then(|| view! { <p class="muted">"Lidarr names files the same way."</p> })}
-                        <ul class="list lidarr">
-                            {l
-                                .settings
-                                .into_iter()
-                                .map(|s| {
-                                    let same = s.current == s.wanted;
-                                    view! {
-                                        <li class="path">
-                                            <small class="muted">{s.name}</small>
-                                            {s.current}
-                                            {(!same).then(|| view! { <span class="to">"→ " {s.wanted}</span> })}
-                                        </li>
-                                    }
-                                })
-                                .collect_view()}
-                        </ul>
-                        {(!l.write_tags.is_empty())
-                            .then(|| {
-                                view! {
-                                    <p class="muted">
-                                        "Lidarr's \u{201c}write audio tags\u{201d} is " {l.write_tags}
-                                        " and stays that way."
-                                    </p>
-                                }
-                            })}
-                        {apply}
-                    }
-                })
-        }}
+                        })
+                        .collect_view()}
+                </ul>
+            </Show>
+        </li>
     }
+}
+
+fn state_of(b: &BatchInfo) -> &'static str {
+    state(std::slice::from_ref(b))
 }
