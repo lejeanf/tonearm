@@ -13,7 +13,7 @@
   "libraryReadyMs": 600,
   "libraryReadyMsNote": "Repeat visit, CI profile: from navigation start until the browser copy of the scale library (3,000 albums) is parsed and in memory (mark ta:library). 360 ms measured at M2.",
   "maxCls": 0.01,
-  "wasmBrotliBytes": 299200,
-  "wasmBrotliBytesNote": "The first-load module only; the screens of crates/tonearm-ui/src/lazy.rs are on-demand chunks and are not counted. The limit is 290.4 KB + 3%, set at the M3 split, down from 663.5 KB as one bundle; 0.1.7 measured 296.1 KB at release. A screen that most visits do not open belongs in a chunk before this number is raised. The M0 target (wasmBrotliBytesTarget) is not reachable by splitting screens: Leptos, the decoding of every server message, Music, Radios and the player are all needed first.",
+  "wasmBrotliBytes": 297700,
+  "wasmBrotliBytesNote": "What each tab, and the player, downloads before its first frame: the first module, the code the chunks share and its own chunk (crates/tonearm-ui/src/lazy.rs). The limit is the heaviest, Music, at 289.0 KB + 3% (0.1.8). A screen that most visits do not open belongs in a chunk before this number is raised. The M0 target (wasmBrotliBytesTarget) is not reachable by splitting screens: Leptos, the decoding of every server message and the player state are all needed first.",
   "wasmBrotliBytesTarget": 121532
 }
