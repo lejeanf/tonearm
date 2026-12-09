@@ -1,5 +1,6 @@
 //! Music tab: search, the segments, and the artist and album pages.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use leptos::prelude::*;
@@ -421,6 +422,71 @@ fn row_el(id: u32) -> Option<web_sys::Element> {
     document().get_element_by_id(&format!("ar-{id}"))
 }
 
+/// Where a jumped-to row's top goes: just under the sticky search and tabs.
+fn under_header() -> f64 {
+    document()
+        .query_selector(".msticky")
+        .ok()
+        .flatten()
+        .map_or(0.0, |e| e.get_bounding_client_rect().bottom())
+        + 8.0
+}
+
+/// Scrolls an artist's row under the header, then corrects for a few frames while the
+/// chunks it passed are drawn at their real height.
+fn land(id: u32, target: StoredValue<Option<usize>>, tries: u8) {
+    if target.try_get_value().flatten().is_some() {
+        return;
+    }
+    let (Some(row), Some(shell)) = (row_el(id), shell()) else {
+        return;
+    };
+    let off = row.get_bounding_client_rect().top() - under_header();
+    if off.abs() >= 1.0 {
+        shell.set_scroll_top(shell.scroll_top() + off.round() as i32);
+    }
+    if tries > 0 {
+        request_animation_frame(move || land(id, target, tries - 1));
+    }
+}
+
+/// Fits the rail between where it sits and the player bar, and tells the list how tall its
+/// chunks really are, so a jump does not land on estimated heights.
+fn fit_rail(rail: &HtmlElement) {
+    let (Some(al), Some(shell)) = (rail.parent_element(), shell()) else {
+        return;
+    };
+    let top = al.get_bounding_client_rect().top() - shell.get_bounding_client_rect().top()
+        + f64::from(shell.scroll_top());
+    let bottom = document()
+        .query_selector(".np")
+        .ok()
+        .flatten()
+        .map(|n| n.get_bounding_client_rect().top())
+        .filter(|&b| b > 0.0)
+        .or_else(|| window().inner_height().ok().and_then(|h| h.as_f64()))
+        .unwrap_or(600.0)
+        - 12.0;
+    let height = (bottom - top).clamp(140.0, 460.0);
+    let style = rail.style();
+    let _ = style.set_property("top", &format!("{top}px"));
+    let _ = style.set_property("height", &format!("{height}px"));
+    let classes = rail.class_list();
+    let _ = classes.toggle_with_force("short", height < RAIL.len() as f64 * 13.0);
+    if let Some(first) = al.query_selector(".list").ok().flatten() {
+        let h = first.get_bounding_client_rect().height();
+        let full = first.child_element_count() as usize == FIRST_ROWS;
+        if full
+            && h > 0.0
+            && let Some(grow) = first
+                .parent_element()
+                .and_then(|g| g.dyn_into::<HtmlElement>().ok())
+        {
+            let _ = grow.style().set_property("--chunk", &format!("{h}px"));
+        }
+    }
+}
+
 #[component]
 fn Artists() -> impl IntoView {
     let conn = expect_context::<Conn>();
@@ -600,6 +666,26 @@ fn Artists() -> impl IntoView {
         }
     });
 
+    Effect::new(move |_| {
+        if let Some(el) = rail.get() {
+            let el: HtmlElement = el.into();
+            request_animation_frame(move || fit_rail(&el));
+        }
+    });
+    let resized = Closure::<dyn FnMut()>::new(move || {
+        if let Some(el) = rail.get_untracked() {
+            fit_rail(&el.into());
+        }
+    });
+    let _ = window().add_event_listener_with_callback("resize", resized.as_ref().unchecked_ref());
+    let resized = StoredValue::new_local(Some(resized));
+    on_cleanup(move || {
+        if let Some(f) = resized.try_update_value(Option::take).flatten() {
+            let _ =
+                window().remove_event_listener_with_callback("resize", f.as_ref().unchecked_ref());
+        }
+    });
+
     let light = move |idx: Option<usize>| {
         let before = at.get_value();
         if before == idx {
@@ -619,6 +705,7 @@ fn Artists() -> impl IntoView {
     };
     fn scroll_to(
         target: StoredValue<Option<usize>>,
+        catalog: RwSignal<Option<Arc<Catalog>>>,
         chunks: RwSignal<usize>,
         all: usize,
         tries: u8,
@@ -627,18 +714,18 @@ fn Artists() -> impl IntoView {
             let Some(idx) = target.try_update_value(Option::take).flatten() else {
                 return;
             };
-            let id = library::lib().catalog.with_untracked(|c| {
+            let id = catalog.with_untracked(|c| {
                 c.as_ref()
                     .and_then(|c| c.row_from(idx).map(|r| c.idx.artists[r].id))
             });
-            match id.and_then(row_el) {
-                Some(row) => row.scroll_into_view(),
+            match id.filter(|&id| row_el(id).is_some()) {
+                Some(id) => land(id, target, 4),
                 None if tries > 0 => {
                     if chunks.get_untracked() < all {
                         chunks.set(all);
                     }
                     target.set_value(Some(idx));
-                    scroll_to(target, chunks, all, tries - 1);
+                    scroll_to(target, catalog, chunks, all, tries - 1);
                 }
                 None => {}
             }
@@ -680,7 +767,7 @@ fn Artists() -> impl IntoView {
         let scheduled = target.get_value().is_some();
         target.set_value(Some(idx));
         if !scheduled {
-            scroll_to(target, chunks, total(), 3);
+            scroll_to(target, lib.catalog, chunks, total(), 3);
         }
     };
     let release = move || {
