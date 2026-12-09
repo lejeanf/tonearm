@@ -397,13 +397,15 @@ fn artist_slot(
     win: RwSignal<(usize, usize)>,
     pitch: RwSignal<f64>,
 ) -> impl IntoView {
-    let data = Memo::new(move |_| {
+    let at = Memo::new(move |_| {
         let (start, end) = win.get();
         let row = start + (k + SLOTS - start % SLOTS) % SLOTS;
-        (row < end)
-            .then(|| c.idx.artists.get(row))
-            .flatten()
-            .map(|a| SlotRow {
+        (row < end).then_some(row)
+    });
+    let data = Memo::new(move |_| {
+        at.get()
+            .and_then(|row| c.idx.artists.get(row).map(|a| (row, a)))
+            .map(|(row, a)| SlotRow {
                 row,
                 id: a.id,
                 name: a.name.clone(),
@@ -497,6 +499,7 @@ fn Artists() -> impl IntoView {
     let range = RwSignal::new(None::<(usize, usize)>);
     let rail = NodeRef::<leptos::html::Div>::new();
     let list = NodeRef::<leptos::html::Div>::new();
+    let offset = StoredValue::new(None::<f64>);
     let queued = StoredValue::new(false);
     let last = StoredValue::new((0.0_f64, 0.0_f64));
     let at = StoredValue::new(None::<usize>);
@@ -511,19 +514,29 @@ fn Artists() -> impl IntoView {
             return;
         };
         let n = c.idx.artists.len();
-        if let Some(row) = el
-            .query_selector("li")
-            .ok()
-            .flatten()
-            .and_then(|li| li.dyn_into::<HtmlElement>().ok())
-        {
-            let h = f64::from(row.offset_height());
-            if h > 0.0 && (h - pitch.get_untracked()).abs() > 0.5 {
-                pitch.set(h);
+        let list_top = match offset.get_value() {
+            Some(o) => o,
+            None => {
+                if let Some(row) = el
+                    .query_selector("li")
+                    .ok()
+                    .flatten()
+                    .and_then(|li| li.dyn_into::<HtmlElement>().ok())
+                {
+                    let h = f64::from(row.offset_height());
+                    if h > 0.0 && (h - pitch.get_untracked()).abs() > 0.5 {
+                        pitch.set(h);
+                    }
+                }
+                let o = el.get_bounding_client_rect().top()
+                    - shell.get_bounding_client_rect().top()
+                    + f64::from(shell.scroll_top());
+                offset.set_value(Some(o));
+                o
             }
-        }
+        };
         let p = pitch.get_untracked();
-        let y = shell.get_bounding_client_rect().top() - el.get_bounding_client_rect().top();
+        let y = f64::from(shell.scroll_top()) - list_top;
         let now = window().performance().map_or(0.0, |t| t.now());
         let (ly, lt) = last.get_value();
         last.set_value((y, now));
@@ -690,6 +703,14 @@ fn Artists() -> impl IntoView {
         conn.library
             .with(|l| l.as_ref().map_or(0, |l| l.covers.missing))
     };
+    Effect::new(move |_| {
+        missing();
+        offset.set_value(None);
+    });
+    let resized = window_event_listener(leptos::ev::resize, move |_| {
+        offset.set_value(None);
+    });
+    on_cleanup(move || resized.remove());
     view! {
         <a class="chip" href=Route::Tidy.href()>
             <Ic n="list"/>
