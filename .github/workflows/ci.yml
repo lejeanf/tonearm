@@ -181,6 +181,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tonearm-musl
+          path: target/x86_64-unknown-linux-musl/release/tonearm
           if-no-files-found: error
           # main's build is the budgets' point of comparison for later PRs.
           retention-days: ${{ github.ref == 'refs/heads/main' && 30 || 7 }}
