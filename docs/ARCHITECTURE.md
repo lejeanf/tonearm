@@ -1664,7 +1664,7 @@ agree to within a few milliseconds:
   warm-up and then `tapRuns` (11) samples on each, alternating, so both see the same runner. It
   fails when this build's trimmed mean (without the fastest and slowest quarter, because a tap
   lands one frame earlier or later, so samples often fall into two groups) is more than
-  `regressionMax` (1.2) times main's. The log shows both means, the ratio, every sample, and
+  `regressionMax` (1.15) times main's. The log shows both means, the ratio, every sample, and
   whether this build is over its absolute budget on this runner.
 - **Without main's build** (none in the last 20 runs of main, or a local run without
   `TONEARM_BASE_BIN`), the means are held to budget x 1.2. "Skeleton painted" is First Contentful Paint (or the `ta:skeleton` mark). The app also sets `ta:swap-start`, `ta:mounted`, the `ta:swap` measure, `ta:interactive` and `ta:library`. axe-core checks run in the same file.
