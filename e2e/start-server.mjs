@@ -20,6 +20,8 @@
 //   startServer({ audio: { "Artist/Album/01.flac": buffer } })  files with these bytes under the
 //                 music root (waveform.spec.ts).
 //   startServer({ playlists: { name: [uri, ...] } })  stored playlists the fake MPD starts with.
+//   startServer({ bin })  another server binary than TONEARM_BIN (the budgets compare with
+//                 main's build this way).
 //   startServer({ files })  also writes `files` ({ name: text }) into the state directory
 //                 before the start (updates.spec.ts points TONEARM_UPDATE_API_URL at a fake
 //                 GitHub and fakes the installer helper's status file). By default the update
@@ -79,8 +81,7 @@ function wslTempDir(distro, prefix) {
   return dir;
 }
 
-export async function startServer({ music = [], audio = {}, env = {}, library, files = {}, playlists = {} } = {}) {
-  const bin = process.env.TONEARM_BIN;
+export async function startServer({ music = [], audio = {}, env = {}, library, files = {}, playlists = {}, bin = process.env.TONEARM_BIN } = {}) {
   if (!bin) {
     const dist = path.resolve(here, process.env.TONEARM_DIST ?? "../crates/tonearm-ui/dist");
     const { server, port } = await startStatic(dist);

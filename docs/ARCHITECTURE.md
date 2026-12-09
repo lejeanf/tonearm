@@ -1683,7 +1683,30 @@ The volume curve of cuemix-web's Monitor and Phones knobs, ported from its `fron
 
 Run with Node 22: `TONEARM_BIN=/path/to/tonearm npm --prefix e2e ci`, `npx --prefix e2e playwright install --with-deps chromium`, then `TONEARM_BIN=/path/to/tonearm npm --prefix e2e run budgets`. `TONEARM_WSL` runs a Linux binary from a Windows host. Without `TONEARM_BIN` the built interface is served statically and tests that need `/ws` are skipped.
 
-Profile and budgets live in `e2e/budgets.json`: 4x CPU slowdown, 20 Mbit/s, 20 ms latency; timings are the median of 5 runs against budget x 1.2. "Skeleton painted" is First Contentful Paint (or the `ta:skeleton` mark). The app also sets `ta:swap-start`, `ta:mounted`, the `ta:swap` measure, `ta:interactive` and `ta:library`. axe-core checks run in the same file.
+Profile and budgets live in `e2e/budgets.json`: 4x CPU slowdown, 20 Mbit/s, 20 ms latency; timings are the median of 5 runs against budget x 1.2.
+
+The interaction budgets (tap to view, tap to Artists, search, library in memory) compare with
+main instead of a fixed number, because a shared CI runner's speed varies from run to run by
+more than the budgets' margin (the same tap measured 36 to 78 ms), while the samples of one run
+agree to within a few milliseconds:
+- **In the page.** A tap is a real click; its time runs from the moment the page handles the
+  click to the first frame that shows the new view, so the runner's delays in sending the click
+  do not count.
+- **Against main, in the same job.** CI downloads the server that main's latest successful run
+  built (kept 30 days; `TONEARM_BASE_BIN`) and starts it next to this build. Each test takes one
+  warm-up and then `tapRuns` (11) samples on each, alternating, so both see the same runner. It
+  fails when this build's trimmed mean (without the fastest and slowest quarter, because a tap
+  lands one frame earlier or later, so samples often fall into two groups) is more than
+  `regressionMax` (1.15) times main's. The log shows both means, the ratio, every sample, and
+  the budget and the hard cap.
+- **Without main's build** (none in the last 20 runs of main, or a local run without
+  `TONEARM_BASE_BIN`), the means are held to budget x 1.2.
+- **Targets and a hard cap.** With main's build, a mean over its budget (50 ms for a tap or a
+  search, 600 ms for the library in memory) is a warning on the run's summary, and a mean over
+  `hardCap` (2) times the budget fails even when main is as slow, so 15% steps cannot add up
+  unnoticed.
+
+"Skeleton painted" is First Contentful Paint (or the `ta:skeleton` mark). The app also sets `ta:swap-start`, `ta:mounted`, the `ta:swap` measure, `ta:interactive` and `ta:library`. axe-core checks run in the same file.
 
 ## Licences
 
