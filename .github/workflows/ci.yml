@@ -252,7 +252,7 @@ jobs:
           TONEARM_BIN: ${{ github.workspace }}/bin/tonearm
           TONEARM_FAKE_MPD: ${{ github.workspace }}/bin/fake_mpd
         run: npm --prefix e2e run tidy
-      - name: Tag editor (album page: edit, check, write, undo; titles that repeat number and artist)
+      - name: Tag editor (album page edit, check, write, undo; titles that repeat number and artist)
         env:
           TONEARM_BIN: ${{ github.workspace }}/bin/tonearm
           TONEARM_FAKE_MPD: ${{ github.workspace }}/bin/fake_mpd
