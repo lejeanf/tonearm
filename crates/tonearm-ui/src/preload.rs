@@ -1,6 +1,6 @@
 //! Pictures fetched and decoded before they are shown: the rows ahead of a scroll or of the
 //! alphabet rail, and the album covers of the artist under the pointer. See
-//! docs/ARCHITECTURE.md, "Library scrolling".
+//! docs/ARCHITECTURE.md, "The Artists list".
 
 use std::cell::RefCell;
 use std::collections::{HashSet, VecDeque};
