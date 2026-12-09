@@ -278,7 +278,6 @@ impl Lidarr {
                 cover: a.cover_url().is_some(),
             });
         }
-        // Liked artists first, newest first within each.
         releases.sort_by(|a, b| {
             (taste.likes_of(&a.artist) == 0)
                 .cmp(&(taste.likes_of(&b.artist) == 0))

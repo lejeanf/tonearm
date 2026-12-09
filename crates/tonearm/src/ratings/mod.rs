@@ -7,7 +7,6 @@ mod taste;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use tokio::sync::watch;
 use tonearm_proto::Rating;
@@ -36,12 +35,6 @@ pub struct Ratings {
     inner: Mutex<Inner>,
     view: watch::Sender<String>,
     chosen: Mutex<Option<skip::Chosen>>,
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 impl Ratings {
@@ -151,7 +144,7 @@ impl Ratings {
         let mut inner = self.current();
         let index = inner.index.clone();
         let mut data = inner.data.clone();
-        let at_ms = now_ms();
+        let at_ms = crate::lidarr::now_ms();
         match item {
             LibItem::Track { uri } => {
                 let (al, t) = index

@@ -6,7 +6,6 @@ mod plan;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use tonearm_proto::duplicates::fmt_bytes;
@@ -67,12 +66,6 @@ pub struct Trash {
     writing: tokio::sync::Mutex<()>,
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
-
 fn in_trash(id: u64, rel: &str) -> String {
     format!("{TRASH_DIR}/{id}/{rel}")
 }
@@ -124,12 +117,7 @@ impl Trash {
         let path = cfg.state_dir.as_ref().map(|d| d.join(FILE_NAME));
         let store = path
             .as_deref()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|text| {
-                serde_json::from_str(&text)
-                    .inspect_err(|e| tracing::warn!(error = %e, "trash.json is damaged"))
-                    .ok()
-            })
+            .map(crate::secrets::load_json)
             .unwrap_or_default();
         Arc::new(Self {
             cfg,
@@ -281,7 +269,6 @@ impl Trash {
             None
         };
         let before = self.cfg.ratings.album(album);
-        // Rated while the album is still in the library.
         if let Err(e) = self
             .cfg
             .ratings
@@ -331,7 +318,7 @@ impl Trash {
         store.next += 1;
         let entry = Entry {
             id: store.next,
-            since_ms: now_ms(),
+            since_ms: crate::lidarr::now_ms(),
             title: title.to_owned(),
             artist: artist.to_owned(),
             files: plan.files,
@@ -372,7 +359,6 @@ impl Trash {
             .find(|e| e.id == id)
             .cloned()
             .ok_or("That album is not in the trash any more")?;
-        // A unit that never left (an interrupted removal) has nothing to bring back.
         let units: Vec<String> = entry
             .units
             .iter()
@@ -470,4 +456,23 @@ fn remove_empty(dir: &Path) {
         }
     }
     let _ = std::fs::remove_dir(dir);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn move_all_puts_back_what_it_moved_when_a_later_unit_fails() {
+        let root = std::env::temp_dir().join(format!("tonearm-move-all-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("d")).unwrap();
+        std::fs::write(root.join("d/a.flac"), b"a").unwrap();
+        let units = ["d/a.flac".to_owned(), "d/missing.flac".to_owned()];
+        let moved = move_all(&root, &units, |u| u.to_owned(), |u| format!("t/{u}"));
+        assert!(moved.is_err());
+        assert!(root.join("d/a.flac").exists(), "the first file is back");
+        assert!(!root.join("t/d/a.flac").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

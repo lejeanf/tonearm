@@ -4,9 +4,9 @@
 use std::time::Duration;
 
 use leptos::prelude::*;
-use tonearm_proto::library::{THUMB_LARGE, THUMB_SMALL};
+use tonearm_proto::library::{LibItem, THUMB_LARGE, THUMB_SMALL};
 use tonearm_proto::playlist::AddSource;
-use tonearm_proto::{Command, Track};
+use tonearm_proto::{Command, Rating, Track};
 use wasm_bindgen::JsCast;
 use web_sys::{Element, MouseEvent, PointerEvent};
 
@@ -21,8 +21,6 @@ use crate::station;
 use crate::ui::{AddTarget, CoverArt, Ic, store};
 use crate::views::seek::SeekBar;
 use crate::ws::Conn;
-use tonearm_proto::Rating;
-use tonearm_proto::library::LibItem;
 
 const MAX_ROWS: usize = 300;
 

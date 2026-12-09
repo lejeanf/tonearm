@@ -12,6 +12,10 @@ use tonearm_proto::library::{
 /// Bumped when the snapshot's shape or the grouping rules change: an older snapshot is
 /// rebuilt instead of loaded.
 pub const FORMAT: u32 = 5;
+
+/// Top-level folders of the music folder that start with this are Tonearm's own and are not
+/// part of the library.
+pub const OWN_PREFIX: &str = ".tonearm-";
 /// The album artist of a compilation without an `AlbumArtist` tag.
 pub const VARIOUS: &str = "Various Artists";
 pub const UNKNOWN_ARTIST: &str = "Unknown artist";
@@ -255,8 +259,7 @@ impl Index {
         let mut groups: Vec<Vec<DbSong>> = Vec::new();
         let mut by_key: HashMap<String, usize> = HashMap::new();
         for s in songs {
-            // Tonearm's own folders (set aside, trash) are not part of the library.
-            if s.uri.contains("://") || s.uri.starts_with(".tonearm-") {
+            if s.uri.contains("://") || s.uri.starts_with(OWN_PREFIX) {
                 continue;
             }
             let dir = song_dir(&s.uri);
@@ -707,6 +710,13 @@ fn file_stem(uri: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn own_folders_share_the_prefix_the_index_skips() {
+        for dir in [crate::duplicates::ASIDE_DIR, crate::trash::TRASH_DIR] {
+            assert!(dir.starts_with(OWN_PREFIX), "{dir}");
+        }
+    }
+
     use super::*;
 
     fn song(uri: &str, artist: &str, album: &str, track: u16) -> DbSong {

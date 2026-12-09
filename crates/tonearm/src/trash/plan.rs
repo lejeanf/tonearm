@@ -73,7 +73,6 @@ fn whole_folder(root: &Path, index: &Index, album: &Album, own: &BTreeSet<String
     }
     let mut all = Vec::new();
     walk(root, dir, 6, &mut all).ok()?;
-    // A CUE sheet's audio file is not a track of its own.
     let cue = own.iter().any(|f| f.to_ascii_lowercase().ends_with(".cue"));
     if !cue
         && all

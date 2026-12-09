@@ -40,7 +40,6 @@ fn unwanted<'a>(
 pub fn spawn(ratings: Arc<Ratings>, player: Handle) {
     tokio::spawn(async move {
         let mut rated = ratings.subscribe();
-        // The entry a skip was already sent for.
         let mut sent = None;
         loop {
             let Some((snap, mut rx)) = player.subscribe().await else {

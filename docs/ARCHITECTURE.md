@@ -711,11 +711,14 @@ and the comparison working.
 ## Ratings
 
 `ratings/` keeps likes and dislikes of tracks and albums in `<state>/ratings.json` (private,
-replaced atomically). A file that cannot be read is renamed to `ratings.json.damaged`.
+replaced atomically). A file that cannot be read is renamed to `ratings.json.damaged` (the same
+rule as `trash.json`, one loader, `secrets::load_json`).
 
 - **Protocol:** the command `Rate { item, rating }` (a `rating` of `null` clears it) and the
   message `Ratings`, sent after `Welcome` when there are any and on every change: one string
-  with a line per rating, which the interface's first load decodes at almost no cost.
+  with a line per rating, which the interface's first load decodes at almost no cost. A new
+  connection starts with none; the list screens read `/api/ratings/list` again after every
+  change, so an unrated row leaves.
   `GET /api/ratings/list` names what is rated and in the library;
   `GET /api/ratings/export` downloads the whole file.
 - **Identity:** a track is saved with its path, MusicBrainz recording id and tags; an album
@@ -728,7 +731,9 @@ replaced atomically). A file that cannot be read is renamed to `ratings.json.dam
 - **Shuffle** (`taste.rs`): used by `LibraryPlay` with shuffle and by shuffled playlists,
   automations included. Disliked tracks are left out, unless nothing else would be left. The
   rest is drawn without replacement with these weights: liked track 3, unrated track by a
-  liked artist 1.5, of a liked genre 1.2, any other 1. An artist or genre is liked when one
+  liked artist 1.5, of a liked genre 1.2, any other 1 (weighted sampling without replacement,
+  Efraimidis and Spirakis: each track gets the key `ln(u) / weight` for a random `u`, and the
+  list is sorted by it, highest first). An artist or genre is liked when one
   of its tracks or albums is. With no ratings the shuffle is a plain one. Playing in order is
   never changed.
 - **Random mode** (`skip.rs`): MPD picks the next track itself, so the server skips a
@@ -745,7 +750,8 @@ replaced atomically). A file that cannot be read is renamed to `ratings.json.dam
 **Remove album from disk** moves an album to `<music root>/.tonearm-trash/<id>/`, keeping the
 path it had, so the move is a rename on the same filesystem. The folder holds a `.mpdignore`
 of `*`. The list is `<state>/trash.json`. Nothing is deleted until the trash is emptied, and
-it is never emptied by itself.
+it is never emptied by itself. Every top-level folder that starts with `.tonearm-` (this one
+and the Duplicates one) is left out of the library (`library::model::OWN_PREFIX`).
 
 - **What moves** (`trash/plan.rs`): the album's folder, with its covers and booklets, when no
   other music is in it; else only the album's own files. A CUE sheet that shares its folder is
@@ -757,7 +763,9 @@ it is never emptied by itself.
   refused when something is at the old path again.
 - **HTTP:** `GET /api/trash`, `GET /api/trash/preview/{album}` (files and bytes),
   `POST /api/trash/remove|restore|empty`, gated like the cover routes. Removing, restoring and
-  emptying are written to the Activity log.
+  emptying are written to the Activity log. A removal runs detached from the request, so a
+  closed page cannot leave a half-done move. `trash.json` that cannot be read is kept as
+  `trash.json.damaged`.
 
 ## Station directory
 
