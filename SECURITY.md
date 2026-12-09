@@ -54,7 +54,8 @@ internet, and it has no user accounts. What it defends against:
   `tonearm-mixer.socket` (only the `tonearm` group may connect): a dynamic user in the `audio`
   group that may open only the ALSA character devices, with no network, no capabilities and a
   read-only system. It reads one request a line (`get`, `set`, `switch`, and `probe`, which the root helper
-  uses to learn a card's control, so that no other unit opens a card) and checks every word:
+  uses to learn a card's control, so that no other unit opens a card, and which checks the name
+  it is given before writing it into `mpd.conf`) and checks every word:
   a card number or id of a card that exists, a level from 0 to 100; everything else is refused.
   The server's own sandbox is unchanged, and the request needs a paired device when the admin
   token is on.

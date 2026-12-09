@@ -104,14 +104,16 @@ impl Socket {
 
 impl Socket {
     /// The control that is turned on a card, for the root helper, which asks instead of
-    /// opening the card.
+    /// opening the card. The name is written into `mpd.conf`, so it is checked here, not
+    /// trusted: 1 to 64 characters, none of them a quote, a backslash or a control character.
     pub fn probe(&self, card: &str) -> Result<String, String> {
         let answer = self.ask(&format!("probe {card}"))?;
-        let mut words = answer.splitn(3, ' ').skip(2);
-        words
-            .next()
-            .map(str::to_owned)
-            .ok_or_else(|| "The mixer service answered something else".to_owned())
+        let name = answer.splitn(3, ' ').nth(2).unwrap_or_default();
+        let plain = |c: char| c != '"' && c != '\\' && !c.is_control();
+        if name.is_empty() || name.chars().count() > 64 || !name.chars().all(plain) {
+            return Err("The mixer service answered something else".to_owned());
+        }
+        Ok(name.to_owned())
     }
 }
 
@@ -419,6 +421,45 @@ mod tests {
         let mut out = Vec::new();
         serve(long.as_bytes(), &mut out, &mut s);
         assert_eq!(String::from_utf8(out).unwrap(), "err request too long\n");
+    }
+
+    fn probe_answered(answer: &str) -> Result<String, String> {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("tonearm-probe-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("mixer.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let answer = answer.to_owned();
+        let server = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(conn.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            writeln!(conn, "{answer}").unwrap();
+        });
+        let probed = Socket::new(path).probe("1");
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        probed
+    }
+
+    #[test]
+    fn the_helper_takes_a_control_name_only_if_it_is_safe_for_mpd_conf() {
+        assert_eq!(
+            probe_answered("ok none Master Playback"),
+            Ok("Master Playback".to_owned())
+        );
+        for bad in [
+            "ok none A\" B",
+            "ok none A\\ B",
+            "ok none",
+            "ok switch ",
+            "ok none x".repeat(10).as_str(),
+        ] {
+            assert!(probe_answered(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
