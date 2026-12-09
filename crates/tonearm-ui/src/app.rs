@@ -16,12 +16,8 @@ use crate::now_playing::{NowPlaying, STORAGE_KEY};
 use crate::route::{Route, Section, Tab};
 use crate::station;
 use crate::ui::{Ic, Logo, Store, go};
-use crate::views::music::{AlbumPage, ArtistPage, Home};
-use crate::views::player::{Player, Queue};
-use crate::views::playlists::{AddToPlaylist, PlaylistPage};
-use crate::views::radios::Radios;
-use crate::views::seek::{Peaks, SeekBar, use_waveform};
-use crate::views::settings::Settings;
+use crate::views::playlists::AddToPlaylist;
+use crate::views::seek::{Peaks, Scrub, SeekBar, use_waveform};
 use crate::ws::{Conn, Status};
 
 // Runtime strings: `view!` templates literal-only elements, which breaks SVG `<use_>`.
@@ -42,11 +38,20 @@ fn storage() -> Option<Storage> {
     web_sys::window()?.local_storage().ok()?
 }
 
-fn current_route() -> Route {
+pub fn current_route() -> Route {
     let hash = web_sys::window()
         .and_then(|w| w.location().hash().ok())
         .unwrap_or_default();
     Route::from_hash(&hash)
+}
+
+/// The page under the player: the player itself opens over the music page.
+fn page_of(route: Route) -> Route {
+    if route == Route::Player {
+        Route::Artists
+    } else {
+        route
+    }
 }
 
 thread_local! {
@@ -207,6 +212,7 @@ pub fn App() -> impl IntoView {
             .with(|p| p.current.as_ref().and_then(|t| t.duration_ms))
     });
     let np_drag = RwSignal::new(None::<u32>);
+    let scrub = Scrub::new(np_dur.into(), np_drag, conn);
     let album_cover = Memo::new(move |_| {
         live.player.with(|p| {
             p.current
@@ -224,11 +230,7 @@ pub fn App() -> impl IntoView {
     let route = RwSignal::new(current_route());
     // Handle dropped on purpose: the listener lives as long as the page.
     let start = route.get_untracked();
-    let base = RwSignal::new(if start == Route::Player {
-        Route::Artists
-    } else {
-        start
-    });
+    let base = RwSignal::new(page_of(start));
     let _ = window_event_listener(leptos::ev::hashchange, move |_| {
         note_navigation();
         let r = current_route();
@@ -353,21 +355,21 @@ pub fn App() -> impl IntoView {
             </header>
             <main id="main" class="content" class:setpg=move || matches!(base.get(), Route::Settings | Route::Section(_) | Route::Device(_) | Route::Automation(_)) inert=move || route.get() == Route::Player>
                 {move || match key.get() {
-                    Route::Radios | Route::RadiosDiscover => view! { <Radios route=base/> }.into_any(),
-                    Route::Artists | Route::Playlists | Route::Requests => view! { <Home route=base/> }.into_any(),
-                    Route::Artist(id) => view! { <ArtistPage id=id/> }.into_any(),
-                    Route::Album(id) => view! { <AlbumPage id=id/> }.into_any(),
-                    Route::Playlist(id) => view! { <PlaylistPage id=id/> }.into_any(),
+                    Route::Radios | Route::RadiosDiscover => on_demand(Screen::RadiosTab(base)),
+                    Route::Artists | Route::Playlists | Route::Requests => on_demand(Screen::MusicTab(base)),
+                    Route::Artist(id) => on_demand(Screen::Artist(id)),
+                    Route::Album(id) => on_demand(Screen::Album(id)),
+                    Route::Playlist(id) => on_demand(Screen::Playlist(id)),
                     Route::Covers => on_demand(Screen::Covers),
                     Route::Tidy => on_demand(Screen::Tidy),
                     Route::Duplicates => on_demand(Screen::Duplicates),
                     Route::RequestArtist(id) => on_demand(Screen::RequestArtist(id)),
                     Route::RequestLabel(id) => on_demand(Screen::RequestLabel(id)),
-                    Route::Queue => view! { <Queue/> }.into_any(),
-                    Route::Settings => view! { <Settings/> }.into_any(),
+                    Route::Queue => on_demand(Screen::Queue),
+                    Route::Settings => on_demand(Screen::SettingsTab),
                     Route::Section(Section::Devices) => on_demand(Screen::Devices),
                     Route::Section(Section::Automations) => on_demand(Screen::Automations),
-                    Route::Section(s) => on_demand(Screen::Settings(s)),
+                    Route::Section(s) => on_demand(Screen::Section(s)),
                     Route::Device(id) => on_demand(Screen::Device(id)),
                     Route::Automation(id) => on_demand(Screen::Automation(id)),
                     Route::Player => ().into_any(),
@@ -397,7 +399,17 @@ pub fn App() -> impl IntoView {
                 }}
             </div>
             <AddToPlaylist/>
-            <section class="np" aria-label="Now playing" inert=move || route.get() == Route::Player>
+            <section
+                class="np"
+                aria-label="Now playing"
+                inert=move || route.get() == Route::Player
+                on:pointerdown=move |e| scrub.down(&e, false)
+                on:pointermove=move |e| scrub.moved(&e)
+                on:pointerup=move |e| scrub.up(&e)
+                on:pointercancel=move |_| scrub.cancel()
+                on:capture:click=move |e| scrub.click(&e)
+                on:dragstart=move |e| e.prevent_default()
+            >
                 <a class="np-open" href=Route::Player.href()>
                     <div class="cover" class:fill=move || logo.get().is_some() && logo.get() == album_cover.get() aria-hidden="true">
                         {move || {
@@ -458,7 +470,7 @@ pub fn App() -> impl IntoView {
             </section>
             {move || {
                 (route.get() == Route::Player)
-                    .then(|| view! { <Player on_close=move |_| go_back(base.get_untracked())/> })
+                    .then(|| on_demand(Screen::Player(Callback::new(move |_| go_back(base.get_untracked())))))
             }}
             <nav class="tabs" aria-label="Main" inert=move || route.get() == Route::Player>
                 {Tab::ALL
