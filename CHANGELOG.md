@@ -45,6 +45,9 @@ means nothing has been released yet.
 - Counts say "1 track" and "1 release", not "1 tracks" or "1 releases".
 - An unpaired device is told what needs pairing: requests, tag changes and duplicate changes no
   longer say "covers need a paired device".
+- Requests: album covers fetched at the same time could be saved under each other's album,
+  showing the wrong picture. Lidarr album covers now also need a paired device when pairing is
+  on, like the other Lidarr requests.
 
 ## [0.1.7] - 2026-12-08
 
