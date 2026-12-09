@@ -372,13 +372,14 @@ playlist** to keep it in a new or existing playlist, or **Clear** to empty it.
 
 ![The player](images/player.png)
 
-The **full player** has a large cover, the track and artist (tap either to jump to it), a
+The **full player** has a large cover, the track, the artist and album, a
 seek bar, and shuffle, previous, play/pause, next and repeat. Tap the chevron at the top to
 close it. The two buttons at the top right are **Add to playlist** and **Queue**: hover over
-one, or hold a finger on it, to see its name. **Show album**, under the controls, lists the
-album of the playing track, with that track marked; tap another to play the album from there.
-The playing album and artist are marked the same way, in yellow with a ▶, in the artist
-list, on the artist's page and in search results.
+one, or hold a finger on it, to see its name. Tap the cover, the album name or **Show
+album**, under the controls, to open the album's page; tap the artist to open theirs. The
+back button brings you back to the player. This works for files without an album tag too:
+the album is then the folder they are in, under its name. The playing album and artist are
+marked in yellow with a ▶ in the artist list, on the artist's page and in search results.
 
 **Finding a moment.** This works in the full player and on the now-playing bar. In the full
 player, tap the seek bar to jump there, or put a finger on it and slide. On the now-playing
