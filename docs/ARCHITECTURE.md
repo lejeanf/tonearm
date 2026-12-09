@@ -1654,9 +1654,9 @@ Profile and budgets live in `e2e/budgets.json`: 4x CPU slowdown, 20 Mbit/s, 20 m
 
 The interaction budgets (tap to view, tap to Artists, search, library in memory) are steadier,
 because a shared CI runner's speed varies by about ±15 ms around a 50 ms limit:
-- **From the input.** A tap is a real click; its time runs from the click event's own timestamp
-  to the first frame that shows the new view, measured in the page, so the runner's own delays
-  in sending the click do not count.
+- **In the page.** A tap is a real click; its time runs from the moment the page handles the
+  click to the first frame that shows the new view, measured in the page, so the runner's delays
+  in sending and queueing the click do not count.
 - **More samples.** Each page is a fresh repeat visit; the first tap of a test is a warm-up and
   is dropped, then the median of `tapRuns` (9) taps is taken.
 - **Runner speed.** Before its samples, each test times a fixed piece of work in a page under the

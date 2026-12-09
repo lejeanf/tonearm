@@ -177,10 +177,10 @@ async function tapToFrame(page: Page, link: string, shown: Shown): Promise<numbe
             requestAnimationFrame(() => resolve(performance.now() - t0));
           }
         });
-        document.querySelector(link)!.addEventListener(
+        window.addEventListener(
           "click",
-          (e) => {
-            t0 = e.timeStamp;
+          () => {
+            t0 = performance.now();
             mo.observe(document.body, { childList: true, characterData: true, subtree: true });
           },
           { capture: true, once: true },
