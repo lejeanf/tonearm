@@ -209,6 +209,10 @@ disabled, because MPD has one volume.
   (`muted_from`, not saved: after a restart unmuting goes to 25 %). A volume above 0, from
   anywhere, ends the mute. Open to any client, like the room's commands.
 - No meters: they come from the interface's meter bank, which only cuemix-web relays.
+- `mpd.conf`'s `mixer_type` is chosen by `host::mixer` whenever the output is written (the
+  installer, or Settings > Playback): `none` with cuemix-web; else `hardware` on the card's
+  playback control (`amixer`, hence the helper's access to ALSA devices), else `software`.
+  Adding or removing cuemix-web later takes effect at the next such write.
 
 ## Room audio
 
@@ -1066,6 +1070,26 @@ One binary, one hardened systemd unit, a config file and a state directory. The 
 installer creates a separate Proxmox VE container for hardware and release-candidate testing;
 day-to-day testing uses local instances ([DEVELOPMENT.md](DEVELOPMENT.md)). See
 [DEPLOYMENT.md](DEPLOYMENT.md).
+
+### Host helper
+
+The music folder and MPD's output live in root-owned files, so the service cannot change them
+itself. `host/` splits the work the same way the updater does:
+
+- The service (`web/host_api.rs`, `/api/host`, admin-gated for changes) writes
+  `<state>/host-request` and reads `<state>/host-status.json`.
+- `tonearm-host.path` starts `tonearm-host.service`, which runs `tonearm host-apply` as root.
+  It treats the request as untrusted: the folder must pass `tonearm_proto::host::folder_path`
+  (no system directories, no quotes or specifiers) and be readable by `tonearm` and `mpd`,
+  probed as those users; the output must be one of three kinds with a plain device or port.
+- It then writes `config.toml`, the `music_directory` or `audio_output` block of an
+  `mpd.conf` the installer wrote, and the systemd drop-ins that let each service see the
+  folder (`20-library.conf`, `zz-library.conf`), restarts what changed and, if a service does
+  not stay up, puts the old files back. After a folder change it asks MPD to rescan.
+
+The installer writes those same files through `tonearm setup ...`, so there is one
+implementation of each. Without the helper, **Test** runs inside the service and saving is
+refused.
 
 ### Updater
 
