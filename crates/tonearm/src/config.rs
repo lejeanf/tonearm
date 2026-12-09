@@ -280,8 +280,9 @@ impl Config {
         config.web.parse_trusted_proxies()?;
         crate::net::http::Target::parse(&config.update.api_url)
             .map_err(|e| anyhow::anyhow!("[update] api_url: {e}"))?;
-        config.room.cuemix_url = tonearm_proto::validate::cuemix_url_syntax(&config.room.cuemix_url)
-            .map_err(|e| anyhow::anyhow!("[room] cuemix_url: {e}"))?;
+        config.room.cuemix_url =
+            tonearm_proto::validate::cuemix_url_syntax(&config.room.cuemix_url)
+                .map_err(|e| anyhow::anyhow!("[room] cuemix_url: {e}"))?;
         if config.web.trust_forwarded_headers && config.web.trusted_proxies.is_empty() {
             warnings.push(
                 "[web] trust_forwarded_headers is on but trusted_proxies is empty: forwarded headers are ignored until you list your proxy's address there"
