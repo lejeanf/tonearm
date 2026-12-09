@@ -732,9 +732,11 @@ push_and_install() {
   run pct push "${CTID}" "${SCRIPT_DIR}/linux-setup.sh" "${CT_SETUP_DIR}/deploy/linux-setup.sh" --perms 0755
   run pct push "${CTID}" "${SCRIPT_DIR}/lib/common.sh" "${CT_SETUP_DIR}/deploy/lib/common.sh" --perms 0644
   run pct push "${CTID}" "${SCRIPT_DIR}/tonearm.service" "${CT_SETUP_DIR}/deploy/tonearm.service" --perms 0644
-  # The updater's root helper units and the release key (installed even by an upgrade).
+  # The root helpers' units and the release key (installed even by an upgrade).
   run pct push "${CTID}" "${SCRIPT_DIR}/tonearm-update.service" "${CT_SETUP_DIR}/deploy/tonearm-update.service" --perms 0644
   run pct push "${CTID}" "${SCRIPT_DIR}/tonearm-update.path" "${CT_SETUP_DIR}/deploy/tonearm-update.path" --perms 0644
+  run pct push "${CTID}" "${SCRIPT_DIR}/tonearm-host.service" "${CT_SETUP_DIR}/deploy/tonearm-host.service" --perms 0644
+  run pct push "${CTID}" "${SCRIPT_DIR}/tonearm-host.path" "${CT_SETUP_DIR}/deploy/tonearm-host.path" --perms 0644
   run pct push "${CTID}" "${PUBKEY_FILE}" "${CT_SETUP_DIR}/deploy/minisign.pub" --perms 0644
   run pct push "${CTID}" "${REPO_DIR}/config.example.toml" "${CT_SETUP_DIR}/config.example.toml" --perms 0644
 
@@ -746,30 +748,40 @@ push_and_install() {
     run pct push "${CTID}" "${BINARY_FILE}" "${CT_SETUP_DIR}/tonearm" --perms 0755
     setup=("${CT_SETUP_DIR}/deploy/linux-setup.sh" --binary "${CT_SETUP_DIR}/tonearm")
   fi
-  [[ "${upgrade_only}" -eq 0 ]] || setup+=(--binary-only)
   if [[ "${upgrade_only}" -eq 1 ]]; then
-    run pct exec "${CTID}" -- "${setup[@]}"
+    run pct exec "${CTID}" -- "${setup[@]}" --upgrade
   else
     # Without a sound card MPD streams over HTTP (MPD_HTTPD_PORT), or gets a null output so
     # the player runs silently.
     local mpd_output="null"
     [[ -z "${MPD_HTTPD_PORT}" ]] || mpd_output="httpd"
     [[ "${SOUND}" != "1" ]] || mpd_output="alsa"
+    # The installer asks nothing here, and keeps what is configured already. --configure also
+    # applies the share and the sound settings it was asked for.
+    local -a settings=("MUSIC_GID=${MUSIC_GID}")
+    setup+=(--yes)
+    if [[ "${mode}" -eq 2 ]]; then
+      setup+=(--reconfigure)
+      [[ -z "${MUSIC_HOST_DIR}" ]] || settings+=("MUSIC_CT_DIR=${MUSIC_CT_DIR}")
+      if [[ "${mpd_output}" != "null" ]]; then
+        settings+=("MPD_OUTPUT=${mpd_output}" "MPD_ALSA_DEVICE=${MPD_ALSA_DEVICE}"
+          "MPD_RELEASE_CARD=${MPD_RELEASE_CARD}" "MPD_HTTPD_PORT=${MPD_HTTPD_PORT:-8000}")
+      fi
+    else
+      settings+=("MUSIC_CT_DIR=${MUSIC_CT_DIR}"
+        "HTTP_BIND=${HTTP_BIND}"
+        "SERVER_HOSTNAME=${CT_HOSTNAME}"
+        "EXTRA_ALLOWED_HOSTS=${EXTRA_ALLOWED_HOSTS}"
+        "TRUSTED_PROXIES=${TRUSTED_PROXIES}"
+        "ADMIN_TOKEN=${ADMIN_TOKEN}"
+        "MPD_OUTPUT=${mpd_output}"
+        "MPD_ALSA_DEVICE=${MPD_ALSA_DEVICE}"
+        "MPD_RELEASE_CARD=${MPD_RELEASE_CARD}"
+        "MPD_HTTPD_PORT=${MPD_HTTPD_PORT:-8000}"
+        "CUEMIX_URL=${CUEMIX_URL}")
+    fi
     # `env` hands the validated settings to the installer without any shell parsing them.
-    run pct exec "${CTID}" -- env \
-      "HTTP_BIND=${HTTP_BIND}" \
-      "SERVER_HOSTNAME=${CT_HOSTNAME}" \
-      "EXTRA_ALLOWED_HOSTS=${EXTRA_ALLOWED_HOSTS}" \
-      "TRUSTED_PROXIES=${TRUSTED_PROXIES}" \
-      "ADMIN_TOKEN=${ADMIN_TOKEN}" \
-      "MUSIC_CT_DIR=${MUSIC_CT_DIR}" \
-      "MUSIC_GID=${MUSIC_GID}" \
-      "MPD_OUTPUT=${mpd_output}" \
-      "MPD_ALSA_DEVICE=${MPD_ALSA_DEVICE}" \
-      "MPD_RELEASE_CARD=${MPD_RELEASE_CARD}" \
-      "MPD_HTTPD_PORT=${MPD_HTTPD_PORT:-8000}" \
-      "CUEMIX_URL=${CUEMIX_URL}" \
-      "${setup[@]}"
+    run pct exec "${CTID}" -- env "${settings[@]}" "${setup[@]}"
   fi
   run pct exec "${CTID}" -- rm -rf -- "${CT_SETUP_DIR}"
 }

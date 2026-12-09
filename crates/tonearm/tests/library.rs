@@ -233,6 +233,13 @@ async fn the_index_is_served_by_hash_and_announced_on_the_websocket() -> TestRes
         404
     );
 
+    let file = "/api/library/track?uri=Compilations%2FStation%20Mix%2FCD2%2F01%20Departures.flac";
+    let r = http_get(rig.web.addr, file).await?;
+    assert_eq!(r.status, 200);
+    assert_eq!(serde_json::from_slice::<u32>(&r.body)?, mix.id);
+    let gone = "/api/library/track?uri=nowhere.flac";
+    assert_eq!(http_get(rig.web.addr, gone).await?.status, 404);
+
     let r = http_get(rig.web.addr, "/api/library/search?q=MIDNIGHT%20exp").await?;
     let hits: TrackHits = serde_json::from_slice(&r.body)?;
     assert_eq!(hits.hits.len(), 1);

@@ -256,6 +256,47 @@ impl Fetcher {
         }
     }
 
+    /// Streams a big file from a public `https` address into `out`: the same address rules as
+    /// [`Self::get`] on every hop, at most `max` bytes, and no name but the address's own.
+    pub async fn download<W: AsyncWrite + Unpin>(
+        &self,
+        url: &str,
+        out: &mut W,
+        max: u64,
+        progress: impl FnMut(u64, Option<u64>),
+    ) -> Result<u64, String> {
+        const STEP: Duration = Duration::from_secs(60);
+        let mut url = url.trim().to_owned();
+        for _ in 0..=5 {
+            let parsed = ssrf::parse_url(&url, true)?;
+            if !parsed.https && self.connect_to.is_none() {
+                return Err("only https addresses are downloaded".into());
+            }
+            self.host_allowed(&parsed)?;
+            let target = crate::net::http::Target::parse(&url)?;
+            let addr = self.resolve(&parsed.host, target.port(), false).await?;
+            let (head, body) = tokio::time::timeout(
+                STEP,
+                crate::net::http::get(
+                    addr,
+                    &target,
+                    crate::net::http::Version::Http11,
+                    &[("Accept", "*/*")],
+                ),
+            )
+            .await
+            .map_err(|_| "the server took too long to answer".to_owned())??;
+            match head.status {
+                200 => return body.copy_to(out, max, STEP, progress).await,
+                301 | 302 | 303 | 307 | 308 => {
+                    url = join_url(&url, head.get("location").unwrap_or_default())?;
+                }
+                status => return Err(format!("the server answered {status}")),
+            }
+        }
+        Err("too many redirects".into())
+    }
+
     async fn pace(&self, host: &str, gap: Duration) {
         let wait = {
             let mut slots = self.next_slot.lock().unwrap_or_else(|e| e.into_inner());

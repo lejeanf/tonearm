@@ -1,20 +1,37 @@
-//! Requests through Lidarr over HTTP (`/api/lidarr…`). All but the state and the album covers
-//! need a paired device when the admin token is on and refuse cross-site requests. The API key
-//! is write-only: it is never sent back.
+//! Requests through Lidarr over HTTP (`/api/lidarr…`). All but the state need a paired device
+//! when the admin token is on and refuse cross-site requests. The API key is write-only: it is
+//! never sent back.
 
 use std::net::SocketAddr;
 
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State};
-use axum::http::{StatusCode, Uri};
+use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use serde::de::DeserializeOwned;
 use tonearm_proto::lidarr::{FollowRequest, KeyRequest, RequestBody};
+use tonearm_proto::unstick::{GrabRequest, LinkRequest};
 
-use super::covers_api::{gate, json_body, no_store};
+use super::covers_api::{gate_for, json_body_for, no_store};
 use super::library_api::query_param;
 use super::server::AppState;
 use crate::lidarr::LidarrError;
+
+const WHAT: &str = "requests";
+
+fn gate(app: &AppState, peer: SocketAddr, headers: &HeaderMap) -> Result<(), Response> {
+    gate_for(WHAT, app, peer, headers)
+}
+
+async fn json_body<T: DeserializeOwned>(
+    app: &AppState,
+    peer: SocketAddr,
+    req: Request,
+    empty: Option<T>,
+) -> Result<T, Response> {
+    json_body_for(WHAT, app, peer, req, empty).await
+}
 
 pub(super) const MAX_BODY: usize = 16 * 1024;
 
@@ -36,6 +53,12 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/api/lidarr/cover/{id}", get(cover))
         .route("/api/lidarr/request", post(request))
         .route("/api/lidarr/retry", post(retry))
+        .route("/api/lidarr/why", get(why))
+        .route("/api/lidarr/releases/{id}", get(releases))
+        .route("/api/lidarr/grab", post(grab))
+        .route("/api/lidarr/blocklist", post(blocklist))
+        .route("/api/lidarr/link", post(link))
+        .route("/api/lidarr/slskd-key", post(slskd_key))
         .route("/api/lidarr/dismiss", post(dismiss))
         .layer(DefaultBodyLimit::max(MAX_BODY))
 }
@@ -236,10 +259,92 @@ async fn retry(
         Ok(b) => b,
         Err(r) => return r,
     };
-    match app.lidarr.retry(&body.id) {
+    done(app.lidarr.search_again(&body.id).await)
+}
+
+fn done(r: Result<(), LidarrError>) -> Response {
+    match r {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => error(e),
     }
+}
+
+/// `GET /api/lidarr/why`: why the requests that have not arrived are waiting.
+async fn why(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+) -> Response {
+    if let Err(r) = gate(&app, peer, req.headers()) {
+        return r;
+    }
+    no_store(Json(app.lidarr.why().await).into_response())
+}
+
+/// `GET /api/lidarr/releases/{id}[?refresh=1]`: what the indexers offer for a request.
+async fn releases(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(id): Path<String>,
+    req: Request,
+) -> Response {
+    if let Err(r) = gate(&app, peer, req.headers()) {
+        return r;
+    }
+    let refresh = query_param(req.uri(), "refresh").is_some_and(|v| v == "1");
+    answer(app.lidarr.releases(&id, refresh).await)
+}
+
+/// `POST /api/lidarr/grab`
+async fn grab(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+) -> Response {
+    let body: GrabRequest = match json_body(&app, peer, req, None).await {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    done(app.lidarr.grab(&body).await)
+}
+
+/// `POST /api/lidarr/blocklist` with `{"id": …}`
+async fn blocklist(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+) -> Response {
+    let body: FollowRequest = match json_body(&app, peer, req, None).await {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    done(app.lidarr.blocklist(&body.id).await)
+}
+
+/// `POST /api/lidarr/link`
+async fn link(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+) -> Response {
+    let body: LinkRequest = match json_body(&app, peer, req, None).await {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    done(app.lidarr.link(body).await)
+}
+
+/// `POST /api/lidarr/slskd-key` with `{"key": …}`: stores (or, empty, clears) slskd's key.
+async fn slskd_key(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+) -> Response {
+    let body: KeyRequest = match json_body(&app, peer, req, None).await {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    done(app.lidarr.set_slskd_key(&body.key))
 }
 
 /// `POST /api/lidarr/dismiss` with `{"id": …}`
@@ -288,7 +393,15 @@ async fn add_artists(
 }
 
 /// `GET /api/lidarr/cover/{id}`: the cover of an album (a MusicBrainz release group id).
-async fn cover(State(app): State<AppState>, Path(id): Path<String>) -> Response {
+async fn cover(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(id): Path<String>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    if let Err(r) = gate(&app, peer, &headers) {
+        return r;
+    }
     let Some((kind, bytes)) = app.lidarr.cover(&id).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -297,7 +410,7 @@ async fn cover(State(app): State<AppState>, Path(id): Path<String>) -> Response 
             (axum::http::header::CONTENT_TYPE, kind.content_type()),
             (
                 axum::http::header::CACHE_CONTROL,
-                "public, max-age=2592000, immutable",
+                "private, max-age=2592000, immutable",
             ),
             (axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         ],

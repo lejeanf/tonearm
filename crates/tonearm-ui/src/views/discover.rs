@@ -5,10 +5,10 @@ use std::time::Duration;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use tonearm_proto::lidarr::{DiscoverData, NewRelease, RequestBody, Suggestion};
+use tonearm_proto::lidarr::{DiscoverData, NewRelease, Presence, RequestBody, Suggestion};
 
 use super::lidarr::lidarr_words;
-use super::requests::{Section, kind_text, say_done};
+use super::requests::{Section, effective, kind_text, send_request};
 use crate::http;
 use crate::route::{Route, intern};
 use crate::ui::{Ic, Sheet, store};
@@ -166,13 +166,7 @@ fn ReleaseRow(r: NewRelease, data: Data) -> impl IntoView {
     let conn = expect_context::<Conn>();
     let busy = RwSignal::new(false);
     let id = r.id.clone();
-    let requested = Memo::new(move |_| {
-        conn.lidarr.with(|s| {
-            s.requests
-                .iter()
-                .any(|x| x.id == id && x.removed_ms.is_none())
-        })
-    });
+    let presence = Memo::new(move |_| conn.lidarr.with(|s| effective(s, &id, Presence::New)));
     let body = RequestBody::Album {
         artist: r.artist_id.clone(),
         album: r.id.clone(),
@@ -181,10 +175,7 @@ fn ReleaseRow(r: NewRelease, data: Data) -> impl IntoView {
         busy.set(true);
         let body = body.clone();
         spawn_local(async move {
-            let r = http::post("/api/lidarr/request", &body).await;
-            let ok = r.is_ok();
-            say_done(st, r, "Request sent to Lidarr");
-            if ok {
+            if send_request(st, &body).await {
                 load(data, false);
             }
             busy.try_set(false);
@@ -201,23 +192,30 @@ fn ReleaseRow(r: NewRelease, data: Data) -> impl IntoView {
         <li class="row">
             {r.cover.then(|| view! { <CoverThumb id=r.id.clone()/> })}
             <span class="rt">{r.title.clone()} <small>{sub}</small></span>
-            <button
-                class="btn ghost sm"
-                type="button"
-                disabled=move || busy.get() || requested.get()
-                aria-label=move || {
-                    if requested.get() { format!("Requested: {title}") } else { format!("Request {title}") }
+            {move || {
+                if presence.get() == Presence::InLibrary {
+                    return view! { <span class="val">"In your library"</span> }.into_any();
                 }
-                on:click=request
-            >
-                {move || {
-                    if requested.get() {
-                        view! { <Ic n="check"/>"Requested" }.into_any()
-                    } else {
-                        "Request".into_any()
-                    }
-                }}
-            </button>
+                let title = title.clone();
+                view! {
+                    <button
+                        class="btn ghost sm"
+                        type="button"
+                        disabled=move || busy.get() || presence.get() == Presence::Requested
+                        aria-label=move || match presence.get() {
+                            Presence::Requested => format!("Requested: {title}"),
+                            _ => format!("Request {title}"),
+                        }
+                        on:click=request.clone()
+                    >
+                        {move || match presence.get() {
+                            Presence::Requested => view! { <Ic n="check"/>"Requested" }.into_any(),
+                            _ => "Request".into_any(),
+                        }}
+                    </button>
+                }
+                    .into_any()
+            }}
         </li>
     }
 }
