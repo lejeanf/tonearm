@@ -1125,7 +1125,9 @@ through a link). Otherwise it opens the parent as a new entry. The page cannot t
 from a Back from `hashchange` alone, so each history entry carries its index in `history.state`
 (`trail.rs`): an entry without one is new, one with an index is a traversal. After a reload the
 indexes survive but the trail does not, and the arrow then opens the parent directly, as on a
-deep link.
+deep link. An entry left by an earlier load in the same tab can carry the same index as a
+current one; it matters only when a jump through the browser's history menu lands on it with
+the same page, and the arrow can then step back to the wrong page.
 
 ## Focus rings
 
