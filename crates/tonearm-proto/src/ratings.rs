@@ -9,37 +9,6 @@ pub enum Rating {
     Dislike,
 }
 
-/// Every rating that matches something in the library now. A track without its own rating
-/// follows its album's. Plain lists: every page decodes this, and they add little to it.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct Ratings {
-    pub liked_tracks: Vec<String>,
-    pub disliked_tracks: Vec<String>,
-    pub liked_albums: Vec<u32>,
-    pub disliked_albums: Vec<u32>,
-}
-
-impl Ratings {
-    pub fn track(&self, uri: &str) -> Option<Rating> {
-        let has = |list: &[String]| list.iter().any(|u| u == uri);
-        if has(&self.liked_tracks) {
-            Some(Rating::Like)
-        } else {
-            has(&self.disliked_tracks).then_some(Rating::Dislike)
-        }
-    }
-
-    pub fn album(&self, id: u32) -> Option<Rating> {
-        if self.liked_albums.contains(&id) {
-            Some(Rating::Like)
-        } else {
-            self.disliked_albums
-                .contains(&id)
-                .then_some(Rating::Dislike)
-        }
-    }
-}
-
 /// One row of the Liked and Disliked lists.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RatedItem {

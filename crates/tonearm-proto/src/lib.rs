@@ -14,7 +14,7 @@ pub use radio::{
     FilterValue, ImportCommit, ImportItem, ImportPreview, ImportProblem, ImportResult,
     RadioFilters, RadioHit, RadioList, RadioSearch, Station, StationDraft, looks_like_url,
 };
-pub use ratings::{Rating, Ratings};
+pub use ratings::Rating;
 
 pub mod update;
 pub use update::UpdateState;
@@ -63,8 +63,12 @@ pub enum ServerMsg {
     AutomationReply(AutomationReply),
     /// Sent after `Welcome` and on every change.
     Lidarr(LidarrState),
-    /// Sent after `Welcome` when there are any, and on every change.
-    Ratings(Ratings),
+    /// Every rating that matches the library now, one line each: `+` (liked) or `-`, then a
+    /// track's path, or a tab and an album id. One string, so that it adds little to the
+    /// interface's first load. Sent after `Welcome` when there are any, and on every change.
+    Ratings {
+        list: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -57,7 +57,6 @@ enum Chunk {
     Covers,
     Tidy,
     Duplicates,
-    Rated,
     Requests,
     Sections,
     Automations,
@@ -77,7 +76,7 @@ type Loaded = Result<Render, SplitLoaderError>;
 
 thread_local! {
     /// The render functions of the chunks that are here, by `Chunk`.
-    static READY: [Cell<Option<Render>>; 11] = const { [const { Cell::new(None) }; 11] };
+    static READY: [Cell<Option<Render>>; 10] = const { [const { Cell::new(None) }; 10] };
 }
 
 impl Screen {
@@ -91,8 +90,7 @@ impl Screen {
             Screen::Player(_) | Screen::Queue => Chunk::Player,
             Screen::Covers | Screen::CoverFinder(_) => Chunk::Covers,
             Screen::Tidy => Chunk::Tidy,
-            Screen::Duplicates => Chunk::Duplicates,
-            Screen::Rated | Screen::RemoveAlbum(_) => Chunk::Rated,
+            Screen::Duplicates | Screen::Rated | Screen::RemoveAlbum(_) => Chunk::Duplicates,
             Screen::Requests | Screen::RequestArtist(_) | Screen::RequestLabel(_) => {
                 Chunk::Requests
             }
@@ -118,8 +116,7 @@ fn chunk_of(route: Route) -> Chunk {
         Route::Settings => Chunk::Settings,
         Route::Covers => Chunk::Covers,
         Route::Tidy => Chunk::Tidy,
-        Route::Duplicates => Chunk::Duplicates,
-        Route::Rated => Chunk::Rated,
+        Route::Duplicates | Route::Rated => Chunk::Duplicates,
         Route::RequestArtist(_) | Route::RequestLabel(_) => Chunk::Requests,
         Route::Section(Section::Devices | Section::Automations)
         | Route::Device(_)
@@ -204,26 +201,18 @@ fn tidy(_: Screen) -> AnyView {
     view! { <crate::views::tidy::Tidy/> }.into_any()
 }
 
-#[wasm_split(rated, fallible)]
-fn load_rated() -> Loaded {
-    Ok(rated)
-}
-
-fn rated(screen: Screen) -> AnyView {
-    use crate::views::rated::{Rated, RemoveSheet};
-    match screen {
-        Screen::RemoveAlbum(sel) => view! { <RemoveSheet sel=sel/> }.into_any(),
-        _ => view! { <Rated/> }.into_any(),
-    }
-}
-
 #[wasm_split(duplicates, fallible)]
 fn load_duplicates() -> Loaded {
     Ok(duplicates)
 }
 
-fn duplicates(_: Screen) -> AnyView {
-    view! { <crate::views::duplicates::Duplicates/> }.into_any()
+fn duplicates(screen: Screen) -> AnyView {
+    use crate::views::rated::{Rated, RemoveSheet};
+    match screen {
+        Screen::Rated => view! { <Rated/> }.into_any(),
+        Screen::RemoveAlbum(sel) => view! { <RemoveSheet sel=sel/> }.into_any(),
+        _ => view! { <crate::views::duplicates::Duplicates/> }.into_any(),
+    }
 }
 
 #[wasm_split(requests, fallible)]
@@ -278,7 +267,6 @@ async fn load(chunk: Chunk) -> Option<Render> {
         Chunk::Covers => load_covers().await,
         Chunk::Tidy => load_tidy().await,
         Chunk::Duplicates => load_duplicates().await,
-        Chunk::Rated => load_rated().await,
         Chunk::Requests => load_requests().await,
         Chunk::Sections => load_sections().await,
         Chunk::Automations => load_automations().await,

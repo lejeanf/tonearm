@@ -60,7 +60,19 @@ test("a track and an album are liked or disliked, listed, and cleared", async ({
   await page.getByRole("button", { name: "Like album", exact: true }).click();
   await expect(page.getByRole("button", { name: "Like album", exact: true })).toHaveAttribute("aria-pressed", "true");
   await page.getByRole("button", { name: "Dislike Siding", exact: true }).click();
+  const colour = (title: string) =>
+    page.locator(".tracks").getByText(title, { exact: true }).evaluate((e) => getComputedStyle(e).color);
+  const plain = await colour("Platform");
+  await expect.poll(() => colour("Siding")).not.toBe(plain);
   await axe(page);
+
+  // A disliked album dims its tracks, except the liked ones.
+  const album = page.getByRole("button", { name: "Dislike album", exact: true });
+  await album.click();
+  await expect.poll(() => colour("Platform")).not.toBe(plain);
+  expect(await colour("Signal")).toBe(plain);
+  await page.getByRole("button", { name: "Like album", exact: true }).click();
+  await expect.poll(() => colour("Platform")).toBe(plain);
 
   // Saved on the server, not in the page.
   await page.reload();
