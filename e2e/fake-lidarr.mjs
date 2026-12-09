@@ -4,6 +4,8 @@
 // library but not in Lidarr, and Lidarr's lookup knows it (artists added are kept in `posted`). Nothing is ever downloaded: a requested
 // album is monitored and searched for, and stays "requested". `slowSearch(ms)` makes searches
 // and lookups take that long, like a Lidarr asking its metadata server about a new term.
+// The indexers offer three releases of "Studio Album 2", all rejected; one that is grabbed sits
+// stalled in the queue until it is removed. `holdSearch(true)` keeps search commands running.
 // It also plays MusicBrainz (`/ws/2/`, the server's `TONEARM_MUSICBRAINZ_URL`): Example Artist
 // has a duo and an alias, and the label "Sunday Tapes" releases the duo, Sample Quartet
 // ("Night Trains", in the demo library) and Example Artist ("Studio Album 1").
@@ -109,7 +111,28 @@ export function launchFakeLidarr() {
     statistics: { trackFileCount: 0, trackCount: 10, totalTrackCount: 10, sizeOnDisk: 0, percentOfTracks: 0 },
     images: [],
   });
-  const state = { forbidden: false, slowMs: 0 };
+  const state = { forbidden: false, slowMs: 0, holdSearch: false };
+  const commands = [];
+  const grabbed = [];
+  const blocklisted = [];
+  let queue = [];
+  const offer = (n, title, quality, seeders, rejection) => ({
+    guid: `guid-${n}`,
+    indexerId: 3,
+    indexer: "Example Indexer",
+    title,
+    quality: { quality: { id: n, name: quality } },
+    size: 90_000_000 * n,
+    seeders,
+    protocol: "TorrentDownloadProtocol",
+    rejected: true,
+    rejections: [rejection],
+  });
+  const offers = [
+    offer(1, "Example Artist - Studio Album 2 [MP3]", "MP3-320", 12, "MP3-320 is not wanted in profile"),
+    offer(2, "Example Artist - Studio Album 2 [V0]", "MP3-VBR-V0", 4, "MP3-VBR-V0 is not wanted in profile"),
+    offer(3, "Example Artist - Discography", "FLAC", 2, "Wrong track count"),
+  ];
   const answer = (method, url, body) => {
     const u = new URL(url, "http://x");
     const p = u.pathname.replace(/^\/api\/v1/, "");
@@ -148,10 +171,38 @@ export function launchFakeLidarr() {
       return [];
     }
     if (method === "POST" && p === "/command") {
+      commands.push(body);
       for (const a of albums) if ((body.albumIds ?? []).includes(a.id)) a.lastSearchTime = new Date().toISOString();
-      return { id: 1 };
+      return { id: commands.length };
     }
-    if (method === "GET" && p === "/queue") return { page: 1, pageSize: 200, totalRecords: 0, records: [] };
+    if (method === "GET" && p.startsWith("/command/")) return { status: state.holdSearch ? "started" : "completed" };
+    if (method === "GET" && /^\/album\/\d+$/.test(p)) {
+      const one = albums.find((a) => a.id === Number(p.slice("/album/".length)));
+      return one ? json(one, true) : null;
+    }
+    if (method === "GET" && p === "/release") return q.get("albumId") === "22" ? offers : [];
+    if (method === "POST" && p === "/release") {
+      grabbed.push(body);
+      queue = [
+        {
+          id: 500 + grabbed.length,
+          albumId: body.albumId,
+          size: 1000,
+          sizeleft: 1000,
+          status: "warning",
+          trackedDownloadStatus: "ok",
+          trackedDownloadState: "downloading",
+          errorMessage: "The download is stalled with no connections",
+        },
+      ];
+      return {};
+    }
+    if (method === "DELETE" && p.startsWith("/queue/")) {
+      blocklisted.push({ id: Number(p.slice("/queue/".length)), blocklist: q.get("blocklist") });
+      queue = [];
+      return {};
+    }
+    if (method === "GET" && p === "/queue") return { page: 1, pageSize: 200, totalRecords: queue.length, records: queue };
     if (method === "GET" && p === "/rootfolder") return [{ id: 1, path: "/music" }];
     if (method === "GET" && (p === "/qualityprofile" || p === "/metadataprofile")) return [{ id: 1, name: "Standard" }];
     return null;
@@ -187,6 +238,12 @@ export function launchFakeLidarr() {
         posted,
         forbid: (on = true) => {
           state.forbidden = on;
+        },
+        commands,
+        grabbed,
+        blocklisted,
+        holdSearch: (on) => {
+          state.holdSearch = on;
         },
         slowSearch: (ms) => {
           state.slowMs = ms;

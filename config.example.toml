@@ -91,3 +91,11 @@ api_url = "https://api.github.com/repos/lejeanf/tonearm/releases"
 # failover). Set an address (`http://host[:port]`) to use your own radio-browser mirror
 # instead, which may be on your local network; also TONEARM_RADIO_DIRECTORY_URL.
 directory_url = ""
+
+# Requests: "Use a link" with the address of an audio file or zip downloads into this folder,
+# then asks Lidarr to import from it. Empty: such addresses are refused. The service must be
+# allowed to write there (docs/DEPLOYMENT.md, "Direct links in Requests").
+[lidarr]
+import_dir = ""
+# The same folder as Lidarr sees it, when its path differs.
+import_dir_in_lidarr = ""
