@@ -467,9 +467,20 @@ impl Inner {
             }
             (_, None, _) | (_, _, None) => String::new(),
             (Some(dir), Some(lib), Some(dups)) => {
-                let root = &self.music_root;
-                let size = |uri: &str| std::fs::metadata(root.join(uri)).map_or(0, |m| m.len());
-                match earlier_copies(&lib.raw_index(), dir, &c.files, size) {
+                let (index, dir, files, root) = (
+                    lib.raw_index(),
+                    dir.clone(),
+                    c.files.clone(),
+                    self.music_root.clone(),
+                );
+                let found = tokio::task::spawn_blocking(move || {
+                    let size = |uri: &str| std::fs::metadata(root.join(uri)).map_or(0, |m| m.len());
+                    earlier_copies(&index, &dir, &files, size)
+                })
+                .await
+                .ok()
+                .flatten();
+                match found {
                     None if waited < self.arrival_wait_ms => return,
                     None => "The album did not show in the library; your earlier tracks are kept"
                         .to_owned(),
