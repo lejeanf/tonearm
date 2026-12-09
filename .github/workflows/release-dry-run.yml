@@ -55,7 +55,7 @@ jobs:
       - name: Re-package, sign, verify, tamper
         run: |
           set -euo pipefail
-          bin="$(ls built/tonearm-v*)"
+          bin="$(ls built/tonearm-v*-x86_64-unknown-linux-musl)"
           # The binary goes through the same packaging and signing scripts as a release.
           scripts/release-dry-run.sh "${bin}" dry-run
           # The checksums of the build job's files and of the re-packaged ones must agree.
