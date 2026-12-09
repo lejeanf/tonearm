@@ -40,10 +40,9 @@ reference.
  mpd  (distribution package + hardening drop-in): reads the music share, plays through ALSA
 ```
 
-Most screens work against the server. The Library, Cover sources, Activity log and Security
-pages under Settings > Advanced still carry the orange **Preview** pill: all or part of them
-is sample data (the Activity log page entirely); `shows_sample` in
-`crates/tonearm-ui/src/app.rs` is the list. Planned work is in [ROADMAP.md](ROADMAP.md).
+Most screens work against the server. The Library, Cover sources and Security pages under
+Settings > Advanced still carry the orange **Preview** pill: all or part of them is sample
+data; `shows_sample` in `crates/tonearm-ui/src/app.rs` is the list. Planned work is in [ROADMAP.md](ROADMAP.md).
 
 ## Code map
 
@@ -92,7 +91,7 @@ is sample data (the Activity log page entirely); `shows_sample` in
 |---|---|
 | `main.rs`, `app.rs` | Mounts over the skeleton of `index.html`; the shell (header, tabs, now-playing bar) and route switching. |
 | `route.rs` | Hash routes (no router crate). |
-| `lazy.rs` | The [on-demand screens](#on-demand-screens). |
+| `lazy.rs` | The [chunks](#chunks) and when each is fetched. |
 | `ws.rs` | The one WebSocket: reconnect, command delivery, dispatch of every `ServerMsg` into signals. |
 | `live.rs` | Player and queue state: snapshot, patches, optimistic changes. |
 | `library.rs` | The browser copy of the library. |
@@ -106,7 +105,7 @@ is sample data (the Activity log page entirely); `shows_sample` in
 
 Outside `src/`: `index.html` (critical CSS and skeleton), `style/app.css`,
 `sw/sw.template.js` (service worker, filled in by `scripts/gen-sw.sh`), `scripts/split-wasm.sh`
-(cuts out the on-demand screens), `public/`.
+(cuts out the chunks), `public/`.
 
 ### Shared types (`crates/tonearm-proto/src/`)
 
@@ -199,7 +198,7 @@ Without a configured cuemix-web (`RoomState::configured`), the top of Settings i
 volume. The choice is made by the interface (`room::card`): **configured** keeps the room card
 even while unreachable, so a hiccup never changes the layout; nothing is drawn until the server
 has said which it is. Each card is its own on-demand chunk, so a setup downloads only the one it
-uses; the Settings tab is therefore the one tab that fetches something. `room.headphones` (`on`, `off`) hides the Headphones box; without cuemix-web the switch is
+uses. `room.headphones` (`on`, `off`) hides the Headphones box; without cuemix-web the switch is
 disabled, because MPD has one volume.
 
 - The engine mirrors `status`'s `volume` (absent or -1: no output has a mixer)
@@ -539,7 +538,8 @@ it unfolds the row), `.c-meta` (status), `.c-act` (the one action) and `.c-tog` 
 line (select all), `.ctbl-bar` the sticky bar for the selection, and `.sumbar` the one-line
 bar of counts above. At 520 px of width or less the meta column is hidden. The Covers page uses
 it, and the Activity log a tighter variant (`.ctbl.logs` rows under `.ctbl-head.day` headings);
-other lists should too rather than adding another table style.
+other lists should too rather than adding another table style. Tags & names adds the variants
+`.ctbl.cols` (albums in aligned columns), `.ctbl.paths` (file names) and `.ctbl.hist` (changes).
 
 ## Tags and names
 
@@ -563,6 +563,19 @@ face (`/api/tidy…`). Nothing is written without a confirmed request, and no fi
   different values. Requests go through the cover finder's `net::Fetcher`, so MusicBrainz is
   paced once for both; `cover_sources = false` switches them off. Results are kept in
   `<state>/tidy-lookups.json` and dropped when the album's tags change.
+- **The bulk fix** writes only what the page listed. A confident match that would change
+  something is sent with a summary (tags it adds, tags it replaces) and a version of the tags
+  and changes; `POST /api/tidy/apply-confident` takes those albums and versions and refuses the
+  whole request when one no longer matches.
+- **The page** keeps albums (certain ones apart from the rest), artist spellings and file names
+  on separate tabs, in the compact table (`.ctbl`; `.ctbl.cols` lines the rows up in columns from
+  700 px). An album row unfolds into one table of candidate releases with a column per written
+  field, on the album table's own column grid; there is no separate dialog besides the
+  confirmation of a write. The overview is read again in place after a write, so the list keeps
+  its place.
+- **The dry run** (`GET /api/tidy/names`) answers one summary per album to rename plus the
+  folders left alone; an album's old and new file names (`/api/tidy/names/{id}`) are read when
+  its row is unfolded.
 
 ### The naming convention
 
@@ -595,6 +608,13 @@ One change runs at a time (`tidy/work.rs`), in batches (10 albums of tag fixes, 
 files of renames). It is refused when the music root cannot be written ("read-only on this
 server"), which leaves every preview working.
 
+- **The job** answers the request at once and runs on the server. `GET /api/tidy/work` carries
+  its state (phase, counts, current album, then the summary and up to 500 failures), which the
+  page polls while it runs; the state is in memory. `POST /api/tidy/stop` halts a rename or an
+  undo (a rename between albums, an undo between batches). A rename logs its start, its end and
+  up to 20 failures in the Activity log.
+- **Runs**: the batches of a rename of several albums share a `run` id. Changes shows them as
+  one row, and `POST /api/tidy/run/{id}/undo` undoes those still standing, newest first.
 - **Undo log** (`tidy/journal.rs`): `<state>/tidy-journal/<id>.json`, written before the first
   file of a batch is touched, with the old tag values or old paths and MPD's stickers. A batch
   can be undone unless a later one still standing touched the same files. An undo that fails
@@ -636,8 +656,10 @@ may rewrite tags on files it manages. Lidarr has one format for all artists: it 
 track artist for compilations, and writes "Unknown" for a missing year.
 
 With Lidarr set up, renaming is refused until its naming matches. An artist folder Lidarr
-manages is renamed in one piece, or not at all when part of it is blocked; Tonearm then gives
-Lidarr the artist's new path (without moving files) and asks it to rescan.
+manages whose name changes is renamed in one piece: while part of it is blocked, one album is
+refused and a rename of all leaves the folder alone (`WorkStatus.held`, logged) and renames the
+rest. A folder that keeps its name, such as one a stray compilation leaves, is not held. Tonearm
+then gives Lidarr the artist's new path (without moving files) and asks it to rescan.
 
 ## Duplicates
 
@@ -1000,6 +1022,14 @@ client, fake MPD, tests), the position moves at once and the next server event c
 radio stream or a track without a duration is not seekable: no bar is shown.
 A seek never lands closer than 1 s to the end, which would start the next track.
 
+`Scrub` (same file) is the pointer gesture, used by the slider and by the whole now-playing
+bar. On the slider a press is a scrub at once. On the bar it becomes one only after 8 px of
+mostly sideways travel, so taps, and the click on whatever is under the pointer, are
+untouched; the click that ends a scrub is stopped in the capture phase. The bar is
+`touch-action: pan-y`, which leaves vertical swipes to the browser. Moves are applied once per
+animation frame. Esc, or 64 px above or below the starting point, drops the preview, and
+nothing is sought if released there. A track change during a scrub drops it too.
+
 At rest the slider is a thin line. While it is dragged the page draws the track's loudness as
 one bar per 3 px of the slider (one SVG path, the played part clipped in the accent colour,
 the rest in `--line2`), growing in and out over 180 ms (not under `prefers-reduced-motion`):
@@ -1150,23 +1180,28 @@ the TLS configuration and `User-Agent` of `net::Fetcher`, which accepts only a `
 
 The budgets are enforced in CI (`make budgets`): headless Chromium with a 4x CPU slowdown
 and a 20 Mbit/s, 20 ms network, on a generated library of 3,000 albums and 40,000 tracks.
-The WASM size budget (`e2e/budgets.json`) counts the first-load module, brotli-compressed:
-299.2 KB (290.4 KB measured plus 3 percent). The 121.5 KB goal of M0 is not reachable by
-splitting screens: Leptos, the decoding of every server message, Music, Radios and the player
+The WASM size budget (`e2e/budgets.json`) counts, brotli-compressed, what each of the three
+tabs and the player downloads before its first frame: the first module, the code the chunks
+share and that page's chunk. The limit is the heaviest tab (Music) plus 3 percent. The 121.5 KB goal of M0 is
+not reachable by splitting screens: Leptos, the decoding of every server message and the player
 are all needed first.
 
-### On-demand screens
+### Chunks
 
-The interface is one WASM module plus chunks that are fetched the first time a screen opens
-(`crates/tonearm-ui/src/lazy.rs`): `covers` (the Covers page, artist pictures and the cover
-finder), `tidy` (Tags & names), `duplicates` (Music > Duplicates), `requests` (Music > Requests and its artist and label pages),
-`settings` (the Settings sub-pages) and `automations` (devices and the automations editor).
-Code that several chunks share goes into numbered `chunk-N` files. Everything else, including
-the player, queue and playlists, is in the first load.
+The interface is a first module (shell, now-playing bar, the WebSocket and state)
+plus chunks (`crates/tonearm-ui/src/lazy.rs`). Code that several chunks share goes into
+numbered `chunk-N` files.
 
-- **Adding a screen to a chunk:** add a `Screen` variant and render it in that chunk's
-  function. Nothing outside `lazy.rs` may name the component, or its code stays in the first
-  load.
+| When it is fetched | Chunks |
+|---|---|
+| Before the app replaces the skeleton | the one the opening page needs |
+| Right after the first frame | `player` (full-screen player and queue) and the other tabs: `radios`, `music` (artists, albums, playlists, search), `settings` (the front page) |
+| Then, when the browser is idle (not when it asks to save data) | the tools: `covers` (Covers, artist pictures, the cover finder), `requests`, `duplicates`, `tidy` (Tags & names) |
+| On first use | `sections` (the Settings sub-pages), `room-card` or `volume` (the top of Settings), `automations` (devices and the automations editor) |
+
+A page whose chunk is here renders at once, so a tab tap does not wait for the network. Tapped
+earlier, it shows *Loading…* and appears when the chunk does.
+
 - **Build:** trunk cannot split, so its post-build hook `scripts/split-wasm.sh` replaces the
   WASM and JS it produced: cargo's linked module goes through `wasm-split-cli` (pinned; the
   `#[wasm_split]` macro is `wasm_split_helpers`), `wasm-bindgen` and `wasm-opt`. Every file of
@@ -1174,9 +1209,44 @@ the player, queue and playlists, is in the first load.
   `strip = false`; `.cargo/config.toml` also sets Leptos's `erase_components`, which makes the
   whole interface about a quarter smaller.
 - **Offline and updates:** the service worker precaches the chunks with the rest of the shell.
-  Without one (plain HTTP) a chunk is fetched when first needed. A chunk that cannot be
-  fetched, for instance on a page older than the server, shows a **Reload** button.
+  Without one (plain HTTP) they come over the network as in the table, and the content hash
+  in each name lets the browser keep them. A chunk that cannot be fetched, for instance on a
+  page older than the server, shows a **Reload** button; opening the page again retries.
 - The content security policy is unchanged: chunks are same-origin files.
+
+#### How to add a lazy screen
+
+A new page, tool or sheet goes into a chunk. The first module holds only what every page needs
+at once: the shell (header, tabs, toasts), the now-playing bar and its seek, the WebSocket,
+the state and the decoding of server messages, and the *Add to playlist* sheet.
+
+1. Write the component in `crates/tonearm-ui/src/views/`.
+2. In `lazy.rs`, add a `Screen` variant (it must be `Copy`: pass ids, signals or callbacks).
+3. Give it a chunk in `Screen::chunk` and, if it has a route, in `chunk_of`. Reuse the chunk it
+   belongs to, or add one: a `Chunk` variant, a `#[wasm_split(name, fallible)]` loader with its
+   render function, an arm in `load` and one more slot in `READY`.
+4. In `app.rs`, render the route with `on_demand(Screen::..)`. For a sheet inside a page, call
+   `on_demand` only once it is wanted (the cover finder in `views/music.rs`).
+5. Add the chunk to `TABS` or `TOOLS` only if a first tap on it must not wait.
+6. Add the screen to the `chunks` tests in `e2e/budgets.spec.ts`.
+
+Two things pull code back into the first load:
+
+- **Naming the component outside `lazy.rs`.** Anything the first module calls stays in it, so a
+  helper that the now-playing bar uses is in every first load.
+- **Sharing between chunks.** Code used by several chunks goes into a `chunk-N` file, and the
+  one that all tabs use is part of every first load. Share a helper only when it is worth that.
+
+Check the size before pushing:
+
+```sh
+(cd crates/tonearm-ui && trunk build --release)
+node scripts/wasm-sizes.mjs
+```
+
+It prints what each tab downloads before its first frame and the size of every module;
+`npm --prefix e2e run budgets` enforces the limit. CI's interface job puts the same report in
+its run summary.
 
 ## Security model
 
@@ -1322,7 +1392,7 @@ mixing, so both sides of a fade keep their own level.
 | A page or route | `route.rs`, `app.rs`, `views/` | `shows_sample` in `app.rs` |
 | Album grouping or sorting | `library/model.rs` | `tests/library.rs` |
 | A cover source | `covers/sources.rs` | `covers/mod.rs`, `tests/covers.rs` |
-| Which screens load on demand | `crates/tonearm-ui/src/lazy.rs` | [On-demand screens](#on-demand-screens) |
+| Which screens are in which chunk | `crates/tonearm-ui/src/lazy.rs` | [Chunks](#chunks) |
 | Which CI jobs a change runs | `scripts/ci-changes.sh` | `scripts/test-ci-changes.sh`, [DEVELOPMENT.md](DEVELOPMENT.md#continuous-integration) |
 | How duplicates are grouped or kept | `duplicates/detect.rs`, `duplicates/rank.rs` | `tests/duplicates.rs`, [Duplicates](#duplicates) |
 | The naming convention of Tags & names | `tidy/naming.rs` | `e2e/tidy.spec.ts`, [The naming convention](#the-naming-convention) |

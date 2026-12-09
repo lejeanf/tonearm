@@ -1,9 +1,8 @@
 use leptos::prelude::*;
-use tonearm_proto::{Command, setting};
+use tonearm_proto::{ActivityEntry, Command, Severity, Source, setting};
 
 use super::updates::{bound_choice, bound_switch};
 
-use crate::preview;
 use crate::room;
 use crate::route::{Route, Section};
 use crate::ui::{Choice, Field, Ic, Info, Submit, Toggle, store};
@@ -313,14 +312,66 @@ fn RadiosPage() -> impl IntoView {
     }
 }
 
+const SOURCES: [&str; 6] = [
+    "Player",
+    "Library",
+    "Requests",
+    "Automations",
+    "Room audio",
+    "System",
+];
+
+fn source_name(source: Source) -> &'static str {
+    match source {
+        Source::Mpd | Source::Radio => "Player",
+        Source::Library | Source::Cover => "Library",
+        Source::Lidarr => "Requests",
+        Source::Automation | Source::Shelly => "Automations",
+        Source::Cuemix => "Room audio",
+        Source::Update | Source::System => "System",
+    }
+}
+
+fn source_hue(source: &str) -> &'static str {
+    match source {
+        "Player" => "40",
+        "Library" => "210",
+        "Requests" => "280",
+        "Automations" => "140",
+        _ => "350",
+    }
+}
+
+fn date(ms: u64) -> js_sys::Date {
+    js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(ms as f64))
+}
+
+/// "Today", "Yesterday", "3 Dec".
+fn day_name(ms: u64) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let d = date(ms);
+    let day = d.to_date_string();
+    let now = crate::auto::now_ms();
+    if day == date(now).to_date_string() {
+        "Today".to_owned()
+    } else if day == date(now.saturating_sub(86_400_000)).to_date_string() {
+        "Yesterday".to_owned()
+    } else {
+        format!("{} {}", d.get_date(), MONTHS[d.get_month() as usize % 12])
+    }
+}
+
 #[component]
 fn Activity() -> impl IntoView {
+    let conn = expect_context::<Conn>();
     // 0 = all, otherwise 1 + index into the sources.
     let filter = RwSignal::new(0usize);
     view! {
         <div class="chips mini" role="group" aria-label="Filter by source">
             {std::iter::once("All")
-                .chain(preview::SOURCES)
+                .chain(SOURCES)
                 .enumerate()
                 .map(|(i, name)| {
                     view! {
@@ -338,45 +389,60 @@ fn Activity() -> impl IntoView {
         </div>
         {move || {
             let f = filter.get();
-            let shown: Vec<_> = preview::ACTIVITY
-                .iter()
-                .filter(|(_, _, src, _)| f == 0 || preview::SOURCES[f - 1] == *src)
-                .collect();
+            let shown: Vec<(String, ActivityEntry)> = conn
+                .live
+                .activity
+                .with(|log| {
+                    log.iter()
+                        .rev()
+                        .filter(|e| f == 0 || SOURCES[f - 1] == source_name(e.source))
+                        .map(|e| (day_name(e.ts_ms), e.clone()))
+                        .collect()
+                });
+            if shown.is_empty() {
+                return view! { <p class="muted">"Nothing logged yet."</p> }.into_any();
+            }
             shown
                 .chunk_by(|a, b| a.0 == b.0)
                 .map(|day| {
                     view! {
-                        <h2 class="ctbl-head day">{day[0].0}</h2>
-                        <ul class="ctbl logs" aria-label=day[0].0>
-                            {day
-                                .iter()
-                                .map(|(_, time, src, msg)| {
-                                    view! {
-                                        <li>
-                                            <div class="ctr">
-                                                <time>{*time}</time>
-                                                <span class="src" style:--h=source_hue(src)>{*src}</span>
-                                                <span class="c-main">{*msg}</span>
-                                            </div>
-                                        </li>
-                                    }
-                                })
-                                .collect_view()}
+                        <h2 class="ctbl-head day">{day[0].0.clone()}</h2>
+                        <ul class="ctbl logs" aria-label=day[0].0.clone()>
+                            {day.iter().map(|(_, e)| log_row(e)).collect_view()}
                         </ul>
                     }
                 })
                 .collect_view()
+                .into_any()
         }}
     }
 }
 
-fn source_hue(source: &str) -> &'static str {
-    match source {
-        "Player" => "40",
-        "Library" => "210",
-        "Requests" => "280",
-        "Automations" => "140",
-        _ => "350",
+fn log_row(e: &ActivityEntry) -> impl IntoView {
+    let d = date(e.ts_ms);
+    let time = format!("{:02}:{:02}", d.get_hours(), d.get_minutes());
+    let source = source_name(e.source);
+    let message = if e.count > 1 {
+        format!("{} \u{d7}{}", e.message, e.count)
+    } else {
+        e.message.clone()
+    };
+    let level = match e.severity {
+        Severity::Info => None,
+        Severity::Warn => Some("warn-text"),
+        Severity::Error => Some("err-text"),
+    };
+    view! {
+        <li>
+            <div class="ctr">
+                <time>{time}</time>
+                <span class="src" style:--h=source_hue(source)>{source}</span>
+                <span class="c-main">
+                    <span class=level>{message}</span>
+                    {e.detail.clone().map(|d| view! { <small>{d}</small> })}
+                </span>
+            </div>
+        </li>
     }
 }
 
