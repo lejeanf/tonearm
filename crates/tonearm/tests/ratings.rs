@@ -105,6 +105,8 @@ impl Rig {
             musicbrainz: tonearm::net::Fetcher::new(None),
             musicbrainz_url: String::new(),
             musicbrainz_mirror: false,
+            activity: None,
+            import: None,
         });
         Trash::new(Config {
             library: Some(self.library.clone()),

@@ -232,6 +232,11 @@ impl Mock {
                 }
             }
             ("POST", "/api/v1/command") => ok(json!({"id": 1, "name": body_json["name"]})),
+            ("GET", "/api/v1/command/1") => ok(json!({"id": 1, "status": "completed"})),
+            ("GET", "/api/v1/release") => ok(json!([])),
+            ("POST", "/api/v1/release/push") => ok(json!(
+                {"approved": false, "rejected": true, "rejections": ["FLAC is not wanted in profile"]}
+            )),
             ("GET", "/api/v1/queue") => {
                 let records: Vec<Value> = self
                     .queue
@@ -1124,5 +1129,121 @@ async fn a_slow_lidarr_search_outlasts_the_general_request_time_limit() -> TestR
     r.mock.lock().unwrap().slow = Duration::from_millis(2900);
     let (status, _) = r.get("/api/lidarr/search?q=second").await?;
     assert_eq!(status, 408);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_link_goes_to_lidarr_and_a_file_is_downloaded_into_the_import_folder() -> TestResult {
+    let files = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let files_at = files.local_addr()?;
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = files.accept().await {
+            let mut buf = [0u8; 2048];
+            let _ = s.read(&mut buf).await;
+            let body = b"fLaC-not-really-audio";
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = s.write_all(head.as_bytes()).await;
+            let _ = s.write_all(body).await;
+        }
+    });
+    let import = std::env::temp_dir().join(format!("tonearm-import-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&import);
+    std::fs::create_dir_all(&import)?;
+    let dir = import.clone();
+    let r = rig_tuned(None, move |cfg| {
+        cfg.lidarr_import = Some((dir, "/data/import".to_owned()));
+        cfg.discover_connect_to = Some(files_at);
+    })
+    .await?;
+    let mut ws = connect(&r.web).await?;
+    r.configure(&mut ws).await?;
+    r.post(
+        "/api/lidarr/request",
+        json!({"kind": "album", "artist": ARTIST, "album": ALBUM1}),
+    )
+    .await?;
+    wait_state(&mut ws, "set up", |s| {
+        item(s, ALBUM1).is_some_and(|i| i["note"].is_null())
+    })
+    .await?;
+
+    let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
+    let (status, said) = r
+        .post(
+            "/api/lidarr/link",
+            json!({"kind": "torrent", "id": ALBUM1, "url": magnet, "format": "FLAC"}),
+        )
+        .await?;
+    assert_eq!(status, 422, "{said}");
+    assert!(said.as_str().unwrap().contains("not wanted in profile"));
+    let pushed = &r.calls("POST", "/api/v1/release/push")[0];
+    assert_eq!(pushed["magnetUrl"], magnet);
+    assert_eq!(pushed["protocol"], "TorrentDownloadProtocol");
+    assert_eq!(
+        pushed["title"],
+        "Example Artist - First Light (2019) [WEB FLAC]"
+    );
+
+    let (status, said) = r
+        .post(
+            "/api/lidarr/link",
+            json!({"kind": "file", "id": ALBUM1, "url": "http://127.0.0.1/a.flac"}),
+        )
+        .await?;
+    assert_eq!(status, 204, "{said}");
+    let (status, said) = r
+        .post(
+            "/api/lidarr/link",
+            json!({"kind": "soulseek", "id": ALBUM1, "user": "peer", "folder": "Music"}),
+        )
+        .await?;
+    assert_eq!(status, 422, "slskd is not set up: {said}");
+    let t0 = Instant::now();
+    loop {
+        let why = r.get("/api/lidarr/why").await?.1;
+        let link = why["items"][0]["link"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        if link.starts_with("Your link failed") {
+            break;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(10), "{why}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let (status, said) = r
+        .post(
+            "/api/lidarr/link",
+            json!({"kind": "file", "id": ALBUM1, "url": "http://files.example.com/01.flac"}),
+        )
+        .await?;
+    assert_eq!(status, 204, "{said}");
+    let scan = |r: &Rig| {
+        r.calls("POST", "/api/v1/command")
+            .into_iter()
+            .find(|c| c["name"] == "DownloadedAlbumsScan")
+    };
+    while scan(&r).is_none() {
+        assert!(
+            t0.elapsed() < Duration::from_secs(20),
+            "no import command: {}",
+            r.get("/api/lidarr/why").await?.1
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        scan(&r).unwrap()["path"],
+        "/data/import/Example Artist - First Light"
+    );
+    assert!(
+        import
+            .join("Example Artist - First Light/01.flac")
+            .is_file()
+    );
+    std::fs::remove_dir_all(&import)?;
     Ok(())
 }

@@ -8,6 +8,7 @@ use tonearm_proto::lidarr::{LabelDetail, LabelHit, LabelReleases, LinkedArtist, 
 use super::lidarr::lidarr_words;
 use super::requests::{AlbumRow, Section};
 use crate::http;
+use crate::live::plural;
 use crate::route::{Route, intern};
 use crate::ui::{Ic, store};
 
@@ -64,20 +65,12 @@ pub fn ProjectsOf(id: String, name: String) -> impl IntoView {
 
 const SUMMED: usize = 2;
 
-fn plural(n: u32, one: &str) -> String {
-    if n == 1 {
-        format!("1 {one}")
-    } else {
-        format!("{n} {one}s")
-    }
-}
-
 fn summary(l: &LabelHit) -> String {
     match (l.artists, l.releases) {
         (Some(a), Some(r)) => format!(
             "Label \u{b7} {} \u{b7} {}",
-            plural(a, "artist"),
-            plural(r, "release")
+            plural(a as usize, "artist"),
+            plural(r as usize, "release")
         ),
         _ if l.note.is_empty() => "Label".to_owned(),
         _ => format!("Label \u{b7} {}", l.note),

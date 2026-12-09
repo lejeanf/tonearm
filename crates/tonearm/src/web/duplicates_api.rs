@@ -7,12 +7,24 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use serde::de::DeserializeOwned;
 use tonearm_proto::duplicates::{DupDismiss, DupDone, DupPaths};
 
-use super::covers_api::{json_body, no_store};
+use super::covers_api::{json_body_for, no_store};
 use super::server::AppState;
 use crate::duplicates::DupError;
 use crate::duplicates::store::List;
+
+const WHAT: &str = "duplicate changes";
+
+async fn json_body<T: DeserializeOwned>(
+    app: &AppState,
+    peer: SocketAddr,
+    req: Request,
+    empty: Option<T>,
+) -> Result<T, Response> {
+    json_body_for(WHAT, app, peer, req, empty).await
+}
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()

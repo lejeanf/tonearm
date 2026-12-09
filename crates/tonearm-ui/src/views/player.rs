@@ -4,20 +4,21 @@
 use std::time::Duration;
 
 use leptos::prelude::*;
-use tonearm_proto::library::{LibTrack, THUMB_LARGE, THUMB_SMALL};
+use tonearm_proto::library::{THUMB_LARGE, THUMB_SMALL};
 use tonearm_proto::playlist::AddSource;
 use tonearm_proto::{Command, Track};
 use wasm_bindgen::JsCast;
 use web_sys::{Element, MouseEvent, PointerEvent};
 
 use super::rate::{IN_MUSIC, rate_button};
-use crate::library::{self, lib, track_cover};
-use crate::live::{Live, fmt_audio, fmt_ms, fmt_total, live as live_ctx, next_repeat, repeat_mode};
+use crate::library::{Lib, lib, track_cover};
+use crate::live::{
+    Live, fmt_audio, fmt_ms, fmt_total, live as live_ctx, next_repeat, plural, repeat_mode,
+};
 use crate::preview::CoverState;
 use crate::route::Route;
 use crate::station;
 use crate::ui::{AddTarget, CoverArt, Ic, store};
-use crate::views::music::track_list;
 use crate::views::seek::SeekBar;
 use crate::ws::Conn;
 use tonearm_proto::Rating;
@@ -87,6 +88,7 @@ pub fn Player(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
     let live = live_ctx();
     let conn = expect_context::<Conn>();
     let (sh, rp) = shuffle_repeat(live, conn);
+    let lib = lib();
     let hold = long_press();
     let dragging = RwSignal::new(None::<u32>);
     // `None`: nothing playing. A separate memo, so an unrelated update never rebuilds the
@@ -95,20 +97,25 @@ pub fn Player(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
         live.player
             .with(|p| p.current.as_ref().map(|t| t.duration_ms))
     });
-    // A real modal: focus moves in on open and back to the bar on close, Escape closes, and
-    // the page underneath is `inert` meanwhile (app.rs), so Tab cannot leave the player.
+    // A real modal: focus moves in on open, Escape closes, and the page underneath is `inert`
+    // meanwhile (app.rs), so Tab cannot leave the player. Opened with the keyboard, the close
+    // button takes the focus and the bar gets it back; with a pointer, no control is ringed.
+    let by_key = crate::keys::keyboard();
     let close = NodeRef::<leptos::html::Button>::new();
+    let sheet = NodeRef::<leptos::html::Div>::new();
     Effect::new(move |_| {
-        if let Some(b) = close.get() {
-            let _ = b.focus();
+        if let (Some(sheet), Some(close)) = (sheet.get(), close.get()) {
+            let _ = if by_key { close.focus() } else { sheet.focus() };
         }
     });
-    on_cleanup(|| {
-        if let Some(el) = document()
-            .query_selector(".np-open")
-            .ok()
-            .flatten()
-            .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok())
+    on_cleanup(move || {
+        if by_key
+            && crate::keys::keyboard()
+            && let Some(el) = document()
+                .query_selector(".np-open")
+                .ok()
+                .flatten()
+                .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok())
         {
             let _ = el.focus();
         }
@@ -117,6 +124,8 @@ pub fn Player(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
     view! {
         <div
             class="player"
+            node_ref=sheet
+            tabindex="-1"
             role="dialog"
             aria-modal="true"
             aria-label="Player"
@@ -171,15 +180,30 @@ pub fn Player(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
                     let album = track_cover(&t, THUMB_LARGE).filter(|_| shown.logo.is_none());
                     let fill = album.is_some();
                     let pic = shown.logo.clone().or(album).unwrap_or_default();
+                    let links = library_links(lib, &t.artist);
+                    let cover = view! { <CoverArt title=tile state=CoverState::Ok logo=pic fill/> };
+                    let cover = match &links {
+                        Some((page, ..)) => view! { <a class="p-cv" href=page.clone() aria-label="Open album">{cover}</a> }.into_any(),
+                        None => view! { <div class="p-cv">{cover}</div> }.into_any(),
+                    };
+                    let line = match links {
+                        Some((page, title, who)) => {
+                            let title = if t.album.is_empty() { title } else { t.album.clone() };
+                            let artist = (!t.artist.is_empty())
+                                .then(|| view! { <a href=who>{t.artist.clone()}</a> " · " });
+                            view! { {artist} <a href=page>{title}</a> }.into_any()
+                        }
+                        None => shown.sub.clone().into_any(),
+                    };
                     let item = LibItem::Track { uri: t.uri.clone() };
                     view! {
-                        <div class="p-cv"><CoverArt title=tile state=CoverState::Ok logo=pic fill/></div>
+                        {cover}
                         <div class="p-head">
                             {rate_button::<IN_MUSIC>(conn, item.clone(), "this track", Rating::Dislike, "tg")}
                             <h2 class="p-title">{shown.title.clone()}</h2>
                             {rate_button::<IN_MUSIC>(conn, item, "this track", Rating::Like, "tg")}
                         </div>
-                        <p class="p-sub">{shown.sub.clone()}</p>
+                        <p class="p-sub">{line}</p>
                         {fmt.map(|f| view! { <p class="p-sub muted">{f}</p> })}
                     }
                         .into_any()
@@ -214,7 +238,18 @@ pub fn Player(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
                 </button>
                 {rp}
             </div>
-            <ShowAlbum/>
+            {move || {
+                lib.playing
+                    .get()
+                    .map(|(id, _)| {
+                        view! {
+                            <a class="btn ghost sm p-albbtn" href=Route::Album(id).href()>
+                                <Ic n="list-music"/>
+                                "Show album"
+                            </a>
+                        }
+                    })
+            }}
         </div>
     }
 }
@@ -282,87 +317,18 @@ fn long_press() -> LongPress<
     LongPress { down, up, click }
 }
 
-#[component]
-fn ShowAlbum() -> impl IntoView {
-    let st = store();
-    let live = live_ctx();
-    let conn = expect_context::<Conn>();
-    let lib = lib();
-    let open = RwSignal::new(false);
-    let panel = NodeRef::<leptos::html::Div>::new();
-    let uri = Memo::new(move |_| {
-        live.player
-            .with(|p| p.current.as_ref().map(|t| t.uri.clone()))
-    });
-    let album = Memo::new(move |_| {
-        let (id, _) = lib.playing.get()?;
-        lib.catalog
-            .with(|c| c.as_ref().map(|c| (id, c.idx.hash.clone())))
-    });
-    let tracks = RwSignal::new(None::<((u32, String), Vec<LibTrack>)>);
-    Effect::new(move |_| {
-        let Some(key) = album.get().filter(|_| open.get()) else {
-            return;
-        };
-        if tracks.with_untracked(|t| t.as_ref().is_some_and(|(k, _)| *k == key)) {
-            return;
-        }
-        leptos::task::spawn_local(async move {
-            match library::album_tracks(key.0, &key.1).await {
-                Ok(a) => {
-                    let _ = tracks.try_set(Some((key, a.tracks)));
-                }
-                Err(e) => st.tell(&format!("Could not load the tracks: {e}")),
-            }
-        });
-    });
-    Effect::new(move |_| {
-        uri.with(|_| ());
-        tracks.with(|_| ());
-        if !open.get() {
-            return;
-        }
-        request_animation_frame(move || {
-            if let Some(row) = panel
-                .get_untracked()
-                .and_then(|p| p.query_selector("[aria-current=true]").ok().flatten())
-            {
-                let how = web_sys::ScrollIntoViewOptions::new();
-                how.set_block(web_sys::ScrollLogicalPosition::Nearest);
-                row.scroll_into_view_with_scroll_into_view_options(&how);
-            }
-        });
-    });
-    view! {
-        {move || {
-            album
-                .get()
-                .map(|_| {
-                    view! {
-                        <button
-                            class="btn ghost sm p-albbtn"
-                            type="button"
-                            aria-expanded=move || if open.get() { "true" } else { "false" }
-                            on:click=move |_| open.update(|v| *v = !*v)
-                        >
-                            <Ic n="list-music"/>
-                            {move || if open.get() { "Hide album" } else { "Show album" }}
-                        </button>
-                    }
-                })
-        }}
-        <div class="p-alb" node_ref=panel>
-            {move || {
-                let key = album.get().filter(|_| open.get())?;
-                tracks
-                    .with(|t| {
-                        t.as_ref()
-                            .filter(|(k, _)| *k == key)
-                            .map(|(_, list)| track_list(conn, st, key.0, list))
-                    })
-            }}
-        </div>
-    }
+/// The playing track's album in the library: its page, its title and the artist's page.
+fn library_links(lib: Lib, artist: &str) -> Option<(String, String, String)> {
+    let (id, album_artist) = lib.playing.get()?;
+    lib.catalog.with(|c| {
+        let c = c.as_ref()?;
+        let who = c.artist_named(artist).unwrap_or(album_artist);
+        Some((
+            Route::Album(id).href(),
+            c.album(id)?.title.clone(),
+            Route::Artist(who).href(),
+        ))
+    })
 }
 
 use crate::station::artist_album as subtitle;
@@ -408,7 +374,7 @@ pub fn Queue() -> impl IntoView {
                     live.queue
                         .with(|q| {
                             let total: u64 = q.tracks.iter().filter_map(|t| t.duration_ms).map(u64::from).sum();
-                            format!("{} tracks · {}", q.tracks.len(), fmt_total(total))
+                            format!("{} · {}", plural(q.tracks.len(), "track"), fmt_total(total))
                         })
                 }}
             </p>

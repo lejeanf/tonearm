@@ -1,6 +1,7 @@
 //! The Albums and Artists tabs of Tags & names.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -200,7 +201,6 @@ impl Scanned {
 struct Row {
     w: Writes,
     s: Scanned,
-    /// The album unfolded, if any.
     open: RwSignal<Option<String>>,
     writable: Memo<bool>,
     online: Memo<bool>,
@@ -639,6 +639,35 @@ pub fn Albums(w: Writes, tab: RwSignal<usize>) -> impl IntoView {
     let to_look_up =
         Memo::new(move |_| rest.with(|v| v.iter().filter(|a| a.lookup == Lookup::Not).count()));
     let state = s.state();
+
+    // "Fix tags" on the File names tab: that album, unfolded and in view.
+    Effect::new(move |_| {
+        if state.get() != 2 {
+            return;
+        }
+        let Some(id) = w.fix.get() else {
+            return;
+        };
+        w.fix.set(None);
+        let Some(a) = s.read(|o| o.albums.iter().find(|a| a.id == id && listed(a)).cloned()) else {
+            st.flash("There is nothing to fix in its tags.");
+            return;
+        };
+        problem.set(None);
+        query.set(title_of(&a));
+        all_sure.set(true);
+        unlinked_open.set(unlinked_only(&a));
+        unfolded.set(Some(id));
+        set_timeout(
+            || {
+                let row = document().query_selector(".ctbl.cols>li.open");
+                if let Ok(Some(row)) = row {
+                    row.scroll_into_view();
+                }
+            },
+            Duration::from_millis(100),
+        );
+    });
 
     let look_up_button = move |class: &'static str| {
         move || {

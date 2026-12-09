@@ -517,9 +517,11 @@ async fn keep_cover(path: &Path, bytes: &[u8]) {
     let Some(dir) = path.parent() else { return };
     let result = async {
         tokio::fs::create_dir_all(dir).await?;
-        let tmp = dir.join(format!(".tmp-{}", std::process::id()));
-        tokio::fs::write(&tmp, bytes).await?;
-        tokio::fs::rename(&tmp, path).await?;
+        // Several covers are fetched at once: each write has its own temporary file.
+        let (to, data) = (path.to_path_buf(), bytes.to_vec());
+        tokio::task::spawn_blocking(move || crate::library::write_atomic(&to, &data))
+            .await
+            .map_err(std::io::Error::other)??;
         let mut files = Vec::new();
         let mut total = 0u64;
         let mut rd = tokio::fs::read_dir(dir).await?;
@@ -977,6 +979,29 @@ pub fn days_ago_iso(n: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn covers_kept_at_the_same_time_each_keep_their_own_picture() {
+        let dir =
+            std::env::temp_dir().join(format!("tonearm-lidarr-covers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let albums: Vec<(PathBuf, Vec<u8>)> = (0..64u8)
+            .map(|i| (dir.join(format!("album-{i}")), vec![i; 64 * 1024]))
+            .collect();
+        let keeps: Vec<_> = albums
+            .iter()
+            .cloned()
+            .map(|(p, b)| tokio::spawn(async move { keep_cover(&p, &b).await }))
+            .collect();
+        for k in keeps {
+            k.await.unwrap();
+        }
+        for (p, b) in &albums {
+            let got = std::fs::read(p).unwrap_or_default();
+            assert!(got == *b, "{} holds another album's picture", p.display());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_ranking_from_an_older_walk_is_redone_at_once() {

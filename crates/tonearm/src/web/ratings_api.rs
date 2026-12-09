@@ -10,8 +10,19 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use tonearm_proto::ratings::{RemoveRequest, TrashDone, TrashRequest};
 
-use super::covers_api::{json_body, no_store};
+use super::covers_api::{json_body_for, no_store};
 use super::server::AppState;
+
+const WHAT: &str = "ratings";
+
+async fn json_body<T: serde::de::DeserializeOwned>(
+    app: &AppState,
+    peer: SocketAddr,
+    req: Request,
+    empty: Option<T>,
+) -> Result<T, Response> {
+    json_body_for(WHAT, app, peer, req, empty).await
+}
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()

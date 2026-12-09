@@ -125,6 +125,19 @@ pub(super) async fn album(State(app): State<AppState>, Path(id): Path<u32>, uri:
     resp
 }
 
+/// `GET /api/library/track?uri=`: the id of the album a file belongs to, found by its path,
+/// which tags cannot always tell.
+pub(super) async fn track(State(app): State<AppState>, uri: Uri) -> Response {
+    let found = app.cfg.library.as_ref().and_then(|lib| {
+        let path = query_param(&uri, "uri")?;
+        lib.index().track(&path).map(|(album, _)| album.id)
+    });
+    let Some(id) = found else {
+        return not_found();
+    };
+    ([(header::CACHE_CONTROL, "no-cache")], Json(id)).into_response()
+}
+
 pub(super) async fn search(State(app): State<AppState>, uri: Uri) -> Response {
     let Some(lib) = &app.cfg.library else {
         return not_found();

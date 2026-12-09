@@ -9,22 +9,25 @@ test.afterAll(async () => {
   await target?.stop();
 });
 
-/** The crossfade MPD reports, read from a fresh snapshot. */
-function mpdCrossfade(page: Page): Promise<number> {
+/** The first match of `what` in a fresh connection's snapshot. */
+function snapshot(page: Page, what: string): Promise<string> {
   return page.evaluate(
-    () =>
-      new Promise<number>((resolve) => {
+    (what) =>
+      new Promise<string>((resolve) => {
         const ws = new WebSocket(`${location.origin.replace(/^http/, "ws")}/ws`);
         ws.onmessage = (e) => {
-          const m = /"crossfade_s":(\d+)/.exec(String(e.data));
+          const m = new RegExp(what).exec(String(e.data));
           if (m) {
             ws.close();
-            resolve(Number(m[1]));
+            resolve(m[1]);
           }
         };
       }),
+    what,
   );
 }
+
+const mpdCrossfade = async (page: Page) => Number(await snapshot(page, '"crossfade_s":([0-9]+)'));
 
 test("playback settings are saved and put back on MPD", async ({ page }) => {
   test.skip(!target.hasPlayer, "needs the Tonearm server and the fake MPD");
@@ -46,6 +49,8 @@ test("playback settings are saved and put back on MPD", async ({ page }) => {
   await choice("ReplayGain", "Album").click();
   await gapless.click();
   await expect.poll(() => mpdCrossfade(page)).toBe(8);
+  // The switch flips before the server has it: wait for the save before reloading.
+  await expect.poll(() => snapshot(page, '"playback.gapless_albums":"([a-z]+)"')).toBe("off");
 
   const kept = async () => {
     await page.reload();

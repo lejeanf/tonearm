@@ -80,24 +80,15 @@ test("the waveform seeks by tap, drag and arrow keys", async ({ page }) => {
   await near(55);
   await expect(bars).toBeHidden();
 
-  await dialog.getByRole("button", { name: "Show album" }).click();
-  const rows = dialog.locator(".p-alb .row");
-  await expect(rows).toHaveCount(5);
-  await expect(rows.nth(0)).toHaveAttribute("aria-current", "true");
-  await expect(rows.nth(0)).toBeInViewport();
-  await rows.nth(1).click();
-  await expect(rows.nth(1)).toHaveAttribute("aria-current", "true");
-  await expect(dialog.locator(".p-title")).toHaveText("Harbour");
-  await rows.nth(0).click();
-  await expect(dialog.locator(".p-title")).toHaveText("Opening");
-  await dialog.getByRole("button", { name: "Pause", exact: true }).click();
-
   await dialog.getByRole("button", { name: "Close player" }).click();
+  // The sheet covers the bar until the route has changed: only then is it under the pointer.
+  await expect(dialog).toBeHidden();
   const bar = page.getByRole("region", { name: "Now playing" });
   const mini = bar.getByRole("slider", { name: "Seek" });
   const miniBars = mini.locator("svg.wv").first();
   await expect(mini).toHaveClass(/wf/);
   await expect(miniBars).toBeHidden();
+  await expect.poll(async () => (await mini.boundingBox())?.width ?? 0).toBeGreaterThan(100);
   const m = (await mini.boundingBox())!;
   expect(m.height).toBeGreaterThanOrEqual(24);
   await page.mouse.move(m.x + m.width * 0.25, m.y + m.height / 2);
@@ -152,11 +143,13 @@ test("sliding sideways anywhere on the now-playing bar scrubs; taps stay taps", 
   const mini = bar.getByRole("slider", { name: "Seek" });
   const play = bar.getByRole("button", { name: "Play", exact: true });
   const pause = bar.getByRole("button", { name: "Pause", exact: true });
-  await expect(mini).toHaveClass(/wf/, { timeout: 30_000 });
-  // Playing for a moment, then held still: only a started track can be sought.
+  // Playing for a moment, then held still: only a started track can be sought, and a fresh
+  // server has none.
+  await expect(play.or(pause)).toBeVisible();
   if (await play.isVisible()) await play.click();
   await pause.click();
   await expect(play).toBeVisible();
+  await expect(mini).toHaveClass(/wf/, { timeout: 30_000 });
 
   const box = (await bar.boundingBox())!;
   const x = (f: number) => box.x + box.width * f;

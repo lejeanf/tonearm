@@ -7,7 +7,10 @@ mod explore;
 mod mb;
 pub mod model;
 mod related;
+mod slskd;
 pub mod store;
+mod unstick;
+mod unzip;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
@@ -27,12 +30,14 @@ use tonearm_proto::setting;
 use self::client::Client;
 use self::model::{Album, Artist, SearchItem};
 use self::store::{Entry, Store};
+use self::unstick::Unstick;
 use crate::net::fetch::encode;
 use crate::secrets::{Secret, Secrets};
 use crate::settings::Settings;
 use crate::tidy::journal::ArtistMove;
 
 pub const KEY_NAME: &str = "lidarr_api_key";
+pub use self::unstick::SLSKD_KEY_NAME;
 const MAX_KEY_LEN: usize = 128;
 /// How often something that is downloading or being set up is looked at; a request that only
 /// waits for Lidarr to find a release is looked at six times less often.
@@ -119,6 +124,11 @@ pub struct LidarrConfig {
     /// `musicbrainz_url` is the administrator's mirror (`[library] musicbrainz_url`), which
     /// may be on the local network.
     pub musicbrainz_mirror: bool,
+    /// Where searches, grabs, blocklists and link imports are logged.
+    pub activity: Option<crate::engine::Handle>,
+    /// `[lidarr] import_dir`: the folder direct links are downloaded into, and the same
+    /// folder as Lidarr sees it.
+    pub import: Option<(std::path::PathBuf, String)>,
 }
 
 /// What the last look at Lidarr said about one request.
@@ -158,6 +168,7 @@ struct Inner {
     discover: discover::Discover,
     /// Plugged in once the ratings are loaded.
     ratings: std::sync::OnceLock<Arc<crate::ratings::Ratings>>,
+    unstick: Unstick,
     /// Lidarr's artists, read at most every [`ARTISTS_FOR`] for the artist pictures.
     artists: tokio::sync::Mutex<Option<(std::time::Instant, Arc<Vec<Artist>>)>>,
 }
@@ -203,6 +214,7 @@ impl Lidarr {
             ),
             artists: tokio::sync::Mutex::new(None),
             ratings: std::sync::OnceLock::new(),
+            unstick: Unstick::new(cfg.activity, cfg.connect_to, cfg.import),
             fast,
             slow: fast * 6,
             add_after: fast * 2,
@@ -647,6 +659,7 @@ impl Lidarr {
             store.save();
         }
         lock(&self.inner.seen).remove(id);
+        self.inner.unstick.forget(id);
         self.inner.publish();
         Ok(())
     }
@@ -681,6 +694,7 @@ fn entry_for(a: &Album, artist_id: &str, artist: &str, album_id: Option<i64>) ->
         finished_ms: None,
         setup_ms: None,
         removed_ms: None,
+        soulseek: None,
     }
 }
 
@@ -892,6 +906,7 @@ impl Inner {
             key_set: self.key().is_some(),
             problem: lock(&self.error).clone().filter(|_| configured),
             requests: if configured { requests } else { Vec::new() },
+            rev: self.unstick.rev(),
         };
         self.state.send_if_modified(|cur| {
             if *cur == next {
@@ -989,7 +1004,7 @@ impl Inner {
 
     /// One pass: finish what requests started, read Lidarr's view of them, react to imports.
     /// Returns when to look again (`None`: nothing is in flight).
-    async fn cycle(&self) -> Option<Duration> {
+    async fn cycle(self: &Arc<Self>) -> Option<Duration> {
         if !self.configured() {
             lock(&self.seen).clear();
             *lock(&self.error) = None;
@@ -1015,7 +1030,7 @@ impl Inner {
         next
     }
 
-    async fn reconcile(&self, client: &Client) -> Result<Option<Duration>, LidarrError> {
+    async fn reconcile(self: &Arc<Self>, client: &Client) -> Result<Option<Duration>, LidarrError> {
         if lock(&self.store).entries.is_empty() {
             lock(&self.seen).clear();
             return Ok(None);
@@ -1053,6 +1068,9 @@ impl Inner {
         }
         *lock(&self.seen) = seen.clone();
         self.publish();
+        let stages: HashMap<String, Stage> =
+            seen.iter().map(|(k, s)| (k.clone(), s.stage)).collect();
+        self.follow_stuck(client, &entries, &queue, &stages).await;
         for e in entries
             .iter()
             .filter(|e| !e.rescanned && seen.get(&e.id).is_some_and(|s| s.stage == Stage::Imported))
@@ -1069,14 +1087,21 @@ impl Inner {
             let want = match (e.error.is_some(), seen.get(&e.id)) {
                 (true, _) | (_, None) => None,
                 (false, Some(s)) if !e.setup => (s.stage != Stage::Failed).then_some(self.fast),
+                (false, Some(_)) if e.soulseek.is_some() => Some(self.slow),
                 (false, Some(s)) => match s.stage {
                     Stage::Downloading | Stage::Importing => Some(self.fast),
                     Stage::Imported if !e.rescanned => Some(self.fast),
                     Stage::Requested if now.saturating_sub(e.at_ms) < STALL_AFTER_MS => {
                         Some(self.slow)
                     }
+                    Stage::Requested => Some(Duration::from_millis(unstick::RECHECK_MS)),
                     _ => None,
                 },
+            };
+            let want = if self.unstick.searching() {
+                Some(self.fast)
+            } else {
+                want
             };
             next = match (next, want) {
                 (Some(a), Some(b)) => Some(std::cmp::min(a, b)),
@@ -1119,12 +1144,13 @@ impl Inner {
         if artist.get("monitored").and_then(Value::as_bool) == Some(false) {
             self.update_artist(client, album.artist_id, false).await?;
         }
-        client
+        let command = client
             .post(
                 "/command",
                 &json!({"name": "AlbumSearch", "albumIds": [album_id]}),
             )
             .await?;
+        self.unstick.search_sent(&e.id, &command);
         self.update_entry(&e.id, |x| {
             x.album_id = Some(album_id);
             x.setup = true;
@@ -1452,6 +1478,7 @@ mod tests {
             finished_ms: None,
             setup_ms: None,
             removed_ms: None,
+            soulseek: None,
         }
     }
 

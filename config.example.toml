@@ -53,8 +53,8 @@ level = "info"
 # secret: the installer provisions it as the systemd credential `mpd_password`; it can also be
 # stored under that name in <state_dir>/secrets.json.
 socket = "/run/tonearm-mpd/socket"
-# For development only: reach an MPD over TCP instead of the socket, as "host:port". The
-# installer never makes MPD listen on TCP. Also TONEARM_MPD_TCP; TONEARM_MPD_SOCKET sets the socket.
+# Reach an MPD of your own over TCP instead of the socket, as "host:port" (the installer never
+# makes its own MPD listen on TCP). Also TONEARM_MPD_TCP; TONEARM_MPD_SOCKET sets the socket.
 # tcp = "127.0.0.1:6600"
 
 # The library itself comes from MPD's database. The server reads the music folder only for
@@ -62,8 +62,8 @@ socket = "/run/tonearm-mpd/socket"
 # folder, pictures come through MPD (cover.* files and embedded art).
 [library]
 # Root of the music files, as the server sees it (the same folder as MPD's music_directory;
-# also TONEARM_MUSIC_ROOT). The cover finder writes cover.jpg into album folders under it, and
-# never anywhere else.
+# also TONEARM_MUSIC_ROOT). Settings > Library changes it, with MPD's, on an installed server.
+# The cover finder writes cover.jpg into album folders under it, and never anywhere else.
 music_root = "/srv/music"
 
 # The cover finder asks MusicBrainz / Cover Art Archive (and fanart.tv, Discogs, Last.fm when
@@ -91,3 +91,11 @@ api_url = "https://api.github.com/repos/lejeanf/tonearm/releases"
 # failover). Set an address (`http://host[:port]`) to use your own radio-browser mirror
 # instead, which may be on your local network; also TONEARM_RADIO_DIRECTORY_URL.
 directory_url = ""
+
+# Requests: "Use a link" with the address of an audio file or zip downloads into this folder,
+# then asks Lidarr to import from it. Empty: such addresses are refused. The service must be
+# allowed to write there (docs/DEPLOYMENT.md, "Direct links in Requests").
+[lidarr]
+import_dir = ""
+# The same folder as Lidarr sees it, when its path differs.
+import_dir_in_lidarr = ""
