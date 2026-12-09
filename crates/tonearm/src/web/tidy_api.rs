@@ -180,7 +180,7 @@ async fn tags(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
 ) -> Response {
-    let body: TagsOf = match json_body_up_to(&app, peer, req, MAX_PICKS).await {
+    let body: TagsOf = match json_body_up_to(WHAT, &app, peer, req, MAX_PICKS).await {
         Ok(b) => b,
         Err(r) => return r,
     };
@@ -195,7 +195,7 @@ async fn edit(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
 ) -> Response {
-    let body: EditTags = match json_body_up_to(&app, peer, req, MAX_PICKS).await {
+    let body: EditTags = match json_body_up_to(WHAT, &app, peer, req, MAX_PICKS).await {
         Ok(b) => b,
         Err(r) => return r,
     };
