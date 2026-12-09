@@ -733,6 +733,39 @@ async fn admin_token_pairing_and_cookie_flow() -> TestResult {
     Ok(())
 }
 
+/// The Lidarr album covers are gated like the other Lidarr requests: an unpaired device or
+/// another site gets 403; a paired one (cookie or bearer) gets past the gate (404 here: no
+/// Lidarr is set up).
+#[tokio::test]
+async fn lidarr_covers_need_a_paired_device() -> TestResult {
+    let secret = "6b".repeat(32);
+    let h = harness_with(AdminToken::parse(&secret), fixture_assets()).await?;
+    let path = "/api/lidarr/cover/0f3a1c64-1f0a-4b8e-9a52-6f0f3e1d2c11";
+    assert_eq!(http_get(h.addr, path).await?.status, 403);
+    let cookie = format!("tonearm_admin={secret}");
+    let bearer = format!("Bearer {secret}");
+    for header in [
+        ("Cookie", cookie.as_str()),
+        ("Authorization", bearer.as_str()),
+    ] {
+        let r = http_request(h.addr, "GET", path, &[header], None).await?;
+        assert_eq!(r.status, 404, "{}", header.0);
+    }
+    let r = http_request(
+        h.addr,
+        "GET",
+        path,
+        &[
+            ("Cookie", cookie.as_str()),
+            ("Origin", "http://evil.example"),
+        ],
+        None,
+    )
+    .await?;
+    assert_eq!(r.status, 403);
+    Ok(())
+}
+
 /// With the token off (default), pairing does not exist and everyone counts as unpaired.
 #[tokio::test]
 async fn admin_token_off_changes_nothing() -> TestResult {
