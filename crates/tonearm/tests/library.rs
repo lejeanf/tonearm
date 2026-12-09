@@ -5,12 +5,9 @@
 mod support;
 
 use std::io::Read as _;
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use futures_util::SinkExt;
 use support::*;
-use tokio_tungstenite::tungstenite::Message;
 use tonearm::engine::{self, EngineConfig};
 use tonearm::library::{self, LibraryConfig};
 use tonearm::mpd::fake::{FakeMpd, FakeSong, Server, demo_library, generated_library};
@@ -18,31 +15,20 @@ use tonearm::mpd::{Client, Endpoint};
 use tonearm_proto::library::{
     AlbumTracks, CoverFlag, LibItem, LibraryIndex, LibraryStatus, THUMB_SMALL, TrackHits,
 };
-use tonearm_proto::{ClientMsg, Command, ServerMsg};
+use tonearm_proto::{Command, ServerMsg};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 struct Rig {
     mpd: FakeMpd,
     _server: Server,
-    dir: PathBuf,
-    /// Leave the directory when dropped (a restart follows).
-    keep: bool,
     library: library::Handle,
     web: Harness,
-}
-
-fn temp_dir(tag: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
-    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("tonearm-lib-{tag}-{}-{n}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir)
+    dir: TempDir,
 }
 
 impl Rig {
-    async fn start(mpd: FakeMpd, dir: PathBuf) -> Result<Self, Box<dyn std::error::Error>> {
+    async fn start(mpd: FakeMpd, dir: TempDir) -> Result<Self, Box<dyn std::error::Error>> {
         let socket = dir.join("mpd.sock");
         let server = mpd.serve_unix(&socket)?;
         let client = Client::new(Endpoint::Unix(socket), None);
@@ -66,11 +52,15 @@ impl Rig {
         Ok(Self {
             mpd,
             _server: server,
-            dir,
-            keep: false,
             library,
             web,
+            dir,
         })
+    }
+
+    /// Stops the rig and hands back its directory (a restart follows).
+    fn into_dir(self) -> TempDir {
+        self.dir
     }
 
     /// Wait until the status satisfies `ok`.
@@ -116,35 +106,6 @@ impl Rig {
     }
 }
 
-impl Drop for Rig {
-    fn drop(&mut self) {
-        if !self.keep {
-            let _ = std::fs::remove_dir_all(&self.dir);
-        }
-    }
-}
-
-async fn next_msg(ws: &mut Ws) -> Result<ServerMsg, Box<dyn std::error::Error>> {
-    Ok(serde_json::from_value(next_json(ws).await?)?)
-}
-
-async fn send(
-    ws: &mut Ws,
-    id: u32,
-    cmd: Command,
-) -> Result<Option<String>, Box<dyn std::error::Error>> {
-    let msg = ClientMsg::Command { id, cmd };
-    ws.send(Message::text(serde_json::to_string(&msg)?)).await?;
-    for _ in 0..500 {
-        if let ServerMsg::Ack(a) = next_msg(ws).await?
-            && a.id == id
-        {
-            return Ok(a.error);
-        }
-    }
-    Err("no ack".into())
-}
-
 async fn wait_queue(mpd: &FakeMpd, ok: impl Fn(&[String]) -> bool) -> TestResult {
     let t0 = Instant::now();
     while !ok(&mpd.queue_uris()) {
@@ -158,7 +119,7 @@ async fn wait_queue(mpd: &FakeMpd, ok: impl Fn(&[String]) -> bool) -> TestResult
 
 #[tokio::test]
 async fn the_index_is_served_by_hash_and_announced_on_the_websocket() -> TestResult {
-    let rig = Rig::start(FakeMpd::new(demo_library()), temp_dir("index")?).await?;
+    let rig = Rig::start(FakeMpd::new(demo_library()), TempDir::new("lib-index")?).await?;
     let status = rig.wait("built", |s| !s.hash.is_empty()).await?;
     assert_eq!((status.albums, status.tracks), (3, 13));
     assert_eq!(status.artists, 3);
@@ -252,7 +213,7 @@ async fn the_index_is_served_by_hash_and_announced_on_the_websocket() -> TestRes
 
 #[tokio::test]
 async fn covers_are_found_flagged_and_served_as_thumbnails() -> TestResult {
-    let rig = Rig::start(FakeMpd::new(demo_library()), temp_dir("covers")?).await?;
+    let rig = Rig::start(FakeMpd::new(demo_library()), TempDir::new("lib-covers")?).await?;
     let s = rig
         .wait("covers checked", |s| {
             !s.hash.is_empty() && s.covers.unchecked == 0
@@ -296,7 +257,7 @@ async fn covers_are_found_flagged_and_served_as_thumbnails() -> TestResult {
 
 #[tokio::test]
 async fn play_queue_and_play_next_use_only_indexed_paths() -> TestResult {
-    let rig = Rig::start(FakeMpd::new(demo_library()), temp_dir("play")?).await?;
+    let rig = Rig::start(FakeMpd::new(demo_library()), TempDir::new("lib-play")?).await?;
     rig.wait("built", |s| !s.hash.is_empty()).await?;
     let index = rig.library.index();
     let night = index
@@ -410,7 +371,7 @@ async fn play_queue_and_play_next_use_only_indexed_paths() -> TestResult {
 
 #[tokio::test]
 async fn a_database_change_rebuilds_and_a_rescan_asks_mpd() -> TestResult {
-    let rig = Rig::start(FakeMpd::new(demo_library()), temp_dir("rescan")?).await?;
+    let rig = Rig::start(FakeMpd::new(demo_library()), TempDir::new("lib-rescan")?).await?;
     let first = rig.wait("built", |s| !s.hash.is_empty()).await?;
     let mut ws = connect(&rig.web).await?;
     assert_eq!(send(&mut ws, 1, Command::LibraryRescan).await?, None);
@@ -445,25 +406,24 @@ async fn a_database_change_rebuilds_and_a_rescan_asks_mpd() -> TestResult {
 
 #[tokio::test]
 async fn a_restart_starts_from_the_snapshot_without_reading_mpd_again() -> TestResult {
-    let dir = temp_dir("snapshot")?;
+    let dir = TempDir::new("lib-snapshot")?;
     let mpd = FakeMpd::new(demo_library());
-    let hash = {
-        let mut rig = Rig::start(mpd.clone(), dir.clone()).await?;
+    let (hash, dir) = {
+        let rig = Rig::start(mpd.clone(), dir).await?;
         let s = rig
             .wait("covers", |s| !s.hash.is_empty() && s.covers.unchecked == 0)
             .await?;
         // Give the snapshot and the cover list their moment on disk.
         let t0 = Instant::now();
-        while !dir.join("state/library.json.gz").exists()
-            || !dir.join("state/thumbs/covers.json").exists()
+        while !rig.dir.join("state/library.json.gz").exists()
+            || !rig.dir.join("state/thumbs/covers.json").exists()
         {
             if t0.elapsed() > Duration::from_secs(5) {
                 return Err("nothing saved".into());
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        rig.keep = true;
-        s.hash
+        (s.hash, rig.into_dir())
     };
     let finds = |m: &FakeMpd| {
         m.commands_seen()
@@ -485,7 +445,7 @@ async fn a_restart_starts_from_the_snapshot_without_reading_mpd_again() -> TestR
 async fn a_scale_library_builds_within_budget() -> TestResult {
     let rig = Rig::start(
         FakeMpd::new(generated_library(3000, 40_000)),
-        temp_dir("scale")?,
+        TempDir::new("lib-scale")?,
     )
     .await?;
     let s = rig.wait("built", |s| !s.hash.is_empty()).await?;
