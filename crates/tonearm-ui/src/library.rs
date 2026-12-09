@@ -72,6 +72,12 @@ impl Catalog {
         first
     }
 
+    pub fn artist_named(&self, name: &str) -> Option<u32> {
+        let name = fold(name);
+        let i = self.artist_fold.iter().position(|a| *a == name)?;
+        Some(self.idx.artists[i].id)
+    }
+
     pub fn artist_name(&self, id: u32) -> &str {
         self.artist(id)
             .map_or("Unknown artist", |a| a.name.as_str())
@@ -152,7 +158,7 @@ impl Catalog {
 #[derive(Clone, Copy)]
 pub struct Lib {
     pub catalog: RwSignal<Option<Arc<Catalog>>>,
-    /// (album, artist) of the playing library track, for the marks in lists.
+    /// (album, artist) of the playing library track, as the server finds it by path.
     pub playing: Memo<Option<(u32, u32)>>,
     /// The hash being fetched (so it is asked for once).
     loading: StoredValue<String>,
@@ -169,14 +175,34 @@ fn storage() -> Option<web_sys::Storage> {
 pub fn install(conn: Conn) -> Lib {
     let catalog = RwSignal::new(None::<Arc<Catalog>>);
     let player = conn.live.player;
-    let playing = Memo::new(move |_| {
+    let uri = Memo::new(move |_| {
         player.with(|p| {
             let t = p.current.as_ref().filter(|t| !t.uri.contains("://"))?;
-            catalog.with(|c| {
-                let al = c.as_ref()?.album_of_track(&t.album, &t.artist)?;
-                Some((al.id, al.artist))
-            })
+            Some(t.uri.clone())
         })
+    });
+    let found = RwSignal::new(None::<(String, u32)>);
+    Effect::new(move |_| {
+        // Asked again after a rescan.
+        catalog.track();
+        let Some(uri) = uri.get() else {
+            return;
+        };
+        leptos::task::spawn_local(async move {
+            let q: String = js_sys::encode_uri_component(&uri).into();
+            if let Ok(text) = fetch_text(&format!("/api/library/track?uri={q}")).await
+                && let Ok(id) = text.parse()
+            {
+                found.set(Some((uri, id)));
+            }
+        });
+    });
+    let playing = Memo::new(move |_| {
+        let (at, id) = found.get()?;
+        if uri.get() != Some(at) {
+            return None;
+        }
+        catalog.with(|c| c.as_ref()?.album(id).map(|al| (al.id, al.artist)))
     });
     let lib = Lib {
         catalog,
@@ -284,11 +310,7 @@ pub fn cover_url(al: &IndexAlbum, size: u32) -> String {
     }
 }
 
-/// "3:07".
-pub fn fmt_ms(ms: u32) -> String {
-    let s = ms / 1000;
-    format!("{}:{:02}", s / 60, s % 60)
-}
+pub use crate::live::fmt_ms;
 
 /// "1 h 12 min" / "42 min".
 pub fn fmt_total(secs: u32) -> String {
@@ -401,6 +423,7 @@ mod tests {
     #[test]
     fn times_and_urls() {
         assert_eq!(fmt_ms(187_400), "3:07");
+        assert_eq!(fmt_ms(4_323_000), "1:12:03");
         assert_eq!(fmt_total(4320), "1 h 12 min");
         assert_eq!(fmt_total(2500), "42 min");
         let mut a = album(5, "X", 1);

@@ -6,7 +6,8 @@
 //! It serves a made-up library, with `--preload N` of its tracks already in the queue
 //! (default 8), and plays by counting time: nothing is decoded, nothing is heard.
 //! `--library demo` (default) is three small albums; `--library duplicates` adds two copies to
-//! them (for the duplicate finder); `--library managed` is for renaming with Lidarr; `--library scale` is the generated library
+//! them (for the duplicate finder); `--library untagged` adds an album of untagged files;
+//! `--library managed` is for renaming with Lidarr; `--library scale` is the generated library
 //! of the scale budgets (3,000 albums, 40,000 tracks); `--library 300x4000` any other size.
 //! `--no-mixer` leaves it without a volume. `--password PW` makes it ask for a password. `--playlist "NAME=URI|URI"` (repeatable)
 //! starts it with that stored playlist. It stops on SIGINT/SIGTERM.
@@ -15,7 +16,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use tonearm::mpd::fake::{
-    FakeMpd, demo_library, duplicate_library, generated_library, managed_library,
+    FakeMpd, demo_library, duplicate_library, generated_library, managed_library, untagged_library,
 };
 
 #[tokio::main]
@@ -50,6 +51,7 @@ async fn main() -> Result<()> {
     let songs = match library.as_str() {
         "demo" => demo_library(),
         "duplicates" => duplicate_library(),
+        "untagged" => untagged_library(),
         "managed" => managed_library(),
         "scale" => generated_library(3000, 40_000),
         size => {

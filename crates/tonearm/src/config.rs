@@ -23,6 +23,7 @@ pub struct Config {
     pub room: Room,
     pub update: Update,
     pub radio: Radio,
+    pub lidarr: Lidarr,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -183,6 +184,30 @@ pub struct Radio {
     /// A radio-browser mirror of your own (`http://host[:port]`), used instead of the public
     /// servers. Empty: the public servers. The only address that may be on the local network.
     pub directory_url: String,
+}
+
+/// What only the file can say about Requests: a folder Tonearm may write into.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Lidarr {
+    /// Where direct file and zip links are downloaded, as Tonearm sees it. Empty: such links
+    /// are refused.
+    pub import_dir: PathBuf,
+    /// The same folder as Lidarr sees it. Empty: the same path.
+    pub import_dir_in_lidarr: String,
+}
+
+impl Lidarr {
+    pub fn import(&self) -> Option<(PathBuf, String)> {
+        if !self.import_dir.is_absolute() {
+            return None;
+        }
+        let seen = match self.import_dir_in_lidarr.trim() {
+            "" => self.import_dir.to_string_lossy().into_owned(),
+            other => other.to_owned(),
+        };
+        Some((self.import_dir.clone(), seen))
+    }
 }
 
 #[derive(Debug)]

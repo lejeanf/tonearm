@@ -206,6 +206,24 @@ pub fn duplicate_library() -> Vec<FakeSong> {
     out
 }
 
+/// [`demo_library`] with a folder of files that have no album tag.
+pub fn untagged_library() -> Vec<FakeSong> {
+    let mut out = demo_library();
+    for (no, title) in [(1, "Statued"), (2, "Launch Yourself")] {
+        out.push(
+            FakeSong::new(
+                &format!("Loose/Home Recordings/{no:02} {title}.flac"),
+                title,
+                "Ada Mono",
+                "",
+                216,
+            )
+            .track(no),
+        );
+    }
+    out
+}
+
 /// An artist folder to be renamed (tagged "Renamed Artist") that holds a track without a
 /// number, beside an album that only needs its files renamed.
 pub fn managed_library() -> Vec<FakeSong> {

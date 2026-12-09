@@ -14,19 +14,13 @@ Files that run on the machine, not in CI. The step-by-step guides are
 | `tonearm.service` | The hardened systemd unit. `systemd-analyze security` rates it **1.7 OK** as a user-manager approximation; check it again on the real host with `systemd-analyze security tonearm`. |
 | `tonearm-update.path`, `tonearm-update.service` | The updater's root helper: the path unit starts the service when Tonearm writes `/var/lib/tonearm/update-request`; the service runs `tonearm update-apply`, which re-verifies the staged release, swaps the binary, restarts Tonearm, checks `/api/health` and rolls back on failure. Installed by `linux-setup.sh` (also with `--binary-only`) and pushed by `proxmox-setup.sh` (also with `--ctid N`). |
 | `tonearm-host.path`, `tonearm-host.service` | The root helper behind Settings > Library (music folder) and Playback (audio output): `tonearm host-apply`. Installed by the same two scripts. |
-| `minisign.pub` | The release public key the updater pins (compiled in; also copied to `/etc/tonearm/minisign.pub`). **A placeholder until the maintainer generates the real key** (`docs/RELEASING.md`); the release workflow refuses to sign while it is a placeholder. |
+| `minisign.pub` | The release public key: the updater pins it (compiled in; also copied to `/etc/tonearm/minisign.pub`) and `linux-setup.sh` carries a copy to verify downloads ([`docs/RELEASING.md`](../docs/RELEASING.md)). |
 
-## What lands when
+## Upgrading by hand
 
-| Milestone | What |
-|---|---|
-| M1 (done) | The installer gains MPD: the `mpd` drop-in and its hardening, the sound card and the music share (`--configure` for an existing container). |
-| 0.1.0 (done) | The updater: Settings > Updates, `tonearm-update.{path,service}` (see `docs/DEPLOYMENT.md`, section 11a). |
-| M6 | The final setup script for the production container, and the switch-back rehearsal. |
-
-Without the updater (or to repair an install) an upgrade is
-`deploy/proxmox-setup.sh --ctid N --binary PATH` (or `--version`). Until the first release
-exists and `minisign.pub` holds the real key, install from a binary you built yourself.
+Without the updater (or to repair an install) an upgrade is `sudo tonearm-install --upgrade` on
+the machine, or `deploy/proxmox-setup.sh --ctid N` on the Proxmox host (`--binary PATH` for a
+binary you built, `--version vX.Y.Z` for a given release).
 
 ## Shell scripts
 

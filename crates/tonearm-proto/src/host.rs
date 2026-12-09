@@ -77,7 +77,6 @@ pub struct Job {
 pub struct HostInfo {
     /// The root helper is installed: the folder and the output can be saved.
     pub helper: bool,
-    /// The music folder in use.
     pub folder: String,
     /// MPD was set up by Tonearm's installer, so its folder and output follow Tonearm's.
     pub bundled_mpd: bool,
