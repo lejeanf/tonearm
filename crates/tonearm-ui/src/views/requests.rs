@@ -14,6 +14,7 @@ use tonearm_proto::lidarr::{
 use tonearm_proto::setting;
 
 use super::lidarr::lidarr_words;
+use super::unstick::{self, Panel};
 use super::updates::ago;
 use crate::http;
 use crate::route::{Route, Section, intern};
@@ -25,14 +26,13 @@ const CAP: usize = 6;
 const PROJECTS_FOR: usize = 3;
 
 #[component]
-fn Steps(step: u8, pct: u8, words: String) -> impl IntoView {
+fn Steps(step: u8, pct: u8) -> impl IntoView {
     view! {
         <ol class="steps" aria-hidden="true">
             {(0..4u8)
                 .map(|i| view! { <li class:done=i < step class:cur=i == step></li> })
                 .collect_view()}
         </ol>
-        <p class="muted">{words}</p>
         {(step == 1)
             .then(|| {
                 view! {
@@ -92,21 +92,32 @@ fn headline(note: &str) -> &'static str {
     }
 }
 
-/// What a result is, counting what Tonearm is already following (which is newer than the
-/// result itself).
-fn effective(state: &LidarrState, hit: &AlbumHit) -> Presence {
+/// What an album is, counting what Tonearm is already following (which is newer than the
+/// `listed` answer the page was built from).
+pub(super) fn effective(state: &LidarrState, id: &str, listed: Presence) -> Presence {
     match state
         .requests
         .iter()
-        .find(|r| r.id == hit.id && r.removed_ms.is_none())
+        .find(|r| r.id == id && r.removed_ms.is_none())
     {
         Some(r) => match r.stage {
             Stage::Imported => Presence::InLibrary,
-            Stage::Failed => hit.presence,
+            Stage::Failed => listed,
             _ => Presence::Requested,
         },
-        None => hit.presence,
+        None => listed,
     }
+}
+
+/// Sends a request and says what came of it. True when Lidarr answered.
+pub(super) async fn send_request(st: Store, body: &RequestBody) -> bool {
+    let answer = http::post("/api/lidarr/request", body).await;
+    let ok = answer.is_ok();
+    match answer {
+        Ok(t) if t.contains("\"requested\":0") => st.flash("Already in Lidarr"),
+        r => say_done(st, r, "Request sent to Lidarr"),
+    }
+    ok
 }
 
 pub(super) fn kind_text(k: ReleaseKind) -> &'static str {
@@ -155,6 +166,7 @@ fn Connected() -> impl IntoView {
     let st = store();
     let conn = expect_context::<Conn>();
     let state = conn.lidarr;
+    unstick::provide();
     let results = RwSignal::new(None::<Result<SearchResults, String>>);
     let searching = RwSignal::new(false);
     // A search Lidarr has not made before can take half a minute: say why after a while.
@@ -246,28 +258,52 @@ fn listed(keep: impl Fn(&RequestItem) -> bool) -> Vec<RequestItem> {
         .with(|s| s.requests.iter().filter(|r| keep(r)).cloned().collect())
 }
 
+/// The ids of the requests to list: rows are kept while their request changes, so an opened
+/// panel stays open.
+fn ids(keep: fn(&RequestItem) -> bool) -> Memo<Vec<String>> {
+    let conn = expect_context::<Conn>();
+    Memo::new(move |_| {
+        conn.lidarr.with(|s| {
+            s.requests
+                .iter()
+                .filter(|r| r.removed_ms.is_none() && keep(r))
+                .map(|r| r.id.clone())
+                .collect()
+        })
+    })
+}
+
+fn item_of(id: String) -> Memo<Option<RequestItem>> {
+    let conn = expect_context::<Conn>();
+    Memo::new(move |_| {
+        conn.lidarr
+            .with(|s| s.requests.iter().find(|r| r.id == id).cloned())
+    })
+}
+
 #[component]
 fn InProgress() -> impl IntoView {
+    let list = ids(|r| {
+        matches!(
+            r.stage,
+            Stage::Requested | Stage::Downloading | Stage::Importing
+        )
+    });
     view! {
         <section aria-labelledby="h-ip">
             <h2 class="gh" id="h-ip">"In progress"</h2>
             <ul class="list">
                 {move || {
-                    let list = listed(|r| {
-                        r.removed_ms.is_none()
-                            && matches!(r.stage, Stage::Requested | Stage::Downloading | Stage::Importing)
-                    });
-                    if list.is_empty() {
-                        view! {
-                            <li class="job muted">
-                                "Search for an artist or album to request it. Lidarr finds it, and it appears in your library once imported."
-                            </li>
-                        }
-                            .into_any()
-                    } else {
-                        list.into_iter().map(|r| view! { <Progress item=r/> }).collect_view().into_any()
-                    }
+                    list.with(Vec::is_empty)
+                        .then(|| {
+                            view! {
+                                <li class="job muted">
+                                    "Search for an artist or album to request it. Lidarr finds it, and it appears in your library once imported."
+                                </li>
+                            }
+                        })
                 }}
+                <For each=move || list.get() key=|id| id.clone() children=|id| view! { <Progress id=id/> }/>
             </ul>
         </section>
     }
@@ -275,18 +311,14 @@ fn InProgress() -> impl IntoView {
 
 #[component]
 fn NeedsAttention() -> impl IntoView {
-    move || {
-        let list = listed(|r| r.removed_ms.is_none() && r.stage == Stage::Failed);
-        (!list.is_empty()).then(|| {
-            view! {
-                <section aria-labelledby="h-na">
-                    <h2 class="gh" id="h-na">"Needs attention"</h2>
-                    <ul class="list">
-                        {list.into_iter().map(|r| view! { <Attention item=r/> }).collect_view()}
-                    </ul>
-                </section>
-            }
-        })
+    let list = ids(|r| r.stage == Stage::Failed);
+    view! {
+        <section aria-labelledby="h-na" hidden=move || list.with(Vec::is_empty)>
+            <h2 class="gh" id="h-na">"Needs attention"</h2>
+            <ul class="list">
+                <For each=move || list.get() key=|id| id.clone() children=|id| view! { <Attention id=id/> }/>
+            </ul>
+        </section>
     }
 }
 
@@ -348,27 +380,96 @@ pub(super) fn say_done(st: Store, r: Result<String, http::Failure>, ok: &str) {
     }
 }
 
+/// The button that folds a row's reasons and choices in and out.
+fn why_button(open: RwSignal<bool>, title: &str) -> impl IntoView + use<> {
+    let label = format!("Why and options for {title}");
+    view! {
+        <button
+            class="btn ghost sm whybtn"
+            type="button"
+            aria-label=label
+            aria-expanded=move || if open.get() { "true" } else { "false" }
+            on:click=move |_| open.update(|v| *v = !*v)
+        >
+            "Why and options"
+            <Ic n="chevron-right"/>
+        </button>
+    }
+}
+
 #[component]
-fn Progress(item: RequestItem) -> impl IntoView {
-    let step = match item.stage {
-        Stage::Requested => 0,
-        Stage::Downloading => 1,
-        _ => 2,
-    };
+fn Progress(id: String) -> impl IntoView {
+    let item = item_of(id.clone());
+    let stuck = unstick::stuck_of(id.clone());
+    let open = RwSignal::new(false);
+    let stage = Memo::new(move |_| item.with(|r| r.as_ref().map_or(Stage::Requested, |r| r.stage)));
+    let (artist, title) = item.with_untracked(|r| {
+        r.as_ref()
+            .map_or_else(Default::default, |r| (r.artist.clone(), r.title.clone()))
+    });
+    let head = format!("{title} \u{b7} {artist}");
+    let button_title = title.clone();
+    // The panel stays as it is while the stage moves between waiting and downloading.
+    let importing = Memo::new(move |_| stage.get() == Stage::Importing);
+    let shown = Memo::new(move |_| open.get() && !importing.get());
     view! {
         <li class="job">
-            <div class="rt">{format!("{} \u{b7} {}", item.title, item.artist)}</div>
-            <Steps step=step pct=item.pct words=stage_words(&item)/>
-            <p class="muted">{format!("Requested {}", since(item.at_ms))}</p>
-            {(!item.note.is_empty()).then(|| view! { <p class="muted">{item.note.clone()}</p> })}
+            <div class="rt">{head}</div>
+            {move || {
+                item.get()
+                    .map(|r| {
+                        let step = match r.stage {
+                            Stage::Requested => 0,
+                            Stage::Downloading => 1,
+                            _ => 2,
+                        };
+                        view! { <Steps step=step pct=r.pct/> }
+                    })
+            }}
+            <div class="whyline">
+                <p class="muted">
+                    {move || {
+                        item.get()
+                            .map(|r| {
+                                stuck.with(|s| unstick::summary(&r, s, stage_words(&r)))
+                            })
+                    }}
+                </p>
+                {move || (!importing.get()).then(|| why_button(open, &button_title))}
+            </div>
+            <p class="muted">
+                {move || item.get().map(|r| format!("Requested {}", since(r.at_ms)))}
+            </p>
+            {move || {
+                let note = item.get().map(|r| r.note).unwrap_or_default();
+                let said = stuck.with(|s| !s.queue.is_empty());
+                (!note.is_empty() && !said).then(|| view! { <p class="muted">{note}</p> })
+            }}
+            {move || {
+                shown
+                    .get()
+                    .then(|| {
+                        view! { <Panel id=id.clone() artist=artist.clone() title=title.clone() stage=stage/> }
+                    })
+            }}
         </li>
     }
 }
 
 #[component]
-fn Attention(item: RequestItem) -> impl IntoView {
+fn Attention(id: String) -> impl IntoView {
     let st = store();
     let conn = expect_context::<Conn>();
+    let current = item_of(id.clone());
+    let Some(item) = current.get_untracked() else {
+        return ().into_any();
+    };
+    let open = RwSignal::new(false);
+    let stage = Memo::new(move |_| Stage::Failed);
+    let panel = StoredValue::new((id, item.artist.clone(), item.title.clone()));
+    let note = Memo::new(move |_| {
+        current.with(|r| r.as_ref().map(|r| r.note.clone()).unwrap_or_default())
+    });
     let (retry_id, clear_id) = (item.id.clone(), item.id.clone());
     let follow = move |what: &'static str, id: String, ok: &'static str| {
         spawn_local(async move {
@@ -389,16 +490,11 @@ fn Attention(item: RequestItem) -> impl IntoView {
     view! {
         <li class="job warn-job">
             <div class="rt">{format!("{} \u{b7} {}", item.title, item.artist)}</div>
-            <p>{headline(&item.note)}</p>
-            {(!item.note.is_empty())
-                .then(|| {
-                    view! {
-                        <details class="why">
-                            <summary>"Details"</summary>
-                            <p class="muted">{item.note.clone()}</p>
-                        </details>
-                    }
-                })}
+            <p>{move || headline(&note.get())}</p>
+            <details class="why" hidden=move || note.with(String::is_empty)>
+                <summary>"Details"</summary>
+                <p class="muted">{move || note.get()}</p>
+            </details>
             <div class="btns wrap">
                 {move || {
                     queue()
@@ -425,8 +521,17 @@ fn Attention(item: RequestItem) -> impl IntoView {
                     "Remove from list"
                 </button>
             </div>
+            {why_button(open, &item.title)}
+            {move || {
+                open.get()
+                    .then(|| {
+                        let (id, artist, title) = panel.get_value();
+                        view! { <Panel id=id artist=artist title=title stage=stage no_search=true/> }
+                    })
+            }}
         </li>
     }
+        .into_any()
 }
 
 #[component]
@@ -562,7 +667,7 @@ fn hit_sub(hit: &AlbumHit, with_artist: bool) -> String {
         with_artist.then(|| hit.artist.clone()),
         hit.year.map(|y| y.to_string()),
         Some(kind_text(hit.kind).to_owned()),
-        (hit.tracks > 0).then(|| format!("{} tracks", hit.tracks)),
+        (hit.tracks > 0).then(|| crate::live::plural(hit.tracks as usize, "track")),
     ]
     .into_iter()
     .flatten()
@@ -577,7 +682,7 @@ pub(super) fn AlbumRow(hit: AlbumHit) -> impl IntoView {
     let conn = expect_context::<Conn>();
     let busy = RwSignal::new(false);
     let h = hit.clone();
-    let presence = Memo::new(move |_| conn.lidarr.with(|s| effective(s, &h)));
+    let presence = Memo::new(move |_| conn.lidarr.with(|s| effective(s, &h.id, h.presence)));
     let body = RequestBody::Album {
         artist: hit.artist_id.clone(),
         album: hit.id.clone(),
@@ -587,10 +692,7 @@ pub(super) fn AlbumRow(hit: AlbumHit) -> impl IntoView {
         busy.set(true);
         let body = body.clone();
         spawn_local(async move {
-            match http::post("/api/lidarr/request", &body).await {
-                Ok(t) if t.contains("\"requested\":0") => st.flash("Already in Lidarr"),
-                r => say_done(st, r, "Request sent to Lidarr"),
-            }
+            send_request(st, &body).await;
             busy.try_set(false);
         });
     };
@@ -733,7 +835,10 @@ fn Picker(
     ];
     let presence_of = {
         let releases = releases.clone();
-        move |i: usize| conn.lidarr.with(|s| effective(s, &releases[i]))
+        move |i: usize| {
+            conn.lidarr
+                .with(|s| effective(s, &releases[i].id, releases[i].presence))
+        }
     };
     let preset = {
         let releases = releases.clone();
@@ -767,13 +872,9 @@ fn Picker(
             };
             busy.set(true);
             spawn_local(async move {
-                match http::post("/api/lidarr/request", &body).await {
-                    Ok(_) => {
-                        st.flash("Request sent to Lidarr");
-                        sel.try_set(HashSet::new());
-                        load_artist(id, all, st, 0);
-                    }
-                    Err(e) => st.flash(&lidarr_words(e)),
+                if send_request(st, &body).await {
+                    sel.try_set(HashSet::new());
+                    load_artist(id, all, st, 0);
                 }
                 busy.try_set(false);
             });
@@ -784,7 +885,7 @@ fn Picker(
         <section class="head plain" aria-labelledby="h-ra">
             <div class="htxt">
                 <h2 id="h-ra">{detail.name.clone()}</h2>
-                <p class="muted">{format!("{total} releases")}</p>
+                <p class="muted">{crate::live::plural(total, "release")}</p>
             </div>
         </section>
         {(total == 0)

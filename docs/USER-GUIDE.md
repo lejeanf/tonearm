@@ -144,15 +144,22 @@ found ("1200 px · Cover Art Archive"), with one button:
 
 - **Fix** writes the cover that was found; **Replace** when the album already has one (a
   low-res cover): that tap is the confirmation.
-- **Choose** when several covers were found, **Search** when nothing was looked for or found:
+- **Choose** when several covers were found, **Search** when nothing was looked for or found
+  ("No source knows this album" after a search found nothing):
   the row unfolds in place with the finder (below). Tap the album or the arrow to unfold any
   row; tap again to fold it.
 - **Remove mark** on an album marked "no cover exists" puts it back.
 
 Tick rows (or the box above the table for every row shown) and tap **Fix selection** in the bar
 at the bottom to write the cover found for each of them at once (rows with nothing found yet
-are left out: the button then says how many it will fix). If a cover cannot be written,
-the reason shows on its row.
+are left out: the button then says how many it will fix), or **Search selected** to look for
+covers for just those albums. If a cover cannot be written, the reason shows on its row.
+
+**Search all** in the bar above the table looks for a cover for every album listed (only the
+count you tapped, when one is selected). It runs on the server: the bar says "Searching 42 of
+104… · 12 found" with **Stop**, rows fill in as results arrive, and you can close the page or
+the app meanwhile. If Tonearm restarts, the search carries on where it was. **Fix all found**
+writes every cover found in the list; nothing is written before you tap it or **Fix**.
 
 Below the table, **Find covers** looks for every missing album (tick **Also look for low-res
 covers** for the albums whose best picture is under 500 px); nothing is looked for until you do,
@@ -193,7 +200,7 @@ one).
 
 An album page's **Find cover** button opens the same finder in a sheet.
 
-**Find covers** searches one album after another, with a progress bar and **Stop**. Covers
+**Find covers** (and **Search all**) searches one album after another, with a progress bar and **Stop**. Covers
 are written in the background ("Writing N…" in the bar on top); a cover that cannot be written
 stays in the table. If the music folder is read-only for
 Tonearm (a read-only mount, or no permission), the first cover says so ("the music folder is
@@ -284,9 +291,10 @@ while they are looked up; they are refreshed once a day. Both sources are on by 
 can be switched off in Settings, Requests: each sends only the MusicBrainz ids of your
 artists.
 
-The page lists what is **in progress**, in plain words: *Looking for a source* (with when
-Lidarr last searched, and *No source found yet* when it found nothing), *Downloading* with a
-percentage and a bar, *Waiting for Lidarr to import*, and how long ago you asked. What
+The page lists what is **in progress**, in plain words: why no source was taken (*No source
+taken · 8 rejected*, *No results from any indexer*), *Downloading* with a percentage and a bar
+(and why it does not move: *stalled, no seeders or connections*), *Waiting for Lidarr to
+import*, and how long ago you asked. **Why and options** opens a row (see below). What
 **needs attention** says why in one line (for example *Downloaded, but Lidarr couldn't import
 it*); Lidarr's own words are under **Details**. There you can **Open in Lidarr** (its queue,
 when its address is saved in Settings), **Search again**, or **Remove from list**. Albums
@@ -294,6 +302,39 @@ Lidarr has imported are listed under **Imported**: the library is rescanned by i
 few moments later they are in your music. **Remove from list** only stops Tonearm following
 a request; it is kept for 30 days under **Recently requested** (in your library, or
 removed, and when). Nothing is replaced or deleted from here.
+
+#### When a request is stuck
+
+**Why and options** on a row says what is known: how many releases the indexers offered and why
+Lidarr rejected them (*quality profile ×5, track count ×3*), and when they were asked. Tonearm
+asks them after a search and again every six hours at most. It also offers:
+
+- **Search again**: Lidarr searches now; the row says *Searching…* until it is done.
+- **Pick another source** (shown at once when the answer is already known): the releases, with
+  format, size, seeders, indexer and Lidarr's reasons for rejecting them. **Get** sends one to
+  Lidarr's download client; for a rejected one it first asks, naming the rejection.
+- **Remove and blocklist** (for a download): deletes it, never takes that release again, and
+  lets Lidarr look for another.
+- **Use a link**, to provide the album yourself. Only use sources you have the right to
+  download from.
+  - A **magnet or .torrent link**, with the format of its files. Lidarr takes it like any
+    release and may refuse it (its quality profile, say); the row then says why.
+  - A **Soulseek user and folder** (needs slskd, see Settings): slskd downloads it, then
+    Lidarr is asked to import it from slskd's download folder.
+  - The **https address of an audio file or a zip** (needs an import folder, see
+    [Deployment](DEPLOYMENT.md#direct-links-in-requests)): Tonearm downloads it there and asks
+    Lidarr to import it. Up to 3 GB; a restart of Tonearm stops a running download.
+
+  If Lidarr cannot match the files, the row says so after ten minutes: import them in Lidarr
+  under **Wanted, Manual Import**.
+- **Find elsewhere**: opens a search for the album on Bandcamp or Qobuz in your browser, to buy
+  it.
+
+Searches, grabs, blocklists and links are listed in **Settings > Activity log**.
+
+Soulseek downloads are made by [Soularr](https://github.com/mrusse/soularr), outside Tonearm.
+With slskd set up in Settings, a row also says what slskd is doing about the album (*queued
+remotely at …*, *downloading from … · 40 %*).
 
 ![Choosing albums to request](images/request-albums.png)
 
@@ -339,15 +380,27 @@ Fix the tags first, then rename: files with missing tags are not renamed.
 - **File names** previews one convention for the whole library:
   `Album Artist/Year - Album/01 - Title`, with `1-01` for several discs and
   `01 - Artist - Title` in compilations. Albums are listed by artist, with what changes in the
-  artist folder and in the album folder; unfold one to see each track the same way, file name
+  artist folder and in the album folder: the old name above the new one, letter under letter,
+  with what changes highlighted. Unfold one to see each track the same way, file name
   included. **Rename** does one album, **Rename all**
   everything. Covers and booklets move along, and your playlists, ratings, play counts and queue
-  follow. Folders it would leave alone are folded at the bottom, with the reason.
-- **Changes** lists what was done, in small batches, each with **Undo**.
+  follow. Folders it would leave alone are folded at the bottom, with the reason and **Fix tags**,
+  which opens that album on the **Albums** tab.
+- **Changes** lists what was done, each with **Undo**. A rename of several albums is one line
+  that undoes all of it; unfold it to undo one group of albums.
 
-With Lidarr set up, the File names tab shows which of its naming settings differ and offers
-**Apply to Lidarr**; renaming waits until they match, so Lidarr keeps finding your files.
-Lidarr's "write audio tags" stays as you have it. Try one artist first and check it in Lidarr
+A change runs on the server, so you can leave the page or close the app. A bar above the tabs
+shows how far it is, the album it is on and how many files were moved, skipped and failed.
+**Stop** finishes the current album and halts; what is done stays in **Changes**.
+At the end it says what happened and lists each problem with its reason (a name already taken,
+no permission). Nothing is ever overwritten. Renames are also written in
+**Settings > Activity log**.
+
+With Lidarr set up, while it would name new downloads differently the File names tab says so
+at the top, with **Show differences** and **Apply to Lidarr**; renaming waits until they match,
+so Lidarr keeps finding your files. An artist folder Lidarr manages is renamed whole: if one of
+its albums cannot be renamed yet, **Rename all** leaves that folder alone, renames the rest and
+lists the album to fix. Lidarr's "write audio tags" stays as you have it. Try one artist first and check it in Lidarr
 before **Rename all**.
 
 ### Duplicates
@@ -411,13 +464,14 @@ playlist** to keep it in a new or existing playlist, or **Clear** to empty it.
 
 ![The player](images/player.png)
 
-The **full player** has a large cover, the track and artist (tap either to jump to it), a
+The **full player** has a large cover, the track, the artist and album, a
 seek bar, and shuffle, previous, play/pause, next and repeat. Tap the chevron at the top to
 close it. The heart and ban buttons beside the title [rate](#likes-and-dislikes) the track. The two buttons at the top right are **Add to playlist** and **Queue**: hover over
-one, or hold a finger on it, to see its name. **Show album**, under the controls, lists the
-album of the playing track, with that track marked; tap another to play the album from there.
-The playing album and artist are marked the same way, in yellow with a ▶, in the artist
-list, on the artist's page and in search results.
+one, or hold a finger on it, to see its name. Tap the cover, the album name or **Show
+album**, under the controls, to open the album's page; tap the artist to open theirs. The
+back button brings you back to the player. This works for files without an album tag too:
+the album is then the folder they are in, under its name. The playing album and artist are
+marked in yellow with a ▶ in the artist list, on the artist's page and in search results.
 
 **Finding a moment.** This works in the full player and on the now-playing bar. In the full
 player, tap the seek bar to jump there, or put a finger on it and slide. On the now-playing
@@ -503,12 +557,21 @@ all or part. A few worth knowing:
   as pressed; with it off, the fade applies there too. With shuffle on, every change of track
   fades. ReplayGain evens out loudness using the tags in your files, and each side of a fade
   keeps its own level; untagged files play as they are. A radio stream is never faded.
-- **Library**: the music folder, when the library was last read and how long it took,
-  **Rescan** (asks MPD to look for new and changed files; the library follows on its own),
-  and how many artists, albums and tracks it holds, with how many albums have no cover or
-  only a small one (under 500 px). The library is also read again by itself whenever MPD's
-  database changes. Choosing another music folder and **Auto-rescan** are still a preview and
-  change nothing.
+  Under **Audio output**, when the [installer](INSTALL.md) set up MPD, **Play on** chooses a
+  **Sound card** (pick the device; **Look for sound cards** after plugging one in), a
+  **Stream** over the network (choose its port) or **Nothing**. **Apply** restarts the player,
+  so the music stops for a few seconds. With your own MPD, this only shows the output's name.
+- **Library**: the **Folder** your music is in, as the server sees it. **Test** says whether
+  it exists, whether the server can read it and how many audio files it holds ("Not found",
+  "Can't read: permission denied for user tonearm", "0 audio files found"). **Save**, then
+  **Change folder**, moves Tonearm and MPD to it and reads the library again; if they do not
+  start with it, the old folder is put back. Saving needs the helper the
+  [installer](INSTALL.md) adds; without it the page says what to run, and **Test** still
+  works. Below: when the library was last read and how long it took, **Rescan** (asks MPD to
+  look for new and changed files; the library follows on its own), and how many artists,
+  albums and tracks it holds, with how many albums have no cover or only a small one (under
+  500 px). The library is also read again by itself whenever MPD's database changes.
+  **Auto-rescan** is still a preview and changes nothing.
 - **Requests (Lidarr)**: connects Tonearm to your [Lidarr](https://lidarr.audio/) (3.x). Set
   up Lidarr first: a **root folder** (Settings, Media Management) that is the same music
   folder Tonearm plays from (it may have another path in Lidarr, such as `/music`); a
@@ -536,6 +599,10 @@ all or part. A few worth knowing:
   the paths differ: a line under it reads, for example, "Lidarr's /music is Tonearm's
   /srv/music.", and what Lidarr imported under `/music` is looked for in the same place
   under `/srv/music`.
+  **Soulseek (slskd), optional**, appears once Lidarr is connected: slskd's address and API key
+  (from `web.authentication.api_keys` in slskd's configuration; the key is write-only here), and
+  slskd's download folder as Lidarr sees it. A read-only key is enough to show transfers; saying
+  that a user is offline, and downloading a folder you give, need a read-write key.
 - **Radios**: import your favourites from myMPD (or from `.m3u` / `.pls` playlists) once.
 - **Devices**: your Shelly plugs (Gen2 or newer), with a live power reading each. **Add
   device** asks for the plug's address on your network (the one the Shelly app shows), the
@@ -546,8 +613,10 @@ all or part. A few worth knowing:
   shown again.
 
 - **Activity log**: compact rows (time, a coloured dot with the source, the message) under day
-  headings, with a filter by source. The page is still a **preview**: the entries shown are
-  made-up samples, not what your server did. **Security** is a preview too.
+  headings, newest first, with a filter by source. Warnings and errors are coloured. It lists
+  player errors, automation runs, cover searches and writes, what was done about requests, and
+  renames.
+- **Security** is still a **preview**.
 
 ![Updates](images/settings-updates.png)
 
@@ -585,8 +654,7 @@ all or part. A few worth knowing:
     trigger reads, which conditions pass and why the others fail, and the steps, flagging
     one that would fail (no playlist by that name, room not reachable). It changes nothing.
   - Each card says when the rule last fired and what came of it ("ran", or "skipped" with the
-    reason). The server also records every run and every skip in its activity log, which the
-    **Activity log** page does not show yet. Times are the server's local time; the page
+    reason). Every run and every skip is also in the **Activity log**. Times are the server's local time; the page
     shows its time zone.
   - A plug that stays busy (a coffee machine reheating) does not fire again until it has been
     clearly idle for 30 s.

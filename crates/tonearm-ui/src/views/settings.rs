@@ -1,13 +1,12 @@
 use leptos::prelude::*;
-use tonearm_proto::{Command, RoomChannel, setting};
+use tonearm_proto::{ActivityEntry, Command, RoomChannel, Severity, Source, setting};
 
 use super::updates::{bound_choice, bound_switch};
 use std::time::Duration;
 
-use crate::preview;
 use crate::room;
 use crate::route::{Route, Section};
-use crate::ui::{Choice, Field, Ic, Info, Knob, Meter, Sheet, Submit, Toggle, fmt_db, store};
+use crate::ui::{Choice, Field, Ic, Info, Knob, Meter, Submit, Toggle, fmt_db, store};
 use crate::ws::{Conn, Status};
 
 fn summary(s: Section, conn: Conn) -> String {
@@ -207,20 +206,13 @@ fn Playback() -> impl IntoView {
     let crossfade = bound_choice(conn, setting::PLAYBACK_CROSSFADE, &setting::CROSSFADES, 1);
     let replaygain = bound_choice(conn, setting::PLAYBACK_REPLAYGAIN, &setting::REPLAYGAINS, 0);
     let gapless = bound_switch(conn, setting::PLAYBACK_GAPLESS);
-    let output = RwSignal::new(String::new());
-    leptos::task::spawn_local(async move {
-        if let Ok(names) = crate::http::get::<Vec<String>>("/api/outputs").await {
-            output.try_set(names.join(", "));
-        }
-    });
     view! {
         <Group title="Playback">
             <Choice label="Crossfade" options=&["Off", "2 s", "4 s", "8 s"] value=crossfade/>
             <Choice label="ReplayGain" options=&["Off", "Track", "Album"] value=replaygain/>
             <Toggle label="Gapless albums" on=gapless hint="No crossfade between the tracks of an album"/>
-            <Info label="MPD output" value=output/>
         </Group>
-        <p class="muted pad">"The output is set on the server and shown here for reference."</p>
+        <super::host::AudioOutput/>
     }
 }
 
@@ -252,17 +244,9 @@ fn LibraryPage() -> impl IntoView {
     let count = move |f: fn(&tonearm_proto::library::LibraryStatus) -> u32| {
         Signal::derive(move || f(&status()).to_string())
     };
-    let choosing = RwSignal::new(false);
     view! {
-        <RootSheet open=choosing/>
         <Group title="Music folder">
-            <button class="row" type="button" aria-haspopup="dialog" on:click=move |_| choosing.set(true)>
-                <span class="rt">
-                    "Root folder"
-                    <small>{move || format!("{} · {}", st.root.get(), preview::free_space(&st.root.get()))}</small>
-                </span>
-                <Ic n="chevron-right"/>
-            </button>
+            <super::host::MusicFolder/>
             <div class="setrow">
                 <span class="grow">
                     "Last scan"
@@ -395,14 +379,66 @@ fn RadiosPage() -> impl IntoView {
     }
 }
 
+const SOURCES: [&str; 6] = [
+    "Player",
+    "Library",
+    "Requests",
+    "Automations",
+    "Room audio",
+    "System",
+];
+
+fn source_name(source: Source) -> &'static str {
+    match source {
+        Source::Mpd | Source::Radio => "Player",
+        Source::Library | Source::Cover => "Library",
+        Source::Lidarr => "Requests",
+        Source::Automation | Source::Shelly => "Automations",
+        Source::Cuemix => "Room audio",
+        Source::Update | Source::System => "System",
+    }
+}
+
+fn source_hue(source: &str) -> &'static str {
+    match source {
+        "Player" => "40",
+        "Library" => "210",
+        "Requests" => "280",
+        "Automations" => "140",
+        _ => "350",
+    }
+}
+
+fn date(ms: u64) -> js_sys::Date {
+    js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(ms as f64))
+}
+
+/// "Today", "Yesterday", "3 Dec".
+fn day_name(ms: u64) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let d = date(ms);
+    let day = d.to_date_string();
+    let now = crate::auto::now_ms();
+    if day == date(now).to_date_string() {
+        "Today".to_owned()
+    } else if day == date(now.saturating_sub(86_400_000)).to_date_string() {
+        "Yesterday".to_owned()
+    } else {
+        format!("{} {}", d.get_date(), MONTHS[d.get_month() as usize % 12])
+    }
+}
+
 #[component]
 fn Activity() -> impl IntoView {
+    let conn = expect_context::<Conn>();
     // 0 = all, otherwise 1 + index into the sources.
     let filter = RwSignal::new(0usize);
     view! {
         <div class="chips mini" role="group" aria-label="Filter by source">
             {std::iter::once("All")
-                .chain(preview::SOURCES)
+                .chain(SOURCES)
                 .enumerate()
                 .map(|(i, name)| {
                     view! {
@@ -420,45 +456,60 @@ fn Activity() -> impl IntoView {
         </div>
         {move || {
             let f = filter.get();
-            let shown: Vec<_> = preview::ACTIVITY
-                .iter()
-                .filter(|(_, _, src, _)| f == 0 || preview::SOURCES[f - 1] == *src)
-                .collect();
+            let shown: Vec<(String, ActivityEntry)> = conn
+                .live
+                .activity
+                .with(|log| {
+                    log.iter()
+                        .rev()
+                        .filter(|e| f == 0 || SOURCES[f - 1] == source_name(e.source))
+                        .map(|e| (day_name(e.ts_ms), e.clone()))
+                        .collect()
+                });
+            if shown.is_empty() {
+                return view! { <p class="muted">"Nothing logged yet."</p> }.into_any();
+            }
             shown
                 .chunk_by(|a, b| a.0 == b.0)
                 .map(|day| {
                     view! {
-                        <h2 class="ctbl-head day">{day[0].0}</h2>
-                        <ul class="ctbl logs" aria-label=day[0].0>
-                            {day
-                                .iter()
-                                .map(|(_, time, src, msg)| {
-                                    view! {
-                                        <li>
-                                            <div class="ctr">
-                                                <time>{*time}</time>
-                                                <span class="src" style:--h=source_hue(src)>{*src}</span>
-                                                <span class="c-main">{*msg}</span>
-                                            </div>
-                                        </li>
-                                    }
-                                })
-                                .collect_view()}
+                        <h2 class="ctbl-head day">{day[0].0.clone()}</h2>
+                        <ul class="ctbl logs" aria-label=day[0].0.clone()>
+                            {day.iter().map(|(_, e)| log_row(e)).collect_view()}
                         </ul>
                     }
                 })
                 .collect_view()
+                .into_any()
         }}
     }
 }
 
-fn source_hue(source: &str) -> &'static str {
-    match source {
-        "Player" => "40",
-        "Library" => "210",
-        "Requests" => "280",
-        "Automations" => "140",
-        _ => "350",
+fn log_row(e: &ActivityEntry) -> impl IntoView {
+    let d = date(e.ts_ms);
+    let time = format!("{:02}:{:02}", d.get_hours(), d.get_minutes());
+    let source = source_name(e.source);
+    let message = if e.count > 1 {
+        format!("{} \u{d7}{}", e.message, e.count)
+    } else {
+        e.message.clone()
+    };
+    let level = match e.severity {
+        Severity::Info => None,
+        Severity::Warn => Some("warn-text"),
+        Severity::Error => Some("err-text"),
+    };
+    view! {
+        <li>
+            <div class="ctr">
+                <time>{time}</time>
+                <span class="src" style:--h=source_hue(source)>{source}</span>
+                <span class="c-main">
+                    <span class=level>{message}</span>
+                    {e.detail.clone().map(|d| view! { <small>{d}</small> })}
+                </span>
+            </div>
+        </li>
     }
 }
 
@@ -559,128 +610,5 @@ fn About() -> impl IntoView {
             "Tonearm is MIT-licensed. "
             <a class="link" href="/licenses.txt" target="_blank" rel="noopener">"Third-party licences"</a>
         </p>
-    }
-}
-
-#[component]
-fn RootSheet(open: RwSignal<bool>) -> impl IntoView {
-    let st = store();
-    view! {
-        <Sheet open=open title="Root folder">
-            {move || {
-                let text = RwSignal::new(st.root.get_untracked());
-                let confirming = RwSignal::new(false);
-                let check = move || preview::check_folder(&text.get());
-                let path = move || preview::normalize_path(&text.get());
-                view! {
-                    {move || {
-                        if confirming.get() {
-                            let p = path();
-                            let shown = p.clone();
-                            view! {
-                                <div class="stack">
-                                    <p>
-                                        {format!("Change root folder to {shown}? The library will be rescanned; ")}
-                                        "playlists that point to files outside the new folder will show missing tracks."
-                                    </p>
-                                    <button
-                                        class="btn"
-                                        type="button"
-                                        on:click=move |_| {
-                                            st.root.set(p.clone());
-                                            open.set(false);
-                                            st.say("Root folder changed");
-                                        }
-                                    >
-                                        "Change root folder"
-                                    </button>
-                                    <button class="btn ghost" type="button" on:click=move |_| confirming.set(false)>
-                                        "Back"
-                                    </button>
-                                </div>
-                            }
-                                .into_any()
-                        } else {
-                            view! {
-                                <div class="stack">
-                                    <label class="setrow col">
-                                        <span>"Folder path"</span>
-                                        <input
-                                            class="inp"
-                                            inputmode="url"
-                                            autocomplete="off"
-                                            autocapitalize="off"
-                                            spellcheck="false"
-                                            prop:value=move || text.get()
-                                            on:input=move |e| text.set(event_target_value(&e))
-                                        />
-                                    </label>
-                                    <p
-                                        role="status"
-                                        class=move || if check() == preview::FolderCheck::Ok { "ok-msg" } else { "err-msg" }
-                                    >
-                                        {move || match check() {
-                                            preview::FolderCheck::Ok => {
-                                                format!("Folder exists \u{b7} readable \u{b7} {}", preview::free_space(&path()))
-                                            }
-                                            preview::FolderCheck::NotFound => "Not found".to_owned(),
-                                            preview::FolderCheck::NotReadable => "Not readable by MPD".to_owned(),
-                                            preview::FolderCheck::Outside => {
-                                                "Outside the folders Tonearm may browse".to_owned()
-                                            }
-                                        }}
-                                    </p>
-                                    <ul class="list">
-                                        {move || {
-                                            preview::folder_parent(&path())
-                                                .map(|up| {
-                                                    view! {
-                                                        <li>
-                                                            <button class="row" type="button" on:click=move |_| text.set(up.clone())>
-                                                                <span class="ico"><Ic n="corner-left-up"/></span>
-                                                                <span class="rt">"Up"</span>
-                                                            </button>
-                                                        </li>
-                                                    }
-                                                })
-                                        }}
-                                        {move || {
-                                            let here = path();
-                                            preview::subfolders(&here)
-                                                .into_iter()
-                                                .map(|name| {
-                                                    let next = format!("{}/{name}", here.trim_end_matches('/'));
-                                                    view! {
-                                                        <li>
-                                                            <button class="row" type="button" on:click=move |_| text.set(next.clone())>
-                                                                <span class="ico"><Ic n="folder"/></span>
-                                                                <span class="rt">{name}</span>
-                                                                <Ic n="chevron-right"/>
-                                                            </button>
-                                                        </li>
-                                                    }
-                                                })
-                                                .collect_view()
-                                        }}
-                                    </ul>
-                                    <button
-                                        class="btn"
-                                        type="button"
-                                        disabled=move || check() != preview::FolderCheck::Ok || path() == st.root.get()
-                                        on:click=move |_| confirming.set(true)
-                                    >
-                                        "Choose this folder"
-                                    </button>
-                                    <button class="btn ghost" type="button" on:click=move |_| open.set(false)>
-                                        "Cancel"
-                                    </button>
-                                </div>
-                            }
-                                .into_any()
-                        }
-                    }}
-                }
-            }}
-        </Sheet>
     }
 }

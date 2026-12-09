@@ -114,8 +114,61 @@ test("requests: requesting an album moves it to In progress", async ({ page }) =
   await page.getByRole("button", { name: "Request Single 1" }).click();
   const progress = page.getByRole("region", { name: "In progress" });
   await expect(progress.getByText("Single 1", { exact: false })).toBeVisible();
-  await expect(progress.getByText(/^(Looking for a source|No source found yet)/).first()).toBeVisible();
+  await expect(progress.getByText(/^(Searching|No results from any indexer|Looking for a source)/).first()).toBeVisible();
   await expect(page.getByRole("button", { name: "Requested: Single 1" })).toBeDisabled();
+});
+
+test("requests: a stuck request says why, can be searched again, and a rejected release picked", async ({ page }) => {
+  const received: string[] = [];
+  page.on("websocket", (ws) => ws.on("framereceived", (f) => received.push(String(f.payload))));
+  await connect(page, lidarr.url);
+  await page.goto(`${target.url}/#/music/requests`);
+  await page.getByRole("searchbox").first().fill("example");
+  await page.getByRole("button", { name: "Request Studio Album 2" }).click();
+  await page.getByRole("searchbox").first().fill("");
+  const row = page.getByRole("region", { name: "In progress" }).getByRole("listitem").filter({ hasText: "Studio Album 2 ·" });
+  await expect(row.getByText("No source taken · 3 rejected")).toBeVisible();
+  await row.getByRole("button", { name: "Why and options for Studio Album 2" }).click();
+  await expect(row.getByText(/3 results rejected: quality profile ×2, track count ×1/)).toBeVisible();
+  await expect(row.getByText("Soulseek is handled by Soularr, outside Tonearm")).toBeVisible();
+  await expect(row.getByRole("link", { name: "Bandcamp" })).toHaveAttribute("href", /bandcamp\.com\/search\?q=Example%20Artist%20Studio%20Album%202/);
+
+  const searches = () => lidarr.commands.filter((c) => c.name === "AlbumSearch").length;
+  const before = searches();
+  lidarr.holdSearch(true);
+  await row.getByRole("button", { name: "Search again" }).click();
+  await expect(row.getByRole("button", { name: "Searching…" })).toBeDisabled();
+  await expect.poll(searches).toBe(before + 1);
+  lidarr.holdSearch(false);
+  await expect(row.getByText("No source taken · 3 rejected")).toBeVisible({ timeout: 20_000 });
+
+  const releases = row.getByRole("list", { name: "Releases" });
+  await expect(releases.getByRole("listitem")).toHaveCount(3);
+  await expect(releases.getByText("Rejected: Wrong track count")).toBeVisible();
+  await releases.getByRole("button", { name: "Get Example Artist - Studio Album 2 [MP3]" }).click();
+  const confirm = row.getByRole("alertdialog", { name: "Get a rejected release" });
+  await expect(confirm).toContainText("MP3-320 is not wanted in profile");
+  await confirm.getByRole("button", { name: "Cancel" }).click();
+  expect(lidarr.grabbed).toHaveLength(0);
+  await releases.getByRole("button", { name: "Get Example Artist - Studio Album 2 [MP3]" }).click();
+  await confirm.getByRole("button", { name: "Get anyway" }).click();
+  await expect.poll(() => lidarr.grabbed.length).toBe(1);
+  expect(lidarr.grabbed[0]).toMatchObject({ guid: "guid-1", indexerId: 3, albumId: 22 });
+
+  await expect(row.getByText("Downloading · 0 % · stalled, no seeders or connections")).toBeVisible({ timeout: 20_000 });
+  await row.getByRole("button", { name: "Remove and blocklist" }).click();
+  await row.getByRole("button", { name: "Remove it" }).click();
+  await expect.poll(() => lidarr.blocklisted).toEqual([{ id: 501, blocklist: "true" }]);
+  await expect(row.getByRole("button", { name: "Remove and blocklist" })).toHaveCount(0, { timeout: 20_000 });
+
+  // Each action is in the server's activity log, which is pushed to every page.
+  for (const entry of [
+    "Searching again for Studio Album 2",
+    "Grabbed Example Artist - Studio Album 2 [MP3]",
+    "Removed and blocklisted the download of Studio Album 2",
+  ]) {
+    await expect.poll(() => received.some((frame) => frame.includes(entry))).toBe(true);
+  }
 });
 
 test("requests: Discover lists new releases and confirms before adding artists", async ({ page }) => {
@@ -169,7 +222,7 @@ test("requests: Settings has both suggestion sources, each saying what it sends"
 test("requests: a proxy that answers 403 is not a wrong API key", async ({ page }) => {
   lidarr.forbid(true);
   try {
-    await connect(page, lidarr.url);
+  await connect(page, lidarr.url);
     await page.getByRole("button", { name: "Test connection" }).click();
     await expect(page.getByRole("status").filter({ hasText: "Address refused this server" })).toBeVisible();
     await expect(page.getByRole("alert").filter({ hasText: "A proxy in front of Lidarr may be blocking it" }).first()).toBeVisible();

@@ -90,6 +90,11 @@ impl Client {
         self.call("PUT", path, Some(body), MAX_RESPONSE).await
     }
 
+    pub async fn delete(&self, path: &str) -> Result<(), LidarrError> {
+        self.call("DELETE", path, None, MAX_RESPONSE).await?;
+        Ok(())
+    }
+
     async fn call(
         &self,
         method: &str,
@@ -103,7 +108,10 @@ impl Client {
             }
             None => None,
         };
-        let limit = if path.starts_with("/search")
+        let limit = if path.starts_with("/release") {
+            // An interactive search asks every indexer.
+            self.long_timeout * 2
+        } else if path.starts_with("/search")
             || path.starts_with("/album/lookup")
             || path.starts_with("/artist/lookup")
         {
@@ -156,7 +164,11 @@ impl Client {
                     .into(),
             )),
             404 => Err(LidarrError::Failed(
-                "Lidarr does not know that address: check the URL base".into(),
+                model::error_message(&bytes)
+                    .filter(|m| m.contains("cache"))
+                    .unwrap_or_else(|| {
+                        "Lidarr does not know that address: check the URL base".into()
+                    }),
             )),
             _ => {
                 let said = model::error_message(&bytes)
