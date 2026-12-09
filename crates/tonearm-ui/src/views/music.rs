@@ -487,7 +487,10 @@ fn Artists() -> impl IntoView {
     };
     let fixes = conn.fixes;
     let n = |n: u32, one: &str, many: &str| {
-        (n > 0).then(|| format!(" \u{b7} {n} {}", if n == 1 { one } else { many }))
+        (n > 0).then(|| {
+            let unit = if n == 1 { one } else { many };
+            format!(" \u{b7} {} {unit}", tonearm_proto::tidy::grouped(n))
+        })
     };
     view! {
         <a class="chip" href=Route::Tidy.href()>
@@ -512,7 +515,8 @@ fn Artists() -> impl IntoView {
                     view! {
                         <a class="chip" href=Route::Covers.href()>
                             <Ic n="image"/>
-                            {covers} {if covers == 1 { " cover to fix" } else { " covers to fix" }}
+                            {tonearm_proto::tidy::grouped(covers)}
+                            {if covers == 1 { " cover to fix" } else { " covers to fix" }}
                         </a>
                     }
                 })
