@@ -18,6 +18,10 @@ means nothing has been released yet.
   trash inside the music folder and can tell Lidarr to stop monitoring it. Restore it any
   time; the space is freed only when you empty the trash.
 
+### Fixed
+- **Back from an album opened through Now Playing** leads to the album's artist, then to the
+  artists, instead of reopening the player.
+
 ## [0.1.8] - 2026-12-09
 
 ### Added
