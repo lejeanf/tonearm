@@ -1,5 +1,6 @@
 //! Music tab: search, the segments, and the artist and album pages.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use leptos::prelude::*;
@@ -20,7 +21,7 @@ use crate::http;
 use crate::lazy::{Screen, on_demand};
 use crate::library::{self, Catalog, RAIL, cover_url, fmt_ms, fmt_total, lib};
 use crate::live::plural;
-use crate::preview::CoverState;
+use crate::preview::{self, CoverState};
 use crate::route::Route;
 use crate::ui::{AddTarget, Avatar, CoverArt, Ic, Store, store};
 use crate::ws::Conn;
@@ -375,6 +376,93 @@ const PRELOAD_FRAMES: f64 = 30.0;
 const MAX_PRELOAD: usize = 48;
 /// Pictures preloaded for each rail letter ahead of the finger.
 const PER_LETTER: usize = 8;
+/// Row elements of the artist list, reused as it scrolls: enough for a tall screen, both
+/// buffers and the look-ahead.
+const SLOTS: usize = 72;
+
+#[derive(Clone, PartialEq)]
+struct SlotRow {
+    row: usize,
+    id: u32,
+    name: String,
+    albums: usize,
+    pic: String,
+}
+
+/// One reused row: it shows whichever artist of the window falls on it, so scrolling changes
+/// text and pictures but builds no element.
+fn artist_slot(
+    k: usize,
+    c: Arc<Catalog>,
+    win: RwSignal<(usize, usize)>,
+    pitch: RwSignal<f64>,
+) -> impl IntoView {
+    let data = Memo::new(move |_| {
+        let (start, end) = win.get();
+        let row = start + (k + SLOTS - start % SLOTS) % SLOTS;
+        (row < end)
+            .then(|| c.idx.artists.get(row))
+            .flatten()
+            .map(|a| SlotRow {
+                row,
+                id: a.id,
+                name: a.name.clone(),
+                albums: a.albums.len(),
+                pic: c.artist_pic(a, THUMB_SMALL),
+            })
+    });
+    let loaded = RwSignal::new(String::new());
+    let playing = lib().playing;
+    let id = move || data.with(|d| d.as_ref().map_or(0, |d| d.id));
+    let on = move || playing.get().is_some_and(|p| p.1 == id());
+    let text = move |f: fn(&SlotRow) -> String| {
+        move || data.with(|d| d.as_ref().map(f).unwrap_or_default())
+    };
+    view! {
+        <li
+            style:display=move || data.with(|d| if d.is_some() { "" } else { "none" })
+            style:transform=move || {
+                let row = data.with(|d| d.as_ref().map_or(0, |d| d.row));
+                format!("translateY({}px)", row as f64 * pitch.get())
+            }
+        >
+            <a
+                class="row"
+                class:now=on
+                aria-current=move || on().then_some("true")
+                id=move || format!("ar-{}", id())
+                href=move || Route::Artist(id()).href()
+            >
+                <span
+                    class="av"
+                    style:background=move || data.with(|d| d.as_ref().map(|d| format!("hsl({} 35% 28%)", preview::hue(&d.name))).unwrap_or_default())
+                    aria-hidden="true"
+                >
+                    {text(|d| preview::initials(&d.name))}
+                    <img
+                        class="logo"
+                        class:on=move || data.with(|d| d.as_ref().is_some_and(|d| !d.pic.is_empty() && loaded.with(|l| *l == d.pic)))
+                        style:display=move || data.with(|d| if d.as_ref().is_some_and(|d| !d.pic.is_empty()) { "" } else { "none" })
+                        src=text(|d| d.pic.clone())
+                        alt=""
+                        decoding="async"
+                        on:load=move |e| {
+                            if let Some(img) = e.target().and_then(|t| t.dyn_into::<web_sys::HtmlImageElement>().ok()) {
+                                let src = img.get_attribute("src").unwrap_or_default();
+                                loaded.set(src);
+                            }
+                        }
+                    />
+                </span>
+                <span class="rt">
+                    {text(|d| d.name.clone())}
+                    <small>{text(|d| plural(d.albums, "album"))}</small>
+                </span>
+                <Ic n="chevron-right"/>
+            </a>
+        </li>
+    }
+}
 
 fn shell() -> Option<HtmlElement> {
     document()
@@ -450,7 +538,9 @@ fn Artists() -> impl IntoView {
         let first = (y.max(0.0) / p) as usize;
         let seen = (f64::from(shell.client_height()) / p).ceil() as usize + 1;
         let start = first.saturating_sub(BUFFER + if v < 0.0 { ahead } else { 0 });
-        let end = (first + seen + BUFFER + if v > 0.0 { ahead } else { 0 }).min(n);
+        let end = (first + seen + BUFFER + if v > 0.0 { ahead } else { 0 })
+            .min(n)
+            .min(start + SLOTS);
         if win.get_untracked() != (start, end) {
             win.set((start, end));
         }
@@ -646,16 +736,8 @@ fn Artists() -> impl IntoView {
                     >
                         <ul
                             class="list"
-                            style:transform=move || format!("translateY({}px)", win.get().0 as f64 * pitch.get())
                         >
-                            <For
-                                each=move || {
-                                    let (a, b) = win.get();
-                                    a..b.min(n)
-                                }
-                                key=|i| *i
-                                children=move |i| artist_row(&rows, &rows.idx.artists[i])
-                            />
+                            {(0..SLOTS.min(n)).map(|k| artist_slot(k, rows.clone(), win, pitch)).collect_view()}
                         </ul>
                     </div>
                     <div
