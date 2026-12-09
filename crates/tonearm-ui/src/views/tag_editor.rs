@@ -6,12 +6,12 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use tonearm_proto::tidy::{Change, EditTags, TagRow, Tags, TagsOf, Work};
 
+use super::tidy::{POLL, plural};
 use crate::http;
 use crate::library::lib;
 use crate::route::Route;
-use crate::ui::{Sheet, store};
+use crate::ui::{Sheet, go, store};
 
-const POLL: Duration = Duration::from_millis(500);
 /// How long a saved edit waits for the library to catch up before the editor closes.
 const PATIENCE: Duration = Duration::from_secs(8);
 const LISTED: usize = 40;
@@ -19,17 +19,7 @@ const ALBUM_FIELDS: [&str; 4] = ["Album", "Album artist", "Year", "Genre"];
 const TRACK_FIELDS: [&str; 3] = ["Track", "Title", "Artist"];
 
 fn value(row: &TagRow, field: &str) -> String {
-    let number = |n: u16| if n == 0 { String::new() } else { n.to_string() };
-    match field {
-        "Title" => row.title.clone(),
-        "Artist" => row.artist.clone(),
-        "Album artist" => row.album_artist.clone(),
-        "Album" => row.album.clone(),
-        "Genre" => row.genre.clone(),
-        "Track" => number(row.track),
-        "Year" => number(row.year.unwrap_or(0)),
-        _ => String::new(),
-    }
+    row.value(field).unwrap_or_default()
 }
 
 /// What every file holds, if they agree.
@@ -161,7 +151,6 @@ fn form(album: u32, editing: RwSignal<Option<Vec<String>>>, rows: Vec<TagRow>) -
     let changes = Memo::new(move |_| form.changes().len());
     let review = RwSignal::new(false);
     let saving = RwSignal::new(false);
-    // Set once the files are written: the library hash from before.
     let written = RwSignal::new(None::<Option<String>>);
     let hash = move || {
         lib.catalog
@@ -173,16 +162,12 @@ fn form(album: u32, editing: RwSignal<Option<Vec<String>>>, rows: Vec<TagRow>) -
             editing.try_set(None);
             return;
         };
-        // A new title or album artist makes it another album to the library.
         if catalog.album(album).is_none() {
             let (title, artist) = form.now();
             let found = catalog.idx.albums.iter().find(|a| {
                 a.title == title && (artist.is_empty() || catalog.artist_name(a.artist) == artist)
             });
-            let to = found.map_or(Route::Artists, |a| Route::Album(a.id));
-            let _ = window()
-                .location()
-                .set_hash(to.href().trim_start_matches('#'));
+            go(found.map_or(Route::Artists, |a| Route::Album(a.id)));
         }
         editing.try_set(None);
     };
@@ -285,8 +270,7 @@ fn form(album: u32, editing: RwSignal<Option<Vec<String>>>, rows: Vec<TagRow>) -
                     }
                     match changes.get() {
                         0 => "Edit the tags".to_owned(),
-                        1 => "1 change".to_owned(),
-                        n => format!("{n} changes"),
+                        n => plural(n as u32, "change"),
                     }
                 }}
             </p>

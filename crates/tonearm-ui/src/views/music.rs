@@ -682,7 +682,6 @@ pub fn AlbumPage(id: u32) -> impl IntoView {
             }
         });
     };
-    // The files being edited; the editor takes the track list's place.
     let editing = RwSignal::new(None::<Vec<String>>);
     let editor = Memo::new(move |_| editing.with(Option::is_some));
     // The tracks of this album for the index in hand: (hash, result).
@@ -787,7 +786,6 @@ pub fn AlbumPage(id: u32) -> impl IntoView {
     };
     view! {
         {page}
-        // Outside `page`, so that typing survives a change of the library.
         {move || editor.get().then(|| on_demand(Screen::TagEditor(id, editing)))}
         {move || wanted.get().then(|| on_demand(Screen::CoverFinder(finding)))}
     }

@@ -10,6 +10,7 @@ use tonearm_proto::tidy::{Blocked, Change, FixCandidate, Pick, Work, WorkStatus,
 use tonearm_proto::{Severity, Source};
 
 use super::analyze::{Group, spelling_key};
+use super::edit;
 use super::journal::{Batch, Journal, Move, TagEdit};
 use super::tags::{self, Field, Values};
 use super::{Scan, Tidy, TidyError, count, files, lock, naming, sync, tags_of};
@@ -18,7 +19,6 @@ use crate::library::model::{DbSong, parent};
 
 const ALBUMS_PER_BATCH: usize = 10;
 const FILES_PER_BATCH: usize = 50;
-const MAX_EDITS: usize = 5000;
 const MAX_FAILED: usize = 500;
 /// Failures that get a line of their own in the Activity log.
 const MAX_LOGGED: usize = 20;
@@ -71,7 +71,6 @@ fn per_file(changes: &[Change]) -> BTreeMap<&str, Values> {
         if let Some(field) = Field::from_words(&c.field) {
             let edits = out.entry(c.file.as_str()).or_default();
             edits.retain(|(f, _)| *f != field);
-            // An empty value removes the tag.
             let value = (!c.new.is_empty()).then(|| c.new.clone());
             edits.push((field, value.into_iter().collect()));
         }
@@ -195,8 +194,9 @@ impl Tidy {
         self.start(ready, Job::Tags(batches), "Writing tags")
     }
 
-    /// Writes what was typed on an album page, if the files still hold what it replaces.
+    /// Writes what was typed on an album page, if the library still holds what it replaces.
     pub async fn edit(self: &Arc<Self>, changes: Vec<Change>) -> Result<(), TidyError> {
+        edit::bounded(&changes)?;
         let ready = self.ready()?;
         let s = self.scan().await?;
         let known: HashMap<&str, (&Group, &DbSong)> = s
@@ -208,46 +208,8 @@ impl Tidy {
                     .map(move |song| (song.uri.as_str(), (g, song)))
             })
             .collect();
-        if changes.is_empty() || changes.len() > MAX_EDITS {
-            return Err(refuse("there is nothing to write, or too much at once"));
-        }
-        let mut checked = Vec::new();
-        for mut c in changes {
-            let (_, song) = known
-                .get(c.file.as_str())
-                .ok_or_else(|| refuse("that file is not in the library any more"))?;
-            let number = |n: u16| if n == 0 { String::new() } else { n.to_string() };
-            let now = match c.field.as_str() {
-                "Title" => song.title.clone(),
-                "Artist" => song.artist.clone(),
-                "Album artist" => song.album_artist.clone(),
-                "Album" => song.album.clone(),
-                "Genre" => song.genre.clone(),
-                "Track" => number(song.track),
-                "Disc" => number(song.disc),
-                "Year" => number(song.year.unwrap_or(0)),
-                _ => return Err(refuse("that tag cannot be edited")),
-            };
-            if now != c.old {
-                return Err(refuse(
-                    "the tags changed since you looked: open the editor again",
-                ));
-            }
-            c.new = c.new.trim().to_owned();
-            if c.new.chars().count() > 300 || c.new.chars().any(char::is_control) {
-                return Err(refuse(format!("{}: too long, or not text", c.field)));
-            }
-            let numeric = matches!(c.field.as_str(), "Track" | "Disc" | "Year");
-            if numeric && !c.new.is_empty() && !c.new.parse::<u16>().is_ok_and(|n| n > 0) {
-                return Err(refuse(format!("{}: a number is needed", c.field)));
-            }
-            if c.field == "Title" && c.new.is_empty() {
-                return Err(refuse("a title cannot be empty"));
-            }
-            checked.push(c);
-        }
-        let (group, _) = known[checked[0].file.as_str()];
-        let label = format!("Edit: {}", label_of(group));
+        let checked = edit::checked(changes, |f| known.get(f).map(|(_, s)| edit::row_of(s)))?;
+        let label = format!("Edit: {}", label_of(known[checked[0].file.as_str()].0));
         self.start(ready, Job::Tags(vec![(label, checked)]), "Writing tags")
     }
 
@@ -1097,5 +1059,25 @@ mod tests {
         );
         assert_eq!(renamed.len(), 2);
         assert!(held.is_empty());
+    }
+
+    #[test]
+    fn an_empty_new_value_is_a_tag_to_remove() {
+        let change = |field: &str, new: &str| Change {
+            file: "A/a.flac".into(),
+            field: field.into(),
+            old: "x".into(),
+            new: new.into(),
+        };
+        let changes = [change("Genre", ""), change("Title", "T")];
+        let edits = per_file(&changes);
+        let of = |f: Field| {
+            edits["A/a.flac"]
+                .iter()
+                .find(|e| e.0 == f)
+                .map(|e| e.1.clone())
+        };
+        assert_eq!(of(Field::Genre), Some(Vec::new()));
+        assert_eq!(of(Field::Title), Some(vec!["T".to_owned()]));
     }
 }

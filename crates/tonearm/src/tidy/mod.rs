@@ -1,9 +1,11 @@
 //! Tags and names; see docs/ARCHITECTURE.md.
 
 pub mod analyze;
+pub mod edit;
 pub mod files;
 pub mod journal;
 pub mod naming;
+pub mod parse;
 pub mod suggest;
 pub mod sync;
 pub mod tags;
@@ -17,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 use tonearm_proto::tidy::{
     AlbumFix, Change, FixCandidate, Issue, IssueCount, Job, Lookup, NamePlan, Overview, Rename,
-    RenameAlbum, SpellingGroup, Sure, TagRow, Tags, TidyAlbum, WorkStatus,
+    RenameAlbum, SpellingGroup, Sure, Tags, TidyAlbum, WorkStatus,
 };
 
 use self::analyze::Group;
@@ -249,17 +251,7 @@ impl Tidy {
         let rows = files
             .iter()
             .filter_map(|f| known.get(f.as_str()))
-            .map(|s| TagRow {
-                file: s.uri.clone(),
-                title: s.title.clone(),
-                artist: s.artist.clone(),
-                album_artist: s.album_artist.clone(),
-                album: s.album.clone(),
-                genre: s.genre.clone(),
-                track: s.track,
-                disc: s.disc,
-                year: s.year,
-            })
+            .map(|s| edit::row_of(s))
             .collect();
         let ready = self.ready();
         Ok(Tags {
