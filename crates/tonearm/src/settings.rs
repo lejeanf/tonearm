@@ -115,6 +115,12 @@ pub struct Settings {
 }
 
 impl Settings {
+    /// The settings as the server has them: what was saved over `config.toml`'s room address.
+    pub fn load_with_room(state_dir: &Path, cuemix_url: &str) -> Result<(Arc<Self>, Vec<String>)> {
+        let defaults = Values::from([(setting::ROOM_CUEMIX_URL.to_owned(), cuemix_url.to_owned())]);
+        Self::load(state_dir, defaults)
+    }
+
     /// Loads `<state_dir>/settings.json` (absent = none saved) on top of `defaults`. A saved
     /// value that no longer validates is ignored with a warning (a file from another version).
     pub fn load(state_dir: &Path, defaults: Values) -> Result<(Arc<Self>, Vec<String>)> {

@@ -85,7 +85,6 @@ test.describe("without a room", () => {
     expect(button.height).toBeGreaterThanOrEqual(44);
     await expect(page.locator(".lvl .mbar")).toHaveCount(4);
 
-    // "Advanced settings" is still open from before.
     await page.getByRole("link", { name: /cuemix-web/ }).first().click();
     await page.getByLabel("Address").fill("");
     await page.getByLabel("Address").press("Enter");

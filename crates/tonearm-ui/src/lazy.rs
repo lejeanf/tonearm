@@ -64,6 +64,8 @@ enum Chunk {
     Automations,
 }
 
+const CHUNKS: usize = Chunk::Automations as usize + 1;
+
 /// Fetched right after the first frame: what a first tap is likely to open.
 const TABS: [Chunk; 4] = [Chunk::Player, Chunk::Radios, Chunk::Music, Chunk::Settings];
 const TOOLS: [Chunk; 4] = [
@@ -78,10 +80,20 @@ type Loaded = Result<Render, SplitLoaderError>;
 
 thread_local! {
     /// The render functions of the chunks that are here, by `Chunk`.
-    static READY: [Cell<Option<Render>>; 12] = const { [const { Cell::new(None) }; 12] };
+    static READY: [Cell<Option<Render>>; CHUNKS] = const { [const { Cell::new(None) }; CHUNKS] };
 }
 
 impl Screen {
+    /// What stands in for the screen while its chunk is on its way.
+    pub fn loading(self) -> AnyView {
+        match self {
+            Self::Room | Self::Volume => {
+                view! { <section class="levels wait" aria-hidden="true"></section> }.into_any()
+            }
+            _ => view! { <p class="muted pad" role="status">"Loading\u{2026}"</p> }.into_any(),
+        }
+    }
+
     fn chunk(self) -> Chunk {
         match self {
             Screen::RadiosTab(_) => Chunk::Radios,
@@ -357,11 +369,7 @@ pub fn on_demand(screen: Screen) -> AnyView {
         fetch();
     }
     (move || match loaded.get() {
-        // The cards keep their room, so the page below does not jump.
-        None if matches!(screen, Screen::Room | Screen::Volume) => {
-            view! { <section class="levels wait" aria-hidden="true"></section> }.into_any()
-        }
-        None => view! { <p class="muted pad" role="status">"Loading\u{2026}"</p> }.into_any(),
+        None => screen.loading(),
         Some(Some(render)) => untrack(|| render(screen)),
         Some(None) => view! {
             <p class="muted pad" role="alert">"This page could not be loaded."</p>

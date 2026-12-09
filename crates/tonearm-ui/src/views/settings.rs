@@ -34,9 +34,7 @@ pub fn Settings() -> impl IntoView {
         {move || match card.get() {
             room::Card::Room => crate::lazy::on_demand(crate::lazy::Screen::Room),
             room::Card::Volume => crate::lazy::on_demand(crate::lazy::Screen::Volume),
-            room::Card::Waiting => {
-                view! { <section class="levels wait" aria-hidden="true"></section> }.into_any()
-            }
+            room::Card::Waiting => crate::lazy::Screen::Room.loading(),
         }}
         <button
             class="disclose"
@@ -132,7 +130,7 @@ fn HeadphonesSwitch() -> impl IntoView {
                 view! {
                     <Toggle
                         label="Show headphones"
-                        on=RwSignal::new(false)
+                        on=shown
                         disabled=true
                         quiet=true
                         hint="Needs cuemix-web or a second sound card"

@@ -7,11 +7,11 @@ use std::path::{Path, PathBuf};
 use tonearm_proto::host::{
     Device, FolderReport, Job, JobKind, JobState, Output, OutputKind, folder_path,
 };
+use tonearm_proto::setting;
 
 use super::{Action, REQUEST_FILE, Request, STATUS_FILE, Status, files};
 use crate::config::Config;
 use crate::settings::Settings;
-use tonearm_proto::setting;
 
 const MAX_REQUEST: usize = 8 * 1024;
 
@@ -273,10 +273,8 @@ impl<S: System> Helper<S> {
             .and_then(|t| Config::parse_with_warnings(&t).ok())
             .map(|(c, _)| c.room.cuemix_url)
             .unwrap_or_default();
-        let key = setting::ROOM_CUEMIX_URL;
-        let defaults = [(key.to_owned(), from_file.clone())].into_iter().collect();
-        match Settings::load(&self.state_dir, defaults) {
-            Ok((settings, _)) => !settings.get(key).is_empty(),
+        match Settings::load_with_room(&self.state_dir, &from_file) {
+            Ok((settings, _)) => !settings.get(setting::ROOM_CUEMIX_URL).is_empty(),
             Err(_) => !from_file.is_empty(),
         }
     }
