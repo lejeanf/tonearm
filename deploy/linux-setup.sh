@@ -20,7 +20,7 @@ SCRIPT_PATH="${BASH_SOURCE[0]:-}"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${SCRIPT_PATH:-.}")" && pwd)"
 REPO_DIR="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 UNIT_SRC="${SCRIPT_DIR}/tonearm.service"
-HELPER_UNITS=(tonearm-update.service tonearm-update.path tonearm-host.service tonearm-host.path)
+HELPER_UNITS=(tonearm-update.service tonearm-update.path tonearm-host.service tonearm-host.path tonearm-mixer.socket "tonearm-mixer@.service")
 PUBKEY_SRC="${SCRIPT_DIR}/minisign.pub"
 PUBKEY_DST="/etc/tonearm/minisign.pub"
 CONFIG_EXAMPLE="${REPO_DIR}/config.example.toml"
@@ -1202,7 +1202,7 @@ install_helpers() {
     fi
   fi
   [[ "${changed}" -eq 0 ]] || run systemctl daemon-reload
-  run systemctl enable --now tonearm-update.path tonearm-host.path
+  run systemctl enable --now tonearm-update.path tonearm-host.path tonearm-mixer.socket
 }
 
 # Runs the helpers once without a request: they write their status files, so the interface

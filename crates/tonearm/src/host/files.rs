@@ -115,7 +115,6 @@ pub fn render_output(output: &Output, release_card: bool, mixer: &Mixer) -> Stri
     };
     let mut blocks = format!("audio_output {{\n{body}}}\n");
     if output.kind == OutputKind::Alsa && !output.headphones.is_empty() {
-        // Tonearm turns this card's volume itself: an MPD mixer here would follow `setvol`.
         blocks.push_str(&format!(
             "\naudio_output {{\n  type \"alsa\"\n  name \"{HEADPHONES}\"\n  device \"{}\"\n  mixer_type \"none\"\n  always_on \"no\"\n}}\n",
             output.headphones
@@ -326,6 +325,30 @@ mod tests {
         let one = replace_output(&conf, &render_output(&alone, true, &Mixer::Software));
         assert_eq!(read_output(&one).unwrap().0, alone);
         assert_eq!(one.matches("audio_output").count(), 1);
+    }
+
+    #[test]
+    fn only_tonearms_own_second_block_is_the_headphones_card() {
+        let alsa = |name: &str, device: &str| {
+            format!(
+                "audio_output {{\n  type \"alsa\"\n  name \"{name}\"\n  device \"{device}\"\n}}\n"
+            )
+        };
+        let other = format!(
+            "{}\n{}",
+            alsa("Tonearm", "hw:0,0"),
+            alsa("Kitchen", "hw:3,0")
+        );
+        assert_eq!(read_output(&other).unwrap().0.headphones, "");
+        let both = format!("{other}\n{}", alsa(HEADPHONES, "hw:1,0"));
+        assert_eq!(read_output(&both).unwrap().0.headphones, "hw:1,0");
+        let stream = "audio_output {\n  type \"httpd\"\n  name \"Tonearm (HTTP stream)\"\n  port \"8000\"\n}\n";
+        let after = format!("{stream}\n{}", alsa(HEADPHONES, "hw:1,0"));
+        let (output, _) = read_output(&after).unwrap();
+        assert_eq!(
+            (output.kind, output.headphones.as_str()),
+            (OutputKind::Httpd, "")
+        );
     }
 
     #[test]

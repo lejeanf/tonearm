@@ -16,6 +16,7 @@ pub fn ui_build() -> Option<&'static str> {
     option_env!("TONEARM_UI_BUILD")
 }
 pub mod automation;
+pub mod coalesce;
 pub mod config;
 pub mod covers;
 pub mod duplicates;
@@ -25,6 +26,7 @@ pub mod host;
 pub mod inline_hashes;
 pub mod library;
 pub mod lidarr;
+pub mod mixer;
 pub mod mpd;
 pub mod net;
 pub mod playback;

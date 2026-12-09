@@ -273,7 +273,7 @@ fn classify(text: &str) -> Action {
 
 enum Outcome {
     Now(Result<(), String>),
-    Later(crate::room::Outcome),
+    Later(crate::coalesce::Outcome),
 }
 
 /// Must not await: commands are queued in arrival order; only the wait for the outcome is spawned.
@@ -294,6 +294,11 @@ fn start_command(app: &AppState, admin: bool, cmd: Command) -> Outcome {
         Command::RoomSet { channel, db } => room(RoomCmd::Set { channel, db }),
         Command::RoomPower { channel, on } => room(RoomCmd::Power { channel, on }),
         Command::RoomReturnLevel { channel, db } => room(RoomCmd::ReturnLevel { channel, db }),
+        Command::HeadphonesSet { .. } | Command::HeadphonesMute { .. }
+            if app.cfg.admin_token.is_some() && !admin =>
+        {
+            Outcome::Now(Err(NOT_PAIRED.to_owned()))
+        }
         Command::HeadphonesSet { percent } => {
             Outcome::Later(app.headphones.submit(Cmd::Volume(percent)))
         }
@@ -493,7 +498,7 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
     // Marked seen before sending, so only a later change wakes the loop.
     let first = [
         ServerMsg::Room(room.borrow_and_update().clone()),
-        ServerMsg::Headphones(headphones.borrow_and_update().clone()),
+        ServerMsg::Headphones(*headphones.borrow_and_update()),
         ServerMsg::Settings(SettingsMsg {
             values: settings.borrow_and_update().clone(),
         }),
@@ -733,7 +738,7 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
                 if changed.is_err() {
                     break;
                 }
-                let msg = ServerMsg::Headphones(headphones.borrow_and_update().clone());
+                let msg = ServerMsg::Headphones(*headphones.borrow_and_update());
                 if send_server(&mut socket, &msg).await.is_err() {
                     break;
                 }
