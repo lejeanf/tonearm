@@ -46,6 +46,10 @@ means nothing has been released yet.
   with **Stop**, rows fill in as results arrive ("No source knows this album" when nothing was
   found), and it carries on after a restart. **Fix all found** writes every cover found; nothing
   is written before you tap it.
+### Fixed
+- Requests: album covers fetched at the same time could be saved under each other's album,
+  showing the wrong picture. Lidarr album covers now also need a paired device when pairing is
+  on, like the other Lidarr requests.
 
 ## [0.1.7] - 2026-12-08
 
