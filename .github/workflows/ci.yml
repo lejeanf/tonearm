@@ -183,7 +183,8 @@ jobs:
           name: tonearm-musl
           path: target/x86_64-unknown-linux-musl/release/tonearm
           if-no-files-found: error
-          retention-days: 7
+          # main's build is the budgets' point of comparison for later PRs.
+          retention-days: ${{ github.ref == 'refs/heads/main' && 30 || 7 }}
       # A stand-in MPD for the browser tests of the player and the queue.
       - run: cargo build --release --locked --target x86_64-unknown-linux-musl -p tonearm --example fake_mpd
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -197,6 +198,9 @@ jobs:
     name: Performance budgets
     needs: build-musl
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -215,6 +219,23 @@ jobs:
           cache: npm
           cache-dependency-path: e2e/package-lock.json
       - run: chmod +x bin/tonearm bin/fake_mpd
+      - name: Main's build, to compare timings with
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.run_id }}
+        run: |
+          runs=$(gh run list -R "$REPO" --workflow ci.yml --branch main --event push --status success --limit 20 --json databaseId --jq '.[].databaseId')
+          for id in $runs; do
+            [ "$id" = "$RUN" ] && continue
+            if gh run download "$id" -R "$REPO" -n tonearm-musl -D main-bin 2>/dev/null; then
+              chmod +x main-bin/tonearm
+              echo "TONEARM_BASE_BIN=$PWD/main-bin/tonearm" >> "$GITHUB_ENV"
+              echo "Timings are compared with main's build from run $id."
+              exit 0
+            fi
+          done
+          echo "::warning::No build of main found: the timing budgets use their absolute limits."
       - run: npm --prefix e2e ci --ignore-scripts
       - run: npx --prefix e2e playwright install --with-deps chromium
       - name: Budgets (4x CPU slowdown, 20 Mbit/s, 20 ms RTT)
