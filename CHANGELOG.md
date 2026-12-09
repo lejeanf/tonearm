@@ -9,6 +9,17 @@ means nothing has been released yet.
 ## [Unreleased]
 
 ### Added
+- **Install on any Linux machine** with systemd: `install.sh` from a release downloads and
+  verifies Tonearm, then asks for the music folder, the player, the audio output, the port and
+  the addresses, and offers the optional connections. Running it again keeps what is
+  configured; `--upgrade` only swaps the program; `--yes` runs without questions
+  ([docs/INSTALL.md](docs/INSTALL.md)).
+- Each release also carries `install.sh` and the installer's archive, signed like the program
+  and listed in `SHA256SUMS`.
+- **Settings > Library**: the music folder can be changed, with **Test** (does it exist, can
+  the server read it, how many audio files).
+- **Settings > Playback**: the audio output (sound card, network stream or nothing) can be
+  changed when the installer set up MPD.
 - **Stuck requests explain themselves**: a row says why no source was taken (how many releases
   were rejected and for what) or why a download does not move. **Why and options** offers
   **Search again**, **Pick another source** (the releases with Lidarr's rejections; a rejected
@@ -18,75 +29,50 @@ means nothing has been released yet.
   import_dir`). **Find elsewhere** opens a search on Bandcamp or Qobuz.
 - Optional **slskd** connection (Settings > Requests) to show what Soulseek is doing about a
   request.
-- Searches, grabs, blocklists and links are listed in **Settings > Activity log**.
+- **Search all** (Music > Covers) looks for a cover for every album listed, or **Search
+  selected** for the ones you ticked. It runs on the server with its progress and **Stop**, and
+  carries on after a restart. **Fix all found** writes every cover found; nothing is written
+  before you tap it.
 - **Rename all shows its progress**: how many files of how many, the current album, and what
   was moved, skipped and failed, with **Stop**. It keeps running if you close the app. At the
   end it lists each failure with its reason, and **Changes** has one **Undo** for the whole
   rename.
-- **Settings > Activity log** shows what your server really did, renames included, instead of
-  sample entries.
 - **File names**: each left-alone folder has **Fix tags**, which opens that album.
-- **Install on any Linux machine** with systemd: `install.sh` from a release downloads and
-  verifies Tonearm, then asks for the music folder, the player, the audio output, the port and
-  the addresses, and offers the optional connections. Running it again keeps what is
-  configured; `--upgrade` only swaps the program; `--yes` runs without questions
-  ([docs/INSTALL.md](docs/INSTALL.md)).
-- **Settings > Library**: the music folder can be changed, with **Test** (does it exist, can
-  the server read it, how many audio files).
-- **Settings > Playback**: the audio output (sound card, network stream or nothing) can be
-  changed when the installer set up MPD.
 
 ### Changed
-- **Each tab loads its own code.** Radios, Music and Settings are fetched separately: the app
-  starts with the tab you open and brings in the player and the other two right after. Covers, Requests,
-  Duplicates and Tags & names are then fetched in the background, so they open without a wait.
-- The room card's level meters use less battery: they redraw 30 times a second at most, and
-  stop, with their updates from the server, while scrolled out of view.
-- **File names** shows each old name right above the new one, aligned letter for letter, with
-  what changes highlighted.
-- A Lidarr naming mismatch is shown at the top of **File names**, with **Apply to Lidarr**.
-- **Rename all** no longer refuses everything when one album of a Lidarr artist cannot be
-  renamed: it leaves that artist folder alone, renames the rest and lists what to fix. A folder
-  that only loses a stray compilation is no longer held at all.
-- **Tags & names** has compact tables on separate **Albums** and **Artists** tabs. Certain
-  matches sit on top under **Ready to fix**, each row saying what it adds or replaces, and the
-  bulk fix writes exactly those. The rest has one action per row and a problem filter, and the
-  list keeps its place after a write. An album unfolds in place instead of opening a window,
-  with the matching releases side by side and one **Write** button. **File names** lists albums
-  by artist with a search, showing old and new folder and file names side by side, and **Changes**
-  has its **Undo** buttons in one column.
 - An existing install needs the installer's upgrade once (`sudo tonearm-install --upgrade`, or
   `proxmox-setup.sh --ctid N` on Proxmox) before the folder and output can be saved from
   Settings. An update from the app does not add the helper.
-- **Each tab loads its own code.** Radios, Music and Settings are fetched separately: the app
-  starts with the tab you open and brings in the player and the other two right after. Covers, Requests,
-  Duplicates and Tags & names are then fetched in the background, so they open without a wait.
+- **Each tab loads its own code.** The app starts with the tab you open and brings in the
+  player, the other tabs and then the tools right after, so they open without a wait.
 - The room card's level meters use less battery: they redraw 30 times a second at most, and
-  stop, with their updates from the server, while scrolled out of view.
-- Scrubbing from the now-playing bar no longer needs the thin line at its top: slide sideways
-  anywhere on the bar, buttons and title included, and let go to seek. A tap still does what
-  it did. Press **Esc**, or slide well above the bar, to call it off.
-### Added
-- **Search all** (Music > Covers): one tap looks for a cover for every album listed, or only
-  the count you selected (missing, low-res or wanted); **Search selected** does it for the rows
-  you ticked. The search runs on the server: the bar shows "Searching 42 of 104… · 12 found"
-  with **Stop**, rows fill in as results arrive ("No source knows this album" when nothing was
-  found), and it carries on after a restart. **Fix all found** writes every cover found; nothing
-  is written before you tap it.
+  stop while scrolled out of view.
+- **Scrubbing from the now-playing bar** no longer needs the thin line at its top: slide
+  sideways anywhere on the bar and let go to seek. A tap still does what it did. Press **Esc**,
+  or slide well above the bar, to call it off.
+- In the full player, the cover, the album name and **Show album** open the album's page, and
+  the artist name opens the artist's. **Show album** no longer unfolds a track list inside the
+  player.
+- **Tags & names** has compact tables with **Albums** and **Artists** on separate tabs. Certain
+  matches sit on top under **Ready to fix**, each row saying what it adds or replaces, and the
+  bulk fix writes exactly those. An album unfolds in place instead of opening a window, with
+  the matching releases side by side and one **Write** button.
+- **File names** lists albums by artist with a search, and shows each old name right above the
+  new one with what changes highlighted. A Lidarr naming mismatch is at the top, with **Apply
+  to Lidarr**.
+- **Rename all** no longer refuses everything when one album of a Lidarr artist cannot be
+  renamed: it leaves that artist folder alone, renames the rest and lists what to fix.
 
 ### Fixed
-- A download that stalls with a warning stays under **In progress** instead of being reported
-  as an import problem.
-- **New from your artists** and search answer a request alike: *Already in Lidarr* when there
-  was nothing new to ask for, *In your library* once the album is imported.
-- Requests: album covers fetched at the same time could be saved under each other's album,
-  showing the wrong picture. Lidarr album covers now also need a paired device when pairing is
-  on, like the other Lidarr requests.
-- In the full player, the cover, the album name and **Show album** now open the album's page,
-  and the artist name opens the artist's. **Show album** no longer unfolds a track list inside
-  the player.
-
-### Fixed
+- **Settings > Activity log** shows what your server really did, renames and requests
+  included, instead of sample entries.
+- Requests: a download that stalls with a warning stays under **In progress** instead of being
+  reported as an import problem.
+- Requests: **New from your artists** and search answer a request alike: *Already in Lidarr*
+  when there was nothing new to ask for, *In your library* once the album is imported.
+- Requests: album covers fetched at the same time could show under each other's album. Lidarr
+  album covers now also need a paired device when pairing is on, like the other Lidarr
+  requests.
 - **Show album** was missing for files without an album tag.
 - A yellow outline could stay on the now-playing bar or the player's close button after using
   the mouse. It now shows only when you move around with the keyboard.
