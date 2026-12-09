@@ -137,21 +137,8 @@ impl ActivityLog {
     }
 }
 
-/// Write the log atomically (private temp file, then rename), mode 0600.
 pub fn save(dir: &Path, json: &str) -> std::io::Result<()> {
-    use std::io::Write as _;
-    let tmp = dir.join(format!("{FILE_NAME}.tmp"));
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        opts.mode(0o600);
-    }
-    let mut f = opts.open(&tmp)?;
-    f.write_all(json.as_bytes())?;
-    f.sync_all()?;
-    std::fs::rename(&tmp, dir.join(FILE_NAME))
+    crate::fsutil::write_atomic(&dir.join(FILE_NAME), json.as_bytes(), 0o600)
 }
 
 pub fn load(dir: &Path) -> ActivityLog {
