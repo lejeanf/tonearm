@@ -145,22 +145,29 @@ const trimmed = (xs: number[]) => {
   return kept.reduce((a, b) => a + b, 0) / kept.length;
 };
 
-/** Slower than main by more than `regressionMax` fails; without main's build, the budget does. */
+/**
+ * With main's build: more than `regressionMax` times main's time fails, over the budget warns,
+ * and over `hardCap` times the budget fails. Without it: over budget x tolerance fails.
+ */
 function judge(label: string, pr: number[], main: number[], budget: number) {
   const m = trimmed(pr);
-  const over = m > limit(budget) ? ` (over the ${limit(budget)} ms limit on this runner)` : "";
   if (main.length === 0) {
     console.log(`${label}: ${m.toFixed(1)} ms, limit ${limit(budget)} ms; samples ${pr.map(Math.round).join(" ")}`);
     expect(m).toBeLessThan(limit(budget));
     return;
   }
   const b = trimmed(main);
-  if (over) console.log(`::warning title=Budget::${label}: ${m.toFixed(1)} ms, over the ${limit(budget)} ms limit on this runner (main: ${b.toFixed(1)} ms)`);
+  const cap = budget * budgets.hardCap;
+  if (m > budget) {
+    console.log(`::warning title=Budget::${label}: ${m.toFixed(1)} ms, over the ${budget} ms target (main: ${b.toFixed(1)} ms)`);
+  }
   console.log(
-    `${label}: this build ${m.toFixed(1)} ms, main ${b.toFixed(1)} ms, ratio ${(m / b).toFixed(2)} (max ${budgets.regressionMax})${over}; ` +
+    `${label}: this build ${m.toFixed(1)} ms, main ${b.toFixed(1)} ms, ratio ${(m / b).toFixed(2)} ` +
+      `(max ${budgets.regressionMax}), target ${budget} ms, hard cap ${cap} ms; ` +
       `this ${pr.map(Math.round).join(" ")}; main ${main.map(Math.round).join(" ")}`,
   );
-  expect(m / b).toBeLessThan(budgets.regressionMax);
+  expect(m / b, `${label}: slower than main`).toBeLessThan(budgets.regressionMax);
+  expect(m, `${label}: over the hard cap`).toBeLessThan(cap);
 }
 
 type Shown = "music-tab" | "artists";

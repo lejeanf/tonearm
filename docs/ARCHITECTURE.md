@@ -1665,10 +1665,13 @@ agree to within a few milliseconds:
   fails when this build's trimmed mean (without the fastest and slowest quarter, because a tap
   lands one frame earlier or later, so samples often fall into two groups) is more than
   `regressionMax` (1.15) times main's. The log shows both means, the ratio, every sample, and
-  whether this build is over its absolute budget on this runner.
+  the budget and the hard cap.
 - **Without main's build** (none in the last 20 runs of main, or a local run without
-  `TONEARM_BASE_BIN`), the means are held to budget x 1.2. With main's build, a mean over
-  budget x 1.2 is shown as a warning on the run's summary but does not fail.
+  `TONEARM_BASE_BIN`), the means are held to budget x 1.2.
+- **Targets and a hard cap.** With main's build, a mean over its budget (50 ms for a tap or a
+  search, 600 ms for the library in memory) is a warning on the run's summary, and a mean over
+  `hardCap` (2) times the budget fails even when main is as slow, so 15% steps cannot add up
+  unnoticed.
 
 "Skeleton painted" is First Contentful Paint (or the `ta:skeleton` mark). The app also sets `ta:swap-start`, `ta:mounted`, the `ta:swap` measure, `ta:interactive` and `ta:library`. axe-core checks run in the same file.
 
