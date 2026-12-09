@@ -1132,30 +1132,27 @@ the TLS configuration and `User-Agent` of `net::Fetcher`, which accepts only a `
 The budgets are enforced in CI (`make budgets`): headless Chromium with a 4x CPU slowdown
 and a 20 Mbit/s, 20 ms network, on a generated library of 3,000 albums and 40,000 tracks.
 The WASM size budget (`e2e/budgets.json`) counts, brotli-compressed, what each of the three
-tabs downloads before its first frame: the first module, the code the chunks share and that
-tab's chunk. The limit is the heaviest tab (Music) plus 3 percent. The 121.5 KB goal of M0 is
+tabs and the player downloads before its first frame: the first module, the code the chunks
+share and that page's chunk. The limit is the heaviest tab (Music) plus 3 percent. The 121.5 KB goal of M0 is
 not reachable by splitting screens: Leptos, the decoding of every server message and the player
 are all needed first.
 
 ### Chunks
 
-The interface is a first module (shell, player, queue, now playing, the WebSocket and state)
+The interface is a first module (shell, now-playing bar, the WebSocket and state)
 plus chunks (`crates/tonearm-ui/src/lazy.rs`). Code that several chunks share goes into
 numbered `chunk-N` files.
 
 | When it is fetched | Chunks |
 |---|---|
 | Before the app replaces the skeleton | the one the opening page needs |
-| Right after the first frame | the other tabs: `radios`, `music` (artists, albums, playlists, search), `settings` (the front page) |
+| Right after the first frame | `player` (full-screen player and queue) and the other tabs: `radios`, `music` (artists, albums, playlists, search), `settings` (the front page) |
 | Then, when the browser is idle (not when it asks to save data) | the tools: `covers` (Covers, artist pictures, the cover finder), `requests`, `duplicates`, `tidy` (Tags & names) |
 | On first use | `sections` (the Settings sub-pages), `automations` (devices and the automations editor) |
 
 A page whose chunk is here renders at once, so a tab tap does not wait for the network. Tapped
 earlier, it shows *Loading…* and appears when the chunk does.
 
-- **Adding a screen to a chunk:** add a `Screen` variant, give it its chunk in `Screen::chunk`
-  and `chunk_of`, and render it in that chunk's function. Nothing outside `lazy.rs` may name
-  the component, or its code stays in the first module.
 - **Build:** trunk cannot split, so its post-build hook `scripts/split-wasm.sh` replaces the
   WASM and JS it produced: cargo's linked module goes through `wasm-split-cli` (pinned; the
   `#[wasm_split]` macro is `wasm_split_helpers`), `wasm-bindgen` and `wasm-opt`. Every file of
@@ -1167,6 +1164,39 @@ earlier, it shows *Loading…* and appears when the chunk does.
   in each name lets the browser keep them. A chunk that cannot be fetched, for instance on a
   page older than the server, shows a **Reload** button; opening the page again retries.
 - The content security policy is unchanged: chunks are same-origin files.
+
+#### How to add a lazy screen
+
+A new page, tool or sheet goes into a chunk. The first module holds only what every page needs
+at once: the shell (header, tabs, toasts), the now-playing bar and its seek, the WebSocket,
+the state and the decoding of server messages, and the *Add to playlist* sheet.
+
+1. Write the component in `crates/tonearm-ui/src/views/`.
+2. In `lazy.rs`, add a `Screen` variant (it must be `Copy`: pass ids, signals or callbacks).
+3. Give it a chunk in `Screen::chunk` and, if it has a route, in `chunk_of`. Reuse the chunk it
+   belongs to, or add one: a `Chunk` variant, a `#[wasm_split(name, fallible)]` loader with its
+   render function, an arm in `load` and one more slot in `READY`.
+4. In `app.rs`, render the route with `on_demand(Screen::..)`. For a sheet inside a page, call
+   `on_demand` only once it is wanted (the cover finder in `views/music.rs`).
+5. Add the chunk to `TABS` or `TOOLS` only if a first tap on it must not wait.
+6. Add the screen to the `chunks` tests in `e2e/budgets.spec.ts`.
+
+Two things pull code back into the first load:
+
+- **Naming the component outside `lazy.rs`.** Anything the first module calls stays in it, so a
+  helper that the now-playing bar uses is in every first load.
+- **Sharing between chunks.** Code used by several chunks goes into a `chunk-N` file, and the
+  one that all tabs use is part of every first load. Share a helper only when it is worth that.
+
+Check the size before pushing:
+
+```sh
+(cd crates/tonearm-ui && trunk build --release)
+node scripts/wasm-sizes.mjs
+```
+
+It prints what each tab downloads before its first frame and the size of every module;
+`npm --prefix e2e run budgets` enforces the limit.
 
 ## Security model
 

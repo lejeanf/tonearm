@@ -185,7 +185,7 @@ test.describe("budgets (CI profile)", () => {
           .on("error", reject)
           .end();
       });
-    for (const tab of ["radios", "music/artists", "settings"]) {
+    for (const tab of ["radios", "music/artists", "settings", "player"]) {
       const context = await browser.newContext({ serviceWorkers: "block" });
       const page = await context.newPage();
       await page.goto(`${target.url}/#/${tab}`);
@@ -301,8 +301,8 @@ test.describe("chunks", () => {
     await page.goto(target.url + "/#/music/artists");
     await marked(page, "ta:prefetched");
     expect(await chunks(page, "ta:interactive")).toEqual(["music"]);
-    expect(await chunks(page, "ta:tabs")).toEqual(["music", "radios", "settings"]);
-    const prefetched = ["covers", "duplicates", "music", "radios", "requests", "settings", "tidy"];
+    expect(await chunks(page, "ta:tabs")).toEqual(["music", "player", "radios", "settings"]);
+    const prefetched = ["covers", "duplicates", "music", "player", "radios", "requests", "settings", "tidy"];
     expect(await chunks(page)).toEqual(prefetched);
     for (const [hash, chunk] of [
       ["settings/updates", "sections"],

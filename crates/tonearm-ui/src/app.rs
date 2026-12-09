@@ -16,7 +16,6 @@ use crate::now_playing::{NowPlaying, STORAGE_KEY};
 use crate::route::{Route, Section, Tab};
 use crate::station;
 use crate::ui::{Ic, Logo, Store, go};
-use crate::views::player::{Player, Queue};
 use crate::views::playlists::AddToPlaylist;
 use crate::views::seek::{Peaks, Scrub, SeekBar, use_waveform};
 use crate::ws::{Conn, Status};
@@ -39,7 +38,7 @@ fn storage() -> Option<Storage> {
     web_sys::window()?.local_storage().ok()?
 }
 
-fn current_route() -> Route {
+pub fn current_route() -> Route {
     let hash = web_sys::window()
         .and_then(|w| w.location().hash().ok())
         .unwrap_or_default();
@@ -53,11 +52,6 @@ fn page_of(route: Route) -> Route {
     } else {
         route
     }
-}
-
-/// The page the app opens with.
-pub fn entry_route() -> Route {
-    page_of(current_route())
 }
 
 thread_local! {
@@ -371,7 +365,7 @@ pub fn App() -> impl IntoView {
                     Route::Duplicates => on_demand(Screen::Duplicates),
                     Route::RequestArtist(id) => on_demand(Screen::RequestArtist(id)),
                     Route::RequestLabel(id) => on_demand(Screen::RequestLabel(id)),
-                    Route::Queue => view! { <Queue/> }.into_any(),
+                    Route::Queue => on_demand(Screen::Queue),
                     Route::Settings => on_demand(Screen::SettingsTab),
                     Route::Section(Section::Devices) => on_demand(Screen::Devices),
                     Route::Section(Section::Automations) => on_demand(Screen::Automations),
@@ -476,7 +470,7 @@ pub fn App() -> impl IntoView {
             </section>
             {move || {
                 (route.get() == Route::Player)
-                    .then(|| view! { <Player on_close=move |_| go_back(base.get_untracked())/> })
+                    .then(|| on_demand(Screen::Player(Callback::new(move |_| go_back(base.get_untracked())))))
             }}
             <nav class="tabs" aria-label="Main" inert=move || route.get() == Route::Player>
                 {Tab::ALL

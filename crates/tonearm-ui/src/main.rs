@@ -33,7 +33,7 @@ fn main() {
 
     // The skeleton stays until the opening page's code is here, so nothing is painted half built.
     wasm_bindgen_futures::spawn_local(async move {
-        lazy::load_for(app::entry_route()).await;
+        lazy::load_for(app::current_route()).await;
 
         // Clear and mount in the same task so the browser never paints the gap.
         perf::mark("ta:swap-start");
