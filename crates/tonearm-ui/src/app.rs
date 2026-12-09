@@ -15,6 +15,7 @@ use crate::media;
 use crate::now_playing::{NowPlaying, STORAGE_KEY};
 use crate::route::{Route, Section, Tab};
 use crate::station;
+use crate::trail::Trail;
 use crate::ui::{Ic, Logo, Store, go};
 use crate::views::playlists::AddToPlaylist;
 use crate::views::seek::{Peaks, Scrub, SeekBar, use_waveform};
@@ -55,24 +56,35 @@ fn page_of(route: Route) -> Route {
 }
 
 thread_local! {
-    static TRAIL: RefCell<Vec<Route>> = const { RefCell::new(Vec::new()) };
+    static TRAIL: RefCell<Trail> = RefCell::new(Trail::default());
 }
 
-fn note_navigation(to: Route) {
-    TRAIL.with_borrow_mut(|trail| {
-        if trail.len() >= 2 && trail[trail.len() - 2] == to {
-            trail.pop();
+fn history() -> Option<web_sys::History> {
+    web_sys::window().and_then(|w| w.history().ok())
+}
+
+fn stored_index(h: &web_sys::History) -> Option<u32> {
+    h.state().ok()?.as_f64().map(|n| n as u32)
+}
+
+fn note_navigation(to: Route, start: bool) {
+    let Some(h) = history() else { return };
+    let state = stored_index(&h);
+    let new = TRAIL.with_borrow_mut(|t| {
+        if start {
+            t.start(state, to)
         } else {
-            trail.push(to);
+            t.arrive(state, to)
         }
     });
+    if let Some(index) = new {
+        let _ = h.replace_state(&JsValue::from_f64(f64::from(index)), "");
+    }
 }
 
 fn go_back(parent: Route) {
-    let previous_is_parent = TRAIL.with_borrow(|t| t.len() >= 2 && t[t.len() - 2] == parent);
-    let history = web_sys::window().and_then(|w| w.history().ok());
-    match history {
-        Some(h) if previous_is_parent => {
+    match history() {
+        Some(h) if TRAIL.with_borrow(Trail::previous) == Some(parent) => {
             let _ = h.back();
         }
         _ => go(parent),
@@ -230,10 +242,10 @@ pub fn App() -> impl IntoView {
     let route = RwSignal::new(current_route());
     let start = route.get_untracked();
     let base = RwSignal::new(page_of(start));
-    TRAIL.with_borrow_mut(|trail| *trail = vec![start]);
+    note_navigation(start, true);
     let _ = window_event_listener(leptos::ev::hashchange, move |_| {
         let r = current_route();
-        note_navigation(r);
+        note_navigation(r, false);
         route.set(r);
         if r != Route::Player {
             base.set(r);

@@ -1050,6 +1050,17 @@ text and an optional detail) and the entry reaches every client in the next patc
   raises a count instead of adding a row, and long texts are cut: they can carry file names
   and words from other programs.
 
+## Back arrow
+
+The arrow on a page names its parent (an album's is its artist, an artist's is the artists). It
+goes through browser history only when the entry before the current one is that parent, so
+Back never lands on a page that merely sits earlier in the history (the player, an album seen
+through a link). Otherwise it opens the parent as a new entry. The page cannot tell a forward link
+from a Back from `hashchange` alone, so each history entry carries its index in `history.state`
+(`trail.rs`): an entry without one is new, one with an index is a traversal. After a reload the
+indexes survive but the trail does not, and the arrow then opens the parent directly, as on a
+deep link.
+
 ## Focus rings
 
 Rings are styled on `:focus-visible` only, but a browser also matches it for focus moved by
