@@ -688,7 +688,8 @@ and the comparison working.
 replaced atomically). A file that cannot be read is renamed to `ratings.json.damaged`.
 
 - **Protocol:** the command `Rate { item, rating }` (a `rating` of `null` clears it) and the
-  message `Ratings`, sent after `Welcome` when there are any and on every change.
+  message `Ratings`, sent after `Welcome` when there are any and on every change: one string
+  with a line per rating, which the interface's first load decodes at almost no cost.
   `GET /api/ratings/list` names what is rated and in the library;
   `GET /api/ratings/export` downloads the whole file.
 - **Identity:** a track is saved with its path, MusicBrainz recording id and tags; an album
@@ -1204,8 +1205,8 @@ numbered `chunk-N` files.
 |---|---|
 | Before the app replaces the skeleton | the one the opening page needs |
 | Right after the first frame | `player` (full-screen player and queue) and the other tabs: `radios`, `music` (artists, albums, playlists, search), `settings` (the front page) |
-| Then, when the browser is idle (not when it asks to save data) | the tools: `covers` (Covers, artist pictures, the cover finder), `requests`, `duplicates`, `tidy` (Tags & names) |
-| On first use | `sections` (the Settings sub-pages), `automations` (devices and the automations editor), `rated` (Liked & disliked, the trash, the removal sheet) |
+| Then, when the browser is idle (not when it asks to save data) | the tools: `covers` (Covers, artist pictures, the cover finder), `requests`, `duplicates` (with Liked & disliked, the trash and the removal sheet), `tidy` (Tags & names) |
+| On first use | `sections` (the Settings sub-pages), `automations` (devices and the automations editor) |
 
 A page whose chunk is here renders at once, so a tab tap does not wait for the network. Tapped
 earlier, it shows *Loading…* and appears when the chunk does.

@@ -34,7 +34,7 @@ pub struct Ratings {
     library: Option<library::Handle>,
     path: Option<PathBuf>,
     inner: Mutex<Inner>,
-    view: watch::Sender<tonearm_proto::Ratings>,
+    view: watch::Sender<String>,
     chosen: Mutex<Option<skip::Chosen>>,
 }
 
@@ -73,12 +73,12 @@ impl Ratings {
                 data,
                 ..Inner::default()
             }),
-            view: watch::channel(tonearm_proto::Ratings::default()).0,
+            view: watch::channel(String::new()).0,
             chosen: Mutex::new(None),
         })
     }
 
-    pub fn subscribe(&self) -> watch::Receiver<tonearm_proto::Ratings> {
+    pub fn subscribe(&self) -> watch::Receiver<String> {
         self.view.subscribe()
     }
 
@@ -103,23 +103,23 @@ impl Ratings {
         if changed && let Err(e) = store::save(self.path.as_ref(), &inner.data) {
             tracing::warn!(error = %e, "cannot save ratings.json");
         }
-        let mut view = tonearm_proto::Ratings::default();
-        for (uri, &i) in &inner.found.tracks {
-            match inner.data.tracks[i].rating {
-                Rating::Like => view.liked_tracks.push(uri.clone()),
-                Rating::Dislike => view.disliked_tracks.push(uri.clone()),
-            }
-        }
-        for (&id, &i) in &inner.found.albums {
-            match inner.data.albums[i].rating {
-                Rating::Like => view.liked_albums.push(id),
-                Rating::Dislike => view.disliked_albums.push(id),
-            }
-        }
-        view.liked_tracks.sort();
-        view.disliked_tracks.sort();
-        view.liked_albums.sort_unstable();
-        view.disliked_albums.sort_unstable();
+        let mark = |r| match r {
+            Rating::Like => '+',
+            Rating::Dislike => '-',
+        };
+        let tracks = inner
+            .found
+            .tracks
+            .iter()
+            .map(|(uri, &i)| format!("{}{uri}", mark(inner.data.tracks[i].rating)));
+        let albums = inner
+            .found
+            .albums
+            .iter()
+            .map(|(id, &i)| format!("{}\t{id}", mark(inner.data.albums[i].rating)));
+        let mut lines: Vec<String> = tracks.chain(albums).collect();
+        lines.sort_unstable();
+        let view = lines.join("\n");
         self.view.send_if_modified(|old| {
             let differs = *old != view;
             if differs {

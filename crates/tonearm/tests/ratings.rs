@@ -160,8 +160,11 @@ async fn ratings_survive_a_restart_and_follow_a_renamed_file() -> TestResult {
     let again = rig.ratings();
     again.refresh();
     let view = again.subscribe().borrow().clone();
-    assert_eq!(view.track("A/Own/01 - First.flac"), Some(Rating::Like));
-    assert_eq!(view.album(rig.album("One")), Some(Rating::Dislike));
+    let disliked = format!("-\t{}", rig.album("One"));
+    assert_eq!(
+        view.lines().collect::<Vec<_>>(),
+        ["+A/Own/01 - First.flac", disliked.as_str()]
+    );
 
     again.rate(
         &LibItem::Track {

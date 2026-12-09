@@ -10,7 +10,7 @@ use tonearm_proto::{Command, Track};
 use wasm_bindgen::JsCast;
 use web_sys::{Element, MouseEvent, PointerEvent};
 
-use super::rate::rate_button;
+use super::rate::{IN_MUSIC, rate_button};
 use crate::library::{self, lib, track_cover};
 use crate::live::{Live, fmt_audio, fmt_ms, fmt_total, live as live_ctx, next_repeat, repeat_mode};
 use crate::preview::CoverState;
@@ -171,17 +171,13 @@ pub fn Player(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
                     let album = track_cover(&t, THUMB_LARGE).filter(|_| shown.logo.is_none());
                     let fill = album.is_some();
                     let pic = shown.logo.clone().or(album).unwrap_or_default();
-                    // Streams have no rating.
-                    let item = (!t.uri.contains("://")).then(|| LibItem::Track { uri: t.uri.clone() });
-                    let rate = move |wanted: Rating| {
-                        item.clone().map(|item| rate_button(conn, item, "this track", wanted, "tg"))
-                    };
+                    let item = LibItem::Track { uri: t.uri.clone() };
                     view! {
                         <div class="p-cv"><CoverArt title=tile state=CoverState::Ok logo=pic fill/></div>
                         <div class="p-head">
-                            {rate(Rating::Dislike)}
+                            {rate_button::<IN_MUSIC>(conn, item.clone(), "this track", Rating::Dislike, "tg")}
                             <h2 class="p-title">{shown.title.clone()}</h2>
-                            {rate(Rating::Like)}
+                            {rate_button::<IN_MUSIC>(conn, item, "this track", Rating::Like, "tg")}
                         </div>
                         <p class="p-sub">{shown.sub.clone()}</p>
                         {fmt.map(|f| view! { <p class="p-sub muted">{f}</p> })}

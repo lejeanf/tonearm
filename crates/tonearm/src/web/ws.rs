@@ -547,8 +547,8 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
     }
     let mut ratings = app.ratings.subscribe();
     let first = ratings.borrow_and_update().clone();
-    if first != tonearm_proto::Ratings::default()
-        && send_server(&mut socket, &ServerMsg::Ratings(first))
+    if !first.is_empty()
+        && send_server(&mut socket, &ServerMsg::Ratings { list: first })
             .await
             .is_err()
     {
@@ -724,7 +724,8 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
                 if changed.is_err() {
                     break;
                 }
-                let msg = ServerMsg::Ratings(ratings.borrow_and_update().clone());
+                let list = ratings.borrow_and_update().clone();
+                let msg = ServerMsg::Ratings { list };
                 if send_server(&mut socket, &msg).await.is_err() {
                     break;
                 }

@@ -9,7 +9,7 @@ use tonearm_proto::ratings::{
     RatedItem, RatedList, RemovePreview, RemoveRequest, TrashDone, TrashList, TrashRequest,
 };
 
-use super::rate::rate_button;
+use super::rate::{IN_LISTS, rate_button};
 use crate::http;
 use crate::route::Route;
 use crate::ui::{Ic, Sheet, go, store};
@@ -140,8 +140,8 @@ fn row(conn: Conn, i: RatedItem) -> impl IntoView {
                 <span class="rt">{i.title.clone()}<small>{sub}</small></span>
             </button>
             <div class="tact">
-                {rate_button(conn, i.item.clone(), &i.title, Rating::Like, "ib")}
-                {rate_button(conn, i.item, &i.title, Rating::Dislike, "ib")}
+                {rate_button::<IN_LISTS>(conn, i.item.clone(), &i.title, Rating::Like, "ib")}
+                {rate_button::<IN_LISTS>(conn, i.item, &i.title, Rating::Dislike, "ib")}
             </div>
         </li>
     }
@@ -302,10 +302,8 @@ pub fn RemoveSheet(sel: RwSignal<Option<u32>>) -> impl IntoView {
                 Some((id, Ok(p))) => {
                     let (lidarr, title) = (p.lidarr, p.title.clone());
                     view! {
-                        <p>
-                            <b>{p.title.clone()}</b> " by " {p.artist.clone()} <br/>
-                            {files(p.files)} ", " {fmt_bytes(p.bytes)}
-                        </p>
+                        <p>{format!("{} by {}", p.title, p.artist)}</p>
+                        <p>{format!("{}, {}", files(p.files), fmt_bytes(p.bytes))}</p>
                         <p class="muted">
                             "The files move to Tonearm's trash, where you can restore them. The space is freed when you empty the trash. The album is also marked disliked, so it is not suggested again."
                         </p>
