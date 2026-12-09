@@ -63,6 +63,8 @@ pub enum ServerMsg {
     AutomationReply(AutomationReply),
     /// Sent after `Welcome` and on every change.
     Lidarr(LidarrState),
+    /// Sent after `Welcome` and on every change.
+    Fixes(library::FixCounts),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

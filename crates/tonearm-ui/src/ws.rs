@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use leptos::prelude::*;
-use tonearm_proto::library::LibraryStatus;
+use tonearm_proto::library::{FixCounts, LibraryStatus};
 use tonearm_proto::playlist::PlaylistList;
 use tonearm_proto::{
     AutomationReply, ClientMsg, Command, CoverSearch, CoverStatus, LidarrState, PROTOCOL_VERSION,
@@ -69,6 +69,7 @@ pub struct Conn {
     pub update: RwSignal<Option<UpdateState>>,
     pub library: RwSignal<Option<LibraryStatus>>,
     pub covers: RwSignal<CoverStatus>,
+    pub fixes: RwSignal<FixCounts>,
     pub cover_search: RwSignal<Option<CoverSearch>>,
     pub auto: Autos,
     /// Payloads arrive just before the `Ack` of their command.
@@ -87,6 +88,19 @@ pub struct Conn {
 type AckFn = Box<dyn FnOnce(Result<Option<String>, String>)>;
 
 impl Conn {
+    /// Runs `then` whenever the library or a fixing page's lists changed after now: a fixing
+    /// page reads its lists again.
+    pub fn on_fixes_changed(&self, then: impl Fn() + 'static) {
+        let fixes = self.fixes;
+        Effect::new(move |seen: Option<u32>| {
+            let rev = fixes.with(|f| f.rev);
+            if seen.is_some_and(|s| s != rev) {
+                then();
+            }
+            rev
+        });
+    }
+
     fn new() -> Self {
         Self {
             status: RwSignal::new(Status::Connecting),
@@ -107,6 +121,7 @@ impl Conn {
             update: RwSignal::new(None),
             library: RwSignal::new(None),
             covers: RwSignal::new(CoverStatus::default()),
+            fixes: RwSignal::new(FixCounts::default()),
             cover_search: RwSignal::new(None),
             auto: Autos::new(),
             replies: StoredValue::new_local(HashMap::new()),
@@ -416,6 +431,7 @@ impl Conn {
             Some(ServerMsg::Library(l)) => self.library.set(Some(l)),
             Some(ServerMsg::Playlists(p)) => self.playlists.set(p),
             Some(ServerMsg::CoverStatus(c)) => self.covers.set(c),
+            Some(ServerMsg::Fixes(f)) => self.fixes.set(f),
             Some(ServerMsg::CoverSearch(s)) => self.cover_search.set(Some(s)),
             Some(ServerMsg::Automations(s)) => self.auto.set_state(s),
             Some(ServerMsg::Readings(r)) => self.auto.set_readings(&r),

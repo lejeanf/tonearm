@@ -30,6 +30,7 @@ async fn client(h: &Harness) -> Result<(Ws, Value), Box<dyn std::error::Error>> 
     assert_eq!(next_json(&mut ws).await?["type"], "settings");
     assert_eq!(next_json(&mut ws).await?["type"], "cover_status");
     assert_eq!(next_json(&mut ws).await?["type"], "lidarr");
+    assert_eq!(next_json(&mut ws).await?["type"], "fixes");
     assert_eq!(next_json(&mut ws).await?["type"], "automations");
     assert_eq!(next_json(&mut ws).await?["type"], "readings");
     Ok((ws, radios))

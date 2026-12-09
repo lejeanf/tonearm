@@ -482,26 +482,30 @@ fn Artists() -> impl IntoView {
             });
         }
     };
-    let missing = move || {
-        conn.library
-            .with(|l| l.as_ref().map_or(0, |l| l.covers.missing))
+    let fixes = conn.fixes;
+    let n = |n: u32, one: &str, many: &str| {
+        (n > 0).then(|| format!(" \u{b7} {n} {}", if n == 1 { one } else { many }))
     };
     view! {
         <a class="chip" href=Route::Tidy.href()>
             <Ic n="list"/>
             "Tags & names"
+            {move || n(fixes.get().tags, "album", "albums")}
+            {move || n(fixes.get().names, "file", "files")}
         </a>
         <a class="chip" href=Route::Duplicates.href()>
             <Ic n="copy"/>
             "Duplicates"
+            {move || n(fixes.get().duplicates, "song", "songs")}
         </a>
         {move || {
-            (missing() > 0)
+            let covers = fixes.get().covers;
+            (covers > 0)
                 .then(|| {
                     view! {
                         <a class="chip" href=Route::Covers.href()>
                             <Ic n="image"/>
-                            {missing()} " missing covers"
+                            {covers} {if covers == 1 { " cover to fix" } else { " covers to fix" }}
                         </a>
                     }
                 })

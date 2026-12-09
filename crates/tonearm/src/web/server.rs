@@ -226,6 +226,7 @@ pub(super) struct AppState {
     pub(super) waveforms: Arc<crate::waveform::Waveforms>,
     pub(super) tidy: Arc<crate::tidy::Tidy>,
     pub(super) duplicates: Arc<crate::duplicates::Duplicates>,
+    pub(super) fixes: tokio::sync::watch::Receiver<tonearm_proto::library::FixCounts>,
     pub(super) host: Arc<crate::host::Host>,
 }
 
@@ -332,7 +333,14 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         state_dir: cfg.state_dir.clone(),
         mpd: cfg.mpd.clone(),
     });
+    let fixes = crate::fixes::spawn(crate::fixes::Sources {
+        covers: covers.clone(),
+        tidy: tidy.clone(),
+        duplicates: duplicates.clone(),
+        library: cfg.library.clone(),
+    });
     let state = AppState {
+        fixes,
         host: Arc::new(crate::host::Host::new(
             cfg.state_dir.clone(),
             cfg.music_root.clone(),

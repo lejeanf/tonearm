@@ -75,6 +75,8 @@ pub struct Duplicates {
     hidden: Mutex<Option<Arc<HashSet<String>>>>,
     /// One write at a time.
     writing: tokio::sync::Mutex<()>,
+    /// Rung when the songs to review may have changed.
+    bell: crate::fixes::Bell,
 }
 
 fn now_ms() -> u64 {
@@ -161,6 +163,7 @@ impl Duplicates {
             check: Mutex::new(Check::default()),
             hidden: Mutex::new(None),
             writing: tokio::sync::Mutex::new(()),
+            bell: crate::fixes::Bell::default(),
         });
         me.apply_hidden();
         me
@@ -193,7 +196,28 @@ impl Duplicates {
             });
         }
         self.apply_hidden();
+        self.bell.ring();
         self.compare_audio().await;
+    }
+
+    pub fn changes(&self) -> tokio::sync::watch::Receiver<u32> {
+        self.bell.subscribe()
+    }
+
+    /// How many songs [`Self::groups`] lists, without reading a file.
+    pub fn to_review(&self) -> u32 {
+        let Some(det) = lock(&self.detected).clone() else {
+            return 0;
+        };
+        let flagged = self.store.all(List::Flagged);
+        let dismissed = self.store.dismissed();
+        let n = det
+            .groups
+            .iter()
+            .filter(|g| g.paths.iter().filter(|p| !flagged.contains_key(*p)).count() >= 2)
+            .filter(|g| !dismissed.contains(&id_of(&g.paths)))
+            .count();
+        count(n)
     }
 
     fn apply_hidden(&self) {
@@ -471,6 +495,7 @@ impl Duplicates {
         .await
         .map_err(|_| refuse("the request was interrupted"))??;
         self.apply_hidden();
+        self.bell.ring();
         Ok(done)
     }
 
@@ -479,6 +504,7 @@ impl Duplicates {
         let _w = self.writing.lock().await;
         let n = self.store.remove(List::Flagged, &paths);
         self.apply_hidden();
+        self.bell.ring();
         Ok(DupDone {
             done: count(n),
             failed: Vec::new(),
@@ -492,7 +518,9 @@ impl Duplicates {
         }
         self.writable().map_err(refuse)?;
         let _w = self.writing.lock().await;
-        self.store.dismiss(id).map_err(refuse)
+        self.store.dismiss(id).map_err(refuse)?;
+        self.bell.ring();
+        Ok(())
     }
 
     async fn rescan(&self) -> Option<String> {
@@ -568,6 +596,7 @@ impl Duplicates {
         .await
         .map_err(|_| refuse("the request was interrupted"))??;
         self.apply_hidden();
+        self.bell.ring();
         if done.done > 0
             && let Some(why) = self.rescan().await
         {
