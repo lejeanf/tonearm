@@ -143,13 +143,16 @@ say *Missing*. It only offers the album when it is sure which release it is:
   punctuation aside), and one of its editions holds every track you have, by title.
 
 **Request the full album** then requests it like any other album in Requests. Lidarr chooses
-the edition it downloads, which may differ a little. When the album is in your library, the
-copies of its tracks you had before, in another folder, are set aside (as Duplicates does: to
-the hidden `.tonearm-removed` folder); **Duplicates > Set aside** lists them, with **Put back**.
-A lossless copy (FLAC, say) is kept when Lidarr brought that track in a lossy format (MP3);
-Duplicates then lists both. The request in Requests says how many were set aside and which
-were kept. If Lidarr put the album in the same
-folder as your track, nothing is moved. When Tonearm is not sure (several releases of that
+the edition it downloads, which may differ a little. When the album is in your library, each
+track you had before, in another folder, is compared with the copy Lidarr brought: the better
+one stays (lossless first, FLAC over MP3, say; then sample rate, bit depth and bit rate; the new
+copy on a tie) and the other is set aside (as Duplicates does: to the hidden `.tonearm-removed`
+folder, never deleted); **Duplicates > Set aside** lists it, with **Put back**. When your copy
+was the better one, Lidarr stops monitoring the album, so it does not download the track
+again. The request in Requests says how many copies were set aside and which of yours were
+kept. If Lidarr put the album in the same folder as your track, nothing is moved. The
+**Find the rest of this album…** entry of the album's **⋯** menu opens the same page for any
+album. When Tonearm is not sure (several releases of that
 name, a track title the release does not have), it says why and offers **Search Requests**,
 which searches for the artist and title so you can choose.
 
@@ -324,8 +327,8 @@ Lidarr has imported are listed under **Imported**: the library is rescanned by i
 few moments later they are in your music. **Remove from list** only stops Tonearm following
 a request; it is kept for 30 days under **Recently requested** (in your library, or
 removed, and when). Nothing is replaced or deleted from here, except that an album requested
-with **Find the rest** on an album page sets aside the copies you had before (see
-[Music](#music)); its row then says *Set aside 1 earlier copy*.
+with **Find the rest** on an album page sets aside the lesser copy of each track you had
+before (see [Music](#music)); its row then says *Set aside 1 copy*.
 
 #### When a request is stuck
 
@@ -448,6 +451,36 @@ whose music is read-only the page says so and only previews.
 - **Set aside** lists the moved copies: **Put back** returns one where it was, **Delete for
   good** deletes them all after a confirmation. Nothing else is ever deleted.
 
+### Likes and dislikes
+
+Tap the **heart** to like a track or an album, the **ban** button to dislike it; tap the lit
+button again to clear it. They are on every track of an album page, at the top of the album
+page, and on both sides of the title in the full player. A track follows its album's rating
+unless it has its own. Ratings stay with the music when files are renamed or retagged.
+
+- **Shuffle** (an album, an artist, a playlist, also from an automation) leaves disliked
+  tracks out and tends to play liked ones, then other music by artists and genres you like,
+  earlier. Playing in order plays everything.
+- With **shuffle switched on in the player**, a disliked track is skipped when it comes up.
+  One you tap yourself still plays.
+- **Requests › Discover** stops suggesting what you dislike and puts what is close to your
+  likes first.
+
+**Music > Artists > Liked & disliked** lists what you rated, where you can clear it.
+**Download all ratings** saves a copy: keep one if you reinstall the server.
+
+### Removing an album from disk
+
+On an album page, tap **⋯**, then **Remove album from disk…**. Tonearm shows the number of
+files and their size before anything happens. **Move to trash** takes the album out of the
+library and marks it disliked; if Lidarr monitors it, a box (ticked) stops Lidarr from
+downloading it again. **Undo** in the message that follows, or **Restore** under **Liked &
+disliked > Trash**, puts it all back.
+
+The files stay on disk, in a hidden `.tonearm-trash` folder of your music folder, until you
+tap **Empty trash** and confirm. Only then is the space freed, and it cannot be undone. The
+music folder must be writable by Tonearm.
+
 ## Queue and player
 
 ![The queue](images/queue.png)
@@ -460,7 +493,7 @@ playlist** to keep it in a new or existing playlist, or **Clear** to empty it.
 
 The **full player** has a large cover, the track, the artist and album, a
 seek bar, and shuffle, previous, play/pause, next and repeat. Tap the chevron at the top to
-close it. The two buttons at the top right are **Add to playlist** and **Queue**: hover over
+close it. The heart and ban buttons beside the title [rate](#likes-and-dislikes) the track. The two buttons at the top right are **Add to playlist** and **Queue**: hover over
 one, or hold a finger on it, to see its name. Tap the cover, the album name or **Show
 album**, under the controls, to open the album's page; tap the artist to open theirs. The
 back button brings you back to the player. This works for files without an album tag too:

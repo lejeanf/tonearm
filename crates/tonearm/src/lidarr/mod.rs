@@ -20,6 +20,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::sync::{Notify, watch};
+use tonearm_proto::library::fold;
 use tonearm_proto::lidarr::{
     AlbumHit, ArtistDetail, ArtistHit, LidarrState, Options, Presence, Problem, Profile,
     RequestBody, RequestItem, RootFolder as RootFolderMsg, SearchResults, Stage, TestResult,
@@ -174,6 +175,8 @@ struct Inner {
     state: watch::Sender<LidarrState>,
     kick: Notify,
     discover: discover::Discover,
+    /// Plugged in once the ratings are loaded.
+    ratings: std::sync::OnceLock<Arc<crate::ratings::Ratings>>,
     unstick: Unstick,
     /// Lidarr's artists, read at most every [`ARTISTS_FOR`] for the artist pictures.
     artists: tokio::sync::Mutex<Option<(std::time::Instant, Arc<Vec<Artist>>)>>,
@@ -226,6 +229,7 @@ impl Lidarr {
                 cfg.musicbrainz_mirror,
             ),
             artists: tokio::sync::Mutex::new(None),
+            ratings: std::sync::OnceLock::new(),
             unstick: Unstick::new(cfg.activity, cfg.connect_to, cfg.import),
             fast,
             slow: fast * 6,
@@ -238,6 +242,39 @@ impl Lidarr {
 
     pub fn subscribe(&self) -> watch::Receiver<LidarrState> {
         self.inner.state.subscribe()
+    }
+
+    /// Ratings, for Discover from now on.
+    pub fn use_ratings(&self, ratings: Arc<crate::ratings::Ratings>) {
+        let _ = self.inner.ratings.set(ratings);
+    }
+
+    /// Lidarr's id of this album when it monitors it (and would download it again once the
+    /// files are gone). `None` also when Lidarr is not set up.
+    pub async fn monitored_album(
+        &self,
+        artist: &str,
+        title: &str,
+    ) -> Result<Option<i64>, LidarrError> {
+        let Ok(client) = self.inner.client() else {
+            return Ok(None);
+        };
+        let artists: Vec<Artist> = client.get_max("/artist", discover::BIG_ANSWER).await?;
+        let wanted = fold(artist);
+        let Some(owner) = artists.iter().find(|a| fold(&a.artist_name) == wanted) else {
+            return Ok(None);
+        };
+        let albums: Vec<Album> = client.get(&format!("/album?artistId={}", owner.id)).await?;
+        let wanted = fold(title);
+        Ok(albums
+            .iter()
+            .find(|a| a.monitored && fold(&a.title) == wanted)
+            .map(|a| a.id))
+    }
+
+    pub async fn set_monitored(&self, album: i64, on: bool) -> Result<(), LidarrError> {
+        let client = self.inner.client()?;
+        self.inner.monitor(&client, &[album], on).await
     }
 
     /// Sets the API key; empty clears it. The key never leaves the server.
@@ -798,6 +835,17 @@ fn posters_of(artists: &[Artist], name: &str, mb: &str) -> Vec<(i64, String)> {
 }
 
 impl Inner {
+    /// Has Lidarr monitor the albums, or stop.
+    async fn monitor(&self, client: &Client, albums: &[i64], on: bool) -> Result<(), LidarrError> {
+        client
+            .put(
+                "/album/monitor",
+                &serde_json::json!({ "albumIds": albums, "monitored": on }),
+            )
+            .await
+            .map(|_| ())
+    }
+
     fn key(&self) -> Option<Secret> {
         match &self.secrets {
             Some(s) => lock(s)

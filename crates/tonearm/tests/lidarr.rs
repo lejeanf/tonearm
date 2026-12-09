@@ -1277,6 +1277,11 @@ async fn find_the_rest(case: Rest) -> Result<(String, PathBuf, Rig), Box<dyn std
     let file = music.join(case.earlier);
     std::fs::create_dir_all(file.parent().ok_or("no parent")?)?;
     std::fs::write(&file, b"earlier copy")?;
+    if let Some(arrived) = case.arrived {
+        let new = music.join(arrived);
+        std::fs::create_dir_all(new.parent().ok_or("no parent")?)?;
+        std::fs::write(&new, b"new copy")?;
+    }
     let root = music.clone();
     let r = rig_tuned(None, move |cfg| {
         cfg.music_root = root;
@@ -1363,7 +1368,8 @@ async fn the_rest_of_an_album_arrives_and_the_earlier_copy_is_set_aside() -> Tes
         read_only: false,
     })
     .await?;
-    assert_eq!(note, "Set aside 1 earlier copy (Duplicates, Set aside)");
+    assert_eq!(note, "Set aside 1 copy (Duplicates, Set aside)");
+    assert!(music.join(ARRIVED_FLAC).exists());
     assert!(!music.join(LANTERN).exists());
     assert!(
         music
@@ -1376,17 +1382,34 @@ async fn the_rest_of_an_album_arrives_and_the_earlier_copy_is_set_aside() -> Tes
 }
 
 #[tokio::test]
-async fn a_lossless_earlier_copy_is_kept_when_the_album_came_lossy() -> TestResult {
+async fn a_lossless_earlier_copy_stays_and_the_lossy_download_is_set_aside() -> TestResult {
     let earlier = "Singles/Lantern.flac";
-    let (note, music, _r) = find_the_rest(Rest {
+    let arrived = "Example Artist/First Light (2019)/03 Lantern.mp3";
+    let (note, music, r) = find_the_rest(Rest {
         earlier,
-        arrived: Some("Example Artist/First Light (2019)/03 Lantern.mp3"),
+        arrived: Some(arrived),
         no_files: false,
         read_only: false,
     })
     .await?;
-    assert_eq!(note, "Kept your lossless copy of \u{201c}Lantern\u{201d}");
+    assert_eq!(
+        note,
+        "Set aside 1 copy (Duplicates, Set aside); kept your better copy of \u{201c}Lantern\u{201d}; Lidarr no longer monitors this album"
+    );
     assert!(music.join(earlier).exists());
+    assert!(!music.join(arrived).exists());
+    assert!(
+        music
+            .join(tonearm::duplicates::ASIDE_DIR)
+            .join(arrived)
+            .exists()
+    );
+    let unmonitored = r.calls("PUT", "/api/v1/album/monitor");
+    let last = unmonitored
+        .last()
+        .ok_or("the album was never unmonitored")?;
+    assert_eq!(last["albumIds"], json!([21]));
+    assert_eq!(last["monitored"], false);
     let _ = std::fs::remove_dir_all(&music);
     Ok(())
 }

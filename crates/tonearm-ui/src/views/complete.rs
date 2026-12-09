@@ -190,7 +190,7 @@ fn Found(
             {track_rows(&tracks)}
         </ul>
         <p class="muted cmp-note">
-            "Lidarr chooses the edition it downloads, which may differ a little. When the album is in your library, the copies you had before are set aside (Duplicates, Set aside), where you can put them back. A lossless copy is kept if the download is lossy."
+            "Lidarr chooses the edition it downloads, which may differ a little. When the album is in your library, Tonearm keeps the better of each pair of copies (lossless first, then the higher quality) and sets the other aside (Duplicates, Set aside), where you can put it back."
         </p>
         <div class="btns cmp-btns">
             {move || match presence.get() {

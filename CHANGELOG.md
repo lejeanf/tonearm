@@ -9,13 +9,22 @@ means nothing has been released yet.
 ## [Unreleased]
 
 ### Added
+- **Likes and dislikes** for tracks and albums: a heart and a ban button on track rows, album
+  pages and the full player, and a **Liked & disliked** page under Music > Artists, with a
+  download of all ratings. Shuffle leaves disliked tracks out and favours liked ones and
+  their artists and genres, random mode skips disliked tracks, and Requests > Discover
+  follows your ratings.
+- **Remove album from disk** (album page, ⋯): shows the files and size, moves the album to a
+  trash inside the music folder and can tell Lidarr to stop monitoring it. Restore it any
+  time; the space is freed only when you empty the trash.
 - **Find the rest of an album**: an album with gaps in its track numbers, or one track whose
   tags say there is more, says so with **Find the rest** (Lidarr set up). Tonearm looks the release up once, on
   MusicBrainz and in Lidarr, and lists its tracks next to the ones you have, with **Request
   the full album**. It offers it only when the release is identified for sure; otherwise it
-  offers a search in Requests. When the album arrives, the copies you had before are set aside
-  (Duplicates, Set aside), where you can put them back; a lossless copy is kept when the
-  download is lossy.
+  offers a search in Requests. When the album arrives, Tonearm keeps the better copy of each
+  track you already had (lossless first, then sample rate, bit depth and bit rate) and sets the
+  other aside (Duplicates, Set aside), where you can put it back; nothing is deleted. The album's
+  ⋯ menu has **Find the rest of this album…** too.
 
 ## [0.1.8] - 2026-12-09
 
