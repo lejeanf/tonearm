@@ -86,7 +86,7 @@ data; `shows_sample` in `crates/tonearm-ui/src/app.rs` is the list. Planned work
 | `net/` | `fetch` is the guarded client for third-party fetches; `http` the small status-aware client of the updater and Lidarr. |
 | `update/` | `github`, `verify`, `service` (unprivileged), `apply` (root helper). |
 | `host/` | [Host helper](#host-helper): the server's side (`mod`), `apply` (root), `probe` (a look at a folder), `files` (the text of `mpd.conf` and the drop-ins), `setup` (the installer's commands). |
-| `web/` | `server` (router, host and origin checks, headers, timeouts), `ws` (the socket), `admin` (pairing token), `body` and `cidr` helpers, and one `*_api` file per HTTP area (`library`, `playlist`, `radio`, `covers`, `lidarr`, `tidy`, `duplicates`, `waveform`, `host`) plus `automation_ws`. |
+| `web/` | `server` (router, host and origin checks, headers, timeouts), `ws` (the socket), `admin` (pairing token), `guard` (the same-origin check, the pairing gate of changing routes with their JSON body, `no-store`: every `*_api` file uses these and writes none of its own), `body` and `cidr` helpers, and one `*_api` file per HTTP area (`library`, `playlist`, `radio`, `covers`, `lidarr`, `tidy`, `duplicates`, `waveform`, `host`) plus `automation_ws`. |
 
 ### Interface (`crates/tonearm-ui/src/`)
 
@@ -1457,7 +1457,7 @@ mixing, so both sides of a fade keep their own level.
 |---|---|---|
 | A player command | `Command` in `tonearm-proto/src/lib.rs`, `plan` in `engine/mod.rs` | `web/ws.rs` (routing, admin gating), `live.rs` (optimistic effect), `mpd/fake.rs`, `tests/player.rs` |
 | A message pushed to clients | `ServerMsg` in `tonearm-proto` | `web/ws.rs` (initial send and change arm), `ws.rs` in the UI |
-| An HTTP route | `router` in `web/server.rs` or the feature's `web/*_api.rs` | body limit, admin and origin checks |
+| An HTTP route | `router` in `web/server.rs` or the feature's `web/*_api.rs` | body limit, admin and origin checks (`web/guard.rs`: one `Gate` per area) |
 | A setting | key and check in `tonearm-proto`, `settings.rs` | the page in `views/` |
 | A config key | `config.rs` | `config.example.toml`, [DEPLOYMENT.md](DEPLOYMENT.md) |
 | A page or route | `route.rs`, `app.rs`, `views/` | `shows_sample` in `app.rs` |
