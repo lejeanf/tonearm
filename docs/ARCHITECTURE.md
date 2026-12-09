@@ -427,7 +427,15 @@ a revision the page refetches on) and `cover_search` (candidates as they arrive)
   `<state>/covers.json`; Wanted albums are searched again weekly (50 a run, the longest
   waiting first; an album that got a cover some other way, or left the library, leaves the
   list) and what is found becomes a suggestion, never a write.
-- **Bulk job and review.** The bulk job (only when the user taps Find covers) and the weekly
+- **Bulk job and review.** The bulk job runs only when the user asks: **Search all**
+  (`{"action":"start","states":[...]}`, the states of the filter shown), **Search selected**
+  (`"albums":[ids]`, in the table's order) or **Find covers** (missing and wanted, `low_res`
+  adds low-res). One job at a time (`409 Busy` otherwise); `cover_status.bulk` carries
+  `done`/`total`, `found`, `current_id` (the row says "Searching…") and `nothing` (the albums
+  of this job no source knows, until the next job). The queue and those counts are saved to
+  `<state>/cover-search-job.json` after every album; at start a queue that is not empty is
+  resumed once the library is read, so a restart costs at most the album being searched.
+  Stop empties the queue. The bulk job and the weekly
   re-check suggest, for each album, the best suitable candidate (larger than the album's
   current picture and at least 500 px) and up to three others that *look different*: each
   picture gets a difference hash (dHash, 64 bits of a 9 x 8 greyscale copy) and two pictures
@@ -1252,7 +1260,7 @@ State directory (`/var/lib/tonearm/`, mode 0700 under systemd):
 | `radios.json`, `radio-logos/` | Favourites and cached logos. |
 | `activity.json` | The Activity log. |
 | `library.json.gz`, `thumbs/`, `waveform/` | Index snapshot, thumbnail and waveform caches; all rebuildable. Artist photos and `artist-photos.json` are in `thumbs/` too. |
-| `covers.json`, `cover-suggestions.json`, `cover-candidates/`, `cover-backups/` | Cover marks, suggestions waiting for review, their pictures, replaced covers. |
+| `covers.json`, `cover-suggestions.json`, `cover-search-job.json`, `cover-candidates/`, `cover-backups/` | Cover marks, suggestions waiting for review, the running bulk search, their pictures, replaced covers. |
 | `lidarr-requests.json` | Followed requests. |
 | `musicbrainz-cache.json`, `musicbrainz-related.json`, `listenbrainz-similar.json`, `lidarr-covers/` | Rebuildable caches of Requests and Discover. |
 | `tidy-journal/`, `tidy-lookups.json` | Tags & names: the undo log and cached lookups. |
