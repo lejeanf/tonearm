@@ -14,6 +14,14 @@ means nothing has been released yet.
 - **Tags & names** spots titles such as `01 - Artist - Title` and offers to take them apart.
 - Every tag write is now in **Settings > Activity log** ("Wrote tags in N files"), the bulk fix and
   the artist spelling included.
+- **Likes and dislikes** for tracks and albums: a heart and a ban button on track rows, album
+  pages and the full player, and a **Liked & disliked** page under Music > Artists, with a
+  download of all ratings. Shuffle leaves disliked tracks out and favours liked ones and
+  their artists and genres, random mode skips disliked tracks, and Requests > Discover
+  follows your ratings.
+- **Remove album from disk** (album page, ⋯): shows the files and size, moves the album to a
+  trash inside the music folder and can tell Lidarr to stop monitoring it. Restore it any
+  time; the space is freed only when you empty the trash.
 
 ### Fixed
 - **Tags & names** counts say "1 file" and "1 track", not "1 files" or "1 tracks".

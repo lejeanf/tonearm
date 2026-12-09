@@ -311,7 +311,7 @@ test.describe("chunks", () => {
       await page.evaluate((h) => (location.hash = "#/" + h), hash);
       await expect.poll(() => chunks(page), { message: hash }).toContain(chunk);
     }
-    for (const hash of ["radios", "settings", "music/covers", "music/tags", "music/duplicates", "music/requests"]) {
+    for (const hash of ["radios", "settings", "music/covers", "music/tags", "music/duplicates", "music/rated", "music/requests"]) {
       await page.evaluate((h) => (location.hash = "#/" + h), hash);
       await expect(page.locator("#main")).not.toContainText("Loading…");
       await expect(page.locator("#main")).not.toContainText("could not be loaded");

@@ -36,6 +36,9 @@ pub enum Screen {
     /// The tag editor of an album page: the album and its files.
     TagEditor(u32, RwSignal<Option<Vec<String>>>),
     Duplicates,
+    Rated,
+    /// The "Remove album from disk" sheet of an album page.
+    RemoveAlbum(RwSignal<Option<u32>>),
     Requests,
     RequestArtist(&'static str),
     RequestLabel(&'static str),
@@ -89,7 +92,7 @@ impl Screen {
             Screen::Player(_) | Screen::Queue => Chunk::Player,
             Screen::Covers | Screen::CoverFinder(_) => Chunk::Covers,
             Screen::Tidy | Screen::TagEditor(..) => Chunk::Tidy,
-            Screen::Duplicates => Chunk::Duplicates,
+            Screen::Duplicates | Screen::Rated | Screen::RemoveAlbum(_) => Chunk::Duplicates,
             Screen::Requests | Screen::RequestArtist(_) | Screen::RequestLabel(_) => {
                 Chunk::Requests
             }
@@ -115,7 +118,7 @@ fn chunk_of(route: Route) -> Chunk {
         Route::Settings => Chunk::Settings,
         Route::Covers => Chunk::Covers,
         Route::Tidy => Chunk::Tidy,
-        Route::Duplicates => Chunk::Duplicates,
+        Route::Duplicates | Route::Rated => Chunk::Duplicates,
         Route::RequestArtist(_) | Route::RequestLabel(_) => Chunk::Requests,
         Route::Section(Section::Devices | Section::Automations)
         | Route::Device(_)
@@ -210,8 +213,13 @@ fn load_duplicates() -> Loaded {
     Ok(duplicates)
 }
 
-fn duplicates(_: Screen) -> AnyView {
-    view! { <crate::views::duplicates::Duplicates/> }.into_any()
+fn duplicates(screen: Screen) -> AnyView {
+    use crate::views::rated::{Rated, RemoveSheet};
+    match screen {
+        Screen::Rated => view! { <Rated/> }.into_any(),
+        Screen::RemoveAlbum(sel) => view! { <RemoveSheet sel=sel/> }.into_any(),
+        _ => view! { <crate::views::duplicates::Duplicates/> }.into_any(),
+    }
 }
 
 #[wasm_split(requests, fallible)]
