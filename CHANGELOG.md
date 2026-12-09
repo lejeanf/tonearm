@@ -19,6 +19,13 @@ means nothing has been released yet.
 - Optional **slskd** connection (Settings > Requests) to show what Soulseek is doing about a
   request.
 - Searches, grabs, blocklists and links are recorded in the server's activity log.
+- **Rename all shows its progress**: how many files of how many, the current album, and what
+  was moved, skipped and failed, with **Stop**. It keeps running if you close the app. At the
+  end it lists each failure with its reason, and **Changes** has one **Undo** for the whole
+  rename.
+- **Settings > Activity log** shows what your server really did, renames included, instead of
+  sample entries.
+- **File names**: each left-alone folder has **Fix tags**, which opens that album.
 
 ### Changed
 - **Each tab loads its own code.** Radios, Music and Settings are fetched separately: the app
@@ -26,6 +33,12 @@ means nothing has been released yet.
   Duplicates and Tags & names are then fetched in the background, so they open without a wait.
 - The room card's level meters use less battery: they redraw 30 times a second at most, and
   stop, with their updates from the server, while scrolled out of view.
+- **File names** shows each old name right above the new one, aligned letter for letter, with
+  what changes highlighted.
+- A Lidarr naming mismatch is shown at the top of **File names**, with **Apply to Lidarr**.
+- **Rename all** no longer refuses everything when one album of a Lidarr artist cannot be
+  renamed: it leaves that artist folder alone, renames the rest and lists what to fix. A folder
+  that only loses a stray compilation is no longer held at all.
 - **Tags & names** has compact tables on separate **Albums** and **Artists** tabs. Certain
   matches sit on top under **Ready to fix**, each row saying what it adds or replaces, and the
   bulk fix writes exactly those. The rest has one action per row and a problem filter, and the

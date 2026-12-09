@@ -521,6 +521,7 @@ fn shows_sample(r: Route) -> bool {
                 | Section::Requests
                 | Section::Updates
                 | Section::About
+                | Section::Activity
                 | Section::Devices
                 | Section::Automations
         ),

@@ -166,4 +166,74 @@ test("an album is renamed after a confirmation, and the change is undone", async
   await expect.poll(() => target.musicFile(FILE)).toBe(true);
   await expect(change).toContainText("undone");
   await axe(page);
+
+  await page.goto(`${target.url}/#/settings/activity`);
+  const today = page.getByRole("list", { name: "Today" });
+  // Only one of the demo album's five tracks is on disk.
+  await expect(today).toContainText("Renaming 5 files: Sample Quartet");
+  await expect(today).toContainText("Renamed 1 of 5 files: Sample Quartet");
+  await expect(today).toContainText("02 Signal.flac: the file is not there");
+  await expect(today).toContainText("Rename undone: Sample Quartet");
+  await axe(page);
+});
+
+test("Rename all shows its progress, can be stopped, and is one change", async ({ page }) => {
+  const idle = { running: false, what: "", failed: [] as string[] };
+  const work = { writable: true, why: "", status: { ...idle } as Record<string, unknown>, batches: [] as object[] };
+  const names = { renames: 12305, ok: 0, blocked: 0, others: 978, folders: 1320, albums: [], blocked_items: [] };
+  const sent: unknown[] = [];
+  await page.route("**/api/tidy**", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (route.request().method() === "POST") {
+      sent.push([path, route.request().postDataJSON()]);
+      if (path === "/api/tidy/rename") {
+        work.status = { running: true, what: "Renaming", done: 3410, total: 12305, current: "Sample Quartet / Night Trains", moved: 3400, skipped: 8, errors: 2, stoppable: true };
+      }
+      if (path === "/api/tidy/stop") {
+        work.status = {
+          ...idle,
+          summary: "Rename stopped: 3,420 of 12,305 files moved (1,320 albums) · 2 failed",
+          failed: ["Sample Quartet/Night Trains/02.flac: permission denied"],
+        };
+        work.batches = [
+          { id: 12, label: "Rename: 40 albums", files: 400, undone: false, unfinished: false, run: 10, albums: 40 },
+          { id: 11, label: "Rename: 38 albums", files: 400, undone: false, unfinished: false, run: 10, albums: 38 },
+        ];
+      }
+      return route.fulfill({ status: 204 });
+    }
+    if (path === "/api/tidy/work") return route.fulfill({ json: work });
+    if (path === "/api/tidy/names") return route.fulfill({ json: names });
+    return route.continue();
+  });
+  await open(page);
+  await page.getByRole("button", { name: "File names" }).click();
+  await page.getByRole("button", { name: "Rename all" }).click();
+  const confirm = page.getByRole("dialog", { name: "Please confirm" });
+  await confirm.getByRole("button", { name: "Rename" }).click();
+
+  const job = page.getByRole("region", { name: "Progress" });
+  await expect(job).toContainText("Renaming 3,410 of 12,305");
+  await expect(job).toContainText("Sample Quartet / Night Trains");
+  await expect(job).toContainText("3,400 moved · 8 skipped · 2 failed");
+  await expect(job.getByRole("progressbar")).toHaveAttribute("value", "3410");
+  await expect(page.getByRole("button", { name: "Rename all" })).toBeDisabled();
+  await axe(page);
+
+  await page.reload();
+  await expect(job).toContainText("Renaming 3,410 of 12,305");
+  await job.getByRole("button", { name: "Stop" }).click();
+  await expect(page.getByText("Rename stopped: 3,420 of 12,305 files moved")).toBeVisible();
+  await expect(page.getByRole("list", { name: "Problems" })).toContainText("permission denied");
+  expect(sent.map((s) => (s as unknown[])[0])).toEqual(["/api/tidy/rename", "/api/tidy/stop"]);
+
+  await page.getByRole("button", { name: "Changes" }).click();
+  const run = page.getByRole("list", { name: "Changes" }).getByRole("listitem").filter({ hasText: "Rename of 78 albums" });
+  await expect(run).toContainText("800 files");
+  await run.getByRole("button", { name: "Details: Rename of 78 albums" }).click();
+  await expect(run.getByRole("list", { name: "Albums" }).getByRole("listitem")).toHaveCount(2);
+  await axe(page);
+  await run.getByRole("button", { name: "Undo" }).first().click();
+  await confirm.getByRole("button", { name: "Undo" }).click();
+  await expect.poll(() => (sent[2] as unknown[] | undefined)?.[0]).toBe("/api/tidy/run/10/undo");
 });
