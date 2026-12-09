@@ -202,6 +202,10 @@ a.chip{margin:4px 0 12px}
 .ctbl.logs time{flex:none;width:2.75rem;color:var(--dim);font-size:.75rem;font-variant-numeric:tabular-nums}
 .ctbl.logs .src{flex:none;width:7rem}
 .ctbl.logs .c-main{overflow-wrap:anywhere;cursor:auto}
+.ctbl.logs .c-main>*{display:block;white-space:normal}
+.ctbl.logs .c-main small{color:var(--dim);font-size:.75rem}
+.ctbl.logs .warn-text{color:var(--warn)}
+.ctbl.logs .err-text{color:var(--err)}
 .ctbl-head.day{min-height:28px;margin:8px 0 0;font-weight:600}
 @media (max-width:599px){.ctbl.logs .ctr{flex-wrap:wrap;row-gap:0}.ctbl.logs .src{width:auto}.ctbl.logs .c-main{flex-basis:100%}}
 
@@ -660,7 +664,19 @@ a.row.now .rt::before,.tile.now .tt::before{content:"\25B6\FE0E\00A0";font-size:
 .sumbar>.grow{flex:1;min-width:0;margin:0;font-size:.875rem}
 .sumbar>.grow small{display:block;color:var(--dim);font-size:.75rem}
 .sumbar>.btn{min-height:34px;padding:0 14px;font-size:.875rem}
-.was{color:var(--dim)}
+.name{display:block;font-family:ui-monospace,SFMono-Regular,Consolas,"DejaVu Sans Mono",monospace;font-size:.75rem;font-weight:400;line-height:1.35;overflow-wrap:anywhere}
+.name .line{display:block;padding-left:2ch;text-indent:-2ch;white-space:pre-wrap}
+.name .line::before{content:"  ";color:var(--dim)}
+.name.changes .line+.line::before{content:"\2192\a0"}
+.name.changes b{color:var(--accent);font-weight:400}
+.name:not(.changes){color:var(--dim)}
+.lidarr .sumbar{padding:6px 12px;border-radius:var(--r2);background:var(--warn-bg);color:var(--warn)}
+.lidarr .sumbar .link{display:block;min-height:24px;padding:0;border:0;background:none;color:inherit;font:inherit;font-size:.75rem;text-decoration:underline;cursor:pointer}
+.lidarr .muted{margin:4px 0 8px;font-size:.75rem}
+.files.why.left tr{grid-template-columns:minmax(0,2fr) 48px minmax(0,2fr) 76px}
+.files .link,.job-errs .link{min-height:34px;padding:0;border:0;background:none;color:var(--accent);font:inherit;cursor:pointer}
+.job-errs li.held{display:flex;align-items:center;justify-content:space-between;gap:12px;color:var(--warn)}
+.job-errs li.held .link{flex:none}
 .ctbl.paths>li.who{padding:12px 0 4px;font-size:.8125rem;font-weight:600}
 .ctbl.paths .ctr{min-height:40px;padding:2px 0}
 .ctbl.paths .c-main{font-size:.875rem;line-height:1.2}
@@ -696,6 +712,17 @@ a.row.now .rt::before,.tile.now .tt::before{content:"\25B6\FE0E\00A0";font-size:
 .ctbl.hist .c-meta{display:block;flex:0 0 88px;text-align:left}
 .ctbl.hist .c-act{width:96px;justify-content:flex-end}
 .ctbl.hist .c-main>*{white-space:normal;overflow-wrap:anywhere}
+.ctbl.hist .c-more{padding:0 0 6px 16px;list-style:none}
+.ctbl.hist .c-more>.ctr{border-top:.5px solid var(--line);font-size:.875rem}
+.job{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:4px 12px;margin:8px 0;padding:10px 12px;border-radius:var(--r2);background:var(--surface)}
+.job p{margin:0}
+.job .btn{grid-column:2;grid-row:1;min-height:34px;width:auto;padding:0 14px;font-size:.875rem}
+.job progress{grid-column:1/-1;width:100%;height:6px;accent-color:var(--accent)}
+.job-head{font-variant-numeric:tabular-nums}
+.job-sub{grid-column:1/-1;min-height:1.2em;color:var(--dim);font-size:.75rem;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.job-end{margin:8px 0;font-size:.875rem}
+.job-errs{max-height:30vh;overflow:auto;margin:0 0 8px;padding:0;list-style:none;font-size:.8125rem}
+.job-errs li{margin:0;padding:6px 0;border-top:.5px solid var(--line)}
 @media (max-width:699px){.ctbl.hist .c-meta{flex-basis:56px}.ctbl.hist .c-act{width:68px}}
 .c-note{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0 12px;margin:0 0 6px;color:var(--dim);font-size:.8125rem;overflow-wrap:anywhere}
 .c-note .link{min-height:34px;padding:0;border:0;background:none;color:var(--accent);font:inherit;cursor:pointer}
