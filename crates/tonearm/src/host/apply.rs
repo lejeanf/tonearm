@@ -9,6 +9,7 @@ use tonearm_proto::host::{
 };
 
 use super::{Action, REQUEST_FILE, Request, STATUS_FILE, Status, files};
+use crate::fsutil::{take_request, write_atomic};
 
 const MAX_REQUEST: usize = 8 * 1024;
 
@@ -81,15 +82,7 @@ impl<S: System> Helper<S> {
     /// Runs the pending request, if any, and always leaves a fresh status file. `Ok(true)`:
     /// the music folder changed and the library is to be rescanned.
     pub fn run(&self) -> Result<bool, String> {
-        let request_path = self.state_dir.join(REQUEST_FILE);
-        let raw = match crate::update::read_limited(&request_path, MAX_REQUEST) {
-            Ok(r) => Some(r),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(_) => Some(Vec::new()),
-        };
-        // Gone before anything else: whatever happens, the path unit does not fire again.
-        let _ = std::fs::remove_file(&request_path);
-        let Some(raw) = raw else {
+        let Some(raw) = take_request(&self.state_dir.join(REQUEST_FILE), MAX_REQUEST) else {
             let last = super::read_status(&self.state_dir).and_then(|s| s.job);
             self.write_status(last)?;
             return Ok(false);
@@ -143,7 +136,7 @@ impl<S: System> Helper<S> {
             devices: self.system.devices(),
         };
         let json = serde_json::to_vec(&status).map_err(|e| e.to_string())?;
-        crate::update::write_atomic(&self.state_dir.join(STATUS_FILE), &json, 0o644)
+        write_atomic(&self.state_dir.join(STATUS_FILE), &json, 0o644)
             .map_err(|e| format!("cannot write the status: {e}"))
     }
 

@@ -15,8 +15,9 @@ use super::github::{self, Client, Listed};
 use super::verify::{ReleaseFiles, TrustedKey, verify_release};
 use super::{
     HelperStatus, MAX_BINARY_BYTES, MAX_SUMS_BYTES, REQUEST_FILE, Request, STAGED_DIR, now_s,
-    staged_names, write_atomic,
+    staged_names,
 };
+use crate::fsutil::write_atomic;
 use crate::settings::Settings;
 
 /// The cached release list (in the state directory).
