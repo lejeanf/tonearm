@@ -272,6 +272,32 @@ pub fn titles_library() -> Vec<FakeSong> {
         .collect()
 }
 
+/// Tags that are UTF-16 read in the wrong byte order: one album that reads back, one that does not.
+pub fn garbled_library() -> Vec<FakeSong> {
+    let scrambled = |s: &str| -> String {
+        s.encode_utf16()
+            .filter_map(|u| char::from_u32(u32::from(u.swap_bytes())))
+            .collect()
+    };
+    let (artist, album) = (scrambled("Piet Stevens"), scrambled("Warm Rooms"));
+    let lost =
+        "\u{7dcb}\u{6978}\u{7400}\u{2000}\u{5300}\u{7400}\u{6500}\u{7600}\u{6500}\u{6e00}\u{7300}";
+    let mut out = Vec::new();
+    for (dir, artist, album) in [
+        ("Piet Stevens/Warm Rooms", artist.as_str(), album.as_str()),
+        ("Unknown/Half Gone", lost, "Half Gone"),
+    ] {
+        for (i, title) in ["First", "Second"].iter().enumerate() {
+            let n = i + 1;
+            out.push(
+                FakeSong::new(&format!("{dir}/{n:02}.flac"), title, artist, album, 200)
+                    .album_artist(artist),
+            );
+        }
+    }
+    out
+}
+
 /// Made-up library for scale tests; few albums have a picture, so the cover pass stays cheap.
 pub fn generated_library(albums: usize, tracks: usize) -> Vec<FakeSong> {
     const A: [&str; 16] = [

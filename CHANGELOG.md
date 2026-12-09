@@ -24,6 +24,8 @@ means nothing has been released yet.
   time; the space is freed only when you empty the trash.
 
 ### Fixed
+- **Tags & names** finds tags whose text came out as unrelated symbols (UTF-16 stored in the wrong
+  byte order) and, when the letters can be read back, offers to write them again.
 - **Tags & names** counts say "1 file" and "1 track", not "1 files" or "1 tracks".
 - **Back from an album opened through Now Playing** leads to the album's artist, then to the
   artists, instead of reopening the player.

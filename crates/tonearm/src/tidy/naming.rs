@@ -81,6 +81,7 @@ fn blocked(g: &Group) -> Option<&'static str> {
         (Issue::Track, "tracks without a number"),
         (Issue::Disc, "tracks without a disc number"),
         (Issue::Placeholder, "placeholder names"),
+        (Issue::Garbled, "garbled tag text"),
         (Issue::MixedAlbumArtist, "mixed album artist"),
         (Issue::Spelling, "artist spelled several ways"),
     ] {
