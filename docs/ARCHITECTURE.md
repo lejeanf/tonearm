@@ -1392,6 +1392,13 @@ when a feature makes a new outbound request.
 
 ## Configuration and state
 
+- **Writing state:** `fsutil::write_atomic(path, data, mode)` replaces a file of the state and
+  cache directories: a new temporary file next to it (`.<name>.tmp-<pid>`, created exclusively,
+  so never through an existing file or link), `fsync`, then a rename. A leftover temporary file
+  is removed first. It expects one writer per path; the caller holds the lock. The library
+  caches, which several tasks may write at once, still use `library::write_atomic` (a
+  temporary file per call). `fsutil::read_limited` reads a bounded regular file without
+  following a link, and `fsutil::take_request` is how both root helpers pick up their request.
 - **Config:** `/etc/tonearm/config.toml` (`--config` or `TONEARM_CONFIG` for another path),
   written once from `config.example.toml` and never overwritten; `TONEARM_*` environment
   variables override it. Sections: `[web]`, `[storage]`, `[log]`, `[room]`, `[mpd]`,
