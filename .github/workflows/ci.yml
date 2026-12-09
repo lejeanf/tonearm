@@ -262,6 +262,11 @@ jobs:
           TONEARM_BIN: ${{ github.workspace }}/bin/tonearm
           TONEARM_FAKE_MPD: ${{ github.workspace }}/bin/fake_mpd
         run: npm --prefix e2e run fix-counts
+      - name: Ratings (like, dislike, remove an album and undo)
+        env:
+          TONEARM_BIN: ${{ github.workspace }}/bin/tonearm
+          TONEARM_FAKE_MPD: ${{ github.workspace }}/bin/fake_mpd
+        run: npm --prefix e2e run ratings
       - name: Music folder (Test button; no root helper)
         env:
           TONEARM_BIN: ${{ github.workspace }}/bin/tonearm

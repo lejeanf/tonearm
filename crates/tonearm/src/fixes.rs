@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 use tonearm_proto::library::FixCounts;
 
 use crate::covers::Covers;
@@ -41,9 +41,28 @@ pub struct Sources {
     pub library: Option<library::Handle>,
 }
 
+/// The counts, for the socket sessions.
+#[derive(Clone)]
+pub struct Fixes {
+    /// Shared, so that a copy of this handle is not one more listener.
+    rx: Arc<watch::Receiver<FixCounts>>,
+    listening: Arc<Notify>,
+}
+
+impl Fixes {
+    /// The counts as they are and as they change. Counting waits for the first listener.
+    pub fn subscribe(&self) -> watch::Receiver<FixCounts> {
+        let rx = watch::Receiver::clone(&self.rx);
+        self.listening.notify_one();
+        rx
+    }
+}
+
 /// `rev` moves on only when `changed`: the first count after a start is no change.
 async fn recount(src: &Sources, was: FixCounts, changed: bool) -> FixCounts {
+    let started = std::time::Instant::now();
     let (tags, names) = src.tidy.to_fix().await.unwrap_or((was.tags, was.names));
+    tracing::debug!(ms = started.elapsed().as_millis(), "fix counts: tags and names counted");
     FixCounts {
         covers: src.covers.subscribe_status().borrow().counts.to_fix(),
         tags,
@@ -53,10 +72,16 @@ async fn recount(src: &Sources, was: FixCounts, changed: bool) -> FixCounts {
     }
 }
 
-/// Counts now, then again whenever the library is rebuilt or a fixing module rings. A cover
-/// count alone changes without a new `rev`.
-pub fn spawn(src: Sources) -> watch::Receiver<FixCounts> {
+/// Counts when the first socket listens, then again whenever the library is rebuilt or a
+/// fixing module rings; with no socket open the count waits for the next one. A cover count
+/// alone changes without a new `rev`.
+pub fn spawn(src: Sources) -> Fixes {
     let (tx, rx) = watch::channel(FixCounts::default());
+    let listening = Arc::new(Notify::new());
+    let fixes = Fixes {
+        rx: Arc::new(rx),
+        listening: listening.clone(),
+    };
     tokio::spawn(async move {
         let mut covers = src.covers.subscribe_status();
         let mut tidy = src.tidy.changes();
@@ -65,12 +90,15 @@ pub fn spawn(src: Sources) -> watch::Receiver<FixCounts> {
         let mut built = lib.as_mut().map(|l| l.borrow_and_update().built_ms);
         let mut changed = false;
         loop {
+            while tx.receiver_count() <= 1 {
+                if tx.is_closed() {
+                    return;
+                }
+                listening.notified().await;
+            }
             let was = *tx.borrow();
             let now = recount(&src, was, changed).await;
             changed = true;
-            if tx.is_closed() {
-                return;
-            }
             tx.send_if_modified(|c| std::mem::replace(c, now) != now);
             loop {
                 let rebuilt = async {
@@ -116,5 +144,5 @@ pub fn spawn(src: Sources) -> watch::Receiver<FixCounts> {
             duplicates.borrow_and_update();
         }
     });
-    rx
+    fixes
 }

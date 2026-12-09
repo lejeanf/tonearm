@@ -11,8 +11,9 @@ use tonearm_proto::{Health, HealthStatus};
 use super::verify::{ReleaseFiles, TrustedKey, verify_release};
 use super::{
     HelperStatus, MAX_BINARY_BYTES, MAX_SUMS_BYTES, REQUEST_FILE, Request, STAGED_DIR, STATUS_FILE,
-    now_s, read_limited, staged_names, write_atomic,
+    now_s, staged_names,
 };
+use crate::fsutil::{read_limited, take_request, write_atomic};
 use crate::net::http as net;
 
 /// The helper's own directory: the kept binary and its version (root only).
@@ -66,15 +67,7 @@ impl Helper {
     /// Runs the pending request, if any, and always leaves a fresh status file. The exit
     /// status of `tonearm update-apply` is the `Err` (logged to the journal).
     pub async fn run(&self) -> Result<(), String> {
-        let request_path = self.state_dir.join(REQUEST_FILE);
-        let raw = match read_limited(&request_path, 256) {
-            Ok(r) => Some(r),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(_) => Some(Vec::new()),
-        };
-        // Gone before anything else: whatever happens, the path unit does not fire again.
-        let _ = std::fs::remove_file(&request_path);
-        let Some(raw) = raw else {
+        let Some(raw) = take_request(&self.state_dir.join(REQUEST_FILE), 256) else {
             self.write_status(None)?;
             return Ok(());
         };
