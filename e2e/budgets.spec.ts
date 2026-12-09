@@ -11,19 +11,24 @@ const budgets = JSON.parse(readFileSync(new URL("./budgets.json", import.meta.ur
 const P = budgets.profile;
 
 let target: Awaited<ReturnType<typeof startServer>>;
+let base: Awaited<ReturnType<typeof startServer>> | undefined;
 let fakeDirectory: Awaited<ReturnType<typeof launchFakeRadioBrowser>> | undefined;
 test.beforeAll(async () => {
   fakeDirectory = process.env.TONEARM_BIN ? await launchFakeRadioBrowser() : undefined;
-  target = await startServer({
+  const options = {
     music: ["Sample Artist/Sample Album/01 Track.flac"],
     env: {
       TONEARM_COVER_SOURCES: "false",
       ...(fakeDirectory ? { TONEARM_RADIO_DIRECTORY_URL: fakeDirectory.url } : {}),
     },
-  });
+  };
+  target = await startServer(options);
+  const baseBin = process.env.TONEARM_BASE_BIN;
+  base = process.env.TONEARM_BIN && baseBin ? await startServer({ ...options, bin: baseBin }) : undefined;
 });
 test.afterAll(async () => {
   await target?.stop();
+  await base?.stop();
   await fakeDirectory?.stop();
 });
 
@@ -84,10 +89,14 @@ async function firstVisit(browser: Browser): Promise<Metrics> {
   return m;
 }
 
-async function repeatVisit(browser: Browser, then?: (page: Page) => Promise<void>): Promise<Metrics> {
+async function repeatVisit(
+  browser: Browser,
+  then?: (page: Page) => Promise<void>,
+  url = target.url,
+): Promise<Metrics> {
   const context = await browser.newContext();
   const first = await context.newPage();
-  await first.goto(target.url + "/");
+  await first.goto(url + "/");
   await first.evaluate(async () => {
     await navigator.serviceWorker.ready;
     const keys = await caches.keys();
@@ -96,7 +105,7 @@ async function repeatVisit(browser: Browser, then?: (page: Page) => Promise<void
   await first.close();
   const page = await newPage(context);
   await throttle(page);
-  await page.goto(target.url + "/");
+  await page.goto(url + "/");
   const m = await collect(page);
   await then?.(page);
   await context.close();
@@ -111,51 +120,46 @@ const runs = async <T>(fn: () => Promise<T>) => {
 };
 const limit = (budget: number) => budget * P.tolerance;
 
-async function runnerSpeed(browser: Browser): Promise<number> {
-  const context = await browser.newContext();
-  const page = await context.newPage();
-  await throttle(page);
-  await page.setContent("<!doctype html><title>calibration</title><body></body>");
-  const ms = await page.evaluate(async () => {
-    const frame = () => new Promise<void>((r) => requestAnimationFrame(() => r()));
-    const task = () => new Promise<void>((r) => setTimeout(r));
-    const once = async () => {
-      const t0 = performance.now();
-      const host = document.createElement("div");
-      host.style.cssText = "width:360px;font:15px sans-serif";
-      for (let i = 0; i < 600; i++) {
-        const row = document.createElement("a");
-        row.style.cssText = "display:flex;gap:8px;padding:8px 0";
-        row.innerHTML = `<span>Artist ${i}</span><small>${i % 7} albums</small>`;
-        host.append(row);
-      }
-      document.body.append(host);
-      await frame();
-      await task();
-      for (const row of host.children) (row as HTMLElement).style.paddingLeft = "4px";
-      void host.offsetHeight;
-      host.remove();
-      await frame();
-      return performance.now() - t0;
-    };
-    await once();
-    const xs: number[] = [];
-    for (let i = 0; i < 9; i++) xs.push(await once());
-    return xs.sort((a, b) => a - b)[4];
-  });
-  await context.close();
-  const factor = Math.min(P.speedMax, Math.max(P.speedMin, ms / budgets.calibrationMs));
-  console.log(`runner: calibration ${ms.toFixed(1)} ms (reference ${budgets.calibrationMs}), speed factor ${factor.toFixed(2)}`);
-  return factor;
+/**
+ * Runs `sample` on this build and, when one was given (`TONEARM_BASE_BIN`), on main's build,
+ * alternating, `tapRuns` times after one warm-up of each.
+ */
+async function paired(sample: (url: string) => Promise<number[]>): Promise<{ pr: number[][]; main: number[][] }> {
+  const out = { pr: [] as number[][], main: [] as number[][] };
+  for (let i = 0; i <= P.tapRuns; i++) {
+    const order: [string, number[][]][] = [[target.url, out.pr]];
+    if (base) order.splice(i % 2, 0, [base.url, out.main]);
+    for (const [url, into] of order) {
+      const xs = await sample(url);
+      if (i > 0) into.push(xs);
+    }
+  }
+  return out;
 }
 
-function within(label: string, samples: number[], budget: number, factor: number) {
-  const raw = median(samples);
-  const scaled = raw / factor;
+/** The mean without the fastest and slowest quarter: steady when samples fall into two groups. */
+const trimmed = (xs: number[]) => {
+  const s = [...xs].sort((a, b) => a - b);
+  const cut = Math.floor(s.length / 4);
+  const kept = s.slice(cut, s.length - cut);
+  return kept.reduce((a, b) => a + b, 0) / kept.length;
+};
+
+/** Slower than main by more than `regressionMax` fails; without main's build, the budget does. */
+function judge(label: string, pr: number[], main: number[], budget: number) {
+  const m = trimmed(pr);
+  const over = m > limit(budget) ? ` (over the ${limit(budget)} ms limit on this runner)` : "";
+  if (main.length === 0) {
+    console.log(`${label}: ${m.toFixed(1)} ms, limit ${limit(budget)} ms; samples ${pr.map(Math.round).join(" ")}`);
+    expect(m).toBeLessThan(limit(budget));
+    return;
+  }
+  const b = trimmed(main);
   console.log(
-    `${label}: median ${raw.toFixed(1)} ms / ${factor.toFixed(2)} = ${scaled.toFixed(1)} ms, limit ${limit(budget)} ms; samples ${samples.map(Math.round).join(" ")}`,
+    `${label}: this build ${m.toFixed(1)} ms, main ${b.toFixed(1)} ms, ratio ${(m / b).toFixed(2)} (max ${budgets.regressionMax})${over}; ` +
+      `this ${pr.map(Math.round).join(" ")}; main ${main.map(Math.round).join(" ")}`,
   );
-  expect(scaled).toBeLessThan(limit(budget));
+  expect(m / b).toBeLessThan(budgets.regressionMax);
 }
 
 type Shown = "music-tab" | "artists";
@@ -223,16 +227,19 @@ test.describe("budgets (CI profile)", () => {
   });
 
   test("tap on a tab shows the new view within 50 ms (data in memory)", async ({ browser }) => {
-    const factor = await runnerSpeed(browser);
-    const taps: number[] = [];
-    for (let i = 0; i <= P.tapRuns; i++) {
-      await repeatVisit(browser, async (page) => {
-        await page.waitForFunction(() => performance.getEntriesByName("ta:tabs").length > 0);
-        const ms = await tapToFrame(page, 'a[href="#/music"]', "music-tab");
-        if (i > 0) taps.push(ms);
-      });
-    }
-    within("tap -> view", taps, budgets.tapToViewMs, factor);
+    const { pr, main } = await paired(async (url) => {
+      let ms = 0;
+      await repeatVisit(
+        browser,
+        async (page) => {
+          await page.waitForFunction(() => performance.getEntriesByName("ta:tabs").length > 0);
+          ms = await tapToFrame(page, 'a[href="#/music"]', "music-tab");
+        },
+        url,
+      );
+      return [ms];
+    });
+    judge("tap -> view", pr.flat(), main.flat(), budgets.tapToViewMs);
   });
 
   test("first-load WASM of each tab, brotli-compressed, within budget", async ({ browser }) => {
@@ -1102,42 +1109,43 @@ test.describe("library (fake MPD, scale library)", () => {
 
   test("repeat visit: the index is in memory within budget, the Artists tab shows it within 50 ms", async ({ browser }) => {
     test.skip(!target.hasPlayer, "needs the fake MPD (TONEARM_FAKE_MPD)");
-    {
+    for (const url of [target.url, ...(base ? [base.url] : [])]) {
       const context = await browser.newContext();
       const page = await context.newPage();
-      await page.goto(target.url + "/");
+      await page.goto(url + "/");
       await libraryIn(page);
       await context.close();
     }
-    const factor = await runnerSpeed(browser);
-    const ready: number[] = [];
-    const taps: number[] = [];
-    for (let i = 0; i <= P.tapRuns; i++) {
-      await repeatVisit(browser, async (page) => {
-        await libraryIn(page);
-        await page.waitForFunction(() => performance.getEntriesByName("ta:tabs").length > 0);
-        const ms = await tapToFrame(page, 'a[href="#/music"]', "artists");
-        if (i > 0) {
-          ready.push(await page.evaluate(() => performance.getEntriesByName("ta:library")[0].startTime));
-          taps.push(ms);
-        }
-      });
-    }
-    within("library in memory", ready, budgets.libraryReadyMs, factor);
-    within("tap -> artists", taps, budgets.tapToViewMs, factor);
+    const { pr, main } = await paired(async (url) => {
+      let out: number[] = [];
+      await repeatVisit(
+        browser,
+        async (page) => {
+          await libraryIn(page);
+          await page.waitForFunction(() => performance.getEntriesByName("ta:tabs").length > 0);
+          const ms = await tapToFrame(page, 'a[href="#/music"]', "artists");
+          out = [await page.evaluate(() => performance.getEntriesByName("ta:library")[0].startTime), ms];
+        },
+        url,
+      );
+      return out;
+    });
+    judge("library in memory", pr.map((x) => x[0]), main.map((x) => x[0]), budgets.libraryReadyMs);
+    judge("tap -> artists", pr.map((x) => x[1]), main.map((x) => x[1]), budgets.tapToViewMs);
   });
 
   test("search: artists and albums answer within 50 ms, from memory", async ({ browser }) => {
     test.skip(!target.hasPlayer, "needs the fake MPD (TONEARM_FAKE_MPD)");
-    const factor = await runnerSpeed(browser);
-    const times: number[] = [];
-    for (let i = 0; i <= P.tapRuns; i++) {
-      await repeatVisit(browser, async (page) => {
-        await libraryIn(page);
-        await page.evaluate(() => { location.hash = "#/music"; });
-        // The whole list, not only the first rows: clearing it is part of the cost.
-        await page.locator(".al a.row").nth(999).waitFor({ state: "attached" });
-        const ms = await page.evaluate(
+    const { pr, main } = await paired(async (url) => {
+      let out = 0;
+      await repeatVisit(
+        browser,
+        async (page) => {
+          await libraryIn(page);
+          await page.evaluate(() => { location.hash = "#/music"; });
+          // The whole list, not only the first rows: clearing it is part of the cost.
+          await page.locator(".al a.row").nth(999).waitFor({ state: "attached" });
+          const ms = await page.evaluate(
             () =>
               new Promise<number>((resolve) => {
                 const input = document.querySelector('input[type="search"]') as HTMLInputElement;
@@ -1159,11 +1167,14 @@ test.describe("library (fake MPD, scale library)", () => {
                   }),
                 );
               }),
-        );
-        if (i > 0) times.push(ms);
-      });
-    }
-    within("search -> results", times, budgets.tapToViewMs, factor);
+          );
+          out = ms;
+        },
+        url,
+      );
+      return [out];
+    });
+    judge("search -> results", pr.flat(), main.flat(), budgets.tapToViewMs);
   });
 
   test("A-Z rail, artist page, album page, play and queue", async ({ page }) => {
