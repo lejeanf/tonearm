@@ -533,37 +533,7 @@ impl Duplicates {
                     "{bad:?} is not an exact copy of one that is kept"
                 )));
             }
-            let aside = me.root.join(ASIDE_DIR);
-            let mut done = DupDone::default();
-            let mut moved = Vec::new();
-            for p in &paths {
-                let from = me.root.join(p);
-                let to = aside.join(p);
-                let bytes = audio::stamp(&from).map_or(0, |s| s.1);
-                let entry = me.entry(p, bytes);
-                let r = if to.exists() {
-                    Err("a copy of the same name is already set aside".to_owned())
-                } else {
-                    to.parent()
-                        .map_or(Ok(()), std::fs::create_dir_all)
-                        .and_then(|()| std::fs::rename(&from, &to))
-                        .map_err(files::words)
-                };
-                match (r, entry) {
-                    (Ok(()), Some(e)) => {
-                        moved.push((p.clone(), e));
-                        done.done += 1;
-                    }
-                    (Ok(()), None) => done.done += 1,
-                    (Err(why), _) => done.failed.push(format!("{p}: {why}")),
-                }
-            }
-            me.store.remove(
-                List::Flagged,
-                &moved.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>(),
-            );
-            me.store.add(List::Aside, moved).map_err(refuse)?;
-            Ok(done)
+            me.move_aside(&paths, |p, bytes| me.entry(p, bytes))
         })
         .await
         .map_err(|_| refuse("the request was interrupted"))??;
@@ -573,6 +543,86 @@ impl Duplicates {
         {
             done.failed.push(why);
         }
+        Ok(done)
+    }
+
+    /// Sets aside the earlier copies of tracks that a requested album has now brought in
+    /// complete (Requests, "Find the rest of an album"). Unlike [`Self::set_aside`] the copies
+    /// need not hold the same audio: the caller has matched them to the new album's tracks.
+    /// Each path must be a track of the library.
+    pub async fn set_aside_replaced(
+        self: &Arc<Self>,
+        paths: Vec<String>,
+    ) -> Result<DupDone, DupError> {
+        self.check_request(&paths)?;
+        let index = self
+            .library
+            .as_ref()
+            .map(library::Handle::raw_index)
+            .ok_or_else(|| refuse("the library is not running"))?;
+        if let Some(bad) = paths.iter().find(|p| index.track(p).is_none()) {
+            return Err(refuse(format!("{bad:?} is not a track of the library")));
+        }
+        let _w = self.writing.lock().await;
+        let me = self.clone();
+        let mut done = tokio::task::spawn_blocking(move || {
+            me.move_aside(&paths, |p, bytes| {
+                index.track(p).map(|(album, track)| Entry {
+                    since_ms: now_ms(),
+                    title: track.title.clone(),
+                    artist: detect::effective_artist(album, track),
+                    album: album.title.clone(),
+                    bytes,
+                })
+            })
+        })
+        .await
+        .map_err(|_| refuse("the request was interrupted"))??;
+        self.apply_hidden();
+        if done.done > 0
+            && let Some(why) = self.rescan().await
+        {
+            done.failed.push(why);
+        }
+        Ok(done)
+    }
+
+    /// Moves `paths` into [`ASIDE_DIR`] and lists them as set aside. Never overwrites.
+    fn move_aside(
+        &self,
+        paths: &[String],
+        entry_of: impl Fn(&str, u64) -> Option<Entry>,
+    ) -> Result<DupDone, DupError> {
+        let aside = self.root.join(ASIDE_DIR);
+        let mut done = DupDone::default();
+        let mut moved = Vec::new();
+        for p in paths {
+            let from = self.root.join(p);
+            let to = aside.join(p);
+            let bytes = audio::stamp(&from).map_or(0, |s| s.1);
+            let entry = entry_of(p, bytes);
+            let r = if to.exists() {
+                Err("a copy of the same name is already set aside".to_owned())
+            } else {
+                to.parent()
+                    .map_or(Ok(()), std::fs::create_dir_all)
+                    .and_then(|()| std::fs::rename(&from, &to))
+                    .map_err(files::words)
+            };
+            match (r, entry) {
+                (Ok(()), Some(e)) => {
+                    moved.push((p.clone(), e));
+                    done.done += 1;
+                }
+                (Ok(()), None) => done.done += 1,
+                (Err(why), _) => done.failed.push(format!("{p}: {why}")),
+            }
+        }
+        self.store.remove(
+            List::Flagged,
+            &moved.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>(),
+        );
+        self.store.add(List::Aside, moved).map_err(refuse)?;
         Ok(done)
     }
 

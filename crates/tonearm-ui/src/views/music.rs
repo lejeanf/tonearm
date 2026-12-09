@@ -739,6 +739,21 @@ pub fn AlbumPage(id: u32) -> impl IntoView {
                         {year}
                     </p>
                     <p class="muted">{facts.join(" \u{b7} ")}</p>
+                    {move || {
+                        let partial = tracks.with(|t| match t {
+                            Some((_, Ok(list))) => partial(list),
+                            _ => None,
+                        })?;
+                        conn.lidarr.with(|l| l.configured).then(|| {
+                            view! {
+                                <p class="muted rest">
+                                    {partial}
+                                    " \u{b7} "
+                                    <a class="link" href=Route::RequestComplete(id).href()>"Find the rest"</a>
+                                </p>
+                            }
+                        })
+                    }}
                     <div class="hbtns">
                         <button
                             class="btn"
@@ -778,6 +793,30 @@ pub fn AlbumPage(id: u32) -> impl IntoView {
         {page}
         {move || wanted.get().then(|| on_demand(Screen::CoverFinder(finding)))}
     }
+}
+
+/// What says an album lacks tracks: a single track, or gaps in the track numbers of a disc.
+fn partial(list: &[LibTrack]) -> Option<&'static str> {
+    if list.len() == 1 {
+        return Some("Only 1 track here");
+    }
+    let mut discs: Vec<(u16, u16, u16)> = Vec::new();
+    for t in list {
+        if t.no == 0 {
+            return None;
+        }
+        match discs.iter_mut().find(|d| d.0 == t.disc) {
+            Some(d) => {
+                d.1 += 1;
+                d.2 = d.2.max(t.no);
+            }
+            None => discs.push((t.disc, 1, t.no)),
+        }
+    }
+    discs
+        .iter()
+        .any(|&(_, count, last)| last > count)
+        .then_some("Some tracks are missing")
 }
 
 fn track_list(conn: Conn, st: Store, album: u32, list: &[LibTrack]) -> impl IntoView + use<> {
@@ -831,4 +870,36 @@ fn track_list(conn: Conn, st: Store, album: u32, list: &[LibTrack]) -> impl Into
             }
         })
         .collect_view()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn t(disc: u16, no: u16) -> LibTrack {
+        LibTrack {
+            uri: format!("{disc}-{no}.flac"),
+            title: String::new(),
+            disc,
+            no,
+            ms: 0,
+            artist: String::new(),
+        }
+    }
+
+    #[test]
+    fn single_tracks_and_gaps_say_the_album_is_partial() {
+        assert_eq!(partial(&[t(1, 4)]), Some("Only 1 track here"));
+        assert_eq!(
+            partial(&[t(1, 3), t(1, 7)]),
+            Some("Some tracks are missing")
+        );
+        assert_eq!(
+            partial(&[t(1, 1), t(1, 2), t(2, 1), t(2, 3)]),
+            Some("Some tracks are missing")
+        );
+        assert_eq!(partial(&[t(1, 1), t(1, 2), t(2, 1), t(2, 2)]), None);
+        assert_eq!(partial(&[t(1, 0), t(1, 9)]), None);
+        assert_eq!(partial(&[]), None);
+    }
 }

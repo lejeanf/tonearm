@@ -140,6 +140,8 @@ pub enum Route {
     RequestArtist(&'static str),
     /// The artists of the record label with this MusicBrainz id, to request from.
     RequestLabel(&'static str),
+    /// "Find the rest of an album" for this library album.
+    RequestComplete(u32),
     Covers,
     Tidy,
     Duplicates,
@@ -175,6 +177,9 @@ impl Route {
                     Route::Requests
                 }
             }
+            ["music", "requests", "complete", n] => {
+                id(n).map_or(Route::Requests, Route::RequestComplete)
+            }
             ["music", "covers"] => Route::Covers,
             ["music", "tags"] => Route::Tidy,
             ["music", "duplicates"] => Route::Duplicates,
@@ -203,6 +208,7 @@ impl Route {
             Route::Requests => "#/music/requests".into(),
             Route::RequestArtist(n) => format!("#/music/requests/artist/{n}"),
             Route::RequestLabel(n) => format!("#/music/requests/label/{n}"),
+            Route::RequestComplete(n) => format!("#/music/requests/complete/{n}"),
             Route::Covers => "#/music/covers".into(),
             Route::Tidy => "#/music/tags".into(),
             Route::Duplicates => "#/music/duplicates".into(),
@@ -232,6 +238,7 @@ impl Route {
             | Route::Duplicates
             | Route::Queue => Some(Route::Artists),
             Route::Playlist(_) => Some(Route::Playlists),
+            Route::RequestComplete(n) => Some(Route::Album(n)),
             Route::RequestArtist(_) | Route::RequestLabel(_) => Some(Route::Requests),
             Route::Section(_) => Some(Route::Settings),
             Route::Device(_) => Some(Route::Section(Section::Devices)),
@@ -254,6 +261,7 @@ impl Route {
             Route::Duplicates => "Duplicates",
             Route::RequestArtist(_) => "Choose albums",
             Route::RequestLabel(_) => "Label",
+            Route::RequestComplete(_) => "Find the rest",
             Route::Settings => "Settings",
             Route::Section(s) => s.label(),
             Route::Device(_) => "Device",
@@ -269,6 +277,7 @@ impl Route {
             | Route::Tidy
             | Route::Duplicates => "Artists",
             Route::Queue => "Music",
+            Route::RequestComplete(_) => "Album",
             Route::RequestArtist(_) | Route::RequestLabel(_) => "Requests",
             Route::Playlist(_) => "Playlists",
             Route::Section(_) => "Settings",
@@ -314,6 +323,7 @@ mod tests {
             Route::Requests,
             Route::RequestArtist(MBID),
             Route::RequestLabel(MBID),
+            Route::RequestComplete(7),
             Route::Covers,
             Route::Tidy,
             Route::Duplicates,
@@ -366,6 +376,15 @@ mod tests {
             Route::from_hash("#/music/requests/artist/x"),
             Route::Requests
         );
+        assert_eq!(
+            Route::from_hash("#/music/requests/complete/42"),
+            Route::RequestComplete(42)
+        );
+        assert_eq!(
+            Route::from_hash("#/music/requests/complete/x"),
+            Route::Requests
+        );
+        assert_eq!(Route::RequestComplete(42).parent(), Some(Route::Album(42)));
         assert_eq!(Route::from_hash("#/music/covers/"), Route::Covers);
     }
 

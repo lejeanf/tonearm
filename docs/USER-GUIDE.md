@@ -131,6 +131,25 @@ next or add it to the queue. Covers come from the album folder or from the pictu
 in the files; without one the album shows its initials, and a **Find cover** button on the
 cover (always shown on a phone, on hover with a mouse) opens the cover finder for that album.
 
+With Lidarr set up (see **Requests** below), an album with only one track, or with gaps in
+its track numbers (only 3 and 7, say), says so under its facts, with **Find the rest**. Nothing
+is looked up until you tap it. Tonearm then asks MusicBrainz and Lidarr once which release the
+album is, and opens a page with the release's tracks: the ones you have are marked, the others
+say *Missing*. It only offers the album when it is sure which release it is:
+
+- your files carry a MusicBrainz release id, and MusicBrainz and Lidarr know it; or
+- Lidarr finds exactly one release with the same artist and title (case, accents and
+  punctuation aside), and one of its editions holds every track you have, by title.
+
+**Request the full album** then requests it like any other album in Requests. Lidarr chooses
+the edition it downloads, which may differ a little. When the album is in your library, the
+copies of its tracks you had before, in another folder, are set aside (as Duplicates does: to
+the hidden `.tonearm-removed` folder); **Duplicates > Set aside** lists them, with **Put back**.
+The request in Requests says how many were set aside. If Lidarr put the album in the same
+folder as your track, nothing is moved. When Tonearm is not sure (several releases of that
+name, a track title the release does not have), it says why and offers **Search Requests**,
+which searches for the artist and title so you can choose.
+
 ### Covers
 
 The **Covers** page (Music › the "missing covers" line, or `#/music/covers`) has two tabs.
@@ -301,7 +320,9 @@ when its address is saved in Settings), **Search again**, or **Remove from list*
 Lidarr has imported are listed under **Imported**: the library is rescanned by itself, and a
 few moments later they are in your music. **Remove from list** only stops Tonearm following
 a request; it is kept for 30 days under **Recently requested** (in your library, or
-removed, and when). Nothing is replaced or deleted from here.
+removed, and when). Nothing is replaced or deleted from here, except that an album requested
+with **Find the rest** on an album page sets aside the copies you had before (see
+[Music](#music)); its row then says *Set aside 1 earlier copy*.
 
 #### When a request is stuck
 
