@@ -391,4 +391,23 @@ mod tests {
         assert_eq!(std::fs::read_dir(&d).expect("list").count(), 1);
         let _ = std::fs::remove_dir_all(d);
     }
+
+    #[test]
+    fn clearing_a_tag_removes_it_and_the_old_value_writes_it_back() {
+        let path = dir("clear").join("a.flac");
+        std::fs::write(&path, flac()).expect("write");
+        let genre = |v: &[&str]| -> Values {
+            vec![(Field::Genre, v.iter().map(|s| (*s).to_owned()).collect())]
+        };
+        write(&path, &genre(&["Folk"])).expect("set");
+        let before = read(&path, &[Field::Genre]).expect("read");
+        assert_eq!(before, genre(&["Folk"]));
+        write(&path, &genre(&[])).expect("clear");
+        assert_eq!(read(&path, &[Field::Genre]).expect("read"), genre(&[]));
+        write(&path, &before).expect("undo");
+        assert_eq!(
+            read(&path, &[Field::Genre]).expect("read"),
+            genre(&["Folk"])
+        );
+    }
 }

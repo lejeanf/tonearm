@@ -5,7 +5,7 @@ use leptos::task::spawn_local;
 use serde_json::json;
 use tonearm_proto::tidy::{Blocked, LidarrNaming, NamePlan, Rename, RenameAlbum, grouped};
 
-use super::tidy::{Ask, Writes};
+use super::tidy::{Ask, Writes, plural};
 use crate::http;
 use crate::ui::Ic;
 
@@ -130,11 +130,7 @@ fn album_row(
     });
     let (was_artist, was_album) = folders(&a.from);
     let (new_artist, new_album) = folders(&a.folder);
-    let n = if a.files == 1 {
-        "1 file".to_owned()
-    } else {
-        format!("{} files", a.files)
-    };
+    let n = plural(a.files, "file");
     let title = if a.title.is_empty() {
         new_album.to_owned()
     } else {
@@ -186,7 +182,10 @@ fn left_alone(w: Writes, blocked: Vec<Blocked>, files: u32) -> impl IntoView {
     let blocked = StoredValue::new(blocked);
     view! {
         <button class="more" type="button" aria-expanded=move || shown.get().to_string() on:click=move |_| shown.update(|s| *s = !*s)>
-            {format!("Left alone: {files} files, fix their tags first")}
+            {match files {
+                1 => "Left alone: 1 file, fix its tags first".to_owned(),
+                n => format!("Left alone: {}, fix their tags first", plural(n, "file")),
+            }}
         </button>
         <Show when=move || shown.get()>
             <table class="files why left" aria-label="Left alone">
@@ -245,9 +244,9 @@ fn plan_view(w: Writes, differs: Memo<bool>, p: NamePlan) -> impl IntoView {
     });
     let ask = Ask {
         text: format!(
-            "Rename {} files into {} folders? Playlists, ratings and play counts follow, and each batch can be undone.",
-            grouped(p.renames),
-            grouped(p.folders),
+            "Rename {} into {}? Playlists, ratings and play counts follow, and each batch can be undone.",
+            plural(p.renames, "file"),
+            plural(p.folders, "folder"),
         ),
         button: "Rename",
         url: "/api/tidy/rename".into(),
@@ -258,11 +257,11 @@ fn plan_view(w: Writes, differs: Memo<bool>, p: NamePlan) -> impl IntoView {
         <section>
             <div class="sumbar">
                 <p class="grow">
-                    <strong>{format!("{} files to rename", grouped(p.renames))}</strong>
+                    <strong>{format!("{} to rename", plural(p.renames, "file"))}</strong>
                     {format!(
-                        " · {} folders · {} others move along · {} already right",
-                        grouped(p.folders),
-                        grouped(p.others),
+                        " · {} · {} along · {} already right",
+                        plural(p.folders, "folder"),
+                        if p.others == 1 { "1 other moves".to_owned() } else { format!("{} others move", grouped(p.others)) },
                         grouped(p.ok),
                     )}
                     <small>"Album Artist / Year - Album / 01 - Title"</small>
