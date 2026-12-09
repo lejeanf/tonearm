@@ -974,23 +974,27 @@ fn Artists() -> impl IntoView {
                         on:wheel=move |_| stop_glide()
                         on:dragstart=move |e| e.prevent_default()
                     >
-                        <For
-                            each=move || 0..chunks.get().min(count)
-                            key=|i| *i
-                            children={
-                                move |i| {
-                                    let end = ((i + 1) * FIRST_ROWS).min(rows.idx.artists.len());
-                                    view! {
-                                        <ul class="list">
-                                            {rows.idx.artists[i * FIRST_ROWS..end]
-                                                .iter()
-                                                .map(|a| plain_artist_row(&rows, a))
-                                                .collect_view()}
-                                        </ul>
-                                    }
+                        {(0..count)
+                            .map(|i| {
+                                let rows = rows.clone();
+                                let built = Memo::new(move |_| chunks.get() > i);
+                                move || {
+                                    built
+                                        .get()
+                                        .then(|| {
+                                            let end = ((i + 1) * FIRST_ROWS).min(rows.idx.artists.len());
+                                            view! {
+                                                <ul class="list">
+                                                    {rows.idx.artists[i * FIRST_ROWS..end]
+                                                        .iter()
+                                                        .map(|a| plain_artist_row(&rows, a))
+                                                        .collect_view()}
+                                                </ul>
+                                            }
+                                        })
                                 }
-                            }
-                        />
+                            })
+                            .collect_view()}
                     </div>
                     <div
                         class="rail"
