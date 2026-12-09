@@ -9,7 +9,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::de::DeserializeOwned;
 use tonearm_proto::tidy::{
-    ApplyConfident, ApplyFix, BulkAction, BulkLookup, RenameRequest, Respell,
+    ApplyConfident, ApplyFix, BulkAction, BulkLookup, EditTags, RenameRequest, Respell, TagsOf,
 };
 
 use super::covers_api::{gate_for, json_body_for, json_body_up_to, no_store};
@@ -48,6 +48,8 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/api/tidy/album/{id}/apply", post(apply))
         .route("/api/tidy/apply-confident", post(apply_confident))
         .route("/api/tidy/spelling", post(spelling))
+        .route("/api/tidy/tags", post(tags))
+        .route("/api/tidy/edit", post(edit))
         .route("/api/tidy/rename", post(rename))
         .route("/api/tidy/batch/{id}/undo", post(undo))
         .route("/api/tidy/run/{id}/undo", post(undo_run))
@@ -171,6 +173,33 @@ async fn apply_confident(
         Err(r) => return r,
     };
     done(app.tidy.fix_confident(&body.albums).await)
+}
+
+async fn tags(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+) -> Response {
+    let body: TagsOf = match json_body_up_to(WHAT, &app, peer, req, MAX_PICKS).await {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    match app.tidy.tags(&body.files).await {
+        Ok(t) => no_store(Json(t).into_response()),
+        Err(e) => error(e),
+    }
+}
+
+async fn edit(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+) -> Response {
+    let body: EditTags = match json_body_up_to(WHAT, &app, peer, req, MAX_PICKS).await {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    done(app.tidy.edit(body.changes).await)
 }
 
 async fn spelling(

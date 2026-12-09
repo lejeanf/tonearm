@@ -254,6 +254,24 @@ pub fn managed_library() -> Vec<FakeSong> {
     ]
 }
 
+/// A download whose titles repeat the number and artist, with no album name.
+pub fn titles_library() -> Vec<FakeSong> {
+    ["Warning Call", "Statued"]
+        .iter()
+        .enumerate()
+        .map(|(i, title)| {
+            let n = i + 1;
+            FakeSong::new(
+                &format!("Adem/Unknown Album/{n:02}.flac"),
+                &format!("{n:02} - ADEM - {title}"),
+                "Adem",
+                "Unknown Album",
+                200,
+            )
+        })
+        .collect()
+}
+
 /// Made-up library for scale tests; few albums have a picture, so the cover pass stays cheap.
 pub fn generated_library(albums: usize, tracks: usize) -> Vec<FakeSong> {
     const A: [&str; 16] = [
