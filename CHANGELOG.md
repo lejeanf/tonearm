@@ -9,6 +9,16 @@ means nothing has been released yet.
 ## [Unreleased]
 
 ### Added
+- **Stuck requests explain themselves**: a row says why no source was taken (how many releases
+  were rejected and for what) or why a download does not move. **Why and options** offers
+  **Search again**, **Pick another source** (the releases with Lidarr's rejections; a rejected
+  one can still be taken after a confirmation) and **Remove and blocklist**.
+- **Use a link** to provide a requested album yourself: a magnet or .torrent link, a Soulseek
+  folder (with slskd), or the address of an audio file or zip (with an import folder, `[lidarr]
+  import_dir`). **Find elsewhere** opens a search on Bandcamp or Qobuz.
+- Optional **slskd** connection (Settings > Requests) to show what Soulseek is doing about a
+  request.
+- Searches, grabs, blocklists and links are listed in **Settings > Activity log**.
 - **Rename all shows its progress**: how many files of how many, the current album, and what
   was moved, skipped and failed, with **Stop**. It keeps running if you close the app. At the
   end it lists each failure with its reason, and **Changes** has one **Undo** for the whole
@@ -46,7 +56,12 @@ means nothing has been released yet.
   with **Stop**, rows fill in as results arrive ("No source knows this album" when nothing was
   found), and it carries on after a restart. **Fix all found** writes every cover found; nothing
   is written before you tap it.
+
 ### Fixed
+- A download that stalls with a warning stays under **In progress** instead of being reported
+  as an import problem.
+- **New from your artists** and search answer a request alike: *Already in Lidarr* when there
+  was nothing new to ask for, *In your library* once the album is imported.
 - Requests: album covers fetched at the same time could be saved under each other's album,
   showing the wrong picture. Lidarr album covers now also need a paired device when pairing is
   on, like the other Lidarr requests.

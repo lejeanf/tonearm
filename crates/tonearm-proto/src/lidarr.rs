@@ -61,6 +61,9 @@ pub struct LidarrState {
     pub problem: Option<Problem>,
     /// Newest first.
     pub requests: Vec<RequestItem>,
+    /// Moves when what `GET /api/lidarr/why` would answer changed.
+    #[serde(default)]
+    pub rev: u32,
 }
 
 /// `POST /api/lidarr/key`: sets the key (empty clears it).
