@@ -140,26 +140,27 @@ impl Secrets {
     }
 }
 
+/// Reads a JSON state file. A missing file is the default; a damaged one is renamed to
+/// `<name>.damaged` (so the next save does not overwrite it) and the default is used.
+pub(crate) fn load_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -> T {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return T::default();
+    };
+    match serde_json::from_str(&text) {
+        Ok(v) => v,
+        Err(e) => {
+            let aside = path.with_extension("json.damaged");
+            tracing::warn!(error = %e, file = %path.display(), kept = %aside.display(), "state file is damaged");
+            let _ = std::fs::rename(path, aside);
+            T::default()
+        }
+    }
+}
+
 /// Atomically replace `path` with `data`, readable by the owner only.
 pub(crate) fn write_private(path: &Path, data: &[u8]) -> Result<()> {
-    use std::io::Write as _;
-    let tmp = path.with_extension("json.tmp");
-    // A stale temp file from a crash would keep its old mode: start clean.
-    let _ = std::fs::remove_file(&tmp);
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    let mut file = options
-        .open(&tmp)
-        .with_context(|| format!("cannot create {}", tmp.display()))?;
-    file.write_all(data)?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&tmp, path).with_context(|| format!("cannot replace {}", path.display()))
+    crate::fsutil::write_atomic(path, data, 0o600)
+        .with_context(|| format!("cannot write {}", path.display()))
 }
 
 #[cfg(unix)]
@@ -256,7 +257,6 @@ mod tests {
             let mode = std::fs::metadata(&path).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
         }
-        assert!(!dir.join("secrets.json.tmp").exists());
         let (again, warnings) = Secrets::load(&dir, None).unwrap();
         assert!(warnings.is_empty());
         assert_eq!(again.get("lidarr_key").map(Secret::expose), Some("abc"));

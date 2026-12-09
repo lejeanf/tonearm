@@ -6,7 +6,7 @@ pub mod github;
 pub mod service;
 pub mod verify;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use tonearm_proto::update::Job;
@@ -58,7 +58,7 @@ pub struct HelperStatus {
 
 impl HelperStatus {
     pub fn read(state_dir: &Path) -> Option<Self> {
-        let bytes = read_limited(&state_dir.join(STATUS_FILE), 64 * 1024).ok()?;
+        let bytes = crate::fsutil::read_limited(&state_dir.join(STATUS_FILE), 64 * 1024).ok()?;
         serde_json::from_slice(&bytes).ok()
     }
 }
@@ -100,64 +100,6 @@ pub fn now_s() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// Reads a regular file of at most `max` bytes without following a link at its last
-/// component and without blocking on a FIFO (the helper reads files the server wrote).
-pub fn read_limited(path: &Path, max: usize) -> std::io::Result<Vec<u8>> {
-    use std::io::Read as _;
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    let file = options.open(path)?;
-    let meta = file.metadata()?;
-    if !meta.is_file() {
-        return Err(std::io::Error::other("not a regular file"));
-    }
-    if meta.len() > max as u64 {
-        return Err(std::io::Error::other("too big"));
-    }
-    let mut out = Vec::new();
-    file.take(max as u64 + 1).read_to_end(&mut out)?;
-    if out.len() > max {
-        return Err(std::io::Error::other("too big"));
-    }
-    Ok(out)
-}
-
-/// Replaces `path` with `data` through a new temporary file next to it (never through an
-/// existing file or link) and a rename. `mode` applies on Unix.
-pub fn write_atomic(path: &Path, data: &[u8], mode: u32) -> std::io::Result<()> {
-    use std::io::Write as _;
-    let tmp = tmp_path(path);
-    // A leftover from a crash (or a planted link): removing never follows it.
-    let _ = std::fs::remove_file(&tmp);
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(mode);
-    }
-    #[cfg(not(unix))]
-    let _ = mode;
-    let mut file = options.open(&tmp)?;
-    file.write_all(data)?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&tmp, path)
-}
-
-fn tmp_path(path: &Path) -> PathBuf {
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    path.with_file_name(format!(".{name}.tmp-{}", std::process::id()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -189,25 +131,5 @@ mod tests {
             Request::parse(Request::Install("0.2.0".into()).to_line().as_bytes()),
             Some(Request::Install("0.2.0".into()))
         );
-    }
-
-    #[test]
-    fn atomic_writes_replace_and_limited_reads_refuse_big_files() {
-        let d = std::env::temp_dir().join(format!("tonearm-upd-io-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        let f = d.join("x.json");
-        write_atomic(&f, b"one", 0o644).unwrap();
-        write_atomic(&f, b"two", 0o644).unwrap();
-        assert_eq!(read_limited(&f, 3).unwrap(), b"two");
-        assert!(read_limited(&f, 2).is_err());
-        assert!(read_limited(&d, 10).is_err());
-        #[cfg(unix)]
-        {
-            let link = d.join("link");
-            std::os::unix::fs::symlink(&f, &link).unwrap();
-            assert!(read_limited(&link, 10).is_err(), "links are not followed");
-        }
-        let _ = std::fs::remove_dir_all(&d);
     }
 }

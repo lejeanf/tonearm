@@ -9,6 +9,7 @@ mod library_api;
 mod lidarr_api;
 mod playlist_api;
 mod radio_api;
+mod ratings_api;
 pub mod server;
 mod tidy_api;
 mod waveform_api;
