@@ -377,14 +377,6 @@ test.describe("accessibility (axe-core)", () => {
     await axe(page);
   });
 
-  test("no serious or critical violations with the folder browser open", async ({ page }) => {
-    await page.goto(`${target.url}/#/settings/library`);
-    await ready(page);
-    await page.getByRole("button", { name: /^Root folder/ }).click();
-    await expect(page.getByLabel("Folder path")).toBeVisible();
-    await axe(page);
-  });
-
   test("no serious or critical violations with a cover row unfolded", async ({ page }) => {
     test.skip(!target.hasServer, "the Covers page needs the server (TONEARM_BIN)");
     await page.goto(`${target.url}/#/music/covers`);
@@ -907,29 +899,6 @@ test.describe("music navigation (sample data)", () => {
     await expect(page.getByText("Not set")).toBeVisible();
     await expect(page.getByRole("button", { name: "Test connection" })).toBeDisabled();
     await expect(page.getByText("(preview)")).toHaveCount(0);
-  });
-
-  test("library: choose a root folder in the browser, confirm", async ({ page }) => {
-    await page.goto(`${target.url}/#/settings/library`);
-    await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
-    await expect(page.getByRole("button", { name: /^Root folder/ })).toContainText("/srv/music");
-    await expect(page.getByRole("button", { name: "Rescan now" })).toHaveCount(0);
-    await page.getByRole("button", { name: /^Root folder/ }).click();
-    const path = page.getByLabel("Folder path");
-    await path.fill("/srv/nope");
-    await expect(page.getByText("Not found")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Choose this folder" })).toBeDisabled();
-    await path.fill("/mnt/share/Backups");
-    await expect(page.getByText("Not readable by MPD")).toBeVisible();
-    await path.fill("/srv");
-    await page.getByRole("button", { name: /^music2/ }).click();
-    await expect(path).toHaveValue("/srv/music2");
-    await expect(page.getByText(/^Folder exists/)).toBeVisible();
-    await page.getByRole("button", { name: "Choose this folder" }).click();
-    await expect(page.getByText(/The library will be rescanned/)).toBeVisible();
-    await page.getByRole("button", { name: "Change root folder" }).click();
-    await expect(page.getByRole("button", { name: /^Root folder/ })).toContainText("/srv/music2");
-    await expect(page.getByText(/^Lidarr uses/)).toHaveCount(0);
   });
 
   test("updates: the running version, no sample releases, no Preview pill", async ({ page }) => {

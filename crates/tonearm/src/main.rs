@@ -23,6 +23,10 @@ struct Args {
     import: Option<(PathBuf, bool)>,
     /// `tonearm update-apply`: the root installer helper (tonearm-update.service).
     update_apply: bool,
+    /// `tonearm host-apply`: the root helper of Settings (tonearm-host.service).
+    host_apply: bool,
+    /// `tonearm setup …`: the installer's questions; the words after `setup`.
+    setup: Option<Vec<String>>,
 }
 
 fn parse_args() -> Result<Args> {
@@ -33,6 +37,8 @@ fn parse_args() -> Result<Args> {
     let mut import_file: Option<PathBuf> = None;
     let mut dry_run = false;
     let mut update_apply = false;
+    let mut host_apply = false;
+    let mut setup = None;
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--config" | "-c") => match args.next() {
@@ -42,6 +48,13 @@ fn parse_args() -> Result<Args> {
             Some("--pair-link") => pair_link = true,
             Some("import-mympd") if !importing => importing = true,
             Some("update-apply") if !importing => update_apply = true,
+            Some("host-apply") if !importing => host_apply = true,
+            Some("setup") if !importing => {
+                // Everything after it belongs to the command, paths with spaces included.
+                let rest: Option<Vec<String>> =
+                    args.by_ref().map(|a| a.into_string().ok()).collect();
+                setup = Some(rest.context("setup: an argument is not valid text")?);
+            }
             Some("--dry-run") if importing => dry_run = true,
             Some(path) if importing && import_file.is_none() && !path.starts_with('-') => {
                 import_file = Some(PathBuf::from(path));
@@ -55,12 +68,17 @@ fn parse_args() -> Result<Args> {
                     "Usage: tonearm [--config <path>] [--pair-link]\n\
                      \x20      tonearm import-mympd <file> [--config <path>] [--dry-run]\n\
                      \x20      tonearm update-apply [--config <path>]\n\
+                     \x20      tonearm host-apply [--config <path>]\n\
+                     \x20      tonearm [--config <path>] setup <command>\n\
                      --config: configuration file (default: $TONEARM_CONFIG, else {})\n\
                      --pair-link: print the admin pairing link ([web] admin_token = true) and exit\n\
                      import-mympd: add the stations of a myMPD favourites file (webradio_favorites.mpack)\n\
                      \x20 or of an .m3u/.m3u8/.pls playlist to the radio favourites; --dry-run only lists them\n\
                      update-apply: the root installer helper, started by tonearm-update.service: runs the\n\
                      \x20 install or rollback asked for in the interface, then reports in update-status.json\n\
+                     host-apply: the root helper started by tonearm-host.service: changes the music folder\n\
+                     \x20 or the audio output asked for in Settings, then reports in host-status.json\n\
+                     setup: used by the installer (`tonearm setup help` lists its commands)\n\
                      Env: TONEARM_CONFIG, TONEARM_BIND, TONEARM_ALLOWED_HOSTS, TONEARM_TRUSTED_PROXIES,\n\
                      TONEARM_STATE_DIR, TONEARM_MPD_SOCKET, TONEARM_MPD_TCP,\n\
                      TONEARM_STATE_DIR, TONEARM_CUEMIX_URL, TONEARM_UPDATE_API_URL,\n\
@@ -82,6 +100,8 @@ fn parse_args() -> Result<Args> {
         pair_link,
         import,
         update_apply,
+        host_apply,
+        setup,
     })
 }
 
@@ -191,12 +211,81 @@ async fn update_apply(config: &Config) -> Result<()> {
     }
 }
 
+/// The password MPD asks of a client: the installer's file (root only), else `secrets.json`.
+fn helper_mpd_password(config: &Config) -> Option<tonearm::secrets::Secret> {
+    if let Ok(text) = std::fs::read_to_string("/etc/tonearm/mpd_password") {
+        return Some(tonearm::secrets::Secret::new(text.trim()));
+    }
+    let (secrets, _) = Secrets::load(&config.storage.state_dir, None).ok()?;
+    secrets.get(MPD_PASSWORD_SECRET).cloned()
+}
+
+fn mpd_endpoint(config: &Config) -> Endpoint {
+    match &config.mpd.tcp {
+        Some(addr) => Endpoint::Tcp(addr.clone()),
+        None => Endpoint::Unix(config.mpd.socket.clone()),
+    }
+}
+
+async fn host_apply(config: &Config, path: &Path) -> Result<()> {
+    use tonearm::host::apply;
+    #[cfg(unix)]
+    {
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        if unsafe { libc::geteuid() } != 0 {
+            bail!("host-apply must run as root (it is started by tonearm-host.service)");
+        }
+    }
+    let helper = apply::Helper {
+        config: path.to_path_buf(),
+        mpd_conf: PathBuf::from(apply::MPD_CONF),
+        unit_dropin: PathBuf::from(apply::UNIT_DROPIN),
+        mpd_dropin: PathBuf::from(apply::MPD_DROPIN),
+        state_dir: config.storage.state_dir.clone(),
+        system: apply::Machine,
+    };
+    let rescan = match helper.run() {
+        Ok(rescan) => rescan,
+        Err(e) => {
+            tracing::error!("not applied: {e}");
+            std::process::exit(1);
+        }
+    };
+    if rescan {
+        let client = Client::new(mpd_endpoint(config), helper_mpd_password(config));
+        // `rescan`, not `update`: another folder may hold other files under the same names.
+        if let Err(e) = client.run("rescan").await {
+            tracing::warn!("MPD did not start a rescan: {e}; use Rescan in Tonearm");
+        }
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = parse_args()?;
     let path = config::config_path(args.config.as_deref(), std::env::var_os("TONEARM_CONFIG"));
+    if let Some(command) = &args.setup {
+        // The folder is also checked as the `mpd` user, which cannot read the configuration:
+        // only the commands that touch the state directory load it.
+        let config = if tonearm::host::setup::needs_config(command) {
+            Config::load(&path, |k| std::env::var(k).ok())?.config
+        } else {
+            Config::default()
+        };
+        let (text, code) = tonearm::host::setup::run(command, &config)?;
+        if !text.is_empty() {
+            println!("{text}");
+        }
+        std::process::exit(code);
+    }
     let loaded = Config::load(&path, |k| std::env::var(k).ok())?;
     let config = loaded.config;
+
+    if args.host_apply {
+        init_logging(&config.log.level)?;
+        return host_apply(&config, &path).await;
+    }
 
     if let Some((file, dry_run)) = &args.import {
         // Safe while the service runs: the list is replaced atomically and re-read on change.
@@ -268,10 +357,7 @@ async fn main() -> Result<()> {
         .with_context(|| format!("cannot bind HTTP on {}", config.web.bind))?;
     tracing::info!(http = %config.web.bind, "tonearm {} running", env!("CARGO_PKG_VERSION"));
 
-    let endpoint = match &config.mpd.tcp {
-        Some(addr) => Endpoint::Tcp(addr.clone()),
-        None => Endpoint::Unix(config.mpd.socket.clone()),
-    };
+    let endpoint = mpd_endpoint(&config);
     let password = secrets.get(MPD_PASSWORD_SECRET).cloned();
     tracing::info!(mpd = %endpoint, password = password.is_some(), "player: connecting to MPD in the background");
     let client = Client::new(endpoint, password);

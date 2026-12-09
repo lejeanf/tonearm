@@ -463,19 +463,29 @@ Security and About. An orange **Preview** pill marks a page that still shows sam
 all or part. A few worth knowing:
 
 - **Playback**: **Crossfade** (Off, 2, 4 or 8 s; **2 s** unless you choose otherwise),
-  **ReplayGain** (Off, Track or Album; Off by default), **Gapless albums** and the name of
-  the output MPD plays to. The server keeps your choices and puts them back on MPD after a
+  **ReplayGain** (Off, Track or Album; Off by default), **Gapless albums** and
+  **Show headphones** (with cuemix-web). The server keeps your choices and puts them back on MPD after a
   restart of either one. With **Gapless albums** on (the default) there is no fade between
   two tracks of the same album played in order, so a live record or a continuous mix runs on
   as pressed; with it off, the fade applies there too. With shuffle on, every change of track
   fades. ReplayGain evens out loudness using the tags in your files, and each side of a fade
   keeps its own level; untagged files play as they are. A radio stream is never faded.
-- **Library**: the music folder, when the library was last read and how long it took,
-  **Rescan** (asks MPD to look for new and changed files; the library follows on its own),
-  and how many artists, albums and tracks it holds, with how many albums have no cover or
-  only a small one (under 500 px). The library is also read again by itself whenever MPD's
-  database changes. Choosing another music folder and **Auto-rescan** are still a preview and
-  change nothing.
+  Under **Audio output**, when the [installer](INSTALL.md) set up MPD, **Play on** chooses a
+  **Sound card** (pick the device; **Look for sound cards** after plugging one in), a
+  **Stream** over the network (choose its port) or **Nothing**. **Apply** restarts the player,
+  so the music stops for a few seconds, and sets up the volume again to match whether
+  cuemix-web is configured. With your own MPD, this only shows the output's name.
+- **Library**: the **Folder** your music is in, as the server sees it. **Test** says whether
+  it exists, whether the server can read it and how many audio files it holds ("Not found",
+  "Can't read: permission denied for user tonearm", "0 audio files found"). **Save**, then
+  **Change folder**, moves Tonearm and MPD to it and reads the library again; if they do not
+  start with it, the old folder is put back. Saving needs the helper the
+  [installer](INSTALL.md) adds; without it the page says what to run, and **Test** still
+  works. Below: when the library was last read and how long it took, **Rescan** (asks MPD to
+  look for new and changed files; the library follows on its own), and how many artists,
+  albums and tracks it holds, with how many albums have no cover or only a small one (under
+  500 px). The library is also read again by itself whenever MPD's database changes.
+  **Auto-rescan** is still a preview and changes nothing.
 - **Requests (Lidarr)**: connects Tonearm to your [Lidarr](https://lidarr.audio/) (3.x). Set
   up Lidarr first: a **root folder** (Settings, Media Management) that is the same music
   folder Tonearm plays from (it may have another path in Lidarr, such as `/music`); a

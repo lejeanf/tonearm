@@ -53,8 +53,8 @@ level = "info"
 # secret: the installer provisions it as the systemd credential `mpd_password`; it can also be
 # stored under that name in <state_dir>/secrets.json.
 socket = "/run/tonearm-mpd/socket"
-# For development only: reach an MPD over TCP instead of the socket, as "host:port". The
-# installer never makes MPD listen on TCP. Also TONEARM_MPD_TCP; TONEARM_MPD_SOCKET sets the socket.
+# Reach an MPD of your own over TCP instead of the socket, as "host:port" (the installer never
+# makes its own MPD listen on TCP). Also TONEARM_MPD_TCP; TONEARM_MPD_SOCKET sets the socket.
 # tcp = "127.0.0.1:6600"
 
 # The library itself comes from MPD's database. The server reads the music folder only for
@@ -62,7 +62,7 @@ socket = "/run/tonearm-mpd/socket"
 # folder, pictures come through MPD (cover.* files and embedded art).
 [library]
 # Root of the music files, as the server sees it (the same folder as MPD's music_directory;
-# also TONEARM_MUSIC_ROOT). The cover finder writes cover.jpg into album folders under it, and
+# also TONEARM_MUSIC_ROOT). Settings > Library changes it, with MPD's, on an installed server. The cover finder writes cover.jpg into album folders under it, and
 # never anywhere else.
 music_root = "/srv/music"
 
