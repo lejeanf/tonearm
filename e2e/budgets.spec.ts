@@ -304,7 +304,6 @@ test.describe("chunks", () => {
     expect(await chunks(page, "ta:tabs")).toEqual(["music", "player", "radios", "settings"]);
     const prefetched = ["covers", "duplicates", "music", "player", "radios", "requests", "settings", "tidy"];
     expect(await chunks(page)).toEqual(prefetched);
-    // This server has no cuemix-web: Settings fetches the plain volume, not the room card.
     await page.evaluate(() => (location.hash = "#/settings"));
     await expect.poll(() => chunks(page)).toContain("volume");
     expect(await chunks(page)).not.toContain("room-card");

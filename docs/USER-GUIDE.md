@@ -536,8 +536,8 @@ all or part. A few worth knowing:
 
 - **Playback**: **Crossfade** (Off, 2, 4 or 8 s; **2 s** unless you choose otherwise),
   **ReplayGain** (Off, Track or Album; Off by default), **Gapless albums** and
-  **Show headphones** (with cuemix-web or a second sound card). The server keeps your choices and puts them back on MPD after a
-  restart of either one. With **Gapless albums** on (the default) there is no fade between
+  **Show headphones** (with cuemix-web or a second sound card). The server keeps your choices
+  and puts them back on MPD after a restart of either one. With **Gapless albums** on (the default) there is no fade between
   two tracks of the same album played in order, so a live record or a continuous mix runs on
   as pressed; with it off, the fade applies there too. With shuffle on, every change of track
   fades. ReplayGain evens out loudness using the tags in your files, and each side of a fade

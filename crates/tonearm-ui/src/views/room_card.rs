@@ -81,7 +81,6 @@ fn Level(name: &'static str, icon: &'static str, channel: RoomChannel) -> impl I
                 class="onoff"
                 type="button"
                 disabled=move || !connected.get()
-                // A label has to hold the word on the button.
                 aria-label=move || format!("{}: {name} power", if on.get() { "On" } else { "Off" })
                 aria-pressed=move || if on.get() { "true" } else { "false" }
                 on:click=move |_| {

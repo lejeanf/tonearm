@@ -213,7 +213,8 @@ cuemix-web or a second sound card has a second box.
 - No meters: they come from the interface's meter bank, which only cuemix-web relays.
 - `mpd.conf`'s `mixer_type` is chosen by `host::mixer` whenever the output is written (the
   installer, or Settings > Playback): `none` with cuemix-web; else `hardware` on the card's
-  playback control (`amixer`, hence the helper's access to ALSA devices), else `software`.
+  playback control (`amixer`, hence the helper's access to ALSA devices; MPD finds a control by
+  name, so one whose name is shared by a second control is skipped), else `software`.
   Adding or removing cuemix-web later takes effect at the next such write.
 
 ### A second sound card
@@ -1218,8 +1219,9 @@ itself. `host/` splits the work the same way the updater does:
   not stay up, puts the old files back. After a folder change it asks MPD to rescan.
 
 The helper's unit has a read-only system apart from `/etc/tonearm`, `/etc/systemd/system`,
-`/etc/mpd.conf` and the state directory, no devices and only the capabilities needed to write
-those and to look at the music folder as another user (`deploy/tonearm-host.service`). The
+`/etc/mpd.conf` and the state directory, only the ALSA character devices (to read a card's
+mixer controls with `amixer`) and the capabilities needed to write those and to look at the
+music folder as another user (`deploy/tonearm-host.service`). The
 installer writes the same files through `tonearm setup ...`. Without the helper, **Test** runs
 inside the service and saving is refused.
 

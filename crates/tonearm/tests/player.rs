@@ -271,7 +271,6 @@ async fn the_volume_is_set_and_muting_remembers_the_level() -> TestResult {
     let a = next_audio(&mut ws, |a| a.volume == Some(0)).await?;
     assert_eq!(a.muted_from, Some(40));
 
-    // Turned while muted: nothing is heard, unmuting goes there.
     assert_eq!(
         send(&mut ws, 3, Command::SetVolume { percent: 55 }).await?,
         None

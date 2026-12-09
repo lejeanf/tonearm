@@ -8,7 +8,7 @@ use tonearm::config::{self, Config};
 use tonearm::engine::{self, EngineConfig};
 use tonearm::mpd::{Client, Endpoint};
 use tonearm::secrets::Secrets;
-use tonearm::settings::{self, Settings};
+use tonearm::settings::Settings;
 use tonearm::web::admin::{self, AdminToken};
 use tonearm::web::server::{self, WebConfig};
 use tracing_subscriber::EnvFilter;
@@ -365,12 +365,8 @@ async fn main() -> Result<()> {
         client: client.clone(),
         state_dir: Some(config.storage.state_dir.clone()),
     });
-    // Saved settings win over config.toml; the room address is the first of them.
-    let defaults = settings::Values::from([(
-        tonearm_proto::setting::ROOM_CUEMIX_URL.to_owned(),
-        config.room.cuemix_url.clone(),
-    )]);
-    let (saved_settings, warnings) = Settings::load(&config.storage.state_dir, defaults)?;
+    let (saved_settings, warnings) =
+        Settings::load_with_room(&config.storage.state_dir, &config.room.cuemix_url)?;
     for w in warnings {
         tracing::warn!("{w}");
     }

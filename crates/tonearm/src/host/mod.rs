@@ -93,7 +93,6 @@ pub(crate) fn playback_control(contents: &str) -> Option<String> {
     let mut found = Vec::new();
     for line in contents.lines() {
         if let Some(rest) = line.strip_prefix("Simple mixer control '") {
-            // MPD finds a control by name: a second one of the same name is out of reach.
             name = rest.strip_suffix("',0").filter(|n| !n.contains('"'));
         } else if let Some(caps) = line.trim().strip_prefix("Capabilities:")
             && caps

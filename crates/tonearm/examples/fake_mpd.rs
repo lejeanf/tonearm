@@ -9,8 +9,9 @@
 //! them (for the duplicate finder); `--library untagged` adds an album of untagged files;
 //! `--library managed` is for renaming with Lidarr; `--library scale` is the generated library
 //! of the scale budgets (3,000 albums, 40,000 tracks); `--library 300x4000` any other size.
-//! `--no-mixer` leaves it without a volume. `--password PW` makes it ask for a password. `--playlist "NAME=URI|URI"` (repeatable)
-//! starts it with that stored playlist. It stops on SIGINT/SIGTERM.
+//! `--no-mixer` leaves it without a volume. `--password PW` makes it ask for a password.
+//! `--playlist "NAME=URI|URI"` (repeatable) starts it with that stored playlist. It stops on
+//! SIGINT/SIGTERM.
 
 use std::path::PathBuf;
 

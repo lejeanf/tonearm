@@ -60,7 +60,6 @@ fn Dial(
                 class="onoff"
                 type="button"
                 disabled=disabled
-                // A label has to hold the word on the button.
                 aria-label=move || {
                     format!("{}: {label} power", if muted.get() { "Muted" } else { "On" })
                 }
