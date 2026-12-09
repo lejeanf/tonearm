@@ -1660,7 +1660,9 @@ because a shared CI runner's speed varies by about ±15 ms around a 50 ms limit:
 - **More samples.** Each page is a fresh repeat visit; the first tap of a test is a warm-up and
   is dropped, then the median of `tapRuns` (9) taps is taken.
 - **Runner speed.** Before its samples, each test times a fixed piece of work in a page under the
-  same slowdown (300 rows built, laid out over a frame, a script loop, another frame). Its median
+  same slowdown (600 rows built and laid out over a frame, restyled and laid out again, another
+  frame: the kind of work a tap does, without pure script, whose speed varies more between
+  runner CPUs). Its median
   over `calibrationMs`, the reference on GitHub's runner, is the run's speed factor, kept between
   `speedMin` and `speedMax`. The median is divided by it before the comparison with budget x 1.2,
   so a slow runner does not fail a PR while a slower interface still does. The log shows the raw
