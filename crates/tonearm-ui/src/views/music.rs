@@ -395,27 +395,48 @@ fn warm_artist(c: &Catalog, id: u32) {
     );
 }
 
-/// A row of the A-Z list, with nothing that reacts: the playing artist and loaded pictures
-/// are marked by the list itself, so a thousand rows are quick to build and to drop.
-fn plain_artist_row(c: &Catalog, a: &IndexArtist) -> impl IntoView + use<> {
-    let pic = c.artist_pic(a, THUMB_SMALL);
-    view! {
-        <li>
-            <a class="row" id=format!("ar-{}", a.id) href=Route::Artist(a.id).href() draggable="false">
-                <span
-                    class="av"
-                    style:background=format!("hsl({} 35% 28%)", preview::hue(&a.name))
-                    aria-hidden="true"
-                >
-                    {preview::initials(&a.name)}
-                    {(!pic.is_empty())
-                        .then(|| view! { <img class="logo" src=pic alt="" loading="lazy" decoding="async" draggable="false"/> })}
-                </span>
-                <span class="rt">{a.name.clone()}<small>{plural(a.albums.len(), "album")}</small></span>
-                <Ic n="chevron-right"/>
-            </a>
-        </li>
+fn escape(text: &str, out: &mut String) {
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
     }
+}
+
+/// Rows of the A-Z list as HTML, with nothing that reacts: the playing artist and loaded
+/// pictures are marked by the list itself, so a thousand rows are quick to build and to drop.
+fn artist_rows(c: &Catalog, artists: &[IndexArtist]) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(artists.len() * 420);
+    for a in artists {
+        let pic = c.artist_pic(a, THUMB_SMALL);
+        let _ = write!(
+            out,
+            r#"<li><a class="row" id="ar-{}" href="{}" draggable="false"><span class="av" style="background:hsl({} 35% 28%)" aria-hidden="true">"#,
+            a.id,
+            Route::Artist(a.id).href(),
+            preview::hue(&a.name),
+        );
+        escape(&preview::initials(&a.name), &mut out);
+        if !pic.is_empty() {
+            out.push_str(r#"<img class="logo" alt="" loading="lazy" decoding="async" draggable="false" src=""#);
+            escape(&pic, &mut out);
+            out.push_str(r#"">"#);
+        }
+        out.push_str(r#"</span><span class="rt">"#);
+        escape(&a.name, &mut out);
+        let _ = write!(
+            out,
+            r##"<small>{}</small></span><svg class="ic" aria-hidden="true"><use href="#i-chevron-right"></use></svg></a></li>"##,
+            plural(a.albums.len(), "album"),
+        );
+    }
+    out
 }
 
 fn row_el(id: u32) -> Option<web_sys::Element> {
@@ -983,14 +1004,8 @@ fn Artists() -> impl IntoView {
                                         .get()
                                         .then(|| {
                                             let end = ((i + 1) * FIRST_ROWS).min(rows.idx.artists.len());
-                                            view! {
-                                                <ul class="list">
-                                                    {rows.idx.artists[i * FIRST_ROWS..end]
-                                                        .iter()
-                                                        .map(|a| plain_artist_row(&rows, a))
-                                                        .collect_view()}
-                                                </ul>
-                                            }
+                                            let html = artist_rows(&rows, &rows.idx.artists[i * FIRST_ROWS..end]);
+                                            view! { <ul class="list" inner_html=html></ul> }
                                         })
                                 }
                             })
