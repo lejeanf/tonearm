@@ -33,6 +33,11 @@ means nothing has been released yet.
   time; the space is freed only when you empty the trash.
 
 ### Fixed
+- **Music > Artists** is quicker to browse: the A-Z rail lights each letter as you drag over it
+  (it could lag by half a second and skip letters), a letter lands on its first artist instead
+  of a screen or more away, the rail always fits above the player bar, opening an artist is
+  faster, and pictures for where you are heading are fetched ahead. With a mouse you can drag
+  the list and it glides when you let go.
 - **Tags & names** counts say "1 file" and "1 track", not "1 files" or "1 tracks".
 - **Back from an album opened through Now Playing** leads to the album's artist, then to the
   artists, instead of reopening the player.

@@ -1396,6 +1396,36 @@ the TLS configuration and `User-Agent` of `net::Fetcher`, which accepts only a `
 5. Small payloads: precompressed assets, system fonts, no web fonts.
 6. Optimistic UI: taps respond within a frame; the next server event corrects them.
 
+### The Artists list
+
+The A-Z list (`views/music.rs`, `Artists`) has one row per artist, a thousand or more, so each
+row is plain HTML with nothing reactive in it, built 40 rows (`FIRST_ROWS`) per animation frame.
+Each 40-row chunk is a `ul` with `content-visibility:auto`; its height before it is first drawn
+is `--chunk`, measured from the first chunk, so a jump does not land on a guessed height.
+- **Now playing**: one effect adds the `now` class to the playing artist's row by its id,
+  instead of every row watching the player.
+- **Rail**: a pointer move lights its letter directly (the `at` class), with no reactive update
+  in between, and scrolls once per frame, however many moves arrive. The jump builds rows only
+  as far as that letter, puts its first artist just under the sticky header, and corrects for a
+  few frames while the chunks it passed are drawn. The rail's position and height are set from
+  where it sits and the player bar's top (`fit_rail`, on mount and on resize); below 13 px a
+  letter, every other letter is a dot. The letters of the rows on screen (`on`) are found after
+  the scroll settles, one read per frame.
+- **Mouse drag**: a press on the list that moves 6 px scrolls it instead of clicking, and on
+  release it glides, slowing down, until another press or a wheel turn. Rows are not drag
+  sources (`draggable="false"`), or the browser would start dragging the link. Touch scrolling
+  is the browser's own.
+- **Preloading** (`preload.rs`): pictures likely to be needed next are decoded in idle time,
+  three at a time, at most 48 waiting, the newest guess first: the rows a fling is heading for,
+  the first rows of the next letters in the drag's direction, and the album covers of an artist
+  under the mouse or a finger. Nothing is preloaded with Save-Data on.
+- **Server**: thumbnails read from disk are kept in memory (`art::Store`, 16 MiB, newest kept),
+  and their responses carry `Server-Timing: thumb;desc=memory|disk`.
+
+Budgets: the rail's letter latency and the longest frame of a wheel fling are compared with
+main's build in CI ([Budget harness](#budget-harness)); landing, rail fit and the mouse drag
+are checked in the same file.
+
 The budgets are enforced in CI (`make budgets`): headless Chromium with a 4x CPU slowdown
 and a 20 Mbit/s, 20 ms network, on a generated library of 3,000 albums and 40,000 tracks.
 The WASM size budget (`e2e/budgets.json`) counts, brotli-compressed, what each of the three

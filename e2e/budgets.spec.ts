@@ -1187,6 +1187,157 @@ test.describe("library (fake MPD, scale library)", () => {
     judge("search -> results", pr.flat(), main.flat(), budgets.tapToViewMs);
   });
 
+  /** The Artists list, every row built, on a repeat visit with the CI profile. */
+  const artistsReady = async (page: Page) => {
+    await libraryIn(page);
+    await page.evaluate(() => { location.hash = "#/music/artists"; });
+    await page.locator(".al a.row").nth(999).waitFor({ state: "attached" });
+    await page.waitForTimeout(300);
+  };
+
+  test("A-Z rail: a drag lights each letter as the finger reaches it: no slower than main, or 50 ms", async ({ browser }) => {
+    test.setTimeout(300_000);
+    test.skip(!target.hasPlayer, "needs the fake MPD (TONEARM_FAKE_MPD)");
+    const { pr, main } = await paired(async (url) => {
+      let out: number[] = [];
+      await repeatVisit(
+        browser,
+        async (page) => {
+          await artistsReady(page);
+          await page.evaluate(() => {
+            const w = window as any;
+            const rail = document.querySelector(".rail")!;
+            w.__lit = [] as number[];
+            let t0 = 0;
+            let seen = "";
+            rail.addEventListener("pointermove", () => { t0 = performance.now(); }, { capture: true });
+            const check = () => {
+              const lit = (rail.querySelector(".at") ?? rail.querySelector(".on"))?.textContent ?? "";
+              if (t0 && lit && lit !== seen) {
+                seen = lit;
+                const start = t0;
+                t0 = 0;
+                requestAnimationFrame(() => w.__lit.push(performance.now() - start));
+              }
+            };
+            new MutationObserver(check).observe(rail, { attributes: true, subtree: true });
+          });
+          const r = (await page.locator(".rail").boundingBox())!;
+          const at = (i: number) => r.y + (r.height * (i + 0.5)) / 27;
+          await page.mouse.move(r.x + r.width / 2, at(0));
+          await page.mouse.down();
+          for (let i = 1; i <= 13; i++) {
+            await page.mouse.move(r.x + r.width / 2, at(i));
+            await page.waitForTimeout(60);
+          }
+          await page.mouse.up();
+          const lit: number[] = await page.evaluate(() => (window as any).__lit);
+          out = [median(lit), 13 - lit.length];
+        },
+        url,
+      );
+      return out;
+    });
+    judge("rail letter lit", pr.map((x) => x[0]), main.map((x) => x[0]), budgets.railLetterMs);
+    expect(Math.max(...pr.map((x) => x[1])), "letters the rail never lit").toBe(0);
+  });
+
+  test("a wheel fling through the artists keeps frames short: no slower than main, or 50 ms", async ({ browser }) => {
+    test.setTimeout(300_000);
+    test.skip(!target.hasPlayer, "needs the fake MPD (TONEARM_FAKE_MPD)");
+    const { pr, main } = await paired(async (url) => {
+      let worst = 0;
+      await repeatVisit(
+        browser,
+        async (page) => {
+          await artistsReady(page);
+          await page.evaluate(() => {
+            const w = window as any;
+            w.__gaps = [] as number[];
+            let last = performance.now();
+            const tick = (t: number) => {
+              w.__gaps.push(t - last);
+              last = t;
+              if (!w.__stop) requestAnimationFrame(tick);
+            };
+            requestAnimationFrame(tick);
+          });
+          await page.mouse.move(500, 400);
+          for (let i = 0; i < 60; i++) {
+            await page.mouse.wheel(0, 150);
+            await page.waitForTimeout(16);
+          }
+          await page.waitForTimeout(300);
+          worst = await page.evaluate(() => {
+            const w = window as any;
+            w.__stop = true;
+            return Math.max(...w.__gaps.slice(1));
+          });
+        },
+        url,
+      );
+      return [worst];
+    });
+    judge("fling worst frame", pr.flat(), main.flat(), budgets.flingFrameMs);
+  });
+
+  test("A-Z rail: fits above the player bar, and a tap lands on the letter's first artist", async ({ page }) => {
+    test.skip(!target.hasPlayer, "needs the fake MPD (TONEARM_FAKE_MPD)");
+    await page.setViewportSize({ width: 1100, height: 560 });
+    await page.addInitScript(() =>
+      document.addEventListener("DOMContentLoaded", () => {
+        const s = document.createElement("style");
+        s.textContent = ".al a.row{padding-bottom:4px}";
+        document.head.append(s);
+      }),
+    );
+    await page.goto(`${target.url}/#/music/artists`);
+    await libraryIn(page);
+    await page.locator(".al a.row").nth(20).waitFor();
+    const fit = await page.evaluate(() => [
+      document.querySelector(".rail")!.getBoundingClientRect().bottom,
+      document.querySelector(".np")!.getBoundingClientRect().top,
+    ]);
+    expect(fit[0]).toBeLessThanOrEqual(fit[1]);
+    await expect(page.locator(".rail")).toHaveClass(/short/);
+    for (const [letter, name] of [["M", "Marlowe"], ["F", "Fable"]]) {
+      const i = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".indexOf(letter);
+      const r = (await page.locator(".rail").boundingBox())!;
+      await page.mouse.click(r.x + r.width / 2, r.y + (r.height * (i + 0.5)) / 27);
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const under = document.querySelector(".msticky")!.getBoundingClientRect().bottom + 12;
+            return document.elementFromPoint(600, under)?.closest("li")?.querySelector(".rt")?.firstChild?.textContent ?? "";
+          }),
+        )
+        .toBe(`${name} Atlas 1`);
+    }
+  });
+
+  test("the artist list scrolls with a mouse drag and glides on release; a click still opens", async ({ page }) => {
+    test.skip(!target.hasPlayer, "needs the fake MPD (TONEARM_FAKE_MPD)");
+    await page.setViewportSize({ width: 1100, height: 700 });
+    await page.goto(`${target.url}/#/music/artists`);
+    await libraryIn(page);
+    await page.locator(".al a.row").nth(20).waitFor();
+    const top = () => page.evaluate(() => document.querySelector(".shell")!.scrollTop);
+    await page.mouse.move(500, 600);
+    await page.mouse.down();
+    for (let i = 1; i <= 12; i++) {
+      await page.mouse.move(500, 600 - i * 30);
+      await page.waitForTimeout(10);
+    }
+    await page.mouse.up();
+    const released = await top();
+    expect(released).toBeGreaterThan(300);
+    await expect.poll(top).toBeGreaterThan(released + 50);
+    await expect(page).toHaveURL(/#\/music\/artists$/);
+    await page.waitForTimeout(1500);
+    await page.mouse.click(500, 400);
+    await expect(page).toHaveURL(/#\/music\/artist\/\d+$/);
+  });
+
   test("A-Z rail, artist page, album page, play and queue", async ({ page }) => {
     test.skip(!target.hasPlayer, "needs the fake MPD (TONEARM_FAKE_MPD)");
     await page.goto(`${target.url}/#/music/artists`);

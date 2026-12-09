@@ -565,7 +565,7 @@ fn Artists() -> impl IntoView {
                 c.as_ref()
                     .map_or(0, |c| c.idx.artists.len().div_ceil(FIRST_ROWS))
             });
-            grow(chunks, all);
+            set_timeout(move || grow(chunks, all), Duration::from_millis(80));
         }
     });
 
