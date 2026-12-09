@@ -20,6 +20,7 @@ pub mod config;
 pub mod covers;
 pub mod duplicates;
 pub mod engine;
+mod fsutil;
 pub mod host;
 pub mod inline_hashes;
 pub mod library;

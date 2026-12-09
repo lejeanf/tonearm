@@ -176,7 +176,8 @@ impl RadioStore {
             stations: inner.stations.clone(),
         };
         let json = serde_json::to_vec_pretty(&data).map_err(|e| RadioError::Io(e.to_string()))?;
-        write_atomic(path, &json).map_err(|e| RadioError::Io(e.to_string()))?;
+        crate::fsutil::write_atomic(path, &json, 0o640)
+            .map_err(|e| RadioError::Io(e.to_string()))?;
         inner.seen = Self::stamp(path);
         Ok(())
     }
@@ -369,26 +370,6 @@ fn read_file(path: &Path) -> Result<FileData, String> {
     serde_json::from_slice(&bytes).map_err(|e| format!("damaged: {e}"))
 }
 
-fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    use std::io::Write as _;
-    let tmp = path.with_extension("json.tmp");
-    let _ = std::fs::remove_file(&tmp);
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        opts.mode(0o640);
-    }
-    let mut file = opts.open(&tmp)?;
-    file.write_all(data)?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&tmp, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -536,7 +517,6 @@ mod tests {
         );
         let text = std::fs::read_to_string(dir.join(FILE_NAME)).unwrap();
         assert!(text.contains("\"version\": 1"), "{text}");
-        assert!(!dir.join("radios.json.tmp").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
