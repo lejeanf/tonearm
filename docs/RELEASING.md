@@ -58,9 +58,14 @@ A version containing `-` (for example `1.0.0-rc.1`) is published as a pre-releas
 ## What a release contains
 
 - `tonearm-vX.Y.Z-x86_64-unknown-linux-musl`: the static server binary, interface embedded
+- `install.sh`: `deploy/linux-setup.sh`, the file [INSTALL.md](INSTALL.md) downloads
+- `tonearm-vX.Y.Z-installer.tar.gz`: the units and files that installer needs
 - `SHA256SUMS`
 - `THIRD-PARTY-LICENSES.txt`: the notices of the software in the binary
-- a `.minisig` signature for each of the three (trusted comment `tonearm <file name>`)
+- a `.minisig` signature for each of them (trusted comment `tonearm <file name>`)
+
+The installer carries the public key itself; packaging fails if it differs from
+`deploy/minisign.pub`.
 
 Verify by hand:
 

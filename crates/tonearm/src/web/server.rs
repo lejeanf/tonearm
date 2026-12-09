@@ -222,6 +222,7 @@ pub(super) struct AppState {
     pub(super) waveforms: Arc<crate::waveform::Waveforms>,
     pub(super) tidy: Arc<crate::tidy::Tidy>,
     pub(super) duplicates: Arc<crate::duplicates::Duplicates>,
+    pub(super) host: Arc<crate::host::Host>,
 }
 
 fn directory_config(cfg: &WebConfig) -> crate::radio::directory::DirectoryConfig {
@@ -325,6 +326,10 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         mpd: cfg.mpd.clone(),
     });
     let state = AppState {
+        host: Arc::new(crate::host::Host::new(
+            cfg.state_dir.clone(),
+            cfg.music_root.clone(),
+        )),
         duplicates,
         room,
         automations,
@@ -385,6 +390,7 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         .merge(super::lidarr_api::routes())
         .merge(super::tidy_api::routes())
         .merge(super::duplicates_api::routes())
+        .merge(super::host_api::routes())
         .fallback(get(static_handler))
         // Inside the host guard, so a 408 carries the security headers too.
         .layer(axum::middleware::from_fn_with_state(

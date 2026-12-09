@@ -42,7 +42,6 @@ pub struct Store {
     pub add_open: RwSignal<bool>,
     pub add_target: RwSignal<Option<AddTarget>>,
     pub artist_title: RwSignal<String>,
-    pub root: RwSignal<String>,
     pub toast: RwSignal<Option<String>>,
     pub toast_undo: RwSignal<Option<Callback<()>>>,
 }
@@ -65,7 +64,6 @@ impl Store {
             add_open: RwSignal::new(false),
             add_target: RwSignal::new(None),
             artist_title: RwSignal::new(String::new()),
-            root: RwSignal::new("/srv/music".to_owned()),
             toast: RwSignal::new(None),
             toast_undo: RwSignal::new(None),
         }

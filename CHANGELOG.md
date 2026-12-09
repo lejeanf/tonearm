@@ -8,6 +8,22 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Added
+- **Install on any Linux machine** with systemd: `install.sh` from a release downloads and
+  verifies Tonearm, then asks for the music folder, the player, the audio output, the port and
+  the addresses, and offers the optional connections. Running it again keeps what is
+  configured; `--upgrade` only swaps the program; `--yes` runs without questions
+  ([docs/INSTALL.md](docs/INSTALL.md)).
+- **Settings > Library**: the music folder can be changed, with **Test** (does it exist, can
+  the server read it, how many audio files).
+- **Settings > Playback**: the audio output (sound card, network stream or nothing) can be
+  changed when the installer set up MPD.
+
+### Changed
+- An existing install needs the installer's upgrade once (`sudo tonearm-install --upgrade`, or
+  `proxmox-setup.sh --ctid N` on Proxmox) before the folder and output can be saved from
+  Settings. An update from the app does not add the helper.
+
 ## [0.1.7] - 2026-12-08
 
 ### Added

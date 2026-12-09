@@ -1,0 +1,15 @@
+[Unit]
+Description=Tonearm: watch for a music folder or audio output change asked for in Settings
+Documentation=https://github.com/lejeanf/tonearm/blob/main/docs/INSTALL.md
+
+[Path]
+# Written by the unprivileged tonearm service. The helper reads it as untrusted input and
+# removes it first.
+PathExists=/var/lib/tonearm/host-request
+Unit=tonearm-host.service
+# A request that cannot be removed must not make this unit spin.
+TriggerLimitIntervalSec=1min
+TriggerLimitBurst=10
+
+[Install]
+WantedBy=multi-user.target
