@@ -367,6 +367,7 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         .route("/api/library/index/{hash}", get(super::library_api::index))
         .route("/api/library/album/{id}", get(super::library_api::album))
         .route("/api/library/search", get(super::library_api::search))
+        .route("/api/library/track", get(super::library_api::track))
         .route("/api/playlists/tracks", get(super::playlist_api::tracks))
         .route(
             "/api/cover/{album}/{size}/{v}",

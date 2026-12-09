@@ -12,6 +12,14 @@ means nothing has been released yet.
 - Scrubbing from the now-playing bar no longer needs the thin line at its top: slide sideways
   anywhere on the bar, buttons and title included, and let go to seek. A tap still does what
   it did. Press **Esc**, or slide well above the bar, to call it off.
+- In the full player, the cover, the album name and **Show album** now open the album's page,
+  and the artist name opens the artist's. **Show album** no longer unfolds a track list inside
+  the player.
+
+### Fixed
+- **Show album** was missing for files without an album tag.
+- A yellow outline could stay on the now-playing bar or the player's close button after using
+  the mouse. It now shows only when you move around with the keyboard.
 
 ## [0.1.7] - 2026-12-08
 

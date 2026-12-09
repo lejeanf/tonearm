@@ -338,11 +338,14 @@ button.link-row{padding:0;border:0;background:none;font:inherit;cursor:pointer}
 .p-top{display:flex;align-items:center;justify-content:space-between;width:100%;max-width:420px}
 .p-top .btn-ic{color:var(--text);text-decoration:none}
 .p-act{display:flex;gap:4px}
-.p-cv{width:min(100%,360px,calc(100dvh - 440px));min-width:150px;margin:4px 0 14px}
+/* --pg: the one gap between the player's groups; auto margins centre them in what is left */
+.p-cv{width:min(100%,360px,calc(100dvh - 480px));min-width:150px;margin:auto 0 var(--pg)}
+.player{--pg:clamp(12px,3dvh,28px)}
+.player>:last-child{margin-bottom:auto}
 .p-title{margin:0;font-size:1.375rem;text-align:center;overflow-wrap:anywhere}
-.p-sub{margin:4px 0 10px;text-align:center}
+.p-sub{margin:4px 0 0;text-align:center}
 .p-time{display:flex;justify-content:space-between;width:100%;max-width:420px;font-size:.8125rem;font-variant-numeric:tabular-nums;color:var(--dim)}
-.p-ctl{display:flex;align-items:center;justify-content:space-between;width:100%;max-width:420px;margin-top:10px}
+.p-ctl{display:flex;align-items:center;justify-content:space-between;width:100%;max-width:420px;margin-top:var(--pg)}
 .tg{position:relative;display:grid;place-items:center;width:48px;height:48px;border:0;border-radius:50%;background:none;color:var(--text);cursor:pointer}
 .tg[aria-pressed=true]{color:var(--accent)}
 .tg .ic{width:24px;height:24px}
@@ -552,8 +555,11 @@ a.row .chev{flex:none}
 .p-act [data-tip]::after{content:attr(data-tip);position:absolute;top:calc(100% + 4px);right:0;z-index:5;display:none;padding:6px 10px;border:1px solid var(--line2);border-radius:8px;background:var(--surface);color:var(--text);font-size:.8125rem;white-space:nowrap;pointer-events:none}
 .p-act [data-tip][data-held]::after,.p-act [data-tip]:focus-visible::after{display:block}
 @media (hover:hover){.p-act [data-tip]:hover::after{display:block}}
-.p-albbtn{flex:none;margin-top:12px}
-.p-alb{flex:none;width:100%;max-width:420px;margin-top:8px}
+.p-albbtn{flex:none;margin-top:var(--pg);text-decoration:none}
+a.p-cv{display:block;flex:none}
+.player:focus-visible{outline:none}
+.p-sub a{display:inline-block;padding:4px 0;color:inherit;text-decoration:none}
+@media (hover:hover){.p-sub a:hover{text-decoration:underline}}
 .row.now .rt,.row.now .no,.tile.now .tt{color:var(--accent)}
 a.row.now .rt::before,.tile.now .tt::before{content:"\25B6\FE0E\00A0";font-size:.75rem}
 .row.now .no{font-size:0}
