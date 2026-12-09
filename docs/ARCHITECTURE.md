@@ -1667,7 +1667,10 @@ agree to within a few milliseconds:
   `regressionMax` (1.15) times main's. The log shows both means, the ratio, every sample, and
   whether this build is over its absolute budget on this runner.
 - **Without main's build** (none in the last 20 runs of main, or a local run without
-  `TONEARM_BASE_BIN`), the means are held to budget x 1.2. "Skeleton painted" is First Contentful Paint (or the `ta:skeleton` mark). The app also sets `ta:swap-start`, `ta:mounted`, the `ta:swap` measure, `ta:interactive` and `ta:library`. axe-core checks run in the same file.
+  `TONEARM_BASE_BIN`), the means are held to budget x 1.2. With main's build, a mean over
+  budget x 1.2 is shown as a warning on the run's summary but does not fail.
+
+"Skeleton painted" is First Contentful Paint (or the `ta:skeleton` mark). The app also sets `ta:swap-start`, `ta:mounted`, the `ta:swap` measure, `ta:interactive` and `ta:library`. axe-core checks run in the same file.
 
 ## Licences
 

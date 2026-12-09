@@ -155,6 +155,7 @@ function judge(label: string, pr: number[], main: number[], budget: number) {
     return;
   }
   const b = trimmed(main);
+  if (over) console.log(`::warning title=Budget::${label}: ${m.toFixed(1)} ms, over the ${limit(budget)} ms limit on this runner (main: ${b.toFixed(1)} ms)`);
   console.log(
     `${label}: this build ${m.toFixed(1)} ms, main ${b.toFixed(1)} ms, ratio ${(m / b).toFixed(2)} (max ${budgets.regressionMax})${over}; ` +
       `this ${pr.map(Math.round).join(" ")}; main ${main.map(Math.round).join(" ")}`,
@@ -226,7 +227,7 @@ test.describe("budgets (CI profile)", () => {
     expect(med.cls).toBeLessThanOrEqual(budgets.maxCls);
   });
 
-  test("tap on a tab shows the new view within 50 ms (data in memory)", async ({ browser }) => {
+  test("tap on a tab shows the new view (data in memory): no slower than main, or 50 ms", async ({ browser }) => {
     const { pr, main } = await paired(async (url) => {
       let ms = 0;
       await repeatVisit(
@@ -1107,7 +1108,7 @@ test.describe("library (fake MPD, scale library)", () => {
   const libraryIn = (page: Page) =>
     page.waitForFunction(() => performance.getEntriesByName("ta:library").length > 0, null, { timeout: 30_000 });
 
-  test("repeat visit: the index is in memory within budget, the Artists tab shows it within 50 ms", async ({ browser }) => {
+  test("repeat visit: the index in memory and the Artists tab: no slower than main, or within budget", async ({ browser }) => {
     test.skip(!target.hasPlayer, "needs the fake MPD (TONEARM_FAKE_MPD)");
     for (const url of [target.url, ...(base ? [base.url] : [])]) {
       const context = await browser.newContext();
@@ -1134,7 +1135,7 @@ test.describe("library (fake MPD, scale library)", () => {
     judge("tap -> artists", pr.map((x) => x[1]), main.map((x) => x[1]), budgets.tapToViewMs);
   });
 
-  test("search: artists and albums answer within 50 ms, from memory", async ({ browser }) => {
+  test("search: artists and albums answer from memory: no slower than main, or 50 ms", async ({ browser }) => {
     test.skip(!target.hasPlayer, "needs the fake MPD (TONEARM_FAKE_MPD)");
     const { pr, main } = await paired(async (url) => {
       let out = 0;
