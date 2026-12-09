@@ -708,7 +708,7 @@ fn Artists() -> impl IntoView {
     Effect::new(move |_| {
         if let Some(el) = rail.get() {
             let el: HtmlElement = el.into();
-            request_animation_frame(move || fit_rail(&el));
+            request_animation_frame(move || set_timeout(move || fit_rail(&el), Duration::ZERO));
         }
     });
     let resized = Closure::<dyn FnMut()>::new(move || {
