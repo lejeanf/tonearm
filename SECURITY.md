@@ -34,6 +34,9 @@ internet, and it has no user accounts. What it defends against:
 - losing music while clearing duplicates (only copies with the same audio can be moved, after
   a confirmation, to a hidden folder in the music root, never the copy that is kept; only the
   files listed there can be deleted for good, after another confirmation);
+- losing music by removing an album (after a confirmation it is only moved to a hidden folder
+  in the music root, the browser naming the album, never a path; it is deleted only when the
+  trash is emptied, after another confirmation);
 - server-side request forgery through pasted radio or cover URLs and the cover sources
   (http(s) only, local addresses refused unless allowlisted, redirects checked at every hop);
 - leaking who you are to outside services (cover and logo lookups go out from the server

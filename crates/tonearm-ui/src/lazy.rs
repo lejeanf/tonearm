@@ -19,6 +19,9 @@ pub enum Screen {
     CoverFinder(RwSignal<Option<CoverAlbum>>),
     Tidy,
     Duplicates,
+    Rated,
+    /// The "Remove album from disk" sheet of an album page.
+    RemoveAlbum(RwSignal<Option<u32>>),
     Requests,
     RequestArtist(&'static str),
     RequestLabel(&'static str),
@@ -53,6 +56,19 @@ fn load_tidy() -> Loaded {
 
 fn tidy(_: Screen) -> AnyView {
     view! { <crate::views::tidy::Tidy/> }.into_any()
+}
+
+#[wasm_split(rated, fallible)]
+fn load_rated() -> Loaded {
+    Ok(rated)
+}
+
+fn rated(screen: Screen) -> AnyView {
+    use crate::views::rated::{Rated, RemoveSheet};
+    match screen {
+        Screen::RemoveAlbum(sel) => view! { <RemoveSheet sel=sel/> }.into_any(),
+        _ => view! { <Rated/> }.into_any(),
+    }
 }
 
 #[wasm_split(duplicates, fallible)]
@@ -117,6 +133,7 @@ pub fn on_demand(screen: Screen) -> AnyView {
             Screen::Covers | Screen::CoverFinder(_) => load_covers().await,
             Screen::Tidy => load_tidy().await,
             Screen::Duplicates => load_duplicates().await,
+            Screen::Rated | Screen::RemoveAlbum(_) => load_rated().await,
             Screen::Requests | Screen::RequestArtist(_) | Screen::RequestLabel(_) => {
                 load_requests().await
             }

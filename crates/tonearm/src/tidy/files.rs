@@ -161,7 +161,7 @@ pub fn prune(root: &Path, dirs: &BTreeSet<String>) {
     }
 }
 
-fn is_audio(path: &Path) -> bool {
+pub fn is_audio(path: &Path) -> bool {
     path.extension()
         .and_then(|x| x.to_str())
         .is_some_and(|x| AUDIO.contains(&x.to_ascii_lowercase().as_str()))

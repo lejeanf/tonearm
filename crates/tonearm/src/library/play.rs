@@ -6,6 +6,7 @@ use tonearm_proto::library::LibItem;
 
 use super::model::Index;
 use crate::mpd::protocol::quote;
+use crate::ratings::Taste;
 
 /// Most tracks one command adds (MPD's queue holds 16,384 by default).
 pub const MAX_TRACKS: usize = 5000;
@@ -63,18 +64,19 @@ pub fn shuffle<T>(v: &mut [T], mut seed: u64) {
 }
 
 /// Replace the queue and play. `from`: a track of the item to start at (ignored when
-/// shuffling, and when it is not part of the item).
+/// shuffling, and when it is not part of the item). Shuffling follows the ratings.
 pub fn plan_play(
     index: &Index,
     item: &LibItem,
     shuffled: bool,
     from: Option<&str>,
+    taste: &Taste,
     seed: u64,
 ) -> Result<Vec<String>, String> {
     let mut list = uris(index, item)?;
     let mut start = 0;
     if shuffled {
-        shuffle(&mut list, seed);
+        taste.shuffle(&mut list, |u| u, seed);
     } else if let Some(f) = from {
         start = list.iter().position(|u| u == f).unwrap_or(0);
     }
@@ -133,7 +135,15 @@ mod tests {
     fn an_album_plays_in_order_and_from_a_track() {
         let idx = index();
         let new = idx.albums.iter().find(|a| a.title == "New").unwrap().id;
-        let lines = plan_play(&idx, &LibItem::Album { id: new }, false, None, 1).unwrap();
+        let lines = plan_play(
+            &idx,
+            &LibItem::Album { id: new },
+            false,
+            None,
+            &Taste::default(),
+            1,
+        )
+        .unwrap();
         assert_eq!(
             lines,
             [
@@ -148,6 +158,7 @@ mod tests {
             &LibItem::Album { id: new },
             false,
             Some("a/new/2 \"q\".flac"),
+            &Taste::default(),
             1,
         )
         .unwrap();
@@ -158,9 +169,25 @@ mod tests {
     fn an_artist_plays_oldest_album_first_and_shuffle_keeps_every_track() {
         let idx = index();
         let ar = idx.artists[0].id;
-        let lines = plan_play(&idx, &LibItem::Artist { id: ar }, false, None, 1).unwrap();
+        let lines = plan_play(
+            &idx,
+            &LibItem::Artist { id: ar },
+            false,
+            None,
+            &Taste::default(),
+            1,
+        )
+        .unwrap();
         assert_eq!(lines[1], r#"add "a/old/1.flac""#);
-        let mut shuffled = plan_play(&idx, &LibItem::Artist { id: ar }, true, None, 99).unwrap();
+        let mut shuffled = plan_play(
+            &idx,
+            &LibItem::Artist { id: ar },
+            true,
+            None,
+            &Taste::default(),
+            99,
+        )
+        .unwrap();
         assert_eq!(shuffled.len(), 5);
         assert_eq!(shuffled.last().unwrap(), "play 0");
         shuffled.sort();
@@ -202,7 +229,10 @@ mod tests {
                 uri: "http://example.com/s".into(),
             },
         ] {
-            assert!(plan_play(&idx, &item, false, None, 1).is_err(), "{item:?}");
+            assert!(
+                plan_play(&idx, &item, false, None, &Taste::default(), 1).is_err(),
+                "{item:?}"
+            );
             assert!(plan_append(&idx, &item).is_err(), "{item:?}");
         }
     }
