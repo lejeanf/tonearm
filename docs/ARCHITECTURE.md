@@ -90,10 +90,10 @@ data; `shows_sample` in `crates/tonearm-ui/src/app.rs` is the list. Planned work
 | `coalesce.rs` | A reply that comes later, and the last-value-wins write of a knob (the room's and the second card's). |
 | `headphones.rs`, `mixer.rs` | The second sound card's volume, and `tonearm mixer`, the process that turns it. |
 | `automation/` | Runner (`mod`), pure trigger and condition `logic`, `shelly` devices, `store`. |
-| `net/` | `fetch` is the guarded client for third-party fetches; `http` the small status-aware client of the updater and Lidarr. |
+| `net/` | `fetch` is the guarded client for third-party fetches; `http` the small status-aware client of the updater and Lidarr; `cidr` the address ranges of `[web] trusted_proxies`, read by the configuration and the web server. |
 | `update/` | `github`, `verify`, `service` (unprivileged), `apply` (root helper). |
 | `host/` | [Host helper](#host-helper): the server's side (`mod`), `apply` (root), `probe` (a look at a folder), `files` (the text of `mpd.conf` and the drop-ins), `setup` (the installer's commands). |
-| `web/` | `server` (router, host and origin checks, headers, timeouts), `ws` (the socket), `admin` (pairing token), `body` and `cidr` helpers, and one `*_api` file per HTTP area (`library`, `playlist`, `radio`, `covers`, `lidarr`, `tidy`, `duplicates`, `ratings` with the trash, `waveform`, `host`) plus `automation_ws`. |
+| `web/` | `server` (router, host and origin checks, headers, timeouts), `ws` (the socket), `admin` (pairing token), `guard` (the same-origin check, the pairing gate of changing routes with their JSON body, `no-store`: every `*_api` file uses these and writes none of its own), the `body` helper, and one `*_api` file per HTTP area (`library`, `playlist`, `radio`, `covers`, `lidarr`, `tidy`, `duplicates`, `ratings` with the trash, `waveform`, `host`) plus `automation_ws`. |
 
 ### Interface (`crates/tonearm-ui/src/`)
 
@@ -1621,7 +1621,7 @@ mixing, so both sides of a fade keep their own level.
 |---|---|---|
 | A player command | `Command` in `tonearm-proto/src/lib.rs`, `plan` in `engine/mod.rs` | `web/ws.rs` (routing, admin gating), `live.rs` (optimistic effect), `mpd/fake.rs`, `tests/player.rs` |
 | A message pushed to clients | `ServerMsg` in `tonearm-proto` | `web/ws.rs` (initial send and change arm), `ws.rs` in the UI |
-| An HTTP route | `router` in `web/server.rs` or the feature's `web/*_api.rs` | body limit, admin and origin checks |
+| An HTTP route | `router` in `web/server.rs` or the feature's `web/*_api.rs` | body limit, admin and origin checks (`web/guard.rs`: one `Gate` per area) |
 | A setting | key and check in `tonearm-proto`, `settings.rs` | the page in `views/` |
 | A config key | `config.rs` | `config.example.toml`, [DEPLOYMENT.md](DEPLOYMENT.md) |
 | A page or route | `route.rs`, `app.rs`, `views/` | `shows_sample` in `app.rs` |
@@ -1737,7 +1737,30 @@ The volume curve of cuemix-web's Monitor and Phones knobs, ported from its `fron
 
 Run with Node 22: `TONEARM_BIN=/path/to/tonearm npm --prefix e2e ci`, `npx --prefix e2e playwright install --with-deps chromium`, then `TONEARM_BIN=/path/to/tonearm npm --prefix e2e run budgets`. `TONEARM_WSL` runs a Linux binary from a Windows host. Without `TONEARM_BIN` the built interface is served statically and tests that need `/ws` are skipped.
 
-Profile and budgets live in `e2e/budgets.json`: 4x CPU slowdown, 20 Mbit/s, 20 ms latency; timings are the median of 5 runs against budget x 1.2. "Skeleton painted" is First Contentful Paint (or the `ta:skeleton` mark). The app also sets `ta:swap-start`, `ta:mounted`, the `ta:swap` measure, `ta:interactive` and `ta:library`. axe-core checks run in the same file.
+Profile and budgets live in `e2e/budgets.json`: 4x CPU slowdown, 20 Mbit/s, 20 ms latency; timings are the median of 5 runs against budget x 1.2.
+
+The interaction budgets (tap to view, tap to Artists, search, library in memory) compare with
+main instead of a fixed number, because a shared CI runner's speed varies from run to run by
+more than the budgets' margin (the same tap measured 36 to 78 ms), while the samples of one run
+agree to within a few milliseconds:
+- **In the page.** A tap is a real click; its time runs from the moment the page handles the
+  click to the first frame that shows the new view, so the runner's delays in sending the click
+  do not count.
+- **Against main, in the same job.** CI downloads the server that main's latest successful run
+  built (kept 30 days; `TONEARM_BASE_BIN`) and starts it next to this build. Each test takes one
+  warm-up and then `tapRuns` (11) samples on each, alternating, so both see the same runner. It
+  fails when this build's trimmed mean (without the fastest and slowest quarter, because a tap
+  lands one frame earlier or later, so samples often fall into two groups) is more than
+  `regressionMax` (1.15) times main's. The log shows both means, the ratio, every sample, and
+  the budget and the hard cap.
+- **Without main's build** (none in the last 20 runs of main, or a local run without
+  `TONEARM_BASE_BIN`), the means are held to budget x 1.2.
+- **Targets and a hard cap.** With main's build, a mean over its budget (50 ms for a tap or a
+  search, 600 ms for the library in memory) is a warning on the run's summary, and a mean over
+  `hardCap` (2) times the budget fails even when main is as slow, so 15% steps cannot add up
+  unnoticed.
+
+"Skeleton painted" is First Contentful Paint (or the `ta:skeleton` mark). The app also sets `ta:swap-start`, `ta:mounted`, the `ta:swap` measure, `ta:interactive` and `ta:library`. axe-core checks run in the same file.
 
 ## Licences
 
