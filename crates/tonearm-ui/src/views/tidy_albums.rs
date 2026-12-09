@@ -33,6 +33,7 @@ fn short(i: Issue) -> &'static str {
         Issue::MixedYear => "years differ",
         Issue::Placeholder => "placeholder name",
         Issue::TitlePattern => "number and artist in titles",
+        Issue::Garbled => "garbled text",
         // Said elsewhere: the folded group and the Artists tab.
         Issue::MbId | Issue::Spelling => "",
     }
