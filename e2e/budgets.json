@@ -18,7 +18,7 @@
   "railLetterMs": 50,
   "railLetterMsNote": "A-Z rail drag on the Artists list, CI profile: from the pointer move to the frame that lights its letter, median of 13 moves. Main at 0.1.8 took 300-800 ms and skipped about 10 letters; 0.1.9 lights each in 5-12 ms.",
   "flingFrameMs": 50,
-  "flingFrameMsNote": "60 wheel steps of 150 px down the 1,000-artist list, CI profile: the longest frame. 17-33 ms at 0.1.9.",
+  "flingFrameMsNote": "60 wheel steps of 150 px down the 1,000-artist list, CI profile: the longest frame. 17-33 ms at 0.1.9. Frames come in whole 16.7 ms steps, so this one is not compared with main: over the budget warns, over hardCap times it fails.",
   "libraryReadyMs": 600,
   "libraryReadyMsNote": "Repeat visit, CI profile: from navigation start until the browser copy of the scale library (3,000 albums) is parsed and in memory (mark ta:library). 360 ms measured at M2.",
   "maxCls": 0.01,

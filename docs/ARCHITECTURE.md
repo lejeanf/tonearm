@@ -1400,10 +1400,12 @@ the TLS configuration and `User-Agent` of `net::Fetcher`, which accepts only a `
 
 The A-Z list (`views/music.rs`, `Artists`) has one row per artist, a thousand or more, so the
 rows are written as an HTML string (`artist_rows`, names escaped) with nothing reactive in them,
-40 rows (`FIRST_ROWS`) per animation frame, starting 80 ms after the first paint. Leptos views
-for the rows cost the Music tab about 10 KB more on its first load.
+The first frame has 20 rows (`FIRST_PAINT`, a tall screen's worth); from 80 ms after it, one
+40-row chunk (`FIRST_ROWS`) is appended per animation frame with plain DOM calls. Leptos views
+for the rows, or a reactive slot per chunk, made the first frame slower and cost the Music tab
+about 10 KB more on its first load.
 Each 40-row chunk is a `ul` with `content-visibility:auto`; its height before it is first drawn
-is `--chunk`, measured from the first chunk, so a jump does not land on a guessed height.
+is `--chunk`, 40 times the first row's height, so a jump does not land on a guessed height.
 - **Now playing**: one effect adds the `now` class to the playing artist's row by its id,
   instead of every row watching the player.
 - **Rail**: a pointer move lights its letter directly (the `at` class), with no reactive update
@@ -1426,9 +1428,10 @@ is `--chunk`, measured from the first chunk, so a jump does not land on a guesse
 - **Server**: thumbnails read from disk are kept in memory (`art::Store`, 16 MiB, newest kept),
   and their responses carry `Server-Timing: thumb;desc=memory|disk`.
 
-Budgets: the rail's letter latency and the longest frame of a wheel fling are compared with
-main's build in CI ([Budget harness](#budget-harness)); landing, rail fit and the mouse drag
-are checked in the same file.
+Budgets: the rail's letter latency is compared with main's build in CI
+([Budget harness](#budget-harness)); the longest frame of a wheel fling, which moves in whole
+frames, is held to its target and hard cap only. Landing, rail fit and the mouse drag are
+checked in the same file.
 
 The budgets are enforced in CI (`make budgets`): headless Chromium with a 4x CPU slowdown
 and a 20 Mbit/s, 20 ms network, on a generated library of 3,000 albums and 40,000 tracks.
