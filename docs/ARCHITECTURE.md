@@ -1398,8 +1398,10 @@ the TLS configuration and `User-Agent` of `net::Fetcher`, which accepts only a `
 
 ### The Artists list
 
-The A-Z list (`views/music.rs`, `Artists`) has one row per artist, a thousand or more, so each
-row is plain HTML with nothing reactive in it, built 40 rows (`FIRST_ROWS`) per animation frame.
+The A-Z list (`views/music.rs`, `Artists`) has one row per artist, a thousand or more, so the
+rows are written as an HTML string (`artist_rows`, names escaped) with nothing reactive in them,
+40 rows (`FIRST_ROWS`) per animation frame, starting 80 ms after the first paint. Leptos views
+for the rows cost the Music tab about 10 KB more on its first load.
 Each 40-row chunk is a `ul` with `content-visibility:auto`; its height before it is first drawn
 is `--chunk`, measured from the first chunk, so a jump does not land on a guessed height.
 - **Now playing**: one effect adds the `now` class to the playing artist's row by its id,
@@ -1411,6 +1413,8 @@ is `--chunk`, measured from the first chunk, so a jump does not land on a guesse
   where it sits and the player bar's top (`fit_rail`, on mount and on resize); below 13 px a
   letter, every other letter is a dot. The letters of the rows on screen (`on`) are found after
   the scroll settles, one read per frame.
+- **Events**: one native listener on the list handles pointer, wheel (passive, so scrolling never
+  waits for it), drag start and picture loads; each `on:` handler would add its own code.
 - **Mouse drag**: a press on the list that moves 6 px scrolls it instead of clicking, and on
   release it glides, slowing down, until another press or a wheel turn. Rows are not drag
   sources (`draggable="false"`), or the browser would start dragging the link. Touch scrolling
