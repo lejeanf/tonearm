@@ -74,7 +74,12 @@ pub struct Conn {
     pub update: RwSignal<Option<UpdateState>>,
     pub library: RwSignal<Option<LibraryStatus>>,
     pub covers: RwSignal<CoverStatus>,
+    /// `covers.counts` on its own, for Settings: a screen that read `covers` itself would
+    /// share that code with the Covers screen and move it into a chunk Music loads.
+    pub cover_counts: RwSignal<tonearm_proto::covers::CoverCounts>,
     pub fixes: RwSignal<FixCounts>,
+    /// `fixes.rev` on its own: what an open fixing page watches.
+    fixes_rev: RwSignal<u32>,
     pub cover_search: RwSignal<Option<CoverSearch>>,
     pub auto: Autos,
     /// Payloads arrive just before the `Ack` of their command.
@@ -96,9 +101,9 @@ impl Conn {
     /// Runs `then` whenever the library or a fixing page's lists changed after now: a fixing
     /// page reads its lists again.
     pub fn on_fixes_changed(&self, then: impl Fn() + 'static) {
-        let fixes = self.fixes;
+        let fixes_rev = self.fixes_rev;
         Effect::new(move |seen: Option<u32>| {
-            let rev = fixes.with(|f| f.rev);
+            let rev = fixes_rev.get();
             if seen.is_some_and(|s| s != rev) {
                 then();
             }
@@ -129,7 +134,9 @@ impl Conn {
             update: RwSignal::new(None),
             library: RwSignal::new(None),
             covers: RwSignal::new(CoverStatus::default()),
+            cover_counts: RwSignal::new(Default::default()),
             fixes: RwSignal::new(FixCounts::default()),
+            fixes_rev: RwSignal::new(0),
             cover_search: RwSignal::new(None),
             auto: Autos::new(),
             replies: StoredValue::new_local(HashMap::new()),
@@ -444,8 +451,14 @@ impl Conn {
             Some(ServerMsg::Library(l)) => self.library.set(Some(l)),
             Some(ServerMsg::Playlists(p)) => self.playlists.set(p),
             Some(ServerMsg::Ratings { list }) => self.ratings.set(list),
-            Some(ServerMsg::CoverStatus(c)) => self.covers.set(c),
-            Some(ServerMsg::Fixes(f)) => self.fixes.set(f),
+            Some(ServerMsg::CoverStatus(c)) => {
+                self.cover_counts.set(c.counts);
+                self.covers.set(c);
+            }
+            Some(ServerMsg::Fixes(f)) => {
+                self.fixes_rev.set(f.rev);
+                self.fixes.set(f);
+            }
             Some(ServerMsg::CoverSearch(s)) => self.cover_search.set(Some(s)),
             Some(ServerMsg::Automations(s)) => self.auto.set_state(s),
             Some(ServerMsg::Readings(r)) => self.auto.set_readings(&r),
