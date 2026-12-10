@@ -230,6 +230,7 @@ pub(super) struct AppState {
     pub(super) waveforms: Arc<crate::waveform::Waveforms>,
     pub(super) tidy: Arc<crate::tidy::Tidy>,
     pub(super) duplicates: Arc<crate::duplicates::Duplicates>,
+    pub(super) fixes: crate::fixes::Fixes,
     pub(super) ratings: Arc<crate::ratings::Ratings>,
     pub(super) trash: Arc<crate::trash::Trash>,
     pub(super) host: Arc<crate::host::Host>,
@@ -360,7 +361,14 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         cfg.state_dir.clone(),
         cfg.music_root.clone(),
     ));
+    let fixes = crate::fixes::spawn(crate::fixes::Sources {
+        covers: covers.clone(),
+        tidy: tidy.clone(),
+        duplicates: duplicates.clone(),
+        library: cfg.library.clone(),
+    });
     let state = AppState {
+        fixes,
         headphones: crate::headphones::Headphones::start(host.clone(), cfg.mixer_socket.clone()),
         host,
         duplicates,

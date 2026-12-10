@@ -139,9 +139,19 @@ is left alone unless you type in it). **Save** lists what will change before **W
 writes it into the files. The change is listed in **Tags & names > Changes** with **Undo**, and
 in the Activity log. A read-only library cannot be edited.
 
+### What is left to fix
+
+Under the Artists tab, three chips open the fixing pages and say how much each has left:
+**Tags & names · 12 albums · 340 files** (albums with tag problems, files to rename),
+**Duplicates · 5 songs** (songs with copies to review) and **7 covers to fix** (missing or
+low-resolution covers, without the albums you marked "wanted" or "no cover"; the chip is
+hidden when there is none). These are the numbers the pages themselves show. They follow the
+library: after a rescan, a fix, or a change made on another device, the chips and any fixing
+page you have open update on their own.
+
 ### Covers
 
-The **Covers** page (Music › the "missing covers" line, or `#/music/covers`) has two tabs.
+The **Covers** page (Music › the "covers to fix" chip, or `#/music/covers`) has two tabs.
 
 **Albums** is one compact table of the albums that need attention, never a grid of empty
 squares. The bar on top counts them (for example "504 missing · 331 low-res · 452 wanted"); tap

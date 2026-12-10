@@ -9,6 +9,7 @@ use super::tidy_albums::{Albums, Artists};
 use super::tidy_names::Names;
 use crate::http;
 use crate::ui::{Ic, Sheet, store};
+use crate::ws::Conn;
 
 pub(super) const POLL: Duration = Duration::from_millis(1500);
 
@@ -71,6 +72,7 @@ pub fn Tidy() -> impl IntoView {
             tab.set(0);
         }
     });
+    expect_context::<Conn>().on_fixes_changed(move || bump(w.rev));
     Effect::new(move |_| {
         w.poll.get();
         spawn_local(async move {
