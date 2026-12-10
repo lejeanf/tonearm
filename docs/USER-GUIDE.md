@@ -460,17 +460,26 @@ before **Rename all**.
 same file in another folder, or the same artist and title with the same length. On a server
 whose music is read-only the page says so and only previews.
 
-- **To review**: each song with how many copies and why they look alike, then **Kept** (the
+- **To review**: each song with its album, how many copies and why they look alike, then **Kept** (the
   copy that stays: its format and folder) and **Goes** (the exact copies that **Set aside**
   would move, with their size, or *compare* and the other copy's format). *Exact copies* hold
   the same audio, whatever their tags say; *compare* means they differ (another format, a
   remaster). The arrow at the end of a row unfolds every copy with its full path, marked
   *keep*, *goes*, *compare* or *flagged*. On a phone, what is kept and what goes is a line
-  under the title. Tap a song to compare the copies: format, length, size, folder and waveform, and
+  under the title. **Sort by** orders the list by artist (as it opens), by album, or with the
+  most certain first. Tap a song to compare the copies: format, length, size, folder and waveform, and
   **Play** to hear one now in the room (it replaces the queue). The best copy is chosen for
   you (lossless first, then quality, then the complete album, then not in a downloads
   folder); pick another if you like, then **Keep this one, flag the others**. **Not
-  duplicates** takes the song off the list.
+  duplicates** takes the song off the list. The copy that is playing shows the player's bar
+  with its position and length: drag it to hear another passage, and **Play** on the other
+  copy carries on from the same moment, so you compare like with like. Once you decide, the
+  next song to compare opens by itself ("3 of 41 to compare"), in the order of the list;
+  **Skip** moves on without deciding, and the sheet closes after the last one.
+- **Fix several at once**: tick songs (or the box at the top for all of them) and **Fix N**.
+  After one confirmation that says how many files it touches, exact copies are set aside and,
+  where the copies differ, the copy chosen as best is kept and the others are flagged.
+  Nothing is deleted: **Flagged** and **Set aside** undo it.
 - **Set aside N exact copies** moves the extra exact copies, after you confirm, to a hidden
   `.tonearm-removed` folder in your music folder; they leave the library. The copy that is kept
   is never moved. It runs on the server, so you can leave the page: a card shows how far it is

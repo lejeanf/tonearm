@@ -76,6 +76,12 @@ test("two copies are compared and the one not kept is flagged, then unflagged", 
   await expect(sheet.getByRole("radio")).toHaveCount(2);
   await expect(sheet.getByRole("radio").nth(1)).toBeChecked();
   await expect(sheet.getByRole("button", { name: /^Play the copy in/ })).toHaveCount(2);
+  await expect(sheet).toContainText("1 of 1 to compare");
+  await expect(sheet.getByRole("button", { name: "Skip" })).toHaveCount(0);
+  await expect(sheet.locator(".dup-seek")).toHaveCount(0);
+  await sheet.getByRole("button", { name: /^Play the copy in/ }).first().click();
+  await expect(sheet.locator("li.copy.on .dup-seek [role=slider]")).toBeVisible();
+  await expect(sheet.locator(".dup-seek")).toHaveCount(1);
   await axe(page);
   await sheet.getByRole("button", { name: "Keep this one, flag the others" }).click();
   await expect(page.getByText("1 song with copies")).toBeVisible();
@@ -84,6 +90,42 @@ test("two copies are compared and the one not kept is flagged, then unflagged", 
   await expect(row).toContainText("The Example Band/Best Of/03 Paper Moon.mp3");
   await row.getByRole("button", { name: "Unflag" }).click();
   await expect(page.getByText("No copy is flagged.")).toBeVisible();
+});
+
+test("the list sorts by artist or album, and Fix decides the ticked songs after one confirmation", async ({ page }) => {
+  await open(page);
+  const songs = page.getByRole("list", { name: "Songs with copies" });
+  await expect(songs.getByRole("listitem").first()).toContainText("Opening");
+  await page.getByLabel("Sort by").selectOption("Album");
+  await expect(songs.getByRole("listitem")).toHaveCount(2);
+  await expect(songs.getByRole("listitem").first()).toContainText("First Light ·");
+
+  await page.getByRole("checkbox", { name: "Select Opening" }).check();
+  const bar = page.getByRole("region", { name: "Selection" });
+  await expect(bar).toContainText("1 selected");
+  await page.getByRole("checkbox", { name: "Select every song listed" }).check();
+  await expect(bar).toContainText("2 selected");
+  await axe(page);
+  await bar.getByRole("button", { name: "Fix 2" }).click();
+  const confirm = page.getByRole("dialog", { name: "Please confirm" });
+  await expect(confirm).toContainText("Fix 2 songs?");
+  await expect(confirm).toContainText("1 exact copy is moved to the hidden .tonearm-removed folder");
+  await expect(confirm).toContainText("1 other copy is flagged");
+  expect(target.musicFile(DOWNLOAD)).toBe(true);
+  await confirm.getByRole("button", { name: "Fix", exact: true }).click();
+  await expect.poll(() => target.musicFile(ASIDE)).toBe(true);
+  expect(target.musicFile(MAIN)).toBe(true);
+  await expect(page.getByText("No duplicates found.")).toBeVisible();
+  await expect(bar).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Flagged", exact: true }).click();
+  await page.locator("li", { hasText: "Paper Moon" }).getByRole("button", { name: "Unflag" }).click();
+  await expect(page.getByText("No copy is flagged.")).toBeVisible();
+  await page.getByRole("button", { name: "Set aside", exact: true }).click();
+  await page.locator("li", { hasText: DOWNLOAD }).getByRole("button", { name: "Put back" }).click();
+  await expect.poll(() => target.musicFile(DOWNLOAD)).toBe(true);
+  await page.getByRole("button", { name: "To review" }).click();
+  await expect(page.getByText("2 songs with copies")).toBeVisible();
 });
 
 test("a running set-aside shows how far it is, with Stop, and locks the other buttons", async ({ page }) => {
