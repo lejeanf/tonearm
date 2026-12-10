@@ -383,7 +383,8 @@ Fix the tags first, then rename: files with missing tags are not renamed.
 - **Albums** lists what is missing or inconsistent, in two groups.
   - **Ready to fix** holds the certain matches: the track count and every track length agree,
     or titles such as `01 - Artist - Title` that every track has and that agree with its tags or
-    folders, to be taken apart into number, artist and title.
+    folders, to be taken apart into number, artist and title, or **garbled text** (names such as
+    `匀琀攀瘀攀渀猀`, text stored in the wrong byte order) that can be read back letter for letter.
     Each row says what it adds or replaces. **Fix** writes one album, **Fix N** all of them
     (exactly the ones counted, also those folded under **Show all**).
   - **Needs you** is everything else, one row each: **Choose** between several releases,

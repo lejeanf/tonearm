@@ -65,6 +65,30 @@ pub fn embedded(title: &str) -> Option<(u16, String, String)> {
     (!artist.is_empty() && !title.is_empty()).then(|| (number, artist.to_owned(), title.to_owned()))
 }
 
+/// Text that is UTF-16 read in the wrong byte order: every letter became a character whose
+/// low byte is zero (`匀琀攀瘀攀渀猀` for `Stevens`). `None` when the text is not like that,
+/// `Some(None)` when it is but cannot be read back, `Some(Some(text))` when it can.
+pub fn unscrambled(text: &str) -> Option<Option<String>> {
+    let marks = text
+        .encode_utf16()
+        .filter(|u| u & 0xff == 0 && matches!(u.swap_bytes(), 0x20..=0x7e))
+        .count();
+    if marks < 3 || marks * 2 <= text.encode_utf16().count() {
+        return None;
+    }
+    let back: Option<String> = text
+        .encode_utf16()
+        .map(|u| {
+            let c = char::from_u32(u32::from(u.swap_bytes()))?;
+            (u.swap_bytes() < 0x250 && !c.is_control()).then_some(c)
+        })
+        .collect();
+    let clean = back
+        .map(|b| b.trim().to_owned())
+        .filter(|b| b.chars().count() >= 3 && b.chars().any(|c| !b.starts_with(c)));
+    Some(clean)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,5 +136,40 @@ mod tests {
         ] {
             assert_eq!(embedded(plain), None, "{plain}");
         }
+    }
+
+    #[test]
+    fn utf16_read_in_the_wrong_order_is_read_back() {
+        use crate::mpd::fake::wrong_byte_order as scrambled;
+        for name in ["Piet Stevens", "Ada", "Caf\u{e9} Tacvba"] {
+            assert_eq!(
+                unscrambled(&scrambled(name)),
+                Some(Some(name.to_owned())),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            unscrambled("\u{7dcb}\u{6978}\u{7400}\u{2000}\u{5300}\u{7400}\u{6500}"),
+            Some(None)
+        );
+        for plain in [
+            "Stevens",
+            "\u{41d}\u{430}\u{442}\u{430}\u{448}\u{430}",
+            "\u{5f20}\u{5b66}\u{53cb}",
+            "\u{4e00}\u{4e00}",
+            "",
+        ] {
+            assert_eq!(unscrambled(plain), None, "{plain}");
+        }
+        assert_eq!(unscrambled("\u{4e00}\u{4e00}\u{4e00}"), Some(None));
+        assert_eq!(
+            unscrambled("\u{4e00}\u{6b65}\u{4e00}\u{6b65}\u{4e00}\u{6b65}"),
+            None
+        );
+        assert_eq!(
+            unscrambled(&scrambled("\u{d8}resund Trio")),
+            Some(None),
+            "a lone surrogate is not a letter"
+        );
     }
 }
