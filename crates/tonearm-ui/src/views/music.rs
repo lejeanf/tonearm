@@ -528,6 +528,30 @@ struct Pane {
     marked: Option<u32>,
     grab: Option<Grab>,
     run: u32,
+    built: usize,
+}
+
+/// Appends the list's 40-row chunks up to `upto`, as plain HTML.
+fn add_chunks(st: StoredValue<Pane>, c: &Catalog, list: &web_sys::Element, upto: usize) {
+    let Some(from) = st.try_get_value().map(|s| s.built) else {
+        return;
+    };
+    let upto = upto.min(c.idx.artists.len().div_ceil(FIRST_ROWS));
+    for i in from..upto {
+        let end = ((i + 1) * FIRST_ROWS).min(c.idx.artists.len());
+        if let Ok(ul) = document().create_element("ul") {
+            ul.set_class_name("list");
+            ul.set_inner_html(&artist_rows(c, &c.idx.artists[i * FIRST_ROWS..end]));
+            let _ = list.append_child(&ul);
+        }
+    }
+    if upto > from {
+        st.update_value(|s| s.built = upto);
+        if let Some(el) = st.get_value().marked.and_then(row_el) {
+            let _ = el.class_list().add_1("now");
+            let _ = el.set_attribute("aria-current", "true");
+        }
+    }
 }
 
 /// How far a press moves before it scrolls instead of clicking.
@@ -563,44 +587,42 @@ fn glide(shell: HtmlElement, speed: f64, t: f64, st: StoredValue<Pane>, mine: u3
 fn Artists() -> impl IntoView {
     let conn = expect_context::<Conn>();
     let lib = lib();
-    let chunks = RwSignal::new(1usize);
     let bubble = RwSignal::new(None::<char>);
     let range = RwSignal::new(None::<(usize, usize)>);
     let rail = NodeRef::<leptos::html::Div>::new();
     let list = NodeRef::<leptos::html::Div>::new();
     let queued = StoredValue::new(false);
     let st = StoredValue::new(Pane::default());
-    let total = move || {
-        lib.catalog.with_untracked(|c| {
-            c.as_ref()
-                .map_or(0, |c| c.idx.artists.len().div_ceil(FIRST_ROWS))
-        })
-    };
 
-    fn grow(chunks: RwSignal<usize>, all: usize) {
+    fn grow(
+        st: StoredValue<Pane>,
+        catalog: RwSignal<Option<Arc<Catalog>>>,
+        list: NodeRef<leptos::html::Div>,
+    ) {
         request_animation_frame(move || {
-            let Some(n) = chunks.try_get_untracked() else {
+            let (Some(pane), Some(el)) = (st.try_get_value(), list.get_untracked()) else {
                 return;
             };
-            if n < all {
-                chunks.set(n + 1);
-                grow(chunks, all);
+            let more = catalog.with_untracked(|c| {
+                c.as_ref().is_some_and(|c| {
+                    add_chunks(st, c, &el, pane.built + 1);
+                    pane.built + 1 < c.idx.artists.len().div_ceil(FIRST_ROWS)
+                })
+            });
+            if more {
+                grow(st, catalog, list);
             }
         });
     }
     Effect::new(move |_| {
         if list.get().is_some() {
-            let all = lib.catalog.with(|c| {
-                c.as_ref()
-                    .map_or(0, |c| c.idx.artists.len().div_ceil(FIRST_ROWS))
-            });
-            set_timeout(move || grow(chunks, all), Duration::from_millis(80));
+            let catalog = lib.catalog;
+            set_timeout(move || grow(st, catalog, list), Duration::from_millis(80));
         }
     });
 
     Effect::new(move |_| {
         let now = lib.playing.get().map(|p| p.1);
-        chunks.track();
         let before = st.get_value().marked;
         if let Some(el) = before.filter(|b| Some(*b) != now).and_then(row_el) {
             let _ = el.class_list().remove_1("now");
@@ -756,8 +778,7 @@ fn Artists() -> impl IntoView {
     fn scroll_to(
         st: StoredValue<Pane>,
         catalog: RwSignal<Option<Arc<Catalog>>>,
-        chunks: RwSignal<usize>,
-        all: usize,
+        list: NodeRef<leptos::html::Div>,
         tries: u8,
     ) {
         request_animation_frame(move || {
@@ -771,12 +792,16 @@ fn Artists() -> impl IntoView {
             match found.filter(|&(_, id)| row_el(id).is_some()) {
                 Some((_, id)) => land(id, st, 4),
                 None if tries > 0 => {
-                    let needed = found.map_or(all, |(r, _)| (r / FIRST_ROWS + 2).min(all));
-                    if chunks.get_untracked() < needed {
-                        chunks.set(needed);
+                    let needed = found.map_or(usize::MAX, |(r, _)| r / FIRST_ROWS + 2);
+                    if let Some(el) = list.get_untracked() {
+                        catalog.with_untracked(|c| {
+                            if let Some(c) = c {
+                                add_chunks(st, c, &el, needed);
+                            }
+                        });
                     }
                     st.update_value(|s| s.target = Some(idx));
-                    scroll_to(st, catalog, chunks, all, tries - 1);
+                    scroll_to(st, catalog, list, tries - 1);
                 }
                 None => {}
             }
@@ -818,7 +843,7 @@ fn Artists() -> impl IntoView {
         let scheduled = st.get_value().target.is_some();
         st.update_value(|s| s.target = Some(idx));
         if !scheduled {
-            scroll_to(st, lib.catalog, chunks, total(), 3);
+            scroll_to(st, lib.catalog, list, 3);
         }
     };
     let release = move || {
@@ -1015,29 +1040,15 @@ fn Artists() -> impl IntoView {
                 return waiting(conn).into_any();
             };
             let present = c.letters();
-            let rows = c.clone();
-            let count = rows.idx.artists.len().div_ceil(FIRST_ROWS);
+            let first = artist_rows(&c, &c.idx.artists[..FIRST_ROWS.min(c.idx.artists.len())]);
+            st.update_value(|s| s.built = 1);
             view! {
                 <div class="al">
                     <div
                         class="grow"
                         node_ref=list
                     >
-                        {(0..count)
-                            .map(|i| {
-                                let rows = rows.clone();
-                                let built = Memo::new(move |_| chunks.get() > i);
-                                move || {
-                                    built
-                                        .get()
-                                        .then(|| {
-                                            let end = ((i + 1) * FIRST_ROWS).min(rows.idx.artists.len());
-                                            let html = artist_rows(&rows, &rows.idx.artists[i * FIRST_ROWS..end]);
-                                            view! { <ul class="list" inner_html=html></ul> }
-                                        })
-                                }
-                            })
-                            .collect_view()}
+                        <ul class="list" inner_html=first></ul>
                     </div>
                     <div
                         class="rail"
