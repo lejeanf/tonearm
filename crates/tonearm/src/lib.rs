@@ -21,6 +21,7 @@ pub mod config;
 pub mod covers;
 pub mod duplicates;
 pub mod engine;
+pub mod fixes;
 mod fsutil;
 pub mod headphones;
 pub mod host;

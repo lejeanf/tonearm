@@ -33,6 +33,14 @@ means nothing has been released yet.
   time; the space is freed only when you empty the trash.
 
 ### Fixed
+- **The Music page and the fixing pages show the same numbers.** The chips now read "Tags &
+  names · 12 albums · 340 files", "Duplicates · 5 songs" and "7 covers to fix", counted once on
+  the server: the same numbers as the headings of Tags & names, File names, Duplicates and
+  Covers. The cover count no longer includes albums you marked "wanted" or "no cover", and
+  Settings > Library shows the Covers page's numbers.
+- **A rescan, or a change made in another window, updates an open fixing page.** Tags & names,
+  File names and Duplicates read their lists again when the library changes; before, they
+  kept the numbers from when the page was opened.
 - **Tags & names** counts say "1 file" and "1 track", not "1 files" or "1 tracks".
 - **Back from an album opened through Now Playing** leads to the album's artist, then to the
   artists, instead of reopening the player.
