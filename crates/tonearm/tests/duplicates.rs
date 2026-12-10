@@ -224,8 +224,14 @@ async fn the_earlier_copy_of_a_completed_album_is_set_aside_and_can_be_put_back(
             .await
             .is_err()
     );
+    let mut bell = d.changes();
+    bell.borrow_and_update();
     let done = d.set_aside_replaced(vec![REMASTER.into()]).await?;
     assert_eq!((done.done, done.failed.len()), (1, 0), "{done:?}");
+    assert!(
+        bell.has_changed()?,
+        "setting aside rings, so the counts follow"
+    );
     assert!(!exists(&root, REMASTER));
     assert!(exists(&root, &format!("{ASIDE_DIR}/{REMASTER}")));
     let aside = d.list(List::Aside);
@@ -249,5 +255,46 @@ async fn a_music_folder_that_cannot_be_written_is_only_previewed() -> TestResult
     assert!(d.empty().await.is_err());
     assert!(d.dismiss("0123456789abcdef").await.is_err());
     assert!(exists(&rig.root(), DOWNLOAD));
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_count_for_the_music_page_is_the_number_of_songs_listed() -> TestResult {
+    let rig = start("count").await?;
+    let d = rig.finder(rig.root());
+    let mut bell = d.changes();
+    assert_eq!(
+        d.to_review(),
+        0,
+        "nothing is known before the library is read"
+    );
+    d.refresh().await;
+    assert!(bell.has_changed()?, "a look through the library rings");
+    bell.borrow_and_update();
+    let listed = |d: &Arc<Duplicates>| {
+        let d = d.clone();
+        async move { u32::try_from(d.overview().await.groups.len()).unwrap_or(u32::MAX) }
+    };
+    assert_eq!((d.to_review(), listed(&d).await), (2, 2));
+
+    d.flag(vec![REMASTER.into()]).await?;
+    assert!(bell.has_changed()?, "flagging rings");
+    bell.borrow_and_update();
+    assert_eq!((d.to_review(), listed(&d).await), (1, 1));
+    d.unflag(vec![REMASTER.into()]).await?;
+    assert_eq!((d.to_review(), listed(&d).await), (2, 2));
+
+    let heroes = group(&d.overview().await, "Heroes").id.clone();
+    bell.borrow_and_update();
+    d.dismiss(&heroes).await?;
+    assert!(bell.has_changed()?, "\"not duplicates\" rings");
+    assert_eq!((d.to_review(), listed(&d).await), (1, 1));
+
+    d.set_aside(Vec::new()).await?;
+    assert_eq!(
+        d.to_review(),
+        listed(&d).await,
+        "the same before MPD has scanned again"
+    );
     Ok(())
 }

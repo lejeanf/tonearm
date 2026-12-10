@@ -46,6 +46,13 @@ pub struct CoverCounts {
     pub no_cover: u32,
 }
 
+impl CoverCounts {
+    /// Covers still to fix: missing or low-res, not marked "wanted" or "no cover".
+    pub fn to_fix(&self) -> u32 {
+        self.missing.saturating_add(self.low_res)
+    }
+}
+
 /// `GET /api/covers`: every album that is not `Ok`, and the counts.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct CoverOverview {
