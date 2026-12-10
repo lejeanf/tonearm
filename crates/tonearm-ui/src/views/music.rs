@@ -455,8 +455,8 @@ fn under_header() -> f64 {
 
 /// Scrolls an artist's row under the header, then corrects for a few frames while the
 /// chunks it passed are drawn at their real height.
-fn land(id: u32, target: StoredValue<Option<usize>>, tries: u8) {
-    if target.try_get_value().flatten().is_some() {
+fn land(id: u32, st: StoredValue<Pane>, tries: u8) {
+    if st.try_get_value().and_then(|s| s.target).is_some() {
         return;
     }
     let (Some(row), Some(shell)) = (row_el(id), shell()) else {
@@ -467,7 +467,7 @@ fn land(id: u32, target: StoredValue<Option<usize>>, tries: u8) {
         shell.set_scroll_top(shell.scroll_top() + off.round() as i32);
     }
     if tries > 0 {
-        request_animation_frame(move || land(id, target, tries - 1));
+        request_animation_frame(move || land(id, st, tries - 1));
     }
 }
 
@@ -518,6 +518,18 @@ struct Grab {
     moved: bool,
 }
 
+/// What the Artists list remembers between events.
+#[derive(Clone, Copy, Default)]
+struct Pane {
+    last: (f64, f64),
+    at: Option<usize>,
+    target: Option<usize>,
+    warmed: Option<u32>,
+    marked: Option<u32>,
+    grab: Option<Grab>,
+    run: u32,
+}
+
 /// How far a press moves before it scrolls instead of clicking.
 const GRAB_SLOP: f64 = 6.0;
 /// The share of the glide's speed kept after each millisecond.
@@ -528,9 +540,9 @@ fn now_ms() -> f64 {
 }
 
 /// Keeps scrolling after a mouse drag, slowing down, until another press or a wheel turn.
-fn glide(shell: HtmlElement, speed: f64, t: f64, run: StoredValue<u32>, mine: u32) {
+fn glide(shell: HtmlElement, speed: f64, t: f64, st: StoredValue<Pane>, mine: u32) {
     request_animation_frame(move || {
-        if run.try_get_value() != Some(mine) {
+        if st.try_get_value().map(|s| s.run) != Some(mine) {
             return;
         }
         let now = now_ms();
@@ -542,7 +554,7 @@ fn glide(shell: HtmlElement, speed: f64, t: f64, run: StoredValue<u32>, mine: u3
         let before = shell.scroll_top();
         shell.set_scroll_top(before + (speed * dt).round() as i32);
         if shell.scroll_top() != before {
-            glide(shell, speed, now, run, mine);
+            glide(shell, speed, now, st, mine);
         }
     });
 }
@@ -557,11 +569,7 @@ fn Artists() -> impl IntoView {
     let rail = NodeRef::<leptos::html::Div>::new();
     let list = NodeRef::<leptos::html::Div>::new();
     let queued = StoredValue::new(false);
-    let last = StoredValue::new((0.0_f64, 0.0_f64));
-    let at = StoredValue::new(None::<usize>);
-    let target = StoredValue::new(None::<usize>);
-    let warmed = StoredValue::new(None::<u32>);
-    let marked = StoredValue::new(None::<u32>);
+    let st = StoredValue::new(Pane::default());
     let total = move || {
         lib.catalog.with_untracked(|c| {
             c.as_ref()
@@ -593,7 +601,7 @@ fn Artists() -> impl IntoView {
     Effect::new(move |_| {
         let now = lib.playing.get().map(|p| p.1);
         chunks.track();
-        let before = marked.get_value();
+        let before = st.get_value().marked;
         if let Some(el) = before.filter(|b| Some(*b) != now).and_then(row_el) {
             let _ = el.class_list().remove_1("now");
             let _ = el.remove_attribute("aria-current");
@@ -602,7 +610,7 @@ fn Artists() -> impl IntoView {
             let _ = el.class_list().add_1("now");
             let _ = el.set_attribute("aria-current", "true");
         }
-        marked.set_value(now);
+        st.update_value(|s| s.marked = now);
     });
 
     let shown_load = Closure::<dyn FnMut(web_sys::Event)>::new(|e: web_sys::Event| {
@@ -658,8 +666,8 @@ fn Artists() -> impl IntoView {
         if let Some(shell) = shell() {
             let y = f64::from(shell.scroll_top());
             let now = window().performance().map_or(0.0, |t| t.now());
-            let (ly, lt) = last.get_value();
-            last.set_value((y, now));
+            let (ly, lt) = st.get_value().last;
+            st.update_value(|s| s.last = (y, now));
             let px_per_frame = if now > lt && now - lt < 300.0 {
                 (y - ly) / (now - lt) * 16.7
             } else {
@@ -747,11 +755,11 @@ fn Artists() -> impl IntoView {
     });
 
     let light = move |idx: Option<usize>| {
-        let before = at.get_value();
+        let before = st.get_value().at;
         if before == idx {
             return;
         }
-        at.set_value(idx);
+        st.update_value(|s| s.at = idx);
         let Some(el) = rail.get_untracked() else {
             return;
         };
@@ -764,14 +772,14 @@ fn Artists() -> impl IntoView {
         }
     };
     fn scroll_to(
-        target: StoredValue<Option<usize>>,
+        st: StoredValue<Pane>,
         catalog: RwSignal<Option<Arc<Catalog>>>,
         chunks: RwSignal<usize>,
         all: usize,
         tries: u8,
     ) {
         request_animation_frame(move || {
-            let Some(idx) = target.try_update_value(Option::take).flatten() else {
+            let Some(idx) = st.try_update_value(|s| s.target.take()).flatten() else {
                 return;
             };
             let found = catalog.with_untracked(|c| {
@@ -779,14 +787,14 @@ fn Artists() -> impl IntoView {
                     .and_then(|c| c.row_from(idx).map(|r| (r, c.idx.artists[r].id)))
             });
             match found.filter(|&(_, id)| row_el(id).is_some()) {
-                Some((_, id)) => land(id, target, 4),
+                Some((_, id)) => land(id, st, 4),
                 None if tries > 0 => {
                     let needed = found.map_or(all, |(r, _)| (r / FIRST_ROWS + 2).min(all));
                     if chunks.get_untracked() < needed {
                         chunks.set(needed);
                     }
-                    target.set_value(Some(idx));
-                    scroll_to(target, catalog, chunks, all, tries - 1);
+                    st.update_value(|s| s.target = Some(idx));
+                    scroll_to(st, catalog, chunks, all, tries - 1);
                 }
                 None => {}
             }
@@ -802,7 +810,7 @@ fn Artists() -> impl IntoView {
         let r = el.get_bounding_client_rect();
         let f = ((f64::from(e.client_y()) - r.top()) / r.height()).clamp(0.0, 0.999);
         let idx = (f * RAIL.len() as f64) as usize;
-        let before = at.get_value();
+        let before = st.get_value().at;
         light(Some(idx));
         if bubble.get_untracked() != Some(RAIL[idx]) {
             bubble.set(Some(RAIL[idx]));
@@ -825,36 +833,36 @@ fn Artists() -> impl IntoView {
                     .filter_map(|row| thumb_of(&c, row)),
             );
         }
-        let scheduled = target.get_value().is_some();
-        target.set_value(Some(idx));
+        let scheduled = st.get_value().target.is_some();
+        st.update_value(|s| s.target = Some(idx));
         if !scheduled {
-            scroll_to(target, lib.catalog, chunks, total(), 3);
+            scroll_to(st, lib.catalog, chunks, total(), 3);
         }
     };
     let release = move || {
         light(None);
         bubble.set(None);
     };
-    let grab = StoredValue::new(None::<Grab>);
-    let run = StoredValue::new(0u32);
-    let stop_glide = move || run.update_value(|r| *r = r.wrapping_add(1));
+    let stop_glide = move || st.update_value(|s| s.run = s.run.wrapping_add(1));
     let press = move |e: &PointerEvent| {
         stop_glide();
         if e.pointer_type() == "mouse" && e.button() == 0 {
-            grab.set_value(Some(Grab {
-                id: e.pointer_id(),
-                y: f64::from(e.client_y()),
-                t: now_ms(),
-                ..Grab::default()
-            }));
+            st.update_value(|s| {
+                s.grab = Some(Grab {
+                    id: e.pointer_id(),
+                    y: f64::from(e.client_y()),
+                    t: now_ms(),
+                    ..Grab::default()
+                })
+            });
         }
     };
     let drag = move |e: &PointerEvent| {
-        let Some(mut g) = grab.get_value().filter(|g| g.id == e.pointer_id()) else {
+        let Some(mut g) = st.get_value().grab.filter(|g| g.id == e.pointer_id()) else {
             return;
         };
         if e.buttons() & 1 == 0 {
-            grab.set_value(None);
+            st.update_value(|s| s.grab = None);
             return;
         }
         let y = f64::from(e.client_y());
@@ -880,13 +888,13 @@ fn Artists() -> impl IntoView {
         g.speed = 0.7 * (-dy / dt) + 0.3 * g.speed;
         g.y = y;
         g.t = now;
-        grab.set_value(Some(g));
+        st.update_value(|s| s.grab = Some(g));
     };
     let letgo = move |e: &PointerEvent| {
-        let Some(g) = grab.get_value().filter(|g| g.id == e.pointer_id()) else {
+        let Some(g) = st.get_value().grab.filter(|g| g.id == e.pointer_id()) else {
             return;
         };
-        grab.set_value(None);
+        st.update_value(|s| s.grab = None);
         if !g.moved {
             return;
         }
@@ -920,8 +928,8 @@ fn Artists() -> impl IntoView {
         );
         let still = now_ms() - g.t > 80.0;
         if let Some(shell) = shell().filter(|_| !still) {
-            let mine = run.get_value();
-            glide(shell, g.speed, now_ms(), run, mine);
+            let mine = st.get_value().run;
+            glide(shell, g.speed, now_ms(), st, mine);
         }
     };
     let warm = move |e: &PointerEvent| {
@@ -931,9 +939,9 @@ fn Artists() -> impl IntoView {
             .and_then(|t| t.closest("a[id^='ar-']").ok().flatten())
             .and_then(|a| a.id().strip_prefix("ar-")?.parse::<u32>().ok());
         if let Some(id) = id
-            && warmed.get_value() != Some(id)
+            && st.get_value().warmed != Some(id)
         {
-            warmed.set_value(Some(id));
+            st.update_value(|s| s.warmed = Some(id));
             if let Some(c) = lib.catalog.get_untracked() {
                 warm_artist(&c, id);
             }
