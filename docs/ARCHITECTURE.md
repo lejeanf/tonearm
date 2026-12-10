@@ -598,6 +598,11 @@ bar of counts above. At 520 px of width or less the meta column is hidden; Cover
 it, and the Activity log a tighter variant (`.ctbl.logs` rows under `.ctbl-head.day` headings);
 other lists should too rather than adding another table style. Tags & names adds the variants
 `.ctbl.cols` (albums in aligned columns), `.ctbl.paths` (file names) and `.ctbl.hist` (changes).
+Duplicates adds `.ctbl.dup` (To review: two `.c-meta.two` cells of two lines, **Kept** and
+**Goes**, under a `.ctbl-head.dup`; unfolded, `.c-more.copies` lists every copy with a `.c-tag`
+of keep, goes, compare or flagged) and `.ctbl.lst` (Flagged and Set aside: tick box, song and
+path, size and day, one button). At 520 px or less the two cells are hidden and `.c-found`
+says the same under the title; paths wrap.
 
 ## Tags and names
 

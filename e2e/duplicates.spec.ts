@@ -48,9 +48,25 @@ async function axe(page: Page) {
 
 test("songs with copies are listed, exact copies apart from those to compare", async ({ page }) => {
   await open(page);
-  await expect(page.getByRole("button", { name: /^Opening · The Example Band/ })).toContainText("exact copies");
+  const songs = page.getByRole("list", { name: "Songs with copies" });
+  const opening = songs.getByRole("listitem").filter({ hasText: "Opening" });
+  await expect(opening.locator(".c-meta").nth(0)).toContainText("The Example Band/First Light");
+  await expect(opening.locator(".c-meta").nth(1)).toContainText("1 exact copy");
+  await expect(opening.locator(".c-meta").nth(1)).toContainText("Downloads/The Example Band/First Light");
   await expect(page.getByRole("button", { name: /^Paper Moon · The Example Band/ })).toContainText("compare");
+  await page.getByRole("button", { name: "Copies of Opening" }).click();
+  await expect(opening.locator("li.keep")).toContainText(MAIN);
+  await expect(opening.locator("li.goes")).toContainText(DOWNLOAD);
   await axe(page);
+});
+
+test("on a phone the row says under the title what is kept and what goes", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 760 });
+  await open(page);
+  const row = page.getByRole("button", { name: /^Opening · The Example Band/ });
+  await expect(row.locator(".c-found")).toBeVisible();
+  await expect(row.locator(".c-found")).toContainText("1 exact copy");
+  await expect(page.locator(".ctr .c-meta").first()).toBeHidden();
 });
 
 test("two copies are compared and the one not kept is flagged, then unflagged", async ({ page }) => {
@@ -119,7 +135,10 @@ test("an exact copy is set aside after a confirmation, put back, and deleted for
   await expect(page.getByRole("status").filter({ hasText: "Set aside 1 file" })).toBeVisible();
 
   await page.getByRole("button", { name: "Set aside", exact: true }).click();
-  await page.locator("li", { hasText: DOWNLOAD }).getByRole("button", { name: "Put back" }).click();
+  await expect(page.getByRole("region", { name: "Selection" })).toHaveCount(0);
+  await page.getByRole("checkbox", { name: `Select ${DOWNLOAD}` }).check();
+  await axe(page);
+  await page.getByRole("region", { name: "Selection" }).getByRole("button", { name: "Put back 1" }).click();
   await expect.poll(() => target.musicFile(DOWNLOAD)).toBe(true);
   await expect(page.getByText("Nothing is set aside.")).toBeVisible();
   await expect(page.getByRole("status").filter({ hasText: "Put back 1 file" })).toBeVisible();
