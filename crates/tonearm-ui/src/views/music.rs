@@ -613,24 +613,6 @@ fn Artists() -> impl IntoView {
         st.update_value(|s| s.marked = now);
     });
 
-    let shown_load = Closure::<dyn FnMut(web_sys::Event)>::new(|e: web_sys::Event| {
-        if let Some(img) = e
-            .target()
-            .and_then(|t| t.dyn_into::<web_sys::HtmlImageElement>().ok())
-        {
-            let _ = img.class_list().add_1("on");
-        }
-    });
-    Effect::new(move |_| {
-        if let Some(el) = list.get() {
-            let _ = el.add_event_listener_with_callback_and_bool(
-                "load",
-                shown_load.as_ref().unchecked_ref(),
-                true,
-            );
-        }
-    });
-
     let measure = move || -> bool {
         let Some(el) = rail.get_untracked() else {
             return false;
@@ -947,6 +929,59 @@ fn Artists() -> impl IntoView {
             }
         }
     };
+    let handle = Closure::<dyn FnMut(web_sys::Event)>::new(move |e: web_sys::Event| {
+        let kind = e.type_();
+        if let Some(p) = e.dyn_ref::<PointerEvent>() {
+            match kind.as_str() {
+                "pointerover" if p.pointer_type() == "mouse" => warm(p),
+                "pointerdown" => {
+                    warm(p);
+                    press(p);
+                }
+                "pointermove" => drag(p),
+                "pointerup" | "pointercancel" | "lostpointercapture" => letgo(p),
+                _ => {}
+            }
+            return;
+        }
+        match kind.as_str() {
+            "wheel" => stop_glide(),
+            "dragstart" => e.prevent_default(),
+            "load" => {
+                if let Some(img) = e
+                    .target()
+                    .and_then(|t| t.dyn_into::<web_sys::HtmlImageElement>().ok())
+                {
+                    let _ = img.class_list().add_1("on");
+                }
+            }
+            _ => {}
+        }
+    });
+    Effect::new(move |_| {
+        if let Some(el) = list.get() {
+            for kind in [
+                "pointerover",
+                "pointerdown",
+                "pointermove",
+                "pointerup",
+                "pointercancel",
+                "lostpointercapture",
+                "wheel",
+                "dragstart",
+                "load",
+            ] {
+                let opts = web_sys::AddEventListenerOptions::new();
+                opts.set_capture(kind == "load");
+                opts.set_passive(kind == "wheel");
+                let _ = el.add_event_listener_with_callback_and_add_event_listener_options(
+                    kind,
+                    handle.as_ref().unchecked_ref(),
+                    &opts,
+                );
+            }
+        }
+    });
     let missing = move || {
         conn.library
             .with(|l| l.as_ref().map_or(0, |l| l.covers.missing))
@@ -987,21 +1022,6 @@ fn Artists() -> impl IntoView {
                     <div
                         class="grow"
                         node_ref=list
-                        on:pointerover=move |e| {
-                            if e.pointer_type() == "mouse" {
-                                warm(&e);
-                            }
-                        }
-                        on:pointerdown=move |e| {
-                            warm(&e);
-                            press(&e);
-                        }
-                        on:pointermove=move |e| drag(&e)
-                        on:pointerup=move |e| letgo(&e)
-                        on:pointercancel=move |e| letgo(&e)
-                        on:lostpointercapture=move |e| letgo(&e)
-                        on:wheel=move |_| stop_glide()
-                        on:dragstart=move |e| e.prevent_default()
                     >
                         {(0..count)
                             .map(|i| {
