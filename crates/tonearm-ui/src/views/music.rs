@@ -419,10 +419,10 @@ fn artist_rows(c: &Catalog, artists: &[IndexArtist]) -> String {
         let pic = c.artist_pic(a, THUMB_SMALL);
         let _ = write!(
             out,
-            r#"<li><a class="row" id="ar-{}" href="{}" draggable="false"><span class="av" style="background:hsl({} 35% 28%)" aria-hidden="true">"#,
+            r#"<li><a class="row" id="ar-{}" href="{}" draggable="false"><span class="av h{}" aria-hidden="true">"#,
             a.id,
             Route::Artist(a.id).href(),
-            preview::hue(&a.name),
+            preview::hue(&a.name) / 15,
         );
         escape(&preview::initials(&a.name), &mut out);
         if !pic.is_empty() {
