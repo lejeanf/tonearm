@@ -384,8 +384,8 @@ test.describe("chunks", () => {
     await page.goto(target.url + "/#/music/artists");
     await marked(page, "ta:prefetched");
     expect(await chunks(page, "ta:interactive")).toEqual(["music"]);
-    expect(await chunks(page, "ta:tabs")).toEqual(["music", "player", "radios", "settings"]);
-    const prefetched = ["covers", "duplicates", "music", "player", "radios", "requests", "settings", "tidy"];
+    expect(await chunks(page, "ta:tabs")).toEqual(["music", "pages", "player", "radios", "settings"]);
+    const prefetched = ["covers", "duplicates", "music", "pages", "player", "radios", "requests", "settings", "tidy"];
     expect(await chunks(page)).toEqual(prefetched);
     await page.evaluate(() => (location.hash = "#/settings"));
     await expect.poll(() => chunks(page)).toContain("volume");
