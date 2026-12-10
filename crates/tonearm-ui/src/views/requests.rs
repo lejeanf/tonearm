@@ -143,7 +143,7 @@ pub fn Requests() -> impl IntoView {
 }
 
 #[component]
-fn NotConnected() -> impl IntoView {
+pub(super) fn NotConnected() -> impl IntoView {
     view! {
         <ul class="list gap">
             <li class="job">
@@ -560,6 +560,7 @@ fn Done(item: RequestItem) -> impl IntoView {
                         if item.in_library { "In your library" } else { "Imported, the library is updating" },
                     )}
                 </small>
+                {(!item.note.is_empty()).then(|| view! { <small>{item.note.clone()}</small> })}
             </span>
             <button
                 class="btn ghost sm"
@@ -684,6 +685,7 @@ pub(super) fn AlbumRow(hit: AlbumHit) -> impl IntoView {
     let h = hit.clone();
     let presence = Memo::new(move |_| conn.lidarr.with(|s| effective(s, &h.id, h.presence)));
     let body = RequestBody::Album {
+        completes: None,
         artist: hit.artist_id.clone(),
         album: hit.id.clone(),
     };

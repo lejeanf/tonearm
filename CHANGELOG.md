@@ -31,6 +31,14 @@ means nothing has been released yet.
 - **Remove album from disk** (album page, ⋯): shows the files and size, moves the album to a
   trash inside the music folder and can tell Lidarr to stop monitoring it. Restore it any
   time; the space is freed only when you empty the trash.
+- **Find the rest of an album**: an album with gaps in its track numbers, or one track whose
+  tags say there is more, says so with **Find the rest** (Lidarr set up). Tonearm looks the release up once, on
+  MusicBrainz and in Lidarr, and lists its tracks next to the ones you have, with **Request
+  the full album**. It offers it only when the release is identified for sure; otherwise it
+  offers a search in Requests. When the album arrives, Tonearm keeps the better copy of each
+  track you already had (lossless first, then sample rate, bit depth and bit rate) and sets the
+  other aside (Duplicates, Set aside), where you can put it back; nothing is deleted. The album's
+  ⋯ menu has **Find the rest of this album…** too.
 
 ### Fixed
 - **The Music page and the fixing pages show the same numbers.** The chips now read "Tags &

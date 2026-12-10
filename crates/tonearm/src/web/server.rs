@@ -96,6 +96,10 @@ pub struct WebConfig {
     /// Tests only: how often Lidarr is polled while a download is in flight.
     #[doc(hidden)]
     pub lidarr_poll: Option<Duration>,
+    /// Tests only: how long an imported album may take to show before its earlier copies are
+    /// kept ("Find the rest of an album").
+    #[doc(hidden)]
+    pub lidarr_arrival_wait: Option<Duration>,
     /// `[lidarr] import_dir` and the same folder as Lidarr sees it.
     pub lidarr_import: Option<(std::path::PathBuf, String)>,
     /// Tests only: the cover and ListenBrainz fetches connect here; ListenBrainz's address.
@@ -149,6 +153,7 @@ impl Default for WebConfig {
             covers_connect_to: None,
             fetcher: None,
             lidarr_poll: None,
+            lidarr_arrival_wait: None,
             lidarr_import: None,
             discover_connect_to: None,
             listenbrainz_url: None,
@@ -197,6 +202,7 @@ impl WebConfig {
             covers_connect_to: None,
             fetcher: None,
             lidarr_poll: None,
+            lidarr_arrival_wait: None,
             lidarr_import: cfg.lidarr.import(),
             discover_connect_to: None,
             listenbrainz_url: None,
@@ -296,6 +302,12 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
             allow_loopback: cfg.shelly_allow_loopback,
         },
     });
+    let duplicates = crate::duplicates::Duplicates::start(crate::duplicates::Config {
+        library: cfg.library.clone(),
+        music_root: cfg.music_root.clone(),
+        state_dir: cfg.state_dir.clone(),
+        mpd: cfg.mpd.clone(),
+    });
     let lidarr = crate::lidarr::Lidarr::start(crate::lidarr::LidarrConfig {
         settings: cfg.settings.clone(),
         secrets: cfg.secrets.clone(),
@@ -314,6 +326,8 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         musicbrainz_mirror: !cfg.musicbrainz_mirror.is_empty(),
         activity: cfg.player.clone(),
         import: cfg.lidarr_import.clone(),
+        duplicates: Some(duplicates.clone()),
+        arrival_wait: cfg.lidarr_arrival_wait,
     });
     let waveforms =
         crate::waveform::Waveforms::new(cfg.music_root.clone(), cfg.state_dir.as_deref());
@@ -350,12 +364,6 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         online: cfg.cover_sources,
         lidarr: Some(lidarr.clone()),
         activity: cfg.player.clone(),
-    });
-    let duplicates = crate::duplicates::Duplicates::start(crate::duplicates::Config {
-        library: cfg.library.clone(),
-        music_root: cfg.music_root.clone(),
-        state_dir: cfg.state_dir.clone(),
-        mpd: cfg.mpd.clone(),
     });
     let host = Arc::new(crate::host::Host::new(
         cfg.state_dir.clone(),

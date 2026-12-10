@@ -137,6 +137,32 @@ is left alone unless you type in it). **Save** lists what will change before **W
 writes it into the files. The change is listed in **Tags & names > Changes** with **Undo**, and
 in the Activity log. A read-only library cannot be edited.
 
+With Lidarr set up (see **Requests** below), an album with gaps in its track numbers (only 3
+and 7, say), or with one track whose tags say there is more (a track number above 1, or an
+album title other than the track's), says so under its facts, with **Find the rest**. Nothing
+is looked up until you tap it. Tonearm then asks MusicBrainz and Lidarr once which release the
+album is, and opens a page with the release's tracks: the ones you have are marked, the others
+say *Missing*. It only offers the album when it is sure which release it is:
+
+- your files carry a MusicBrainz release id, and MusicBrainz and Lidarr know it; or
+- Lidarr finds exactly one release with the same artist and title (case, accents and
+  punctuation aside), and one of its editions holds every track you have, by title.
+
+**Request the full album** then requests it like any other album in Requests. Lidarr chooses
+the edition it downloads, which may differ a little. When the album is in your library, each
+track you had before, in another folder, is compared with the copy Lidarr brought: the better
+one stays (lossless first, FLAC over MP3, say; then sample rate, bit depth and bit rate; the
+new copy on a tie) and the other is set aside (as Duplicates does: to the hidden
+`.tonearm-removed` folder, never deleted); **Duplicates > Set aside** lists it, with **Put
+back**. When your copy was the better one, it stays where it was: the new album's folder then
+lacks that track, and Lidarr stops monitoring the album for good, so it does not download the
+track again. The request in Requests says how many copies were set aside and which of yours
+were kept. If Lidarr put the album in the same folder as your track, nothing is moved. The
+**Find the rest of this album…** entry of the album's **⋯** menu opens the same page for any
+album. When Tonearm is not sure (several releases of that name, a track title the release does
+not have), it says why and offers **Search Requests**, which searches for the artist and title
+so you can choose.
+
 ### What is left to fix
 
 Under the Artists tab, three chips open the fixing pages and say how much each has left:
@@ -317,7 +343,9 @@ when its address is saved in Settings), **Search again**, or **Remove from list*
 Lidarr has imported are listed under **Imported**: the library is rescanned by itself, and a
 few moments later they are in your music. **Remove from list** only stops Tonearm following
 a request; it is kept for 30 days under **Recently requested** (in your library, or
-removed, and when). Nothing is replaced or deleted from here.
+removed, and when). Nothing is replaced or deleted from here, except that an album requested
+with **Find the rest** on an album page sets aside the lesser copy of each track you had
+before (see [Music](#music)); its row then says *Set aside 1 copy*.
 
 #### When a request is stuck
 
