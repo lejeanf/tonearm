@@ -100,6 +100,49 @@ impl Drop for Running {
     }
 }
 
+/// Paces the saving of `duplicates.json` while files move one by one: the lists change in
+/// memory with each file, the file is written at most once a second or every
+/// [`Saved::EVERY`] files, and when this is dropped (the end, a stop, a panic).
+struct Saved<'a> {
+    store: &'a Store,
+    pending: u32,
+    since: std::time::Instant,
+}
+
+impl<'a> Saved<'a> {
+    const EVERY: u32 = 500;
+    const AT_MOST: std::time::Duration = std::time::Duration::from_secs(1);
+
+    fn new(store: &'a Store) -> Self {
+        Self {
+            store,
+            pending: 0,
+            since: std::time::Instant::now(),
+        }
+    }
+
+    fn changed(&mut self) {
+        self.pending += 1;
+        if self.pending >= Self::EVERY || self.since.elapsed() >= Self::AT_MOST {
+            self.write();
+        }
+    }
+
+    fn write(&mut self) {
+        self.store.flush();
+        self.pending = 0;
+        self.since = std::time::Instant::now();
+    }
+}
+
+impl Drop for Saved<'_> {
+    fn drop(&mut self) {
+        if self.pending > 0 {
+            self.write();
+        }
+    }
+}
+
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -575,13 +618,13 @@ impl Duplicates {
         Ok(Running(self.clone()))
     }
 
-    /// One step of the job: `None` when it was asked to stop.
-    fn step(&self, path: &str) -> Option<()> {
+    /// Before each file of the job: says which file it is on, unless it was asked to stop.
+    fn stop_asked(&self, path: &str) -> bool {
         if self.stop.load(Ordering::SeqCst) {
-            return None;
+            return true;
         }
         path.clone_into(&mut lock(&self.job).current);
-        Some(())
+        false
     }
 
     fn stepped(&self, path: &str, r: Result<(), String>) {
@@ -691,14 +734,19 @@ impl Duplicates {
             let _w = me.writing.lock().await;
             let it = me.clone();
             let moves = tokio::task::spawn_blocking(move || {
+                if let Err(full) = it.room_for(paths.len()) {
+                    lock(&it.job).failed.push(full.0);
+                    return;
+                }
                 let spare = it.spare();
+                let mut saved = Saved::new(&it.store);
                 for p in &paths {
-                    if it.step(p).is_none() {
+                    if it.stop_asked(p) {
                         break;
                     }
                     let r = if spare.contains(p) {
                         let bytes = audio::stamp(&it.root.join(p)).map_or(0, |s| s.1);
-                        it.move_one(p, it.entry(p, bytes))
+                        it.move_one(p, it.entry(p, bytes), &mut saved)
                     } else {
                         Err("no longer an exact copy of one that is kept".to_owned())
                     };
@@ -737,6 +785,7 @@ impl Duplicates {
         let mut done = tokio::task::spawn_blocking(move || {
             me.room_for(paths.len())?;
             let mut done = DupDone::default();
+            let mut saved = Saved::new(&me.store);
             for p in &paths {
                 let bytes = audio::stamp(&me.root.join(p)).map_or(0, |s| s.1);
                 let entry = index.track(p).map(|(album, track)| Entry {
@@ -746,7 +795,7 @@ impl Duplicates {
                     album: album.title.clone(),
                     bytes,
                 });
-                match me.move_one(p, entry) {
+                match me.move_one(p, entry, &mut saved) {
                     Ok(()) => done.done += 1,
                     Err(why) => done.failed.push(format!("{p}: {why}")),
                 }
@@ -776,9 +825,15 @@ impl Duplicates {
         Ok(())
     }
 
-    /// Moves one file into [`ASIDE_DIR`], then lists it as set aside. Never overwrites. Every
-    /// set-aside goes through here.
-    fn move_one(&self, path: &str, entry: Option<Entry>) -> Result<(), String> {
+    /// Moves one file into [`ASIDE_DIR`], then lists it as set aside: at once in memory, in
+    /// `duplicates.json` when `saved` says so. Never overwrites. Every set-aside goes through
+    /// here.
+    fn move_one(
+        &self,
+        path: &str,
+        entry: Option<Entry>,
+        saved: &mut Saved<'_>,
+    ) -> Result<(), String> {
         let from = self.root.join(path);
         let to = self.root.join(ASIDE_DIR).join(path);
         if to.exists() {
@@ -788,13 +843,17 @@ impl Duplicates {
             .map_or(Ok(()), std::fs::create_dir_all)
             .and_then(|()| std::fs::rename(&from, &to))
             .map_err(files::words)?;
-        self.store.remove(List::Flagged, &[path.to_owned()]);
-        if let Some(e) = entry {
-            self.store
-                .add(List::Aside, vec![(path.to_owned(), e)])
-                .map_err(|why| format!("moved, but not listed: {why}"))?;
-        }
-        Ok(())
+        self.store.remove_unsaved(List::Flagged, &[path.to_owned()]);
+        let listed = match entry {
+            Some(e) => self
+                .store
+                .add_unsaved(List::Aside, vec![(path.to_owned(), e)])
+                .map(|_| ())
+                .map_err(|why| format!("moved, but not listed: {why}")),
+            None => Ok(()),
+        };
+        saved.changed();
+        listed
     }
 
     /// Starts moving copies set aside back to where they were. Answers with the job as
@@ -811,8 +870,9 @@ impl Duplicates {
             let moves = tokio::task::spawn_blocking(move || {
                 let listed = it.store.all(List::Aside);
                 let aside = it.root.join(ASIDE_DIR);
+                let mut saved = Saved::new(&it.store);
                 for p in &paths {
-                    if it.step(p).is_none() {
+                    if it.stop_asked(p) {
                         break;
                     }
                     let from = aside.join(p);
@@ -831,7 +891,9 @@ impl Duplicates {
                         if let Some(dir) = from.parent() {
                             prune(dir, &aside);
                         }
-                        it.store.remove(List::Aside, std::slice::from_ref(p));
+                        it.store
+                            .remove_unsaved(List::Aside, std::slice::from_ref(p));
+                        saved.changed();
                     }
                     it.stepped(p, r);
                 }
@@ -919,10 +981,11 @@ mod tests {
     fn rig(tag: &str) -> (Arc<Duplicates>, PathBuf) {
         let dir = std::env::temp_dir().join(format!("tonearm-dupjob-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("state")).expect("a state folder");
         let d = Duplicates::new(Config {
             library: None,
             music_root: dir.join("music"),
-            state_dir: None,
+            state_dir: Some(dir.join("state")),
             mpd: None,
         });
         (d, dir)
@@ -1030,14 +1093,28 @@ mod tests {
             album: String::new(),
             bytes: 5,
         };
-        d.move_one("A/1.flac", Some(entry.clone())).expect("moves");
+        let state = dir.join("state");
+        let mut saved = Saved::new(&d.store);
+        d.move_one("A/1.flac", Some(entry.clone()), &mut saved)
+            .expect("moves");
         assert!(d.store.all(List::Aside).contains_key("A/1.flac"));
+        assert!(
+            Store::open(Some(&state)).all(List::Aside).is_empty(),
+            "the file is written once a second at most"
+        );
         std::fs::write(d.root.join("A/1.flac"), b"again").expect("a file");
         assert!(
-            d.move_one("A/1.flac", Some(entry)).is_err(),
+            d.move_one("A/1.flac", Some(entry), &mut saved).is_err(),
             "never over a copy already set aside"
         );
         assert!(d.root.join("A/1.flac").exists());
+        drop(saved);
+        assert!(
+            Store::open(Some(&state))
+                .all(List::Aside)
+                .contains_key("A/1.flac"),
+            "and whenever the moving ends"
+        );
         assert!(d.room_for(store::MAX_ENTRIES - 1).is_ok());
         assert!(
             d.room_for(store::MAX_ENTRIES).is_err(),

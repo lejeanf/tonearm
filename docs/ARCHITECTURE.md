@@ -794,10 +794,13 @@ and the comparison working.
   after the file it is on. There is one job for both: a second start is refused (409) while
   one runs. The task holds the `writing` lock, so **Delete for good** and the set-aside of a
   "Find the rest" request wait behind a long job. Each file is renamed, then listed
-  (`move_one`, which every set-aside goes through), so a stop or a restart leaves
-  `duplicates.json` saying where every file is; a crash between the rename and the save
-  leaves one file under `.tonearm-removed/` that the list does not know, which the shared
-  trash will list. Room in the list (`MAX_ENTRIES`) is checked before the first move. When
+  (`move_one`, which every set-aside goes through): in memory at once, so the page and a
+  stop are exact, and in `duplicates.json` at most once a second or every 500 files, and
+  whenever the moving ends (`Saved`; one write per file is quadratic in the list). A restart
+  or a crash while it runs can therefore leave the files of the last second under
+  `.tonearm-removed/` without the list knowing them, which the shared trash will list. Room
+  in the list (`MAX_ENTRIES`) is checked before the job starts and again once it holds the
+  lock; without room nothing is moved. When
   the files are moved the task asks MPD to rescan and waits for it there, not in a request
   (requests end after 15 s), then writes the summary and the files that failed, which stay
   until the next job. A task that ends any other way still clears `running` (`Running`,
