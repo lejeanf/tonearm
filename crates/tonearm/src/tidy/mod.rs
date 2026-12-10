@@ -218,9 +218,12 @@ impl Tidy {
 
     /// What can be written without a look: titles taken apart, else a confident match.
     fn certain(g: &Group, found: Option<&Found>) -> Option<(Sure, Vec<Change>)> {
-        match suggest::from_titles(g) {
-            Some(c) => Self::summed(tags_of(g), c.changes),
-            None => Self::sure_of(g, found?),
+        if let Some(c) = suggest::from_titles(g) {
+            return Self::summed(tags_of(g), c.changes);
+        }
+        match suggest::from_garbled(g) {
+            Some(c) if c.confident => Self::summed(tags_of(g), c.changes),
+            _ => Self::sure_of(g, found?),
         }
     }
 
@@ -326,6 +329,7 @@ impl Tidy {
             .as_ref()
             .map(|f| f.candidates.clone())
             .unwrap_or_default();
+        candidates.extend(suggest::from_garbled(g));
         candidates.extend(suggest::from_names(g));
         Ok(AlbumFix {
             album: self.album_view(g),
