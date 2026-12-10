@@ -8,7 +8,7 @@ use tonearm_proto::library::fold;
 use tonearm_proto::tidy::{Change, FixCandidate, Issue, ReleaseInfo};
 
 use super::analyze::{Group, is_placeholder, known_artist, spelling_key};
-use super::parse::{embedded, parse_file_name, parse_folder_name};
+use super::parse::{embedded, parse_file_name, parse_folder_name, unscrambled};
 use crate::covers::sources::{PACE, is_mbid, lucene_escape, search_names};
 use crate::library::model::DbSong;
 use crate::net::Fetcher;
@@ -17,6 +17,7 @@ use crate::net::fetch::{Request, encode};
 pub const BY_ID: &str = "MusicBrainz id";
 pub const BY_SEARCH: &str = "MusicBrainz search";
 pub const BY_NAMES: &str = "File and folder names";
+pub const BY_BYTES: &str = "The same text, read in the right byte order";
 
 const MAX_JSON: usize = 4 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -453,6 +454,34 @@ pub fn from_titles(g: &Group) -> Option<FixCandidate> {
     })
 }
 
+/// Text read in the wrong byte order, read back. Confident when all of it can be.
+pub fn from_garbled(g: &Group) -> Option<FixCandidate> {
+    let mut out = Changes(Vec::new());
+    let mut whole = true;
+    for s in &g.songs {
+        for (field, old) in [
+            ("Title", &s.title),
+            ("Artist", &s.artist),
+            ("Album artist", &s.album_artist),
+            ("Album", &s.album),
+            ("Genre", &s.genre),
+        ] {
+            match unscrambled(old) {
+                None => {}
+                Some(None) => whole = false,
+                Some(Some(new)) => out.set(s, field, old, &new),
+            }
+        }
+    }
+    (!out.0.is_empty()).then(|| FixCandidate {
+        source: BY_BYTES.to_owned(),
+        label: g.dir.clone(),
+        release: None,
+        confident: whole,
+        changes: out.0,
+    })
+}
+
 /// What the path says, for the tags that are missing. Never confident.
 pub fn from_names(g: &Group) -> Option<FixCandidate> {
     let mut parts = g.dir.rsplit('/');
@@ -654,5 +683,29 @@ mod tests {
                 .issues
                 .contains(&Issue::TitlePattern)
         );
+    }
+
+    #[test]
+    fn text_read_in_the_wrong_byte_order_is_read_back() {
+        use crate::mpd::fake::wrong_byte_order as scrambled;
+        let album = |artist: &str| {
+            analyze(vec![
+                song("A/a.mp3", artist, "Warm Rooms", 1, "First"),
+                song("A/b.mp3", artist, "Warm Rooms", 2, "Second"),
+            ])
+            .0
+            .remove(0)
+        };
+        let g = album(&scrambled("Piet Stevens"));
+        assert!(g.issues.contains(&Issue::Garbled));
+        let c = from_garbled(&g).expect("read back");
+        assert!(c.confident);
+        assert!(c.changes.iter().all(|c| c.new == "Piet Stevens"));
+        assert_eq!(c.changes.len(), 4, "artist and album artist of two tracks");
+
+        let g = album("\u{7dcb}\u{6978}\u{7400}\u{2000}\u{5300}\u{7400}\u{6500}\u{7600}");
+        assert!(g.issues.contains(&Issue::Garbled));
+        assert!(from_garbled(&g).is_none(), "nothing to read back");
+        assert!(!album("Piet Stevens").issues.contains(&Issue::Garbled));
     }
 }

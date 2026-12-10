@@ -266,7 +266,7 @@ impl Handle {
     }
 
     /// A thumbnail: the album's current picture version `v` at one of [`art::SIZES`].
-    pub fn thumb(&self, album: u32, size: u32, v: &str) -> Option<Vec<u8>> {
+    pub fn thumb(&self, album: u32, size: u32, v: &str) -> Option<(axum::body::Bytes, bool)> {
         let store = self.shared.store.as_ref()?;
         let info = self.cover(album)?;
         if info.v != v {
@@ -277,7 +277,12 @@ impl Handle {
 
     /// An artist's photo thumbnail: the current photo version `v` at one of [`art::SIZES`].
     /// Nothing while artist photos are switched off.
-    pub fn artist_thumb(&self, artist: u32, size: u32, v: &str) -> Option<Vec<u8>> {
+    pub fn artist_thumb(
+        &self,
+        artist: u32,
+        size: u32,
+        v: &str,
+    ) -> Option<(axum::body::Bytes, bool)> {
         if !self.shared.photos_on.load(Ordering::Relaxed) {
             return None;
         }

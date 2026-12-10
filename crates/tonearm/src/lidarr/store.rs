@@ -53,6 +53,19 @@ pub struct Entry {
     /// A Soulseek folder the user gave, being downloaded by slskd.
     #[serde(default)]
     pub soulseek: Option<SoulseekFetch>,
+    /// The library album this request completes ("Find the rest of an album").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completes: Option<Completes>,
+}
+
+/// The files a request completes, set aside once the full album is in the library.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Completes {
+    /// Paths relative to the music root.
+    pub files: Vec<String>,
+    /// What was done with them, once done (empty: nothing to say).
+    #[serde(default)]
+    pub done: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -167,6 +180,7 @@ mod tests {
             setup_ms: None,
             removed_ms: None,
             soulseek: None,
+            completes: None,
         }
     }
 

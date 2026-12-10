@@ -96,7 +96,9 @@ The Music tab has three sections: **Artists**, **Playlists** and **Requests**.
 
 **Artists** lists everyone in your library, sorted the way a record shop would ("The Beatles"
 under B), with an A-Z rail: tap or drag along it to jump, and a big letter shows where you
-are while you drag. The letters of the artists on screen are lit as you scroll. Albums with
+are while you drag. The letters of the artists on screen are lit as you scroll. On a short
+screen every other letter is a dot; it still jumps there. With a mouse you can also click and
+drag the list itself, and it keeps gliding when you let go. Albums with
 several artists are filed under **Various Artists**. A line at the top tells you how many
 albums have no cover; tap it to open the cover overview.
 
@@ -136,6 +138,32 @@ artist per track, with the album, album artist, year and genre above (a field ma
 is left alone unless you type in it). **Save** lists what will change before **Write tags**
 writes it into the files. The change is listed in **Tags & names > Changes** with **Undo**, and
 in the Activity log. A read-only library cannot be edited.
+
+With Lidarr set up (see **Requests** below), an album with gaps in its track numbers (only 3
+and 7, say), or with one track whose tags say there is more (a track number above 1, or an
+album title other than the track's), says so under its facts, with **Find the rest**. Nothing
+is looked up until you tap it. Tonearm then asks MusicBrainz and Lidarr once which release the
+album is, and opens a page with the release's tracks: the ones you have are marked, the others
+say *Missing*. It only offers the album when it is sure which release it is:
+
+- your files carry a MusicBrainz release id, and MusicBrainz and Lidarr know it; or
+- Lidarr finds exactly one release with the same artist and title (case, accents and
+  punctuation aside), and one of its editions holds every track you have, by title.
+
+**Request the full album** then requests it like any other album in Requests. Lidarr chooses
+the edition it downloads, which may differ a little. When the album is in your library, each
+track you had before, in another folder, is compared with the copy Lidarr brought: the better
+one stays (lossless first, FLAC over MP3, say; then sample rate, bit depth and bit rate; the
+new copy on a tie) and the other is set aside (as Duplicates does: to the hidden
+`.tonearm-removed` folder, never deleted); **Duplicates > Set aside** lists it, with **Put
+back**. When your copy was the better one, it stays where it was: the new album's folder then
+lacks that track, and Lidarr stops monitoring the album for good, so it does not download the
+track again. The request in Requests says how many copies were set aside and which of yours
+were kept. If Lidarr put the album in the same folder as your track, nothing is moved. The
+**Find the rest of this album…** entry of the album's **⋯** menu opens the same page for any
+album. When Tonearm is not sure (several releases of that name, a track title the release does
+not have), it says why and offers **Search Requests**, which searches for the artist and title
+so you can choose.
 
 ### What is left to fix
 
@@ -319,7 +347,9 @@ when its address is saved in Settings), **Search again**, or **Remove from list*
 Lidarr has imported are listed under **Imported**: the library is rescanned by itself, and a
 few moments later they are in your music. **Remove from list** only stops Tonearm following
 a request; it is kept for 30 days under **Recently requested** (in your library, or
-removed, and when). Nothing is replaced or deleted from here.
+removed, and when). Nothing is replaced or deleted from here, except that an album requested
+with **Find the rest** on an album page sets aside the lesser copy of each track you had
+before (see [Music](#music)); its row then says *Set aside 1 copy*.
 
 #### When a request is stuck
 
@@ -383,7 +413,8 @@ Fix the tags first, then rename: files with missing tags are not renamed.
 - **Albums** lists what is missing or inconsistent, in two groups.
   - **Ready to fix** holds the certain matches: the track count and every track length agree,
     or titles such as `01 - Artist - Title` that every track has and that agree with its tags or
-    folders, to be taken apart into number, artist and title.
+    folders, to be taken apart into number, artist and title, or **garbled text** (names such as
+    `匀琀攀瘀攀渀猀`, text stored in the wrong byte order) that can be read back letter for letter.
     Each row says what it adds or replaces. **Fix** writes one album, **Fix N** all of them
     (exactly the ones counted, also those folded under **Show all**).
   - **Needs you** is everything else, one row each: **Choose** between several releases,
