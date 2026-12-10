@@ -82,6 +82,15 @@ function png(w: number, h: number): Buffer {
   ]);
 }
 
+test("on a phone the row says what was found under the album", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 760 });
+  await open(page, "#/music/covers");
+  const li = page.locator("ul.ctbl > li", { has: row(page) });
+  await expect(li.locator(".c-found")).toHaveText("not looked for yet");
+  await expect(li.locator(".c-meta")).toBeHidden();
+  await expect(li.locator(".c-now img")).toHaveCount(0);
+});
+
 test("an uploaded photo is framed, written as cover.jpg and undone", async ({ page }) => {
   await open(page, "#/music/covers");
   await expect(count(page, "1 missing")).toBeVisible();
@@ -107,6 +116,7 @@ test("an uploaded photo is framed, written as cover.jpg and undone", async ({ pa
   await expect(count(page, /missing/)).toHaveCount(0);
   // The table follows, without reloading the page: 400 px is under 500, so the album is low-res now.
   await expect(page.getByText("Sample Quartet · 400 px")).toBeVisible();
+  await expect.poll(() => page.locator("ul.ctbl > li", { hasText: "Night Trains" }).locator(".c-now img").evaluate((i: HTMLImageElement) => i.naturalWidth)).toBeGreaterThan(0);
 
   await page.getByRole("button", { name: "Undo" }).click();
   await expect(page.getByText("Cover put back as it was")).toBeVisible();

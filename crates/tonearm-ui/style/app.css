@@ -611,7 +611,10 @@ a.row.now .rt::before,.tile.now .tt::before{content:"\25B6\FE0E\00A0";font-size:
 .ctbl-bar .grow{flex:1 0 auto;white-space:nowrap}
 .ctbl-bar .btn{white-space:nowrap}
 .ctbl-bar{position:sticky;bottom:calc(var(--tab) + var(--np) + var(--safe) + 8px);z-index:5;display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:8px 0;padding:8px 12px;border-radius:var(--r2);background:var(--raised);box-shadow:0 4px 16px #0006}
-@media (max-width:520px){.ctr .c-meta{display:none}.ctbl .c-more,.ctbl .c-err{padding-left:0;margin-left:0}}
+.ctbl.cov .c-art{display:flex;align-items:center;gap:2px;width:98px;height:40px}
+.ctbl.cov .c-art>.ic{flex:none;width:14px;height:14px;color:var(--dim)}
+.ctr .c-main .c-found{display:none}
+@media (max-width:520px){.ctr .c-meta{display:none}.ctr .c-main .c-found{display:block}.ctbl.cov .ctr{flex-wrap:wrap;row-gap:4px;padding:8px 0}.ctbl.cov .c-act{margin-left:auto}.ctbl.cov .c-main{order:1;flex-basis:100%;padding-left:34px}.ctbl.cov .c-main>*{white-space:normal;overflow-wrap:anywhere}.ctbl .c-more,.ctbl .c-err{padding-left:0;margin-left:0}}
 .sumbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:8px 0}
 .sumbar .chip{min-height:32px;padding:0 12px}
 .seg.four>*{font-size:.875rem;white-space:nowrap}
