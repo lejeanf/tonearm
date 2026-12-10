@@ -136,7 +136,13 @@ test("an exact copy is set aside after a confirmation, put back, and deleted for
 
   await page.getByRole("button", { name: "Set aside", exact: true }).click();
   await expect(page.getByRole("region", { name: "Selection" })).toHaveCount(0);
+  await page.getByRole("checkbox", { name: "Select every copy listed" }).check();
+  await expect(page.getByRole("checkbox", { name: `Select ${DOWNLOAD}` })).toBeChecked();
+  await expect(page.getByRole("region", { name: "Selection" })).toContainText("1 selected");
+  await page.getByRole("checkbox", { name: "Select every copy listed" }).uncheck();
+  await expect(page.getByRole("region", { name: "Selection" })).toHaveCount(0);
   await page.getByRole("checkbox", { name: `Select ${DOWNLOAD}` }).check();
+  await expect(page.getByRole("checkbox", { name: "Select every copy listed" })).toBeChecked();
   await axe(page);
   await page.getByRole("region", { name: "Selection" }).getByRole("button", { name: "Put back 1" }).click();
   await expect.poll(() => target.musicFile(DOWNLOAD)).toBe(true);
