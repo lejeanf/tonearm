@@ -7,6 +7,7 @@ use std::io::Cursor;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use axum::body::Bytes;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tonearm_proto::library::{CoverFlag, LOW_RES_PX, THUMB_LARGE, THUMB_SMALL};
@@ -231,17 +232,17 @@ pub struct Store {
 /// Oldest-first: a version names its bytes for good, so nothing kept is ever out of date.
 #[derive(Debug, Default)]
 struct Memory {
-    map: HashMap<(String, u32), Arc<[u8]>>,
+    map: HashMap<(String, u32), Bytes>,
     order: VecDeque<(String, u32)>,
     bytes: usize,
 }
 
 impl Memory {
-    fn get(&self, key: &(String, u32)) -> Option<Arc<[u8]>> {
+    fn get(&self, key: &(String, u32)) -> Option<Bytes> {
         self.map.get(key).cloned()
     }
 
-    fn put(&mut self, key: (String, u32), bytes: Arc<[u8]>, cap: usize) {
+    fn put(&mut self, key: (String, u32), bytes: Bytes, cap: usize) {
         if bytes.len() > cap || self.map.contains_key(&key) {
             return;
         }
@@ -308,13 +309,13 @@ impl Store {
 
     /// A thumbnail's bytes, and whether they came from memory; `None` unless `v` is a version
     /// this module made and `size` a thumbnail size.
-    pub fn read(&self, v: &str, size: u32) -> Option<(Arc<[u8]>, bool)> {
+    pub fn read(&self, v: &str, size: u32) -> Option<(Bytes, bool)> {
         let path = self.path(v, size)?;
         let key = (v.to_owned(), size);
         if let Some(b) = self.memory.lock().ok()?.get(&key) {
             return Some((b, true));
         }
-        let bytes: Arc<[u8]> = std::fs::read(path).ok()?.into();
+        let bytes: Bytes = std::fs::read(path).ok()?.into();
         if let Ok(mut m) = self.memory.lock() {
             m.put(key, bytes.clone(), MEMORY_BYTES);
         }
@@ -432,7 +433,7 @@ mod tests {
     #[test]
     fn memory_keeps_the_newest_within_its_size() {
         let mut m = Memory::default();
-        let b = |n: usize| -> Arc<[u8]> { vec![0; n].into() };
+        let b = |n: usize| -> Bytes { vec![0; n].into() };
         m.put(("a".into(), 96), b(40), 100);
         m.put(("b".into(), 96), b(40), 100);
         m.put(("a".into(), 96), b(40), 100);

@@ -185,7 +185,7 @@ pub(super) async fn cover(
 }
 
 /// A thumbnail with a `Server-Timing` entry: how long it took and whether it came from memory.
-fn jpeg((bytes, memory): (std::sync::Arc<[u8]>, bool), t0: std::time::Instant) -> Response {
+fn jpeg((bytes, memory): (axum::body::Bytes, bool), t0: std::time::Instant) -> Response {
     let timing = format!(
         "thumb;dur={:.2};desc={}",
         t0.elapsed().as_secs_f64() * 1000.0,
@@ -197,7 +197,7 @@ fn jpeg((bytes, memory): (std::sync::Arc<[u8]>, bool), t0: std::time::Instant) -
             (header::CACHE_CONTROL, IMMUTABLE),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         ],
-        bytes.to_vec(),
+        bytes,
     )
         .into_response();
     if let Ok(v) = HeaderValue::from_str(&timing) {
