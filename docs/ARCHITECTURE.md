@@ -624,6 +624,18 @@ face (`/api/tidy…`). Nothing is written without a confirmed request, and no fi
   When every track of an album has one, the artist is one its tags or folders know and the
   numbers neither repeat nor contradict the tags, taking them apart is certain without a lookup
   (`suggest::from_titles`) and comes before any MusicBrainz match.
+- **Garbled tag text** (`parse::unscrambled`) is UTF-16 read in the wrong byte order, which MPD
+  hands over as characters whose low byte is zero (`匀琀攀瘀攀渀猀` for `Stevens`). Swapping
+  the bytes of each character gives the text back when the result is plain letters, at least
+  three characters and not one letter repeated. Text is taken for garbled only when more than
+  half of its characters have a zero low byte, so ordinary Chinese rarely trips it; the few that
+  do (`一一一`) are only listed: they are never rewritten and never keep an album from being
+  renamed. Only text that reads back blocks the rename of its album ("garbled tag text"). Names
+  with Ø to Þ or ß do not swap into characters, so they are listed and never rewritten either. The issue is raised for the title, artist, album
+  artist, album and genre. `suggest::from_garbled` is certain only when every garbled value of
+  the album reads back, and comes after the title pattern and before any MusicBrainz match;
+  otherwise what reads back is a candidate on the album's page. Albums whose garbled text reads
+  back are not renamed until it is fixed.
 - **The album page's editor** (`views/tag_editor.rs`, in the `tidy` chunk) reads the files' tags
   with `POST /api/tidy/tags` and writes with `POST /api/tidy/edit`. Each change names the value
   it replaces and is refused when MPD's database (the scan the page was built from, not the
