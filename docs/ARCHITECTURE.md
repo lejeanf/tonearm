@@ -788,6 +788,21 @@ and the comparison working.
   `update` they leave the library. **Put back** moves one home unless a file took its place;
   **Delete for good** deletes only the files listed as set aside, inside that folder. Empty
   folders left behind are removed.
+- **The job.** `POST /api/duplicates/set-aside` and `/put-back` check the request, start one
+  task and answer 202 with its status (`tidy::WorkStatus`); the page follows it in
+  `GET /api/duplicates` (`job`), polled while it runs, and `POST /api/duplicates/stop` ends it
+  after the file it is on. There is one job for both: a second start is refused (409) while
+  one runs. The task holds the `writing` lock, so **Delete for good** and the set-aside of a
+  "Find the rest" request wait behind a long job. Each file is renamed, then listed
+  (`move_one`, which every set-aside goes through), so a stop or a restart leaves
+  `duplicates.json` saying where every file is; a crash between the rename and the save
+  leaves one file under `.tonearm-removed/` that the list does not know, which the shared
+  trash will list. Room in the list (`MAX_ENTRIES`) is checked before the first move. When
+  the files are moved the task asks MPD to rescan and waits for it there, not in a request
+  (requests end after 15 s), then writes the summary and the files that failed, which stay
+  until the next job. A task that ends any other way still clears `running` (`Running`,
+  dropped with the task). The page's card has the markup of Tags & names' card
+  (`views/tidy.rs`, `Job`): keep the two alike.
 - **State:** `<state>/duplicates.json` (flagged, set aside, dismissed; private, replaced
   atomically).
 - **Compare** shows each copy's waveform (`/api/waveform`) and plays it on the room player

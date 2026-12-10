@@ -8,6 +8,7 @@ pub mod store;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -15,6 +16,8 @@ use sha2::{Digest, Sha256};
 use tonearm_proto::duplicates::{
     DupCopy, DupDone, DupGroup, DupItem, DupList, DupOverview, sort_groups,
 };
+
+use tonearm_proto::tidy::{WorkStatus, grouped};
 
 use self::detect::RawGroup;
 use self::store::{Entry, List, Store};
@@ -75,8 +78,26 @@ pub struct Duplicates {
     hidden: Mutex<Option<Arc<HashSet<String>>>>,
     /// One write at a time.
     writing: tokio::sync::Mutex<()>,
+    /// The one job (a set-aside or a put-back) and what the last one came to.
+    job: Mutex<WorkStatus>,
+    stop: AtomicBool,
     /// Rung when the songs to review may have changed.
     bell: crate::fixes::Bell,
+}
+
+/// Held by the job's task: when it ends, however it ends, the job no longer runs.
+struct Running(Arc<Duplicates>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let mut job = lock(&self.0.job);
+        if job.running {
+            job.running = false;
+            job.stopping = false;
+            job.current.clear();
+            "Interrupted".clone_into(&mut job.summary);
+        }
+    }
 }
 
 fn now_ms() -> u64 {
@@ -163,6 +184,8 @@ impl Duplicates {
             check: Mutex::new(Check::default()),
             hidden: Mutex::new(None),
             writing: tokio::sync::Mutex::new(()),
+            job: Mutex::new(WorkStatus::default()),
+            stop: AtomicBool::new(false),
             bell: crate::fixes::Bell::default(),
         });
         me.apply_hidden();
@@ -428,6 +451,7 @@ impl Duplicates {
             why,
             spares: count(spare.len()),
             spare_bytes: spare.iter().map(|c| c.bytes).sum(),
+            job: self.job(),
             groups,
         }
     }
@@ -531,54 +555,170 @@ impl Duplicates {
             .map(|e| format!("MPD did not rescan: {e}"))
     }
 
-    /// Moves exact copies into [`ASIDE_DIR`]; every path must be a spare copy now. No path:
-    /// every spare copy.
-    pub async fn set_aside(self: &Arc<Self>, paths: Vec<String>) -> Result<DupDone, DupError> {
+    /// Marks the one job as started. `Err` while a job runs.
+    fn begin(self: &Arc<Self>, what: &str, total: usize) -> Result<Running, DupError> {
+        let mut job = lock(&self.job);
+        if job.running {
+            return Err(refuse(format!(
+                "\"{}\" is still running: wait for it, or stop it",
+                job.what
+            )));
+        }
+        *job = WorkStatus {
+            running: true,
+            what: what.to_owned(),
+            total: count(total),
+            stoppable: true,
+            ..WorkStatus::default()
+        };
+        self.stop.store(false, Ordering::SeqCst);
+        Ok(Running(self.clone()))
+    }
+
+    /// One step of the job: `None` when it was asked to stop.
+    fn step(&self, path: &str) -> Option<()> {
+        if self.stop.load(Ordering::SeqCst) {
+            return None;
+        }
+        path.clone_into(&mut lock(&self.job).current);
+        Some(())
+    }
+
+    fn stepped(&self, path: &str, r: Result<(), String>) {
+        let mut job = lock(&self.job);
+        job.done += 1;
+        match r {
+            Ok(()) => job.moved += 1,
+            Err(why) => {
+                job.errors += 1;
+                job.failed.push(format!("{path}: {why}"));
+            }
+        }
+    }
+
+    /// The end of the job: the library follows, then the status says what happened.
+    async fn finish(&self, did: &str) {
+        self.apply_hidden();
+        self.bell.ring();
+        let moved = {
+            let mut job = lock(&self.job);
+            job.current.clear();
+            job.stoppable = false;
+            job.moved
+        };
+        let rescan = if moved > 0 {
+            "Updating the library".clone_into(&mut lock(&self.job).what);
+            self.rescan().await
+        } else {
+            None
+        };
+        let mut job = lock(&self.job);
+        if let Some(why) = rescan {
+            job.failed.push(why);
+        }
+        let files = if moved == 1 { "file" } else { "files" };
+        let mut summary = format!("{did} {} {files}", grouped(moved));
+        if job.done < job.total {
+            summary.push_str(&format!(
+                ", stopped before the other {}",
+                grouped(job.total - job.done)
+            ));
+        }
+        if job.errors > 0 {
+            summary.push_str(&format!(", {} failed", grouped(job.errors)));
+        }
+        job.summary = summary;
+        job.stopping = false;
+        job.running = false;
+    }
+
+    /// The set-aside or put-back that runs, or what the last one came to.
+    pub fn job(&self) -> WorkStatus {
+        lock(&self.job).clone()
+    }
+
+    /// Asks the running job to stop after the file it is on.
+    pub fn stop(&self) {
+        let mut job = lock(&self.job);
+        if job.running && job.stoppable {
+            job.stopping = true;
+            self.stop.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// The exact copies that can be set aside now.
+    fn spare(&self) -> HashSet<String> {
+        self.groups()
+            .into_iter()
+            .flat_map(|g| g.copies.into_iter())
+            .filter(|c| c.spare)
+            .map(|c| c.path)
+            .collect()
+    }
+
+    /// Starts moving exact copies into [`ASIDE_DIR`]; every path must be a spare copy now. No
+    /// path: every spare copy. Answers with the job as started; [`Self::overview`] follows it.
+    pub async fn set_aside(self: &Arc<Self>, paths: Vec<String>) -> Result<WorkStatus, DupError> {
         if paths.is_empty() {
             self.writable().map_err(refuse)?;
         } else {
             self.check_request(&paths)?;
         }
-        let _w = self.writing.lock().await;
         let me = self.clone();
-        let mut done = tokio::task::spawn_blocking(move || {
-            let spare: HashSet<String> = me
-                .groups()
-                .into_iter()
-                .flat_map(|g| g.copies.into_iter())
-                .filter(|c| c.spare)
-                .map(|c| c.path)
-                .collect();
+        let paths = tokio::task::spawn_blocking(move || {
+            let spare = me.spare();
             let paths: Vec<String> = if paths.is_empty() {
-                let mut all: Vec<String> = spare.iter().cloned().collect();
+                let mut all: Vec<String> = spare.into_iter().collect();
                 all.sort();
                 all
-            } else {
-                paths
-            };
-            if let Some(bad) = paths.iter().find(|p| !spare.contains(*p)) {
+            } else if let Some(bad) = paths.iter().find(|p| !spare.contains(*p)) {
                 return Err(refuse(format!(
                     "{bad:?} is not an exact copy of one that is kept"
                 )));
-            }
-            me.move_aside(&paths, |p, bytes| me.entry(p, bytes))
+            } else {
+                paths
+            };
+            Ok(paths)
         })
         .await
         .map_err(|_| refuse("the request was interrupted"))??;
-        self.apply_hidden();
-        self.bell.ring();
-        if done.done > 0
-            && let Some(why) = self.rescan().await
-        {
-            done.failed.push(why);
-        }
-        Ok(done)
+        self.room_for(paths.len())?;
+        let running = self.begin("Setting aside", paths.len())?;
+        let started = lock(&self.job).clone();
+        let me = self.clone();
+        tokio::spawn(async move {
+            let _running = running;
+            let _w = me.writing.lock().await;
+            let it = me.clone();
+            let moves = tokio::task::spawn_blocking(move || {
+                let spare = it.spare();
+                for p in &paths {
+                    if it.step(p).is_none() {
+                        break;
+                    }
+                    let r = if spare.contains(p) {
+                        let bytes = audio::stamp(&it.root.join(p)).map_or(0, |s| s.1);
+                        it.move_one(p, it.entry(p, bytes))
+                    } else {
+                        Err("no longer an exact copy of one that is kept".to_owned())
+                    };
+                    it.stepped(p, r);
+                }
+            });
+            if moves.await.is_err() {
+                lock(&me.job)
+                    .failed
+                    .push("the move was interrupted".to_owned());
+            }
+            me.finish("Set aside").await;
+        });
+        Ok(started)
     }
 
     /// Sets aside the earlier copies of tracks that a requested album has now brought in
     /// complete (Requests, "Find the rest of an album"). Unlike [`Self::set_aside`] the copies
     /// need not hold the same audio: the caller has matched them to the new album's tracks.
-    /// Each path must be a track of the library.
+    /// Each path must be a track of the library. Waits behind a running job.
     pub async fn set_aside_replaced(
         self: &Arc<Self>,
         paths: Vec<String>,
@@ -595,15 +735,23 @@ impl Duplicates {
         let _w = self.writing.lock().await;
         let me = self.clone();
         let mut done = tokio::task::spawn_blocking(move || {
-            me.move_aside(&paths, |p, bytes| {
-                index.track(p).map(|(album, track)| Entry {
+            me.room_for(paths.len())?;
+            let mut done = DupDone::default();
+            for p in &paths {
+                let bytes = audio::stamp(&me.root.join(p)).map_or(0, |s| s.1);
+                let entry = index.track(p).map(|(album, track)| Entry {
                     since_ms: now_ms(),
                     title: track.title.clone(),
                     artist: detect::effective_artist(album, track),
                     album: album.title.clone(),
                     bytes,
-                })
-            })
+                });
+                match me.move_one(p, entry) {
+                    Ok(()) => done.done += 1,
+                    Err(why) => done.failed.push(format!("{p}: {why}")),
+                }
+            }
+            Ok::<_, DupError>(done)
         })
         .await
         .map_err(|_| refuse("the request was interrupted"))??;
@@ -617,87 +765,85 @@ impl Duplicates {
         Ok(done)
     }
 
-    /// Moves `paths` into [`ASIDE_DIR`] and lists them as set aside. Never overwrites.
-    fn move_aside(
-        &self,
-        paths: &[String],
-        entry_of: impl Fn(&str, u64) -> Option<Entry>,
-    ) -> Result<DupDone, DupError> {
-        let aside = self.root.join(ASIDE_DIR);
-        let mut done = DupDone::default();
-        let mut moved = Vec::new();
-        for p in paths {
-            let from = self.root.join(p);
-            let to = aside.join(p);
-            let bytes = audio::stamp(&from).map_or(0, |s| s.1);
-            let entry = entry_of(p, bytes);
-            let r = if to.exists() {
-                Err("a copy of the same name is already set aside".to_owned())
-            } else {
-                to.parent()
-                    .map_or(Ok(()), std::fs::create_dir_all)
-                    .and_then(|()| std::fs::rename(&from, &to))
-                    .map_err(files::words)
-            };
-            match (r, entry) {
-                (Ok(()), Some(e)) => {
-                    moved.push((p.clone(), e));
-                    done.done += 1;
-                }
-                (Ok(()), None) => done.done += 1,
-                (Err(why), _) => done.failed.push(format!("{p}: {why}")),
-            }
+    /// `Err` when the set-aside list cannot take `more` entries: asked before the first move,
+    /// so that no file is moved and then left unlisted.
+    fn room_for(&self, more: usize) -> Result<(), DupError> {
+        if self.store.room(List::Aside) < more {
+            return Err(refuse(
+                "too many copies are set aside: empty the list first",
+            ));
         }
-        self.store.remove(
-            List::Flagged,
-            &moved.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>(),
-        );
-        self.store.add(List::Aside, moved).map_err(refuse)?;
-        Ok(done)
+        Ok(())
     }
 
-    pub async fn put_back(self: &Arc<Self>, paths: Vec<String>) -> Result<DupDone, DupError> {
+    /// Moves one file into [`ASIDE_DIR`], then lists it as set aside. Never overwrites. Every
+    /// set-aside goes through here.
+    fn move_one(&self, path: &str, entry: Option<Entry>) -> Result<(), String> {
+        let from = self.root.join(path);
+        let to = self.root.join(ASIDE_DIR).join(path);
+        if to.exists() {
+            return Err("a copy of the same name is already set aside".to_owned());
+        }
+        to.parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::rename(&from, &to))
+            .map_err(files::words)?;
+        self.store.remove(List::Flagged, &[path.to_owned()]);
+        if let Some(e) = entry {
+            self.store
+                .add(List::Aside, vec![(path.to_owned(), e)])
+                .map_err(|why| format!("moved, but not listed: {why}"))?;
+        }
+        Ok(())
+    }
+
+    /// Starts moving copies set aside back to where they were. Answers with the job as
+    /// started.
+    pub async fn put_back(self: &Arc<Self>, paths: Vec<String>) -> Result<WorkStatus, DupError> {
         self.check_request(&paths)?;
-        let _w = self.writing.lock().await;
+        let running = self.begin("Putting back", paths.len())?;
+        let started = lock(&self.job).clone();
         let me = self.clone();
-        let mut done = tokio::task::spawn_blocking(move || {
-            let listed = me.store.all(List::Aside);
-            let aside = me.root.join(ASIDE_DIR);
-            let mut done = DupDone::default();
-            let mut back = Vec::new();
-            for p in paths.iter().filter(|p| listed.contains_key(*p)) {
-                let from = aside.join(p);
-                let to = me.root.join(p);
-                let r = if to.exists() {
-                    Err("a file is there again: move it away first".to_owned())
-                } else {
-                    to.parent()
-                        .map_or(Ok(()), std::fs::create_dir_all)
-                        .and_then(|()| std::fs::rename(&from, &to))
-                        .map_err(files::words)
-                };
-                match r {
-                    Ok(()) => {
+        tokio::spawn(async move {
+            let _running = running;
+            let _w = me.writing.lock().await;
+            let it = me.clone();
+            let moves = tokio::task::spawn_blocking(move || {
+                let listed = it.store.all(List::Aside);
+                let aside = it.root.join(ASIDE_DIR);
+                for p in &paths {
+                    if it.step(p).is_none() {
+                        break;
+                    }
+                    let from = aside.join(p);
+                    let to = it.root.join(p);
+                    let r = if !listed.contains_key(p) {
+                        Err("not listed as set aside".to_owned())
+                    } else if to.exists() {
+                        Err("a file is there again: move it away first".to_owned())
+                    } else {
+                        to.parent()
+                            .map_or(Ok(()), std::fs::create_dir_all)
+                            .and_then(|()| std::fs::rename(&from, &to))
+                            .map_err(files::words)
+                    };
+                    if r.is_ok() {
                         if let Some(dir) = from.parent() {
                             prune(dir, &aside);
                         }
-                        back.push(p.clone());
-                        done.done += 1;
+                        it.store.remove(List::Aside, std::slice::from_ref(p));
                     }
-                    Err(why) => done.failed.push(format!("{p}: {why}")),
+                    it.stepped(p, r);
                 }
+            });
+            if moves.await.is_err() {
+                lock(&me.job)
+                    .failed
+                    .push("the move was interrupted".to_owned());
             }
-            me.store.remove(List::Aside, &back);
-            done
-        })
-        .await
-        .map_err(|_| refuse("the request was interrupted"))?;
-        if done.done > 0
-            && let Some(why) = self.rescan().await
-        {
-            done.failed.push(why);
-        }
-        Ok(done)
+            me.finish("Put back").await;
+        });
+        Ok(started)
     }
 
     /// Deletes the copies set aside, for good. Only files listed as set aside, inside
@@ -768,6 +914,147 @@ mod tests {
         for bad in ["", "/etc/passwd", "A/../B", "./a", "A//B", "A\\B", "A/"] {
             assert!(!plain(bad), "{bad}");
         }
+    }
+
+    fn rig(tag: &str) -> (Arc<Duplicates>, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("tonearm-dupjob-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let d = Duplicates::new(Config {
+            library: None,
+            music_root: dir.join("music"),
+            state_dir: None,
+            mpd: None,
+        });
+        (d, dir)
+    }
+
+    fn set_aside_by_hand(d: &Duplicates, path: &str, with_file: bool) {
+        let file = d.root.join(ASIDE_DIR).join(path);
+        if with_file {
+            std::fs::create_dir_all(file.parent().expect("a parent")).expect("a folder");
+            std::fs::write(&file, b"audio").expect("a file");
+        }
+        let entry = Entry {
+            since_ms: 1,
+            title: path.to_owned(),
+            artist: String::new(),
+            album: String::new(),
+            bytes: 5,
+        };
+        d.store
+            .add(List::Aside, vec![(path.to_owned(), entry)])
+            .expect("room");
+    }
+
+    async fn finished(d: &Duplicates) -> WorkStatus {
+        for _ in 0..500 {
+            let job = d.job();
+            if !job.running {
+                return job;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("the job never ended: {:?}", d.job());
+    }
+
+    #[tokio::test]
+    async fn one_job_at_a_time_and_a_stop_leaves_every_file_where_the_list_says() {
+        let (d, dir) = rig("stop");
+        std::fs::create_dir_all(&d.root).expect("a music folder");
+        set_aside_by_hand(&d, "A/1.flac", true);
+        set_aside_by_hand(&d, "A/2.flac", true);
+        let paths = vec!["A/1.flac".to_owned(), "A/2.flac".to_owned()];
+
+        let held = d.writing.lock().await;
+        let started = d.put_back(paths.clone()).await.expect("starts");
+        assert!(started.running && started.stoppable, "{started:?}");
+        assert_eq!((started.total, started.done), (2, 0));
+        assert!(
+            d.put_back(paths.clone()).await.is_err(),
+            "one job at a time"
+        );
+        assert!(d.set_aside(Vec::new()).await.is_err(), "whichever started");
+        d.stop();
+        assert!(d.job().stopping);
+        drop(held);
+
+        let job = finished(&d).await;
+        assert_eq!(job.summary, "Put back 0 files, stopped before the other 2");
+        assert!(!job.stopping && job.failed.is_empty(), "{job:?}");
+        assert_eq!(d.store.all(List::Aside).len(), 2, "still listed");
+        assert!(d.root.join(ASIDE_DIR).join("A/1.flac").exists());
+
+        d.put_back(paths).await.expect("starts again");
+        let job = finished(&d).await;
+        assert_eq!((job.summary.as_str(), job.moved), ("Put back 2 files", 2));
+        assert!(d.root.join("A/1.flac").exists() && d.root.join("A/2.flac").exists());
+        assert!(d.store.all(List::Aside).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_file_that_fails_is_reported_and_the_others_still_move() {
+        let (d, dir) = rig("fail");
+        std::fs::create_dir_all(&d.root).expect("a music folder");
+        set_aside_by_hand(&d, "A/gone.flac", false);
+        set_aside_by_hand(&d, "A/there.flac", true);
+        d.put_back(vec![
+            "A/gone.flac".into(),
+            "A/there.flac".into(),
+            "A/never-listed.flac".into(),
+        ])
+        .await
+        .expect("starts");
+        let job = finished(&d).await;
+        assert_eq!(job.summary, "Put back 1 file, 2 failed");
+        assert_eq!((job.done, job.moved, job.errors), (3, 1, 2));
+        assert!(job.failed[0].starts_with("A/gone.flac: "), "{job:?}");
+        assert!(d.root.join("A/there.flac").exists());
+        assert_eq!(
+            d.store.all(List::Aside).into_keys().collect::<Vec<_>>(),
+            ["A/gone.flac"],
+            "what did not move stays listed"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_file_is_listed_as_soon_as_it_is_moved_and_never_past_the_room_left() {
+        let (d, dir) = rig("one");
+        std::fs::create_dir_all(d.root.join("A")).expect("a folder");
+        std::fs::write(d.root.join("A/1.flac"), b"audio").expect("a file");
+        let entry = Entry {
+            since_ms: 1,
+            title: "One".into(),
+            artist: String::new(),
+            album: String::new(),
+            bytes: 5,
+        };
+        d.move_one("A/1.flac", Some(entry.clone())).expect("moves");
+        assert!(d.store.all(List::Aside).contains_key("A/1.flac"));
+        std::fs::write(d.root.join("A/1.flac"), b"again").expect("a file");
+        assert!(
+            d.move_one("A/1.flac", Some(entry)).is_err(),
+            "never over a copy already set aside"
+        );
+        assert!(d.root.join("A/1.flac").exists());
+        assert!(d.room_for(store::MAX_ENTRIES - 1).is_ok());
+        assert!(
+            d.room_for(store::MAX_ENTRIES).is_err(),
+            "asked before any move"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_job_that_is_dropped_no_longer_runs() {
+        let (d, _dir) = rig("drop");
+        let running = d.begin("Setting aside", 3).expect("starts");
+        assert!(d.job().running);
+        drop(running);
+        let job = d.job();
+        assert!(!job.running, "{job:?}");
+        assert_eq!(job.summary, "Interrupted");
     }
 
     #[test]
