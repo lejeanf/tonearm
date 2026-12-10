@@ -8,6 +8,8 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+## [0.1.9] - 2026-12-10
+
 ### Added
 - **Any sound card.** Without cuemix-web, the top of Settings is one **Volume** dial with a
   mute button, driving the player's own volume. With a cuemix-web server set up, the Monitors
