@@ -59,6 +59,8 @@ pub enum Screen {
 enum Chunk {
     Radios,
     Music,
+    /// An artist's page and an album's page, which the Music tab's first frame does not show.
+    Pages,
     Settings,
     Player,
     Covers,
@@ -74,7 +76,13 @@ enum Chunk {
 const CHUNKS: usize = Chunk::Automations as usize + 1;
 
 /// Fetched right after the first frame: what a first tap is likely to open.
-const TABS: [Chunk; 4] = [Chunk::Player, Chunk::Radios, Chunk::Music, Chunk::Settings];
+const TABS: [Chunk; 5] = [
+    Chunk::Player,
+    Chunk::Pages,
+    Chunk::Radios,
+    Chunk::Music,
+    Chunk::Settings,
+];
 const TOOLS: [Chunk; 4] = [
     Chunk::Covers,
     Chunk::Requests,
@@ -104,9 +112,8 @@ impl Screen {
     fn chunk(self) -> Chunk {
         match self {
             Screen::RadiosTab(_) => Chunk::Radios,
-            Screen::MusicTab(_) | Screen::Artist(_) | Screen::Album(_) | Screen::Playlist(_) => {
-                Chunk::Music
-            }
+            Screen::MusicTab(_) | Screen::Playlist(_) => Chunk::Music,
+            Screen::Artist(_) | Screen::Album(_) => Chunk::Pages,
             Screen::SettingsTab => Chunk::Settings,
             Screen::Player(_) | Screen::Queue => Chunk::Player,
             Screen::Covers | Screen::CoverFinder(_) => Chunk::Covers,
@@ -131,12 +138,8 @@ fn chunk_of(route: Route) -> Chunk {
     match route {
         Route::Radios | Route::RadiosDiscover => Chunk::Radios,
         // Requests is a segment of the Music page, which fetches its own chunk.
-        Route::Artists
-        | Route::Playlists
-        | Route::Requests
-        | Route::Artist(_)
-        | Route::Album(_)
-        | Route::Playlist(_) => Chunk::Music,
+        Route::Artists | Route::Playlists | Route::Requests | Route::Playlist(_) => Chunk::Music,
+        Route::Artist(_) | Route::Album(_) => Chunk::Pages,
         Route::Settings => Chunk::Settings,
         Route::Covers => Chunk::Covers,
         Route::Tidy => Chunk::Tidy,
@@ -172,13 +175,24 @@ fn load_music() -> Loaded {
 }
 
 fn music(screen: Screen) -> AnyView {
-    use crate::views::music::{AlbumPage, ArtistPage, Home};
     use crate::views::playlists::PlaylistPage;
     match screen {
-        Screen::MusicTab(route) => view! { <Home route=route/> }.into_any(),
+        Screen::MusicTab(route) => view! { <crate::views::music::Home route=route/> }.into_any(),
+        Screen::Playlist(id) => view! { <PlaylistPage id=id/> }.into_any(),
+        _ => ().into_any(),
+    }
+}
+
+#[wasm_split(pages, fallible)]
+fn load_pages() -> Loaded {
+    Ok(pages)
+}
+
+fn pages(screen: Screen) -> AnyView {
+    use crate::views::music::{AlbumPage, ArtistPage};
+    match screen {
         Screen::Artist(id) => view! { <ArtistPage id=id/> }.into_any(),
         Screen::Album(id) => view! { <AlbumPage id=id/> }.into_any(),
-        Screen::Playlist(id) => view! { <PlaylistPage id=id/> }.into_any(),
         _ => ().into_any(),
     }
 }
@@ -314,6 +328,7 @@ async fn load(chunk: Chunk) -> Option<Render> {
     let render = match chunk {
         Chunk::Radios => load_radios().await,
         Chunk::Music => load_music().await,
+        Chunk::Pages => load_pages().await,
         Chunk::Settings => load_settings().await,
         Chunk::Player => load_player().await,
         Chunk::Covers => load_covers().await,
