@@ -17,7 +17,7 @@ pub const USAGE: &str = "\
 tonearm setup probe [--json] <folder>     can this user read it, and how many audio files
 tonearm setup folder <folder>             check a music folder path and print it tidied
 tonearm setup set-folder <config> <dir>   set [library] music_root in a config file
-tonearm setup render-output <alsa:DEV|httpd:PORT|null> [--keep-card]
+tonearm setup render-output <alsa:DEV|httpd:PORT|null> [--keep-card] [--volume]
 tonearm setup read-output <mpd.conf>      the output of an mpd.conf, in that form
 tonearm setup dropin <tonearm|mpd> <dir>  the systemd drop-in for a music folder
 tonearm setup get <key>                   a setting saved from the interface
@@ -43,16 +43,19 @@ fn output_spec(spec: &str) -> Result<Output> {
             kind: OutputKind::Alsa,
             device: rest.to_owned(),
             port: 0,
+            ..Output::default()
         },
         "httpd" => Output {
             kind: OutputKind::Httpd,
             device: String::new(),
             port: rest.parse().context("the stream port is not a number")?,
+            ..Output::default()
         },
         "null" => Output {
             kind: OutputKind::Null,
             device: String::new(),
             port: 0,
+            ..Output::default()
         },
         _ => bail!("an output is alsa:DEVICE, httpd:PORT or null"),
     };
@@ -118,7 +121,11 @@ pub fn run(args: &[String], config: &Config) -> Result<(String, i32)> {
         }
         ["render-output", spec, rest @ ..] => {
             let release = !rest.contains(&"--keep-card");
-            ok(files::render_output(&output_spec(spec)?, release)
+            let output = output_spec(spec)?;
+            let mixer = super::mixer(&output, rest.contains(&"--volume"), |card| {
+                super::playback_control(&super::amixer(card)?)
+            });
+            ok(files::render_output(&output, release, &mixer)
                 .trim_end()
                 .to_owned())
         }

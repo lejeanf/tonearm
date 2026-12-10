@@ -177,6 +177,9 @@ a.chip{margin:4px 0 12px}
 .onoff:disabled{opacity:.5;cursor:default}
 @media (max-width:359px){.dial{width:92px;height:92px}}
 @media (min-width:700px){.levels{max-width:374px}}
+.levels.solo{grid-template-columns:minmax(0,1fr);max-width:274px}
+.levels.wait{min-height:240px}
+@media (min-width:700px){.levels.solo{max-width:181px}}
 @media (prefers-reduced-motion:no-preference){.dial .arc,.dial .needle{transition:stroke .2s}}
 .gsec{margin:0 0 8px}
 .group{overflow:hidden;border-radius:var(--r2);background:var(--surface)}
@@ -261,7 +264,7 @@ h2.gh,h3.gh{margin:14px 16px 6px;font-size:.8125rem}
 .chips.mini{gap:10px 6px}
 .mini .chip{position:relative;min-height:28px;padding:0 10px;font-size:.8125rem}
 .mini .chip::after{content:"";position:absolute;inset:-8px -3px}
-a.chip{margin:2px 0 8px}
+a.chip{margin:2px 8px 8px 0}
 .rt small{font-size:.8125rem}
 
 li.split{display:flex;align-items:center}

@@ -1,10 +1,13 @@
 //! Ratings and the album trash, over a real folder and the fake MPD.
 #![cfg(unix)]
 
+mod support;
+
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use support::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tonearm::library::{self, LibraryConfig};
 use tonearm::lidarr::{Lidarr, LidarrConfig};
@@ -21,14 +24,8 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 struct Rig {
     mpd: FakeMpd,
     _server: Server,
-    dir: PathBuf,
     library: library::Handle,
-}
-
-impl Drop for Rig {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
+    dir: TempDir,
 }
 
 /// An album in its own folder (with a cover), and two albums sharing one folder.
@@ -45,22 +42,9 @@ fn songs(list: &[(&str, &str, &str, &str)]) -> Vec<FakeSong> {
         .collect()
 }
 
-async fn until(what: &str, ok: impl Fn() -> bool) -> TestResult {
-    let started = Instant::now();
-    while !ok() {
-        if started.elapsed() > Duration::from_secs(10) {
-            return Err(format!("timed out: {what}").into());
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    Ok(())
-}
-
 impl Rig {
     async fn start(tag: &str) -> Result<Self, Box<dyn std::error::Error>> {
-        let dir =
-            std::env::temp_dir().join(format!("tonearm-ratings-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TempDir::new(&format!("ratings-{tag}"))?;
         std::fs::create_dir_all(dir.join("state"))?;
         for path in SONGS.map(|s| s.0).into_iter().chain(["A/Own/cover.jpg"]) {
             let f = dir.join("music").join(path);
@@ -76,12 +60,15 @@ impl Rig {
             music_root: None,
             photos: None,
         });
-        until("the library", || library.raw_index().built_ms > 0).await?;
+        eventually("the library", Duration::from_secs(10), || {
+            library.raw_index().built_ms > 0
+        })
+        .await?;
         Ok(Self {
             mpd,
             _server: server,
-            dir,
             library,
+            dir,
         })
     }
 
@@ -139,7 +126,7 @@ impl Rig {
     /// What MPD lists after a rescan of what is left.
     async fn rescanned(&self, list: &[(&str, &str, &str, &str)]) -> TestResult {
         self.mpd.set_library(songs(list));
-        until("the rescan", || {
+        eventually("the rescan", Duration::from_secs(10), || {
             let index = self.library.raw_index();
             list.iter().all(|s| index.track(s.0).is_some())
                 && index.albums.iter().map(|a| a.tracks.len()).sum::<usize>() == list.len()

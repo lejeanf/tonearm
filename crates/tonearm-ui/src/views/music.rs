@@ -485,30 +485,38 @@ fn Artists() -> impl IntoView {
             });
         }
     };
-    let missing = move || {
-        conn.library
-            .with(|l| l.as_ref().map_or(0, |l| l.covers.missing))
+    let fixes = conn.fixes;
+    let n = |n: u32, one: &str, many: &str| {
+        (n > 0).then(|| {
+            let unit = if n == 1 { one } else { many };
+            format!(" \u{b7} {} {unit}", tonearm_proto::tidy::grouped(n))
+        })
     };
     view! {
         <a class="chip" href=Route::Tidy.href()>
             <Ic n="list"/>
             "Tags & names"
+            {move || n(fixes.get().tags, "album", "albums")}
+            {move || n(fixes.get().names, "file", "files")}
         </a>
         <a class="chip" href=Route::Duplicates.href()>
             <Ic n="copy"/>
             "Duplicates"
+            {move || n(fixes.get().duplicates, "song", "songs")}
         </a>
         <a class="chip" href=Route::Rated.href()>
             <Ic n="heart"/>
             "Liked & disliked"
         </a>
         {move || {
-            (missing() > 0)
+            let covers = fixes.get().covers;
+            (covers > 0)
                 .then(|| {
                     view! {
                         <a class="chip" href=Route::Covers.href()>
                             <Ic n="image"/>
-                            {missing()} " missing covers"
+                            {tonearm_proto::tidy::grouped(covers)}
+                            {if covers == 1 { " cover to fix" } else { " covers to fix" }}
                         </a>
                     }
                 })

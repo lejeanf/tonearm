@@ -9,6 +9,15 @@ means nothing has been released yet.
 ## [Unreleased]
 
 ### Added
+- **Any sound card.** Without cuemix-web, the top of Settings is one **Volume** dial with a
+  mute button, driving the player's own volume. With a cuemix-web server set up, the Monitors
+  and Headphones card is as before, reachable or not, and **Show headphones** (Settings,
+  Playback) can hide its second box.
+- **A second sound card.** Without cuemix-web, **Headphones card** (Settings, Playback, Audio
+  output) plays on another card too and adds a **Headphones** dial with On to the Volume box,
+  turning that card's own volume through a small unit of its own (`tonearm-mixer.socket`). An
+  existing install needs `sudo tonearm-install --upgrade` once (on Proxmox, `proxmox-setup.sh
+  --ctid N`), which adds it; the server's own sandbox is unchanged.
 - **Edit tags** on an album page: change the album, album artist, year, genre and each track's
   number, title and artist, check the changes, and write them, with **Undo** in Changes.
 - **Tags & names** spots titles such as `01 - Artist - Title` and offers to take them apart.
@@ -24,6 +33,14 @@ means nothing has been released yet.
   time; the space is freed only when you empty the trash.
 
 ### Fixed
+- **The Music page and the fixing pages show the same numbers.** The chips now read "Tags &
+  names · 12 albums · 340 files", "Duplicates · 5 songs" and "7 covers to fix", counted once on
+  the server: the same numbers as the headings of Tags & names, File names, Duplicates and
+  Covers. The cover count no longer includes albums you marked "wanted" or "no cover", and
+  Settings > Library shows the Covers page's numbers.
+- **A rescan, or a change made in another window, updates an open fixing page.** Tags & names,
+  File names and Duplicates read their lists again when the library changes; before, they
+  kept the numbers from when the page was opened.
 - **Tags & names** finds tags whose text came out as unrelated symbols (UTF-16 stored in the wrong
   byte order) and, when the letters can be read back, offers to write them again.
 - **Tags & names** counts say "1 file" and "1 track", not "1 files" or "1 tracks".

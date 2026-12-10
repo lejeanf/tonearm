@@ -1,4 +1,4 @@
-//! The updater's HTTP(S) client. See docs/ARCHITECTURE.md, "Updater HTTP client".
+//! The small HTTP(S) client of the updater and Lidarr. See docs/ARCHITECTURE.md, "Updater HTTP client".
 
 use std::net::SocketAddr;
 

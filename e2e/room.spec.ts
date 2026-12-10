@@ -1,6 +1,7 @@
 // Needs TONEARM_BIN; the live tests also need E2E_CUEMIX_URL (a cuemix-web 0.10.x).
 import { expect, test, type Page } from "@playwright/test";
 import { startFakeCuemix } from "./fake-cuemix.mjs";
+import { startFakeMixer } from "./fake-mixer.mjs";
 import { startServer } from "./start-server.mjs";
 
 const live = process.env.E2E_CUEMIX_URL;
@@ -32,10 +33,12 @@ const cuemix = async (body: unknown) =>
 test.describe("without a room", () => {
   test.skip(!!live, "a room is configured for the live tests");
 
-  test("Settings offers to connect, and the address is applied on Enter", async ({ page }) => {
+  test("Settings has one volume, and the cuemix-web address is applied on Enter", async ({ page }) => {
     await open(page, "#/settings");
+    await expect(page.getByRole("slider", { name: "Volume" })).toBeVisible();
     await expect(page.getByRole("slider", { name: "Monitors" })).toHaveCount(0);
-    await page.getByRole("link", { name: /Connect cuemix-web/ }).click();
+    await page.getByRole("button", { name: "Advanced settings" }).click();
+    await page.getByRole("link", { name: /cuemix-web/ }).first().click();
     await expect(page).toHaveURL(/#\/settings\/room-audio$/);
     await expect(page.getByText("Not set up")).toBeVisible();
 
@@ -58,6 +61,7 @@ test.describe("without a room", () => {
     await page.goBack();
     await expect(page.getByRole("slider", { name: "Monitors" })).toHaveAttribute("aria-disabled", "true");
     await expect(page.getByText(/The room isn't reachable/)).toBeVisible();
+    await expect(page.getByRole("slider", { name: "Volume" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Monitors power" })).toBeDisabled();
 
     // The boxes sit centred in the column; in each, the meter is right of the dial, then the
@@ -79,12 +83,11 @@ test.describe("without a room", () => {
     expect(button.height).toBeGreaterThanOrEqual(44);
     await expect(page.locator(".lvl .mbar")).toHaveCount(4);
 
-    await page.getByRole("button", { name: "Advanced settings" }).click();
     await page.getByRole("link", { name: /cuemix-web/ }).first().click();
     await page.getByLabel("Address").fill("");
     await page.getByLabel("Address").press("Enter");
     await page.goBack();
-    await expect(page.getByRole("link", { name: /Connect cuemix-web/ })).toBeVisible();
+    await expect(page.getByRole("slider", { name: "Volume" })).toBeVisible();
   });
 });
 
@@ -134,6 +137,92 @@ test.describe("with a live cuemix-web", () => {
   });
 });
 
+test.describe("the player's own volume", () => {
+  let server: Awaited<ReturnType<typeof startServer>>;
+  test.beforeAll(async () => {
+    server = await startServer({ env: { TONEARM_CUEMIX_URL: "" } });
+  });
+  test.afterAll(async () => {
+    await server?.stop();
+  });
+  test.beforeEach(() => {
+    test.skip(!server.hasPlayer, "needs the fake MPD (TONEARM_FAKE_MPD)");
+  });
+
+  test("one dial turns it, and On mutes and returns to the same level", async ({ page }) => {
+    await page.goto(`${server.url}/#/settings`);
+    const dial = page.getByRole("slider", { name: "Volume" });
+    await expect(dial).toHaveAttribute("aria-valuetext", "100 %");
+    await expect(page.locator(".lvl")).toHaveCount(1);
+    await expect(page.locator(".mbar")).toHaveCount(0);
+
+    await dial.press("PageDown");
+    await expect(dial).toHaveAttribute("aria-valuenow", "90");
+    await page.reload();
+    await expect(dial).toHaveAttribute("aria-valuenow", "90");
+
+    const power = page.getByRole("button", { name: "Volume power" });
+    await power.click();
+    await expect(power).toHaveAttribute("aria-pressed", "false");
+    await expect(power).toHaveText("Muted");
+    await expect(dial).toHaveAttribute("aria-valuenow", "90");
+    await power.click();
+    await expect(power).toHaveAttribute("aria-pressed", "true");
+    await expect(dial).toHaveAttribute("aria-valuenow", "90");
+
+    await page.goto(`${server.url}/#/settings/playback`);
+    const headphones = page.getByRole("switch", { name: /Show headphones/ });
+    await expect(headphones).toBeDisabled();
+    await expect(headphones).toContainText("Needs cuemix-web");
+  });
+});
+
+test.describe("a second sound card", () => {
+  let server: Awaited<ReturnType<typeof startServer>>;
+  let mixer: Awaited<ReturnType<typeof startFakeMixer>>;
+  test.beforeAll(async () => {
+    mixer = await startFakeMixer();
+    const status = { job: null, bundled_mpd: true, output: { kind: "alsa", device: "hw:0,0", headphones: "hw:1,0" }, devices: [] };
+    server = await startServer({
+      env: { TONEARM_CUEMIX_URL: "", TONEARM_MIXER_SOCKET: mixer.socket },
+      files: { "host-status.json": JSON.stringify(status) },
+    });
+  });
+  test.afterAll(async () => {
+    await server?.stop();
+    await mixer?.stop();
+  });
+  test.beforeEach(() => {
+    test.skip(!server.hasPlayer, "needs the fake MPD (TONEARM_FAKE_MPD)");
+  });
+
+  test("a Headphones dial turns the card itself, and the switch hides it", async ({ page }) => {
+    await page.goto(`${server.url}/#/settings`);
+    const dial = page.getByRole("slider", { name: "Headphones" });
+    await expect(page.locator(".lvl")).toHaveCount(2);
+    await expect(dial).toHaveAttribute("aria-valuenow", "60");
+
+    await dial.press("PageDown");
+    await expect(dial).toHaveAttribute("aria-valuenow", "50");
+    await expect.poll(mixer.card).toBe("50 on");
+    await expect(page.getByRole("slider", { name: "Volume" })).toHaveAttribute("aria-valuenow", "100");
+
+    const power = page.getByRole("button", { name: "Headphones power" });
+    await power.click();
+    await expect(power).toHaveAttribute("aria-pressed", "false");
+    await expect.poll(mixer.card).toBe("50 off");
+    await power.click();
+    await expect.poll(mixer.card).toBe("50 on");
+
+    await page.goto(`${server.url}/#/settings/playback`);
+    const shown = page.getByRole("switch", { name: /Show headphones/ });
+    await expect(shown).toBeEnabled();
+    await shown.click();
+    await page.goto(`${server.url}/#/settings`);
+    await expect(page.locator(".lvl")).toHaveCount(1);
+  });
+});
+
 test.describe("with a fake room", () => {
   let fake: Awaited<ReturnType<typeof startFakeCuemix>>;
   let server: Awaited<ReturnType<typeof startServer>>;
@@ -157,6 +246,7 @@ test.describe("with a fake room", () => {
     await page.goto(`${server.url}/#/settings`);
     const monitors = page.getByRole("button", { name: "Monitors power" });
     await expect(monitors).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByRole("slider", { name: "Volume" })).toHaveCount(0);
     await expect.poll(() => fill(page, "Monitors")).toBeGreaterThan(0.5);
 
     const bars = page.locator(".lvl").first().locator(".mbar").first();
@@ -174,6 +264,24 @@ test.describe("with a fake room", () => {
     fake.room.meters = "silent";
     await expect.poll(() => fill(page, "Monitors")).toBeLessThan(0.05);
     await expect.poll(() => fill(page, "Headphones")).toBeLessThan(0.05);
+  });
+
+  test("Show headphones takes the second box away, and brings it back", async ({ page }) => {
+    await page.goto(`${server.url}/#/settings/playback`);
+    const toggle = page.getByRole("switch", { name: "Show headphones" });
+    await expect(toggle).toHaveAttribute("aria-checked", "true");
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-checked", "false");
+    await page.goto(`${server.url}/#/settings`);
+    await expect(page.getByRole("slider", { name: "Monitors" })).toBeVisible();
+    await expect(page.getByRole("slider", { name: "Headphones" })).toHaveCount(0);
+    await page.goto(`${server.url}/#/settings/room-audio`);
+    await expect(page.getByLabel("Address")).toBeVisible();
+    await expect(page.getByText("When headphones turn off")).toHaveCount(0);
+    await page.goto(`${server.url}/#/settings/playback`);
+    await toggle.click();
+    await page.goto(`${server.url}/#/settings`);
+    await expect(page.getByRole("slider", { name: "Headphones" })).toBeVisible();
   });
 
   test("the meter stream stops while the card is scrolled out of view", async ({ page }) => {
