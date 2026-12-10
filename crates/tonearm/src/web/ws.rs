@@ -20,6 +20,7 @@ use tonearm_proto::{
 };
 
 use crate::engine::Handle as Player;
+use crate::headphones::Cmd;
 use crate::library::play as lib_play;
 use crate::mpd::MpdError;
 use crate::radio;
@@ -146,6 +147,8 @@ fn is_player_command(cmd: &Command) -> bool {
             | Command::QueueClear
             | Command::QueueSave { .. }
             | Command::SetOptions { .. }
+            | Command::SetVolume { .. }
+            | Command::SetMute { .. }
     )
 }
 
@@ -286,7 +289,7 @@ fn classify(text: &str) -> Action {
 
 enum Outcome {
     Now(Result<(), String>),
-    Later(crate::room::Outcome),
+    Later(crate::coalesce::Outcome),
 }
 
 /// Must not await: commands are queued in arrival order; only the wait for the outcome is spawned.
@@ -307,6 +310,15 @@ fn start_command(app: &AppState, admin: bool, cmd: Command) -> Outcome {
         Command::RoomSet { channel, db } => room(RoomCmd::Set { channel, db }),
         Command::RoomPower { channel, on } => room(RoomCmd::Power { channel, on }),
         Command::RoomReturnLevel { channel, db } => room(RoomCmd::ReturnLevel { channel, db }),
+        Command::HeadphonesSet { .. } | Command::HeadphonesMute { .. }
+            if app.cfg.admin_token.is_some() && !admin =>
+        {
+            Outcome::Now(Err(NOT_PAIRED.to_owned()))
+        }
+        Command::HeadphonesSet { percent } => {
+            Outcome::Later(app.headphones.submit(Cmd::Volume(percent)))
+        }
+        Command::HeadphonesMute { on } => Outcome::Later(app.headphones.submit(Cmd::Mute(on))),
         Command::SetSetting { key, value } => {
             // Room commands stay open, like the room controller's own; settings need a paired
             // device whenever the admin token is on.
@@ -487,6 +499,7 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
     }
     radio_changes.borrow_and_update();
     let mut room = app.room.subscribe();
+    let mut headphones = app.headphones.subscribe();
     let mut settings = app.cfg.settings.subscribe();
     let mut updates = app.cfg.updater.as_ref().map(|u| u.subscribe());
     if let Some(rx) = &mut updates {
@@ -498,14 +511,17 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
     let mut cover_status = app.covers.subscribe_status();
     let mut cover_searches = app.covers.subscribe_searches();
     let mut lidarr = app.lidarr.subscribe();
+    let mut fixes = app.fixes.subscribe();
     // Marked seen before sending, so only a later change wakes the loop.
     let first = [
         ServerMsg::Room(room.borrow_and_update().clone()),
+        ServerMsg::Headphones(*headphones.borrow_and_update()),
         ServerMsg::Settings(SettingsMsg {
             values: settings.borrow_and_update().clone(),
         }),
         ServerMsg::CoverStatus(cover_status.borrow_and_update().clone()),
         ServerMsg::Lidarr(lidarr.borrow_and_update().clone()),
+        ServerMsg::Fixes(*fixes.borrow_and_update()),
     ];
     for msg in &first {
         if send_server(&mut socket, msg).await.is_err() {
@@ -758,6 +774,15 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
                     break;
                 }
             }
+            changed = headphones.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                let msg = ServerMsg::Headphones(*headphones.borrow_and_update());
+                if send_server(&mut socket, &msg).await.is_err() {
+                    break;
+                }
+            }
             reading = next_meters(&mut meters) => {
                 let Some(reading) = reading else {
                     meters = None;
@@ -772,6 +797,15 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
                     break;
                 }
                 let msg = ServerMsg::CoverStatus(cover_status.borrow_and_update().clone());
+                if send_server(&mut socket, &msg).await.is_err() {
+                    break;
+                }
+            }
+            changed = fixes.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                let msg = ServerMsg::Fixes(*fixes.borrow_and_update());
                 if send_server(&mut socket, &msg).await.is_err() {
                     break;
                 }

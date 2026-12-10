@@ -231,6 +231,7 @@ pub fn AudioOutput() -> impl IntoView {
     let mpd_names = RwSignal::new(String::new());
     let kind = RwSignal::new(0usize);
     let device = RwSignal::new(String::new());
+    let phones = RwSignal::new(String::new());
     let port = RwSignal::new(String::new());
     let busy = RwSignal::new(None::<&'static str>);
     let outcome = RwSignal::new(None::<Outcome>);
@@ -243,6 +244,7 @@ pub fn AudioOutput() -> impl IntoView {
             } else {
                 o.device.clone()
             });
+            phones.try_set(o.headphones.clone());
             port.try_set(if o.port == 0 {
                 "8000".to_owned()
             } else {
@@ -259,6 +261,8 @@ pub fn AudioOutput() -> impl IntoView {
             show(i);
         }
     });
+    let conn = expect_context::<crate::ws::Conn>();
+    let cuemix = Memo::new(move |_| conn.room.with(|r| r.configured));
     let editable = Memo::new(move |_| {
         info.with(|i| {
             i.as_ref()
@@ -271,6 +275,7 @@ pub fn AudioOutput() -> impl IntoView {
             kind,
             device: device.get(),
             port: port.get().trim().parse().unwrap_or_default(),
+            headphones: phones.get(),
         }
         .checked()
     };
@@ -334,6 +339,7 @@ pub fn AudioOutput() -> impl IntoView {
                                         .push(tonearm_proto::host::Device {
                                             id: now.clone(),
                                             name: "set on the server".to_owned(),
+                                            volume: false,
                                         });
                                 }
                                 devices
@@ -350,6 +356,40 @@ pub fn AudioOutput() -> impl IntoView {
                             }}
                         </select>
                     </label>
+                    <Show when=move || !cuemix.get()>
+                        <label class="setrow">
+                            <span class="grow">
+                                "Headphones card"
+                                <small>"A second sound card that plays too, with its own volume"</small>
+                            </span>
+                            <select
+                                class="inp"
+                                aria-label="Headphones card"
+                                on:change=move |e| phones.set(event_target_value(&e))
+                            >
+                                <option value="" selected=move || phones.get().is_empty()>
+                                    "None"
+                                </option>
+                                {move || {
+                                    let main = device.get();
+                                    let now = phones.get();
+                                    info.with(|i| i.as_ref().map(|i| i.devices.clone()))
+                                        .unwrap_or_default()
+                                        .into_iter()
+                                        .filter(|d| d.volume && d.id != main)
+                                        .map(|d| {
+                                            let selected = d.id == now;
+                                            view! {
+                                                <option value=d.id.clone() selected=selected>
+                                                    {format!("{} ({})", d.name, d.id)}
+                                                </option>
+                                            }
+                                        })
+                                        .collect_view()
+                                }}
+                            </select>
+                        </label>
+                    </Show>
                     <div class="setrow">
                         <button
                             class="btn ghost sm"

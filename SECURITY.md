@@ -48,7 +48,17 @@ internet, and it has no user accounts. What it defends against:
   server can at most ask for another **signed** release or for the kept previous one.
   Downgrades are possible on purpose (Roll back, or installing an older listed release),
   but only to versions signed with the same key; with the admin token on, only a paired
-  device can ask for either.
+  device can ask for either;
+- a compromised server reaching the sound cards (it has no device access at all). The volume
+  of a second sound card is turned by `tonearm-mixer@.service`, started per connection by
+  `tonearm-mixer.socket` (only the `tonearm` group may connect): a dynamic user in the `audio`
+  group that may open only the ALSA character devices, with no network, no capabilities and a
+  read-only system. It reads one request a line (`get`, `set`, `switch`, and `probe`, which the root helper
+  uses to learn a card's control, so that no other unit opens a card, and which checks the name
+  it is given before writing it into `mpd.conf`) and checks every word:
+  a card number or id of a card that exists, a level from 0 to 100; everything else is refused.
+  The server's own sandbox is unchanged, and the request needs a paired device when the admin
+  token is on.
 
 What it does not defend against: an attacker with access to the host, or anyone you give
 the admin token to. MPD is reached over a local unix socket only and is never exposed.

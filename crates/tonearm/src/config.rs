@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::web::cidr::Cidr;
+use crate::net::cidr::Cidr;
 
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/tonearm/config.toml";
 
@@ -112,6 +112,8 @@ impl Default for Log {
 pub struct Mpd {
     /// Unix socket of the private MPD daemon.
     pub socket: PathBuf,
+    /// Unix socket of `tonearm-mixer.socket`, which turns a second sound card's volume.
+    pub mixer_socket: PathBuf,
     /// `host:port` of an MPD of your own, reached over TCP instead of the socket. The installer
     /// never makes its own MPD listen on TCP.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -122,6 +124,7 @@ impl Default for Mpd {
     fn default() -> Self {
         Self {
             socket: PathBuf::from("/run/tonearm-mpd/socket"),
+            mixer_socket: PathBuf::from("/run/tonearm-mixer.sock"),
             tcp: None,
         }
     }
@@ -280,8 +283,9 @@ impl Config {
         config.web.parse_trusted_proxies()?;
         crate::net::http::Target::parse(&config.update.api_url)
             .map_err(|e| anyhow::anyhow!("[update] api_url: {e}"))?;
-        config.room.cuemix_url = crate::settings::validate_cuemix_url(&config.room.cuemix_url)
-            .map_err(|e| anyhow::anyhow!("[room] cuemix_url: {e}"))?;
+        config.room.cuemix_url =
+            tonearm_proto::validate::cuemix_url_syntax(&config.room.cuemix_url)
+                .map_err(|e| anyhow::anyhow!("[room] cuemix_url: {e}"))?;
         if config.web.trust_forwarded_headers && config.web.trusted_proxies.is_empty() {
             warnings.push(
                 "[web] trust_forwarded_headers is on but trusted_proxies is empty: forwarded headers are ignored until you list your proxy's address there"
@@ -327,6 +331,9 @@ impl Config {
         if let Some(v) = get("TONEARM_MUSIC_ROOT") {
             self.library.music_root = PathBuf::from(v.trim());
         }
+        if let Some(v) = get("TONEARM_MIXER_SOCKET") {
+            self.mpd.mixer_socket = PathBuf::from(v.trim());
+        }
         if let Some(v) = get("TONEARM_MPD_SOCKET") {
             self.mpd.socket = PathBuf::from(v.trim());
         }
@@ -347,20 +354,20 @@ impl Config {
             self.log.level = v.trim().to_owned();
         }
         if let Some(v) = get("TONEARM_COVER_SOURCES") {
-            self.library.cover_sources = match v.trim().to_ascii_lowercase().as_str() {
-                "1" | "true" | "on" | "yes" => true,
-                "0" | "false" | "off" | "no" => false,
-                _ => bail!("TONEARM_COVER_SOURCES={v}: expected true or false"),
-            };
+            self.library.cover_sources = env_bool("TONEARM_COVER_SOURCES", &v)?;
         }
         if let Some(v) = get("TONEARM_ADMIN_TOKEN") {
-            self.web.admin_token = match v.trim().to_ascii_lowercase().as_str() {
-                "1" | "true" | "on" | "yes" => true,
-                "0" | "false" | "off" | "no" | "" => false,
-                _ => bail!("TONEARM_ADMIN_TOKEN={v}: expected true or false"),
-            };
+            self.web.admin_token = !v.trim().is_empty() && env_bool("TONEARM_ADMIN_TOKEN", &v)?;
         }
         Ok(())
+    }
+}
+
+fn env_bool(name: &str, value: &str) -> Result<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "on" | "yes" => Ok(true),
+        "0" | "false" | "off" | "no" => Ok(false),
+        _ => bail!("{name}={value}: expected true or false"),
     }
 }
 

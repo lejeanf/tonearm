@@ -11,8 +11,9 @@
 //! repeat the number and artist, for the tag editor; `--library garbled` has tags that are UTF-16
 //! read in the wrong byte order; `--library scale` is the generated library of the scale budgets
 //! (3,000 albums, 40,000 tracks); `--library 300x4000` any other size.
-//! `--password PW` makes it ask for a password. `--playlist "NAME=URI|URI"` (repeatable)
-//! starts it with that stored playlist. It stops on SIGINT/SIGTERM.
+//! `--no-mixer` leaves it without a volume. `--password PW` makes it ask for a password.
+//! `--playlist "NAME=URI|URI"` (repeatable) starts it with that stored playlist. It stops on
+//! SIGINT/SIGTERM.
 
 use std::path::PathBuf;
 
@@ -30,12 +31,14 @@ async fn main() -> Result<()> {
     let mut password: Option<String> = None;
     let mut library = "demo".to_owned();
     let mut playlists: Vec<(String, Vec<String>)> = Vec::new();
+    let mut mixer = true;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--socket" => socket = Some(args.next().context("--socket needs a path")?.into()),
             "--tcp" => tcp = Some(args.next().context("--tcp needs host:port")?),
             "--preload" => preload = args.next().context("--preload needs a number")?.parse()?,
+            "--no-mixer" => mixer = false,
             "--password" => password = Some(args.next().context("--password needs a value")?),
             "--library" => library = args.next().context("--library needs demo, scale or AxT")?,
             "--playlist" => {
@@ -71,6 +74,9 @@ async fn main() -> Result<()> {
     let mut mpd = FakeMpd::new(songs);
     if let Some(p) = &password {
         mpd = mpd.with_password(p);
+    }
+    if !mixer {
+        mpd = mpd.without_mixer();
     }
     for (name, uris) in &playlists {
         let uris: Vec<&str> = uris.iter().map(String::as_str).collect();

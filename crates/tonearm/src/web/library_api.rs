@@ -12,15 +12,13 @@ use tonearm_proto::library::{
     ArtistPictures, MAX_QUERY_CHARS, MAX_TRACK_HITS, TrackHit, TrackHits,
 };
 
+use super::guard::no_store;
 use super::server::AppState;
 
 const IMMUTABLE: &str = "public, max-age=31536000, immutable";
 
 fn not_found() -> Response {
-    let mut r = StatusCode::NOT_FOUND.into_response();
-    r.headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    r
+    no_store(StatusCode::NOT_FOUND.into_response())
 }
 
 fn accepts_gzip(headers: &HeaderMap) -> bool {
@@ -202,12 +200,7 @@ pub(super) async fn artist_pictures(State(app): State<AppState>) -> Response {
         return Json(ArtistPictures::default()).into_response();
     };
     match tokio::task::spawn_blocking(move || lib.artist_pictures()).await {
-        Ok(p) => {
-            let mut r = Json(p).into_response();
-            r.headers_mut()
-                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            r
-        }
+        Ok(p) => no_store(Json(p).into_response()),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }

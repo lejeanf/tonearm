@@ -6,11 +6,11 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use leptos::prelude::*;
-use tonearm_proto::library::LibraryStatus;
+use tonearm_proto::library::{FixCounts, LibraryStatus};
 use tonearm_proto::playlist::PlaylistList;
 use tonearm_proto::{
-    AutomationReply, ClientMsg, Command, CoverSearch, CoverStatus, LidarrState, PROTOCOL_VERSION,
-    RoomState, ServerMsg, Station, UpdateState,
+    AutomationReply, ClientMsg, Command, CoverSearch, CoverStatus, HeadphonesState, LidarrState,
+    PROTOCOL_VERSION, RoomState, ServerMsg, Station, UpdateState,
 };
 use wasm_bindgen::{JsCast, closure::Closure};
 use web_sys::{CloseEvent, MessageEvent, WebSocket};
@@ -56,6 +56,10 @@ pub struct Conn {
     pub live: Live,
     pub refused: RwSignal<Option<String>>,
     pub room: RwSignal<RoomState>,
+    /// The second sound card's volume.
+    pub headphones: RwSignal<HeadphonesState>,
+    /// The server has said what the room is, so "not configured" is a fact.
+    pub room_known: RwSignal<bool>,
     /// The latest meter bytes (main L/R, phones L/R); read by the meters' own frame loop, so
     /// not a signal. Fed only while some card asked for them ([`Conn::watch_meters`]).
     pub meters: StoredValue<[u8; 4]>,
@@ -70,6 +74,12 @@ pub struct Conn {
     pub update: RwSignal<Option<UpdateState>>,
     pub library: RwSignal<Option<LibraryStatus>>,
     pub covers: RwSignal<CoverStatus>,
+    /// `covers.counts` on its own, for Settings: a screen that read `covers` itself would
+    /// share that code with the Covers screen and move it into a chunk Music loads.
+    pub cover_counts: RwSignal<tonearm_proto::covers::CoverCounts>,
+    pub fixes: RwSignal<FixCounts>,
+    /// `fixes.rev` on its own: what an open fixing page watches.
+    fixes_rev: RwSignal<u32>,
     pub cover_search: RwSignal<Option<CoverSearch>>,
     pub auto: Autos,
     /// Payloads arrive just before the `Ack` of their command.
@@ -88,6 +98,19 @@ pub struct Conn {
 type AckFn = Box<dyn FnOnce(Result<Option<String>, String>)>;
 
 impl Conn {
+    /// Runs `then` whenever the library or a fixing page's lists changed after now: a fixing
+    /// page reads its lists again.
+    pub fn on_fixes_changed(&self, then: impl Fn() + 'static) {
+        let fixes_rev = self.fixes_rev;
+        Effect::new(move |seen: Option<u32>| {
+            let rev = fixes_rev.get();
+            if seen.is_some_and(|s| s != rev) {
+                then();
+            }
+            rev
+        });
+    }
+
     fn new() -> Self {
         Self {
             status: RwSignal::new(Status::Connecting),
@@ -99,6 +122,8 @@ impl Conn {
             live: Live::new(),
             refused: RwSignal::new(None),
             room: RwSignal::new(RoomState::default()),
+            headphones: RwSignal::new(HeadphonesState::default()),
+            room_known: RwSignal::new(false),
             meters: StoredValue::new(crate::room::QUIET),
             meter_watchers: StoredValue::new(0),
             meters_on: StoredValue::new(false),
@@ -109,6 +134,9 @@ impl Conn {
             update: RwSignal::new(None),
             library: RwSignal::new(None),
             covers: RwSignal::new(CoverStatus::default()),
+            cover_counts: RwSignal::new(Default::default()),
+            fixes: RwSignal::new(FixCounts::default()),
+            fixes_rev: RwSignal::new(0),
             cover_search: RwSignal::new(None),
             auto: Autos::new(),
             replies: StoredValue::new_local(HashMap::new()),
@@ -411,7 +439,11 @@ impl Conn {
                     self.hello();
                 }
             }
-            Some(ServerMsg::Room(r)) => self.room.set(r),
+            Some(ServerMsg::Room(r)) => {
+                self.room.set(r);
+                self.room_known.set(true);
+            }
+            Some(ServerMsg::Headphones(h)) => self.headphones.set(h),
             Some(ServerMsg::RoomMeters(m)) => self.meters.set_value(crate::room::meter_bytes(&m)),
             Some(ServerMsg::Radios(list)) => self.radios.set(Some(list.stations)),
             Some(ServerMsg::Settings(s)) => self.settings.set(s.values),
@@ -419,7 +451,14 @@ impl Conn {
             Some(ServerMsg::Library(l)) => self.library.set(Some(l)),
             Some(ServerMsg::Playlists(p)) => self.playlists.set(p),
             Some(ServerMsg::Ratings { list }) => self.ratings.set(list),
-            Some(ServerMsg::CoverStatus(c)) => self.covers.set(c),
+            Some(ServerMsg::CoverStatus(c)) => {
+                self.cover_counts.set(c.counts);
+                self.covers.set(c);
+            }
+            Some(ServerMsg::Fixes(f)) => {
+                self.fixes_rev.set(f.rev);
+                self.fixes.set(f);
+            }
             Some(ServerMsg::CoverSearch(s)) => self.cover_search.set(Some(s)),
             Some(ServerMsg::Automations(s)) => self.auto.set_state(s),
             Some(ServerMsg::Readings(r)) => self.auto.set_readings(&r),
@@ -575,5 +614,9 @@ mod tests {
         let a = parse_server_msg(r#"{"type":"ack","id":4}"#);
         assert!(matches!(a, Some(ServerMsg::Ack(a)) if a.id == 4 && a.error.is_none()));
         assert!(parse_server_msg("{").is_none());
+        assert!(
+            parse_server_msg(r#"{"type":"from_a_newer_server","n":1}"#).is_none(),
+            "a message this build does not know is ignored"
+        );
     }
 }

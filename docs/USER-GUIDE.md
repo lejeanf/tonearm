@@ -137,9 +137,19 @@ is left alone unless you type in it). **Save** lists what will change before **W
 writes it into the files. The change is listed in **Tags & names > Changes** with **Undo**, and
 in the Activity log. A read-only library cannot be edited.
 
+### What is left to fix
+
+Under the Artists tab, three chips open the fixing pages and say how much each has left:
+**Tags & names · 12 albums · 340 files** (albums with tag problems, files to rename),
+**Duplicates · 5 songs** (songs with copies to review) and **7 covers to fix** (missing or
+low-resolution covers, without the albums you marked "wanted" or "no cover"; the chip is
+hidden when there is none). These are the numbers the pages themselves show. They follow the
+library: after a rescan, a fix, or a change made on another device, the chips and any fixing
+page you have open update on their own.
+
 ### Covers
 
-The **Covers** page (Music › the "missing covers" line, or `#/music/covers`) has two tabs.
+The **Covers** page (Music › the "covers to fix" chip, or `#/music/covers`) has two tabs.
 
 **Albums** is one compact table of the albums that need attention, never a grid of empty
 squares. The bar on top counts them (for example "504 missing · 331 low-res · 452 wanted"); tap
@@ -549,9 +559,24 @@ grey, while something is playing into it. The meters run only while this page is
 and step a few times a second instead of sweeping if your device asks for reduced motion. The meter positions are those of the
 MOTU UltraLite-mk5; with another interface the bars stay empty.
 
-Until a cuemix-web server is set up, the top of Settings shows a **Connect cuemix-web** row:
-tap it and type the server's address (Advanced settings, **cuemix-web**). If the server can't
-be reached later, a line says so and the dials are disabled until it answers again.
+The two boxes need a cuemix-web server (Advanced settings, **cuemix-web**). Once one is set
+up they stay: if it can't be reached, a line says so and the dials are disabled until it
+answers again.
+
+**Show headphones** (Advanced settings, **Playback**) takes the Headphones box away, with the
+*When headphones turn off* choice, if you never use that output.
+
+**Without cuemix-web**, for any other sound card, the top of Settings is a single **Volume**
+dial from 0 to 100 %, which turns the player's own volume (the card's hardware control when it
+has one). **On** mutes: the box turns grey, reads **Muted** and keeps the level it will come
+back to; a drag then changes that level. There are no level meters here. If the box says the
+output has no volume control, the player was installed to leave the volume alone: use your
+amplifier, or run the installer again without a cuemix-web address.
+
+With a **second sound card** (Settings, **Playback**, **Audio output**, **Headphones card**),
+a **Headphones** dial and **On** button join it. The music plays on both cards; the dial
+turns the second card's own volume, the first one turns the player's. Only cards with a
+volume control are offered. **Show headphones** hides the box.
 
 **Advanced settings** opens a list of pages for everything else: Playback, Library,
 cuemix-web, Requests (Lidarr), Cover sources, Radios, Devices, Automations, Activity log, Updates,
@@ -559,9 +584,9 @@ Security and About. An orange **Preview** pill marks a page that still shows sam
 all or part. A few worth knowing:
 
 - **Playback**: **Crossfade** (Off, 2, 4 or 8 s; **2 s** unless you choose otherwise),
-  **ReplayGain** (Off, Track or Album; Off by default), **Gapless albums** and the name of
-  the output MPD plays to. The server keeps your choices and puts them back on MPD after a
-  restart of either one. With **Gapless albums** on (the default) there is no fade between
+  **ReplayGain** (Off, Track or Album; Off by default), **Gapless albums** and
+  **Show headphones** (with cuemix-web or a second sound card). The server keeps your choices
+  and puts them back on MPD after a restart of either one. With **Gapless albums** on (the default) there is no fade between
   two tracks of the same album played in order, so a live record or a continuous mix runs on
   as pressed; with it off, the fade applies there too. With shuffle on, every change of track
   fades. ReplayGain evens out loudness using the tags in your files, and each side of a fade
@@ -569,7 +594,8 @@ all or part. A few worth knowing:
   Under **Audio output**, when the [installer](INSTALL.md) set up MPD, **Play on** chooses a
   **Sound card** (pick the device; **Look for sound cards** after plugging one in), a
   **Stream** over the network (choose its port) or **Nothing**. **Apply** restarts the player,
-  so the music stops for a few seconds. With your own MPD, this only shows the output's name.
+  so the music stops for a few seconds, and sets up the volume again to match whether
+  cuemix-web is configured. With your own MPD, this only shows the output's name.
 - **Library**: the **Folder** your music is in, as the server sees it. **Test** says whether
   it exists, whether the server can read it and how many audio files it holds ("Not found",
   "Can't read: permission denied for user tonearm", "0 audio files found"). **Save**, then

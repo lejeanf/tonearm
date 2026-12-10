@@ -24,6 +24,22 @@ pub struct LibraryStatus {
     pub error: Option<String>,
 }
 
+/// What is left to do on each fixing page, counted once on the server: the Music chips and
+/// the pages' headings show these numbers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct FixCounts {
+    /// Albums whose cover is missing or low-res and that are not marked.
+    pub covers: u32,
+    /// Albums of Tags & names' "Ready to fix" and "Needs you".
+    pub tags: u32,
+    /// Files that Rename all would rename.
+    pub names: u32,
+    /// Songs with copies to review.
+    pub duplicates: u32,
+    /// Changes whenever the library or a fixing page's lists changed: open pages read again.
+    pub rev: u32,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct CoverCounts {
     pub missing: u32,

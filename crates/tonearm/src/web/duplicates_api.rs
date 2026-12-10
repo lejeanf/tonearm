@@ -7,24 +7,14 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde::de::DeserializeOwned;
 use tonearm_proto::duplicates::{DupDismiss, DupDone, DupPaths};
 
-use super::covers_api::{json_body_for, no_store};
+use super::guard::{Gate, no_store};
 use super::server::AppState;
 use crate::duplicates::DupError;
 use crate::duplicates::store::List;
 
-const WHAT: &str = "duplicate changes";
-
-async fn json_body<T: DeserializeOwned>(
-    app: &AppState,
-    peer: SocketAddr,
-    req: Request,
-    empty: Option<T>,
-) -> Result<T, Response> {
-    json_body_for(WHAT, app, peer, req, empty).await
-}
+const GATE: Gate = Gate::new("duplicate changes need");
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -59,7 +49,7 @@ async fn aside(State(app): State<AppState>) -> Response {
 }
 
 async fn paths(app: &AppState, peer: SocketAddr, req: Request) -> Result<Vec<String>, Response> {
-    json_body::<DupPaths>(app, peer, req, None)
+    GATE.json::<DupPaths>(app, peer, req, None)
         .await
         .map(|b| b.paths)
 }
@@ -91,7 +81,7 @@ async fn dismiss(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
 ) -> Response {
-    let body: DupDismiss = match json_body(&app, peer, req, None).await {
+    let body: DupDismiss = match GATE.json(&app, peer, req, None).await {
         Ok(b) => b,
         Err(r) => return r,
     };
@@ -108,7 +98,7 @@ async fn set_aside(
     req: Request,
 ) -> Response {
     let empty = Some(DupPaths { paths: Vec::new() });
-    let wanted = match json_body::<DupPaths>(&app, peer, req, empty).await {
+    let wanted = match GATE.json::<DupPaths>(&app, peer, req, empty).await {
         Ok(b) => b.paths,
         Err(r) => return r,
     };
@@ -132,7 +122,7 @@ async fn empty(
     req: Request,
 ) -> Response {
     let empty = Some(DupPaths { paths: Vec::new() });
-    if let Err(r) = json_body::<DupPaths>(&app, peer, req, empty).await {
+    if let Err(r) = GATE.json::<DupPaths>(&app, peer, req, empty).await {
         return r;
     }
     answer(app.duplicates.empty().await)

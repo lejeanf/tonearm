@@ -12,7 +12,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use tonearm_proto::host::{Device, HostInfo, Job, JobKind, JobState, Output, folder_path};
+use tonearm_proto::host::{
+    Device, HostInfo, Job, JobKind, JobState, Output, OutputKind, folder_path,
+};
 
 pub const REQUEST_FILE: &str = "host-request";
 pub const STATUS_FILE: &str = "host-status.json";
@@ -76,6 +78,69 @@ pub fn read_status(state_dir: &Path) -> Option<Status> {
     serde_json::from_slice(&raw).ok()
 }
 
+/// The control device of an ALSA device: `hw:1,0` gives `hw:1`, `hw:CARD=x,DEV=0` gives `hw:x`.
+pub(crate) fn control_device(device: &str) -> Option<String> {
+    let rest = device.strip_prefix("plug").unwrap_or(device);
+    let card = rest.strip_prefix("hw:")?.split(',').next()?;
+    let card = card.strip_prefix("CARD=").unwrap_or(card);
+    (!card.is_empty()).then(|| format!("hw:{card}"))
+}
+
+/// The playback volume to turn, from `amixer scontents`.
+pub(crate) fn playback_control(contents: &str) -> Option<String> {
+    const PREFERRED: [&str; 5] = ["Master", "PCM", "Digital", "Speaker", "Headphone"];
+    let mut name = None;
+    let mut found = Vec::new();
+    for line in contents.lines() {
+        if let Some(rest) = line.strip_prefix("Simple mixer control '") {
+            name = rest.strip_suffix("',0").filter(|n| !n.contains('"'));
+        } else if let Some(caps) = line.trim().strip_prefix("Capabilities:")
+            && caps
+                .split_whitespace()
+                .any(|c| c == "pvolume" || c == "volume")
+        {
+            found.extend(name.take());
+        }
+    }
+    PREFERRED
+        .iter()
+        .find(|p| found.contains(p))
+        .or_else(|| found.first())
+        .map(|n| (*n).to_owned())
+}
+
+/// The mixer of an output. `volume`: Tonearm's own, wanted when no cuemix-web has it; the
+/// card's control when it has one (`control` names it, given the control device), else MPD's
+/// software volume.
+pub fn mixer(
+    output: &Output,
+    volume: bool,
+    control: impl Fn(&str) -> Option<String>,
+) -> files::Mixer {
+    if !volume {
+        return files::Mixer::Fixed;
+    }
+    (output.kind == OutputKind::Alsa)
+        .then(|| control_device(&output.device))
+        .flatten()
+        .and_then(|device| {
+            let control = control(&device)?;
+            Some(files::Mixer::Card { device, control })
+        })
+        .unwrap_or(files::Mixer::Software)
+}
+
+/// `None` without `amixer` (alsa-utils) or a card it can open.
+pub fn amixer(device: &str) -> Option<String> {
+    let out = std::process::Command::new("amixer")
+        .args(["-D", device, "scontents"])
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
 /// The playback devices from ALSA's `pcm` and `cards` lists.
 fn parse_devices(pcm: &str, cards: &str) -> Vec<Device> {
     let card_name = |n: u32| {
@@ -98,6 +163,7 @@ fn parse_devices(pcm: &str, cards: &str) -> Vec<Device> {
             Some(Device {
                 id: format!("hw:{card},{device}"),
                 name,
+                volume: false,
             })
         })
         .collect()
@@ -367,5 +433,36 @@ mod tests {
         assert_eq!(job.id, id);
         assert!(!job.report.unwrap().readable);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_cards_own_volume_comes_first_and_software_is_the_fallback() {
+        let contents = "Simple mixer control 'Mic',0\n  Capabilities: cvolume cswitch\nSimple mixer control 'Headphone',0\n  Capabilities: pvolume pswitch\nSimple mixer control 'PCM',0\n  Capabilities: pvolume\n";
+        let alsa = |device: &str| Output {
+            kind: OutputKind::Alsa,
+            device: device.into(),
+            port: 0,
+            ..Output::default()
+        };
+        let card = |device: &str| files::Mixer::Card {
+            device: device.into(),
+            control: "PCM".into(),
+        };
+        let has = |_: &str| playback_control(contents);
+        assert_eq!(mixer(&alsa("hw:1,0"), true, has), card("hw:1"));
+        assert_eq!(
+            mixer(&alsa("plughw:CARD=Amp,DEV=0"), true, has),
+            card("hw:Amp")
+        );
+        assert_eq!(mixer(&alsa("default"), true, has), files::Mixer::Software);
+        assert_eq!(
+            mixer(&alsa("hw:1,0"), true, |_| None),
+            files::Mixer::Software
+        );
+        assert_eq!(mixer(&alsa("hw:1,0"), false, has), files::Mixer::Fixed);
+        assert_eq!(
+            playback_control("Simple mixer control 'Mic',0\n  Capabilities: cvolume\n"),
+            None
+        );
     }
 }

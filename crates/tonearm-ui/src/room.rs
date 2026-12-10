@@ -1,7 +1,8 @@
 use leptos::prelude::*;
-use tonearm_proto::{METER_SILENCE, RoomFade, RoomLevel, RoomMeters, RoomState};
+use tonearm_proto::{METER_SILENCE, RoomFade, RoomLevel, RoomMeters, RoomState, setting};
 
 use crate::perf;
+use crate::ws::Conn;
 
 /// An off channel (or one fading out) shows, and a drag sets, the level its next On returns
 /// to; `prev` is what the knob showed until now, kept when no level is remembered.
@@ -57,6 +58,44 @@ pub fn status_short(room: &RoomState) -> &'static str {
 /// The server coalesces too.
 const EVERY_MS: f64 = 60.0;
 
+/// How long older echoes from the server are ignored after a dial was turned.
+const HOLD_MS: u64 = 800;
+
+/// Keeps a dial from being pulled back by older echoes while it is turned.
+#[derive(Clone, Copy)]
+pub struct Hold {
+    held: RwSignal<bool>,
+    grip: StoredValue<u32>,
+}
+
+impl Hold {
+    pub fn new() -> Self {
+        Self {
+            held: RwSignal::new(false),
+            grip: StoredValue::new(0),
+        }
+    }
+
+    pub fn held(self) -> bool {
+        self.held.get()
+    }
+
+    /// The dial was turned: held until it has been left alone for a moment.
+    pub fn turned(self) {
+        self.held.set(true);
+        let n = self.grip.get_value().wrapping_add(1);
+        self.grip.set_value(n);
+        set_timeout(
+            move || {
+                if self.grip.try_get_value() == Some(n) {
+                    self.held.try_set(false);
+                }
+            },
+            std::time::Duration::from_millis(HOLD_MS),
+        );
+    }
+}
+
 /// Always ends on the last value.
 #[derive(Clone, Copy)]
 pub struct Throttle {
@@ -96,6 +135,33 @@ impl Throttle {
                 std::time::Duration::from_millis(wait.ceil() as u64),
             );
         }
+    }
+}
+
+/// The switch under Settings, Playback; on until the server says otherwise.
+pub fn headphones_shown(conn: Conn) -> bool {
+    conn.settings
+        .with(|s| s.get(setting::ROOM_HEADPHONES).is_none_or(|v| v != "off"))
+}
+
+/// What the top of Settings shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Card {
+    /// The server has not said yet.
+    Waiting,
+    /// cuemix-web's two outputs, reachable or not: a hiccup does not change the page.
+    Room,
+    /// No cuemix-web: MPD's own volume.
+    Volume,
+}
+
+pub fn card(known: bool, state: &RoomState) -> Card {
+    if state.configured {
+        Card::Room
+    } else if known {
+        Card::Volume
+    } else {
+        Card::Waiting
     }
 }
 
@@ -160,6 +226,24 @@ impl Bar {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_room_that_was_never_configured_gives_the_plain_volume() {
+        let none = RoomState::default();
+        assert_eq!(card(false, &none), Card::Waiting);
+        assert_eq!(card(true, &none), Card::Volume);
+        let down = RoomState {
+            configured: true,
+            error: Some("Cannot connect".to_owned()),
+            ..RoomState::default()
+        };
+        assert_eq!(card(true, &down), Card::Room);
+        let up = RoomState {
+            connected: true,
+            ..down
+        };
+        assert_eq!(card(true, &up), Card::Room);
+    }
 
     fn level(db: i32, on: bool, fading: Option<RoomFade>, ret: Option<i32>) -> RoomLevel {
         RoomLevel {

@@ -203,11 +203,11 @@ returns `{"status":"ok","version":"...","uptime_s":...,"mpd_connected":true}`; t
 
 ### 7a. Connect the room (cuemix-web)
 
-The room card at the top of Settings (Monitors and Headphones) controls your **cuemix-web**
+This is optional: without it the top of Settings is the player's own volume. The room card
+(Monitors and Headphones) controls your **cuemix-web**
 server. There is nothing to install or pair on its side: Tonearm only needs its address.
 
-- **In the interface:** Settings, **Connect cuemix-web** (or Advanced settings, then
-  **cuemix-web**), type the address (for example `http://192.0.2.20:8080`) and press Enter or
+- **In the interface:** Settings, Advanced settings, then **cuemix-web**, type the address (for example `http://192.0.2.20:8080`) and press Enter or
   leave the field. A check says it was saved; the status line under it reads **Connected**
   with the cuemix-web version once the link is up. It applies at once and survives restarts
   (it is saved in `/var/lib/tonearm/settings.json`). An empty address turns the room off.
@@ -381,10 +381,14 @@ Inside the container (`deploy/linux-setup.sh`, run for you):
 
 - installs the Debian `mpd` package and writes `/etc/mpd.conf`: unix socket
   `/run/tonearm-mpd/socket`, database, playlists, state and sticker files in `/var/lib/mpd`,
-  `auto_update "no"`, the ffmpeg decoder, an ALSA output on `MPD_ALSA_DEVICE` with
-  `mixer_type "none"` (the volume is your amplifier's), and `always_on "no"` so that MPD
-  releases the card when playback stops. Without a sound card (`SOUND=0`) the output is a
-  null output: the player runs, silently; with `MPD_HTTPD_PORT` it is an MP3 stream instead.
+  `auto_update "no"`, the ffmpeg decoder, an ALSA output on `MPD_ALSA_DEVICE` and
+  `always_on "no"` so that MPD releases the card when playback stops. With a cuemix-web
+  server MPD leaves the volume alone (`mixer_type "none"`); without one it turns the card's
+  own volume control, or scales the sound itself when the card has none. A second sound card
+  (Settings > Playback) is a second ALSA output whose volume `tonearm-mixer.socket` turns
+  (needs `alsa-utils`, which the installer adds).
+  Without a sound card (`SOUND=0`) the output is a null output: the player runs, silently; with
+  `MPD_HTTPD_PORT` it is an MP3 stream instead.
 - masks Debian's own `mpd.socket`, and hardens `mpd.service` with a drop-in: the socket
   directory is owned by the group `tonearm` (0750), the whole file system is read-only for
   MPD except `/var/lib/mpd`, and the **music share is read-only for MPD** (`ReadOnlyPaths`).

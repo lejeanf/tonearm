@@ -79,18 +79,6 @@ fn title_of(a: &TidyAlbum) -> String {
     }
 }
 
-/// An artist spelling alone is settled on the Artists tab.
-fn listed(a: &TidyAlbum) -> bool {
-    a.sure.is_some() || a.issues.iter().any(|i| *i != Issue::Spelling)
-}
-
-/// Nothing is wrong that anyone would see or hear.
-fn unlinked_only(a: &TidyAlbum) -> bool {
-    a.issues
-        .iter()
-        .all(|i| matches!(i, Issue::MbId | Issue::Spelling))
-}
-
 fn picks(albums: &[TidyAlbum]) -> ApplyConfident {
     ApplyConfident {
         albums: albums
@@ -611,7 +599,7 @@ pub fn Albums(w: Writes, tab: RwSignal<usize>) -> impl IntoView {
         s.read(|o| {
             o.albums
                 .iter()
-                .filter(|a| a.sure.is_none() && listed(a))
+                .filter(|a| a.sure.is_none() && a.listed())
                 .cloned()
                 .collect::<Vec<_>>()
         })
@@ -621,7 +609,7 @@ pub fn Albums(w: Writes, tab: RwSignal<usize>) -> impl IntoView {
         let q = query.get().trim().to_lowercase();
         rest.with(|v| {
             v.iter()
-                .filter(|a| unlinked_only(a) == unlinked)
+                .filter(|a| a.unlinked_only() == unlinked)
                 .filter(|a| wanted.is_none_or(|i| a.issues.contains(&i)))
                 .filter(|a| {
                     q.is_empty()
@@ -636,7 +624,7 @@ pub fn Albums(w: Writes, tab: RwSignal<usize>) -> impl IntoView {
     let care = Memo::new(move |_| matching(false));
     let unlinked = Memo::new(move |_| matching(true));
     let care_total =
-        Memo::new(move |_| rest.with(|v| v.iter().filter(|a| !unlinked_only(a)).count()));
+        Memo::new(move |_| rest.with(|v| v.iter().filter(|a| !a.unlinked_only()).count()));
     let unlinked_total = Memo::new(move |_| rest.with(Vec::len) - care_total.get());
     let to_look_up =
         Memo::new(move |_| rest.with(|v| v.iter().filter(|a| a.lookup == Lookup::Not).count()));
@@ -651,14 +639,15 @@ pub fn Albums(w: Writes, tab: RwSignal<usize>) -> impl IntoView {
             return;
         };
         w.fix.set(None);
-        let Some(a) = s.read(|o| o.albums.iter().find(|a| a.id == id && listed(a)).cloned()) else {
+        let Some(a) = s.read(|o| o.albums.iter().find(|a| a.id == id && a.listed()).cloned())
+        else {
             st.flash("There is nothing to fix in its tags.");
             return;
         };
         problem.set(None);
         query.set(title_of(&a));
         all_sure.set(true);
-        unlinked_open.set(unlinked_only(&a));
+        unlinked_open.set(a.unlinked_only());
         unfolded.set(Some(id));
         set_timeout(
             || {
