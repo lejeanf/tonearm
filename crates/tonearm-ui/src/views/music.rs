@@ -28,6 +28,8 @@ use crate::ws::Conn;
 
 /// Artist rows drawn at once; the rest follow a moment later, so the tab shows at once.
 const FIRST_ROWS: usize = 40;
+/// Rows in the Artists list's first frame: enough to fill a tall screen.
+const FIRST_PAINT: usize = 20;
 const HITS: usize = 5;
 
 /// The three pages behind the segmented control share this frame: one search field
@@ -495,15 +497,16 @@ fn fit_rail(rail: &HtmlElement) {
     let classes = rail.class_list();
     let _ = classes.toggle_with_force("short", height < RAIL.len() as f64 * 13.0);
     if let Some(first) = al.query_selector(".list").ok().flatten() {
-        let h = first.get_bounding_client_rect().height();
-        let full = first.child_element_count() as usize == FIRST_ROWS;
-        if full
-            && h > 0.0
+        let row = first
+            .first_element_child()
+            .map_or(0.0, |r| r.get_bounding_client_rect().height());
+        if row > 0.0
             && let Some(grow) = first
                 .parent_element()
                 .and_then(|g| g.dyn_into::<HtmlElement>().ok())
         {
-            let _ = grow.style().set_property("--chunk", &format!("{h}px"));
+            let chunk = row * FIRST_ROWS as f64;
+            let _ = grow.style().set_property("--chunk", &format!("{chunk}px"));
         }
     }
 }
@@ -531,21 +534,24 @@ struct Pane {
     built: usize,
 }
 
-/// Appends the list's 40-row chunks up to `upto`, as plain HTML.
-fn add_chunks(st: StoredValue<Pane>, c: &Catalog, list: &web_sys::Element, upto: usize) {
-    let Some(from) = st.try_get_value().map(|s| s.built) else {
+/// Appends the list's rows up to row `upto` as plain HTML, one `ul` per 40-row chunk (the
+/// first chunk is drawn in two parts).
+fn add_rows(st: StoredValue<Pane>, c: &Catalog, list: &web_sys::Element, upto: usize) {
+    let Some(mut from) = st.try_get_value().map(|s| s.built) else {
         return;
     };
-    let upto = upto.min(c.idx.artists.len().div_ceil(FIRST_ROWS));
-    for i in from..upto {
-        let end = ((i + 1) * FIRST_ROWS).min(c.idx.artists.len());
+    let upto = upto.min(c.idx.artists.len());
+    let start = from;
+    while from < upto {
+        let end = ((from / FIRST_ROWS + 1) * FIRST_ROWS).min(upto);
         if let Ok(ul) = document().create_element("ul") {
             ul.set_class_name("list");
-            ul.set_inner_html(&artist_rows(c, &c.idx.artists[i * FIRST_ROWS..end]));
+            ul.set_inner_html(&artist_rows(c, &c.idx.artists[from..end]));
             let _ = list.append_child(&ul);
         }
+        from = end;
     }
-    if upto > from {
+    if upto > start {
         st.update_value(|s| s.built = upto);
         if let Some(el) = st.get_value().marked.and_then(row_el) {
             let _ = el.class_list().add_1("now");
@@ -605,8 +611,9 @@ fn Artists() -> impl IntoView {
             };
             let more = catalog.with_untracked(|c| {
                 c.as_ref().is_some_and(|c| {
-                    add_chunks(st, c, &el, pane.built + 1);
-                    pane.built + 1 < c.idx.artists.len().div_ceil(FIRST_ROWS)
+                    let next = (pane.built / FIRST_ROWS + 1) * FIRST_ROWS;
+                    add_rows(st, c, &el, next);
+                    next < c.idx.artists.len()
                 })
             });
             if more {
@@ -792,11 +799,12 @@ fn Artists() -> impl IntoView {
             match found.filter(|&(_, id)| row_el(id).is_some()) {
                 Some((_, id)) => land(id, st, 4),
                 None if tries > 0 => {
-                    let needed = found.map_or(usize::MAX, |(r, _)| r / FIRST_ROWS + 2);
+                    let needed =
+                        found.map_or(usize::MAX, |(r, _)| (r / FIRST_ROWS + 2) * FIRST_ROWS);
                     if let Some(el) = list.get_untracked() {
                         catalog.with_untracked(|c| {
                             if let Some(c) = c {
-                                add_chunks(st, c, &el, needed);
+                                add_rows(st, c, &el, needed);
                             }
                         });
                     }
@@ -1040,8 +1048,9 @@ fn Artists() -> impl IntoView {
                 return waiting(conn).into_any();
             };
             let present = c.letters();
-            let first = artist_rows(&c, &c.idx.artists[..FIRST_ROWS.min(c.idx.artists.len())]);
-            st.update_value(|s| s.built = 1);
+            let painted = FIRST_PAINT.min(c.idx.artists.len());
+            let first = artist_rows(&c, &c.idx.artists[..painted]);
+            st.update_value(|s| s.built = painted);
             view! {
                 <div class="al">
                     <div
