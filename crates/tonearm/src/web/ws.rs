@@ -511,6 +511,7 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
     let mut cover_status = app.covers.subscribe_status();
     let mut cover_searches = app.covers.subscribe_searches();
     let mut lidarr = app.lidarr.subscribe();
+    let mut fixes = app.fixes.subscribe();
     // Marked seen before sending, so only a later change wakes the loop.
     let first = [
         ServerMsg::Room(room.borrow_and_update().clone()),
@@ -520,6 +521,7 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
         }),
         ServerMsg::CoverStatus(cover_status.borrow_and_update().clone()),
         ServerMsg::Lidarr(lidarr.borrow_and_update().clone()),
+        ServerMsg::Fixes(*fixes.borrow_and_update()),
     ];
     for msg in &first {
         if send_server(&mut socket, msg).await.is_err() {
@@ -795,6 +797,15 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
                     break;
                 }
                 let msg = ServerMsg::CoverStatus(cover_status.borrow_and_update().clone());
+                if send_server(&mut socket, &msg).await.is_err() {
+                    break;
+                }
+            }
+            changed = fixes.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                let msg = ServerMsg::Fixes(*fixes.borrow_and_update());
                 if send_server(&mut socket, &msg).await.is_err() {
                     break;
                 }

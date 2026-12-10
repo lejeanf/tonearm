@@ -75,6 +75,25 @@ pub struct TidyAlbum {
     pub sure: Option<Sure>,
 }
 
+impl TidyAlbum {
+    /// An artist spelling alone is settled on the Artists tab.
+    pub fn listed(&self) -> bool {
+        self.sure.is_some() || self.issues.iter().any(|i| *i != Issue::Spelling)
+    }
+
+    /// Nothing is wrong that anyone would see or hear.
+    pub fn unlinked_only(&self) -> bool {
+        self.issues
+            .iter()
+            .all(|i| matches!(i, Issue::MbId | Issue::Spelling))
+    }
+
+    /// Listed under "Ready to fix" or "Needs you".
+    pub fn to_fix(&self) -> bool {
+        self.sure.is_some() || !self.unlinked_only()
+    }
+}
+
 /// What a confident match would write, by tag name. Ids are in neither list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sure {
