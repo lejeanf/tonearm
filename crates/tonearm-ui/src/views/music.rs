@@ -26,8 +26,9 @@ use crate::route::Route;
 use crate::ui::{AddTarget, Avatar, CoverArt, Ic, Store, store};
 use crate::ws::Conn;
 
-/// Artist rows drawn at once; the rest follow a moment later, so the tab shows at once.
-const FIRST_ROWS: usize = 40;
+/// Artist rows per chunk of the A-Z list: each is one `ul`, added in one animation frame and
+/// skipped by layout while off screen.
+const CHUNK_ROWS: usize = 40;
 /// Rows in the Artists list's first frame: enough to fill a tall screen.
 const FIRST_PAINT: usize = 20;
 const HITS: usize = 5;
@@ -441,6 +442,29 @@ fn artist_rows(c: &Catalog, artists: &[IndexArtist]) -> String {
     out
 }
 
+/// The artist id of the A-Z row `el` is in.
+fn artist_id(el: &web_sys::Element) -> Option<u32> {
+    el.closest("a[id^='ar-']")
+        .ok()
+        .flatten()?
+        .id()
+        .strip_prefix("ar-")?
+        .parse()
+        .ok()
+}
+
+/// Marks the playing artist's row, or unmarks a row that no longer is.
+fn mark(id: u32, on: bool) {
+    if let Some(el) = row_el(id) {
+        let _ = el.class_list().toggle_with_force("now", on);
+        if on {
+            let _ = el.set_attribute("aria-current", "true");
+        } else {
+            let _ = el.remove_attribute("aria-current");
+        }
+    }
+}
+
 fn row_el(id: u32) -> Option<web_sys::Element> {
     document().get_element_by_id(&format!("ar-{id}"))
 }
@@ -475,6 +499,14 @@ fn land(id: u32, st: StoredValue<Pane>, tries: u8) {
 
 /// Fits the rail between where it sits and the player bar, and tells the list how tall its
 /// chunks really are, so a jump does not land on estimated heights.
+/// The rail's least and greatest height, in pixels.
+const RAIL_MIN: f64 = 140.0;
+const RAIL_MAX: f64 = 460.0;
+/// The space kept between the rail and the player bar.
+const RAIL_GAP: f64 = 12.0;
+/// The height a letter needs; below it, every other letter is a dot.
+const RAIL_LETTER: f64 = 13.0;
+
 fn fit_rail(rail: &HtmlElement) {
     let (Some(al), Some(shell)) = (rail.parent_element(), shell()) else {
         return;
@@ -488,14 +520,14 @@ fn fit_rail(rail: &HtmlElement) {
         .map(|n| n.get_bounding_client_rect().top())
         .filter(|&b| b > 0.0)
         .or_else(|| window().inner_height().ok().and_then(|h| h.as_f64()))
-        .unwrap_or(600.0)
-        - 12.0;
-    let height = (bottom - top).clamp(140.0, 460.0);
+        .unwrap_or(RAIL_MAX)
+        - RAIL_GAP;
+    let height = (bottom - top).clamp(RAIL_MIN, RAIL_MAX);
     let style = rail.style();
     let _ = style.set_property("top", &format!("{top}px"));
     let _ = style.set_property("height", &format!("{height}px"));
     let classes = rail.class_list();
-    let _ = classes.toggle_with_force("short", height < RAIL.len() as f64 * 13.0);
+    let _ = classes.toggle_with_force("short", height < RAIL.len() as f64 * RAIL_LETTER);
     if let Some(first) = al.query_selector(".list").ok().flatten() {
         let row = first
             .first_element_child()
@@ -505,7 +537,7 @@ fn fit_rail(rail: &HtmlElement) {
                 .parent_element()
                 .and_then(|g| g.dyn_into::<HtmlElement>().ok())
         {
-            let chunk = row * FIRST_ROWS as f64;
+            let chunk = row * CHUNK_ROWS as f64;
             let _ = grow.style().set_property("--chunk", &format!("{chunk}px"));
         }
     }
@@ -544,7 +576,7 @@ fn add_rows(st: StoredValue<Pane>, c: &Catalog, list: &web_sys::Element, upto: u
     let upto = upto.min(c.idx.artists.len());
     let start = from;
     while from < upto {
-        let end = ((from / FIRST_ROWS + 1) * FIRST_ROWS).min(upto);
+        let end = ((from / CHUNK_ROWS + 1) * CHUNK_ROWS).min(upto);
         if let Ok(ul) = document().create_element("ul") {
             ul.set_class_name("list");
             ul.set_inner_html(&artist_rows(c, &c.idx.artists[from..end]));
@@ -554,9 +586,8 @@ fn add_rows(st: StoredValue<Pane>, c: &Catalog, list: &web_sys::Element, upto: u
     }
     if upto > start {
         st.update_value(|s| s.built = upto);
-        if let Some(el) = st.get_value().marked.and_then(row_el) {
-            let _ = el.class_list().add_1("now");
-            let _ = el.set_attribute("aria-current", "true");
+        if let Some(id) = st.get_value().marked {
+            mark(id, true);
         }
     }
 }
@@ -612,7 +643,7 @@ fn Artists() -> impl IntoView {
             };
             let more = catalog.with_untracked(|c| {
                 c.as_ref().is_some_and(|c| {
-                    let next = (pane.built / FIRST_ROWS + 1) * FIRST_ROWS;
+                    let next = (pane.built / CHUNK_ROWS + 1) * CHUNK_ROWS;
                     add_rows(st, c, &el, next);
                     next < c.idx.artists.len()
                 })
@@ -624,6 +655,9 @@ fn Artists() -> impl IntoView {
     }
     Effect::new(move |_| {
         if list.get().is_some() {
+            if let Some(id) = st.get_value().marked {
+                mark(id, true);
+            }
             let catalog = lib.catalog;
             set_timeout(move || grow(st, catalog, list), Duration::from_millis(80));
         }
@@ -632,13 +666,11 @@ fn Artists() -> impl IntoView {
     Effect::new(move |_| {
         let now = lib.playing.get().map(|p| p.1);
         let before = st.get_value().marked;
-        if let Some(el) = before.filter(|b| Some(*b) != now).and_then(row_el) {
-            let _ = el.class_list().remove_1("now");
-            let _ = el.remove_attribute("aria-current");
+        if let Some(id) = before.filter(|b| Some(*b) != now) {
+            mark(id, false);
         }
-        if let Some(el) = now.and_then(row_el) {
-            let _ = el.class_list().add_1("now");
-            let _ = el.set_attribute("aria-current", "true");
+        if let Some(id) = now {
+            mark(id, true);
         }
         st.update_value(|s| s.marked = now);
     });
@@ -655,8 +687,7 @@ fn Artists() -> impl IntoView {
         let row_at = |y: f64| {
             document()
                 .element_from_point(x, y as f32)
-                .and_then(|e| e.closest("a[id^='ar-']").ok().flatten())
-                .and_then(|e| e.id().strip_prefix("ar-")?.parse::<u32>().ok())
+                .and_then(|e| artist_id(&e))
                 .and_then(|id| c.row_of(id))
         };
         let bottom = window()
@@ -684,7 +715,7 @@ fn Artists() -> impl IntoView {
         }
         if let Some(shell) = shell() {
             let y = f64::from(shell.scroll_top());
-            let now = window().performance().map_or(0.0, |t| t.now());
+            let now = now_ms();
             let (ly, lt) = st.get_value().last;
             st.update_value(|s| s.last = (y, now));
             let px_per_frame = if now > lt && now - lt < 300.0 {
@@ -808,7 +839,7 @@ fn Artists() -> impl IntoView {
                 Some((_, id)) => land(id, st, 4),
                 None if tries > 0 => {
                     let needed =
-                        found.map_or(usize::MAX, |(r, _)| (r / FIRST_ROWS + 2) * FIRST_ROWS);
+                        found.map_or(usize::MAX, |(r, _)| (r / CHUNK_ROWS + 2) * CHUNK_ROWS);
                     if let Some(el) = list.try_get_untracked().flatten() {
                         catalog.with_untracked(|c| {
                             if let Some(c) = c {
@@ -932,7 +963,7 @@ fn Artists() -> impl IntoView {
         {
             let _ = el.class_list().remove_1("grabbing");
         }
-        let swallow = Closure::once_into_js(|c: web_sys::MouseEvent| {
+        let swallow = Closure::<dyn FnMut(web_sys::MouseEvent)>::new(|c: web_sys::MouseEvent| {
             c.prevent_default();
             c.stop_propagation();
         });
@@ -941,16 +972,17 @@ fn Artists() -> impl IntoView {
         opts.set_once(true);
         let _ = window().add_event_listener_with_callback_and_add_event_listener_options(
             "click",
-            swallow.unchecked_ref(),
+            swallow.as_ref().unchecked_ref(),
             &opts,
         );
         set_timeout(
             move || {
                 let _ = window().remove_event_listener_with_callback_and_bool(
                     "click",
-                    swallow.unchecked_ref(),
+                    swallow.as_ref().unchecked_ref(),
                     true,
                 );
+                drop(swallow);
             },
             Duration::from_millis(50),
         );
@@ -964,8 +996,7 @@ fn Artists() -> impl IntoView {
         let id = e
             .target()
             .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
-            .and_then(|t| t.closest("a[id^='ar-']").ok().flatten())
-            .and_then(|a| a.id().strip_prefix("ar-")?.parse::<u32>().ok());
+            .and_then(|t| artist_id(&t));
         if let Some(id) = id
             && st.get_value().warmed != Some(id)
         {
@@ -1075,7 +1106,11 @@ fn Artists() -> impl IntoView {
                 .collect();
             let painted = FIRST_PAINT.min(c.idx.artists.len());
             let first = artist_rows(&c, &c.idx.artists[..painted]);
-            st.update_value(|s| s.built = painted);
+            st.update_value(|s| {
+                s.built = painted;
+                s.range = None;
+                s.at = None;
+            });
             view! {
                 <div class="al">
                     <div
