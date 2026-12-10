@@ -606,7 +606,8 @@ fn Artists() -> impl IntoView {
         list: NodeRef<leptos::html::Div>,
     ) {
         request_animation_frame(move || {
-            let (Some(pane), Some(el)) = (st.try_get_value(), list.get_untracked()) else {
+            let (Some(pane), Some(el)) = (st.try_get_value(), list.try_get_untracked().flatten())
+            else {
                 return;
             };
             let more = catalog.with_untracked(|c| {
@@ -801,7 +802,7 @@ fn Artists() -> impl IntoView {
                 None if tries > 0 => {
                     let needed =
                         found.map_or(usize::MAX, |(r, _)| (r / FIRST_ROWS + 2) * FIRST_ROWS);
-                    if let Some(el) = list.get_untracked() {
+                    if let Some(el) = list.try_get_untracked().flatten() {
                         catalog.with_untracked(|c| {
                             if let Some(c) = c {
                                 add_rows(st, c, &el, needed);
