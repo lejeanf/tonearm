@@ -75,6 +75,7 @@ a.chip{margin:4px 0 12px}
 .ico .ic{color:var(--text)}
 .av{position:relative;overflow:hidden;display:grid;place-items:center;flex:none;width:40px;height:40px;border-radius:50%;color:#e6e8ec;font-size:.875rem;font-weight:600}
 .av .logo{padding:0;object-fit:cover;background:none}
+.av.h0{background:hsl(7 35% 28%)}.av.h1{background:hsl(22 35% 28%)}.av.h2{background:hsl(37 35% 28%)}.av.h3{background:hsl(52 35% 28%)}.av.h4{background:hsl(67 35% 28%)}.av.h5{background:hsl(82 35% 28%)}.av.h6{background:hsl(97 35% 28%)}.av.h7{background:hsl(112 35% 28%)}.av.h8{background:hsl(127 35% 28%)}.av.h9{background:hsl(142 35% 28%)}.av.h10{background:hsl(157 35% 28%)}.av.h11{background:hsl(172 35% 28%)}.av.h12{background:hsl(187 35% 28%)}.av.h13{background:hsl(202 35% 28%)}.av.h14{background:hsl(217 35% 28%)}.av.h15{background:hsl(232 35% 28%)}.av.h16{background:hsl(247 35% 28%)}.av.h17{background:hsl(262 35% 28%)}.av.h18{background:hsl(277 35% 28%)}.av.h19{background:hsl(292 35% 28%)}.av.h20{background:hsl(307 35% 28%)}.av.h21{background:hsl(322 35% 28%)}.av.h22{background:hsl(337 35% 28%)}.av.h23{background:hsl(352 35% 28%)}
 .av.big{width:72px;height:72px;font-size:1.5rem}
 .av.sq{border-radius:var(--r3);background:var(--surface);color:var(--text)}
 .av.sq .ic{width:32px;height:32px}

@@ -1401,7 +1401,8 @@ the TLS configuration and `User-Agent` of `net::Fetcher`, which accepts only a `
 The A-Z list (`views/music.rs`, `Artists`) has one row per artist, a thousand or more, so the
 rows are written as an HTML string (`artist_rows`, names escaped) with nothing reactive in them,
 The first frame has 20 rows (`FIRST_PAINT`, a tall screen's worth); from 80 ms after it, one
-40-row chunk (`FIRST_ROWS`) is appended per animation frame with plain DOM calls. Leptos views
+40-row chunk (`FIRST_ROWS`) is appended per animation frame with plain DOM calls. A row's avatar colour
+is one of 24 `h0`-`h23` classes in `app.css`: the CSP blocks `style` attributes in parsed HTML. Leptos views
 for the rows, or a reactive slot per chunk, made the first frame slower and cost the Music tab
 about 10 KB more on its first load.
 Each 40-row chunk is a `ul` with `content-visibility:auto`; its height before it is first drawn
