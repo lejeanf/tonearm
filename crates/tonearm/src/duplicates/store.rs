@@ -97,6 +97,16 @@ impl Store {
         Ok(new)
     }
 
+    /// How many more entries the list takes.
+    pub fn room(&self, list: List) -> usize {
+        let d = self.lock();
+        let len = match list {
+            List::Flagged => d.flagged.len(),
+            List::Aside => d.aside.len(),
+        };
+        MAX_ENTRIES.saturating_sub(len)
+    }
+
     /// Takes the paths off the list and saves; how many were on it.
     pub fn remove(&self, list: List, paths: &[String]) -> usize {
         let mut d = self.lock();
