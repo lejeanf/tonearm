@@ -2,10 +2,12 @@
 //! the server and named by a hash of the source, so their URLs are immutable
 //! (docs/ARCHITECTURE.md, "Library").
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::Cursor;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
+use axum::body::Bytes;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tonearm_proto::library::{CoverFlag, LOW_RES_PX, THUMB_LARGE, THUMB_SMALL};
@@ -21,6 +23,8 @@ const JPEG_QUALITY: u8 = 82;
 const NAMES: [&str; 3] = ["cover", "folder", "front"];
 const EXTS: [&str; 4] = ["jpg", "jpeg", "png", "webp"];
 pub const SIZES: [u32; 2] = [THUMB_SMALL, THUMB_LARGE];
+/// Thumbnails kept in memory after their first read: about 4,000 list thumbnails.
+const MEMORY_BYTES: usize = 16 * 1024 * 1024;
 
 /// Where an album's picture came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -218,16 +222,49 @@ pub fn flag_for(width: u32, height: u32) -> CoverFlag {
     }
 }
 
-/// The thumbnail store: `<state>/thumbs`.
+/// The thumbnail store: `<state>/thumbs`, with the thumbnails read lately kept in memory.
 #[derive(Debug, Clone)]
 pub struct Store {
     dir: PathBuf,
+    memory: Arc<Mutex<Memory>>,
+}
+
+/// Oldest-first: a version names its bytes for good, so nothing kept is ever out of date.
+#[derive(Debug, Default)]
+struct Memory {
+    map: HashMap<(String, u32), Bytes>,
+    order: VecDeque<(String, u32)>,
+    bytes: usize,
+}
+
+impl Memory {
+    fn get(&self, key: &(String, u32)) -> Option<Bytes> {
+        self.map.get(key).cloned()
+    }
+
+    fn put(&mut self, key: (String, u32), bytes: Bytes, cap: usize) {
+        if bytes.len() > cap || self.map.contains_key(&key) {
+            return;
+        }
+        self.bytes += bytes.len();
+        self.order.push_back(key.clone());
+        self.map.insert(key, bytes);
+        while self.bytes > cap {
+            let Some(old) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(b) = self.map.remove(&old) {
+                self.bytes -= b.len();
+            }
+        }
+    }
 }
 
 impl Store {
     pub fn new(state_dir: &Path) -> Self {
         Self {
             dir: state_dir.join("thumbs"),
+            memory: Arc::default(),
         }
     }
 
@@ -270,10 +307,19 @@ impl Store {
         }
     }
 
-    /// A thumbnail's bytes; `None` unless `v` is a version this module made and `size` a
-    /// thumbnail size.
-    pub fn read(&self, v: &str, size: u32) -> Option<Vec<u8>> {
-        std::fs::read(self.path(v, size)?).ok()
+    /// A thumbnail's bytes, and whether they came from memory; `None` unless `v` is a version
+    /// this module made and `size` a thumbnail size.
+    pub fn read(&self, v: &str, size: u32) -> Option<(Bytes, bool)> {
+        let path = self.path(v, size)?;
+        let key = (v.to_owned(), size);
+        if let Some(b) = self.memory.lock().ok()?.get(&key) {
+            return Some((b, true));
+        }
+        let bytes: Bytes = std::fs::read(path).ok()?.into();
+        if let Ok(mut m) = self.memory.lock() {
+            m.put(key, bytes.clone(), MEMORY_BYTES);
+        }
+        Some((bytes, false))
     }
 
     pub fn load_index(&self) -> HashMap<u32, CoverInfo> {
@@ -383,6 +429,40 @@ pub fn test_png(side: u32, rgb: [u8; 3]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memory_keeps_the_newest_within_its_size() {
+        let mut m = Memory::default();
+        let b = |n: usize| -> Bytes { vec![0; n].into() };
+        m.put(("a".into(), 96), b(40), 100);
+        m.put(("b".into(), 96), b(40), 100);
+        m.put(("a".into(), 96), b(40), 100);
+        assert_eq!(m.bytes, 80);
+        m.put(("c".into(), 96), b(40), 100);
+        assert!(m.get(&("a".into(), 96)).is_none());
+        assert!(m.get(&("b".into(), 96)).is_some() && m.get(&("c".into(), 96)).is_some());
+        assert_eq!(m.bytes, 80);
+        m.put(("big".into(), 360), b(101), 100);
+        assert!(m.get(&("big".into(), 360)).is_none());
+    }
+
+    #[test]
+    fn a_second_read_comes_from_memory() {
+        let dir = std::env::temp_dir().join(format!("tonearm-art-memory-{}", std::process::id()));
+        let store = Store::new(&dir);
+        let v = "a".repeat(VERSION_BYTES * 2);
+        let thumbs = Thumbs {
+            width: 1,
+            height: 1,
+            jpegs: vec![(THUMB_SMALL, vec![1, 2, 3])],
+        };
+        store.save(&v, &thumbs).unwrap();
+        let first = store.read(&v, THUMB_SMALL).unwrap();
+        let second = store.read(&v, THUMB_SMALL).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!first.1 && second.1);
+        assert_eq!(&*second.0, &[1, 2, 3]);
+    }
 
     #[test]
     fn paths_cannot_leave_the_music_root() {

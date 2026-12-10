@@ -49,6 +49,11 @@ means nothing has been released yet.
 - **A rescan, or a change made in another window, updates an open fixing page.** Tags & names,
   File names and Duplicates read their lists again when the library changes; before, they
   kept the numbers from when the page was opened.
+- **Music > Artists** is quicker to browse: the A-Z rail lights each letter as you drag over it
+  (it could lag by half a second and skip letters), a letter lands on its first artist instead
+  of a screen or more away, the rail always fits above the player bar, opening an artist is
+  faster, and pictures for where you are heading are fetched ahead. With a mouse you can drag
+  the list and it glides when you let go.
 - **Tags & names** finds tags whose text came out as unrelated symbols (UTF-16 stored in the wrong
   byte order) and, when the letters can be read back, offers to write them again.
 - **Tags & names** counts say "1 file" and "1 track", not "1 files" or "1 tracks".
