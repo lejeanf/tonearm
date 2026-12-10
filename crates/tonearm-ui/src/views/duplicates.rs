@@ -10,9 +10,9 @@ use tonearm_proto::duplicates::{DupCopy, DupDone, DupGroup, DupList, DupOverview
 use tonearm_proto::library::LibItem;
 use tonearm_proto::tidy::{WorkStatus, grouped};
 
-use super::seek::Wave;
+use super::seek::{SeekBar, Wave};
 use crate::http;
-use crate::live::fmt_ms;
+use crate::live::{Live, fmt_ms};
 use crate::ui::{Ic, Sheet, store};
 use crate::ws::Conn;
 
@@ -74,12 +74,31 @@ impl Picked {
     }
 }
 
+/// The songs in the order chosen: 0 by artist, 1 by album (the kept copy's), else as the
+/// server sends them, the most certain first.
+fn ordered(mut groups: Vec<DupGroup>, sort: usize) -> Vec<DupGroup> {
+    let low = |t: &str| t.to_ascii_lowercase();
+    match sort {
+        0 => groups.sort_by_cached_key(|g| (low(&g.artist), low(album(g)), low(&g.title))),
+        1 => groups.sort_by_cached_key(|g| (low(album(g)), low(&g.artist), low(&g.title))),
+        _ => {}
+    }
+    groups
+}
+
+/// The album of the copy that is kept.
+fn album(g: &DupGroup) -> &str {
+    g.copies.get(g.keep).map_or("", |c| c.album.as_str())
+}
+
 #[derive(Clone)]
 struct Ask {
     text: String,
     button: &'static str,
     url: &'static str,
     body: Option<Value>,
+    /// A second write, sent when the first one went through.
+    next: Option<(&'static str, Value)>,
 }
 
 /// Sends a write and says what failed; `then` runs after it.
@@ -114,6 +133,8 @@ pub fn Duplicates() -> impl IntoView {
     let data = RwSignal::new(None::<Result<DupOverview, String>>);
     let ask = RwSignal::new(None::<Ask>);
     let sel = RwSignal::new(None::<DupGroup>);
+    let sort = RwSignal::new(0usize);
+    let picked = RwSignal::new(Picked::default());
     expect_context::<Conn>().on_fixes_changed(move || bump(rev));
     Effect::new(move |_| {
         rev.get();
@@ -122,6 +143,9 @@ pub fn Duplicates() -> impl IntoView {
                 .await
                 .map_err(|e| e.text);
             let again = matches!(&r, Ok(o) if o.checking || !o.ready || o.job.running);
+            if let Ok(o) = &r {
+                picked.try_update(|p| p.0.retain(|id| o.groups.iter().any(|g| &g.id == id)));
+            }
             if data.try_set(Some(r)).is_some() && again {
                 set_timeout(move || bump(rev), POLL);
             }
@@ -167,11 +191,11 @@ pub fn Duplicates() -> impl IntoView {
         }}
         <Job job=job rev=rev/>
         {move || match tab.get() {
-            0 => view! { <Review data=data ask=ask sel=sel writable=writable/> }.into_any(),
+            0 => view! { <Review data=data ask=ask sel=sel writable=writable sort=sort picked=picked/> }.into_any(),
             1 => view! { <Listed url="/api/duplicates/flagged" rev=rev ask=ask writable=writable/> }.into_any(),
             _ => view! { <Listed url="/api/duplicates/aside" rev=rev ask=ask writable=writable/> }.into_any(),
         }}
-        <Compare sel=sel rev=rev writable=writable/>
+        <Compare sel=sel rev=rev writable=writable data=data sort=sort/>
         <Confirm ask=ask rev=rev/>
     }
 }
@@ -182,8 +206,73 @@ fn Review(
     ask: RwSignal<Option<Ask>>,
     sel: RwSignal<Option<DupGroup>>,
     writable: Signal<bool>,
+    sort: RwSignal<usize>,
+    picked: RwSignal<Picked>,
 ) -> impl IntoView {
     let shown = RwSignal::new(PAGE);
+    let all_on = move || {
+        let n = data.with(|d| match d {
+            Some(Ok(o)) => o.groups.len(),
+            _ => 0,
+        });
+        picked.with(|p| p.0.len() == n)
+    };
+    let fix = move |_| {
+        let (mut spare, mut bytes, mut flag, mut songs) = (Vec::new(), 0u64, Vec::new(), 0usize);
+        data.with_untracked(|d| {
+            let Some(Ok(o)) = d else { return };
+            for g in o
+                .groups
+                .iter()
+                .filter(|g| picked.with_untracked(|p| p.has(&g.id)))
+            {
+                songs += 1;
+                for (i, c) in g.copies.iter().enumerate().filter(|(_, c)| !c.flagged) {
+                    if c.spare {
+                        bytes += c.bytes;
+                        spare.push(c.path.clone());
+                    } else if i != g.keep {
+                        flag.push(c.path.clone());
+                    }
+                }
+            }
+        });
+        let mut does = Vec::new();
+        if !spare.is_empty() {
+            does.push(format!(
+                "{} moved to the hidden .tonearm-removed folder ({})",
+                plural(spare.len(), "exact copy is", "exact copies are"),
+                fmt_bytes(bytes),
+            ));
+        }
+        if !flag.is_empty() {
+            does.push(format!(
+                "{} flagged and hidden from the library",
+                plural(flag.len(), "other copy is", "other copies are"),
+            ));
+        }
+        let aside = ("/api/duplicates/set-aside", json!({ "paths": spare }));
+        let (first, next) = match (flag.is_empty(), spare.is_empty()) {
+            (true, true) => return,
+            (true, false) => (aside, None),
+            (false, true) => (("/api/duplicates/flag", json!({ "paths": flag })), None),
+            (false, false) => (
+                ("/api/duplicates/flag", json!({ "paths": flag })),
+                Some(aside),
+            ),
+        };
+        ask.set(Some(Ask {
+            text: format!(
+                "Fix {}? {}. The copy chosen as best is kept. Nothing is deleted: Flagged and Set aside let you undo it.",
+                plural(songs, "song", "songs"),
+                does.join("; "),
+            ),
+            button: "Fix",
+            url: first.0,
+            body: Some(first.1),
+            next,
+        }));
+    };
     let open = RwSignal::new(None::<String>);
     move || match data.get() {
         None => view! { <p class="muted" role="status">"Looking for duplicates…"</p> }.into_any(),
@@ -193,6 +282,7 @@ fn Review(
         }
         Some(Ok(o)) => {
             let more = o.groups.len().saturating_sub(shown.get());
+            let groups = ordered(o.groups.clone(), sort.get());
             let spares = o.spares;
             let set_aside = Ask {
                 text: format!(
@@ -203,6 +293,7 @@ fn Review(
                 button: "Set aside",
                 url: "/api/duplicates/set-aside",
                 body: None,
+                next: None,
             };
             view! {
                 <h2 class="big-h">{plural(o.groups.len(), "song with copies", "songs with copies")}</h2>
@@ -228,7 +319,39 @@ fn Review(
                 {(!o.groups.is_empty())
                     .then(|| {
                         view! {
+                            <label class="dup-sort">
+                                "Sort by "
+                                <select
+                                    class="inp"
+                                    on:change=move |e| sort.set(event_target_value(&e).parse().unwrap_or(0))
+                                    prop:value=move || sort.get().to_string()
+                                >
+                                    <option value="0">"Artist"</option>
+                                    <option value="1">"Album"</option>
+                                    <option value="2">"Most certain first"</option>
+                                </select>
+                            </label>
                             <div class="ctbl-head dup">
+                                <input
+                                    class="c-sel"
+                                    type="checkbox"
+                                    aria-label="Select every song listed"
+                                    prop:checked=all_on
+                                    on:change=move |_| {
+                                        let on = all_on();
+                                        picked
+                                            .update(|p| {
+                                                p.0.clear();
+                                                if !on {
+                                                    data.with_untracked(|d| {
+                                                        if let Some(Ok(o)) = d {
+                                                            p.0.extend(o.groups.iter().map(|g| g.id.clone()));
+                                                        }
+                                                    });
+                                                }
+                                            });
+                                    }
+                                />
                                 <span class="grow">"Song"</span>
                                 <span class="c-meta">"Kept"</span>
                                 <span class="c-meta">"Goes"</span>
@@ -237,8 +360,25 @@ fn Review(
                         }
                     })}
                 <ul class="ctbl dup" aria-label="Songs with copies">
-                    {o.groups.into_iter().take(shown.get()).map(|g| view! { <GroupRow g open sel/> }).collect_view()}
+                    {groups.into_iter().take(shown.get()).map(|g| view! { <GroupRow g open sel picked/> }).collect_view()}
                 </ul>
+                {move || {
+                    let n = picked.with(|p| p.0.len());
+                    (n > 0)
+                        .then(|| {
+                            view! {
+                                <div class="ctbl-bar" role="region" aria-label="Selection">
+                                    <span class="grow">{format!("{n} selected")}</span>
+                                    <button class="btn" type="button" disabled=move || !writable.get() on:click=fix>
+                                        {format!("Fix {n}")}
+                                    </button>
+                                    <button class="btn ghost" type="button" on:click=move |_| picked.set(Picked::default())>
+                                        "Clear"
+                                    </button>
+                                </div>
+                            }
+                        })
+                }}
                 {(more > 0)
                     .then(|| {
                         view! {
@@ -260,8 +400,11 @@ fn GroupRow(
     g: DupGroup,
     open: RwSignal<Option<String>>,
     sel: RwSignal<Option<DupGroup>>,
+    picked: RwSignal<Picked>,
 ) -> impl IntoView {
     let id = StoredValue::new(g.id.clone());
+    let (tick, ticked) = (g.id.clone(), g.id.clone());
+    let pick_label = format!("Select {}", g.title);
     let is_open =
         Memo::new(move |_| open.with(|o| id.with_value(|k| o.as_deref() == Some(k.as_str()))));
     let toggle = move |_| {
@@ -274,11 +417,15 @@ fn GroupRow(
         })
     };
     let live = g.copies.iter().filter(|c| !c.flagged).count();
-    let what = format!(
-        "{} \u{b7} {}",
+    let what = [
+        album(&g).to_owned(),
         plural(live, "copy", "copies"),
         g.reasons.first().cloned().unwrap_or_default(),
-    );
+    ]
+    .into_iter()
+    .filter(|t| !t.is_empty())
+    .collect::<Vec<_>>()
+    .join(" \u{b7} ");
     let kept = g
         .copies
         .get(g.keep)
@@ -341,6 +488,13 @@ fn GroupRow(
     view! {
         <li class:open=move || is_open.get()>
             <div class="ctr">
+                <input
+                    class="c-sel"
+                    type="checkbox"
+                    aria-label=pick_label
+                    prop:checked=move || picked.with(|p| p.has(&ticked))
+                    on:change=move |_| picked.update(|p| p.toggle(&tick))
+                />
                 <button class="c-main" type="button" on:click=move |_| sel.set(Some(g.clone()))>
                     <span>
                         {title}
@@ -485,10 +639,33 @@ fn Compare(
     sel: RwSignal<Option<DupGroup>>,
     rev: RwSignal<u32>,
     writable: Signal<bool>,
+    data: RwSignal<Option<Result<DupOverview, String>>>,
+    sort: RwSignal<usize>,
 ) -> impl IntoView {
     let conn = expect_context::<Conn>();
+    let live = expect_context::<Live>();
     let open = RwSignal::new(false);
     let keep = RwSignal::new(0usize);
+    let dragging = RwSignal::new(None::<u32>);
+    let playing = Memo::new(move |_| {
+        live.player
+            .with(|p| p.current.as_ref().map(|t| t.uri.clone()))
+    });
+    let to_compare = move || {
+        data.with_untracked(|d| match d {
+            Some(Ok(o)) => ordered(o.groups.clone(), sort.get_untracked())
+                .into_iter()
+                .filter(|g| !g.all_same())
+                .collect::<Vec<_>>(),
+            _ => Vec::new(),
+        })
+    };
+    let next = move || {
+        let now = sel.with_untracked(|g| g.as_ref().map(|g| g.id.clone()));
+        let queue = to_compare();
+        let at = queue.iter().position(|g| Some(&g.id) == now.as_ref());
+        sel.set(at.and_then(|i| queue.into_iter().nth(i + 1)));
+    };
     Effect::new(move |_| {
         let g = sel.get();
         if let Some(g) = &g {
@@ -502,7 +679,7 @@ fn Compare(
         }
     });
     let done = move || {
-        sel.set(None);
+        next();
         bump(rev);
     };
     view! {
@@ -519,7 +696,29 @@ fn Compare(
                             .collect();
                         let paths: Vec<String> = copies.iter().map(|(_, c)| c.path.clone()).collect();
                         let id = g.id.clone();
+                        let queue = to_compare();
+                        let place = queue
+                            .iter()
+                            .position(|q| q.id == g.id)
+                            .map(|i| (i + 1, queue.len()));
+                        let group = StoredValue::new(paths.clone());
                         view! {
+                            {place
+                                .map(|(i, n)| {
+                                    view! {
+                                        <p class="dup-place">
+                                            <span class="muted">{format!("{i} of {n} to compare")}</span>
+                                            {(i < n)
+                                                .then(|| {
+                                                    view! {
+                                                        <button class="btn ghost sm" type="button" on:click=move |_| next()>
+                                                            "Skip"
+                                                        </button>
+                                                    }
+                                                })}
+                                        </p>
+                                    }
+                                })}
                             <p class="rt">{format!("{} \u{b7} {}", g.title, g.artist)}</p>
                             <p class="muted">{g.reasons.join(" \u{b7} ")}</p>
                             <p class="muted">{g.keep_why.clone()}</p>
@@ -528,14 +727,29 @@ fn Compare(
                                     .into_iter()
                                     .map(|(i, c)| {
                                         let uri = c.path.clone();
+                                        let (mine, dur) = (c.path.clone(), c.ms);
+                                        let on = Memo::new(move |_| playing.with(|u| u.as_deref() == Some(mine.as_str())));
                                         let play = move |_| {
+                                            let same_song = playing
+                                                .with_untracked(|u| {
+                                                    u.as_ref().is_some_and(|u| group.with_value(|g| g.contains(u)))
+                                                });
+                                            let at = live.elapsed_ms.get_untracked();
+                                            let resume = (same_song && at > 0)
+                                                .then(|| {
+                                                    Callback::new(move |failed: Option<String>| {
+                                                        if failed.is_none() {
+                                                            conn.command(Command::Seek { ms: at }, None);
+                                                        }
+                                                    })
+                                                });
                                             conn.command(
                                                 Command::LibraryPlay {
                                                     item: LibItem::Track { uri: uri.clone() },
                                                     shuffle: false,
                                                     from: None,
                                                 },
-                                                None,
+                                                resume,
                                             );
                                         };
                                         let mut facts = vec![c.format.clone(), fmt_ms(c.ms)];
@@ -546,7 +760,7 @@ fn Compare(
                                             facts.push("same audio".to_owned());
                                         }
                                         view! {
-                                            <li class="copy">
+                                            <li class="copy" class:on=move || on.get()>
                                                 <label class="pick">
                                                     <input
                                                         type="radio"
@@ -563,13 +777,33 @@ fn Compare(
                                                 <button class="btn ghost sm" type="button" aria-label=format!("Play the copy in {}", c.album) on:click=play>
                                                     <Ic n="play"/>
                                                 </button>
-                                                <Wave uri=c.path.clone()/>
+                                                {
+                                                    let uri = c.path.clone();
+                                                    move || {
+                                                        if on.get() {
+                                                            view! {
+                                                                <div class="dup-seek">
+                                                                    <SeekBar dur=Some(dur) dragging=dragging live=live conn=conn/>
+                                                                    <span class="p-time">
+                                                                        <span>
+                                                                            {move || fmt_ms(dragging.get().unwrap_or_else(|| live.elapsed_ms.get()))}
+                                                                        </span>
+                                                                        <span>{fmt_ms(dur)}</span>
+                                                                    </span>
+                                                                </div>
+                                                            }
+                                                                .into_any()
+                                                        } else {
+                                                            view! { <Wave uri=uri.clone()/> }.into_any()
+                                                        }
+                                                    }
+                                                }
                                             </li>
                                         }
                                     })
                                     .collect_view()}
                             </ul>
-                            <p class="muted">"Play plays the copy now in the room. The copy you keep stays; the others are flagged and hidden from the library."</p>
+                            <p class="muted">"Play plays the copy now in the room, from where the other copy was; drag its bar to hear another passage. The copy you keep stays; the others are flagged and hidden from the library."</p>
                             <div class="btns">
                                 <button
                                     class="btn ghost"
@@ -651,6 +885,7 @@ fn Listed(
                 button: "Delete for good",
                 url: "/api/duplicates/empty",
                 body: None,
+                next: None,
             };
             view! {
                 <h2 class="big-h">{format!("{} \u{b7} {}", plural(n, "copy", "copies"), fmt_bytes(l.bytes))}</h2>
@@ -802,7 +1037,23 @@ fn Confirm(ask: RwSignal<Option<Ask>>, rev: RwSignal<u32>) -> impl IntoView {
     let go = move || {
         let Some(a) = ask.get_untracked() else { return };
         ask.set(None);
-        send(a.url, a.body, move || bump(rev));
+        let Some((url, body)) = a.next else {
+            return send(a.url, a.body, move || bump(rev));
+        };
+        let st = store();
+        spawn_local(async move {
+            let first = match &a.body {
+                Some(b) => http::post(a.url, b).await,
+                None => http::post_empty(a.url).await,
+            };
+            match first {
+                Ok(_) => send(url, Some(body), move || bump(rev)),
+                Err(e) => {
+                    st.flash(&e.text);
+                    bump(rev);
+                }
+            }
+        });
     };
     view! {
         <Sheet open=open title="Please confirm">

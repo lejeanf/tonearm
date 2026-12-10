@@ -606,6 +606,17 @@ browser date call of its own had moved 25 KB of shared code into every tab's fir
 At 520 px or less the two cells are hidden and `.c-found`
 says the same under the title; paths wrap.
 
+**Reviewing duplicates** (`views/duplicates.rs`) is all in the page; the server has no new
+route. The list is `ordered` by the page (artist, album of the kept copy, or the server's
+order, most certain first). `Compare` walks the songs whose copies differ in that order: after
+a flag or a dismissal `sel` moves to the next one, and closes after the last. The copy MPD is
+playing gets the player's `SeekBar` (`views/seek.rs`); Play on another copy of the same song
+sends `LibraryPlay` and, once that is acknowledged, `Seek` to where the first one was. **Fix
+N** builds two writes from the ticked groups, the copies as the overview gave them: `flag`
+for the open copies that are neither kept nor spare, then `set-aside` for the spare ones
+(`Ask::next`: the second is sent only when the first went through; a set-aside that the server
+refuses because the copies changed moves nothing).
+
 ## Tags and names
 
 `tidy/` finds what the library's tags are missing, suggests values, works out the renames one

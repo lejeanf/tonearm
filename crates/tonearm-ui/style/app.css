@@ -646,6 +646,12 @@ a.row.now .rt::before,.tile.now .tt::before{content:"\25B6\FE0E\00A0";font-size:
 .ctbl-head.dup .c-meta{flex:none;width:24%}
 .ctbl-head.dup .c-tog{flex:none;width:34px}
 .ctbl.lst .c-main{cursor:auto}
+.dup-sort{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin:8px 0 0;font-size:.8125rem;color:var(--dim)}
+.dup-sort .inp{width:auto;min-height:34px}
+.dup-place{display:flex;align-items:center;justify-content:space-between;margin:0 0 4px;min-height:34px}
+.list.dup .dup-seek{grid-column:1/-1}
+.list.dup .dup-seek .seek,.list.dup .dup-seek .p-time{max-width:none}
+.list.dup>li.copy.on .rt{color:var(--accent)}
 .ctbl .copies{margin:0;list-style:none;font-size:.8125rem}
 .ctbl .copies li{display:flex;align-items:baseline;gap:10px;padding:3px 0}
 .ctbl .copies .c-tag{flex:none;width:4.5em;color:var(--dim)}

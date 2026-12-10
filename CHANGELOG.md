@@ -8,6 +8,13 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Added
+- **Duplicates: review faster.** Compare has a seek bar under the copy that is playing, and
+  **Play** on the other copy carries on from the same moment. After each decision the next
+  song to compare opens by itself, with **Skip**. The list sorts by artist, album or
+  certainty, and ticked songs are fixed in one go with **Fix N** (exact copies set aside, the
+  others flagged, nothing deleted).
+
 ### Changed
 - **Covers** rows show before and after: the cover the album has now, an arrow, and the cover
   that was found. On a phone the size and source of what was found ("1200 px · Cover Art
