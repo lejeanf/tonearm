@@ -497,8 +497,6 @@ fn land(id: u32, st: StoredValue<Pane>, tries: u8) {
     }
 }
 
-/// Fits the rail between where it sits and the player bar, and tells the list how tall its
-/// chunks really are, so a jump does not land on estimated heights.
 /// The rail's least and greatest height, in pixels.
 const RAIL_MIN: f64 = 140.0;
 const RAIL_MAX: f64 = 460.0;
@@ -507,6 +505,8 @@ const RAIL_GAP: f64 = 12.0;
 /// The height a letter needs; below it, every other letter is a dot.
 const RAIL_LETTER: f64 = 13.0;
 
+/// Fits the rail between where it sits and the player bar, and tells the list how tall its
+/// chunks really are, so a jump does not land on estimated heights.
 fn fit_rail(rail: &HtmlElement) {
     let (Some(al), Some(shell)) = (rail.parent_element(), shell()) else {
         return;
