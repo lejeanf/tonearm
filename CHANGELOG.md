@@ -8,6 +8,15 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Changed
+- **Covers** rows show before and after: the cover the album has now, an arrow, and the cover
+  that was found. On a phone the size and source of what was found ("1200 px · Cover Art
+  Archive") are no longer hidden: the text sits under the two pictures.
+- **Duplicates** is laid out as tables. **To review** says, for each song, which copy is
+  kept and which copies go, and unfolds to every copy's path. **Flagged** and **Set aside**
+  show each copy's size and date, with tick boxes to **Unflag** or **Put back** several at
+  once.
+
 ### Fixed
 - **Duplicates > Set aside no longer ends in "request timeout".** It answers at once and runs
   on the server, with a card that shows how far it is, the file it is on and **Stop**, then

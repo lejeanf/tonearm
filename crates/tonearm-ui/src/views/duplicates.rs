@@ -6,7 +6,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::{Value, json};
 use tonearm_proto::Command;
-use tonearm_proto::duplicates::{DupDone, DupGroup, DupList, DupOverview, fmt_bytes};
+use tonearm_proto::duplicates::{DupCopy, DupDone, DupGroup, DupList, DupOverview, fmt_bytes};
 use tonearm_proto::library::LibItem;
 use tonearm_proto::tidy::{WorkStatus, grouped};
 
@@ -30,6 +30,48 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 /// The folder of a path, for a row's second line.
 fn folder(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(d, _)| d)
+}
+
+/// "FLAC", "MP3 320 kbps": what a copy is, in a table cell.
+fn quality(c: &DupCopy) -> String {
+    if c.lossless || c.kbps == 0 {
+        c.format.clone()
+    } else {
+        format!("{} {} kbps", c.format, c.kbps)
+    }
+}
+
+/// When a copy was flagged or set aside: "Today 14:03", "3 Dec 09:12".
+fn day(ms: u64) -> String {
+    if ms == 0 {
+        return String::new();
+    }
+    let now = crate::auto::now_ms();
+    crate::auto::when_text(
+        ms,
+        now,
+        crate::auto::browser_offset(ms),
+        crate::auto::browser_offset(now),
+    )
+}
+
+/// The paths ticked in Flagged or Set aside.
+#[derive(Clone, Default)]
+struct Picked(Vec<String>);
+
+impl Picked {
+    fn has(&self, path: &str) -> bool {
+        self.0.iter().any(|p| p == path)
+    }
+
+    fn toggle(&mut self, path: &str) {
+        match self.0.iter().position(|p| p == path) {
+            Some(i) => {
+                self.0.swap_remove(i);
+            }
+            None => self.0.push(path.to_owned()),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -142,6 +184,7 @@ fn Review(
     writable: Signal<bool>,
 ) -> impl IntoView {
     let shown = RwSignal::new(PAGE);
+    let open = RwSignal::new(None::<String>);
     move || match data.get() {
         None => view! { <p class="muted" role="status">"Looking for duplicates…"</p> }.into_any(),
         Some(Err(e)) => view! { <p class="err-msg" role="alert">{e}</p> }.into_any(),
@@ -182,34 +225,19 @@ fn Review(
                         }
                     })}
                 {o.groups.is_empty().then(|| view! { <p class="muted">"No duplicates found."</p> })}
-                <ul class="list tidy">
-                    {o
-                        .groups
-                        .into_iter()
-                        .take(shown.get())
-                        .map(|g| {
-                            let open = g.copies.iter().filter(|c| !c.flagged).count();
-                            let what = format!(
-                                "{} \u{b7} {}",
-                                plural(open, "copy", "copies"),
-                                g.reasons.first().cloned().unwrap_or_default(),
-                            );
-                            let val = if g.all_same() { "exact copies" } else { "compare" };
-                            view! {
-                                <li>
-                                    <button class="row" type="button" on:click=move |_| sel.set(Some(g.clone()))>
-                                        <span class="rt">
-                                            {g.title.clone()}
-                                            {(!g.artist.is_empty())
-                                                .then(|| view! { <span class="muted">" \u{b7} " {g.artist.clone()}</span> })}
-                                            <small>{what}</small>
-                                        </span>
-                                        <span class="val">{val}</span>
-                                    </button>
-                                </li>
-                            }
-                        })
-                        .collect_view()}
+                {(!o.groups.is_empty())
+                    .then(|| {
+                        view! {
+                            <div class="ctbl-head dup">
+                                <span class="grow">"Song"</span>
+                                <span class="c-meta">"Kept"</span>
+                                <span class="c-meta">"Goes"</span>
+                                <span class="c-tog"></span>
+                            </div>
+                        }
+                    })}
+                <ul class="ctbl dup" aria-label="Songs with copies">
+                    {o.groups.into_iter().take(shown.get()).map(|g| view! { <GroupRow g open sel/> }).collect_view()}
                 </ul>
                 {(more > 0)
                     .then(|| {
@@ -222,6 +250,146 @@ fn Review(
             }
                 .into_any()
         }
+    }
+}
+
+/// One song of To review: the copy that is kept, the copies that go, and every copy with its
+/// path when unfolded. The row itself opens Compare.
+#[component]
+fn GroupRow(
+    g: DupGroup,
+    open: RwSignal<Option<String>>,
+    sel: RwSignal<Option<DupGroup>>,
+) -> impl IntoView {
+    let id = StoredValue::new(g.id.clone());
+    let is_open =
+        Memo::new(move |_| open.with(|o| id.with_value(|k| o.as_deref() == Some(k.as_str()))));
+    let toggle = move |_| {
+        open.update(|o| {
+            *o = if is_open.get_untracked() {
+                None
+            } else {
+                Some(id.get_value())
+            }
+        })
+    };
+    let live = g.copies.iter().filter(|c| !c.flagged).count();
+    let what = format!(
+        "{} \u{b7} {}",
+        plural(live, "copy", "copies"),
+        g.reasons.first().cloned().unwrap_or_default(),
+    );
+    let kept = g
+        .copies
+        .get(g.keep)
+        .map(|c| (quality(c), folder(&c.path).to_owned()));
+    let spare: Vec<&DupCopy> = g.copies.iter().filter(|c| c.spare).collect();
+    let other = g
+        .copies
+        .iter()
+        .enumerate()
+        .find(|(i, c)| *i != g.keep && !c.flagged && !c.spare);
+    let goes = if let Some(first) = spare.first() {
+        (
+            format!(
+                "{} \u{b7} {}",
+                plural(spare.len(), "exact copy", "exact copies"),
+                fmt_bytes(spare.iter().map(|c| c.bytes).sum()),
+            ),
+            folder(&first.path).to_owned(),
+        )
+    } else {
+        (
+            other.map_or_else(
+                || "compare".to_owned(),
+                |(_, c)| format!("compare: {}", quality(c)),
+            ),
+            other
+                .map(|(_, c)| folder(&c.path).to_owned())
+                .unwrap_or_default(),
+        )
+    };
+    let phone = format!(
+        "keeps {} \u{b7} {}",
+        kept.as_ref().map(|k| k.0.clone()).unwrap_or_default(),
+        goes.0,
+    );
+    let copies = g
+        .copies
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let tag = if i == g.keep {
+                "keep"
+            } else if c.flagged {
+                "flagged"
+            } else if c.spare {
+                "goes"
+            } else {
+                "compare"
+            };
+            (
+                tag,
+                c.path.clone(),
+                format!("{} \u{b7} {}", quality(c), fmt_bytes(c.bytes)),
+            )
+        })
+        .collect::<Vec<_>>();
+    let title = g.title.clone();
+    let artist = g.artist.clone();
+    let label = format!("Copies of {}", g.title);
+    view! {
+        <li class:open=move || is_open.get()>
+            <div class="ctr">
+                <button class="c-main" type="button" on:click=move |_| sel.set(Some(g.clone()))>
+                    <span>
+                        {title}
+                        {(!artist.is_empty()).then(|| view! { <span class="muted">" \u{b7} " {artist}</span> })}
+                    </span>
+                    <small>{what}</small>
+                    <small class="c-found">{phone}</small>
+                </button>
+                <span class="c-meta two">
+                    {kept.map(|(q, dir)| view! { <span>{q}</span> <small>{dir}</small> })}
+                </span>
+                <span class="c-meta two">
+                    <span>{goes.0}</span>
+                    <small>{goes.1}</small>
+                </span>
+                <button
+                    class="c-tog"
+                    type="button"
+                    aria-label=label
+                    aria-expanded=move || is_open.get().to_string()
+                    on:click=toggle
+                >
+                    <Ic n="chevron-right"/>
+                </button>
+            </div>
+            {move || {
+                is_open
+                    .get()
+                    .then(|| {
+                        view! {
+                            <ul class="c-more copies">
+                                {copies
+                                    .clone()
+                                    .into_iter()
+                                    .map(|(tag, path, facts)| {
+                                        view! {
+                                            <li class=tag>
+                                                <span class="c-tag">{tag}</span>
+                                                <span class="path">{path}</span>
+                                                <span class="muted">{facts}</span>
+                                            </li>
+                                        }
+                                    })
+                                    .collect_view()}
+                            </ul>
+                        }
+                    })
+            }}
+        </li>
     }
 }
 
@@ -445,10 +613,14 @@ fn Listed(
 ) -> impl IntoView {
     let aside = url.ends_with("aside");
     let list = RwSignal::new(None::<Result<DupList, String>>);
+    let selected = RwSignal::new(Picked::default());
     Effect::new(move |_| {
         rev.get();
         spawn_local(async move {
             let r = http::get::<DupList>(url).await.map_err(|e| e.text);
+            if let Ok(l) = &r {
+                selected.try_update(|s| s.0.retain(|p| l.items.iter().any(|i| &i.path == p)));
+            }
             list.try_set(Some(r));
         });
     });
@@ -495,35 +667,123 @@ fn Listed(
                             </button>
                         }
                     })}
-                <ul class="list tidy">
-                    {l
-                        .items
-                        .into_iter()
-                        .map(|i| {
-                            let path = i.path.clone();
-                            view! {
-                                <li class="path split">
-                                    <span class="rt">
-                                        {i.title.clone()}
-                                        {(!i.artist.is_empty())
-                                            .then(|| view! { <span class="muted">" \u{b7} " {i.artist.clone()}</span> })}
-                                        <small class="muted">{i.path.clone()}</small>
-                                    </span>
-                                    <button
-                                        class="btn ghost sm"
-                                        type="button"
-                                        disabled=move || !writable.get()
-                                        on:click=move |_| {
-                                            send(action, Some(json!({ "paths": [path.clone()] })), move || bump(rev));
-                                        }
-                                    >
-                                        {verb}
-                                    </button>
-                                </li>
-                            }
+                {
+                    let all_on = move || selected.with(|s| s.0.len() == n);
+                    let chosen = move || selected.with(|s| s.0.len());
+                    let chosen_bytes = move || {
+                        selected.with(|s| {
+                            list.with_untracked(|l| match l {
+                                Some(Ok(l)) => l.items.iter().filter(|i| s.has(&i.path)).map(|i| i.bytes).sum::<u64>(),
+                                _ => 0,
+                            })
                         })
-                        .collect_view()}
-                </ul>
+                    };
+                    view! {
+                        <div class="ctbl-head">
+                            <input
+                                class="c-sel"
+                                type="checkbox"
+                                aria-label="Select every copy listed"
+                                prop:checked=all_on
+                                on:change=move |_| {
+                                    let on = all_on();
+                                    selected
+                                        .update(|s| {
+                                            s.0.clear();
+                                            if !on {
+                                                list.with_untracked(|l| {
+                                                    if let Some(Ok(l)) = l {
+                                                        s.0.extend(l.items.iter().map(|i| i.path.clone()));
+                                                    }
+                                                });
+                                            }
+                                        });
+                                }
+                            />
+                            <span class="grow">{if aside { "Song \u{b7} where it was" } else { "Song \u{b7} file" }}</span>
+                            <span>{if aside { "Size \u{b7} set aside" } else { "Size \u{b7} flagged" }}</span>
+                        </div>
+                        <ul class="ctbl lst" aria-label=if aside { "Copies set aside" } else { "Copies flagged" }>
+                            {l
+                                .items
+                                .into_iter()
+                                .map(|i| {
+                                    let path = i.path.clone();
+                                    let key = i.path.clone();
+                                    let key2 = i.path.clone();
+                                    let meta = [fmt_bytes(i.bytes), day(i.since_ms)]
+                                        .into_iter()
+                                        .filter(|t| !t.is_empty())
+                                        .collect::<Vec<_>>()
+                                        .join(" \u{b7} ");
+                                    view! {
+                                        <li>
+                                            <div class="ctr">
+                                                <input
+                                                    class="c-sel"
+                                                    type="checkbox"
+                                                    aria-label=format!("Select {}", i.path)
+                                                    prop:checked=move || selected.with(|s| s.has(&key))
+                                                    on:change=move |_| {
+                                                        selected.update(|s| s.toggle(&key2))
+                                                    }
+                                                />
+                                                <span class="c-main">
+                                                    <span>
+                                                        {i.title.clone()}
+                                                        {(!i.artist.is_empty())
+                                                            .then(|| view! { <span class="muted">" \u{b7} " {i.artist.clone()}</span> })}
+                                                    </span>
+                                                    <small>{i.path.clone()}</small>
+                                                    <small class="c-found">{meta.clone()}</small>
+                                                </span>
+                                                <span class="c-meta">{meta}</span>
+                                                <span class="c-act">
+                                                    <button
+                                                        class="btn ghost"
+                                                        type="button"
+                                                        disabled=move || !writable.get()
+                                                        on:click=move |_| {
+                                                            send(action, Some(json!({ "paths": [path.clone()] })), move || bump(rev));
+                                                        }
+                                                    >
+                                                        {verb}
+                                                    </button>
+                                                </span>
+                                            </div>
+                                        </li>
+                                    }
+                                })
+                                .collect_view()}
+                        </ul>
+                        {move || {
+                            let n = chosen();
+                            (n > 0)
+                                .then(|| {
+                                    view! {
+                                        <div class="ctbl-bar" role="region" aria-label="Selection">
+                                            <span class="grow">{format!("{n} selected \u{b7} {}", fmt_bytes(chosen_bytes()))}</span>
+                                            <button
+                                                class="btn"
+                                                type="button"
+                                                disabled=move || !writable.get()
+                                                on:click=move |_| {
+                                                    let paths = selected.get_untracked().0;
+                                                    selected.set(Default::default());
+                                                    send(action, Some(json!({ "paths": paths })), move || bump(rev));
+                                                }
+                                            >
+                                                {format!("{verb} {n}")}
+                                            </button>
+                                            <button class="btn ghost" type="button" on:click=move |_| selected.set(Default::default())>
+                                                "Clear"
+                                            </button>
+                                        </div>
+                                    }
+                                })
+                        }}
+                    }
+                }
             }
                 .into_any()
         }

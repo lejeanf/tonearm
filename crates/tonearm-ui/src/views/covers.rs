@@ -9,6 +9,7 @@ use tonearm_proto::covers::{
     KEYED_SOURCES, KeysRequest, KeysStatus, Mark, MarkRequest, SaveRequest, SaveResult,
     SearchRequest, Suggestion, UrlRequest,
 };
+use tonearm_proto::library::THUMB_SMALL;
 use wasm_bindgen::{JsCast, closure::Closure};
 use web_sys::{File, FileReader, HtmlInputElement};
 
@@ -461,11 +462,27 @@ fn CovRow(
     let sub = format!("{} · {}", item.album.artist, status(&item.album));
     let row = item.clone();
     let meta = move || bulk.with(|b| offer(&row, b));
-    let art = item
-        .sugg
-        .as_ref()
-        .map(|s| thumb(&s.candidate))
-        .unwrap_or_default();
+    let after = item.sugg.as_ref().map(|s| thumb(&s.candidate));
+    let has_now = item.album.px.is_some();
+    let now_state = if has_now {
+        CoverState::LowRes
+    } else {
+        look(item.album.state)
+    };
+    let lib = crate::library::lib();
+    let number = item.album.id.parse::<u32>().ok().filter(|_| has_now);
+    let now = Memo::new(move |_| {
+        number
+            .and_then(|n| {
+                lib.catalog.with(|c| {
+                    c.as_ref()
+                        .and_then(|c| c.album(n))
+                        .map(|a| crate::library::cover_url(a, THUMB_SMALL))
+                })
+            })
+            .unwrap_or_default()
+    });
+    let now_title = item.album.title.clone();
     let seed: Vec<Candidate> = item
         .sugg
         .as_ref()
@@ -552,11 +569,21 @@ fn CovRow(
                     }
                 />
                 <span class="c-art">
-                    <CoverArt title=item.album.title.clone() state=look(item.album.state) small=true fill=true logo=art/>
+                    <span class="c-now">
+                        {move || view! { <CoverArt title=now_title.clone() state=now_state small=true fill=true logo=now.get()/> }}
+                    </span>
+                    {after
+                        .map(|src| {
+                            view! {
+                                <Ic n="chevron-right"/>
+                                <CoverArt title=item.album.title.clone() state=CoverState::Ok small=true fill=true logo=src/>
+                            }
+                        })}
                 </span>
                 <button class="c-main" type="button" aria-expanded=move || pressed(is_open.get()) on:click=move |_| toggle()>
                     <span>{item.album.title.clone()}</span>
                     <small>{sub}</small>
+                    <small class="c-found">{meta.clone()}</small>
                 </button>
                 <span class="c-meta">{meta}</span>
                 <span class="c-act">{main}</span>
