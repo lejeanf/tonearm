@@ -460,9 +460,13 @@ before **Rename all**.
 same file in another folder, or the same artist and title with the same length. On a server
 whose music is read-only the page says so and only previews.
 
-- **To review**: each song with how many copies and why they look alike. *Exact copies* hold
+- **To review**: each song with how many copies and why they look alike, then **Kept** (the
+  copy that stays: its format and folder) and **Goes** (the exact copies that **Set aside**
+  would move, with their size, or *compare* and the other copy's format). *Exact copies* hold
   the same audio, whatever their tags say; *compare* means they differ (another format, a
-  remaster). Tap one to compare the copies: format, length, size, folder and waveform, and
+  remaster). The arrow at the end of a row unfolds every copy with its full path, marked
+  *keep*, *goes*, *compare* or *flagged*. On a phone, what is kept and what goes is a line
+  under the title. Tap a song to compare the copies: format, length, size, folder and waveform, and
   **Play** to hear one now in the room (it replaces the queue). The best copy is chosen for
   you (lossless first, then quality, then the complete album, then not in a downloads
   folder); pick another if you like, then **Keep this one, flag the others**. **Not
@@ -474,11 +478,13 @@ whose music is read-only the page says so and only previews.
   file; what is already moved stays in **Set aside**. At the end the page says what happened
   ("Set aside 1,198 files, 2 failed") and lists each file that could not be moved with the
   reason, until the next run. The other buttons wait while it runs.
-- **Flagged** lists the copies you flagged. They are hidden from the library but stay on disk;
-  **Unflag** brings one back.
-- **Set aside** lists the moved copies: **Put back** returns one where it was (with the same
-  card and report), **Delete for good** deletes them all after a confirmation. Nothing else
-  is ever deleted.
+- **Flagged** lists the copies you flagged, with their file, size and the day they were
+  flagged. They are hidden from the library but stay on disk; **Unflag** brings one back.
+- **Set aside** lists the moved copies with where each one was, its size and the day it was
+  moved: **Put back** returns one where it was (with the same card and report), **Delete for
+  good** deletes them all after a confirmation. Nothing else is ever deleted.
+- In both lists, tick copies (or the box at the top for all of them) and a bar offers
+  **Unflag N** or **Put back N** for the selection, with its total size.
 
 ### Likes and dislikes
 
