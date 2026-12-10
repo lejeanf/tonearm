@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use tonearm_proto::Command;
 use tonearm_proto::duplicates::{DupDone, DupGroup, DupList, DupOverview, fmt_bytes};
 use tonearm_proto::library::LibItem;
+use tonearm_proto::tidy::{WorkStatus, grouped};
 
 use super::seek::Wave;
 use crate::http;
@@ -78,13 +79,21 @@ pub fn Duplicates() -> impl IntoView {
             let r = http::get::<DupOverview>("/api/duplicates")
                 .await
                 .map_err(|e| e.text);
-            let again = matches!(&r, Ok(o) if o.checking || !o.ready);
+            let again = matches!(&r, Ok(o) if o.checking || !o.ready || o.job.running);
             if data.try_set(Some(r)).is_some() && again {
                 set_timeout(move || bump(rev), POLL);
             }
         });
     });
-    let writable = Signal::derive(move || data.with(|d| matches!(d, Some(Ok(o)) if o.writable)));
+    let writable = Signal::derive(move || {
+        data.with(|d| matches!(d, Some(Ok(o)) if o.writable && !o.job.running))
+    });
+    let job = Memo::new(move |_| {
+        data.with(|d| match d {
+            Some(Ok(o)) => o.job.clone(),
+            _ => WorkStatus::default(),
+        })
+    });
     let seg = move |i: usize, text: &'static str| {
         view! {
             <button type="button" aria-pressed=move || (tab.get() == i).to_string() on:click=move |_| tab.set(i)>
@@ -114,6 +123,7 @@ pub fn Duplicates() -> impl IntoView {
                 _ => None,
             })
         }}
+        <Job job=job rev=rev/>
         {move || match tab.get() {
             0 => view! { <Review data=data ask=ask sel=sel writable=writable/> }.into_any(),
             1 => view! { <Listed url="/api/duplicates/flagged" rev=rev ask=ask writable=writable/> }.into_any(),
@@ -212,6 +222,92 @@ fn Review(
             }
                 .into_any()
         }
+    }
+}
+
+/// The running set-aside or put-back and its Stop button, then what it came to and what it
+/// could not do. The markup of Tags & names' card (`tidy.rs`), which it must stay alike.
+#[component]
+fn Job(job: Memo<WorkStatus>, rev: RwSignal<u32>) -> impl IntoView {
+    let st = store();
+    let running = Memo::new(move |_| job.with(|s| s.running));
+    let asked = RwSignal::new(false);
+    Effect::new(move |was: Option<bool>| {
+        let now = running.get();
+        if was == Some(true) && !now {
+            asked.set(false);
+            bump(rev);
+        }
+        now
+    });
+    let stopping = move || asked.get() || job.with(|s| s.stopping);
+    let stop = move |_| {
+        asked.set(true);
+        spawn_local(async move {
+            if let Err(e) = http::post_empty("/api/duplicates/stop").await {
+                st.flash(&e.text);
+            }
+        });
+    };
+    view! {
+        <Show
+            when=move || running.get()
+            fallback=move || {
+                move || {
+                    let summary = job.with(|s| s.summary.clone());
+                    (!summary.is_empty()).then(|| view! { <p class="job-end" role="status">{summary}</p> })
+                }
+            }
+        >
+            <section class="run-card" aria-label="Progress">
+                <p class="job-head">
+                    {move || {
+                        job.with(|s| {
+                            if s.stoppable {
+                                format!("{} {} of {}\u{2026}", s.what, grouped(s.done), grouped(s.total))
+                            } else {
+                                format!("{}\u{2026}", s.what)
+                            }
+                        })
+                    }}
+                </p>
+                <Show when=move || job.with(|s| s.stoppable)>
+                    <button class="btn ghost" type="button" disabled=stopping on:click=stop>
+                        "Stop"
+                    </button>
+                </Show>
+                <progress
+                    aria-label="Progress"
+                    max=move || job.with(|s| s.total.max(1).to_string())
+                    value=move || job.with(|s| s.stoppable.then(|| s.done.to_string()))
+                ></progress>
+                <p class="job-sub">
+                    {move || {
+                        if stopping() {
+                            return "Stopping after this file\u{2026}".to_owned();
+                        }
+                        job.with(|s| {
+                            let failed = (s.errors > 0).then(|| format!("{} failed", grouped(s.errors)));
+                            [Some(s.current.clone()).filter(|c| !c.is_empty()), failed]
+                                .into_iter()
+                                .flatten()
+                                .collect::<Vec<_>>()
+                                .join(" \u{b7} ")
+                        })
+                    }}
+                </p>
+            </section>
+        </Show>
+        <Show when=move || !running.get() && job.with(|s| !s.failed.is_empty())>
+            <ul class="job-errs" aria-label="Problems" tabindex="0">
+                {move || {
+                    job.with(|s| s.failed.clone())
+                        .into_iter()
+                        .map(|f| view! { <li class="err-msg path">{f}</li> })
+                        .collect_view()
+                }}
+            </ul>
+        </Show>
     }
 }
 

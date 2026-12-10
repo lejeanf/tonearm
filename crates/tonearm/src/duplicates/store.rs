@@ -79,6 +79,20 @@ impl Store {
     /// Adds the entries (one already there keeps its own) and saves; how many were new.
     /// `Err` when the list would pass [`MAX_ENTRIES`].
     pub fn add(&self, list: List, entries: Vec<(String, Entry)>) -> Result<usize, String> {
+        self.add_and(list, entries, true)
+    }
+
+    /// [`Self::add`] in memory only: the caller owes a [`Self::flush`].
+    pub fn add_unsaved(&self, list: List, entries: Vec<(String, Entry)>) -> Result<usize, String> {
+        self.add_and(list, entries, false)
+    }
+
+    fn add_and(
+        &self,
+        list: List,
+        entries: Vec<(String, Entry)>,
+        save: bool,
+    ) -> Result<usize, String> {
         let mut d = self.lock();
         let map = match list {
             List::Flagged => &mut d.flagged,
@@ -91,14 +105,38 @@ impl Store {
         for (p, e) in entries {
             map.entry(p).or_insert(e);
         }
-        if new > 0 {
+        if save && new > 0 {
             self.save(&d);
         }
         Ok(new)
     }
 
+    /// How many more entries the list takes.
+    pub fn room(&self, list: List) -> usize {
+        let d = self.lock();
+        let len = match list {
+            List::Flagged => d.flagged.len(),
+            List::Aside => d.aside.len(),
+        };
+        MAX_ENTRIES.saturating_sub(len)
+    }
+
     /// Takes the paths off the list and saves; how many were on it.
     pub fn remove(&self, list: List, paths: &[String]) -> usize {
+        self.remove_and(list, paths, true)
+    }
+
+    /// [`Self::remove`] in memory only: the caller owes a [`Self::flush`].
+    pub fn remove_unsaved(&self, list: List, paths: &[String]) -> usize {
+        self.remove_and(list, paths, false)
+    }
+
+    /// Writes the lists as they are now.
+    pub fn flush(&self) {
+        self.save(&self.lock());
+    }
+
+    fn remove_and(&self, list: List, paths: &[String], save: bool) -> usize {
         let mut d = self.lock();
         let map = match list {
             List::Flagged => &mut d.flagged,
@@ -108,7 +146,7 @@ impl Store {
             .iter()
             .filter(|p| map.remove(p.as_str()).is_some())
             .count();
-        if n > 0 {
+        if save && n > 0 {
             self.save(&d);
         }
         n
@@ -184,6 +222,42 @@ mod tests {
         assert_eq!(third.all(List::Flagged).len(), 1);
         std::fs::write(dir.join(FILE_NAME), "{broken").unwrap();
         assert!(Store::open(Some(&dir)).all(List::Flagged).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn unsaved_changes_show_at_once_and_reach_the_file_with_a_flush() {
+        let dir = std::env::temp_dir().join(format!("tonearm-dupflush-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = Store::open(Some(&dir));
+        s.add(List::Aside, vec![("a/1.mp3".into(), entry("one"))])
+            .unwrap();
+        assert_eq!(
+            s.add_unsaved(List::Aside, vec![("a/2.mp3".into(), entry("two"))]),
+            Ok(1)
+        );
+        assert_eq!(s.remove_unsaved(List::Aside, &["a/1.mp3".into()]), 1);
+        assert_eq!(
+            s.all(List::Aside).into_keys().collect::<Vec<_>>(),
+            ["a/2.mp3"]
+        );
+        assert_eq!(
+            Store::open(Some(&dir))
+                .all(List::Aside)
+                .into_keys()
+                .collect::<Vec<_>>(),
+            ["a/1.mp3"],
+            "the file still has what was saved"
+        );
+        s.flush();
+        assert_eq!(
+            Store::open(Some(&dir))
+                .all(List::Aside)
+                .into_keys()
+                .collect::<Vec<_>>(),
+            ["a/2.mp3"]
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
