@@ -41,14 +41,18 @@ fn quality(c: &DupCopy) -> String {
     }
 }
 
-/// The day a copy was flagged or set aside, as the browser writes dates.
+/// When a copy was flagged or set aside: "Today 14:03", "3 Dec 09:12".
 fn day(ms: u64) -> String {
     if ms == 0 {
         return String::new();
     }
-    js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(ms as f64))
-        .to_locale_date_string("default", &wasm_bindgen::JsValue::UNDEFINED)
-        .into()
+    let now = crate::auto::now_ms();
+    crate::auto::when_text(
+        ms,
+        now,
+        crate::auto::browser_offset(ms),
+        crate::auto::browser_offset(now),
+    )
 }
 
 /// The paths ticked in Flagged or Set aside.
@@ -68,10 +72,6 @@ impl Picked {
             None => self.0.push(path.to_owned()),
         }
     }
-}
-
-fn pressed(on: bool) -> &'static str {
-    if on { "true" } else { "false" }
 }
 
 #[derive(Clone)]
@@ -360,7 +360,7 @@ fn GroupRow(
                     class="c-tog"
                     type="button"
                     aria-label=label
-                    aria-expanded=move || pressed(is_open.get())
+                    aria-expanded=move || is_open.get().to_string()
                     on:click=toggle
                 >
                     <Ic n="chevron-right"/>

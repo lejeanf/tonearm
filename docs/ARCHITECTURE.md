@@ -601,7 +601,9 @@ other lists should too rather than adding another table style. Tags & names adds
 Duplicates adds `.ctbl.dup` (To review: two `.c-meta.two` cells of two lines, **Kept** and
 **Goes**, under a `.ctbl-head.dup`; unfolded, `.c-more.copies` lists every copy with a `.c-tag`
 of keep, goes, compare or flagged) and `.ctbl.lst` (Flagged and Set aside: tick box, song and
-path, size and day, one button). At 520 px or less the two cells are hidden and `.c-found`
+path, size and when, one button; the date is `auto::when_text`, as in Automations: a
+browser date call of its own had moved 25 KB of shared code into every tab's first load).
+At 520 px or less the two cells are hidden and `.c-found`
 says the same under the title; paths wrap.
 
 ## Tags and names

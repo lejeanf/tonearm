@@ -653,8 +653,7 @@ a.row.now .rt::before,.tile.now .tt::before{content:"\25B6\FE0E\00A0";font-size:
 .ctbl .copies .goes .c-tag{color:var(--warn)}
 .ctbl .copies .path{flex:1;margin:0;font-size:inherit}
 .ctbl .copies .muted{flex:none}
-@media (max-width:520px){.ctbl-head.dup .c-meta,.ctr .c-meta.two{display:none}.ctbl.dup .c-main>*,.ctbl.lst .c-main>*{white-space:normal;overflow-wrap:anywhere}.ctbl .copies li{flex-wrap:wrap;gap:0 10px}.ctbl .copies .path{flex-basis:100%;order:1}}
-@media (max-width:520px){.ctr .c-meta{display:none}.ctr .c-main .c-found{display:block}.ctbl.cov .ctr{flex-wrap:wrap;row-gap:4px;padding:8px 0}.ctbl.cov .c-act{margin-left:auto}.ctbl.cov .c-main{order:1;flex-basis:100%;padding-left:34px}.ctbl.cov .c-main>*{white-space:normal;overflow-wrap:anywhere}.ctbl .c-more,.ctbl .c-err{padding-left:0;margin-left:0}}
+@media (max-width:520px){.ctr .c-meta{display:none}.ctr .c-main .c-found{display:block}.ctbl.cov .ctr{flex-wrap:wrap;row-gap:4px;padding:8px 0}.ctbl.cov .c-act{margin-left:auto}.ctbl.cov .c-main{order:1;flex-basis:100%;padding-left:34px}.ctbl.cov .c-main>*{white-space:normal;overflow-wrap:anywhere}.ctbl .c-more,.ctbl .c-err{padding-left:0;margin-left:0}.ctbl-head.dup .c-meta,.ctr .c-meta.two{display:none}.ctbl.dup .c-main>*,.ctbl.lst .c-main>*{white-space:normal;overflow-wrap:anywhere}.ctbl .copies li{flex-wrap:wrap;gap:0 10px}.ctbl .copies .path{flex-basis:100%;order:1}}
 .sumbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:8px 0}
 .sumbar .chip{min-height:32px;padding:0 12px}
 .seg.four>*{font-size:.875rem;white-space:nowrap}
