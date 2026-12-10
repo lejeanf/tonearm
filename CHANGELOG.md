@@ -22,6 +22,12 @@ means nothing has been released yet.
   on the server, with a card that shows how far it is, the file it is on and **Stop**, then
   what happened and each file that could not be moved, with the reason. A stop midway leaves
   every moved file listed under **Set aside**. **Put back** works the same way.
+- **Settings > Automations: "Play a playlist" lists your playlists.** It offered four sample
+  names ("Morning", "Dinner"…) instead of the playlists on the server.
+- **Error messages no longer end in "(preview)".** A failed update check or command said, for
+  example, "cannot connect (preview)", as if nothing had really happened.
+- **A message stays up for its full time.** The timer of an earlier message could hide a newer
+  one early, or take away its **Undo**.
 
 ## [0.1.9] - 2026-12-10
 

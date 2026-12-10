@@ -25,7 +25,7 @@ pub(super) fn bound_switch(conn: Conn, key: &'static str) -> RwSignal<bool> {
                 },
                 move |r| {
                     if let Err(e) = r {
-                        store().say(&e);
+                        store().tell(&e);
                         on.try_set(untrack(server));
                     }
                 },
@@ -61,7 +61,7 @@ pub(super) fn bound_choice(
                 },
                 move |r| {
                     if let Err(e) = r {
-                        store().say(&e);
+                        store().tell(&e);
                         i.try_set(untrack(server));
                     }
                 },
@@ -132,7 +132,7 @@ pub fn Updates() -> impl IntoView {
             Ok(()) => {
                 sheet.try_set(true);
             }
-            Err(e) => store().say(&e),
+            Err(e) => store().tell(&e),
         });
     };
     view! {
@@ -239,7 +239,7 @@ fn installed_card(conn: Conn) -> impl IntoView {
     let check_now = move |_| {
         conn.send(Command::UpdateCheck, |r| {
             if let Err(e) = r {
-                store().say(&e);
+                store().tell(&e);
             }
         })
     };
