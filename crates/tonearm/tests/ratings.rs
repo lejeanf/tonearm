@@ -98,6 +98,8 @@ impl Rig {
             musicbrainz_url: String::new(),
             musicbrainz_mirror: false,
             activity: None,
+            duplicates: None,
+            arrival_wait: None,
             import: None,
         });
         if let Some(key) = key {

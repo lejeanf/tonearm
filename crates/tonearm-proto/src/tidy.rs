@@ -20,6 +20,8 @@ pub enum Issue {
     Spelling,
     /// "01 - Artist - Title" as a title.
     TitlePattern,
+    /// UTF-16 text read in the wrong byte order.
+    Garbled,
 }
 
 impl Issue {
@@ -39,6 +41,7 @@ impl Issue {
             Self::Placeholder => "Placeholder name",
             Self::Spelling => "Artist spelled several ways",
             Self::TitlePattern => "Number and artist in titles",
+            Self::Garbled => "Garbled tag text",
         }
     }
 }

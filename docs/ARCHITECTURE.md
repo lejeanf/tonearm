@@ -625,6 +625,18 @@ face (`/api/tidy…`). Nothing is written without a confirmed request, and no fi
   When every track of an album has one, the artist is one its tags or folders know and the
   numbers neither repeat nor contradict the tags, taking them apart is certain without a lookup
   (`suggest::from_titles`) and comes before any MusicBrainz match.
+- **Garbled tag text** (`parse::unscrambled`) is UTF-16 read in the wrong byte order, which MPD
+  hands over as characters whose low byte is zero (`匀琀攀瘀攀渀猀` for `Stevens`). Swapping
+  the bytes of each character gives the text back when the result is plain letters, at least
+  three characters and not one letter repeated. Text is taken for garbled only when more than
+  half of its characters have a zero low byte, so ordinary Chinese rarely trips it; the few that
+  do (`一一一`) are only listed: they are never rewritten and never keep an album from being
+  renamed. Only text that reads back blocks the rename of its album ("garbled tag text"). Names
+  with Ø to Þ or ß do not swap into characters, so they are listed and never rewritten either. The issue is raised for the title, artist, album
+  artist, album and genre. `suggest::from_garbled` is certain only when every garbled value of
+  the album reads back, and comes after the title pattern and before any MusicBrainz match;
+  otherwise what reads back is a candidate on the album's page. Albums whose garbled text reads
+  back are not renamed until it is fixed.
 - **The album page's editor** (`views/tag_editor.rs`, in the `tidy` chunk) reads the files' tags
   with `POST /api/tidy/tags` and writes with `POST /api/tidy/edit`. Each change names the value
   it replaces and is refused when MPD's database (the scan the page was built from, not the
@@ -1042,6 +1054,49 @@ version can extend.
   folder. A path outside the chosen root folder skips the folder match (the rescan still
   happens).
 
+### Find the rest of an album
+
+`lidarr/complete.rs`, `GET /api/lidarr/complete/{album}` (a library album id), and the page
+`views/complete.rs` (route `#/music/requests/complete/{album}`, Requests chunk). The album page
+only links to it: it shows **Find the rest** when Lidarr is configured and the loaded track list
+has a gap in a disc's track numbers, or one track numbered above 1 or titled other than the
+album (`views/music.rs`, `partial`). Nothing runs
+until the page is opened, and then one lookup, at most two MusicBrainz calls (`Budget`):
+
+1. The album has a valid `MUSICBRAINZ_ALBUMID`: `release/{id}?inc=recordings+release-groups`
+   gives the release group and the track list; `GET /album/lookup?term=lidarr:{group}` must
+   know the group. Matched by the release id.
+2. Otherwise one Lidarr `/search` for "artist album". Exactly one release group whose artist
+   and title equal the library's (`mb::compact`: letters and digits, case and accents folded)
+   is required, then `release?release-group={id}&inc=recordings` (25 releases at most) and
+   `pick_release`: the editions holding every library track title; official first, then the
+   track count most of them share, then the shortest. Any other outcome is `Unsure`, with the
+   reason and the search text for Requests.
+
+A release track is had when its recording id equals a file's `MUSICBRAINZ_TRACKID` or its
+title equals a file's title. All had: `Whole`; otherwise `Found`, with the `AlbumHit` that the
+page requests through the usual `POST /api/lidarr/request`, with `completes: <album id>`.
+
+The request then remembers the album's files (`Entry.completes`, at most 200 paths). After the
+import and the rescan the follower keeps polling fast until the new album's folder
+(`library_dir`) is in the index (10 minutes at most), then `earlier_copies` (on `spawn_blocking`: it reads file sizes) picks the files
+outside that folder whose title is a track of the new album and compares each with the arrived
+copy through `duplicates::rank::choose` (lossless, sample rate, bit depth, bit rate from the
+file size; the arrived copy wins a tie). `Duplicates::set_aside_replaced` moves each losing
+copy, old or new, into `.tonearm-removed` and lists it under Set
+aside (put back as any other; unlike `set_aside` the audio need not be the same). Like the
+manual set aside, it relies on `check_request`'s text-only path check until the shared trash
+adds the real-folder check. Tests: `tests/lidarr.rs` runs the whole path against the mock
+Lidarr (old copy set aside, new lossy copy set aside and the album unmonitored, no folder from Lidarr, album never shows, music folder
+read-only); The ten-minute wait is shortened there through `WebConfig::lidarr_arrival_wait`. Files Lidarr
+took into the album's own folder are left alone. If an earlier Tonearm request's album lived in
+that folder, Lidarr stops monitoring it (`PUT /album/monitor`), so it is not downloaded again.
+When an earlier copy is kept and the new one set aside, Lidarr stops monitoring the requested
+album too (`Inner::monitor`, shared with `Lidarr::set_monitored`), so it does not fetch the
+missing track again.
+What was done becomes the request's note once imported. The Lidarr follower holds the
+`Duplicates` handle, so `web/server.rs` starts Duplicates first.
+
 ### Stuck requests
 
 `lidarr/unstick.rs`. The types are `tonearm_proto::unstick`, read over HTTP by the Requests
@@ -1425,6 +1480,47 @@ the TLS configuration and `User-Agent` of `net::Fetcher`, which accepts only a `
 4. The whole artist/album catalogue lives in the browser.
 5. Small payloads: precompressed assets, system fonts, no web fonts.
 6. Optimistic UI: taps respond within a frame; the next server event corrects them.
+
+### The Artists list
+
+The A-Z list (`views/music.rs`, `Artists`) has one row per artist, a thousand or more, so the
+rows are written as an HTML string (`artist_rows`, names escaped) with nothing reactive in them.
+The first frame has 20 rows (`FIRST_PAINT`, a tall screen's worth); from 80 ms after it, one
+40-row chunk (`CHUNK_ROWS`) is appended per animation frame with plain DOM calls. A row's avatar colour
+is one of 24 `h0`-`h23` classes in `app.css`: the CSP blocks `style` attributes in parsed HTML. The
+same artist row is drawn twice, as this HTML string (`artist_rows`) and as a view for the
+search hits (`artist_row`), so a change to one must be made to the other: a view per row is what
+made the long list slow and the tab's first load too large. Leptos views
+for the rows, or a reactive slot per chunk, made the first frame slower and cost the Music tab
+about 10 KB more on its first load.
+Each 40-row chunk is a `ul` with `content-visibility:auto`; its height before it is first drawn
+is `--chunk`, 40 times the first row's height, so a jump does not land on a guessed height.
+- **Now playing**: one effect adds the `now` class to the playing artist's row by its id,
+  instead of every row watching the player.
+- **Rail**: a pointer move lights its letter directly (the `at` class), with no reactive update
+  in between, and scrolls once per frame, however many moves arrive. The jump builds rows only
+  as far as that letter, puts its first artist just under the sticky header, and corrects for a
+  few frames while the chunks it passed are drawn. The rail's position and height are set from
+  where it sits and the player bar's top (`fit_rail`, on mount and on resize); below 13 px a
+  letter, every other letter is a dot. The letters of the rows on screen (`on`) are found after
+  the scroll settles, one read per frame.
+- **Events**: one native listener on the list handles pointer, wheel (passive, so scrolling never
+  waits for it), drag start and picture loads; each `on:` handler would add its own code.
+- **Mouse drag**: a press on the list that moves 6 px scrolls it instead of clicking, and on
+  release it glides, slowing down, until another press or a wheel turn. Rows are not drag
+  sources (`draggable="false"`), or the browser would start dragging the link. Touch scrolling
+  is the browser's own.
+- **Preloading** (`preload.rs`): pictures likely to be needed next are decoded in idle time,
+  three at a time, at most 48 waiting, the newest guess first: the rows a fling is heading for,
+  the first rows of the next letters in the drag's direction, and the album covers of an artist
+  under the mouse or a finger. Nothing is preloaded with Save-Data on.
+- **Server**: thumbnails read from disk are kept in memory (`art::Store`, 16 MiB, newest kept),
+  and their responses carry `Server-Timing: thumb;desc=memory|disk`.
+
+Budgets: the rail's letter latency is compared with main's build in CI
+([Budget harness](#budget-harness)); the longest frame of a wheel fling, which moves in whole
+frames, is held to its target and hard cap only. Landing, rail fit and the mouse drag are
+checked in the same file.
 
 The budgets are enforced in CI (`make budgets`): headless Chromium with a 4x CPU slowdown
 and a 20 Mbit/s, 20 ms network, on a generated library of 3,000 albums and 40,000 tracks.
