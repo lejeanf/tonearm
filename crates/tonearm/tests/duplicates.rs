@@ -13,6 +13,7 @@ use tonearm::library::{self, LibraryConfig};
 use tonearm::mpd::fake::{FakeMpd, FakeSong, Server};
 use tonearm::mpd::{Client, Endpoint};
 use tonearm_proto::duplicates::DupOverview;
+use tonearm_proto::tidy::WorkStatus;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -121,6 +122,11 @@ async fn until(what: &str, ok: impl Fn() -> bool) -> TestResult {
     Ok(())
 }
 
+async fn finished(d: &Duplicates) -> Result<WorkStatus, Box<dyn std::error::Error>> {
+    until("the job ends", || !d.job().running).await?;
+    Ok(d.job())
+}
+
 fn group<'a>(o: &'a DupOverview, title: &str) -> &'a tonearm_proto::duplicates::DupGroup {
     o.groups
         .iter()
@@ -175,15 +181,27 @@ async fn exact_copies_are_set_aside_and_put_back_and_other_copies_are_compared()
 
     assert!(d.set_aside(vec![MAIN.into()]).await.is_err());
     assert!(d.set_aside(vec![REMASTER.into()]).await.is_err());
-    let done = d.set_aside(Vec::new()).await?;
-    assert_eq!((done.done, done.failed.len()), (1, 0), "{done:?}");
+    let started = d.set_aside(Vec::new()).await?;
+    assert!(
+        started.running,
+        "the answer is a job that started: {started:?}"
+    );
+    assert_eq!((started.total, started.what.as_str()), (1, "Setting aside"));
+    let done = finished(&d).await?;
+    assert_eq!((done.moved, done.failed.len()), (1, 0), "{done:?}");
+    assert_eq!(done.summary, "Set aside 1 file");
+    assert_eq!(
+        d.overview().await.job,
+        done,
+        "the page reads it in the overview"
+    );
     assert!(!exists(&root, DOWNLOAD));
     assert!(exists(&root, &format!("{ASIDE_DIR}/{DOWNLOAD}")));
     assert!(exists(&root, MAIN));
     assert_eq!(d.list(List::Aside).items[0].path, DOWNLOAD);
 
-    let back = d.put_back(vec![DOWNLOAD.into()]).await?;
-    assert_eq!(back.done, 1);
+    d.put_back(vec![DOWNLOAD.into()]).await?;
+    assert_eq!(finished(&d).await?.summary, "Put back 1 file");
     assert!(exists(&root, DOWNLOAD));
     assert!(
         !root.join(ASIDE_DIR).join("Downloads").exists(),
@@ -192,6 +210,7 @@ async fn exact_copies_are_set_aside_and_put_back_and_other_copies_are_compared()
     assert!(d.list(List::Aside).items.is_empty());
 
     d.set_aside(Vec::new()).await?;
+    finished(&d).await?;
     let emptied = d.empty().await?;
     assert_eq!(emptied.done, 1);
     assert!(!exists(&root, DOWNLOAD) && !root.join(ASIDE_DIR).exists());
@@ -238,7 +257,8 @@ async fn the_earlier_copy_of_a_completed_album_is_set_aside_and_can_be_put_back(
     assert_eq!(aside.items.len(), 1);
     assert_eq!(aside.items[0].path, REMASTER);
     assert_eq!(aside.items[0].title, "Heroes (Remastered 2011)");
-    assert_eq!(d.put_back(vec![REMASTER.into()]).await?.done, 1);
+    d.put_back(vec![REMASTER.into()]).await?;
+    assert_eq!(finished(&d).await?.moved, 1);
     assert!(exists(&root, REMASTER));
     Ok(())
 }
@@ -291,6 +311,7 @@ async fn the_count_for_the_music_page_is_the_number_of_songs_listed() -> TestRes
     assert_eq!((d.to_review(), listed(&d).await), (1, 1));
 
     d.set_aside(Vec::new()).await?;
+    finished(&d).await?;
     assert_eq!(
         d.to_review(),
         listed(&d).await,
