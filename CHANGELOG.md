@@ -46,6 +46,8 @@ means nothing has been released yet.
   of a screen or more away, the rail always fits above the player bar, opening an artist is
   faster, and pictures for where you are heading are fetched ahead. With a mouse you can drag
   the list and it glides when you let go.
+- **Tags & names** finds tags whose text came out as unrelated symbols (UTF-16 stored in the wrong
+  byte order) and, when the letters can be read back, offers to write them again.
 - **Tags & names** counts say "1 file" and "1 track", not "1 files" or "1 tracks".
 - **Back from an album opened through Now Playing** leads to the album's artist, then to the
   artists, instead of reopening the player.

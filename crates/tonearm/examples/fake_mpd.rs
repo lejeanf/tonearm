@@ -8,8 +8,9 @@
 //! `--library demo` (default) is three small albums; `--library duplicates` adds two copies to
 //! them (for the duplicate finder); `--library untagged` adds an album of untagged files;
 //! `--library managed` is for renaming with Lidarr; `--library titles` is an album whose titles
-//! repeat the number and artist, for the tag editor; `--library scale` is the generated library
-//! of the scale budgets (3,000 albums, 40,000 tracks); `--library 300x4000` any other size.
+//! repeat the number and artist, for the tag editor; `--library garbled` has tags that are UTF-16
+//! read in the wrong byte order; `--library scale` is the generated library of the scale budgets
+//! (3,000 albums, 40,000 tracks); `--library 300x4000` any other size.
 //! `--no-mixer` leaves it without a volume. `--password PW` makes it ask for a password.
 //! `--playlist "NAME=URI|URI"` (repeatable) starts it with that stored playlist. It stops on
 //! SIGINT/SIGTERM.
@@ -18,8 +19,8 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use tonearm::mpd::fake::{
-    FakeMpd, demo_library, duplicate_library, generated_library, managed_library, titles_library,
-    untagged_library,
+    FakeMpd, demo_library, duplicate_library, garbled_library, generated_library, managed_library,
+    titles_library, untagged_library,
 };
 
 #[tokio::main]
@@ -57,6 +58,7 @@ async fn main() -> Result<()> {
         "untagged" => untagged_library(),
         "managed" => managed_library(),
         "titles" => titles_library(),
+        "garbled" => garbled_library(),
         "scale" => generated_library(3000, 40_000),
         size => {
             let (a, t) = size
