@@ -1557,7 +1557,7 @@ numbered `chunk-N` files.
 | When it is fetched | Chunks |
 |---|---|
 | Before the app replaces the skeleton | the one the opening page needs |
-| Right after the first frame | `player` (full-screen player and queue) and the other tabs: `radios`, `music` (artists, albums, playlists, search), `settings` (the front page) |
+| Right after the first frame | `player` (full-screen player and queue), `pages` (an artist's page and an album's page, the likeliest tap from Music) and the other tabs: `radios`, `music` (the A-Z list, playlists, search), `settings` (the front page) |
 | Then, when the browser is idle (not when it asks to save data) | the tools: `covers` (Covers, artist pictures, the cover finder), `requests`, `duplicates` (with Liked & disliked, the trash and the removal sheet), `tidy` (Tags & names) |
 | On first use | `sections` (the Settings sub-pages), `room-card` or `volume` (the top of Settings), `automations` (devices and the automations editor) |
 
