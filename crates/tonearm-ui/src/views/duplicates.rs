@@ -71,6 +71,7 @@ pub fn Duplicates() -> impl IntoView {
     let data = RwSignal::new(None::<Result<DupOverview, String>>);
     let ask = RwSignal::new(None::<Ask>);
     let sel = RwSignal::new(None::<DupGroup>);
+    expect_context::<Conn>().on_fixes_changed(move || bump(rev));
     Effect::new(move |_| {
         rev.get();
         spawn_local(async move {

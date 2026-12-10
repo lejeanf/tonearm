@@ -67,6 +67,8 @@ pub enum ServerMsg {
     AutomationReply(AutomationReply),
     /// Sent after `Welcome` and on every change.
     Lidarr(LidarrState),
+    /// Sent after `Welcome` and on every change.
+    Fixes(library::FixCounts),
     /// Every rating that matches the library now, one line each: `+` (liked) or `-`, then a
     /// track's path, or a tab and an album id. One string, so that it adds little to the
     /// interface's first load. Sent after `Welcome` when there are any, and on every change.

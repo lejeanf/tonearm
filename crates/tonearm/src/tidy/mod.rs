@@ -70,6 +70,8 @@ pub struct Tidy {
     /// Asks the running change to halt after the album it is on.
     stop: AtomicBool,
     listed: journal::Listed,
+    /// Rung when the albums to fix or the files to rename may have changed.
+    bell: crate::fixes::Bell,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,7 +139,28 @@ impl Tidy {
             stop: AtomicBool::new(false),
             listed: journal::Listed::default(),
             status: Mutex::new(WorkStatus::default()),
+            bell: crate::fixes::Bell::default(),
         })
+    }
+
+    pub fn changes(&self) -> tokio::sync::watch::Receiver<u32> {
+        self.bell.subscribe()
+    }
+
+    /// The albums under "Ready to fix" and "Needs you", and the files Rename all would
+    /// rename: the numbers the two tabs show.
+    pub async fn to_fix(&self) -> Result<(u32, u32), TidyError> {
+        let s = self.scan().await?;
+        let albums = s
+            .groups
+            .iter()
+            .filter(|g| !g.issues.is_empty())
+            .filter(|g| self.album_view(g).to_fix())
+            .count();
+        let files = tokio::task::spawn_blocking(move || naming::plan(&s.groups).renames.len())
+            .await
+            .map_err(|e| TidyError::Unavailable(e.to_string()))?;
+        Ok((count(albums), count(files)))
     }
 
     /// The scan of MPD's database as it is now (kept until the database changes).
@@ -176,6 +199,7 @@ impl Tidy {
     /// Read MPD again next time (a change was made).
     async fn forget_scan(&self) {
         *self.scan.lock().await = None;
+        self.bell.ring();
     }
 
     fn lookup_of(&self, g: &Group) -> Option<Found> {
@@ -376,6 +400,7 @@ impl Tidy {
         tokio::spawn(async move {
             this.look_up(&s.groups[i]).await;
             this.save();
+            this.bell.ring();
         });
         Ok(())
     }
@@ -422,9 +447,12 @@ impl Tidy {
                 }
             }
             this.save();
-            let mut job = lock(&this.job);
-            job.running = false;
-            job.current.clear();
+            {
+                let mut job = lock(&this.job);
+                job.running = false;
+                job.current.clear();
+            }
+            this.bell.ring();
         });
         Ok(())
     }
