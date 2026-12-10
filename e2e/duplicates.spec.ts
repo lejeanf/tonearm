@@ -70,6 +70,39 @@ test("two copies are compared and the one not kept is flagged, then unflagged", 
   await expect(page.getByText("No copy is flagged.")).toBeVisible();
 });
 
+test("a running set-aside shows how far it is, with Stop, and locks the other buttons", async ({ page }) => {
+  let stopped = false;
+  await page.route("**/api/duplicates/stop", (route) => {
+    stopped = true;
+    return route.fulfill({ status: 204 });
+  });
+  await page.route("**/api/duplicates", async (route) => {
+    const overview = await (await route.fetch()).json();
+    overview.job = {
+      running: true,
+      what: "Setting aside",
+      done: 34,
+      total: 1200,
+      current: DOWNLOAD,
+      moved: 33,
+      errors: 1,
+      stoppable: true,
+      stopping: stopped,
+    };
+    await route.fulfill({ json: overview });
+  });
+  await open(page);
+  const card = page.getByRole("region", { name: "Progress" });
+  await expect(card).toContainText("Setting aside 34 of 1,200…");
+  await expect(card).toContainText(`${DOWNLOAD} · 1 failed`);
+  await expect(page.getByRole("button", { name: /^Set aside 1 exact copy/ })).toBeDisabled();
+  await axe(page);
+  await card.getByRole("button", { name: "Stop" }).click();
+  await expect(card).toContainText("Stopping after this file…");
+  await expect(card.getByRole("button", { name: "Stop" })).toBeDisabled();
+  expect(stopped).toBe(true);
+});
+
 test("an exact copy is set aside after a confirmation, put back, and deleted for good", async ({ page }) => {
   await open(page);
   await page.getByRole("button", { name: /^Set aside 1 exact copy/ }).click();
@@ -83,11 +116,13 @@ test("an exact copy is set aside after a confirmation, put back, and deleted for
   await expect.poll(() => target.musicFile(DOWNLOAD)).toBe(false);
   expect(target.musicFile(ASIDE)).toBe(true);
   expect(target.musicFile(MAIN)).toBe(true);
+  await expect(page.getByRole("status").filter({ hasText: "Set aside 1 file" })).toBeVisible();
 
   await page.getByRole("button", { name: "Set aside", exact: true }).click();
   await page.locator("li", { hasText: DOWNLOAD }).getByRole("button", { name: "Put back" }).click();
   await expect.poll(() => target.musicFile(DOWNLOAD)).toBe(true);
   await expect(page.getByText("Nothing is set aside.")).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "Put back 1 file" })).toBeVisible();
 
   await page.getByRole("button", { name: "To review" }).click();
   await page.getByRole("button", { name: /^Set aside 1 exact copy/ }).click();

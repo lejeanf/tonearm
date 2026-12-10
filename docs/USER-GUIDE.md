@@ -467,11 +467,16 @@ whose music is read-only the page says so and only previews.
   duplicates** takes the song off the list.
 - **Set aside N exact copies** moves the extra exact copies, after you confirm, to a hidden
   `.tonearm-removed` folder in your music folder; they leave the library. The copy that is kept
-  is never moved.
+  is never moved. It runs on the server, so you can leave the page: a card shows how far it is
+  ("Setting aside 412 of 1,200…"), the file it is on and **Stop**, which halts after that
+  file; what is already moved stays in **Set aside**. At the end the page says what happened
+  ("Set aside 1,198 files, 2 failed") and lists each file that could not be moved with the
+  reason, until the next run. The other buttons wait while it runs.
 - **Flagged** lists the copies you flagged. They are hidden from the library but stay on disk;
   **Unflag** brings one back.
-- **Set aside** lists the moved copies: **Put back** returns one where it was, **Delete for
-  good** deletes them all after a confirmation. Nothing else is ever deleted.
+- **Set aside** lists the moved copies: **Put back** returns one where it was (with the same
+  card and report), **Delete for good** deletes them all after a confirmation. Nothing else
+  is ever deleted.
 
 ### Likes and dislikes
 

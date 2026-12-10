@@ -76,6 +76,9 @@ pub struct DupOverview {
     /// Exact copies that can be set aside, and their size.
     pub spares: u32,
     pub spare_bytes: u64,
+    /// The set-aside or put-back that runs, or what the last one came to.
+    #[serde(default)]
+    pub job: crate::tidy::WorkStatus,
 }
 
 /// `POST /api/duplicates/flag`, `/unflag`, `/set-aside`, `/put-back`.
