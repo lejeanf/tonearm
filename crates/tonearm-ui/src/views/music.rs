@@ -526,6 +526,7 @@ struct Grab {
 struct Pane {
     last: (f64, f64),
     at: Option<usize>,
+    range: Option<(usize, usize)>,
     target: Option<usize>,
     warmed: Option<u32>,
     marked: Option<u32>,
@@ -593,8 +594,7 @@ fn glide(shell: HtmlElement, speed: f64, t: f64, st: StoredValue<Pane>, mine: u3
 fn Artists() -> impl IntoView {
     let conn = expect_context::<Conn>();
     let lib = lib();
-    let bubble = RwSignal::new(None::<char>);
-    let range = RwSignal::new(None::<(usize, usize)>);
+    let bubble = NodeRef::<leptos::html::Div>::new();
     let rail = NodeRef::<leptos::html::Div>::new();
     let list = NodeRef::<leptos::html::Div>::new();
     let queued = StoredValue::new(false);
@@ -671,9 +671,16 @@ fn Artists() -> impl IntoView {
         };
         let (a, b) = (a.min(b), a.max(b));
         if let (Some(la), Some(lb)) = (c.letter_at(a), c.letter_at(b))
-            && range.get_untracked() != Some((la, lb))
+            && st.get_value().range != Some((la, lb))
         {
-            range.set(Some((la, lb)));
+            st.update_value(|s| s.range = Some((la, lb)));
+            let letters = el.children();
+            for i in 0..letters.length() {
+                if let Some(l) = letters.item(i) {
+                    let on = (la..=lb).contains(&(i as usize));
+                    let _ = l.class_list().toggle_with_force("on", on);
+                }
+            }
         }
         if let Some(shell) = shell() {
             let y = f64::from(shell.scroll_top());
@@ -828,8 +835,11 @@ fn Artists() -> impl IntoView {
         let idx = (f * RAIL.len() as f64) as usize;
         let before = st.get_value().at;
         light(Some(idx));
-        if bubble.get_untracked() != Some(RAIL[idx]) {
-            bubble.set(Some(RAIL[idx]));
+        if let Some(b) = bubble.get_untracked() {
+            let _ = b.class_list().remove_1("hide");
+            if before != Some(idx) {
+                b.set_text_content(Some(&RAIL[idx].to_string()));
+            }
         }
         if before == Some(idx) {
             return;
@@ -857,7 +867,9 @@ fn Artists() -> impl IntoView {
     };
     let release = move || {
         light(None);
-        bubble.set(None);
+        if let Some(b) = bubble.get_untracked() {
+            let _ = b.class_list().add_1("hide");
+        }
     };
     let stop_glide = move || st.update_value(|s| s.run = s.run.wrapping_add(1));
     let press = move |e: &PointerEvent| {
@@ -1056,7 +1068,11 @@ fn Artists() -> impl IntoView {
             let Some(c) = lib.catalog.get().filter(|c| !c.idx.artists.is_empty()) else {
                 return waiting(conn).into_any();
             };
-            let present = c.letters();
+            let letters: String = RAIL
+                .iter()
+                .zip(c.letters())
+                .map(|(l, p)| if p { format!("<span>{l}</span>") } else { format!(r#"<span class="dim">{l}</span>"#) })
+                .collect();
             let painted = FIRST_PAINT.min(c.idx.artists.len());
             let first = artist_rows(&c, &c.idx.artists[..painted]);
             st.update_value(|s| s.built = painted);
@@ -1072,6 +1088,7 @@ fn Artists() -> impl IntoView {
                         class="rail"
                         node_ref=rail
                         aria-hidden="true"
+                        inner_html=letters
                         on:pointerdown=move |e| {
                             if let Some(el) = e.current_target().and_then(|t| t.dyn_into::<HtmlElement>().ok()) {
                                 let _ = el.set_pointer_capture(e.pointer_id());
@@ -1086,19 +1103,8 @@ fn Artists() -> impl IntoView {
                         on:pointerup=move |_| release()
                         on:pointercancel=move |_| release()
                     >
-                        {RAIL
-                            .iter()
-                            .zip(present)
-                            .enumerate()
-                            .map(|(i, (l, p))| {
-                                let on = move || range.get().is_some_and(|(lo, hi)| (lo..=hi).contains(&i));
-                                view! { <span class:dim=!p class:on=on>{l.to_string()}</span> }
-                            })
-                            .collect_view()}
                     </div>
-                    <div class="bubble" class:hide=move || bubble.get().is_none() aria-hidden="true">
-                        {move || bubble.get().map(String::from).unwrap_or_default()}
-                    </div>
+                    <div class="bubble hide" node_ref=bubble aria-hidden="true"></div>
                 </div>
             }
             .into_any()
