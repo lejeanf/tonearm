@@ -8,6 +8,14 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Fixed
+- **Duplicates > Set aside no longer ends in "request timeout".** It answers at once and runs
+  on the server, with a card that shows how far it is, the file it is on and **Stop**, then
+  what happened and each file that could not be moved, with the reason. A stop midway leaves
+  every moved file listed under **Set aside**. **Put back** works the same way.
+
+## [0.1.9] - 2026-12-10
+
 ### Added
 - **Any sound card.** Without cuemix-web, the top of Settings is one **Volume** dial with a
   mute button, driving the player's own volume. With a cuemix-web server set up, the Monitors
@@ -41,10 +49,6 @@ means nothing has been released yet.
   ⋯ menu has **Find the rest of this album…** too.
 
 ### Fixed
-- **Duplicates > Set aside no longer ends in "request timeout".** It answers at once and runs
-  on the server, with a card that shows how far it is, the file it is on and **Stop**, then
-  what happened and each file that could not be moved, with the reason. A stop midway leaves
-  every moved file listed under **Set aside**. **Put back** works the same way.
 - **The Music page and the fixing pages show the same numbers.** The chips now read "Tags &
   names · 12 albums · 340 files", "Duplicates · 5 songs" and "7 covers to fix", counted once on
   the server: the same numbers as the headings of Tags & names, File names, Duplicates and
