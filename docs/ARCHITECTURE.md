@@ -589,11 +589,12 @@ state directories), and the installer keeps what it finds in `/etc/tonearm`, so 
 
 `crates/tonearm-ui/style/app.css` has one shared style for dense lists that unfold in place:
 `ul.ctbl > li` rows (`.open` when unfolded), each a `.ctr` grid of cells `.c-sel` (checkbox),
-`.c-art` (thumbnail), `.c-main` (a button with the name in a `span` and a `small` second line;
-it unfolds the row), `.c-meta` (status), `.c-act` (the one action) and `.c-tog` (chevron), then
+`.c-art` (thumbnail; on Covers the current cover, `.c-now`, then the one found), `.c-main`
+(a button with the name in a `span` and a `small` second line; it unfolds the row), `.c-meta` (status), `.c-act` (the one action) and `.c-tog` (chevron), then
 `.c-err` (an error on that row) and `.c-more` (the unfolded part). `.ctbl-head` is the header
 line (select all), `.ctbl-bar` the sticky bar for the selection, and `.sumbar` the one-line
-bar of counts above. At 520 px of width or less the meta column is hidden. The Covers page uses
+bar of counts above. At 520 px of width or less the meta column is hidden; Covers rows then wrap, with
+`.c-main` under the pictures and the meta text repeated in it (`.c-found`). The Covers page uses
 it, and the Activity log a tighter variant (`.ctbl.logs` rows under `.ctbl-head.day` headings);
 other lists should too rather than adding another table style. Tags & names adds the variants
 `.ctbl.cols` (albums in aligned columns), `.ctbl.paths` (file names) and `.ctbl.hist` (changes).

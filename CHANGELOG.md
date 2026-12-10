@@ -32,6 +32,11 @@ means nothing has been released yet.
   trash inside the music folder and can tell Lidarr to stop monitoring it. Restore it any
   time; the space is freed only when you empty the trash.
 
+### Changed
+- **Covers** rows show before and after: the cover the album has now, an arrow, and the cover
+  that was found. On a phone the size and source of what was found ("1200 px · Cover Art
+  Archive") are no longer hidden: the text sits under the two pictures.
+
 ### Fixed
 - **The Music page and the fixing pages show the same numbers.** The chips now read "Tags &
   names · 12 albums · 340 files", "Duplicates · 5 songs" and "7 covers to fix", counted once on

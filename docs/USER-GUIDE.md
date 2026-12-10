@@ -155,8 +155,10 @@ The **Covers** page (Music › the "covers to fix" chip, or `#/music/covers`) ha
 squares. The bar on top counts them (for example "504 missing · 331 low-res · 452 wanted"); tap
 a count to show only those albums, tap it again to show them all. Rows that can be fixed with
 one tap come first, then the ones with covers to choose from, then the rest. Each row shows
-the album, what is wrong ("missing", "200 px") and, except on a narrow phone screen, what was
-found ("1200 px · Cover Art Archive"), with one button:
+the cover the album has now (a dashed square when it has none), an arrow and the cover that
+was found, then the album, what is wrong ("missing", "200 px") and what was found
+("1200 px · Cover Art Archive"), with one button. On a phone the text sits under the two
+pictures:
 
 - **Fix** writes the cover that was found; **Replace** when the album already has one (a
   low-res cover): that tap is the confirmation.
