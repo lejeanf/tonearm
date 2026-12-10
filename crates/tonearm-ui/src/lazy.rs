@@ -42,6 +42,8 @@ pub enum Screen {
     Requests,
     RequestArtist(&'static str),
     RequestLabel(&'static str),
+    /// "Find the rest of an album" for this library album.
+    RequestComplete(u32),
     /// A Settings sub-page other than Devices and Automations.
     Section(Section),
     /// The top of Settings with cuemix-web, and without: a setup only fetches its own.
@@ -110,9 +112,10 @@ impl Screen {
             Screen::Covers | Screen::CoverFinder(_) => Chunk::Covers,
             Screen::Tidy | Screen::TagEditor(..) => Chunk::Tidy,
             Screen::Duplicates | Screen::Rated | Screen::RemoveAlbum(_) => Chunk::Duplicates,
-            Screen::Requests | Screen::RequestArtist(_) | Screen::RequestLabel(_) => {
-                Chunk::Requests
-            }
+            Screen::Requests
+            | Screen::RequestArtist(_)
+            | Screen::RequestLabel(_)
+            | Screen::RequestComplete(_) => Chunk::Requests,
             Screen::Section(_) => Chunk::Sections,
             Screen::Room => Chunk::Room,
             Screen::Volume => Chunk::Volume,
@@ -138,7 +141,9 @@ fn chunk_of(route: Route) -> Chunk {
         Route::Covers => Chunk::Covers,
         Route::Tidy => Chunk::Tidy,
         Route::Duplicates | Route::Rated => Chunk::Duplicates,
-        Route::RequestArtist(_) | Route::RequestLabel(_) => Chunk::Requests,
+        Route::RequestArtist(_) | Route::RequestLabel(_) | Route::RequestComplete(_) => {
+            Chunk::Requests
+        }
         Route::Section(Section::Devices | Section::Automations)
         | Route::Device(_)
         | Route::Automation(_) => Chunk::Automations,
@@ -252,6 +257,9 @@ fn requests(screen: Screen) -> AnyView {
     match screen {
         Screen::RequestArtist(id) => view! { <RequestArtist id=id/> }.into_any(),
         Screen::RequestLabel(id) => view! { <RequestLabel id=id/> }.into_any(),
+        Screen::RequestComplete(id) => {
+            view! { <crate::views::complete::CompleteAlbum id=id/> }.into_any()
+        }
         _ => view! { <Requests/> }.into_any(),
     }
 }

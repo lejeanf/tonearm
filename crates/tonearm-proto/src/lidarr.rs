@@ -292,6 +292,10 @@ pub enum RequestBody {
     Album {
         artist: String,
         album: String,
+        /// The library album ([`crate::library::IndexAlbum::id`]) this request completes: once
+        /// the album is imported, the earlier copies of its tracks are set aside.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        completes: Option<u32>,
     },
     Artist {
         artist: String,
@@ -299,6 +303,49 @@ pub enum RequestBody {
         #[serde(default)]
         future: bool,
     },
+}
+
+/// `GET /api/lidarr/complete/{album}`: what the release of a library album holds that the
+/// library does not.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "verdict", rename_all = "snake_case")]
+pub enum Completion {
+    /// The release is identified and has more tracks than the library.
+    Found {
+        album: AlbumHit,
+        /// How it was identified.
+        by: MatchedBy,
+        /// The tracks of the release MusicBrainz lists for it, in disc and track order.
+        tracks: Vec<ReleaseTrack>,
+        /// How many tracks the library has.
+        have: u16,
+    },
+    /// The release is identified and the library already has all its tracks.
+    Whole { album: AlbumHit },
+    /// No single release could be told apart; `query` is what to search Requests for.
+    Unsure { why: String, query: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MatchedBy {
+    /// The MusicBrainz release id in the files.
+    ReleaseId,
+    /// The artist and the album title, and every track title.
+    Names,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseTrack {
+    pub disc: u16,
+    pub no: u16,
+    pub title: String,
+    /// Length in milliseconds; 0 when unknown.
+    #[serde(default)]
+    pub ms: u32,
+    /// The library has it.
+    #[serde(default)]
+    pub have: bool,
 }
 
 /// `POST /api/lidarr/dismiss` and `/retry`.
@@ -444,5 +491,42 @@ mod tests {
                 future: false
             }
         );
+    }
+
+    #[test]
+    fn an_album_request_may_name_the_album_it_completes() {
+        let plain: RequestBody =
+            serde_json::from_str(r#"{"kind":"album","artist":"a","album":"b"}"#).unwrap();
+        assert_eq!(
+            plain,
+            RequestBody::Album {
+                artist: "a".into(),
+                album: "b".into(),
+                completes: None
+            }
+        );
+        let json = serde_json::to_string(&plain).unwrap();
+        assert!(!json.contains("completes"), "{json}");
+        let b: RequestBody =
+            serde_json::from_str(r#"{"kind":"album","artist":"a","album":"b","completes":7}"#)
+                .unwrap();
+        assert!(matches!(
+            b,
+            RequestBody::Album {
+                completes: Some(7),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn completions_survive_the_wire() {
+        let c = Completion::Unsure {
+            why: "several releases".into(),
+            query: "Artist Album".into(),
+        };
+        let json = serde_json::to_string(&c).unwrap();
+        assert!(json.starts_with(r#"{"verdict":"unsure""#), "{json}");
+        assert_eq!(serde_json::from_str::<Completion>(&json).unwrap(), c);
     }
 }

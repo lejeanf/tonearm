@@ -199,7 +199,7 @@ impl Discover {
     }
 
     /// One MusicBrainz web service call (`path` after `/ws/2/`).
-    async fn ask(&self, path: &str, budget: &mut Budget) -> Option<Value> {
+    pub(super) async fn ask(&self, path: &str, budget: &mut Budget) -> Option<Value> {
         if budget.spent() {
             return None;
         }

@@ -17,6 +17,7 @@ const QUARTET = "11111111-aaaa-4bbb-8ccc-000000000003";
 const DUO = "33333333-aaaa-4bbb-8ccc-000000000001";
 const ALIAS = "33333333-aaaa-4bbb-8ccc-000000000002";
 export const LABEL = "44444444-aaaa-4bbb-8ccc-000000000001";
+export const BEST_OF = "22222222-aaaa-4bbb-8ccc-000000000034";
 const rel = (type, direction, id, name) => ({ type, direction, "target-type": "artist", artist: { id, name } });
 const group = (id, title, type, date) => ({ id, title, "primary-type": type, "first-release-date": date });
 const release = (rg, ...artists) => ({
@@ -38,6 +39,17 @@ function musicbrainz(p, q) {
     // MusicBrainz having a bad moment.
     if (asked.includes("outage")) return null;
     return { labels: asked.includes("sunday") ? [{ id: LABEL, name: "Sunday Tapes", score: 100 }] : [] };
+  }
+  if (p === "/ws/2/release" && q.get("release-group") === BEST_OF) {
+    const titles = ["Opening", "Harbour", "Paper Moon (Remastered 2011)", "Long Way Round", "Closing"];
+    return {
+      releases: [
+        {
+          status: "Official",
+          media: [{ position: 1, tracks: titles.map((title, i) => ({ position: i + 1, title, length: 200000 + i * 1000 })) }],
+        },
+      ],
+    };
   }
   if (p === "/ws/2/release" && q.get("label") === LABEL) {
     return {
@@ -96,6 +108,7 @@ export function launchFakeLidarr({ folders = [], naming } = {}) {
     { id: 31, mbid: mbid(31), title: "Fresh Release", type: "Album", date: day(-20), owner: band },
     { id: 32, mbid: mbid(32), title: "Coming Later", type: "EP", date: day(40), owner: band },
     { id: 33, mbid: mbid(33), title: "First Light", type: "Album", date: day(-10), owner: band },
+    { id: 34, mbid: BEST_OF, title: "Best Of", type: "Album", date: "2011-01-01T00:00:00Z", owner: band, found: true },
   );
   for (const a of albums) Object.assign(a, { monitored: false, lastSearchTime: null });
   const json = (a, listed) => ({
@@ -141,7 +154,9 @@ export function launchFakeLidarr({ folders = [], naming } = {}) {
     if (u.pathname.startsWith("/ws/2/")) return musicbrainz(u.pathname, q);
     if (method === "GET" && p === "/system/status") return { version: "3.0.0" };
     if (method === "GET" && p === "/search") {
-      return [{ artist: artist(7) }, ...albums.filter((a) => !a.owner).map((a) => ({ album: json(a, false) }))];
+      const term = (q.get("term") ?? "").toLowerCase();
+      const hits = albums.filter((a) => !a.owner || (a.found && term.includes(a.title.toLowerCase())));
+      return [{ artist: artist(7) }, ...hits.map((a) => ({ album: json(a, false) }))];
     }
     if (method === "GET" && p === "/artist") return [artist(7), ...extra];
     if (method === "GET" && p === "/artist/lookup") {
@@ -159,7 +174,7 @@ export function launchFakeLidarr({ folders = [], naming } = {}) {
       const term = q.get("term") ?? "";
       return albums.filter((a) => term.includes(a.mbid)).map((a) => json(a, false));
     }
-    if (method === "GET" && p === "/calendar") return albums.map((a) => json(a, true));
+    if (method === "GET" && p === "/calendar") return albums.filter((a) => !a.found).map((a) => json(a, true));
     if (method === "GET" && p === "/album") {
       const ids = q.getAll("albumIds").map(Number);
       const one = q.get("foreignAlbumId");

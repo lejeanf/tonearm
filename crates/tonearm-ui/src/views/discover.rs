@@ -168,6 +168,7 @@ fn ReleaseRow(r: NewRelease, data: Data) -> impl IntoView {
     let id = r.id.clone();
     let presence = Memo::new(move |_| conn.lidarr.with(|s| effective(s, &id, Presence::New)));
     let body = RequestBody::Album {
+        completes: None,
         artist: r.artist_id.clone(),
         album: r.id.clone(),
     };
