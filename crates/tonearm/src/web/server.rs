@@ -378,6 +378,11 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         ratings: ratings.clone(),
         activity: cfg.player.clone(),
     });
+    tokio::spawn(crate::trash::migrate::run(
+        bin.clone(),
+        duplicates.clone(),
+        cfg.player.clone(),
+    ));
     let tidy = crate::tidy::Tidy::new(crate::tidy::Config {
         mpd: cfg.mpd.clone(),
         music_root: Some(cfg.music_root.clone()),

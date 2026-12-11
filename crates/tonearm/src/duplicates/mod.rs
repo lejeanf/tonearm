@@ -765,6 +765,28 @@ impl Duplicates {
         })
     }
 
+    /// What was set aside before the shared trash, for its one-time move (trash::migrate).
+    pub(crate) fn old_aside(&self) -> std::collections::BTreeMap<String, Entry> {
+        self.store.all(List::Aside)
+    }
+
+    pub(crate) fn forget_old_aside(&self, paths: &[String]) {
+        self.store.remove_unsaved(List::Aside, paths);
+    }
+
+    pub(crate) fn save_lists(&self) {
+        self.store.flush();
+    }
+
+    pub(crate) fn music_root(&self) -> &std::path::Path {
+        &self.root
+    }
+
+    /// Taken before the trash's own lock, never after it.
+    pub(crate) fn writing(&self) -> &tokio::sync::Mutex<()> {
+        &self.writing
+    }
+
     pub fn list(&self, which: List) -> DupList {
         let mut items: Vec<DupItem> = match which {
             List::Aside => self.trash.songs(&MINE),

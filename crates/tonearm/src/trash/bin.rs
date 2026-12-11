@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -95,6 +95,8 @@ pub struct Bin {
     /// The one job (moving songs in or out) and what the last one came to.
     job: Mutex<WorkStatus>,
     stop: AtomicBool,
+    /// Files the one-time move left in the old set-aside folder (trash::migrate).
+    left_behind: AtomicUsize,
 }
 
 /// Held by a job's task: when it ends, however it ends, the job no longer runs.
@@ -244,6 +246,7 @@ impl Bin {
             writing: tokio::sync::Mutex::new(()),
             job: Mutex::new(WorkStatus::default()),
             stop: AtomicBool::new(false),
+            left_behind: AtomicUsize::new(0),
         })
     }
 
@@ -269,6 +272,20 @@ impl Bin {
         };
         self.stop.store(false, Ordering::SeqCst);
         Ok(Running(self.clone()))
+    }
+
+    /// The running job cannot be stopped.
+    pub fn unstoppable(&self) {
+        self.job_lock().stoppable = false;
+    }
+
+    pub fn set_left_behind(&self, n: usize) {
+        self.left_behind.store(n, Ordering::SeqCst);
+    }
+
+    /// Files the one-time move could not bring into the trash yet.
+    pub fn left_behind(&self) -> usize {
+        self.left_behind.load(Ordering::SeqCst)
     }
 
     /// Before each file of the job: says which file it is on, unless it was asked to stop.
@@ -378,10 +395,21 @@ impl Bin {
     /// Moves one song in, then lists it: at once in memory, in the file when `saved` says so.
     /// Never overwrites. Every song that goes to the trash goes through here.
     pub fn move_song(&self, path: &str, song: Song, saved: &mut Saved<'_>) -> Result<(), String> {
+        self.move_song_at(path, path, song, saved)
+    }
+
+    /// Moves the file at `source` in, listed as the song that was at `path`.
+    pub fn move_song_at(
+        &self,
+        source: &str,
+        path: &str,
+        song: Song,
+        saved: &mut Saved<'_>,
+    ) -> Result<(), String> {
         prepare(&self.root)?;
         self.room_for(1)?;
         let id = self.alloc_id(&mut self.lock());
-        files::rename(&self.root, path, &in_trash(id, path))?;
+        files::rename(&self.root, source, &in_trash(id, path))?;
         self.lock().entries.push(Entry {
             id,
             kind: Kind::Song,
