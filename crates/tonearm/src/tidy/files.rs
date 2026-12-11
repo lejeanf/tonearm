@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::Metadata;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::SystemTime;
 
 use crate::library::files::is_audio;
 use crate::library::model::{album_dir, parent};
@@ -29,13 +30,63 @@ pub fn temp_beside(path: &Path) -> PathBuf {
     path.with_file_name(format!(".tonearm-{}-{}.tmp", std::process::id(), unique()))
 }
 
-/// Gives `path` the mode and, where the system allows it, the group of `like`.
+const COPY: &str = ".tonearm-copy-";
+
+/// The name of the copy a tag write works on. Unlike [`temp_beside`], which holds the only
+/// instance of a file while it is renamed, a copy left behind is safe to delete.
+pub fn temp_copy(path: &Path) -> PathBuf {
+    path.with_file_name(format!("{COPY}{}-{}.tmp", std::process::id(), unique()))
+}
+
+/// Deletes the copies an interrupted run left behind: those last written before `before`.
+/// Returns how many went, and the other temporary files, which may be someone's music.
+pub fn sweep(root: &Path, before: SystemTime) -> (u32, Vec<PathBuf>) {
+    let (mut gone, mut kept) = (0, Vec::new());
+    let mut dirs = vec![root.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
+                dirs.push(entry.path());
+                continue;
+            }
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if !kind.is_file() || !name.starts_with(".tonearm-") || !name.ends_with(".tmp") {
+                continue;
+            }
+            if !name.starts_with(COPY) {
+                kept.push(entry.path());
+            } else if entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| t < before)
+                && std::fs::remove_file(entry.path()).is_ok()
+            {
+                gone += 1;
+            }
+        }
+    }
+    (gone, kept)
+}
+
+/// Gives `path` the mode and, where the system allows it, the owner and group of `like`.
 pub fn same_owner(like: &Metadata, path: &Path) {
     let _ = std::fs::set_permissions(path, like.permissions());
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt as _;
-        let _ = std::os::unix::fs::chown(path, None, Some(like.gid()));
+        if std::os::unix::fs::chown(path, Some(like.uid()), Some(like.gid())).is_err() {
+            let _ = std::os::unix::fs::chown(path, None, Some(like.gid()));
+        }
+        let _ = std::fs::set_permissions(path, like.permissions());
     }
 }
 
@@ -137,7 +188,10 @@ pub fn rename(root: &Path, from: &str, to: &str) -> Result<(), String> {
     if std::fs::symlink_metadata(&target).is_ok() {
         let temp = temp_beside(&source);
         std::fs::rename(&source, &temp).map_err(words)?;
-        return std::fs::rename(&temp, &target).map_err(words);
+        return std::fs::rename(&temp, &target).map_err(|e| {
+            let _ = std::fs::rename(&temp, &source);
+            words(e)
+        });
     }
     std::fs::rename(&source, &target).map_err(words)
 }
@@ -290,6 +344,26 @@ mod tests {
             companions(&root, &all[..1]),
             pairs(&[("x/Wall/CD1/cd.jpg", "x/1979 - Wall/cd.jpg")])
         );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn only_old_tag_copies_are_swept() {
+        let root = library(&[
+            "a/.tonearm-copy-1-1.tmp",
+            "a/.tonearm-1-2.tmp",
+            "a/song.mp3",
+        ]);
+        let old = SystemTime::now() - std::time::Duration::from_secs(60);
+        assert_eq!(sweep(&root, old).0, 0, "newer than the server");
+        let later = SystemTime::now() + std::time::Duration::from_secs(60);
+        let (gone, kept) = sweep(&root, later);
+        assert_eq!(
+            (gone, kept),
+            (1, vec![root.join("a").join(".tonearm-1-2.tmp")])
+        );
+        assert!(!root.join("a/.tonearm-copy-1-1.tmp").exists());
+        assert!(root.join("a/song.mp3").exists());
         let _ = std::fs::remove_dir_all(root);
     }
 

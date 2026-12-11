@@ -18,6 +18,11 @@ means nothing has been released yet.
   once.
 
 ### Fixed
+- **Tags & names can write tags to files it refused before.** MP3s with text stored without a
+  byte order mark (the cause of artist names shown as Chinese characters), a blank comment
+  language, two tags one after the other, or a long gap before the sound are now written. A
+  file that still cannot be written safely is left as it was, and the page says why in plain
+  words, grouped by reason, with how many files were written. Files over 256 MiB are skipped.
 - **Duplicates > Set aside no longer ends in "request timeout".** It answers at once and runs
   on the server, with a card that shows how far it is, the file it is on and **Stop**, then
   what happened and each file that could not be moved, with the reason. A stop midway leaves
@@ -25,6 +30,22 @@ means nothing has been released yet.
 - **Covers knows every music file the rest of Tonearm does.** Albums of AAC, MP4, WMA,
   Musepack, DSD (.dff), TTA or .oga files were left out of Covers, and a `cover.webp` was taken
   for a missing cover.
+- **Settings > Automations: "Play a playlist" lists your playlists.** It offered four sample
+  names ("Morning", "Dinner"…) instead of the playlists on the server.
+- **Error messages no longer end in "(preview)".** A failed update check or command said, for
+  example, "cannot connect (preview)", as if nothing had really happened.
+- **A message stays up for its full time.** The timer of an earlier message could hide a newer
+  one early, or take away its **Undo**.
+- **"1 album", "1 day ago", "1 artist is still being looked up"**: Covers, Updates and Artist
+  photos no longer say "1 albums", "1 days ago" or "1 artists are".
+- **Settings > Covers saves its keys all together or not at all.** When one of the three keys
+  was a systemd credential, or the save failed, the keys before it were already changed. Every
+  API key field (Covers, Requests, slskd) now takes up to 256 characters.
+- **Covers: a "wanted" or "no cover" mark is never lost.** Two marks set at the same moment
+  could be saved over each other, and one was gone after a restart.
+- **The Proxmox installer always checks a downloaded release's signature.** Without minisign
+  on the host, `--version` used to install after checking only the SHA-256 sum, which comes
+  from the same place as the binary. It now asks you to `apt install minisign` first.
 
 ## [0.1.9] - 2026-12-10
 

@@ -56,6 +56,15 @@ impl Serialize for Secret {
     }
 }
 
+/// The longest API key the settings accept, in bytes.
+pub const MAX_KEY_LEN: usize = 256;
+
+/// An API key typed in the settings, trimmed: printable ASCII without spaces, at most
+/// [`MAX_KEY_LEN`] bytes. Empty means "clear it".
+pub fn valid_key(key: &str) -> bool {
+    key.len() <= MAX_KEY_LEN && key.bytes().all(|b| b.is_ascii_graphic())
+}
+
 pub fn valid_name(name: &str) -> bool {
     (1..=64).contains(&name.len())
         && name
@@ -109,19 +118,31 @@ impl Secrets {
     /// Store `value` under `name` in `secrets.json` (provisioned credentials are untouched, and
     /// still win on the next start).
     pub fn set(&mut self, name: &str, value: Secret) -> Result<()> {
-        if !valid_name(name) {
-            bail!("invalid secret name {name:?}");
-        }
-        self.stored.insert(name.to_owned(), value);
-        self.save()
+        self.apply(vec![(name, Some(value))])
     }
 
     /// Remove `name` from `secrets.json` (a provisioned credential of that name stays).
     pub fn remove(&mut self, name: &str) -> Result<()> {
-        if self.stored.remove(name).is_some() {
-            self.save()?;
+        self.apply(vec![(name, None)])
+    }
+
+    /// Sets (`Some`) or removes (`None`) several secrets with one write of `secrets.json`. When
+    /// the write fails nothing changes, in memory either.
+    pub fn apply(&mut self, changes: Vec<(&str, Option<Secret>)>) -> Result<()> {
+        if let Some((name, _)) = changes.iter().find(|(n, _)| !valid_name(n)) {
+            bail!("invalid secret name {name:?}");
         }
-        Ok(())
+        let before = self.stored.clone();
+        for (name, value) in changes {
+            match value {
+                Some(v) => self.stored.insert(name.to_owned(), v),
+                None => self.stored.remove(name),
+            };
+        }
+        if self.stored == before {
+            return Ok(());
+        }
+        self.save().inspect_err(|_| self.stored = before)
     }
 
     /// Whether `name` comes from a systemd credential (it cannot be changed from here).
@@ -222,6 +243,38 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn several_secrets_change_in_one_write_or_not_at_all() {
+        let dir = temp_dir("apply");
+        let (mut s, _) = Secrets::load(&dir, None).unwrap();
+        s.set("old", Secret::new("o")).unwrap();
+        s.apply(vec![("a", Some(Secret::new("1"))), ("old", None)])
+            .unwrap();
+        let (again, _) = Secrets::load(&dir, None).unwrap();
+        assert_eq!(again.get("a").map(Secret::expose), Some("1"));
+        assert!(again.get("old").is_none());
+        assert!(
+            s.apply(vec![("b", Some(Secret::new("2"))), ("Bad Name", None)])
+                .is_err()
+        );
+        assert!(s.get("b").is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(dir.join("secrets.json")).unwrap();
+        assert!(s.apply(vec![("c", Some(Secret::new("3")))]).is_err());
+        assert!(s.get("c").is_none());
+        assert_eq!(s.get("a").map(Secret::expose), Some("1"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_key_is_printable_and_bounded() {
+        assert!(valid_key(""));
+        assert!(valid_key(&"k".repeat(MAX_KEY_LEN)));
+        assert!(!valid_key(&"k".repeat(MAX_KEY_LEN + 1)));
+        assert!(!valid_key("two words"));
+        assert!(!valid_key("tab\there"));
     }
 
     #[test]
