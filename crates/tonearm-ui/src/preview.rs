@@ -15,8 +15,6 @@ impl CoverState {
     }
 }
 
-pub const PLAYLIST_SEEDS: [&str; 4] = ["Morning", "Dinner", "Long drive", "Focus"];
-
 pub fn initials(name: &str) -> String {
     name.split_whitespace()
         .filter(|w| w.chars().next().is_some_and(char::is_alphanumeric))

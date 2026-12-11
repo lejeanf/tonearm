@@ -25,7 +25,7 @@ pub(super) fn bound_switch(conn: Conn, key: &'static str) -> RwSignal<bool> {
                 },
                 move |r| {
                     if let Err(e) = r {
-                        store().say(&e);
+                        store().tell(&e);
                         on.try_set(untrack(server));
                     }
                 },
@@ -61,7 +61,7 @@ pub(super) fn bound_choice(
                 },
                 move |r| {
                     if let Err(e) = r {
-                        store().say(&e);
+                        store().tell(&e);
                         i.try_set(untrack(server));
                     }
                 },
@@ -71,7 +71,7 @@ pub(super) fn bound_choice(
     i
 }
 
-/// "Just now", "5 min ago", "3 h ago", "2 days ago".
+/// "Just now", "5 min ago", "3 h ago", "1 day ago", "2 days ago".
 pub(super) fn ago(unix_s: u64) -> String {
     let now = (js_sys::Date::now() / 1000.0) as u64;
     let s = now.saturating_sub(unix_s);
@@ -79,7 +79,9 @@ pub(super) fn ago(unix_s: u64) -> String {
         0..60 => return "Just now".to_owned(),
         60..3600 => (s / 60, "min"),
         3600..86400 => (s / 3600, "h"),
-        _ => (s / 86400, "days"),
+        _ => {
+            return format!("{} ago", crate::live::plural((s / 86400) as usize, "day"));
+        }
     };
     format!("{n} {unit} ago")
 }
@@ -132,7 +134,7 @@ pub fn Updates() -> impl IntoView {
             Ok(()) => {
                 sheet.try_set(true);
             }
-            Err(e) => store().say(&e),
+            Err(e) => store().tell(&e),
         });
     };
     view! {
@@ -239,7 +241,7 @@ fn installed_card(conn: Conn) -> impl IntoView {
     let check_now = move |_| {
         conn.send(Command::UpdateCheck, |r| {
             if let Err(e) = r {
-                store().say(&e);
+                store().tell(&e);
             }
         })
     };
