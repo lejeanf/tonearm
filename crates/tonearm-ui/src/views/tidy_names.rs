@@ -3,7 +3,9 @@
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::json;
-use tonearm_proto::tidy::{Blocked, LidarrNaming, NamePlan, Rename, RenameAlbum, grouped};
+use tonearm_proto::tidy::{
+    Blocked, LidarrNaming, NamePlan, Rename, RenameAlbum, files_to_rename, grouped,
+};
 
 use super::tidy::{Ask, Writes, plural};
 use crate::http;
@@ -257,7 +259,7 @@ fn plan_view(w: Writes, differs: Memo<bool>, p: NamePlan) -> impl IntoView {
         <section>
             <div class="sumbar">
                 <p class="grow">
-                    <strong>{format!("{} to rename", plural(p.renames, "file"))}</strong>
+                    <strong>{files_to_rename(p.renames)}</strong>
                     {format!(
                         " · {} · {} along · {} already right",
                         plural(p.folders, "folder"),
