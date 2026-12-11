@@ -46,7 +46,7 @@ test("an album with missing tags is listed and unfolds in place", async ({ page 
   await expect(row.getByRole("button", { name: "Review: Night Trains" })).toBeVisible();
   await axe(page);
   await row.getByRole("button", { name: /^Night Trains/ }).click();
-  await expect(row.getByText("Sample Quartet/Night Trains", { exact: true })).toBeVisible();
+  await expect(row.getByText(/^Sample Quartet\/Night Trains · \d+ changes?/)).toBeVisible();
   await expect(row.getByRole("button", { name: /Look up/ })).toHaveCount(0);
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await axe(page);
@@ -83,12 +83,25 @@ test("certain albums are apart, and the bulk fix sends exactly them", async ({ p
     label: "",
     release: { artist: "Sample Quartet", title: "Doubtful", year, format: "CD", country, tracks: 9 },
     confident: false,
-    changes: [{ file: "x/01.flac", field: "Year", old: "", new: `${year}` }],
+    changes: ["x/2.flac", "x/10.flac"].map((file) => ({ file, field: "Year", old: "", new: `${year}` })),
   });
+  const row = (file: string, track: number, title: string) => ({
+    file,
+    title,
+    artist: "Sample Quartet",
+    album_artist: "Sample Quartet",
+    album: "Doubtful",
+    genre: "Folk",
+    track,
+    disc: 0,
+    year: null,
+  });
+  const tags = { writable: true, why: "", rows: [row("x/10.flac", 10, "Tenth"), row("x/2.flac", 2, "Second")] };
   const doubtful = { album: overview.albums[2], version: "v", note: null, candidates: [candidate(1998, "GB"), candidate(2011, "FR")] };
   const sent: unknown[] = [];
   await page.route("**/api/tidy**", (route) => {
     const path = new URL(route.request().url()).pathname;
+    if (path === "/api/tidy/tags") return route.fulfill({ json: tags });
     if (route.request().method() === "POST") {
       sent.push([path, route.request().postDataJSON()]);
       return route.fulfill({ status: 204 });
@@ -113,11 +126,20 @@ test("certain albums are apart, and the bulk fix sends exactly them", async ({ p
   ]);
 
   await page.getByRole("button", { name: "Choose: Doubtful" }).click();
-  const releases = page.getByRole("table", { name: "Releases" });
-  await expect(releases.getByRole("radio").first()).toBeChecked();
-  await releases.getByRole("radio").nth(1).check();
-  await expect(releases.getByRole("row").filter({ hasText: "2011" })).toContainText("adds to 01.flac");
+  const sources = page.getByRole("group", { name: "Values from" });
+  await expect(sources.getByRole("radio").first()).toBeChecked();
+  const year = page.getByRole("row").filter({ has: page.getByRole("rowheader", { name: "Year" }) });
+  await expect(year).toContainText("1998");
+  await sources.getByRole("radio").nth(1).check();
+  await expect(year).toContainText("2011");
+  await expect(page.getByRole("row").filter({ hasText: /Tenth|Second/ })).toContainText(["Second", "Tenth"]);
+  await expect(page.getByText("2 changes")).toBeVisible();
+  await expect(page.getByText("7 files with nothing to change")).toBeVisible();
   await axe(page);
+  const size = page.viewportSize()!;
+  await page.setViewportSize({ width: 375, height: 760 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+  await page.setViewportSize(size);
   await page.getByRole("button", { name: "Write: Doubtful" }).click();
   await confirm.getByRole("button", { name: "Write tags" }).click();
   await expect.poll(() => sent[1]).toEqual(["/api/tidy/album/c/apply", { version: "v", candidate: 1 }]);
