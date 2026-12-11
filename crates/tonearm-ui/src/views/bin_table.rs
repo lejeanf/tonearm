@@ -6,7 +6,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::Value;
 use tonearm_proto::duplicates::{DupDone, fmt_bytes};
-use tonearm_proto::tidy::{WorkStatus, grouped};
+use tonearm_proto::tidy::{WorkStatus, grouped, plural};
 
 use crate::http;
 use crate::route::Route;
@@ -14,10 +14,6 @@ use crate::ui::{Sheet, Store, store};
 
 pub(super) fn bump(s: RwSignal<u32>) {
     s.try_update(|t| *t = t.wrapping_add(1));
-}
-
-pub(super) fn plural(n: usize, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 /// When a copy was flagged or trashed: "Today 14:03", "3 Dec 09:12".
@@ -106,7 +102,7 @@ async fn write(st: Store, url: &'static str, body: &Option<Value>) -> bool {
             {
                 st.flash(&format!(
                     "{} not done: {first}",
-                    plural(d.failed.len(), "file", "files")
+                    plural(u32::try_from(d.failed.len()).unwrap_or(u32::MAX), "file")
                 ));
             }
             true
@@ -235,8 +231,9 @@ pub(super) fn Job(
     }
 }
 
-/// One row of a [`Table`]: `key` is what the action gets (a path, an entry's id).
-#[derive(Clone)]
+/// One row of a [`Table`]: `key` is what the action gets (a path, an entry's id). A row is
+/// drawn again only when something it shows changes.
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) struct Row {
     pub(super) key: String,
     pub(super) title: String,
@@ -259,35 +256,42 @@ pub(super) struct Columns {
 }
 
 /// Rows with tick boxes (Shift ticks a run), one action per row, and the same action for the
-/// ticked rows above them. Flagged copies (Unflag) and the trash (Restore).
+/// ticked rows above them. Flagged copies (Unflag) and the trash (Restore). The page owns
+/// `picked`, and the table stays while the page reads its list again: ticks, focus and the
+/// rows that did not change are kept, and a tick on a row that left is dropped.
 #[component]
 pub(super) fn Table(
-    rows: Vec<Row>,
+    rows: Memo<Vec<Row>>,
+    picked: RwSignal<Picked>,
     cols: Columns,
     writable: Signal<bool>,
     act: Callback<Vec<String>>,
 ) -> impl IntoView {
-    let selected = RwSignal::new(Picked::default());
     let last = StoredValue::new(None::<String>);
-    let keys: std::rc::Rc<[String]> = rows.iter().map(|r| r.key.clone()).collect();
-    let n = rows.len();
-    let sizes: std::sync::Arc<[(String, u64)]> =
-        rows.iter().map(|r| (r.key.clone(), r.bytes)).collect();
-    let all_on = move || selected.with(|s| s.0.len() == n);
-    let chosen = move || selected.with(|s| s.0.len());
-    let chosen_bytes = {
-        let sizes = sizes.clone();
-        move || {
-            selected.with(|s| {
-                sizes
-                    .iter()
-                    .filter(|(k, _)| s.has(k))
-                    .map(|(_, b)| b)
+    let keys =
+        Memo::new(move |_| rows.with(|r| r.iter().map(|r| r.key.clone()).collect::<Vec<_>>()));
+    Effect::new(move |_| {
+        keys.with(|ids| {
+            if picked.with_untracked(|p| p.0.iter().any(|k| !ids.contains(k))) {
+                picked.update(|p| p.only(ids));
+            }
+        });
+    });
+    let all_on = move || {
+        let n = keys.with(Vec::len);
+        n > 0 && picked.with(|s| s.0.len() == n)
+    };
+    let chosen = Memo::new(move |_| picked.with(|s| s.0.len()));
+    let chosen_bytes = move || {
+        picked.with(|s| {
+            rows.with(|r| {
+                r.iter()
+                    .filter(|r| s.has(&r.key))
+                    .map(|r| r.bytes)
                     .sum::<u64>()
             })
-        }
+        })
     };
-    let every = keys.clone();
     view! {
         <div class="ctbl-head pin">
             <input
@@ -297,52 +301,48 @@ pub(super) fn Table(
                 prop:checked=all_on
                 on:change=move |_| {
                     let on = all_on();
-                    selected
+                    picked
                         .update(|s| {
                             s.0.clear();
                             if !on {
-                                s.0.extend(every.iter().cloned());
+                                s.0.extend(keys.get_untracked());
                             }
                         });
                 }
             />
-            {move || {
-                let n = chosen();
-                if n == 0 {
-                    return view! { <span class="grow">{cols.what}</span> }.into_any();
-                }
-                view! {
-                    <span class="grow c-pick" role="region" aria-label="Selection">
-                        <span>{format!("{n} selected \u{b7} {}", fmt_bytes(chosen_bytes()))}</span>
-                        <button
-                            class="btn"
-                            type="button"
-                            disabled=move || !writable.get()
-                            on:click=move |_| {
-                                let picked = selected.get_untracked().0;
-                                selected.set(Picked::default());
-                                act.run(picked);
-                            }
-                        >
-                            {format!("{} {n}", cols.verb)}
-                        </button>
-                        <button class="btn ghost" type="button" on:click=move |_| selected.set(Picked::default())>
-                            "Clear"
-                        </button>
-                    </span>
-                }
-                    .into_any()
-            }}
+            <Show
+                when=move || { chosen.get() > 0 }
+                fallback=move || view! { <span class="grow">{cols.what}</span> }
+            >
+                <span class="grow c-pick" role="region" aria-label="Selection">
+                    <span>{move || format!("{} selected \u{b7} {}", chosen.get(), fmt_bytes(chosen_bytes()))}</span>
+                    <button
+                        class="btn"
+                        type="button"
+                        disabled=move || !writable.get()
+                        on:click=move |_| {
+                            let keys = picked.get_untracked().0;
+                            picked.set(Picked::default());
+                            act.run(keys);
+                        }
+                    >
+                        {move || format!("{} {}", cols.verb, chosen.get())}
+                    </button>
+                    <button class="btn ghost" type="button" on:click=move |_| picked.set(Picked::default())>
+                        "Clear"
+                    </button>
+                </span>
+            </Show>
             <span>{cols.size}</span>
         </div>
         <ul class="ctbl lst" aria-label=cols.label>
-            {rows
-                .into_iter()
-                .map(|r| {
+            <For
+                each=move || rows.get()
+                key=Row::clone
+                children=move |r| {
                     let key = r.key.clone();
                     let key2 = r.key.clone();
                     let key3 = r.key.clone();
-                    let keys = keys.clone();
                     let meta = [fmt_bytes(r.bytes), when(r.since_ms)]
                         .into_iter()
                         .filter(|t| !t.is_empty())
@@ -355,10 +355,11 @@ pub(super) fn Table(
                                     class="c-sel"
                                     type="checkbox"
                                     aria-label=format!("Select {}", if r.under.is_empty() { &r.title } else { &r.under })
-                                    prop:checked=move || selected.with(|s| s.has(&key))
+                                    prop:checked=move || picked.with(|s| s.has(&key))
                                     on:click=move |e: MouseEvent| {
-                                        selected
-                                            .update(|s| last.update_value(|last| s.click(&keys, last, &key2, e.shift_key())))
+                                        keys.with_untracked(|ids| {
+                                            picked.update(|s| last.update_value(|last| s.click(ids, last, &key2, e.shift_key())))
+                                        })
                                     }
                                 />
                                 <span class="c-main">
@@ -385,8 +386,8 @@ pub(super) fn Table(
                             </div>
                         </li>
                     }
-                })
-                .collect_view()}
+                }
+            />
         </ul>
     }
 }

@@ -8,11 +8,13 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::json;
 use tonearm_proto::Command;
-use tonearm_proto::duplicates::{DupCopy, DupGroup, DupList, DupOverview, fmt_bytes};
+use tonearm_proto::duplicates::{
+    DupCopy, DupGroup, DupList, DupOverview, fmt_bytes, songs_with_copies,
+};
 use tonearm_proto::library::LibItem;
-use tonearm_proto::tidy::WorkStatus;
+use tonearm_proto::tidy::{WorkStatus, plural};
 
-use super::bin_table::{Ask, Columns, Confirm, Job, Picked, Row, Table, bump, plural, send};
+use super::bin_table::{Ask, Columns, Confirm, Job, Picked, Row, Table, bump, send};
 use super::seek::{Wave, WaveSeek};
 use crate::http;
 use crate::live::{Live, fmt_ms};
@@ -91,6 +93,11 @@ fn listed(groups: &[DupGroup], sort: Sort, shown: usize) -> Vec<String> {
 
 /// The copy to keep of each song where the suggested one was changed, by song id.
 type Keeps = HashMap<String, usize>;
+
+/// A count with a word that does not just take an "s": "1 exact copy is", "3 exact copies are".
+fn forms(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
 
 /// The copy of `g` that is kept: the one chosen in its row, else the suggested one.
 fn kept(g: &DupGroup, keeps: &Keeps) -> usize {
@@ -293,14 +300,14 @@ fn Review(
         if !spare.is_empty() {
             does.push(format!(
                 "{} moved to the trash ({})",
-                plural(spare.len(), "exact copy is", "exact copies are"),
+                forms(spare.len(), "exact copy is", "exact copies are"),
                 fmt_bytes(bytes),
             ));
         }
         if !flag.is_empty() {
             does.push(format!(
                 "{} flagged and hidden from the library",
-                plural(flag.len(), "other copy is", "other copies are"),
+                forms(flag.len(), "other copy is", "other copies are"),
             ));
         }
         let aside = ("/api/duplicates/set-aside", json!({ "paths": spare }));
@@ -316,14 +323,14 @@ fn Review(
         ask.set(Some(Ask {
             text: format!(
                 "Fix {}? {}. {} Nothing is deleted: Flagged and the trash let you undo it.",
-                plural(songs, "song", "songs"),
+                plural(u32::try_from(songs).unwrap_or(u32::MAX), "song"),
                 does.join("; "),
                 match suggested {
                     0 => "The copy chosen in each row is kept.".to_owned(),
                     n if n == songs => "The suggested copy is kept.".to_owned(),
                     n => format!(
                         "The copy chosen in each row is kept; for {} that is the suggested one.",
-                        plural(n, "song", "songs"),
+                        plural(u32::try_from(n).unwrap_or(u32::MAX), "song"),
                     ),
                 },
             ),
@@ -413,7 +420,7 @@ fn Review(
             let set_aside = Ask {
                 text: format!(
                     "Move {} ({}) to the trash? They leave the library; you can restore them from the trash, or delete them for good by emptying it.",
-                    plural(spares, "exact copy", "exact copies"),
+                    forms(spares, "exact copy", "exact copies"),
                     spare_size.clone(),
                 ),
                 button: "Move to trash",
@@ -423,7 +430,7 @@ fn Review(
             };
             view! {
                 <div class="dup-top">
-                    <h2 class="big-h">{plural(songs, "song with copies", "songs with copies")}</h2>
+                    <h2 class="big-h">{songs_with_copies(u32::try_from(songs).unwrap_or(u32::MAX))}</h2>
                     {(songs > 0)
                         .then(|| {
                             view! {
@@ -454,7 +461,7 @@ fn Review(
                                 disabled=move || !writable.get()
                                 on:click=move |_| ask.set(Some(set_aside.clone()))
                             >
-                                {format!("Set aside {} ({spare_size})", plural(spares, "exact copy", "exact copies"))}
+                                {format!("Set aside {} ({spare_size})", forms(spares, "exact copy", "exact copies"))}
                             </button>
                         }
                     })}
@@ -567,7 +574,7 @@ fn GroupRow(
     let live = g.copies.iter().filter(|c| !c.flagged).count();
     let what = [
         album(&g).to_owned(),
-        plural(live, "copy", "copies"),
+        forms(live, "copy", "copies"),
         g.reasons.first().cloned().unwrap_or_default(),
     ]
     .into_iter()
@@ -599,7 +606,7 @@ fn GroupRow(
                 (Some(first), _) => (
                     format!(
                         "{} \u{b7} {}",
-                        plural(spare.len(), "exact copy", "exact copies"),
+                        forms(spare.len(), "exact copy", "exact copies"),
                         fmt_bytes(spare.iter().map(|c| c.bytes).sum()),
                     ),
                     folder(&first.path).to_owned(),
@@ -885,10 +892,11 @@ fn Compare(
     }
 }
 
-/// The flagged copies, with Unflag.
+/// The flagged copies, with Unflag. The table stays while the list is read again.
 #[component]
 fn Flagged(rev: RwSignal<u32>, writable: Signal<bool>) -> impl IntoView {
     let list = RwSignal::new(None::<Result<DupList, String>>);
+    let picked = RwSignal::new(Picked::default());
     Effect::new(move |_| {
         rev.get();
         spawn_local(async move {
@@ -897,6 +905,42 @@ fn Flagged(rev: RwSignal<u32>, writable: Signal<bool>) -> impl IntoView {
                 .map_err(|e| e.text);
             list.try_set(Some(r));
         });
+    });
+    let state = Memo::new(move |_| {
+        list.with(|d| {
+            d.as_ref().map(|r| {
+                r.as_ref()
+                    .map(|l| l.items.is_empty())
+                    .map_err(String::clone)
+            })
+        })
+    });
+    let head = Memo::new(move |_| {
+        list.with(|d| match d {
+            Some(Ok(l)) => format!(
+                "{} \u{b7} {}",
+                forms(l.items.len(), "copy", "copies"),
+                fmt_bytes(l.bytes)
+            ),
+            _ => String::new(),
+        })
+    });
+    let rows = Memo::new(move |_| {
+        list.with(|d| match d {
+            Some(Ok(l)) => l
+                .items
+                .iter()
+                .map(|i| Row {
+                    key: i.path.clone(),
+                    title: i.title.clone(),
+                    artist: i.artist.clone(),
+                    under: i.path.clone(),
+                    bytes: i.bytes,
+                    since_ms: i.since_ms,
+                })
+                .collect(),
+            _ => Vec::new(),
+        })
     });
     let act = Callback::new(move |paths: Vec<String>| {
         send(
@@ -912,31 +956,15 @@ fn Flagged(rev: RwSignal<u32>, writable: Signal<bool>) -> impl IntoView {
         every: "Select every copy listed",
         verb: "Unflag",
     };
-    move || match list.get() {
+    move || match state.get() {
         None => view! { <p class="muted" role="status">"Loading\u{2026}"</p> }.into_any(),
         Some(Err(e)) => view! { <p class="err-msg" role="alert">{e}</p> }.into_any(),
-        Some(Ok(l)) if l.items.is_empty() => {
-            view! { <p class="muted">"No copy is flagged."</p> }.into_any()
+        Some(Ok(true)) => view! { <p class="muted">"No copy is flagged."</p> }.into_any(),
+        Some(Ok(false)) => view! {
+            <h2 class="big-h">{move || head.get()}</h2>
+            <Table rows=rows picked=picked cols=cols writable=writable act=act/>
         }
-        Some(Ok(l)) => {
-            let rows = l
-                .items
-                .iter()
-                .map(|i| Row {
-                    key: i.path.clone(),
-                    title: i.title.clone(),
-                    artist: i.artist.clone(),
-                    under: i.path.clone(),
-                    bytes: i.bytes,
-                    since_ms: i.since_ms,
-                })
-                .collect();
-            view! {
-                <h2 class="big-h">{format!("{} \u{b7} {}", plural(l.items.len(), "copy", "copies"), fmt_bytes(l.bytes))}</h2>
-                <Table rows=rows cols=cols writable=writable act=act/>
-            }
-                .into_any()
-        }
+        .into_any(),
     }
 }
 
