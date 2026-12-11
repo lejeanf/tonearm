@@ -9,6 +9,13 @@ means nothing has been released yet.
 ## [Unreleased]
 
 ### Changed
+- **Removed albums and set-aside songs share one trash.** Duplicates' **Set aside** and
+  "Find the rest of an album" now move copies to `.tonearm-trash/` in your music folder, like
+  **Remove album from disk**. At the first start after the update, the copies set aside
+  earlier move from `.tonearm-removed/` into it with their titles and dates; nothing is
+  deleted. A copy that cannot move stays where it is and is tried again at each start.
+  Emptying the trash also deletes the leftover numbered folders of a removal that was cut
+  short.
 - **Covers** rows show before and after: the cover the album has now, an arrow, and the cover
   that was found. On a phone the size and source of what was found ("1200 px · Cover Art
   Archive") are no longer hidden: the text sits under the two pictures.
@@ -18,6 +25,8 @@ means nothing has been released yet.
   once.
 
 ### Fixed
+- **Setting a copy aside checks the real folder.** A folder link inside the music folder that
+  points outside it can no longer lead a set-aside, or a put-back, out of the music folder.
 - **Tags & names can write tags to files it refused before.** MP3s with text stored without a
   byte order mark (the cause of artist names shown as Chinese characters), a blank comment
   language, two tags one after the other, or a long gap before the sound are now written. A
@@ -30,6 +39,10 @@ means nothing has been released yet.
 - **The Proxmox installer always checks a downloaded release's signature.** Without minisign
   on the host, `--version` used to install after checking only the SHA-256 sum, which comes
   from the same place as the binary. It now asks you to `apt install minisign` first.
+
+### Deprecated
+- `GET /api/duplicates/aside`, `POST /api/duplicates/put-back` and `POST /api/duplicates/empty`
+  still work on the songs Duplicates sent, for one release; use `/api/trash` instead.
 
 ## [0.1.9] - 2026-12-10
 
