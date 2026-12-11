@@ -21,6 +21,9 @@ pub struct Report {
     pub failed: Vec<String>,
     /// Listed entries whose file was not there any more.
     pub dropped: usize,
+    /// Listed entries kept because the old folder itself is not there (a music folder not
+    /// mounted yet is often an empty folder).
+    pub waiting: usize,
 }
 
 /// Whether there is anything to move: the old folder, or entries listed in the old list.
@@ -100,7 +103,9 @@ pub fn migrate_now(bin: &Bin, dups: &Duplicates) -> Report {
             },
             from: "duplicates",
         };
-        match bin.move_song_at(&format!("{ASIDE_DIR}/{p}"), p, song, &mut saved) {
+        let moved = bin.move_song_at(&format!("{ASIDE_DIR}/{p}"), p, song, &mut saved);
+        bin.stepped(p, moved.clone());
+        match moved {
             Ok(()) => {
                 report.moved += 1;
                 dups.forget_old_aside(std::slice::from_ref(p));
@@ -116,7 +121,14 @@ pub fn migrate_now(bin: &Bin, dups: &Duplicates) -> Report {
         .filter(|p| !found.contains(p))
         .cloned()
         .collect();
-    if !gone.is_empty() {
+    if !gone.is_empty() && !root.join(ASIDE_DIR).is_dir() {
+        tracing::warn!(
+            count = gone.len(),
+            folder = ASIDE_DIR,
+            "set-aside entries kept: their folder is not there (the music folder may not be mounted yet); tried again at the next start"
+        );
+        report.waiting = gone.len();
+    } else if !gone.is_empty() {
         tracing::info!(
             count = gone.len(),
             "set-aside entries whose file is gone are dropped"
@@ -149,7 +161,6 @@ pub async fn run(bin: Arc<Bin>, dups: Arc<Duplicates>, activity: Option<crate::e
             .unwrap_or_default()
     };
     bin.set_left_behind(report.failed.len());
-    bin.wind_down();
     bin.summarize("Moved to the trash", None);
     drop(running);
     let Some(log) = activity else { return };
@@ -326,7 +337,49 @@ mod tests {
     }
 
     #[test]
-    fn an_entry_whose_file_is_gone_is_dropped_but_only_when_the_music_folder_is_there() {
+    fn entries_wait_while_the_old_folder_is_missing_and_move_once_it_is_back() {
+        let r = Rig::new("unmounted");
+        r.list_old("A/1.flac");
+        r.list_old("A/2.flac");
+        let r = Rig::open(r.dir.clone());
+        let report = migrate_now(&r.bin, &r.dups);
+        assert_eq!(
+            (report.dropped, report.waiting),
+            (0, 2),
+            "an empty mount point drops nothing"
+        );
+        assert_eq!(
+            Store::open(Some(&r.dir.join("state")))
+                .all(List::Aside)
+                .len(),
+            2
+        );
+        assert!(wanted(&r.dups), "tried again at the next start");
+        r.old("A/1.flac", false);
+        r.old("A/2.flac", false);
+        let r = Rig::open(r.dir.clone());
+        assert_eq!(migrate_now(&r.bin, &r.dups).moved, 2);
+        let titles: Vec<String> = r
+            .dups
+            .list(List::Aside)
+            .items
+            .into_iter()
+            .map(|i| i.title)
+            .collect();
+        assert!(
+            titles.contains(&"Title of A/1.flac".to_owned()),
+            "{titles:?}"
+        );
+        assert!(
+            Store::open(Some(&r.dir.join("state")))
+                .all(List::Aside)
+                .is_empty()
+        );
+        let _ = std::fs::remove_dir_all(&r.dir);
+    }
+
+    #[test]
+    fn an_entry_whose_file_is_gone_is_dropped_but_only_when_its_folder_is_there() {
         let r = Rig::new("gone");
         r.list_old("A/gone.flac");
         std::fs::remove_dir_all(r.root()).unwrap();
@@ -342,6 +395,13 @@ mod tests {
                 .contains_key("A/gone.flac")
         );
         std::fs::create_dir_all(r.root()).unwrap();
+        let r = Rig::open(r.dir.clone());
+        assert_eq!(
+            migrate_now(&r.bin, &r.dups).dropped,
+            0,
+            "an empty mount point"
+        );
+        std::fs::create_dir_all(r.root().join(ASIDE_DIR)).unwrap();
         let r = Rig::open(r.dir.clone());
         assert_eq!(migrate_now(&r.bin, &r.dups).dropped, 1);
         assert!(
