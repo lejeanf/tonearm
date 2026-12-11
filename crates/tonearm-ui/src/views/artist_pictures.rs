@@ -93,7 +93,11 @@ pub fn ArtistPictures() -> impl IntoView {
                     })}
                     <p class="muted" hidden=!p.on>
                         {if p.pending > 0 {
-                            format!("{} artists are still being looked up. {SENT}", p.pending)
+                            format!(
+                                "{} {} still being looked up. {SENT}",
+                                crate::live::plural(p.pending as usize, "artist"),
+                                if p.pending == 1 { "is" } else { "are" },
+                            )
                         } else {
                             SENT.to_owned()
                         }}
@@ -117,7 +121,7 @@ pub fn ArtistPictures() -> impl IntoView {
                                                     <Avatar name=name.clone() src=fallback(a.id)/>
                                                     <span class="rt">
                                                         {name.clone()}
-                                                        <small>{format!("{k} artists of this name")}</small>
+                                                        <small>{format!("{} of this name", crate::live::plural(k, "artist"))}</small>
                                                     </span>
                                                     <span class="thumbs round" aria-hidden="true">
                                                         {thumbs.into_iter().map(|t| view! { <Avatar name=name.clone() src=t/> }).collect_view()}
