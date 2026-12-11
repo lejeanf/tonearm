@@ -13,7 +13,7 @@ use tonearm_proto::tidy::{WorkStatus, grouped};
 use super::seek::{SeekBar, Wave};
 use crate::http;
 use crate::live::{Live, fmt_ms};
-use crate::ui::{Ic, Sheet, store};
+use crate::ui::{Ic, Sheet, Store, store};
 use crate::ws::Conn;
 
 const PAGE: usize = 100;
@@ -74,16 +74,87 @@ impl Picked {
     }
 }
 
-/// The songs in the order chosen: 0 by artist, 1 by album (the kept copy's), else as the
-/// server sends them, the most certain first.
-fn ordered(mut groups: Vec<DupGroup>, sort: usize) -> Vec<DupGroup> {
+/// The order of To review, which Compare follows.
+#[derive(Clone, Copy, PartialEq)]
+enum Sort {
+    Artist,
+    Album,
+    /// As the server sends them: the most certain first.
+    Certain,
+}
+
+impl Sort {
+    const ALL: [(Self, &'static str, &'static str); 3] = [
+        (Self::Artist, "artist", "Artist"),
+        (Self::Album, "album", "Album"),
+        (Self::Certain, "certain", "Most certain first"),
+    ];
+
+    fn value(self) -> &'static str {
+        Self::ALL.iter().find(|s| s.0 == self).map_or("", |s| s.1)
+    }
+
+    fn from_value(v: &str) -> Self {
+        Self::ALL
+            .iter()
+            .find(|s| s.1 == v)
+            .map_or(Self::Artist, |s| s.0)
+    }
+}
+
+/// The songs in the order chosen; an album is the kept copy's.
+fn ordered(mut groups: Vec<DupGroup>, sort: Sort) -> Vec<DupGroup> {
     let low = |t: &str| t.to_ascii_lowercase();
     match sort {
-        0 => groups.sort_by_cached_key(|g| (low(&g.artist), low(album(g)), low(&g.title))),
-        1 => groups.sort_by_cached_key(|g| (low(album(g)), low(&g.artist), low(&g.title))),
-        _ => {}
+        Sort::Artist => {
+            groups.sort_by_cached_key(|g| (low(&g.artist), low(album(g)), low(&g.title)));
+        }
+        Sort::Album => {
+            groups.sort_by_cached_key(|g| (low(album(g)), low(&g.artist), low(&g.title)));
+        }
+        Sort::Certain => {}
     }
     groups
+}
+
+/// The ids of the songs on screen: the first `shown` in the order chosen. What the box at the
+/// top of the table ticks, so that Fix never takes a song that was not shown.
+fn listed(groups: &[DupGroup], sort: Sort, shown: usize) -> Vec<String> {
+    ordered(groups.to_vec(), sort)
+        .into_iter()
+        .take(shown)
+        .map(|g| g.id)
+        .collect()
+}
+
+/// What Fix does with the ticked songs.
+#[derive(Default)]
+struct Plan {
+    /// The songs with something to do: a ticked song whose copies are all decided adds none.
+    songs: usize,
+    flag: Vec<String>,
+    spare: Vec<String>,
+    spare_bytes: u64,
+}
+
+/// Exact copies are set aside; where the copies differ, those that are not kept are flagged.
+fn plan(groups: &[DupGroup], picked: &Picked) -> Plan {
+    let mut plan = Plan::default();
+    for g in groups.iter().filter(|g| picked.has(&g.id)) {
+        let before = plan.flag.len() + plan.spare.len();
+        for (i, c) in g.copies.iter().enumerate().filter(|(_, c)| !c.flagged) {
+            if c.spare {
+                plan.spare_bytes += c.bytes;
+                plan.spare.push(c.path.clone());
+            } else if i != g.keep {
+                plan.flag.push(c.path.clone());
+            }
+        }
+        if plan.flag.len() + plan.spare.len() > before {
+            plan.songs += 1;
+        }
+    }
+    plan
 }
 
 /// The album of the copy that is kept.
@@ -101,37 +172,36 @@ struct Ask {
     next: Option<(&'static str, Value)>,
 }
 
-/// Sends a write and says what failed; `then` runs after it.
-fn send(url: &'static str, body: Option<Value>, then: impl FnOnce() + 'static) {
-    send_from(store(), url, body, then);
+/// One write. Says what failed, and is `true` when the server took the request.
+async fn write(st: Store, url: &'static str, body: &Option<Value>) -> bool {
+    let r = match body {
+        Some(b) => http::post(url, b).await,
+        None => http::post_empty(url).await,
+    };
+    match r {
+        Ok(text) => {
+            if let Ok(d) = serde_json::from_str::<DupDone>(&text)
+                && let Some(first) = d.failed.first()
+            {
+                st.flash(&format!(
+                    "{} not done: {first}",
+                    plural(d.failed.len(), "file", "files")
+                ));
+            }
+            true
+        }
+        Err(e) => {
+            st.flash(&e.text);
+            false
+        }
+    }
 }
 
-/// [`send`] for a caller that is no longer in the page's scope (after an `await`), with the
-/// store it took while it was.
-fn send_from(
-    st: crate::ui::Store,
-    url: &'static str,
-    body: Option<Value>,
-    then: impl FnOnce() + 'static,
-) {
+/// Sends a write; `then` runs after it.
+fn send(url: &'static str, body: Option<Value>, then: impl FnOnce() + 'static) {
+    let st = store();
     spawn_local(async move {
-        let r = match &body {
-            Some(b) => http::post(url, b).await,
-            None => http::post_empty(url).await,
-        };
-        match r {
-            Ok(text) => {
-                if let Ok(d) = serde_json::from_str::<DupDone>(&text)
-                    && let Some(first) = d.failed.first()
-                {
-                    st.flash(&format!(
-                        "{} not done: {first}",
-                        plural(d.failed.len(), "file", "files")
-                    ));
-                }
-            }
-            Err(e) => st.flash(&e.text),
-        }
+        write(st, url, &body).await;
         then();
     });
 }
@@ -143,7 +213,7 @@ pub fn Duplicates() -> impl IntoView {
     let data = RwSignal::new(None::<Result<DupOverview, String>>);
     let ask = RwSignal::new(None::<Ask>);
     let sel = RwSignal::new(None::<DupGroup>);
-    let sort = RwSignal::new(0usize);
+    let sort = RwSignal::new(Sort::Artist);
     let picked = RwSignal::new(Picked::default());
     expect_context::<Conn>().on_fixes_changed(move || bump(rev));
     Effect::new(move |_| {
@@ -216,36 +286,29 @@ fn Review(
     ask: RwSignal<Option<Ask>>,
     sel: RwSignal<Option<DupGroup>>,
     writable: Signal<bool>,
-    sort: RwSignal<usize>,
+    sort: RwSignal<Sort>,
     picked: RwSignal<Picked>,
 ) -> impl IntoView {
     let shown = RwSignal::new(PAGE);
+    let on_screen = move || {
+        data.with(|d| match d {
+            Some(Ok(o)) => listed(&o.groups, sort.get(), shown.get()),
+            _ => Vec::new(),
+        })
+    };
     let all_on = move || {
-        let n = data.with(|d| match d {
-            Some(Ok(o)) => o.groups.len(),
-            _ => 0,
-        });
-        picked.with(|p| p.0.len() == n)
+        let ids = on_screen();
+        !ids.is_empty() && picked.with(|p| ids.iter().all(|id| p.has(id)))
     };
     let fix = move |_| {
-        let (mut spare, mut bytes, mut flag, mut songs) = (Vec::new(), 0u64, Vec::new(), 0usize);
-        data.with_untracked(|d| {
-            let Some(Ok(o)) = d else { return };
-            for g in o
-                .groups
-                .iter()
-                .filter(|g| picked.with_untracked(|p| p.has(&g.id)))
-            {
-                songs += 1;
-                for (i, c) in g.copies.iter().enumerate().filter(|(_, c)| !c.flagged) {
-                    if c.spare {
-                        bytes += c.bytes;
-                        spare.push(c.path.clone());
-                    } else if i != g.keep {
-                        flag.push(c.path.clone());
-                    }
-                }
-            }
+        let Plan {
+            songs,
+            flag,
+            spare,
+            spare_bytes: bytes,
+        } = data.with_untracked(|d| match d {
+            Some(Ok(o)) => picked.with_untracked(|p| plan(&o.groups, p)),
+            _ => Plan::default(),
         });
         let mut does = Vec::new();
         if !spare.is_empty() {
@@ -333,12 +396,10 @@ fn Review(
                                 "Sort by "
                                 <select
                                     class="inp"
-                                    on:change=move |e| sort.set(event_target_value(&e).parse().unwrap_or(0))
-                                    prop:value=move || sort.get().to_string()
+                                    on:change=move |e| sort.set(Sort::from_value(&event_target_value(&e)))
+                                    prop:value=move || sort.get().value()
                                 >
-                                    <option value="0">"Artist"</option>
-                                    <option value="1">"Album"</option>
-                                    <option value="2">"Most certain first"</option>
+                                    {Sort::ALL.into_iter().map(|(_, value, text)| view! { <option value=value>{text}</option> }).collect_view()}
                                 </select>
                             </label>
                             <div class="ctbl-head dup">
@@ -348,18 +409,8 @@ fn Review(
                                     aria-label="Select every song listed"
                                     prop:checked=all_on
                                     on:change=move |_| {
-                                        let on = all_on();
-                                        picked
-                                            .update(|p| {
-                                                p.0.clear();
-                                                if !on {
-                                                    data.with_untracked(|d| {
-                                                        if let Some(Ok(o)) = d {
-                                                            p.0.extend(o.groups.iter().map(|g| g.id.clone()));
-                                                        }
-                                                    });
-                                                }
-                                            });
+                                        let ids = if untrack(all_on) { Vec::new() } else { untrack(on_screen) };
+                                        picked.set(Picked(ids));
                                     }
                                 />
                                 <span class="grow">"Song"</span>
@@ -413,7 +464,6 @@ fn GroupRow(
     picked: RwSignal<Picked>,
 ) -> impl IntoView {
     let id = StoredValue::new(g.id.clone());
-    let (tick, ticked) = (g.id.clone(), g.id.clone());
     let pick_label = format!("Select {}", g.title);
     let is_open =
         Memo::new(move |_| open.with(|o| id.with_value(|k| o.as_deref() == Some(k.as_str()))));
@@ -502,8 +552,8 @@ fn GroupRow(
                     class="c-sel"
                     type="checkbox"
                     aria-label=pick_label
-                    prop:checked=move || picked.with(|p| p.has(&ticked))
-                    on:change=move |_| picked.update(|p| p.toggle(&tick))
+                    prop:checked=move || picked.with(|p| id.with_value(|k| p.has(k)))
+                    on:change=move |_| picked.update(|p| id.with_value(|k| p.toggle(k)))
                 />
                 <button class="c-main" type="button" on:click=move |_| sel.set(Some(g.clone()))>
                     <span>
@@ -650,7 +700,7 @@ fn Compare(
     rev: RwSignal<u32>,
     writable: Signal<bool>,
     data: RwSignal<Option<Result<DupOverview, String>>>,
-    sort: RwSignal<usize>,
+    sort: RwSignal<Sort>,
 ) -> impl IntoView {
     let conn = expect_context::<Conn>();
     let live = expect_context::<Live>();
@@ -706,15 +756,20 @@ fn Compare(
                             .collect();
                         let paths: Vec<String> = copies.iter().map(|(_, c)| c.path.clone()).collect();
                         let id = g.id.clone();
-                        let queue = to_compare();
-                        let place = queue
-                            .iter()
-                            .position(|q| q.id == g.id)
-                            .map(|i| (i + 1, queue.len()));
+                        let shown_id = g.id.clone();
+                        let place = move || {
+                            data.track();
+                            sort.track();
+                            let queue = to_compare();
+                            queue
+                                .iter()
+                                .position(|q| q.id == shown_id)
+                                .map(|i| (i + 1, queue.len()))
+                        };
                         let group = StoredValue::new(paths.clone());
                         view! {
-                            {place
-                                .map(|(i, n)| {
+                            {move || {
+                                place().map(|(i, n)| {
                                     view! {
                                         <p class="dup-place">
                                             <span class="muted">{format!("{i} of {n} to compare")}</span>
@@ -728,7 +783,8 @@ fn Compare(
                                                 })}
                                         </p>
                                     }
-                                })}
+                                })
+                            }}
                             <p class="rt">{format!("{} \u{b7} {}", g.title, g.artist)}</p>
                             <p class="muted">{g.reasons.join(" \u{b7} ")}</p>
                             <p class="muted">{g.keep_why.clone()}</p>
@@ -1047,22 +1103,14 @@ fn Confirm(ask: RwSignal<Option<Ask>>, rev: RwSignal<u32>) -> impl IntoView {
     let go = move || {
         let Some(a) = ask.get_untracked() else { return };
         ask.set(None);
-        let Some((url, body)) = a.next else {
-            return send(a.url, a.body, move || bump(rev));
-        };
         let st = store();
         spawn_local(async move {
-            let first = match &a.body {
-                Some(b) => http::post(a.url, b).await,
-                None => http::post_empty(a.url).await,
-            };
-            match first {
-                Ok(_) => send_from(st, url, Some(body), move || bump(rev)),
-                Err(e) => {
-                    st.flash(&e.text);
-                    bump(rev);
-                }
+            if write(st, a.url, &a.body).await
+                && let Some((url, body)) = a.next
+            {
+                write(st, url, &Some(body)).await;
             }
+            bump(rev);
         });
     };
     view! {
@@ -1084,5 +1132,84 @@ fn Confirm(ask: RwSignal<Option<Ask>>, rev: RwSignal<u32>) -> impl IntoView {
                     })
             }}
         </Sheet>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn song(id: &str, artist: &str, album: &str, copies: &[(&str, bool, bool)]) -> DupGroup {
+        let copies: Vec<Value> = copies
+            .iter()
+            .map(|(path, spare, flagged)| {
+                json!({
+                    "path": path, "album": album, "format": "FLAC", "lossless": true, "kbps": 0,
+                    "ms": 1000, "bytes": 10, "flagged": flagged, "same": 0, "spare": spare,
+                })
+            })
+            .collect();
+        serde_json::from_value(json!({
+            "id": id, "artist": artist, "title": id, "confidence": "high", "reasons": [],
+            "copies": copies, "keep": 0, "keep_why": "", "wasted": 0,
+        }))
+        .expect("a group")
+    }
+
+    fn songs() -> Vec<DupGroup> {
+        vec![
+            song(
+                "c",
+                "Zed",
+                "Alpha",
+                &[("z/1", false, false), ("z/2", false, false)],
+            ),
+            song(
+                "a",
+                "Abe",
+                "Gamma",
+                &[("a/1", false, false), ("a/2", true, false)],
+            ),
+            song(
+                "b",
+                "Abe",
+                "Beta",
+                &[("b/1", false, false), ("b/2", false, true)],
+            ),
+        ]
+    }
+
+    #[test]
+    fn the_box_at_the_top_takes_only_the_songs_on_screen_in_the_order_chosen() {
+        let all = songs();
+        assert_eq!(listed(&all, Sort::Artist, 2), ["b", "a"]);
+        assert_eq!(listed(&all, Sort::Album, 2), ["c", "b"]);
+        assert_eq!(listed(&all, Sort::Certain, 2), ["c", "a"]);
+        assert_eq!(listed(&all, Sort::Certain, 100).len(), 3);
+    }
+
+    #[test]
+    fn fix_sets_exact_copies_aside_flags_the_others_and_never_the_kept_copy() {
+        let all = songs();
+        let p = plan(&all, &Picked(vec!["a".into(), "b".into(), "c".into()]));
+        assert_eq!(p.spare, ["a/2"]);
+        assert_eq!(p.spare_bytes, 10);
+        assert_eq!(p.flag, ["z/2"]);
+        assert_eq!(
+            p.songs, 2,
+            "the song whose other copy is flagged already has nothing to do"
+        );
+        assert_eq!(
+            plan(&all, &Picked(vec!["a".into()])).flag,
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn a_sort_survives_the_select() {
+        for (sort, value, _) in Sort::ALL {
+            assert!(Sort::from_value(value) == sort && sort.value() == value);
+        }
+        assert!(Sort::from_value("") == Sort::Artist);
     }
 }
