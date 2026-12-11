@@ -126,10 +126,29 @@ pub fn use_waveform(live: Live) -> ReadSignal<Vec<u8>> {
 
 const WAVE_BARS: usize = 120;
 
-/// The waveform of one library file, to compare copies; empty while it is computed or when
-/// the server cannot decode it.
+/// What makes a copy's waveform the player's slider while that copy plays.
+#[derive(Clone, Copy)]
+pub struct WaveSeek {
+    /// This copy is the track in the player.
+    pub on: Signal<bool>,
+    pub dur: u32,
+    pub dragging: RwSignal<Option<u32>>,
+    pub live: Live,
+    pub conn: Conn,
+}
+
+/// The waveform of one library file, to compare copies: a flat line while it is computed or
+/// when the server cannot decode it. While the copy plays, what was played is coloured and the
+/// wave is the slider.
 #[component]
-pub fn Wave(uri: String) -> impl IntoView {
+pub fn Wave(uri: String, seek: WaveSeek) -> impl IntoView {
+    let WaveSeek {
+        on,
+        dur,
+        dragging,
+        live,
+        conn,
+    } = seek;
     let (peaks, set_peaks) = signal(Vec::<u8>::new());
     wasm_bindgen_futures::spawn_local(async move {
         for _ in 0..TRIES {
@@ -143,17 +162,80 @@ pub fn Wave(uri: String) -> impl IntoView {
             }
         }
     });
-    move || {
-        peaks.with(|p| {
-            let bars = WAVE_BARS.min(p.len());
-            (bars > 0).then(|| {
-                view! {
-                    <svg class="wave" viewBox=format!("0 0 {} 48", bars * 4) preserveAspectRatio="none" aria-hidden="true">
-                        <path d=bars_path(p, bars)></path>
-                    </svg>
+    on_cleanup(move || {
+        if on.try_get_untracked() == Some(true) {
+            let _ = dragging.try_set(None);
+        }
+    });
+    let last = dur.saturating_sub(END_MARGIN_MS);
+    let now = move || {
+        dragging
+            .get()
+            .unwrap_or_else(|| live.elapsed_ms.get())
+            .min(dur)
+    };
+    let scrub = Scrub::new(
+        Signal::derive(move || on.get().then_some(dur).filter(|d| *d > 0)),
+        dragging,
+        conn,
+    );
+    let said = move |text: &dyn Fn() -> String| on.get().then(text);
+    view! {
+        <div
+            class="wave-seek"
+            class:on=move || on.get()
+            role=move || on.get().then_some("slider")
+            tabindex=move || on.get().then_some("0")
+            aria-label=move || on.get().then_some("Seek")
+            aria-valuemin=move || on.get().then_some("0")
+            aria-valuemax=move || said(&|| (dur / 1000).to_string())
+            aria-valuenow=move || said(&|| (now() / 1000).to_string())
+            aria-valuetext=move || said(&|| format!("{} of {}", fmt_ms(now()), fmt_ms(dur)))
+            style:--p=move || {
+                let at = if on.get() { now() } else { 0 };
+                format!("{}%", u64::from(at) * 100 / u64::from(dur.max(1)))
+            }
+            on:pointerdown=move |e: PointerEvent| scrub.down(&e, true)
+            on:pointermove=move |e: PointerEvent| scrub.moved(&e)
+            on:pointerup=move |e: PointerEvent| scrub.up(&e)
+            on:pointercancel=move |_| scrub.cancel()
+            on:keydown=move |e: KeyboardEvent| {
+                if !on.get_untracked() {
+                    return;
                 }
-            })
-        })
+                let at = now();
+                let to = match e.key().as_str() {
+                    "ArrowLeft" | "ArrowDown" => at.saturating_sub(STEP_MS),
+                    "ArrowRight" | "ArrowUp" => at.saturating_add(STEP_MS),
+                    "Home" => 0,
+                    "End" => last,
+                    _ => return,
+                };
+                e.prevent_default();
+                conn.command(Command::Seek { ms: to.min(last) }, None);
+            }
+        >
+            {move || {
+                peaks
+                    .with(|p| {
+                        let bars = WAVE_BARS.min(p.len());
+                        (bars > 0)
+                            .then(|| {
+                                let d = bars_path(p, bars);
+                                let frame = format!("0 0 {} 48", bars * 4);
+                                view! {
+                                    <svg class="wave" viewBox=frame.clone() preserveAspectRatio="none" aria-hidden="true">
+                                        <path d=d.clone()></path>
+                                    </svg>
+                                    <svg class="wave played" viewBox=frame preserveAspectRatio="none" aria-hidden="true">
+                                        <path d=d></path>
+                                    </svg>
+                                }
+                            })
+                    })
+            }}
+            <i class="thumb"></i>
+        </div>
     }
 }
 
