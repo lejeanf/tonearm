@@ -100,7 +100,7 @@ impl RadioStore {
         };
         {
             let mut inner = store.lock();
-            store.reload(&mut inner);
+            store.reload(&mut inner, false);
             store.tx.send_replace(Arc::new(inner.stations.clone()));
         }
         Arc::new(store)
@@ -120,10 +120,10 @@ impl RadioStore {
 
     /// Reads the file when it differs from what was last seen. Returns whether the list
     /// changed. A failure blocks changes and keeps the list in memory.
-    fn reload(&self, inner: &mut Inner) -> bool {
+    fn reload(&self, inner: &mut Inner, force: bool) -> bool {
         let Some(path) = &self.path else { return false };
         let now = Self::stamp(path);
-        if now == inner.seen {
+        if !force && now == inner.seen {
             return false;
         }
         inner.seen = now.clone();
@@ -154,9 +154,26 @@ impl RadioStore {
 
     /// Picks up an edit made on disk, and tells the subscribers about it.
     fn sync(&self, inner: &mut Inner) {
-        if self.reload(inner) {
+        if self.reload(inner, false) {
             self.tx.send_replace(Arc::new(inner.stations.clone()));
         }
+    }
+
+    /// Before a change: locks the file against the other processes that write it
+    /// (`tonearm import-mympd`), then reads it whatever its time stamp says. The lock is
+    /// dropped after the save. Never held across an `.await`.
+    fn begin_change(&self, inner: &mut Inner) -> Result<Option<crate::fsutil::Locked>, RadioError> {
+        let Some(path) = &self.path else {
+            return Ok(None);
+        };
+        let lock = crate::fsutil::locked(path).map_err(|e| {
+            tracing::warn!(file = %path.display(), error = %e, "radio favourites not saved: the file cannot be locked");
+            RadioError::Io(format!("cannot lock the radio favourites: {e}"))
+        })?;
+        if self.reload(inner, true) {
+            self.tx.send_replace(Arc::new(inner.stations.clone()));
+        }
+        Ok(Some(lock))
     }
 
     fn publish(&self, inner: &Inner) {
@@ -241,7 +258,7 @@ impl RadioStore {
     pub fn add(&self, draft: StationDraft) -> Result<Station, RadioError> {
         let draft = validate::clean(draft).map_err(RadioError::Invalid)?;
         let mut inner = self.lock();
-        self.sync(&mut inner);
+        let _file = self.begin_change(&mut inner)?;
         if let Some(blocked) = &inner.blocked {
             return Err(RadioError::Blocked(blocked.clone()));
         }
@@ -270,7 +287,7 @@ impl RadioStore {
     /// reported, and the list stops growing at [`MAX_STATIONS`].
     pub fn add_many(&self, drafts: Vec<StationDraft>) -> Result<ImportResult, RadioError> {
         let mut inner = self.lock();
-        self.sync(&mut inner);
+        let _file = self.begin_change(&mut inner)?;
         if let Some(blocked) = &inner.blocked {
             return Err(RadioError::Blocked(blocked.clone()));
         }
@@ -308,7 +325,7 @@ impl RadioStore {
     /// Moves a station by `delta` places (negative = towards the top), stopping at the ends.
     pub fn move_by(&self, id: u32, delta: i32) -> Result<(), RadioError> {
         let mut inner = self.lock();
-        self.sync(&mut inner);
+        let _file = self.begin_change(&mut inner)?;
         let from = inner
             .stations
             .iter()
@@ -336,7 +353,7 @@ impl RadioStore {
 
     pub fn remove(&self, id: u32) -> Result<(), RadioError> {
         let mut inner = self.lock();
-        self.sync(&mut inner);
+        let _file = self.begin_change(&mut inner)?;
         let at = inner
             .stations
             .iter()
@@ -565,6 +582,30 @@ mod tests {
         s.add(d("Charlie")).unwrap();
         assert_eq!(names(&other), ["Alpha", "Bravo", "Charlie"]);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn two_processes_adding_at_once_lose_nothing() {
+        let dir = tmp();
+        let threads: Vec<_> = (0..2)
+            .map(|t| {
+                let dir = dir.clone();
+                std::thread::spawn(move || {
+                    let s = RadioStore::open(Some(&dir));
+                    for i in 0..20 {
+                        s.add(d(&format!("t{t}-{i}"))).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        let all = RadioStore::open(Some(&dir)).list();
+        assert_eq!(all.len(), 40);
+        let ids: std::collections::BTreeSet<u32> = all.iter().map(|s| s.id).collect();
+        assert_eq!(ids.len(), 40, "no id given twice");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

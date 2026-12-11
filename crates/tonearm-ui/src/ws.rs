@@ -413,7 +413,7 @@ impl Conn {
         let st = crate::ui::store();
         self.send(cmd, move |r| {
             if let Err(e) = r {
-                st.say(&e);
+                st.tell(&e);
             }
         });
     }
