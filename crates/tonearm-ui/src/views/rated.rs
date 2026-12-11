@@ -1,4 +1,4 @@
-//! Music › Liked & disliked (with the trash), and the "Remove album from disk" sheet.
+//! Music › Liked & disliked, and the "Remove album from disk" sheet.
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -6,7 +6,7 @@ use tonearm_proto::Rating;
 use tonearm_proto::duplicates::fmt_bytes;
 use tonearm_proto::library::LibItem;
 use tonearm_proto::ratings::{
-    RatedItem, RatedList, RemovePreview, RemoveRequest, TrashDone, TrashList, TrashRequest,
+    RatedItem, RatedList, RemovePreview, RemoveRequest, TrashDone, TrashRequest,
 };
 
 use super::rate::{IN_LISTS, rate_button};
@@ -42,16 +42,15 @@ pub fn Rated() -> impl IntoView {
         }
     };
     view! {
-        <div class="seg" role="group" aria-label="Show" style:--n="3" style:--i=move || tab.get().to_string()>
+        <div class="seg" role="group" aria-label="Show" style:--n="2" style:--i=move || tab.get().to_string()>
             {seg(0, "Liked")}
             {seg(1, "Disliked")}
-            {seg(2, "Trash")}
         </div>
         {move || match tab.get() {
             0 => view! { <Listed wanted=Rating::Like/> }.into_any(),
-            1 => view! { <Listed wanted=Rating::Dislike/> }.into_any(),
-            _ => view! { <Trash/> }.into_any(),
+            _ => view! { <Listed wanted=Rating::Dislike/> }.into_any(),
         }}
+        <a class="link-row" href=Route::Trash.href()>"Trash"</a>
     }
 }
 
@@ -140,95 +139,6 @@ fn row(conn: Conn, i: RatedItem) -> impl IntoView {
                 {rate_button::<IN_LISTS>(conn, i.item, &i.title, Rating::Dislike, "ib")}
             </div>
         </li>
-    }
-}
-
-#[component]
-fn Trash() -> impl IntoView {
-    let st = store();
-    let rev = RwSignal::new(0u32);
-    let list = RwSignal::new(None::<Result<TrashList, String>>);
-    let asking = RwSignal::new(false);
-    let bump = move || {
-        rev.try_update(|r| *r = r.wrapping_add(1));
-    };
-    Effect::new(move |_| {
-        rev.get();
-        spawn_local(async move {
-            let r = http::get::<TrashList>("/api/trash")
-                .await
-                .map_err(|e| e.text);
-            list.try_set(Some(r));
-        });
-    });
-    let empty = move || {
-        asking.set(false);
-        spawn_local(async move {
-            match http::post_for::<_, TrashDone>("/api/trash/empty", &None::<TrashRequest>).await {
-                Ok(d) => {
-                    if let Some(w) = d.warnings.first() {
-                        st.flash(w);
-                    }
-                }
-                Err(e) => st.tell(&e.text),
-            }
-            bump();
-        });
-    };
-    let what = Memo::new(move |_| {
-        list.with(|l| match l {
-            Some(Ok(l)) => format!(
-                "{} \u{b7} {}",
-                plural(l.items.len(), "album"),
-                fmt_bytes(l.bytes)
-            ),
-            _ => String::new(),
-        })
-    });
-    view! {
-        {move || match list.get() {
-            None => view! { <p class="muted pad" role="status">"Loading\u{2026}"</p> }.into_any(),
-            Some(Err(e)) => view! { <p class="err-msg" role="alert">{e}</p> }.into_any(),
-            Some(Ok(l)) if l.items.is_empty() => view! { <p class="muted pad">"The trash is empty."</p> }.into_any(),
-            Some(Ok(l)) => view! {
-                <h2 class="big-h">{what}</h2>
-                <p class="muted">"Still on disk until you empty the trash."</p>
-                <button class="btn" type="button" on:click=move |_| asking.set(true)>"Empty trash"</button>
-                <ul class="list gap">
-                    {l
-                        .items
-                        .into_iter()
-                        .map(|i| {
-                            let id = i.id;
-                            let sub = format!("{} \u{b7} {} \u{b7} {}", i.artist, plural(i.files as usize, "file"), fmt_bytes(i.bytes));
-                            view! {
-                                <li class="split">
-                                    <div class="row">
-                                        <span class="rt">{i.title.clone()}<small>{sub}</small></span>
-                                    </div>
-                                    <button
-                                        class="btn ghost sm"
-                                        type="button"
-                                        aria-label=format!("Restore {}", i.title)
-                                        on:click=move |_| restore(id, bump)
-                                    >
-                                        "Restore"
-                                    </button>
-                                </li>
-                            }
-                        })
-                        .collect_view()}
-                </ul>
-            }
-            .into_any(),
-        }}
-        <Sheet open=asking title="Empty trash?">
-            <p>{move || format!("Delete {} for good? This cannot be undone.", what.get())}</p>
-            <div class="btns">
-                <button class="btn ghost" type="button" on:click=move |_| asking.set(false)>"Cancel"</button>
-                <button class="btn" type="button" on:click=move |_| empty()>"Delete for good"</button>
-            </div>
-        </Sheet>
     }
 }
 

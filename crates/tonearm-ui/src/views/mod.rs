@@ -3,6 +3,7 @@
 pub mod album_check;
 pub mod artist_pictures;
 pub mod automations;
+mod bin_table;
 pub mod complete;
 pub mod covers;
 pub mod discover;
@@ -26,6 +27,7 @@ pub mod tidy;
 mod tidy_albums;
 mod tidy_diff;
 mod tidy_names;
+pub mod trash;
 pub mod unstick;
 pub mod updates;
 pub mod volume;

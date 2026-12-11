@@ -324,11 +324,13 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
             allow_loopback: cfg.shelly_allow_loopback,
         },
     });
+    let bin = crate::trash::Bin::open(cfg.music_root.clone(), cfg.state_dir.as_deref());
     let duplicates = crate::duplicates::Duplicates::start(crate::duplicates::Config {
         library: cfg.library.clone(),
         music_root: cfg.music_root.clone(),
         state_dir: cfg.state_dir.clone(),
         mpd: cfg.mpd.clone(),
+        trash: bin.clone(),
         activity: cfg.player.clone(),
     });
     let lidarr = crate::lidarr::Lidarr::start(crate::lidarr::LidarrConfig {
@@ -371,13 +373,17 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
     lidarr.use_ratings(ratings.clone());
     let trash = crate::trash::Trash::new(crate::trash::Config {
         library: cfg.library.clone(),
-        music_root: cfg.music_root.clone(),
-        state_dir: cfg.state_dir.clone(),
+        bin: bin.clone(),
         mpd: cfg.mpd.clone(),
         lidarr: lidarr.clone(),
         ratings: ratings.clone(),
         activity: cfg.player.clone(),
     });
+    tokio::spawn(crate::trash::migrate::run(
+        bin.clone(),
+        duplicates.clone(),
+        cfg.player.clone(),
+    ));
     let tidy = crate::tidy::Tidy::new(crate::tidy::Config {
         mpd: cfg.mpd.clone(),
         music_root: Some(cfg.music_root.clone()),

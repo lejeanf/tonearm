@@ -42,6 +42,7 @@ pub enum Screen {
     /// Duplicates, for one library album if it is given.
     Duplicates(Option<u32>),
     Rated,
+    Trash,
     /// The "Remove album from disk" sheet of an album page.
     RemoveAlbum(RwSignal<Option<u32>>),
     Requests,
@@ -123,7 +124,9 @@ impl Screen {
             Screen::Player(_) | Screen::Queue => Chunk::Player,
             Screen::Covers | Screen::CoverFinder(_) => Chunk::Covers,
             Screen::Tidy(_) | Screen::TagEditor(..) | Screen::AlbumCheck(..) => Chunk::Tidy,
-            Screen::Duplicates(_) | Screen::Rated | Screen::RemoveAlbum(_) => Chunk::Duplicates,
+            Screen::Duplicates(_) | Screen::Rated | Screen::Trash | Screen::RemoveAlbum(_) => {
+                Chunk::Duplicates
+            }
             Screen::Requests
             | Screen::RequestArtist(_)
             | Screen::RequestLabel(_)
@@ -148,7 +151,9 @@ fn chunk_of(route: Route) -> Chunk {
         Route::Settings => Chunk::Settings,
         Route::Covers => Chunk::Covers,
         Route::Tidy | Route::TidyAlbum(_) | Route::TidyNames(_) => Chunk::Tidy,
-        Route::Duplicates | Route::DuplicatesOf(_) | Route::Rated => Chunk::Duplicates,
+        Route::Duplicates | Route::DuplicatesOf(_) | Route::Rated | Route::Trash => {
+            Chunk::Duplicates
+        }
         Route::RequestArtist(_) | Route::RequestLabel(_) | Route::RequestComplete(_) => {
             Chunk::Requests
         }
@@ -264,6 +269,7 @@ fn duplicates(screen: Screen) -> AnyView {
     use crate::views::rated::{Rated, RemoveSheet};
     match screen {
         Screen::Rated => view! { <Rated/> }.into_any(),
+        Screen::Trash => view! { <crate::views::trash::Trash/> }.into_any(),
         Screen::RemoveAlbum(sel) => view! { <RemoveSheet sel=sel/> }.into_any(),
         Screen::Duplicates(of) => {
             view! { <crate::views::duplicates::Duplicates of=of/> }.into_any()

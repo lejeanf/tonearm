@@ -22,6 +22,18 @@ means nothing has been released yet.
   header row, which stays in view, instead of floating over the list.
 
 ### Changed
+- **Music › Trash** lists removed albums and set-aside songs together, newest first, with
+  **Restore** for one or several (with a progress card and **Stop**), **Empty trash**, and the
+  folders a cut-short removal left behind. Open it from Liked & disliked, after a set-aside in
+  Duplicates, or from Settings › Library. Liked & disliked no longer has a Trash tab, and
+  Duplicates no longer has a Set aside tab.
+- **Removed albums and set-aside songs share one trash.** Duplicates' **Set aside** and
+  "Find the rest of an album" now move copies to `.tonearm-trash/` in your music folder, like
+  **Remove album from disk**. At the first start after the update, the copies set aside
+  earlier move from `.tonearm-removed/` into it with their titles and dates; nothing is
+  deleted. A copy that cannot move stays where it is and is tried again at each start.
+  Emptying the trash also deletes the leftover numbered folders of a removal that was cut
+  short.
 - **Tags & names: an unfolded album reads Before | After.** What every track shares (album,
   year…) is said once, tracks are in number order, and changed values are highlighted.
 - **Tags & names: a folder that mixes many albums is no longer written as one.** It says "not
@@ -37,6 +49,8 @@ means nothing has been released yet.
   once.
 
 ### Fixed
+- **Setting a copy aside checks the real folder.** A folder link inside the music folder that
+  points outside it can no longer lead a set-aside, or a put-back, out of the music folder.
 - **Duplicates** no longer stays on "Updating the library…" after a set-aside or a put-back
   that the server has finished: the page now asks again by itself while a job or the first
   check runs, where it used to wait for the server to tell it.
@@ -79,6 +93,10 @@ means nothing has been released yet.
 - **The Proxmox installer always checks a downloaded release's signature.** Without minisign
   on the host, `--version` used to install after checking only the SHA-256 sum, which comes
   from the same place as the binary. It now asks you to `apt install minisign` first.
+
+### Deprecated
+- `GET /api/duplicates/aside`, `POST /api/duplicates/put-back` and `POST /api/duplicates/empty`
+  still work on the songs Duplicates sent, for one release; use `/api/trash` instead.
 
 ## [0.1.9] - 2026-12-10
 

@@ -781,6 +781,60 @@ async fn lidarr_covers_need_a_paired_device() -> TestResult {
     Ok(())
 }
 
+/// The trash's new changing routes need a paired device and refuse another site; reading
+/// the trash stays open.
+#[tokio::test]
+async fn trash_changes_need_a_paired_device() -> TestResult {
+    let secret = "7c".repeat(32);
+    let h = harness_with(AdminToken::parse(&secret), fixture_assets()).await?;
+    let cookie = format!("tonearm_admin={secret}");
+    let routes = [
+        ("/api/trash/restore-many", r#"{"ids":[1]}"#),
+        ("/api/trash/stop", ""),
+        ("/api/trash/ghost/restore", r#"{"name":"1"}"#),
+        ("/api/trash/ghost/delete", r#"{"name":"1"}"#),
+    ];
+    for (path, body) in routes {
+        let json = [("Content-Type", "application/json")];
+        let r = http_request(h.addr, "POST", path, &json, Some(body)).await?;
+        assert_eq!(r.status, 403, "unpaired: {path}");
+        let r = http_request(
+            h.addr,
+            "POST",
+            path,
+            &[
+                ("Content-Type", "application/json"),
+                ("Cookie", cookie.as_str()),
+                ("Origin", "http://evil.example"),
+            ],
+            Some(body),
+        )
+        .await?;
+        assert_eq!(r.status, 403, "another site: {path}");
+    }
+    assert_eq!(http_get(h.addr, "/api/trash").await?.status, 200);
+    let paired = [
+        ("Content-Type", "application/json"),
+        ("Cookie", cookie.as_str()),
+    ];
+    for ids in ["[]", &format!("[{}]", vec!["1"; 201].join(","))] {
+        let body = format!(r#"{{"ids":{ids}}}"#);
+        let r = http_request(
+            h.addr,
+            "POST",
+            "/api/trash/restore-many",
+            &paired,
+            Some(&body),
+        )
+        .await?;
+        assert_eq!(
+            r.status, 400,
+            "a bad count is a bad request, not a running job"
+        );
+    }
+    Ok(())
+}
+
 /// With the token off (default), pairing does not exist and everyone counts as unpaired.
 #[tokio::test]
 async fn admin_token_off_changes_nothing() -> TestResult {
