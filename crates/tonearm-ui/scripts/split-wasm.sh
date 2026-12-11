@@ -38,7 +38,10 @@ linked="$target/wasm32-unknown-unknown/$profile/tonearm-ui.wasm"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/split" "$work/bg" "$work/out"
-wasm-split-cli --target web --out-name main "$linked" "$work/split"
+# Shared chunks are merged while one more request is judged dearer than this many bytes. The
+# default (16 KiB) let a small change elsewhere regroup 15 KB that Radios does not use into a
+# chunk it loads; 6 KiB keeps every tab's first load lower (docs/ARCHITECTURE.md, "Chunks").
+wasm-split-cli --target web --out-name main --cost-model binary --request-cost 6144 "$linked" "$work/split"
 "$bindgen" --target web --no-typescript --keep-lld-exports --out-dir "$work/bg" --out-name main "$work/split/main.wasm"
 [ ! -d "$work/bg/snippets" ] || die "wasm-bindgen wrote JS snippets, which this script does not copy"
 
