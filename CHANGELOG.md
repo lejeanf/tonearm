@@ -8,6 +8,11 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Added
+- **Check this album.** On an album page, **⋯ > Check this album** lists what is wrong with
+  that album alone (cover, tags, file names, duplicates), each with a button that opens the
+  right page at that album. Nothing is changed by checking.
+
 ### Changed
 - The Radios tab downloads about 40 KB less before it first shows, and every other tab a little
   less: the interface's shared code is cut into a few more, smaller pieces.

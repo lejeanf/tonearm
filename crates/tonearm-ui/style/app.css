@@ -823,3 +823,13 @@ button.more{display:block;width:100%;min-height:44px;padding:0;border:0;border-b
 .te-changes{max-height:40vh;overflow:auto;margin:0 0 8px;padding:0;list-style:none;font-size:.875rem;overflow-wrap:anywhere}
 .te-changes li{padding:4px 0;border-top:.5px solid var(--line)}
 .te-changes small{display:block;color:var(--dim);font-size:.75rem}
+.alb-check{margin:8px 0 12px;padding:6px 12px 8px;border-radius:var(--r2);background:var(--surface)}
+.alb-check p{margin:0}
+.alb-check .chk-head{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:40px}
+.alb-check ul{margin:0;padding:0;list-style:none}
+.alb-check li{display:flex;align-items:center;gap:12px;padding:8px 0;border-top:.5px solid var(--line)}
+.alb-check li .grow{flex:1;min-width:0;display:flex;flex-direction:column}
+.alb-check li small{color:var(--dim);overflow-wrap:anywhere}
+.alb-check .btn{min-height:34px;width:auto;white-space:nowrap;text-decoration:none;display:inline-flex;align-items:center}
+.alb-check .ok{display:flex;align-items:center;gap:8px;padding:6px 0 4px}
+.alb-check .unchecked{padding:6px 0 2px}
