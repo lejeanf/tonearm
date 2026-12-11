@@ -354,6 +354,16 @@ pub struct WorkStatus {
     pub held: Vec<Blocked>,
 }
 
+/// "1 file", "12,305 files".
+pub fn plural(n: u32, one: &str) -> String {
+    format!("{} {one}{}", grouped(n), if n == 1 { "" } else { "s" })
+}
+
+/// File names' heading, and Check this album's line.
+pub fn files_to_rename(n: u32) -> String {
+    format!("{} to rename", plural(n, "file"))
+}
+
 /// "12,305".
 pub fn grouped(n: u32) -> String {
     let digits = n.to_string();

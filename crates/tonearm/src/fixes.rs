@@ -5,7 +5,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::{Notify, watch};
+use tonearm_proto::album_check::{AlbumCheck, AlbumProblem, AlbumProblemKind as Kind};
+use tonearm_proto::duplicates::songs_with_copies;
 use tonearm_proto::library::FixCounts;
+use tonearm_proto::tidy::files_to_rename;
 
 use crate::covers::Covers;
 use crate::duplicates::Duplicates;
@@ -39,6 +42,79 @@ pub struct Sources {
     pub tidy: Arc<Tidy>,
     pub duplicates: Arc<Duplicates>,
     pub library: Option<library::Handle>,
+}
+
+impl Sources {
+    /// What each fixing page would change in album `id`, by the rules of the counts below
+    /// (the same functions), from their last scans: it never starts one. `None`: no such
+    /// album.
+    pub async fn album_check(&self, id: u32) -> Option<AlbumCheck> {
+        let lib = self.library.as_ref()?;
+        let index = lib.raw_index();
+        let files: std::collections::HashSet<String> = index
+            .album(id)?
+            .tracks
+            .iter()
+            .map(|t| t.uri.clone())
+            .collect();
+        let mut out = AlbumCheck {
+            album: id,
+            ..AlbumCheck::default()
+        };
+        let covers = self.covers.clone();
+        let cover = tokio::task::spawn_blocking(move || covers.album(&id.to_string()))
+            .await
+            .ok()
+            .flatten();
+        if let Some(c) = cover.filter(|c| c.state.to_fix()) {
+            out.problems.push(AlbumProblem {
+                kind: Kind::Cover,
+                count: 1,
+                target: String::new(),
+                words: c.state.words(c.px),
+            });
+        }
+        match self.tidy.album_to_fix(files.clone()).await {
+            Ok(Some((tags, names))) => {
+                for a in tags {
+                    let words: Vec<&str> = a.issues.iter().map(|i| i.words()).collect();
+                    out.problems.push(AlbumProblem {
+                        kind: Kind::Tags,
+                        count: a.tracks,
+                        target: a.id,
+                        words: words.join(", "),
+                    });
+                }
+                for (group, n) in names {
+                    out.problems.push(AlbumProblem {
+                        kind: Kind::Names,
+                        count: n,
+                        target: group,
+                        words: files_to_rename(n),
+                    });
+                }
+            }
+            Ok(None) => out
+                .unchecked
+                .push("Tags & names: not scanned yet".to_owned()),
+            Err(e) => out.unchecked.push(format!("Tags & names: {e}")),
+        }
+        if self.duplicates.looked() {
+            let n = self.duplicates.to_review_among(&files);
+            if n > 0 {
+                out.problems.push(AlbumProblem {
+                    kind: Kind::Duplicates,
+                    count: n,
+                    target: id.to_string(),
+                    words: songs_with_copies(n),
+                });
+            }
+        } else {
+            out.unchecked
+                .push("Duplicates: the library has not been looked through yet".to_owned());
+        }
+        Some(out)
+    }
 }
 
 /// The counts, for the socket sessions.
