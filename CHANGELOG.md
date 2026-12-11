@@ -18,6 +18,11 @@ means nothing has been released yet.
   once.
 
 ### Fixed
+- **Tags & names can write tags to files it refused before.** MP3s with text stored without a
+  byte order mark (the cause of artist names shown as Chinese characters), a blank comment
+  language, two tags one after the other, or a long gap before the sound are now written. A
+  file that still cannot be written safely is left as it was, and the page says why in plain
+  words, grouped by reason, with how many files were written. Files over 256 MiB are skipped.
 - **Tags & names** flags names that are contact or promo text (an email, a telephone number, a
   web address, "download from") and suggests one from the folder and file names. Covers does not
   search for an album named that way and links to the fix.
@@ -27,6 +32,9 @@ means nothing has been released yet.
   on the server, with a card that shows how far it is, the file it is on and **Stop**, then
   what happened and each file that could not be moved, with the reason. A stop midway leaves
   every moved file listed under **Set aside**. **Put back** works the same way.
+- **The Proxmox installer always checks a downloaded release's signature.** Without minisign
+  on the host, `--version` used to install after checking only the SHA-256 sum, which comes
+  from the same place as the binary. It now asks you to `apt install minisign` first.
 
 ## [0.1.9] - 2026-12-10
 

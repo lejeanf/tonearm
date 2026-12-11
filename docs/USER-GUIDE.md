@@ -449,7 +449,9 @@ A change runs on the server, so you can leave the page or close the app. A bar a
 shows how far it is, the album it is on and how many files were moved, skipped and failed.
 **Stop** finishes the current album and halts; what is done stays in **Changes**.
 At the end it says what happened and lists each problem with its reason (a name already taken,
-no permission). Nothing is ever overwritten. Renames are also written in
+no permission). After a tag write that left files alone it says how many were written and how
+many skipped, with one line for each reason naming the first files. A skipped file is exactly as
+before. A written file is a new file on the disk: hard links to the old one keep the old tags. Nothing is ever overwritten. Renames are also written in
 **Settings > Activity log**.
 
 With Lidarr set up, while it would name new downloads differently the File names tab says so
