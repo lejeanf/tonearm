@@ -644,6 +644,16 @@ face (`/api/tidy…`). Nothing is written without a confirmed request, and no fi
   the album reads back, and comes after the title pattern and before any MusicBrainz match;
   otherwise what reads back is a candidate on the album's page. Albums whose garbled text reads
   back are not renamed until it is fixed.
+- **Contact info or promo text** (`parse::without_contact`) in a title, artist, album artist or
+  album: an email or web address, a telephone number (international, North American or French in
+  shape, or any long number next to a word such as "booking"), "booking:", "download from",
+  "promo only". `suggest::from_contact` writes what is left of the tag, else the folder or file
+  name; it is never certain, so such an album is Ready to fix only when MusicBrainz agrees
+  (which is asked for the folder's name). The album is not renamed meanwhile, and Covers neither
+  searches for it (bulk, weekly or on opening its row) nor counts it in "Search all".
+- **A busy source** (503, 429 or no answer in time) is asked again after 2, 5 and 15 seconds
+  (`Fetcher::get_patiently`). A bulk cover search puts an album that got nothing for this reason
+  at the end of its queue once, and never marks it "wanted" for it.
 - **The album page's editor** (`views/tag_editor.rs`, in the `tidy` chunk) reads the files' tags
   with `POST /api/tidy/tags` and writes with `POST /api/tidy/edit`. Each change names the value
   it replaces and is refused when MPD's database (the scan the page was built from, not the

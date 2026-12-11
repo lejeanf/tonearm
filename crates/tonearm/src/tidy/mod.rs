@@ -330,6 +330,7 @@ impl Tidy {
             .map(|f| f.candidates.clone())
             .unwrap_or_default();
         candidates.extend(suggest::from_garbled(g));
+        candidates.extend(suggest::from_contact(g));
         candidates.extend(suggest::from_names(g));
         Ok(AlbumFix {
             album: self.album_view(g),
@@ -366,7 +367,11 @@ impl Tidy {
             Err(e) => put(
                 Lookup::Not,
                 Vec::new(),
-                Some(format!("MusicBrainz could not be asked: {e}")),
+                Some(if crate::net::fetch::is_busy(&e) {
+                    crate::net::fetch::plain("MusicBrainz", &e)
+                } else {
+                    format!("MusicBrainz could not be asked: {e}")
+                }),
             ),
         }
     }

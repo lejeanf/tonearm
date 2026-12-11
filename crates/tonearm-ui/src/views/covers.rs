@@ -123,6 +123,28 @@ fn items(albums: Vec<CoverAlbum>, suggestions: &[Suggestion]) -> Vec<Item> {
     out
 }
 
+const NOTHING: &str = "No source knows this album";
+
+/// A row's line on what was found; for an album named with contact text, where to fix it.
+fn meta_line(item: Item, bulk: Memo<BulkJob>, is_open: Memo<bool>) -> AnyView {
+    if item.album.contact && item.sugg.is_none() {
+        return view! {
+            "Album name looks like contact info"
+            <br/>
+            <a href="#/music/tags">"Fix it in Tags & names"</a>
+        }
+        .into_any();
+    }
+    view! {
+        {move || {
+            let line = bulk.with(|b| offer(&item, b));
+            // The open finder says it itself.
+            if is_open.get() && line == NOTHING { String::new() } else { line }
+        }}
+    }
+    .into_any()
+}
+
 fn status(a: &CoverAlbum) -> String {
     match (a.state, a.px) {
         (State::LowRes, Some(px)) => format!("{px} px"),
@@ -144,7 +166,8 @@ fn offer(i: &Item, b: &BulkJob) -> String {
         (Some(s), _) if s.others.is_empty() => found(&s.candidate),
         (Some(s), _) => format!("{} covers to choose from", s.others.len() + 1),
         (None, _) if b.current_id.as_ref() == Some(id) => "Searching…".into(),
-        (None, _) if b.nothing.contains(id) => "No source knows this album".into(),
+        (None, _) if b.busy.contains(id) => "MusicBrainz is busy, will retry".into(),
+        (None, _) if b.nothing.contains(id) => NOTHING.into(),
         (None, State::Wanted) => "not found, looked for weekly".into(),
         (None, State::NoCover) => String::new(),
         (None, _) => "not looked for yet".into(),
@@ -264,7 +287,7 @@ fn AlbumCovers() -> impl IntoView {
                     }
                     .into_any()
                 } else {
-                    let n = shown.with(|l| l.iter().filter(|i| i.album.state != State::NoCover).count());
+                    let n = shown.with(|l| l.iter().filter(|i| i.album.state != State::NoCover && !i.album.contact).count());
                     (n > 0)
                         .then(|| {
                             view! {
@@ -422,16 +445,26 @@ fn AlbumCovers() -> impl IntoView {
                     }
                 })
         }}
-        <FindCovers
-            bulk
-            unsearched=Signal::derive(move || {
-                all.with(|l| {
-                    l.iter()
-                        .filter(|i| i.sugg.is_none() && matches!(i.album.state, State::Missing | State::LowRes))
-                        .count()
+        // Nothing to find when every album listed waits for its name to be fixed.
+        {move || {
+            all.with(|l| l.is_empty() || l.iter().any(|i| !i.album.contact))
+                .then(|| view! {
+                    <FindCovers
+                        bulk
+                        unsearched=Signal::derive(move || {
+                            all.with(|l| {
+                                l.iter()
+                                    .filter(|i| {
+                                        i.sugg.is_none()
+                                            && !i.album.contact
+                                            && matches!(i.album.state, State::Missing | State::LowRes)
+                                    })
+                                    .count()
+                            })
+                        })
+                    />
                 })
-            })
-        />
+        }}
     }
 }
 
@@ -460,8 +493,25 @@ fn CovRow(
     });
     let title = item.album.title.clone();
     let sub = format!("{} · {}", item.album.artist, status(&item.album));
-    let row = item.clone();
-    let meta = move || bulk.with(|b| offer(&row, b));
+    // A link cannot sit inside a button: the row of a contact name opens by its arrow.
+    let contact = item.album.contact && item.sugg.is_none();
+    let wide = meta_line(item.clone(), bulk, is_open);
+    let narrow = meta_line(item.clone(), bulk, is_open);
+    let name_lines = view! {
+        <span>{item.album.title.clone()}</span>
+        <small>{sub}</small>
+        <small class="c-found">{narrow}</small>
+    };
+    let main_cell = if contact {
+        view! { <div class="c-main">{name_lines}</div> }.into_any()
+    } else {
+        view! {
+            <button class="c-main" type="button" aria-expanded=move || pressed(is_open.get()) on:click=move |_| toggle()>
+                {name_lines}
+            </button>
+        }
+        .into_any()
+    };
     let after = item.sugg.as_ref().map(|s| thumb(&s.candidate));
     let has_now = item.album.px.is_some();
     let now_state = if has_now {
@@ -541,6 +591,7 @@ fn CovRow(
             }
             .into_any()
         }
+        (None, _) if item.album.contact => ().into_any(),
         (None, _) => view! {
             <button class="btn ghost" type="button" aria-label=format!("Search a cover for {title}") on:click=move |_| toggle()>
                 "Search"
@@ -580,12 +631,8 @@ fn CovRow(
                             }
                         })}
                 </span>
-                <button class="c-main" type="button" aria-expanded=move || pressed(is_open.get()) on:click=move |_| toggle()>
-                    <span>{item.album.title.clone()}</span>
-                    <small>{sub}</small>
-                    <small class="c-found">{meta.clone()}</small>
-                </button>
-                <span class="c-meta">{meta}</span>
+                {main_cell}
+                <span class="c-meta">{wide}</span>
                 <span class="c-act">{main}</span>
                 <button
                     class="c-tog"
@@ -717,6 +764,7 @@ fn Finder(album: CoverAlbum, seed: Vec<Candidate>, done: Callback<()>) -> impl I
     let busy = RwSignal::new(false);
     let mode = RwSignal::new(Mode::None);
     let replace = album.px.is_some();
+    let contact = album.contact;
 
     Effect::new(move |_| {
         conn.cover_search.with(|s| {
@@ -767,7 +815,9 @@ fn Finder(album: CoverAlbum, seed: Vec<Candidate>, done: Callback<()>) -> impl I
                     mine.try_set(s.search);
                     search.try_set(Some(s));
                 }
-                Err(e) if e.status == 404 && !found_before => run(SearchRequest::default()),
+                Err(e) if e.status == 404 && !found_before && !contact => {
+                    run(SearchRequest::default())
+                }
                 Err(e) if e.status == 404 => {}
                 Err(e) => {
                     error.try_set(Some(e.text));
@@ -915,11 +965,14 @@ fn Finder(album: CoverAlbum, seed: Vec<Candidate>, done: Callback<()>) -> impl I
 
     view! {
         {move || {
-            (running() || (cands.with(Vec::is_empty) && search.with(Option::is_none)))
+            (running() || (!contact && cands.with(Vec::is_empty) && search.with(Option::is_none)))
                 .then(|| view! { <p class="muted" role="status">"Searching…"</p> })
         }}
         {move || {
-            (!running() && cands.with(Vec::is_empty) && search.with(Option::is_some))
+            let waiting = search.with(|s| {
+                s.as_ref().is_some_and(|s| s.notes.iter().any(|n| n.contains(" is busy")))
+            });
+            (!running() && !waiting && cands.with(Vec::is_empty) && search.with(Option::is_some))
                 .then(|| {
                     view! {
                         <p class="muted" role="status">

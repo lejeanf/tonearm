@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use tonearm_proto::library::fold;
 use tonearm_proto::tidy::{Issue, Spelling, SpellingGroup};
 
-use super::parse::{embedded, unscrambled};
+use super::parse::{embedded, unscrambled, without_contact};
 use crate::library::model::{DbSong, album_dir, fnv, song_dir};
 
 /// One album as it lies on disk: one folder (disc folders joined) and one album tag.
@@ -179,6 +179,12 @@ fn issues_of(g: &Group, misspelled: &BTreeSet<&str>) -> BTreeSet<Issue> {
                 .iter()
                 .any(|v| unscrambled(v).is_some()),
             Issue::Garbled,
+        );
+        miss(
+            [&s.title, &s.artist, &s.album_artist, &s.album]
+                .iter()
+                .any(|v| without_contact(v).is_some()),
+            Issue::Contact,
         );
         miss(
             misspelled.contains(s.artist.trim()) || misspelled.contains(s.album_artist.trim()),
