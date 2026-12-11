@@ -15,7 +15,6 @@ pub const PACE: Duration = Duration::from_secs(1);
 const MAX_JSON: usize = 2 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(15);
 const PER_SOURCE: usize = 3;
-/// Wait before the one retry of an API call that was told to slow down.
 /// MusicBrainz search score below which a match is ignored.
 const MIN_SCORE: u64 = 90;
 
@@ -128,7 +127,6 @@ impl Sources {
             headers,
             ..Request::json(url, MAX_JSON, TIMEOUT)
         };
-        // MusicBrainz answers 503 when its rate limit is hit.
         let fetched = self.http.get_patiently(&req).await?;
         serde_json::from_slice(&fetched.body).map_err(|_| "the answer is not valid JSON".to_owned())
     }

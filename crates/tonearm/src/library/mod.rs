@@ -4,6 +4,7 @@
 
 pub mod art;
 pub mod model;
+pub mod names;
 pub mod photos;
 pub mod play;
 pub mod scan;

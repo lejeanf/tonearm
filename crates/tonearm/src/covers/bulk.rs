@@ -261,7 +261,6 @@ impl Covers {
             };
             let q = Self::query_of(&a, &SearchRequest::default());
             let (cands, notes) = self.find(&a.id, &q, floor, |_, _| {}).await;
-            // A busy source says nothing about the album: once more at the end of the job.
             if cands.is_empty() && notes.iter().any(|n| n.contains(crate::net::fetch::BUSY)) {
                 if self.status.borrow().bulk.busy.contains(&id) {
                     self.publish(|s| {
@@ -374,7 +373,6 @@ impl Covers {
                 continue;
             };
             if super::junk_name(&a) {
-                // Nothing to ask for until the tag is fixed.
                 self.marks.checked(id, now_ms());
                 continue;
             }

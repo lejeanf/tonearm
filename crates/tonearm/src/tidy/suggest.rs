@@ -8,9 +8,10 @@ use tonearm_proto::library::fold;
 use tonearm_proto::tidy::{Change, FixCandidate, Issue, ReleaseInfo};
 
 use super::analyze::{Group, is_placeholder, known_artist, spelling_key};
-use super::parse::{embedded, parse_file_name, parse_folder_name, unscrambled, without_contact};
+use super::parse::{embedded, parse_file_name, parse_folder_name, unscrambled};
 use crate::covers::sources::{PACE, is_mbid, lucene_escape, search_names};
 use crate::library::model::DbSong;
+use crate::library::names::without_contact;
 use crate::net::Fetcher;
 use crate::net::fetch::{Request, encode};
 
@@ -349,7 +350,6 @@ async fn release(http: &Fetcher, base: &str, id: &str) -> Result<Option<MbReleas
 }
 
 async fn search(http: &Fetcher, base: &str, g: &Group) -> Result<Vec<String>, String> {
-    // Junk is not worth asking for: the name without it, else the folder's.
     let (folder_artist, folder_album, _) = folder_names(g);
     let named = |tag: &str, folder: String| match without_contact(tag) {
         Some(left) if left.is_empty() => folder,
