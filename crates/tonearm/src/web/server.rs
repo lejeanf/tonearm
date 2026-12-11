@@ -258,7 +258,6 @@ fn directory_config(cfg: &WebConfig) -> crate::radio::directory::DirectoryConfig
     }
 }
 
-/// Build the router (HTTP + WebSocket). Starts the room link, so it needs a Tokio runtime.
 /// Removes the copies a tag write was making when the server last stopped.
 fn sweep_copies(root: std::path::PathBuf) {
     let started = std::time::SystemTime::now();
@@ -267,7 +266,12 @@ fn sweep_copies(root: std::path::PathBuf) {
         if gone > 0 {
             tracing::info!("removed {gone} unfinished tag copies from the music folder");
         }
-        for path in kept {
+        const SHOWN: usize = 20;
+        if kept.len() > SHOWN {
+            let more = kept.len() - SHOWN;
+            tracing::warn!("and {more} more temporary files in the music folder");
+        }
+        for path in kept.iter().take(SHOWN) {
             tracing::warn!(
                 "a temporary file was left for you to check: {}",
                 path.display()
@@ -276,6 +280,7 @@ fn sweep_copies(root: std::path::PathBuf) {
     });
 }
 
+/// Build the router (HTTP + WebSocket). Starts the room link, so it needs a Tokio runtime.
 pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
     let radios = crate::radio::RadioStore::open(cfg.state_dir.as_deref());
     let logos = crate::radio::logo::Logos::new(cfg.state_dir.as_deref(), cfg.logo_connect_to);

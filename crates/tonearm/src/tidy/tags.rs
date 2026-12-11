@@ -20,6 +20,9 @@ const FRAMES_LOST: &str = "rewriting it would lose other tag fields";
 const SOUND_CHANGED: &str = "rewriting it would change the sound";
 const NOT_BACK: &str = "the new value did not read back";
 const TOO_SMALL: &str = "the rewritten file came out too small";
+const TOO_LARGE: &str = "it is too large to rewrite safely";
+/// A write holds the file about three times over in memory, on a server that may have little.
+const LARGEST: u64 = 256 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Field {
@@ -136,7 +139,13 @@ fn plain(e: impl std::error::Error + 'static, otherwise: &str) -> String {
         }
         at = e.source();
     }
-    tracing::debug!("tags: {e}");
+    let mut why = e.to_string();
+    let mut under = e.source();
+    while let Some(cause) = under {
+        why.push_str(&format!(": {cause}"));
+        under = cause.source();
+    }
+    tracing::info!("{otherwise}: {why}");
     otherwise.into()
 }
 
@@ -268,11 +277,24 @@ fn kind_of(path: &Path) -> Result<FileType, String> {
 }
 
 /// The file as lofty can read it.
-fn readable(kind: FileType, bytes: &[u8]) -> Cursor<Vec<u8>> {
+fn readable(kind: FileType, bytes: Vec<u8>) -> Cursor<Vec<u8>> {
     let repaired = (kind == FileType::Mpeg)
-        .then(|| id3::repaired(bytes))
+        .then(|| id3::repaired(&bytes))
         .flatten();
-    Cursor::new(repaired.unwrap_or_else(|| bytes.to_vec()))
+    Cursor::new(repaired.unwrap_or(bytes))
+}
+
+/// The whole file, unless it is too large to hold in memory.
+fn load(path: &Path) -> Result<Vec<u8>, String> {
+    if std::fs::metadata(path).map_err(io_words)?.len() > LARGEST {
+        return Err(TOO_LARGE.into());
+    }
+    std::fs::read(path).map_err(io_words)
+}
+
+/// Names the file in what is logged about it.
+fn about(path: &Path) -> tracing::span::EnteredSpan {
+    tracing::info_span!("tags", file = %path.display()).entered()
 }
 
 /// A private copy next to the file, removed when it is not kept.
@@ -305,9 +327,10 @@ fn nothing(fields: &[Field]) -> Values {
 }
 
 pub fn read(path: &Path, fields: &[Field]) -> Result<Values, String> {
+    let _span = about(path);
+    let bytes = load(path)?;
     let kind = kind_of(path)?;
-    let bytes = std::fs::read(path).map_err(io_words)?;
-    rewrite(&mut readable(kind, &bytes), kind, &nothing(fields), false)
+    rewrite(&mut readable(kind, bytes), kind, &nothing(fields), false)
 }
 
 /// Formats join and split several values in their own ways.
@@ -327,19 +350,19 @@ fn same_values(a: &Values, b: &Values) -> bool {
 }
 
 /// Refuses a rewritten file that is not `original` with `edits` in it.
-fn check(kind: FileType, original: &[u8], new: &[u8], edits: &Values) -> Result<(), String> {
+fn check(kind: FileType, original: &[u8], new: Vec<u8>, edits: &Values) -> Result<(), String> {
     let fields: Vec<Field> = edits.iter().map(|e| e.0).collect();
     if kind == FileType::Mpeg {
-        if !id3::same_sound(original, new) {
+        if !id3::same_sound(original, &new) {
             return Err(SOUND_CHANGED.into());
         }
-        if !id3::keeps_frames(original, new, &fields) {
+        if !id3::keeps_frames(original, &new, &fields) {
             return Err(FRAMES_LOST.into());
         }
     } else if new.len() < original.len() / 2 {
         return Err(TOO_SMALL.into());
     }
-    let mut again = Cursor::new(new.to_vec());
+    let mut again = Cursor::new(new);
     let now = rewrite(&mut again, kind, &nothing(&fields), false).map_err(|_| NOT_BACK)?;
     if !same_values(&now, edits) {
         return Err(NOT_BACK.into());
@@ -363,9 +386,10 @@ fn mark_changed(file: &File, original: &std::fs::Metadata) {
 }
 
 pub fn write(path: &Path, edits: &Values) -> Result<(), String> {
+    let _span = about(path);
+    let original = load(path)?;
     let kind = kind_of(path)?;
-    let original = std::fs::read(path).map_err(io_words)?;
-    let mut work = readable(kind, &original);
+    let mut work = readable(kind, original.clone());
     step("save")?;
     rewrite(&mut work, kind, edits, true)?;
     let new = work.into_inner();
@@ -373,7 +397,8 @@ pub fn write(path: &Path, edits: &Values) -> Result<(), String> {
     if written != new {
         return Err(NOT_BACK.into());
     }
-    check(kind, &original, &written, edits)?;
+    drop(new);
+    check(kind, &original, written, edits)?;
     let like = std::fs::metadata(path).map_err(io_words)?;
     mark_changed(&file, &like);
     drop(file);
@@ -526,7 +551,6 @@ mod tests {
             ("TSSE", latin("an encoder")),
             ("TXXX", latin("MY RATING\x00five")),
         ]));
-        // Longer than lofty's usual junk window.
         file.extend(std::iter::repeat_n(0, 1500));
         file.extend(mp3());
         file
@@ -608,20 +632,20 @@ mod tests {
         let mut no_private = tag(&[("TALB", latin("Record"))]);
         no_private.extend(mp3());
         assert_eq!(
-            check(FileType::Mpeg, &old, &no_private, &edits),
+            check(FileType::Mpeg, &old, no_private.clone(), &edits),
             Err(FRAMES_LOST.into())
         );
         let mut cut = old.clone();
         cut.truncate(old.len() - 100);
         assert_eq!(
-            check(FileType::Mpeg, &old, &cut, &edits),
+            check(FileType::Mpeg, &old, cut, &edits),
             Err(SOUND_CHANGED.into())
         );
         assert_eq!(
             check(
                 FileType::Mpeg,
                 &no_private,
-                &no_private,
+                no_private.clone(),
                 &[one(Field::Album, "Other")].to_vec()
             ),
             Err(NOT_BACK.into())
@@ -630,13 +654,25 @@ mod tests {
 
     #[test]
     fn a_tag_that_cannot_be_read_is_skipped_in_plain_words() {
-        // Nothing says which byte comes first.
         let mut file = tag(&[("TALB", vec![1, 0x4E, 0x2D, 0x65, 0x87])]);
         file.extend(mp3());
         let (d, path) = put("order", &file);
         let done = write(&path, &vec![one(Field::Title, "X")]);
         assert_eq!(done, Err(UNREADABLE.into()));
         assert_eq!(std::fs::read(&path).expect("read"), file);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_file_too_large_to_hold_is_left_alone() {
+        let (d, path) = put("large", &mp3());
+        let file = OpenOptions::new().write(true).open(&path).expect("open");
+        file.set_len(LARGEST + 1).expect("grow");
+        let done = write(&path, &vec![one(Field::Title, "X")]);
+        assert_eq!(done, Err(TOO_LARGE.into()));
+        assert_eq!(read(&path, &[Field::Title]), Err(TOO_LARGE.into()));
+        assert_eq!(file.metadata().expect("size").len(), LARGEST + 1);
+        assert_eq!(std::fs::read_dir(&d).expect("list").count(), 1);
         let _ = std::fs::remove_dir_all(d);
     }
 

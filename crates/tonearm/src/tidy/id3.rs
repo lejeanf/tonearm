@@ -1,5 +1,5 @@
 //! The raw ID3v2 tags at the start of an MP3: repairs before lofty reads them, and the
-//! checks that a rewritten file lost nothing. See "Writing tags" in `docs/library-tools.md`.
+//! checks that a rewritten file lost nothing. See "Tags and names" in `docs/ARCHITECTURE.md`.
 
 use std::collections::BTreeMap;
 use std::io::Cursor;
@@ -63,6 +63,8 @@ fn boundary(body: &[u8], at: usize) -> bool {
             .is_some_and(|r| r.first() == Some(&0) || r.get(..4).is_some_and(id_like))
 }
 
+/// The frames of one tag. A 2.4 size that leads nowhere is read as plain, as some writers
+/// put it.
 fn walk(tag: &[u8]) -> Raw {
     let (major, flags) = (tag[3], tag[5]);
     let end = (10 + synchsafe(&tag[6..10])).min(tag.len());
@@ -97,7 +99,6 @@ fn walk(tag: &[u8]) -> Raw {
         } else {
             plain(size)
         };
-        // Some writers put plain sizes in a 2.4 tag.
         if major == 4
             && !boundary(&body, at + head + len)
             && boundary(&body, at + head + plain(size))
@@ -468,10 +469,10 @@ fn repeats(id: &[u8]) -> bool {
     )
 }
 
+/// How often each frame is there, those holding only an encoding byte and zeros aside.
 fn count(raw: &Raw) -> BTreeMap<&[u8], usize> {
     let mut out = BTreeMap::new();
     for f in &raw.frames {
-        // An encoding byte and zeros: nothing is in it.
         if f.body.iter().skip(1).all(|&b| b == 0) {
             continue;
         }
@@ -480,7 +481,8 @@ fn count(raw: &Raw) -> BTreeMap<&[u8], usize> {
     out
 }
 
-/// Whether every tag frame of `before` is still in `after`, the edited ones aside.
+/// Whether every tag frame of `before` is still in `after`, the edited ones aside. ID3v2.2
+/// names its frames with three letters, so only their number can be compared.
 pub fn keeps_frames(before: &[u8], after: &[u8], fields: &[Field]) -> bool {
     let tags = |b: &[u8]| -> Vec<Raw> {
         let (tags, _) = leading(b);
@@ -491,7 +493,6 @@ pub fn keeps_frames(before: &[u8], after: &[u8], fields: &[Field]) -> bool {
     let (old, new) = (tags(before), tags(after));
     let changed: Vec<&[u8]> = fields.iter().flat_map(|f| edited(*f)).copied().collect();
     let have: BTreeMap<&[u8], usize> = new.first().map(count).unwrap_or_default();
-    // ID3v2.2 names its frames with three letters, so only their number can be compared.
     if old.iter().any(|t| t.major == 2) {
         let most = old.iter().map(|t| t.frames.len()).max().unwrap_or(0);
         return have.values().sum::<usize>() + changed.len() >= most;
