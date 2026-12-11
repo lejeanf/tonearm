@@ -22,6 +22,66 @@ const FILES_PER_BATCH: usize = 50;
 const MAX_FAILED: usize = 500;
 /// Failures that get a line of their own in the Activity log.
 const MAX_LOGGED: usize = 20;
+const MAX_NAMED: usize = 5;
+
+/// The files a tag write left alone, by why.
+type Skipped = BTreeMap<String, Vec<String>>;
+
+fn skip(skipped: &mut Skipped, uri: &str, why: &str) {
+    let why = why
+        .strip_prefix(uri)
+        .and_then(|w| w.strip_prefix(": "))
+        .unwrap_or(why);
+    skipped
+        .entry(why.to_owned())
+        .or_default()
+        .push(uri.to_owned());
+}
+
+/// One line for each reason, naming the first few of its files.
+fn skipped_lines(skipped: &Skipped) -> Vec<String> {
+    skipped
+        .iter()
+        .map(|(why, uris)| {
+            let named = uris[..uris.len().min(MAX_NAMED)].join(", ");
+            let more = match uris.len().saturating_sub(MAX_NAMED) {
+                0 => String::new(),
+                n => format!(" and {} more", grouped(count(n))),
+            };
+            format!("{}: {named}{more}", sentence(why, uris.len()))
+        })
+        .collect()
+}
+
+fn sentence(why: &str, n: usize) -> String {
+    let why = why.trim_end_matches('.');
+    let mut first = why.chars();
+    let why: String = first
+        .next()
+        .map(|c| c.to_uppercase().chain(first).collect())
+        .unwrap_or_default();
+    match n {
+        1 => why,
+        n => format!("{why} ({} files)", grouped(count(n))),
+    }
+}
+
+/// How a tag write that left files alone ends.
+fn partly(written: usize, skipped: &Skipped) -> String {
+    let left: usize = skipped.values().map(Vec::len).sum();
+    let n = |n: usize| grouped(count(n));
+    let head = format!(
+        "{} of {} file{} written; {} skipped",
+        n(written),
+        n(written + left),
+        if written + left == 1 { "" } else { "s" },
+        n(left)
+    );
+    match skipped.keys().collect::<Vec<_>>().as_slice() {
+        [why] => format!("{head}: {}", why.trim_end_matches('.')),
+        many => format!("{head} for {} reasons, listed below", many.len()),
+    }
+}
 
 struct Moving {
     label: String,
@@ -569,8 +629,9 @@ impl Tidy {
                     [(first, _), ..] => format!("{first} and more"),
                     [] => String::new(),
                 };
+                let mut skipped = Skipped::new();
                 for (label, changes) in list {
-                    match self.write_tags(&ready, label, &changes, &mut failed).await {
+                    match self.write_tags(&ready, label, &changes, &mut skipped).await {
                         Ok(b) => batches.extend(b),
                         Err(e) => {
                             failed.push(e);
@@ -580,10 +641,13 @@ impl Tidy {
                 }
                 let written: usize = batches.iter().map(|b| b.tags.len()).sum();
                 let s = if written == 1 { "" } else { "s" };
-                report = Some((
-                    "tidy.tags.written",
-                    format!("Wrote tags in {written} file{s}: {about}"),
-                ));
+                let summary = if skipped.is_empty() {
+                    format!("Wrote tags in {written} file{s}: {about}")
+                } else {
+                    partly(written, &skipped)
+                };
+                failed.splice(0..0, skipped_lines(&skipped));
+                report = Some(("tidy.tags.written", summary));
             }
             Job::Renames(albums, held) => {
                 report = Some(
@@ -735,7 +799,7 @@ impl Tidy {
         ready: &Ready,
         label: String,
         changes: &[Change],
-        failed: &mut Vec<String>,
+        skipped: &mut Skipped,
     ) -> Result<Option<Batch>, String> {
         let root = ready.root.clone();
         let wanted: Vec<(String, Values)> = per_file(changes)
@@ -750,14 +814,16 @@ impl Tidy {
                 let fields: Vec<Field> = after.iter().map(|e| e.0).collect();
                 match files::file(&read_root, &uri).and_then(|p| tags::read(&p, &fields)) {
                     Ok(before) => edits.push(TagEdit { uri, before, after }),
-                    Err(e) => unreadable.push(format!("{uri}: {e}")),
+                    Err(e) => unreadable.push((uri, e)),
                 }
             }
             (edits, unreadable)
         })
         .await
         .map_err(|e| e.to_string())?;
-        failed.extend(unreadable);
+        for (uri, why) in unreadable {
+            skip(skipped, &uri, &why);
+        }
         let mut batch = Batch {
             id: ready.journal.next_id(),
             label,
@@ -776,7 +842,7 @@ impl Tidy {
             .map_err(|e| e.to_string())?;
             match done {
                 Ok(()) => written.push(edit),
-                Err(e) => failed.push(format!("{}: {e}", edit.uri)),
+                Err(e) => skip(skipped, &edit.uri, &e),
             }
             self.step();
         }
@@ -886,6 +952,7 @@ impl Tidy {
     }
 
     async fn revert(&self, ready: &Ready, batch: &Batch, failed: &mut Vec<String>) {
+        let mut skipped = Skipped::new();
         for edit in batch.tags.iter().rev() {
             let root = ready.root.clone();
             let one = edit.clone();
@@ -895,11 +962,12 @@ impl Tidy {
             .await;
             match done {
                 Ok(Ok(())) => {}
-                Ok(Err(e)) => failed.push(format!("{}: {e}", edit.uri)),
+                Ok(Err(e)) => skip(&mut skipped, &edit.uri, &e),
                 Err(e) => failed.push(e.to_string()),
             }
             self.step();
         }
+        failed.extend(skipped_lines(&skipped));
         let mut left = BTreeSet::new();
         for m in batch.moves.iter().rev() {
             if ready.root.join(&m.to).exists() {
@@ -1079,5 +1147,33 @@ mod tests {
         };
         assert_eq!(of(Field::Genre), Some(Vec::new()));
         assert_eq!(of(Field::Title), Some(vec!["T".to_owned()]));
+    }
+
+    #[test]
+    fn skipped_files_are_counted_and_grouped_by_reason() {
+        let mut skipped = Skipped::new();
+        for n in 1..=7 {
+            skip(
+                &mut skipped,
+                &format!("a/{n}.mp3"),
+                "its layout cannot be rewritten",
+            );
+        }
+        assert_eq!(
+            partly(2, &skipped),
+            "2 of 9 files written; 7 skipped: its layout cannot be rewritten"
+        );
+        skip(&mut skipped, "b/1.mp3", "b/1.mp3: the file is not there");
+        assert_eq!(
+            partly(0, &skipped),
+            "0 of 8 files written; 8 skipped for 2 reasons, listed below"
+        );
+        assert_eq!(
+            skipped_lines(&skipped),
+            [
+                "Its layout cannot be rewritten (7 files): a/1.mp3, a/2.mp3, a/3.mp3, a/4.mp3, a/5.mp3 and 2 more",
+                "The file is not there: b/1.mp3",
+            ]
+        );
     }
 }
