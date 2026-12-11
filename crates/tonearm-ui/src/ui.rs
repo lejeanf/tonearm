@@ -29,24 +29,19 @@ pub struct AddTarget {
     pub add: AddSource,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Playlist {
-    pub id: u32,
-    pub name: String,
-}
-
 #[derive(Clone, Copy)]
 pub struct Store {
     pub search: RwSignal<String>,
     pub radio_q: RwSignal<String>,
     /// Not persisted: collapsed at every start.
     pub adv_open: RwSignal<bool>,
-    pub playlists: RwSignal<Vec<Playlist>>,
     pub add_open: RwSignal<bool>,
     pub add_target: RwSignal<Option<AddTarget>>,
     pub artist_title: RwSignal<String>,
     pub toast: RwSignal<Option<String>>,
     pub toast_undo: RwSignal<Option<Callback<()>>>,
+    /// Counts toasts, so a timer clears only the toast it was started for.
+    pub toast_n: RwSignal<u32>,
 }
 
 impl Store {
@@ -55,35 +50,41 @@ impl Store {
             search: RwSignal::new(String::new()),
             radio_q: RwSignal::new(String::new()),
             adv_open: RwSignal::new(false),
-            playlists: RwSignal::new(
-                (0u32..)
-                    .zip(preview::PLAYLIST_SEEDS)
-                    .map(|(id, name)| Playlist {
-                        id,
-                        name: name.to_owned(),
-                    })
-                    .collect(),
-            ),
             add_open: RwSignal::new(false),
             add_target: RwSignal::new(None),
             artist_title: RwSignal::new(String::new()),
             toast: RwSignal::new(None),
             toast_undo: RwSignal::new(None),
+            toast_n: RwSignal::new(0),
         }
     }
 
+    /// Shows `msg`, with an Undo when given, and hides it after `secs` unless a newer toast
+    /// replaced it.
+    fn show(&self, msg: String, undo: Option<Callback<()>>, secs: u64) {
+        let n = self.toast_n.get_untracked().wrapping_add(1);
+        self.toast_n.set(n);
+        self.toast.set(Some(msg));
+        self.toast_undo.set(undo);
+        let (toast, slot, count) = (self.toast, self.toast_undo, self.toast_n);
+        set_timeout(
+            move || {
+                if count.try_get_untracked() == Some(n) {
+                    toast.set(None);
+                    slot.set(None);
+                }
+            },
+            Duration::from_secs(secs),
+        );
+    }
+
+    /// A toast for an action that only the sample data pretends to do.
     pub fn say(&self, msg: &str) {
-        self.toast_undo.set(None);
-        self.toast.set(Some(format!("{msg} (preview)")));
-        let toast = self.toast;
-        set_timeout(move || toast.set(None), Duration::from_secs(3));
+        self.show(format!("{msg} (preview)"), None, 3);
     }
 
     pub fn flash(&self, msg: &str) {
-        self.toast_undo.set(None);
-        self.toast.set(Some(msg.to_owned()));
-        let toast = self.toast;
-        set_timeout(move || toast.set(None), Duration::from_secs(4));
+        self.show(msg.to_owned(), None, 4);
     }
 
     pub fn tell(&self, msg: &str) {
@@ -96,16 +97,7 @@ impl Store {
     }
 
     pub fn say_undo(&self, msg: &str, undo: Callback<()>) {
-        self.toast.set(Some(msg.to_owned()));
-        self.toast_undo.set(Some(undo));
-        let (toast, slot) = (self.toast, self.toast_undo);
-        set_timeout(
-            move || {
-                toast.set(None);
-                slot.set(None);
-            },
-            Duration::from_secs(6),
-        );
+        self.show(msg.to_owned(), Some(undo), 6);
     }
 
     pub fn add_to_playlist(&self, target: AddTarget) {

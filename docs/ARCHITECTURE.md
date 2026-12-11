@@ -370,6 +370,14 @@ the interface waits for MPD to answer a browsing question.
   stay the same across rebuilds and restarts (deep links keep working). A second album with the
   same artist and title adds its folder to the hash. What the cover pass found is kept in
   `<state>/thumbs/covers.json`, so a restart does not read every picture again.
+- **Music files by extension:** one list, `library::files::is_audio`, says which files
+  are music for the cover finder, tidying, the trash and the setup's folder probe. Three
+  lists differ on purpose: a Lidarr download (`lidarr/unzip.rs`) keeps only the common types
+  plus its extras (cue, log, pictures); the waveform (`waveform::EXTENSIONS`) only what its decoder
+  reads; Duplicates' ranking (`duplicates/rank.rs`) only the lossless types. The library itself
+  takes whatever MPD lists, CUE sheets and images included (`library/model.rs`). Folder
+  pictures are `cover`, `folder` or `front` in JPEG, PNG or WebP (`library::art::NAMES`,
+  `EXTS`), for the library and the cover finder alike.
 - **Rebuilds:** on MPD's `database` idle event and on **Rescan** (`LibraryRescan`, which
   sends `update` to MPD; it needs a paired device when the admin token is on). A gzip JSON
   snapshot in the state directory (`library.json.gz`) is used at start when MPD's
@@ -741,9 +749,24 @@ server"), which leaves every preview working.
   file of a batch is touched, with the old tag values or old paths and MPD's stickers. A batch
   can be undone unless a later one still standing touched the same files. An undo that fails
   partly stays open to be tried again.
-- **Tags** (`tidy/tags.rs`, with `lofty`): the file is copied beside itself, the copy edited and
-  checked, then renamed over the original, so a failure leaves the original. Tags the edit does
-  not name are kept, and ID3v2.3 files stay 2.3. The modification time always moves on by at
+- **Tags** (`tidy/tags.rs`, with `lofty`): the file is edited in memory, written to a hidden
+  copy beside itself (`.tonearm-copy-<pid>-<n>.tmp`), read back from the disk and checked, then
+  renamed over the original, so a failure leaves the original. The check refuses a copy that
+  does not hold the new values, or (MP3) whose sound differs or that lost a tag frame the edit
+  does not name. Before `lofty` reads an MP3, `tidy/id3.rs` mends in memory what it would
+  refuse: UTF-16 text without a byte order mark (the order is judged by where the zero bytes
+  fall; with nothing to judge by, the file is skipped), a comment language that is not three
+  letters (written as `XXX`), and ID3v2 tags stacked one after the other (made one, the first
+  winning where they disagree, as it does for MPD). A long gap between tag and sound is
+  allowed for up to 1 MiB. A file over 256 MiB is skipped, as a write holds it about three
+  times over in memory. The new file has a new inode: the mode and, where the system allows
+  it, owner and group are copied, but **hard links keep the old content and extended
+  attributes and ACLs are lost**. At startup the server deletes the copies an interrupted write
+  left; other `.tonearm-*.tmp` files (a case-only rename in progress, or anything from 0.1.9
+  and before) are only reported in the log, as they may hold someone's music. Files a write
+  skips are listed grouped by reason, and the run ends "N of M files written; K skipped".
+  Tags the edit does not name are kept, and
+  ID3v2.3 files stay 2.3. The modification time always moves on by at
   least a second, or MPD would not read the file again. A write is refused when the album's
   tags or suggestions changed since they were shown. In ID3v2 the release id is written as its
   own user text frame, which `lofty` reads but does not write back by itself.
@@ -1729,7 +1752,18 @@ when a feature makes a new outbound request.
   stays behind. Two writes of one path at the same time would share the temporary file: each
   caller must serialise its writes (a lock or a single writing task). The library
   caches, which several tasks may write at once, still use `library::write_atomic` (a
-  temporary file per call). `fsutil::read_limited` reads a bounded regular file without
+  temporary file per call).
+- **Files two processes write:** `secrets.json` and `settings.json` (the server, and
+  `tonearm setup set-secret` and `set`) and `radios.json` (the server, and
+  `tonearm import-mympd`). Each change takes an exclusive
+  `flock` on `<file>.lock` (`fsutil::locked`), reads the file again, changes only what it
+  meant to and writes it, so neither undoes the other's change. The lock file is opened
+  read-only when it exists, else created with mode 0600 and the owner of the data file (or
+  its folder), so the service user and a helper run as root can both take it; a link is not
+  followed. A process waits up to 5 s for the other; when the lock cannot be taken the change
+  is refused and logged, never written without it. The lock is never held across an
+  `.await`. `--pair-link` only reads.
+- `fsutil::read_limited` reads a bounded regular file without
   following a link, and `fsutil::take_request` is how both root helpers pick up their request.
 - **Config:** `/etc/tonearm/config.toml` (`--config` or `TONEARM_CONFIG` for another path),
   written once from `config.example.toml` and never overwritten; `TONEARM_*` environment
@@ -1863,7 +1897,7 @@ Search and filters query the radio-browser directory; a pasted address in the se
 
 ### Radio favourites file
 
-`radios.json` in the state directory. Ids are never reused (`next_id` is saved). Writes go to a temp file, are synced and renamed. The file has a schema `version`; an unreadable or newer file is never overwritten: the store comes up empty and blocked and every change fails with the reason. The file is re-read when it changed on disk (`tonearm import-mympd` writes it while the service runs).
+`radios.json` in the state directory. Ids are never reused (`next_id` is saved). Writes go to a temp file, are synced and renamed. The file has a schema `version`; an unreadable or newer file is never overwritten: the store comes up empty and blocked and every change fails with the reason. The file is re-read when it changed on disk (`tonearm import-mympd` writes it while the service runs), and always before a change, under the lock described in [Configuration and state](#configuration-and-state).
 
 ### Configuration loading
 
@@ -1871,7 +1905,7 @@ The file is `--config`, else `$TONEARM_CONFIG`, else `/etc/tonearm/config.toml`.
 
 ### Secrets file and credentials
 
-`secrets.json` is a flat name/value object, mode 0600, replaced atomically. systemd credentials (`$CREDENTIALS_DIRECTORY`) win over the file and are never written back. A `Secret` does not reveal its value through `Debug`, `Display` or `Serialize`; only `expose()` does.
+`secrets.json` is a flat name/value object, mode 0600, replaced atomically. A change reads the file again under its lock and changes only its own names, so a secret the setup helper stored while the server runs stays. systemd credentials (`$CREDENTIALS_DIRECTORY`) win over the file and are never written back. A `Secret` does not reveal its value through `Debug`, `Display` or `Serialize`; only `expose()` does.
 
 ### Guarded fetcher
 

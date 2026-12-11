@@ -57,7 +57,6 @@ pub fn fanart_key(secrets: &Mutex<Secrets>) -> Option<String> {
         .map(|v| v.expose().to_owned())
         .filter(|v| !v.is_empty())
 }
-const MAX_KEY_LEN: usize = 200;
 pub const CANDIDATE_DIR: &str = "cover-candidates";
 pub const SUGGESTIONS_FILE: &str = "cover-suggestions.json";
 /// Suggestions are saved this long after they last changed (an approval of hundreds changes
@@ -478,36 +477,34 @@ impl Covers {
             (KEY_DISCOGS, req.discogs),
             (KEY_LASTFM, req.lastfm),
         ];
-        for (_, v) in &fields {
-            if let Some(v) = v {
-                let v = v.trim();
-                if v.len() > MAX_KEY_LEN || !v.bytes().all(|b| b.is_ascii_graphic()) {
-                    return Err(CoverError::Invalid(
-                        "a key may only contain letters, digits and punctuation".into(),
-                    ));
-                }
-            }
+        let fields: Vec<(&str, String)> = fields
+            .into_iter()
+            .filter_map(|(name, v)| Some((name, v?.trim().to_owned())))
+            .collect();
+        if !fields.iter().all(|(_, v)| crate::secrets::valid_key(v)) {
+            return Err(CoverError::Invalid(
+                "a key may only contain letters, digits and punctuation".into(),
+            ));
         }
-        for (name, value) in fields {
-            let Some(value) = value else { continue };
-            let value = value.trim().to_owned();
-            match &self.secrets {
-                Some(s) => {
-                    let mut s = s.lock().unwrap_or_else(|e| e.into_inner());
-                    if s.is_provisioned(name) {
-                        return Err(CoverError::Invalid(format!(
-                            "{name} is set as a systemd credential: change it there"
-                        )));
-                    }
-                    let result = if value.is_empty() {
-                        s.remove(name)
-                    } else {
-                        s.set(name, Secret::new(value))
-                    };
-                    result.map_err(|_| CoverError::Failed("the key could not be saved".into()))?;
+        match &self.secrets {
+            Some(s) => {
+                let mut s = s.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some((name, _)) = fields.iter().find(|(n, _)| s.is_provisioned(n)) {
+                    return Err(CoverError::Invalid(format!(
+                        "{name} is set as a systemd credential: change it there"
+                    )));
                 }
-                None => {
-                    let mut k = self.memory_keys.lock().unwrap_or_else(|e| e.into_inner());
+                s.apply(
+                    fields
+                        .into_iter()
+                        .map(|(n, v)| (n, (!v.is_empty()).then(|| Secret::new(v))))
+                        .collect(),
+                )
+                .map_err(|_| CoverError::Failed("the keys could not be saved".into()))?;
+            }
+            None => {
+                let mut k = self.memory_keys.lock().unwrap_or_else(|e| e.into_inner());
+                for (name, value) in fields {
                     let v = (!value.is_empty()).then_some(value);
                     match name {
                         KEY_FANART => k.fanart_tv = v,
