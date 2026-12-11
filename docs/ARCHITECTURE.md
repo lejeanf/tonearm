@@ -934,7 +934,9 @@ rename in those, and the Duplicates groups `to_review` would count that hold one
 (`to_review_among`). The answer (`AlbumCheck`) has one problem per line the page shows, with
 the target its button opens: the Tags & names album id for tags and names, the album id for
 duplicates, nothing for a cover. It reads each page's last scan and never starts one, so it
-stays cheap; a source not scanned yet (Tags & names before the first count, the copies not
+stays cheap: it waits for no scan that runs (Tags & names keeps its last finished scan
+apart, `Tidy::last`), and its one real cost is one `naming::plan` of the whole library per
+check, the work a File names visit does. A source not scanned yet (Tags & names before the first count, the copies not
 looked for yet) is listed under `unchecked`, never as a problem. It runs only when asked and
 is not gated, like the fixing pages' own lists. A song whose copies sit in two albums counts
 in both, so the albums' sum can pass the Duplicates count; covers, tags and names add up

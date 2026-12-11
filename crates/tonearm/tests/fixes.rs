@@ -202,20 +202,19 @@ async fn checking_an_album_finds_what_the_counts_count_there_and_only_there() ->
         checks.push(c);
     }
     let tags: Overview = get(&rig, "/api/tidy").await?;
-    let to_fix: Vec<String> = tags
+    let to_fix: Vec<(u32, String)> = tags
         .albums
         .iter()
         .filter(|a| a.to_fix())
-        .map(|a| a.id.clone())
+        .map(|a| (a.tracks, a.id.clone()))
         .collect();
-    let found: Vec<String> = checks
+    let found: Vec<(u32, String)> = checks
         .iter()
         .flat_map(|c| of(c, ProblemKind::Tags))
-        .map(|p| p.1)
         .collect();
     assert_eq!(
         found, to_fix,
-        "the albums Tags & names lists, each under its own album"
+        "the albums Tags & names lists, each under its own album, with its tracks"
     );
     let names: u64 = checks
         .iter()
