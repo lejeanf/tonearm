@@ -14,7 +14,6 @@ fn scans(line: &str) -> Option<Route> {
     match line.split(':').next()? {
         "Tags & names" => Some(Route::Tidy),
         "Duplicates" => Some(Route::Duplicates),
-        "Covers" => Some(Route::Covers),
         _ => None,
     }
 }

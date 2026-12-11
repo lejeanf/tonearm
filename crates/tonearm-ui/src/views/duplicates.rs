@@ -257,14 +257,12 @@ fn send(url: &'static str, body: Option<Value>, then: impl FnOnce() + 'static) {
     });
 }
 
-/// Keeps the songs with a copy among these files, an album's. The button that sets aside
+/// Keeps the songs with a copy among these files, an album's, flagged or not, as the album
+/// check counts them. The button that sets aside
 /// every exact copy of the library goes: here, Fix N does it for the songs ticked.
 fn only_album(o: &mut DupOverview, files: &[String]) {
-    o.groups.retain(|g| {
-        g.copies
-            .iter()
-            .any(|c| !c.flagged && files.contains(&c.path))
-    });
+    o.groups
+        .retain(|g| g.copies.iter().any(|c| files.contains(&c.path)));
     o.spares = 0;
     o.spare_bytes = 0;
 }
@@ -1506,9 +1504,16 @@ mod tests {
             spare_bytes: 30,
             ..DupOverview::default()
         };
-        only_album(&mut o, &["z/2".to_owned(), "elsewhere".to_owned()]);
-        assert_eq!(o.groups.len(), 1);
-        assert_eq!(o.groups[0].id, "c");
+        only_album(
+            &mut o,
+            &["z/2".to_owned(), "b/2".to_owned(), "elsewhere".to_owned()],
+        );
+        let ids: Vec<&str> = o.groups.iter().map(|g| g.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["c", "b"],
+            "b/2 is a flagged copy: its song still counts"
+        );
         assert_eq!((o.spares, o.spare_bytes), (0, 0));
     }
 
