@@ -3,24 +3,46 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use tonearm_proto::Rating;
+use tonearm_proto::duplicates::DupItem;
 use tonearm_proto::ratings::{TrashItem, TrashList};
+use tonearm_proto::tidy::{WorkStatus, grouped};
 
 use crate::library::model::parent;
 use crate::tidy::files;
 
 pub const TRASH_DIR: &str = ".tonearm-trash";
 pub const FILE_NAME: &str = "trash.json";
+/// Entries the list holds at most: a move that would pass it is refused before it starts.
+pub const MAX_ENTRIES: usize = 100_000;
+const VERSION: u32 = 2;
+
+/// What an entry holds: an album, all or nothing, or one song.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Kind {
+    #[default]
+    Album,
+    Song,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct Entry {
     pub id: u64,
+    #[serde(default)]
+    pub kind: Kind,
+    /// Which page sent a song: "duplicates" or "requests".
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub from: String,
     pub since_ms: u64,
     pub title: String,
     pub artist: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub album: String,
     pub files: u32,
     pub bytes: u64,
     /// What was moved, relative to the music root.
@@ -36,9 +58,21 @@ pub(super) struct Entry {
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(super) struct Store {
     #[serde(default)]
+    pub version: u32,
+    #[serde(default)]
     pub next: u64,
     #[serde(default)]
     pub entries: Vec<Entry>,
+}
+
+/// A song moved in on its own, as [`Bin::move_song`] takes it.
+pub struct Song {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub bytes: u64,
+    pub since_ms: u64,
+    pub from: &'static str,
 }
 
 /// What an album removal moves, as [`Bin::move_album`] takes it.
@@ -56,12 +90,89 @@ pub struct Bin {
     root: PathBuf,
     path: Option<PathBuf>,
     store: Mutex<Store>,
-    /// One change at a time.
-    pub(super) writing: tokio::sync::Mutex<()>,
+    /// One change at a time. Callers that also hold another lock take that one first.
+    pub writing: tokio::sync::Mutex<()>,
+    /// The one job (moving songs in or out) and what the last one came to.
+    job: Mutex<WorkStatus>,
+    stop: AtomicBool,
+}
+
+/// Held by a job's task: when it ends, however it ends, the job no longer runs.
+pub struct Running(Arc<Bin>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let mut job = self.0.job_lock();
+        if job.running {
+            job.running = false;
+            job.stopping = false;
+            job.current.clear();
+            "Interrupted".clone_into(&mut job.summary);
+        }
+    }
+}
+
+/// Paces the saving of the list while songs move one by one: the list changes in memory with
+/// each song, and the file is written at most once a second or every [`Saved::EVERY`] songs,
+/// and when this is dropped (the end, a stop, a panic). `also` is saved with it.
+pub struct Saved<'a> {
+    bin: &'a Bin,
+    also: Option<&'a (dyn Fn() + Sync)>,
+    pending: u32,
+    since: std::time::Instant,
+}
+
+impl<'a> Saved<'a> {
+    const EVERY: u32 = 500;
+    const AT_MOST: std::time::Duration = std::time::Duration::from_secs(1);
+
+    pub fn new(bin: &'a Bin, also: Option<&'a (dyn Fn() + Sync)>) -> Self {
+        Self {
+            bin,
+            also,
+            pending: 0,
+            since: std::time::Instant::now(),
+        }
+    }
+
+    pub fn changed(&mut self) {
+        self.pending += 1;
+        if self.pending >= Self::EVERY || self.since.elapsed() >= Self::AT_MOST {
+            self.write();
+        }
+    }
+
+    fn write(&mut self) {
+        self.bin.flush();
+        if let Some(also) = self.also {
+            also();
+        }
+        self.pending = 0;
+        self.since = std::time::Instant::now();
+    }
+}
+
+impl Drop for Saved<'_> {
+    fn drop(&mut self) {
+        if self.pending > 0 {
+            self.write();
+        }
+    }
+}
+
+fn count(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
 }
 
 pub(super) fn in_trash(id: u64, rel: &str) -> String {
     format!("{TRASH_DIR}/{id}/{rel}")
+}
+
+#[derive(Serialize)]
+struct Saving<'a> {
+    version: u32,
+    next: u64,
+    entries: &'a [Entry],
 }
 
 /// Moves each unit to `to(unit)`. On a failure what was moved goes back.
@@ -131,7 +242,213 @@ impl Bin {
             path,
             store: Mutex::new(store),
             writing: tokio::sync::Mutex::new(()),
+            job: Mutex::new(WorkStatus::default()),
+            stop: AtomicBool::new(false),
         })
+    }
+
+    fn job_lock(&self) -> std::sync::MutexGuard<'_, WorkStatus> {
+        self.job.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Marks the one job as started. `Err` while a job runs.
+    pub fn begin(self: &Arc<Self>, what: &str, total: usize) -> Result<Running, String> {
+        let mut job = self.job_lock();
+        if job.running {
+            return Err(format!(
+                "\"{}\" is still running: wait for it, or stop it",
+                job.what
+            ));
+        }
+        *job = WorkStatus {
+            running: true,
+            what: what.to_owned(),
+            total: count(total),
+            stoppable: true,
+            ..WorkStatus::default()
+        };
+        self.stop.store(false, Ordering::SeqCst);
+        Ok(Running(self.clone()))
+    }
+
+    /// Before each file of the job: says which file it is on, unless it was asked to stop.
+    pub fn stop_asked(&self, path: &str) -> bool {
+        if self.stop.load(Ordering::SeqCst) {
+            return true;
+        }
+        path.clone_into(&mut self.job_lock().current);
+        false
+    }
+
+    pub fn stepped(&self, path: &str, r: Result<(), String>) {
+        let mut job = self.job_lock();
+        job.done += 1;
+        match r {
+            Ok(()) => job.moved += 1,
+            Err(why) => {
+                job.errors += 1;
+                job.failed.push(format!("{path}: {why}"));
+            }
+        }
+    }
+
+    /// Notes a failure that is not about one file.
+    pub fn failed(&self, why: String) {
+        self.job_lock().failed.push(why);
+    }
+
+    /// The files are done: returns how many moved; the caller then updates the library.
+    pub fn wind_down(&self) -> u32 {
+        let mut job = self.job_lock();
+        job.current.clear();
+        job.stoppable = false;
+        if job.moved > 0 {
+            "Updating the library".clone_into(&mut job.what);
+        }
+        job.moved
+    }
+
+    /// The end of the job: the status says what happened.
+    pub fn summarize(&self, did: &str, rescan: Option<String>) {
+        let mut job = self.job_lock();
+        if let Some(why) = rescan {
+            job.failed.push(why);
+        }
+        let files = if job.moved == 1 { "file" } else { "files" };
+        let mut summary = format!("{did} {} {files}", grouped(job.moved));
+        if job.done < job.total {
+            summary.push_str(&format!(
+                ", stopped before the other {}",
+                grouped(job.total - job.done)
+            ));
+        }
+        if job.errors > 0 {
+            summary.push_str(&format!(", {} failed", grouped(job.errors)));
+        }
+        job.summary = summary;
+        job.stopping = false;
+        job.running = false;
+    }
+
+    /// The job that runs, or what the last one came to.
+    pub fn job(&self) -> WorkStatus {
+        self.job_lock().clone()
+    }
+
+    /// Asks the running job to stop after the file it is on.
+    pub fn stop(&self) {
+        let mut job = self.job_lock();
+        if job.running && job.stoppable {
+            job.stopping = true;
+            self.stop.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// `Err` when the list cannot take `more` entries: asked before the first move, so that
+    /// no file is moved and then left unlisted. Nothing listed is ever dropped to make room.
+    pub fn room_for(&self, more: usize) -> Result<(), String> {
+        if self.lock().entries.len() + more > MAX_ENTRIES {
+            return Err("the trash is full: empty it first".to_owned());
+        }
+        Ok(())
+    }
+
+    /// The next id whose folder is not in the trash yet.
+    fn alloc_id(&self, store: &mut Store) -> u64 {
+        loop {
+            store.next += 1;
+            if !self
+                .root
+                .join(TRASH_DIR)
+                .join(store.next.to_string())
+                .exists()
+            {
+                return store.next;
+            }
+        }
+    }
+
+    fn flush(&self) {
+        let store = self.lock();
+        if let Err(e) = self.save(&store) {
+            tracing::warn!(error = %e, "cannot save the trash list");
+        }
+    }
+
+    /// Moves one song in, then lists it: at once in memory, in the file when `saved` says so.
+    /// Never overwrites. Every song that goes to the trash goes through here.
+    pub fn move_song(&self, path: &str, song: Song, saved: &mut Saved<'_>) -> Result<(), String> {
+        prepare(&self.root)?;
+        self.room_for(1)?;
+        let id = self.alloc_id(&mut self.lock());
+        files::rename(&self.root, path, &in_trash(id, path))?;
+        self.lock().entries.push(Entry {
+            id,
+            kind: Kind::Song,
+            from: song.from.to_owned(),
+            since_ms: song.since_ms,
+            title: song.title,
+            artist: song.artist,
+            album: song.album,
+            files: 1,
+            bytes: song.bytes,
+            units: vec![path.to_owned()],
+            lidarr: None,
+            rating: None,
+        });
+        saved.changed();
+        Ok(())
+    }
+
+    /// The songs these pages sent, as Duplicates lists them.
+    pub fn songs(&self, from: &[&str]) -> Vec<DupItem> {
+        self.lock()
+            .entries
+            .iter()
+            .filter(|e| e.kind == Kind::Song && from.contains(&e.from.as_str()))
+            .filter_map(|e| {
+                Some(DupItem {
+                    path: e.units.first()?.clone(),
+                    title: e.title.clone(),
+                    artist: e.artist.clone(),
+                    album: e.album.clone(),
+                    bytes: e.bytes,
+                    since_ms: e.since_ms,
+                })
+            })
+            .collect()
+    }
+
+    /// The newest song entry for `path` that one of these pages sent.
+    pub fn song_id(&self, path: &str, from: &[&str]) -> Option<u64> {
+        self.lock()
+            .entries
+            .iter()
+            .rev()
+            .find(|e| {
+                e.kind == Kind::Song
+                    && from.contains(&e.from.as_str())
+                    && e.units.first().is_some_and(|u| u == path)
+            })
+            .map(|e| e.id)
+    }
+
+    /// Puts one song back where it was, then drops it from the list. Refused, and still
+    /// listed, when something is at its path now.
+    pub fn restore_song(&self, id: u64, saved: &mut Saved<'_>) -> Result<(), String> {
+        let path = self
+            .entry(id)
+            .filter(|e| e.kind == Kind::Song)
+            .and_then(|e| e.units.first().cloned())
+            .ok_or("not in the trash any more")?;
+        if std::fs::symlink_metadata(self.root.join(&path)).is_ok() {
+            return Err("a file is there again: move it away first".to_owned());
+        }
+        files::rename(&self.root, &in_trash(id, &path), &path)?;
+        remove_empty(&self.root.join(TRASH_DIR).join(id.to_string()));
+        self.lock().entries.retain(|e| e.id != id);
+        saved.changed();
+        Ok(())
     }
 
     pub(super) fn root(&self) -> &Path {
@@ -146,7 +463,12 @@ impl Bin {
         let Some(path) = &self.path else {
             return Ok(());
         };
-        let json = serde_json::to_vec_pretty(store).map_err(|e| e.to_string())?;
+        let json = serde_json::to_vec_pretty(&Saving {
+            version: VERSION,
+            next: store.next,
+            entries: &store.entries,
+        })
+        .map_err(|e| e.to_string())?;
         crate::secrets::write_private(path, &json).map_err(|e| format!("cannot save: {e}"))
     }
 
@@ -181,21 +503,20 @@ impl Bin {
         let root = &self.root;
         prepare(root)?;
         let mut store = self.lock();
-        store.next += 1;
         let entry = Entry {
-            id: store.next,
+            id: self.alloc_id(&mut store),
+            kind: Kind::Album,
+            from: String::new(),
             since_ms: crate::lidarr::now_ms(),
             title: album.title.to_owned(),
             artist: album.artist.to_owned(),
+            album: String::new(),
             files: album.files,
             bytes: album.bytes,
             units: album.units,
             lidarr: album.lidarr,
             rating: album.rating,
         };
-        if root.join(TRASH_DIR).join(entry.id.to_string()).exists() {
-            return Err(format!("{TRASH_DIR}/{} is already there", entry.id));
-        }
         store.entries.push(entry.clone());
         self.save(&store)?;
         if let Err(why) = move_all(root, &entry.units, str::to_owned, |u| in_trash(entry.id, u)) {
@@ -241,16 +562,47 @@ impl Bin {
 
     /// Deletes everything listed, for good. Returns what went, and the warnings.
     pub(super) async fn empty(&self) -> Result<(Vec<Entry>, Vec<String>), String> {
+        self.empty_where(|_| true).await
+    }
+
+    /// Deletes for good the songs these pages sent. Returns how many went, and the warnings.
+    pub async fn empty_songs(&self, from: &[&str]) -> Result<(usize, Vec<String>), String> {
+        let (gone, warnings) = self
+            .empty_where(|e| e.kind == Kind::Song && from.contains(&e.from.as_str()))
+            .await?;
+        Ok((gone.len(), warnings))
+    }
+
+    async fn empty_where(
+        &self,
+        pick: impl Fn(&Entry) -> bool,
+    ) -> Result<(Vec<Entry>, Vec<String>), String> {
         let root = &self.root;
         files::writable(root)?;
         let trash = root.join(TRASH_DIR);
         if std::fs::symlink_metadata(&trash).is_ok_and(|m| !m.is_dir()) {
             return Err(format!("{TRASH_DIR} is not a folder"));
         }
-        let entries = self.lock().entries.clone();
+        let entries: Vec<Entry> = self
+            .lock()
+            .entries
+            .iter()
+            .filter(|e| pick(e))
+            .cloned()
+            .collect();
         let (mut gone, mut warnings) = (Vec::new(), Vec::new());
         for e in entries {
-            let dir = trash.join(e.id.to_string());
+            let dir = match files::inside(root, &format!("{TRASH_DIR}/{}", e.id)) {
+                Ok(d) if !std::fs::symlink_metadata(&d).is_ok_and(|m| !m.is_dir()) => d,
+                Ok(_) => {
+                    warnings.push(format!("{}: not a folder, left alone", e.title));
+                    continue;
+                }
+                Err(why) => {
+                    warnings.push(why);
+                    continue;
+                }
+            };
             let removed = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(dir))
                 .await
                 .map_err(|_| "The request was interrupted".to_owned())?;
@@ -323,6 +675,82 @@ mod tests {
         bin.restore_album(e.id).unwrap();
         assert!(root.join("A/T/01.flac").exists());
         assert!(bin.list().items.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn song(title: &str) -> Song {
+        Song {
+            title: title.to_owned(),
+            artist: String::new(),
+            album: String::new(),
+            bytes: 1,
+            since_ms: 1,
+            from: "duplicates",
+        }
+    }
+
+    #[test]
+    fn an_old_list_loads_as_albums_and_is_saved_as_version_2() {
+        let root = music("v1");
+        let state = root.join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(
+            state.join(FILE_NAME),
+            r#"{"next":3,"entries":[{"id":3,"since_ms":1,"title":"T","artist":"A","files":2,"bytes":9,"units":["A/T"]}]}"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join(TRASH_DIR).join("4")).unwrap();
+        std::fs::create_dir_all(root.join("S")).unwrap();
+        std::fs::write(root.join("S/1.flac"), b"1").unwrap();
+        let bin = Bin::open(root.clone(), Some(&state));
+        assert_eq!(bin.entry(3).map(|e| e.kind), Some(Kind::Album));
+        let mut saved = Saved::new(&bin, None);
+        bin.move_song("S/1.flac", song("One"), &mut saved).unwrap();
+        drop(saved);
+        assert!(
+            root.join(TRASH_DIR).join("5/S/1.flac").exists(),
+            "an id whose folder is there already is skipped"
+        );
+        let text = std::fs::read_to_string(state.join(FILE_NAME)).unwrap();
+        assert!(text.contains("\"version\": 2"), "{text}");
+        assert_eq!(Bin::open(root.clone(), Some(&state)).list().items.len(), 2);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_full_list_refuses_new_moves_and_never_drops_an_entry() {
+        let root = music("full");
+        let state = root.join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let entries: Vec<String> = (1..=MAX_ENTRIES)
+            .map(|i| {
+                format!(
+                    r#"{{"id":{i},"kind":"song","since_ms":1,"title":"t","artist":"a","files":1,"bytes":1,"units":["x/{i}.flac"]}}"#
+                )
+            })
+            .collect();
+        std::fs::write(
+            state.join(FILE_NAME),
+            format!(
+                r#"{{"next":{MAX_ENTRIES},"entries":[{}]}}"#,
+                entries.join(",")
+            ),
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("S")).unwrap();
+        std::fs::write(root.join("S/1.flac"), b"1").unwrap();
+        let bin = Bin::open(root.clone(), Some(&state));
+        assert_eq!(bin.list().items.len(), MAX_ENTRIES);
+        assert!(bin.room_for(1).is_err());
+        let mut saved = Saved::new(&bin, None);
+        assert!(bin.move_song("S/1.flac", song("One"), &mut saved).is_err());
+        assert!(root.join("S/1.flac").exists(), "nothing moved");
+        bin.flush();
+        assert_eq!(
+            Bin::open(root.clone(), Some(&state)).list().items.len(),
+            MAX_ENTRIES,
+            "and nothing was dropped"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
