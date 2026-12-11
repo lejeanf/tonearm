@@ -18,6 +18,10 @@ means nothing has been released yet.
   once.
 
 ### Fixed
+- **A key, setting or radio station saved from the command line is no longer lost.** Storing
+  a key or a setting with `tonearm setup set-secret` or `set`, or importing radio stations with
+  `tonearm import-mympd`, while the server runs could be undone by the server's next save. Both now take turns on
+  the file and keep each other's changes.
 - **Tags & names can write tags to files it refused before.** MP3s with text stored without a
   byte order mark (the cause of artist names shown as Chinese characters), a blank comment
   language, two tags one after the other, or a long gap before the sound are now written. A

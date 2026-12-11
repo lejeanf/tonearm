@@ -1727,7 +1727,18 @@ when a feature makes a new outbound request.
   stays behind. Two writes of one path at the same time would share the temporary file: each
   caller must serialise its writes (a lock or a single writing task). The library
   caches, which several tasks may write at once, still use `library::write_atomic` (a
-  temporary file per call). `fsutil::read_limited` reads a bounded regular file without
+  temporary file per call).
+- **Files two processes write:** `secrets.json` and `settings.json` (the server, and
+  `tonearm setup set-secret` and `set`) and `radios.json` (the server, and
+  `tonearm import-mympd`). Each change takes an exclusive
+  `flock` on `<file>.lock` (`fsutil::locked`), reads the file again, changes only what it
+  meant to and writes it, so neither undoes the other's change. The lock file is opened
+  read-only when it exists, else created with mode 0600 and the owner of the data file (or
+  its folder), so the service user and a helper run as root can both take it; a link is not
+  followed. A process waits up to 5 s for the other; when the lock cannot be taken the change
+  is refused and logged, never written without it. The lock is never held across an
+  `.await`. `--pair-link` only reads.
+- `fsutil::read_limited` reads a bounded regular file without
   following a link, and `fsutil::take_request` is how both root helpers pick up their request.
 - **Config:** `/etc/tonearm/config.toml` (`--config` or `TONEARM_CONFIG` for another path),
   written once from `config.example.toml` and never overwritten; `TONEARM_*` environment
@@ -1861,7 +1872,7 @@ Search and filters query the radio-browser directory; a pasted address in the se
 
 ### Radio favourites file
 
-`radios.json` in the state directory. Ids are never reused (`next_id` is saved). Writes go to a temp file, are synced and renamed. The file has a schema `version`; an unreadable or newer file is never overwritten: the store comes up empty and blocked and every change fails with the reason. The file is re-read when it changed on disk (`tonearm import-mympd` writes it while the service runs).
+`radios.json` in the state directory. Ids are never reused (`next_id` is saved). Writes go to a temp file, are synced and renamed. The file has a schema `version`; an unreadable or newer file is never overwritten: the store comes up empty and blocked and every change fails with the reason. The file is re-read when it changed on disk (`tonearm import-mympd` writes it while the service runs), and always before a change, under the lock described in [Configuration and state](#configuration-and-state).
 
 ### Configuration loading
 
@@ -1869,7 +1880,7 @@ The file is `--config`, else `$TONEARM_CONFIG`, else `/etc/tonearm/config.toml`.
 
 ### Secrets file and credentials
 
-`secrets.json` is a flat name/value object, mode 0600, replaced atomically. systemd credentials (`$CREDENTIALS_DIRECTORY`) win over the file and are never written back. A `Secret` does not reveal its value through `Debug`, `Display` or `Serialize`; only `expose()` does.
+`secrets.json` is a flat name/value object, mode 0600, replaced atomically. A change reads the file again under its lock and changes only its own names, so a secret the setup helper stored while the server runs stays. systemd credentials (`$CREDENTIALS_DIRECTORY`) win over the file and are never written back. A `Secret` does not reveal its value through `Debug`, `Display` or `Serialize`; only `expose()` does.
 
 ### Guarded fetcher
 
