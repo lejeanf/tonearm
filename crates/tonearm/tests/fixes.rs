@@ -188,7 +188,10 @@ async fn checking_an_album_finds_what_the_counts_count_there_and_only_there() ->
     let mut ws = connect(&rig.web).await?;
     rig.mpd.set_library(with_copies());
     let mut fixes = next_fixes(&mut ws).await?;
-    while counted(&fixes).2 == 0 || counted(&fixes).0 == 0 {
+    while counted(&fixes).2 == 0
+        || counted(&fixes).0 == 0
+        || fixes["covers"].as_u64().unwrap_or(0) == 0
+    {
         fixes = next_fixes(&mut ws).await?;
     }
     let one = album_of(&rig, "A/One/01 First.flac").await?;
