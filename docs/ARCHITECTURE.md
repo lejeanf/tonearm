@@ -612,8 +612,9 @@ route. The list is `ordered` by the page (artist, album of the kept copy, or the
 order, most certain first). `Compare` walks the songs whose copies differ in that order: after
 a flag or a dismissal `sel` moves to the next one, and closes after the last. The copy MPD is
 playing gets the player's `SeekBar` (`views/seek.rs`); Play on another copy of the same song
-sends `LibraryPlay` and, once that is acknowledged, `Seek` to where the first one was. **Fix
-N** builds two writes from the ticked groups, the copies as the overview gave them: `flag`
+sends `LibraryPlay` and, once that is acknowledged, `Seek` to where the first one was. The box at
+the top of the table ticks `listed`, the songs on screen, never one behind **Show more**. **Fix
+N** builds two writes (`plan`) from the ticked groups, the copies as the overview gave them: `flag`
 for the open copies that are neither kept nor spare, then `set-aside` for the spare ones
 (`Ask::next`: the second is sent only when the first went through; a set-aside that the server
 refuses because the copies changed moves nothing). The page asks for the overview again every
