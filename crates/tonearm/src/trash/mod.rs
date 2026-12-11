@@ -1,5 +1,6 @@
-//! Removing an album: its files move to [`TRASH_DIR`] inside the music folder and stay there
-//! until the trash is emptied. See docs/ARCHITECTURE.md, "Album trash".
+//! The trash: removed albums and the songs Duplicates set aside move to [`TRASH_DIR`] inside
+//! the music folder and stay there until the trash is emptied. See docs/ARCHITECTURE.md,
+//! "Trash".
 
 mod bin;
 pub mod migrate;
@@ -10,6 +11,7 @@ use std::sync::Arc;
 use tonearm_proto::duplicates::fmt_bytes;
 use tonearm_proto::library::LibItem;
 use tonearm_proto::ratings::{RemovePreview, TrashDone, TrashList};
+use tonearm_proto::tidy::WorkStatus;
 use tonearm_proto::{Rating, Severity, Source};
 
 use crate::engine::activity::NewEntry;
@@ -18,6 +20,14 @@ use crate::ratings::Ratings;
 use crate::tidy::files;
 
 pub use bin::{Bin, FILE_NAME, MAX_ENTRIES, Running, Saved, Song, TRASH_DIR};
+
+fn plural(n: usize, one: &str) -> String {
+    if n == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{n} {one}s")
+    }
+}
 
 pub struct Config {
     pub library: Option<library::Handle>,
@@ -37,8 +47,25 @@ impl Trash {
         Arc::new(Self { cfg })
     }
 
+    /// What is listed, newest first.
     pub fn list(&self) -> TrashList {
         self.cfg.bin.list()
+    }
+
+    /// Restores (several at once) or emptyings take this many entries at most.
+    pub const MAX_PER_REQUEST: usize = 200;
+
+    /// The list with what is not listed, the job and whether anything can change.
+    pub async fn overview(&self) -> TrashList {
+        let bin = self.cfg.bin.clone();
+        tokio::task::spawn_blocking(move || bin.overview())
+            .await
+            .unwrap_or_default()
+    }
+
+    /// Asks the running job to stop after the item it is on.
+    pub fn stop(&self) {
+        self.cfg.bin.stop();
     }
 
     /// The album's name and what would move.
@@ -126,6 +153,7 @@ impl Trash {
     /// Moves the album to the trash and marks it disliked. `unmonitor`: tell Lidarr first,
     /// and remove nothing if that fails.
     pub async fn remove(&self, album: u32, unmonitor: bool) -> Result<TrashDone, String> {
+        self.cfg.bin.idle()?;
         let _w = self.cfg.bin.writing.lock().await;
         let (title, artist, plan) = self.look(album).await?;
         let lidarr = if unmonitor {
@@ -192,15 +220,61 @@ impl Trash {
         })
     }
 
-    /// Puts an album back where it was, with its rating and Lidarr monitoring.
+    /// Puts an entry back where it was: an album with its rating and Lidarr monitoring.
     pub async fn restore(&self, id: u64) -> Result<TrashDone, String> {
+        self.cfg.bin.idle()?;
         let _w = self.cfg.bin.writing.lock().await;
+        let done = self.restore_locked(id).await?;
+        self.rescan();
+        Ok(done)
+    }
+
+    /// Starts putting back several entries, one at a time. Answers with the job as started.
+    pub async fn restore_many(self: &Arc<Self>, ids: Vec<u64>) -> Result<WorkStatus, String> {
+        if ids.is_empty() || ids.len() > Self::MAX_PER_REQUEST {
+            return Err(format!(
+                "send between 1 and {} items at a time",
+                Self::MAX_PER_REQUEST
+            ));
+        }
+        let bin = self.cfg.bin.clone();
+        let running = bin.begin("Restoring", ids.len())?;
+        let started = bin.job();
+        let me = self.clone();
+        tokio::spawn(async move {
+            let _running = running;
+            let _w = me.cfg.bin.writing.lock().await;
+            for id in ids {
+                let name = me
+                    .cfg
+                    .bin
+                    .entry(id)
+                    .map_or_else(|| id.to_string(), |e| e.title);
+                if me.cfg.bin.stop_asked(&name) {
+                    break;
+                }
+                let r = me.restore_locked(id).await;
+                if let Ok(done) = &r {
+                    for w in &done.warnings {
+                        me.cfg.bin.failed(format!("{name}: {w}"));
+                    }
+                }
+                me.cfg.bin.stepped(&name, r.map(|_| ()));
+            }
+            if me.cfg.bin.wind_down() > 0 {
+                me.rescan();
+            }
+            me.cfg.bin.summarize_as("Restored", ("item", "items"), None);
+        });
+        Ok(started)
+    }
+
+    async fn restore_locked(&self, id: u64) -> Result<TrashDone, String> {
         let bin = self.cfg.bin.clone();
         let entry = tokio::task::spawn_blocking(move || bin.restore_album(id))
             .await
             .map_err(|_| "The request was interrupted".to_owned())??;
         if entry.kind == bin::Kind::Song {
-            self.rescan();
             return Ok(TrashDone {
                 id,
                 warnings: Vec::new(),
@@ -219,7 +293,6 @@ impl Trash {
             done.warnings
                 .push(format!("Lidarr does not monitor it again: {e}"));
         }
-        self.rescan();
         self.log(
             "library.album_restored",
             &format!(
@@ -231,22 +304,93 @@ impl Trash {
         Ok(done)
     }
 
-    /// Deletes everything listed in the trash, for good.
+    /// Deletes for good everything in the trash but the unlisted items not numbered.
     pub async fn empty(&self) -> Result<TrashDone, String> {
+        self.cfg.bin.idle()?;
         let _w = self.cfg.bin.writing.lock().await;
-        let (gone, warnings) = self.cfg.bin.empty().await?;
-        if !gone.is_empty() {
+        self.empty_locked(false).await
+    }
+
+    async fn empty_locked(&self, stepping: bool) -> Result<TrashDone, String> {
+        let (gone, folders, warnings) = self.cfg.bin.empty(stepping).await?;
+        if !gone.is_empty() || folders > 0 {
             let bytes: u64 = gone.iter().map(|e| e.bytes).sum();
-            self.log(
-                "library.trash_emptied",
-                &format!(
-                    "Emptied the trash: {} items, {}",
-                    gone.len(),
-                    fmt_bytes(bytes)
-                ),
-            )
-            .await;
+            let mut line = format!(
+                "Emptied the trash: {}, {}",
+                plural(gone.len(), "item"),
+                fmt_bytes(bytes)
+            );
+            if folders > 0 {
+                line.push_str(&format!(", and {} not listed", plural(folders, "folder")));
+            }
+            self.log("library.trash_emptied", &line).await;
         }
         Ok(TrashDone { id: 0, warnings })
+    }
+
+    /// Starts [`Self::empty`] as the job. Answers with the job as started.
+    pub async fn start_empty(self: &Arc<Self>) -> Result<WorkStatus, String> {
+        let bin = self.cfg.bin.clone();
+        let total = tokio::task::spawn_blocking({
+            let bin = bin.clone();
+            move || bin.to_empty()
+        })
+        .await
+        .map_err(|_| "The request was interrupted".to_owned())?;
+        let running = bin.begin("Emptying the trash", total)?;
+        let started = bin.job();
+        let me = self.clone();
+        tokio::spawn(async move {
+            let _running = running;
+            let _w = me.cfg.bin.writing.lock().await;
+            if let Err(why) = me.empty_locked(true).await {
+                me.cfg.bin.failed(why);
+            }
+            me.cfg.bin.wind_down();
+            me.cfg.bin.summarize_as("Deleted", ("item", "items"), None);
+        });
+        Ok(started)
+    }
+
+    /// Puts the files of an unlisted numbered folder back where they were.
+    pub async fn restore_ghost(&self, name: String) -> Result<TrashDone, String> {
+        self.cfg.bin.idle()?;
+        let _w = self.cfg.bin.writing.lock().await;
+        let bin = self.cfg.bin.clone();
+        let n = {
+            let name = name.clone();
+            tokio::task::spawn_blocking(move || bin.restore_ghost(&name))
+                .await
+                .map_err(|_| "The request was interrupted".to_owned())??
+        };
+        self.rescan();
+        self.log(
+            "library.trash_ghost_restored",
+            &format!(
+                "Put back {} from the trash folder {name}",
+                plural(n, "file")
+            ),
+        )
+        .await;
+        Ok(TrashDone::default())
+    }
+
+    /// Deletes an unlisted item of the trash folder for good.
+    pub async fn delete_ghost(&self, name: String) -> Result<TrashDone, String> {
+        self.cfg.bin.idle()?;
+        let _w = self.cfg.bin.writing.lock().await;
+        let bin = self.cfg.bin.clone();
+        {
+            let name = name.clone();
+            tokio::task::spawn_blocking(move || bin.delete_ghost(&name))
+                .await
+                .map_err(|_| "The request was interrupted".to_owned())??;
+        }
+        self.log(
+            "library.trash_ghost_deleted",
+            &format!("Deleted {name} from the trash folder, for good"),
+        )
+        .await;
+        Ok(TrashDone::default())
     }
 }
