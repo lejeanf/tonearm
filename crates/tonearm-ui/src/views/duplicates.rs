@@ -9,7 +9,7 @@ use leptos::task::spawn_local;
 use serde_json::{Value, json};
 use tonearm_proto::Command;
 use tonearm_proto::duplicates::{DupCopy, DupDone, DupGroup, DupList, DupOverview, fmt_bytes};
-use tonearm_proto::library::{AlbumTracks, LibItem};
+use tonearm_proto::library::LibItem;
 use tonearm_proto::tidy::{WorkStatus, grouped};
 
 use super::seek::{Wave, WaveSeek};
@@ -257,19 +257,18 @@ fn send(url: &'static str, body: Option<Value>, then: impl FnOnce() + 'static) {
     });
 }
 
-/// Keeps the songs with a copy among these files, an album's, flagged or not, as the album
-/// check counts them. The button that sets aside
-/// every exact copy of the library goes: here, Fix N does it for the songs ticked.
-fn only_album(o: &mut DupOverview, files: &[String]) {
+/// Keeps the songs with a copy in this library album, flagged or not, as the album check
+/// counts them. The button that sets aside every exact copy of the library goes: here,
+/// Fix N does it for the songs ticked.
+fn only_album(o: &mut DupOverview, album: u32) {
     o.groups
-        .retain(|g| g.copies.iter().any(|c| files.contains(&c.path)));
+        .retain(|g| g.copies.iter().any(|c| c.album_id == album));
     o.spares = 0;
     o.spare_bytes = 0;
 }
 
 #[component]
 pub fn Duplicates(of: Option<u32>) -> impl IntoView {
-    let files = StoredValue::new(None::<Vec<String>>);
     let tab = RwSignal::new(0usize);
     let rev = RwSignal::new(0u32);
     let data = RwSignal::new(None::<Result<DupOverview, String>>);
@@ -284,21 +283,8 @@ pub fn Duplicates(of: Option<u32>) -> impl IntoView {
             let mut r = http::get::<DupOverview>("/api/duplicates")
                 .await
                 .map_err(|e| e.text);
-            if let Some(album) = of
-                && r.is_ok()
-            {
-                if files.try_with_value(Option::is_none) == Some(true) {
-                    match http::get::<AlbumTracks>(&format!("/api/library/album/{album}")).await {
-                        Ok(t) => {
-                            files
-                                .try_set_value(Some(t.tracks.into_iter().map(|t| t.uri).collect()));
-                        }
-                        Err(e) => r = Err(e.text),
-                    }
-                }
-                if let (Ok(o), Some(Some(files))) = (&mut r, files.try_get_value()) {
-                    only_album(o, &files);
-                }
+            if let (Some(album), Ok(o)) = (of, &mut r) {
+                only_album(o, album);
             }
             let again = matches!(&r, Ok(o) if o.checking || !o.ready || o.job.running);
             if let Ok(o) = &r {
@@ -1368,7 +1354,7 @@ mod tests {
             .iter()
             .map(|(path, spare, flagged)| {
                 json!({
-                    "path": path, "album": album, "format": "FLAC", "lossless": true, "kbps": 0,
+                    "path": path, "album": album, "album_id": path.len(), "format": "FLAC", "lossless": true, "kbps": 0,
                     "ms": 1000, "bytes": 10, "flagged": flagged, "same": 0, "spare": spare,
                 })
             })
@@ -1504,10 +1490,9 @@ mod tests {
             spare_bytes: 30,
             ..DupOverview::default()
         };
-        only_album(
-            &mut o,
-            &["z/2".to_owned(), "b/2".to_owned(), "elsewhere".to_owned()],
-        );
+        o.groups[2].copies[1].album_id = 77;
+        o.groups[0].copies[0].album_id = 77;
+        only_album(&mut o, 77);
         let ids: Vec<&str> = o.groups.iter().map(|g| g.id.as_str()).collect();
         assert_eq!(
             ids,

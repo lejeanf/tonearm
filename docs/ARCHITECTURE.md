@@ -975,10 +975,10 @@ which open Tags & names on the Albums or File names tab aimed at that album thro
 `Writes::fix` and `Writes::names`. An id that a tag fix or a rename has since changed is no
 longer there: the page then shows its whole list and says the album has nothing left.
 Duplicates is a link to `Route::DuplicatesOf` (`#/music/duplicates/album/{library id}`): the
-page reads the album's files once (`/api/library/album/{id}`) and keeps, of each overview,
-the songs with a copy among them (`only_album`); the button that sets aside every exact
-copy of the library is not shown there. A line of `unchecked` links to the page named before
-its colon.
+page keeps, of each overview, the songs with a copy in that album (`only_album`, on
+`DupCopy::album_id`, which the server takes from the full index so that a flagged copy
+counts as it does in the check); the button that sets aside every exact copy of the library
+is not shown there. A line of `unchecked` links to the page that scans its `kind`.
 
 **Check this album** (`GET /api/library/album/{id}/check`, `fixes::Sources::album_check`)
 asks the same functions for one album, matched by its files in the full index (flagged copies
