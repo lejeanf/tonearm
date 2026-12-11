@@ -677,6 +677,9 @@ pub struct ActivityEntry {
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// What the entry is about, one line each (the files of a job); shown on demand.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<String>,
     pub retriable: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<String>,

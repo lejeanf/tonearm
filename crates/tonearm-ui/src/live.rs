@@ -408,6 +408,7 @@ mod tests {
             code: "mpd.disconnected".into(),
             message: "x".into(),
             detail: None,
+            items: Vec::new(),
             retriable: true,
             action: None,
             count,

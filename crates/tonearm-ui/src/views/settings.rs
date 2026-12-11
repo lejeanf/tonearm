@@ -418,6 +418,18 @@ fn Activity() -> impl IntoView {
     }
 }
 
+/// "12 files", counting what a cut list only mentions.
+fn listed(items: &[String]) -> String {
+    let more = items.last().and_then(|l| {
+        l.strip_prefix("and ")?
+            .strip_suffix(" more")?
+            .parse::<usize>()
+            .ok()
+    });
+    let n = more.map_or(items.len(), |more| items.len() - 1 + more);
+    format!("{n} file{}", if n == 1 { "" } else { "s" })
+}
+
 fn log_row(e: &ActivityEntry) -> impl IntoView {
     let d = date(e.ts_ms);
     let time = format!("{:02}:{:02}", d.get_hours(), d.get_minutes());
@@ -440,6 +452,15 @@ fn log_row(e: &ActivityEntry) -> impl IntoView {
                 <span class="c-main">
                     <span class=level>{message}</span>
                     {e.detail.clone().map(|d| view! { <small>{d}</small> })}
+                    {(!e.items.is_empty())
+                        .then(|| {
+                            view! {
+                                <details>
+                                    <summary>{listed(&e.items)}</summary>
+                                    {e.items.iter().map(|i| view! { <small>{i.clone()}</small> }).collect_view()}
+                                </details>
+                            }
+                        })}
                 </span>
             </div>
         </li>
