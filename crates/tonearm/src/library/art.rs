@@ -20,8 +20,9 @@ pub const MAX_PICTURE_BYTES: usize = 24 * 1024 * 1024;
 const MAX_SIDE: u32 = 12_000;
 const MAX_DECODE_ALLOC: u64 = 300 * 1024 * 1024;
 const JPEG_QUALITY: u8 = 82;
-const NAMES: [&str; 3] = ["cover", "folder", "front"];
-const EXTS: [&str; 4] = ["jpg", "jpeg", "png", "webp"];
+/// The folder pictures an album can have, by name and extension, best first.
+pub(crate) const NAMES: [&str; 3] = ["cover", "folder", "front"];
+pub(crate) const EXTS: [&str; 4] = ["jpg", "jpeg", "png", "webp"];
 pub const SIZES: [u32; 2] = [THUMB_SMALL, THUMB_LARGE];
 /// Thumbnails kept in memory after their first read: about 4,000 list thumbnails.
 const MEMORY_BYTES: usize = 16 * 1024 * 1024;

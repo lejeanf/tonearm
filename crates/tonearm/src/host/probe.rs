@@ -6,10 +6,6 @@ use std::time::{Duration, Instant};
 
 use tonearm_proto::host::FolderReport;
 
-const AUDIO: [&str; 18] = [
-    "flac", "mp3", "m4a", "mp4", "aac", "ogg", "oga", "opus", "wav", "wv", "ape", "aif", "aiff",
-    "dsf", "dff", "mpc", "wma", "tta",
-];
 /// A count stops here: enough to say the folder holds a library.
 const MAX_ENTRIES: u32 = 200_000;
 const MAX_TIME: Duration = Duration::from_secs(20);
@@ -27,12 +23,6 @@ fn cannot_read(e: &std::io::Error, path: &Path, user: &str) -> String {
         ErrorKind::PermissionDenied => format!("Can't read: permission denied for user {user}"),
         _ => format!("Can't read: {e}"),
     }
-}
-
-fn is_audio(path: &Path) -> bool {
-    path.extension()
-        .and_then(|x| x.to_str())
-        .is_some_and(|x| AUDIO.contains(&x.to_ascii_lowercase().as_str()))
 }
 
 /// `None` when the answer cannot be known.
@@ -99,7 +89,7 @@ pub fn probe(path: &Path, user: &str) -> FolderReport {
                 if identity(&p).is_none_or(|id| seen.insert(id)) {
                     queue.push(p);
                 }
-            } else if is_audio(&p) {
+            } else if crate::library::files::is_audio(&p) {
                 audio += 1;
             }
         }
