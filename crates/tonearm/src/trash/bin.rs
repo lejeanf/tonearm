@@ -412,6 +412,18 @@ impl Bin {
         self.job_lock().clone()
     }
 
+    /// The lock for one change that is not a job: waits for another short change, but
+    /// answers `Err` as soon as a job runs, so it never waits behind a long one.
+    pub async fn single(&self) -> Result<tokio::sync::MutexGuard<'_, ()>, String> {
+        loop {
+            self.idle()?;
+            if let Ok(held) = self.writing.try_lock() {
+                return Ok(held);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
     /// `Err` while a job runs: a single change does not wait behind it.
     pub fn idle(&self) -> Result<(), String> {
         let job = self.job_lock();
@@ -688,7 +700,12 @@ impl Bin {
             return Err(format!("{name}: only a numbered folder can go back"));
         }
         let mut found = Vec::new();
-        files_in(&dir, "", 0, GHOST_FILES, &mut found);
+        files_in(&dir, "", 0, GHOST_FILES + 1, &mut found);
+        if found.len() > GHOST_FILES {
+            return Err(format!(
+                "{name}: too many files to put back at once; move them by hand"
+            ));
+        }
         let units: Vec<String> = found.into_iter().map(|f| f.0).collect();
         if let Some(taken) = units
             .iter()

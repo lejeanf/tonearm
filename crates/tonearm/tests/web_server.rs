@@ -813,6 +813,25 @@ async fn trash_changes_need_a_paired_device() -> TestResult {
         assert_eq!(r.status, 403, "another site: {path}");
     }
     assert_eq!(http_get(h.addr, "/api/trash").await?.status, 200);
+    let paired = [
+        ("Content-Type", "application/json"),
+        ("Cookie", cookie.as_str()),
+    ];
+    for ids in ["[]", &format!("[{}]", vec!["1"; 201].join(","))] {
+        let body = format!(r#"{{"ids":{ids}}}"#);
+        let r = http_request(
+            h.addr,
+            "POST",
+            "/api/trash/restore-many",
+            &paired,
+            Some(&body),
+        )
+        .await?;
+        assert_eq!(
+            r.status, 400,
+            "a bad count is a bad request, not a running job"
+        );
+    }
     Ok(())
 }
 

@@ -894,8 +894,10 @@ Every top-level folder that starts with `.tonearm-` is left out of the library
   save). A list that cannot be read is kept as `trash.json.damaged`.
 - **Not in the list** ("ghosts"): anything else in the trash folder, left by a move cut short
   or put there by hand. A numbered folder can go back (all its files, refused when something
-  is at one of their places) or be deleted; anything else can only be deleted. A link is left
-  alone.
+  is at one of their places or when it holds more than 100,000) or be deleted; anything else
+  can only be deleted. A link is left alone. Each `GET /api/trash` counts the files of every
+  unlisted folder (100,000 a folder at most), which the page reads again while a job runs:
+  cheap for the few such folders a cut-short removal leaves, slow if thousands pile up.
 - **Removing an album** (`trash/plan.rs` says what moves): the album's folder, with its covers
   and booklets, when no other music is in it; else only its own files. A CUE sheet that shares
   its folder is refused. Lidarr first, when asked to stop monitoring the album (if that fails,
@@ -911,7 +913,7 @@ Every top-level folder that starts with `.tonearm-` is left out of the library
   task answers 202 with its status (`tidy::WorkStatus`), which `GET /api/trash` and
   `GET /api/duplicates` show as `job`; a stop ends it after the item it is on. A single
   removal or restore is refused (409, "wait for it, or stop it") while a job runs rather than
-  waiting behind it. A task that ends any other way still clears `running` (`Running`).
+  waiting behind it (`Bin::single` checks between short waits for the lock). A task that ends any other way still clears `running` (`Running`).
 - **Locks.** `Bin.writing` is held by every change. Duplicates takes its own `writing` lock
   first, then the Bin's, never the other way round; album paths take only the Bin's.
 - **The one-time move** (`trash/migrate.rs`): before the shared trash, Duplicates set copies
