@@ -25,6 +25,9 @@ means nothing has been released yet.
   once.
 
 ### Fixed
+- **Duplicates** no longer stays on "Updating the library…" after a set-aside or a put-back
+  that the server has finished: the page now asks again by itself while a job or the first
+  check runs, where it used to wait for the server to tell it.
 - **Duplicates > Set aside no longer ends in "request timeout".** It answers at once and runs
   on the server, with a card that shows how far it is, the file it is on and **Stop**, then
   what happened and each file that could not be moved, with the reason. A stop midway leaves

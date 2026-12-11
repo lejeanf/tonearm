@@ -601,8 +601,9 @@ other lists should too rather than adding another table style. Tags & names adds
 Duplicates adds `.ctbl.dup` (To review: two `.c-meta.two` cells of two lines, **Kept** and
 **Goes**, under a `.ctbl-head.dup`; unfolded, `.c-more.copies` lists every copy with a `.c-tag`
 of keep, goes, compare or flagged) and `.ctbl.lst` (Flagged and Set aside: tick box, song and
-path, size and when, one button; the date is `auto::when_text`, as in Automations: a
-browser date call of its own had moved 25 KB of shared code into every tab's first load).
+path, size and when, one button; the date is `auto::when_text`, as in Automations: with
+a browser date call of its own the build crossed a threshold in wasm-split's grouping of
+shared code, and 25 KB of it moved into every tab's first load).
 At 520 px or less the two cells are hidden and `.c-found`
 says the same under the title; paths wrap.
 
@@ -615,7 +616,9 @@ sends `LibraryPlay` and, once that is acknowledged, `Seek` to where the first on
 N** builds two writes from the ticked groups, the copies as the overview gave them: `flag`
 for the open copies that are neither kept nor spare, then `set-aside` for the spare ones
 (`Ask::next`: the second is sent only when the first went through; a set-aside that the server
-refuses because the copies changed moves nothing).
+refuses because the copies changed moves nothing). The page asks for the overview again every
+1.5 s while a job or the first check runs; the server's push alone is not enough, because the
+last one comes before MPD's rescan ends.
 
 ## Tags and names
 

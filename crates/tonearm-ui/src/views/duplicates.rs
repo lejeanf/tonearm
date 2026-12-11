@@ -42,7 +42,7 @@ fn quality(c: &DupCopy) -> String {
 }
 
 /// When a copy was flagged or set aside: "Today 14:03", "3 Dec 09:12".
-fn day(ms: u64) -> String {
+fn when(ms: u64) -> String {
     if ms == 0 {
         return String::new();
     }
@@ -55,7 +55,7 @@ fn day(ms: u64) -> String {
     )
 }
 
-/// The paths ticked in Flagged or Set aside.
+/// The rows ticked in a table: paths in Flagged and Set aside, song ids in To review.
 #[derive(Clone, Default)]
 struct Picked(Vec<String>);
 
@@ -103,7 +103,17 @@ struct Ask {
 
 /// Sends a write and says what failed; `then` runs after it.
 fn send(url: &'static str, body: Option<Value>, then: impl FnOnce() + 'static) {
-    let st = store();
+    send_from(store(), url, body, then);
+}
+
+/// [`send`] for a caller that is no longer in the page's scope (after an `await`), with the
+/// store it took while it was.
+fn send_from(
+    st: crate::ui::Store,
+    url: &'static str,
+    body: Option<Value>,
+    then: impl FnOnce() + 'static,
+) {
     spawn_local(async move {
         let r = match &body {
             Some(b) => http::post(url, b).await,
@@ -146,7 +156,7 @@ pub fn Duplicates() -> impl IntoView {
             if let Ok(o) = &r {
                 picked.try_update(|p| p.0.retain(|id| o.groups.iter().any(|g| &g.id == id)));
             }
-            if data.try_set(Some(r)).is_some() && again {
+            if data.try_set(Some(r)).is_none() && again {
                 set_timeout(move || bump(rev), POLL);
             }
         });
@@ -946,7 +956,7 @@ fn Listed(
                                     let path = i.path.clone();
                                     let key = i.path.clone();
                                     let key2 = i.path.clone();
-                                    let meta = [fmt_bytes(i.bytes), day(i.since_ms)]
+                                    let meta = [fmt_bytes(i.bytes), when(i.since_ms)]
                                         .into_iter()
                                         .filter(|t| !t.is_empty())
                                         .collect::<Vec<_>>()
@@ -1047,7 +1057,7 @@ fn Confirm(ask: RwSignal<Option<Ask>>, rev: RwSignal<u32>) -> impl IntoView {
                 None => http::post_empty(a.url).await,
             };
             match first {
-                Ok(_) => send(url, Some(body), move || bump(rev)),
+                Ok(_) => send_from(st, url, Some(body), move || bump(rev)),
                 Err(e) => {
                     st.flash(&e.text);
                     bump(rev);
