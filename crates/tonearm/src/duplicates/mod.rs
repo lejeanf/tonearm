@@ -284,6 +284,16 @@ impl Duplicates {
 
     /// How many songs [`Self::groups`] lists, without reading a file.
     pub fn to_review(&self) -> u32 {
+        self.to_review_where(|_| true)
+    }
+
+    /// [`Self::to_review`] for the groups that hold one of `paths`.
+    pub fn to_review_among(&self, paths: &HashSet<String>) -> u32 {
+        self.to_review_where(|g| g.paths.iter().any(|p| paths.contains(p)))
+    }
+
+    /// Groups with at least two copies that are not flagged, not dismissed: To review.
+    fn to_review_where(&self, also: impl Fn(&RawGroup) -> bool) -> u32 {
         let Some(det) = lock(&self.detected).clone() else {
             return 0;
         };
@@ -294,8 +304,14 @@ impl Duplicates {
             .iter()
             .filter(|g| g.paths.iter().filter(|p| !flagged.contains_key(*p)).count() >= 2)
             .filter(|g| !dismissed.contains(&id_of(&g.paths)))
+            .filter(|g| also(g))
             .count();
         count(n)
+    }
+
+    /// Whether the copies were looked for since the start.
+    pub fn looked(&self) -> bool {
+        lock(&self.detected).is_some()
     }
 
     fn apply_hidden(&self) {
