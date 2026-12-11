@@ -8,6 +8,8 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+## [0.1.10] - 2026-12-11
+
 ### Added
 - **Check this album.** On an album page, **⋯ > Check this album** lists what is wrong with
   that album alone (cover, tags, file names, duplicates), each with a button that opens the
