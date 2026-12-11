@@ -330,6 +330,39 @@ pub fn Duplicates() -> impl IntoView {
     }
 }
 
+/// What stands above the rows of To review. The rows are apart (`row_key`), so that a new
+/// overview changes this and leaves an unfolded row as it is.
+#[derive(Clone, PartialEq)]
+enum Top {
+    Loading,
+    Failed(String),
+    Reading,
+    Ready {
+        songs: usize,
+        /// "Comparing the audio: 12 of 40 files", while it does.
+        checking: Option<String>,
+        spares: usize,
+        spare_size: String,
+    },
+}
+
+/// What a row shows of its song: while this stays the same across overviews, the row (an
+/// unfolded Compare, its waveforms, the focus, a scrub under way) is kept, not built again.
+fn row_key(g: &DupGroup) -> String {
+    let mut key = format!("{}\u{1f}{}\u{1f}{}", g.id, g.keep, g.reasons.len());
+    for c in &g.copies {
+        key.push_str(&format!(
+            "\u{1f}{}\u{1f}{}{}\u{1f}{}\u{1f}{}",
+            c.path,
+            u8::from(c.flagged),
+            u8::from(c.spare),
+            c.same,
+            c.bytes,
+        ));
+    }
+    key
+}
+
 #[component]
 fn Review(
     data: RwSignal<Option<Result<DupOverview, String>>>,
@@ -441,32 +474,57 @@ fn Review(
             Duration::from_millis(250),
         );
     });
-    move || match data.get() {
-        None => view! { <p class="muted" role="status">"Looking for duplicates…"</p> }.into_any(),
-        Some(Err(e)) => view! { <p class="err-msg" role="alert">{e}</p> }.into_any(),
-        Some(Ok(o)) if !o.ready => {
-            view! { <p class="muted" role="status">"Reading the library…"</p> }.into_any()
-        }
-        Some(Ok(o)) => {
-            let more = o.groups.len().saturating_sub(shown.get());
-            let groups = ordered(o.groups.clone(), sort.get());
-            let queue: Vec<String> = groups
-                .iter()
+    let top = Memo::new(move |_| {
+        data.with(|d| match d {
+            None => Top::Loading,
+            Some(Err(e)) => Top::Failed(e.clone()),
+            Some(Ok(o)) if !o.ready => Top::Reading,
+            Some(Ok(o)) => Top::Ready {
+                songs: o.groups.len(),
+                checking: o
+                    .checking
+                    .then(|| format!("Comparing the audio: {} of {} files", o.done, o.total)),
+                spares: o.spares as usize,
+                spare_size: fmt_bytes(o.spare_bytes),
+            },
+        })
+    });
+    let sorted = Memo::new(move |_| {
+        data.with(|d| match d {
+            Some(Ok(o)) if o.ready => ordered(o.groups.clone(), sort.get()),
+            _ => Vec::new(),
+        })
+    });
+    let rows = Memo::new(move |_| {
+        sorted.with(|all| all.iter().take(shown.get()).cloned().collect::<Vec<_>>())
+    });
+    let queue = Memo::new(move |_| {
+        sorted.with(|all| {
+            all.iter()
                 .filter(|g| !g.all_same())
                 .map(|g| g.id.clone())
-                .collect();
-            let place = move |id: &str| {
-                queue
-                    .iter()
-                    .position(|q| q == id)
-                    .map(|at| (at + 1, queue.len()))
-            };
-            let spares = o.spares;
+                .collect::<Vec<_>>()
+        })
+    });
+    let head = move || match top.get() {
+        Top::Loading => {
+            view! { <p class="muted" role="status">"Looking for duplicates\u{2026}"</p> }.into_any()
+        }
+        Top::Failed(e) => view! { <p class="err-msg" role="alert">{e}</p> }.into_any(),
+        Top::Reading => {
+            view! { <p class="muted" role="status">"Reading the library\u{2026}"</p> }.into_any()
+        }
+        Top::Ready {
+            songs,
+            checking,
+            spares,
+            spare_size,
+        } => {
             let set_aside = Ask {
                 text: format!(
                     "Move {} ({}) to the hidden .tonearm-removed folder? They leave the library; Set aside lets you put them back, or delete them for good.",
-                    plural(spares as usize, "exact copy", "exact copies"),
-                    fmt_bytes(o.spare_bytes),
+                    plural(spares, "exact copy", "exact copies"),
+                    spare_size.clone(),
                 ),
                 button: "Set aside",
                 url: "/api/duplicates/set-aside",
@@ -475,8 +533,8 @@ fn Review(
             };
             view! {
                 <div class="dup-top">
-                    <h2 class="big-h">{plural(o.groups.len(), "song with copies", "songs with copies")}</h2>
-                    {(!o.groups.is_empty())
+                    <h2 class="big-h">{plural(songs, "song with copies", "songs with copies")}</h2>
+                    {(songs > 0)
                         .then(|| {
                             view! {
                             <label class="dup-sort">
@@ -496,11 +554,7 @@ fn Review(
                             }
                         })}
                 </div>
-                {o
-                    .checking
-                    .then(|| {
-                        view! { <p role="status">{format!("Comparing the audio: {} of {} files", o.done, o.total)}</p> }
-                    })}
+                {checking.map(|text| view! { <p role="status">{text}</p> })}
                 {(spares > 0)
                     .then(|| {
                         view! {
@@ -510,12 +564,12 @@ fn Review(
                                 disabled=move || !writable.get()
                                 on:click=move |_| ask.set(Some(set_aside.clone()))
                             >
-                                {format!("Set aside {} ({})", plural(spares as usize, "exact copy", "exact copies"), fmt_bytes(o.spare_bytes))}
+                                {format!("Set aside {} ({spare_size})", plural(spares, "exact copy", "exact copies"))}
                             </button>
                         }
                     })}
-                {o.groups.is_empty().then(|| view! { <p class="muted">"No duplicates found."</p> })}
-                {(!o.groups.is_empty())
+                {(songs == 0).then(|| view! { <p class="muted">"No duplicates found."</p> })}
+                {(songs > 0)
                     .then(|| {
                         view! {
                             <div class="ctbl-head dup pin">
@@ -553,27 +607,39 @@ fn Review(
                             </div>
                         }
                     })}
-                <ul class="ctbl dup" aria-label="Songs with copies">
-                    {groups
-                        .into_iter()
-                        .take(shown.get())
-                        .map(|g| {
-                            let place = place(&g.id);
-                            view! { <GroupRow g open picked keeps place tick advance rev writable/> }
-                        })
-                        .collect_view()}
-                </ul>
-                {(more > 0)
-                    .then(|| {
-                        view! {
-                            <button class="btn ghost" type="button" on:click=move |_| shown.update(|n| *n += PAGE)>
-                                {format!("Show more ({more})")}
-                            </button>
-                        }
-                    })}
             }
                 .into_any()
         }
+    };
+    view! {
+        {head}
+        <ul class="ctbl dup" aria-label="Songs with copies" hidden=move || rows.with(Vec::is_empty)>
+            <For
+                each=move || rows.get()
+                key=row_key
+                children=move |g: DupGroup| {
+                    let id = g.id.clone();
+                    let place = Signal::derive(move || {
+                        queue.with(|q| q.iter().position(|x| *x == id).map(|at| (at + 1, q.len())))
+                    });
+                    view! { <GroupRow g open picked keeps place tick advance rev writable/> }
+                }
+            />
+        </ul>
+        {move || {
+            let more = match top.get() {
+                Top::Ready { songs, .. } => songs.saturating_sub(shown.get()),
+                _ => 0,
+            };
+            (more > 0)
+                .then(|| {
+                    view! {
+                        <button class="btn ghost" type="button" on:click=move |_| shown.update(|n| *n += PAGE)>
+                            {format!("Show more ({more})")}
+                        </button>
+                    }
+                })
+        }}
     }
 }
 
@@ -587,7 +653,7 @@ fn GroupRow(
     picked: RwSignal<Picked>,
     keeps: RwSignal<Keeps>,
     /// "3 of 41 to compare": where this song is among those whose copies differ.
-    place: Option<(usize, usize)>,
+    place: Signal<Option<(usize, usize)>>,
     tick: Callback<(String, bool)>,
     advance: Callback<String>,
     rev: RwSignal<u32>,
@@ -768,7 +834,7 @@ fn Compare(
     g: DupGroup,
     chosen: Memo<usize>,
     keeps: RwSignal<Keeps>,
-    place: Option<(usize, usize)>,
+    place: Signal<Option<(usize, usize)>>,
     advance: Callback<String>,
     rev: RwSignal<u32>,
     writable: Signal<bool>,
@@ -795,8 +861,8 @@ fn Compare(
     let name = format!("keep-{}", g.id);
     view! {
         <div class="c-more cmp">
-            {place
-                .map(|(i, n)| {
+            {move || {
+                place.get().map(|(i, n)| {
                     view! {
                         <p class="dup-place">
                             <span class="muted">{format!("{i} of {n} to compare")}</span>
@@ -810,7 +876,8 @@ fn Compare(
                                 })}
                         </p>
                     }
-                })}
+                })
+            }}
             <p class="muted">{g.reasons.join(" \u{b7} ")}</p>
             <p class="muted">{g.keep_why.clone()}</p>
             <ul class="list dup">
@@ -1388,5 +1455,18 @@ mod tests {
             assert!(Sort::from_value(value) == sort && sort.value() == value);
         }
         assert!(Sort::from_value("") == Sort::Artist);
+    }
+
+    #[test]
+    fn a_row_is_kept_while_its_song_is_the_same_and_built_again_when_a_copy_changes() {
+        let all = songs();
+        assert_eq!(row_key(&all[0]), row_key(&songs()[0]));
+        assert_ne!(row_key(&all[0]), row_key(&all[1]));
+        let mut flagged = all[0].clone();
+        flagged.copies[1].flagged = true;
+        assert_ne!(row_key(&all[0]), row_key(&flagged));
+        let mut other_keep = all[0].clone();
+        other_keep.keep = 1;
+        assert_ne!(row_key(&all[0]), row_key(&other_keep));
     }
 }

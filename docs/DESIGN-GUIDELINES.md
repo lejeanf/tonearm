@@ -20,7 +20,7 @@ a literal colour.
 |---|---|
 | `--bg`, `--surface`, `--field`, `--raised` | Page, grouped list or card, input and quiet button, what floats above |
 | `--line`, `--line2` | Separators; the quiet part of a chart or waveform |
-| `--text`, `--dim` | Text; secondary text |
+| `--text`, `--dim`, `--dim2` | Text; secondary text; a pinned table header (5:1 on `--bg`) |
 | `--accent` (amber), `--accent-bg`, `--ink` | The one action of a row or page, links, what is selected or playing; the text on amber |
 | `--ok`, `--warn`, `--err` (and their `-bg`) | State: done, needs attention (and the **Preview** pill), failed or destructive |
 | `--r1`, `--r2`, `--r3` | Corner radii |

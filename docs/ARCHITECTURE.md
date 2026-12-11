@@ -629,7 +629,10 @@ the suggested one. The box at the top of the table ticks `listed`, the songs on 
 one behind **Show more**; a change of order unticks the songs it takes off screen
 (`Picked::only`); `Picked::click` is the Shift range from the last row clicked. The selection
 (count, Fix, Clear) is in the header row `.ctbl-head.pin`, sticky under the top bar, not in a
-`.ctbl-bar` over the rows. **Fix
+`.ctbl-bar` over the rows.The rows are a keyed list (`row_key`: the song's id and what
+its copies are), apart from what stands above them (`Top`), so the overview asked for every
+1.5 s during a job leaves an unfolded row, its waves, the focus and a scrub under way as
+they are; a row is built again only when its song changed. **Fix
 N** builds two writes (`plan`) from the ticked groups, the copies as the overview gave them: `flag`
 for the open copies that are neither kept nor spare, then `set-aside` for the spare ones (a
 song whose kept copy was changed to a spare one has its other copies flagged and none set
