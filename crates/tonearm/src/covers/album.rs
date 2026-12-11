@@ -327,7 +327,7 @@ fn scan(root: &Path) -> HashMap<String, AlbumInfo> {
                 if depth < MAX_DEPTH && !hidden {
                     stack.push((path, depth + 1));
                 }
-            } else if ft.is_file() && crate::tidy::files::is_audio(&path) {
+            } else if ft.is_file() && crate::library::files::is_audio(&path) {
                 has_audio = true;
             }
         }

@@ -5,14 +5,8 @@ use std::fs::Metadata;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::library::files::is_audio;
 use crate::library::model::{album_dir, parent};
-
-/// File types that are music: they are renamed by their tags, not carried along.
-/// The music files the server knows, by extension (docs/ARCHITECTURE.md, "Library").
-const AUDIO: [&str; 19] = [
-    "flac", "mp3", "m4a", "mp4", "aac", "ogg", "oga", "opus", "wav", "wave", "wv", "ape", "aif",
-    "aiff", "dsf", "dff", "mpc", "wma", "tta",
-];
 
 pub const READ_ONLY: &str = "The music is read-only on this server: preview only.";
 
@@ -160,12 +154,6 @@ pub fn prune(root: &Path, dirs: &BTreeSet<String>) {
             rel = parent(rel);
         }
     }
-}
-
-pub fn is_audio(path: &Path) -> bool {
-    path.extension()
-        .and_then(|x| x.to_str())
-        .is_some_and(|x| AUDIO.contains(&x.to_ascii_lowercase().as_str()))
 }
 
 /// Every music file under `dir`, relative to `root`. `None` when that cannot be known.
