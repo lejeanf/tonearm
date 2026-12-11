@@ -6,11 +6,14 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::json;
 use tonearm_proto::duplicates::fmt_bytes;
-use tonearm_proto::ratings::{TrashGhost, TrashItem, TrashKind, TrashList};
+use tonearm_proto::ratings::{
+    TrashDone, TrashGhost, TrashItem, TrashKind, TrashList, TrashRequest,
+};
 use tonearm_proto::tidy::WorkStatus;
 
 use super::bin_table::{Ask, Columns, Confirm, Job, Row, Table, bump, plural, send};
 use crate::http;
+use crate::ui::store;
 
 const POLL: Duration = Duration::from_millis(1500);
 
@@ -100,9 +103,18 @@ pub fn Trash() -> impl IntoView {
     let restore = Callback::new(move |keys: Vec<String>| {
         let ids: Vec<u64> = keys.iter().filter_map(|k| k.parse().ok()).collect();
         match ids.as_slice() {
-            [id] => send("/api/trash/restore", Some(json!({ "id": id })), move || {
-                bump(rev)
-            }),
+            [id] => {
+                let (st, id) = (store(), *id);
+                spawn_local(async move {
+                    match http::post_for::<_, TrashDone>("/api/trash/restore", &TrashRequest { id })
+                        .await
+                    {
+                        Ok(d) => st.flash(d.warnings.first().map_or("Restored", String::as_str)),
+                        Err(e) => st.tell(&e.text),
+                    }
+                    bump(rev);
+                });
+            }
             _ => send(
                 "/api/trash/restore-many",
                 Some(json!({ "ids": ids })),
