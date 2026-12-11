@@ -714,9 +714,11 @@ face (`/api/tidy…`). Nothing is written without a confirmed request, and no fi
   whole request when one no longer matches.
 - **The page** keeps albums (certain ones apart from the rest), artist spellings and file names
   on separate tabs, in the compact table (`.ctbl`; `.ctbl.cols` lines the rows up in columns from
-  700 px). An album row unfolds into one table of candidate releases with a column per written
-  field, on the album table's own column grid; there is no separate dialog besides the
-  confirmation of a write. The overview is read again in place after a write, so the list keeps
+  700 px). An album row unfolds into its sources (one radio each) and, for the chosen one,
+  Before | After (`views/tidy_diff.rs`): the values every changed file shares in one table, then
+  a line per file in track order. The current values come from `/api/tidy/tags`, asked once for
+  the files of all sources, so the rows stay the same when the source changes. There is no
+  separate dialog besides the confirmation of a write. The overview is read again in place after a write, so the list keeps
   its place.
 - **The dry run** (`GET /api/tidy/names`) answers one summary per album to rename plus the
   folders left alone; an album's old and new file names (`/api/tidy/names/{id}`) are read when

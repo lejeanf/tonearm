@@ -19,6 +19,8 @@ means nothing has been released yet.
   header row, which stays in view, instead of floating over the list.
 
 ### Changed
+- **Tags & names: an unfolded album reads Before | After.** What every track shares (album,
+  year…) is said once, tracks are in number order, and changed values are highlighted.
 - The Radios tab downloads about 40 KB less before it first shows, and every other tab a little
   less: the interface's shared code is cut into a few more, smaller pieces.
 - **Covers** rows show before and after: the cover the album has now, an arrow, and the cover

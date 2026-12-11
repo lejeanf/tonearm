@@ -23,6 +23,7 @@ pub mod settings;
 pub mod tag_editor;
 pub mod tidy;
 mod tidy_albums;
+mod tidy_diff;
 mod tidy_names;
 pub mod unstick;
 pub mod updates;
