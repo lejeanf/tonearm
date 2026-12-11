@@ -477,7 +477,7 @@ whose music is read-only the page says so and only previews.
   next song to compare opens by itself ("3 of 41 to compare"), in the order of the list;
   **Skip** moves on without deciding, and the sheet closes after the last one.
 - **Fix several at once**: tick songs (the box at the top ticks the songs shown, not those still under **Show
-  more**) and **Fix N**.
+  more**, and changing the order unticks a song that leaves the screen) and **Fix N**.
   After one confirmation that says how many files it touches, exact copies are set aside and,
   where the copies differ, the copy chosen as best is kept and the others are flagged.
   Nothing is deleted: **Flagged** and **Set aside** undo it.
