@@ -97,6 +97,8 @@ pub struct Bin {
     pub writing: tokio::sync::Mutex<()>,
     /// The one job (moving songs in or out) and what the last one came to.
     job: Mutex<WorkStatus>,
+    /// What the last job was started as: its `what` becomes "Updating the library" at the end.
+    began: Mutex<String>,
     stop: AtomicBool,
     /// Files the one-time move left in the old set-aside folder (trash::migrate).
     left_behind: AtomicUsize,
@@ -301,6 +303,7 @@ impl Bin {
             store: Mutex::new(store),
             writing: tokio::sync::Mutex::new(()),
             job: Mutex::new(WorkStatus::default()),
+            began: Mutex::new(String::new()),
             stop: AtomicBool::new(false),
             left_behind: AtomicUsize::new(0),
         })
@@ -319,6 +322,7 @@ impl Bin {
                 job.what
             ));
         }
+        what.clone_into(&mut self.began.lock().unwrap_or_else(|p| p.into_inner()));
         *job = WorkStatus {
             running: true,
             what: what.to_owned(),
@@ -410,6 +414,18 @@ impl Bin {
     /// The job that runs, or what the last one came to.
     pub fn job(&self) -> WorkStatus {
         self.job_lock().clone()
+    }
+
+    /// The job that runs, whichever page started it (it holds the lock), or what the last one
+    /// came to when it was started as one of `mine`: each page tells only its own ends.
+    pub fn job_of(&self, mine: &[&str]) -> WorkStatus {
+        let job = self.job();
+        let began = self.began.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        if job.running || mine.contains(&began.as_str()) {
+            job
+        } else {
+            WorkStatus::default()
+        }
     }
 
     /// The lock for one change that is not a job: waits for another short change, but
@@ -623,7 +639,7 @@ impl Bin {
         let mut list = self.list();
         list.ghosts = self.ghosts();
         list.left_behind = count(self.left_behind());
-        list.job = self.job();
+        list.job = self.job_of(&super::JOBS);
         match files::writable(&self.root) {
             Ok(()) => list.writable = true,
             Err(why) => list.why = why,
@@ -948,6 +964,32 @@ mod tests {
             lidarr: None,
             rating: None,
         }
+    }
+
+    #[test]
+    fn the_trash_tells_the_end_of_its_own_jobs_only() {
+        let root = music("own-jobs");
+        let bin = Bin::open(root.clone(), None);
+        let mine = super::super::JOBS;
+        let run = bin.begin("Setting aside", 0).expect("starts");
+        assert!(
+            bin.job_of(&mine).running,
+            "a running job shows: it holds the lock"
+        );
+        bin.summarize("Set aside", None);
+        drop(run);
+        assert_eq!(
+            bin.job_of(&mine).summary,
+            "",
+            "another page's end is not told here"
+        );
+        assert_eq!(bin.job_of(&["Setting aside"]).summary, "Set aside 0 files");
+        let run = bin.begin(mine[0], 0).expect("starts");
+        bin.wind_down();
+        bin.summarize_as("Restored", ("item", "items"), None);
+        drop(run);
+        assert_eq!(bin.job_of(&mine).summary, "Restored 0 items");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
