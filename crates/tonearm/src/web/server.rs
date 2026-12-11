@@ -258,6 +258,28 @@ fn directory_config(cfg: &WebConfig) -> crate::radio::directory::DirectoryConfig
     }
 }
 
+/// Removes the copies a tag write was making when the server last stopped.
+fn sweep_copies(root: std::path::PathBuf) {
+    let started = std::time::SystemTime::now();
+    std::thread::spawn(move || {
+        let (gone, kept) = crate::tidy::files::sweep(&root, started);
+        if gone > 0 {
+            tracing::info!("removed {gone} unfinished tag copies from the music folder");
+        }
+        const SHOWN: usize = 20;
+        if kept.len() > SHOWN {
+            let more = kept.len() - SHOWN;
+            tracing::warn!("and {more} more temporary files in the music folder");
+        }
+        for path in kept.iter().take(SHOWN) {
+            tracing::warn!(
+                "a temporary file was left for you to check: {}",
+                path.display()
+            );
+        }
+    });
+}
+
 /// Build the router (HTTP + WebSocket). Starts the room link, so it needs a Tokio runtime.
 pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
     let radios = crate::radio::RadioStore::open(cfg.state_dir.as_deref());
@@ -365,6 +387,7 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         lidarr: Some(lidarr.clone()),
         activity: cfg.player.clone(),
     });
+    sweep_copies(cfg.music_root.clone());
     let host = Arc::new(crate::host::Host::new(
         cfg.state_dir.clone(),
         cfg.music_root.clone(),

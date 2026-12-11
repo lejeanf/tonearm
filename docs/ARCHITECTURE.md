@@ -716,9 +716,24 @@ server"), which leaves every preview working.
   file of a batch is touched, with the old tag values or old paths and MPD's stickers. A batch
   can be undone unless a later one still standing touched the same files. An undo that fails
   partly stays open to be tried again.
-- **Tags** (`tidy/tags.rs`, with `lofty`): the file is copied beside itself, the copy edited and
-  checked, then renamed over the original, so a failure leaves the original. Tags the edit does
-  not name are kept, and ID3v2.3 files stay 2.3. The modification time always moves on by at
+- **Tags** (`tidy/tags.rs`, with `lofty`): the file is edited in memory, written to a hidden
+  copy beside itself (`.tonearm-copy-<pid>-<n>.tmp`), read back from the disk and checked, then
+  renamed over the original, so a failure leaves the original. The check refuses a copy that
+  does not hold the new values, or (MP3) whose sound differs or that lost a tag frame the edit
+  does not name. Before `lofty` reads an MP3, `tidy/id3.rs` mends in memory what it would
+  refuse: UTF-16 text without a byte order mark (the order is judged by where the zero bytes
+  fall; with nothing to judge by, the file is skipped), a comment language that is not three
+  letters (written as `XXX`), and ID3v2 tags stacked one after the other (made one, the first
+  winning where they disagree, as it does for MPD). A long gap between tag and sound is
+  allowed for up to 1 MiB. A file over 256 MiB is skipped, as a write holds it about three
+  times over in memory. The new file has a new inode: the mode and, where the system allows
+  it, owner and group are copied, but **hard links keep the old content and extended
+  attributes and ACLs are lost**. At startup the server deletes the copies an interrupted write
+  left; other `.tonearm-*.tmp` files (a case-only rename in progress, or anything from 0.1.9
+  and before) are only reported in the log, as they may hold someone's music. Files a write
+  skips are listed grouped by reason, and the run ends "N of M files written; K skipped".
+  Tags the edit does not name are kept, and
+  ID3v2.3 files stay 2.3. The modification time always moves on by at
   least a second, or MPD would not read the file again. A write is refused when the album's
   tags or suggestions changed since they were shown. In ID3v2 the release id is written as its
   own user text frame, which `lofty` reads but does not write back by itself.
