@@ -7,16 +7,18 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::json;
 use tonearm_proto::tidy::{
-    AlbumFix, ApplyConfident, BulkAction, BulkLookup, Issue, Lookup, Overview, Pick, SpellingGroup,
-    Sure, TagRow, Tags, TagsOf, TidyAlbum,
+    AlbumFix, ApplyConfident, BulkAction, BulkLookup, EditTags, Issue, Lookup, Overview, Pick,
+    SpellingGroup, Sure, TagRow, Tags, TagsOf, TidyAlbum,
 };
 
 use super::tidy::{Ask, POLL, Writes, plural};
-use super::tidy_diff::detail;
+use super::tidy_diff::{detail, mixed, mixed_changes};
 use crate::http;
 use crate::ui::{Ic, Store, store};
 
 const PAGE: usize = 100;
+/// Changes `/api/tidy/edit` takes at once.
+const MAX_EDITS: usize = 5000;
 /// Certain albums shown before "Show all".
 const FIRST_SURE: usize = 3;
 
@@ -280,6 +282,27 @@ impl Row {
         let chosen = RwSignal::new(0usize);
         let tick = RwSignal::new(0u32);
         let tags = RwSignal::new(None::<Result<Vec<TagRow>, String>>);
+        let unticked = RwSignal::new(BTreeSet::<String>::new());
+        let not_one = Memo::new(move |_| {
+            fix.with(|f| {
+                tags.with(|t| match (f, t) {
+                    (Some(Ok(f)), Some(Ok(rows))) => mixed(f, rows).is_some(),
+                    _ => false,
+                })
+            })
+        });
+        // What the chosen source may write into a folder that is not one album.
+        let allowed = move || {
+            fix.with(|f| {
+                tags.with(|t| match (f, t) {
+                    (Some(Ok(f)), Some(Ok(rows))) => f
+                        .candidates
+                        .get(chosen.get())
+                        .map(|c| unticked.with(|u| mixed_changes(f, c, rows, u))),
+                    _ => None,
+                })
+            })
+        };
         Effect::new(move |_| {
             tick.get();
             self.w.rev.get();
@@ -323,19 +346,51 @@ impl Row {
         };
         let title = title_of(&a);
         let words = a.sure.as_ref().map_or_else(|| problems(&a), will_change);
-        let sub = if a.artist.is_empty() {
-            words.clone()
-        } else {
-            format!("{} · {words}", a.artist)
+        let words = StoredValue::new(words);
+        let words = move || {
+            if not_one.get() {
+                "not one album".to_owned()
+            } else {
+                words.get_value()
+            }
+        };
+        let artist = StoredValue::new(a.artist.clone());
+        let sub = move || {
+            artist.with_value(|artist| {
+                if artist.is_empty() {
+                    words()
+                } else {
+                    format!("{artist} · {}", words())
+                }
+            })
         };
         let label = title.clone();
         let w = self.w;
         let writes = move || {
+            if not_one.get() {
+                return allowed().is_some_and(|c| !c.is_empty());
+            }
             fix.with(|f| {
                 matches!(f, Some(Ok(f)) if f.candidates.get(chosen.get()).is_some_and(|c| !c.changes.is_empty()))
             })
         };
         let write = move || {
+            if not_one.get_untracked() {
+                let Some(mut changes) = untrack(allowed) else {
+                    return;
+                };
+                changes.truncate(MAX_EDITS);
+                w.ask.set(Some(Ask {
+                    text: format!(
+                        "Write {} title and artist changes into the files? It can be undone.",
+                        changes.len()
+                    ),
+                    button: "Write tags",
+                    url: "/api/tidy/edit".into(),
+                    body: serde_json::to_value(EditTags { changes }).ok(),
+                }));
+                return;
+            }
             let i = chosen.get_untracked();
             let Some(Ok(f)) = fix.get_untracked() else {
                 return;
@@ -404,7 +459,7 @@ impl Row {
                         {move || match fix.get() {
                             None => view! { <p role="status">"Loading…"</p> }.into_any(),
                             Some(Err(e)) => view! { <p class="err-msg" role="alert">{e}</p> }.into_any(),
-                            Some(Ok(f)) => detail(f, tags, chosen, self.online.get(), search),
+                            Some(Ok(f)) => detail(f, tags, chosen, unticked, self.online.get(), search),
                         }}
                     </div>
                 </Show>
