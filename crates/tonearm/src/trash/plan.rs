@@ -77,7 +77,7 @@ fn whole_folder(root: &Path, index: &Index, album: &Album, own: &BTreeSet<String
     if !cue
         && all
             .iter()
-            .any(|(f, _)| files::is_audio(Path::new(f)) && !own.contains(f))
+            .any(|(f, _)| crate::library::files::is_audio(Path::new(f)) && !own.contains(f))
     {
         return None;
     }

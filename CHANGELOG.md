@@ -18,6 +18,10 @@ means nothing has been released yet.
   once.
 
 ### Fixed
+- **A key, setting or radio station saved from the command line is no longer lost.** Storing
+  a key or a setting with `tonearm setup set-secret` or `set`, or importing radio stations with
+  `tonearm import-mympd`, while the server runs could be undone by the server's next save. Both now take turns on
+  the file and keep each other's changes.
 - **Duplicates actions are in the Activity log**: setting aside, putting back, flagging,
   unflagging and deleting for good each leave one entry with the count and the files.
 - **Tags & names can write tags to files it refused before.** MP3s with text stored without a
@@ -29,6 +33,17 @@ means nothing has been released yet.
   on the server, with a card that shows how far it is, the file it is on and **Stop**, then
   what happened and each file that could not be moved, with the reason. A stop midway leaves
   every moved file listed under **Set aside**. **Put back** works the same way.
+- **Covers knows every music file the rest of Tonearm does.** Albums of AAC, MP4, WMA,
+  Musepack, DSD (.dff), TTA or .oga files were left out of Covers, and a `cover.webp` was taken
+  for a missing cover.
+- **Settings > Automations: "Play a playlist" lists your playlists.** It offered four sample
+  names ("Morning", "Dinner"…) instead of the playlists on the server.
+- **Error messages no longer end in "(preview)".** A failed update check or command said, for
+  example, "cannot connect (preview)", as if nothing had really happened.
+- **A message stays up for its full time.** The timer of an earlier message could hide a newer
+  one early, or take away its **Undo**.
+- **"1 album", "1 day ago", "1 artist is still being looked up"**: Covers, Updates and Artist
+  photos no longer say "1 albums", "1 days ago" or "1 artists are".
 - **Settings > Covers saves its keys all together or not at all.** When one of the three keys
   was a systemd credential, or the save failed, the keys before it were already changed. Every
   API key field (Covers, Requests, slskd) now takes up to 256 characters.
