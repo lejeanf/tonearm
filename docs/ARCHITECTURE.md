@@ -926,6 +926,21 @@ shows without a reload. The cover count follows the cover finder's status on its
 not change `rev` (the Covers page already follows that status). The first count after a start
 keeps `rev`. A count that cannot be made (MPD unreachable) keeps the last numbers.
 
+**Check this album** (`GET /api/library/album/{id}/check`, `fixes::Sources::album_check`)
+asks the same functions for one album, matched by its files in the full index (flagged copies
+included): the cover finder's state (`CoverState::to_fix`), the Tags & names albums holding
+its files that `Tidy::to_fix` would count (`to_fix_view`), the files `naming::plan` would
+rename in those, and the Duplicates groups `to_review` would count that hold one of its files
+(`to_review_among`). The answer (`AlbumCheck`) has one problem per line the page shows, with
+the target its button opens: the Tags & names album id for tags and names, the album id for
+duplicates, nothing for a cover. It reads each page's last scan and never starts one, so it
+stays cheap; a source not scanned yet (Tags & names before the first count, the copies not
+looked for yet) is listed under `unchecked`, never as a problem. It runs only when asked and
+is not gated, like the fixing pages' own lists. A song whose copies sit in two albums counts
+in both, so the albums' sum can pass the Duplicates count; covers, tags and names add up
+exactly. The lines use the pages' own words (`CoverState::words`, `Issue::words`, `tidy::files_to_rename`,
+`duplicates::songs_with_copies`).
+
 The library's own `LibraryStatus.covers` counts flags before the user's marks; the interface
 does not show it.
 

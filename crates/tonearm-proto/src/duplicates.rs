@@ -2,6 +2,11 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Duplicates' To review heading, and Check this album's line.
+pub fn songs_with_copies(n: u32) -> String {
+    format!("{} with copies", crate::tidy::plural(n, "song"))
+}
+
 /// How sure the finder is that the copies of a group are the same recording.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

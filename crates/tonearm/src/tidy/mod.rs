@@ -98,6 +98,10 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+/// One album's share of [`Tidy::to_fix`]: its albums to fix, and its files to rename by
+/// Tags & names album.
+pub type AlbumFixes = (Vec<TidyAlbum>, Vec<(String, u32)>);
+
 fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
@@ -148,20 +152,55 @@ impl Tidy {
         self.bell.subscribe()
     }
 
+    /// Whether `g` is under "Ready to fix" or "Needs you": the rule the tab lists by.
+    fn to_fix_view(&self, g: &Group) -> Option<TidyAlbum> {
+        if g.issues.is_empty() {
+            return None;
+        }
+        Some(self.album_view(g)).filter(TidyAlbum::to_fix)
+    }
+
     /// The albums under "Ready to fix" and "Needs you", and the files Rename all would
     /// rename: the numbers the two tabs show.
     pub async fn to_fix(&self) -> Result<(u32, u32), TidyError> {
         let s = self.scan().await?;
-        let albums = s
-            .groups
-            .iter()
-            .filter(|g| !g.issues.is_empty())
-            .filter(|g| self.album_view(g).to_fix())
-            .count();
+        let albums = s.groups.iter().filter_map(|g| self.to_fix_view(g)).count();
         let files = tokio::task::spawn_blocking(move || naming::plan(&s.groups).renames.len())
             .await
             .map_err(|e| TidyError::Unavailable(e.to_string()))?;
         Ok((count(albums), count(files)))
+    }
+
+    /// [`Self::to_fix`] for one album, given its files, on the last scan (none is started):
+    /// the Tags & names albums to fix among those holding them, and per Tags & names album the
+    /// files Rename all would rename. `None`: nothing was scanned yet.
+    pub async fn album_to_fix(
+        &self,
+        files: std::collections::HashSet<String>,
+    ) -> Result<Option<AlbumFixes>, TidyError> {
+        let Some(s) = self.scan.lock().await.clone() else {
+            return Ok(None);
+        };
+        let mine: Vec<&Group> = s
+            .groups
+            .iter()
+            .filter(|g| g.songs.iter().any(|song| files.contains(&song.uri)))
+            .collect();
+        let tags = mine.iter().filter_map(|g| self.to_fix_view(g)).collect();
+        let ids: std::collections::HashSet<String> = mine.iter().map(|g| g.id.clone()).collect();
+        let names = tokio::task::spawn_blocking(move || {
+            let mut per: std::collections::BTreeMap<String, u32> =
+                std::collections::BTreeMap::new();
+            for r in naming::plan(&s.groups).renames {
+                if ids.contains(&r.album) {
+                    *per.entry(r.album).or_default() += 1;
+                }
+            }
+            per.into_iter().collect()
+        })
+        .await
+        .map_err(|e| TidyError::Unavailable(e.to_string()))?;
+        Ok(Some((tags, names)))
     }
 
     /// The scan of MPD's database as it is now (kept until the database changes).
