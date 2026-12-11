@@ -16,7 +16,8 @@ pub enum AlbumProblemKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AlbumProblem {
     pub kind: AlbumProblemKind,
-    /// Albums (tags), files (names) or songs with copies (duplicates); 1 for a cover.
+    /// Tracks of the Tags & names album (tags), files to rename (names) or songs with
+    /// copies (duplicates); 1 for a cover.
     pub count: u32,
     /// Where the button leads: the Tags & names album id for tags and names, the album id
     /// for duplicates, nothing for a cover (the album page's own Find cover sheet).

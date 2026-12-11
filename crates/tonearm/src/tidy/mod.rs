@@ -64,6 +64,9 @@ struct Found {
 pub struct Tidy {
     cfg: Config,
     scan: tokio::sync::Mutex<Option<Arc<Scan>>>,
+    /// The last finished scan, apart from `scan`'s lock (held for a whole scan), so a reader
+    /// never waits for one.
+    last: Mutex<Option<Arc<Scan>>>,
     found: Mutex<HashMap<String, Found>>,
     job: Mutex<Job>,
     cancel: AtomicBool,
@@ -138,6 +141,7 @@ impl Tidy {
         Arc::new(Self {
             cfg,
             scan: tokio::sync::Mutex::new(None),
+            last: Mutex::new(None),
             found: Mutex::new(found),
             job: Mutex::new(Job::default()),
             cancel: AtomicBool::new(false),
@@ -178,7 +182,7 @@ impl Tidy {
         &self,
         files: std::collections::HashSet<String>,
     ) -> Result<Option<AlbumFixes>, TidyError> {
-        let Some(s) = self.scan.lock().await.clone() else {
+        let Some(s) = lock(&self.last).clone() else {
             return Ok(None);
         };
         let mine: Vec<&Group> = s
@@ -233,12 +237,14 @@ impl Tidy {
             spellings,
         });
         *kept = Some(s.clone());
+        *lock(&self.last) = Some(s.clone());
         Ok(s)
     }
 
     /// Read MPD again next time (a change was made).
     async fn forget_scan(&self) {
         *self.scan.lock().await = None;
+        *lock(&self.last) = None;
         self.bell.ring();
     }
 
@@ -584,6 +590,44 @@ fn other_files(root: &std::path::Path, plan: &naming::Plan) -> u32 {
 mod tests {
     use super::analyze::{analyze, tests::song};
     use super::*;
+
+    #[tokio::test]
+    async fn checking_an_album_never_waits_for_a_scan_that_runs() {
+        let tidy = Tidy::new(Config {
+            mpd: None,
+            music_root: None,
+            state_dir: None,
+            http: crate::net::Fetcher::new(None),
+            musicbrainz: String::new(),
+            online: false,
+            lidarr: None,
+            activity: None,
+        });
+        let files: std::collections::HashSet<String> = ["A/B/01.flac".to_owned()].into();
+        assert!(
+            tidy.album_to_fix(files.clone()).await.unwrap().is_none(),
+            "not scanned yet"
+        );
+        let mut one = song("A/B/01.flac", "A", "B", 1, "One");
+        one.genre.clear();
+        let (groups, spellings) = analyze(vec![one]);
+        *lock(&tidy.last) = Some(Arc::new(Scan {
+            db_update: 1,
+            tracks: 1,
+            groups,
+            spellings,
+        }));
+        let scanning = tidy.scan.lock().await;
+        let answer =
+            tokio::time::timeout(std::time::Duration::from_secs(1), tidy.album_to_fix(files))
+                .await
+                .expect("answers while a scan holds its lock")
+                .unwrap()
+                .expect("from the last scan");
+        drop(scanning);
+        assert_eq!(answer.0.len(), 1, "the album without a genre is to fix");
+        assert_eq!(answer.0[0].tracks, 1);
+    }
 
     #[test]
     fn a_confident_match_says_what_it_adds_and_replaces() {
