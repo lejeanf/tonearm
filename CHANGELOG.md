@@ -24,6 +24,9 @@ means nothing has been released yet.
   every moved file listed under **Set aside**. **Put back** works the same way.
 - **Covers: a "wanted" or "no cover" mark is never lost.** Two marks set at the same moment
   could be saved over each other, and one was gone after a restart.
+- **The Proxmox installer always checks a downloaded release's signature.** Without minisign
+  on the host, `--version` used to install after checking only the SHA-256 sum, which comes
+  from the same place as the binary. It now asks you to `apt install minisign` first.
 
 ## [0.1.9] - 2026-12-10
 
