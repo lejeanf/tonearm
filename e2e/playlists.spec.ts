@@ -148,7 +148,7 @@ test("an automation offers the server's playlists", async ({ page }) => {
   const offered = () => page.evaluate(() => [...document.querySelectorAll("#playlist-names option")].map((o) => (o as HTMLOptionElement).value));
   await expect.poll(offered).toContain("SomaFM Groove Salad");
   expect(await offered()).not.toContain("Morning");
-  await expect(page.locator("main")).toContainText("play 'SomaFM ");
+  await expect(page.locator("main")).toContainText(`play '${(await offered())[0]}'`);
 });
 
 test("a newer notice keeps its full time and its Undo", async ({ page }) => {
