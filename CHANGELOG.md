@@ -18,6 +18,11 @@ means nothing has been released yet.
   once.
 
 ### Fixed
+- **Tags & names** flags names that are contact or promo text (an email, a telephone number, a
+  web address, "download from") and suggests one from the folder and file names. Covers does not
+  search for an album named that way and links to the fix.
+- **A busy cover or MusicBrainz server** is asked again with longer pauses, and is said to be
+  busy instead of showing the server's raw answer. "No source knows this album" shows once.
 - **Duplicates > Set aside no longer ends in "request timeout".** It answers at once and runs
   on the server, with a card that shows how far it is, the file it is on and **Stop**, then
   what happened and each file that could not be moved, with the reason. A stop midway leaves

@@ -212,7 +212,7 @@ impl Discover {
         };
         let fetched = match self.mb.get(&req).await {
             // MusicBrainz answers 503 when its rate limit is hit: once more, after a pause.
-            Err(e) if e.contains(" 503 ") || e.contains(" 429 ") => {
+            Err(e) if crate::net::fetch::is_busy(&e) => {
                 tokio::time::sleep(RETRY_AFTER).await;
                 self.mb.get(&req).await
             }

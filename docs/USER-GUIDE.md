@@ -194,6 +194,8 @@ pictures:
   ("No source knows this album" after a search found nothing):
   the row unfolds in place with the finder (below). Tap the album or the arrow to unfold any
   row; tap again to fold it.
+- An album whose name looks like contact info is not searched for: its row links to **Tags &
+  names** instead (the arrow still opens it, to upload a picture or type other words).
 - **Remove mark** on an album marked "no cover exists" puts it back.
 
 Tick rows (or the box above the table for every row shown) and tap **Fix selection** in the bar
@@ -415,6 +417,9 @@ Fix the tags first, then rename: files with missing tags are not renamed.
     or titles such as `01 - Artist - Title` that every track has and that agree with its tags or
     folders, to be taken apart into number, artist and title, or **garbled text** (names such as
     `匀琀攀瘀攀渀猀`, text stored in the wrong byte order) that can be read back letter for letter.
+    A name that is contact or promo text (an email address, a telephone number, a web address,
+    "download from") is flagged **contact info**: the suggestion comes from the folder and file
+    names, so you check it under **Needs you** unless MusicBrainz agrees.
     Each row says what it adds or replaces. **Fix** writes one album, **Fix N** all of them
     (exactly the ones counted, also those folded under **Show all**).
   - **Needs you** is everything else, one row each: **Choose** between several releases,

@@ -8,7 +8,7 @@ use tonearm_proto::library::fold;
 use tonearm_proto::tidy::{Change, FixCandidate, Issue, ReleaseInfo};
 
 use super::analyze::{Group, is_placeholder, known_artist, spelling_key};
-use super::parse::{embedded, parse_file_name, parse_folder_name, unscrambled};
+use super::parse::{embedded, parse_file_name, parse_folder_name, unscrambled, without_contact};
 use crate::covers::sources::{PACE, is_mbid, lucene_escape, search_names};
 use crate::library::model::DbSong;
 use crate::net::Fetcher;
@@ -18,6 +18,7 @@ pub const BY_ID: &str = "MusicBrainz id";
 pub const BY_SEARCH: &str = "MusicBrainz search";
 pub const BY_NAMES: &str = "File and folder names";
 pub const BY_BYTES: &str = "The same text, read in the right byte order";
+const BY_CONTACT: &str = "The folder and file names, without the contact info";
 
 const MAX_JSON: usize = 4 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -336,13 +337,7 @@ async fn json(http: &Fetcher, url: &str) -> Result<Value, String> {
         pace: Some(PACE),
         ..Request::json(url, MAX_JSON, TIMEOUT)
     };
-    let fetched = match http.get(&req).await {
-        Err(e) if e.contains(" 503 ") || e.contains(" 429 ") => {
-            tokio::time::sleep(Duration::from_secs(2)).await;
-            http.get(&req).await?
-        }
-        other => other?,
-    };
+    let fetched = http.get_patiently(&req).await?;
     serde_json::from_slice(&fetched.body).map_err(|_| "the answer is not valid JSON".to_owned())
 }
 
@@ -354,7 +349,17 @@ async fn release(http: &Fetcher, base: &str, id: &str) -> Result<Option<MbReleas
 }
 
 async fn search(http: &Fetcher, base: &str, g: &Group) -> Result<Vec<String>, String> {
-    let (artist, album) = search_names(g.filing_artist(), &g.album);
+    // Junk is not worth asking for: the name without it, else the folder's.
+    let (folder_artist, folder_album, _) = folder_names(g);
+    let named = |tag: &str, folder: String| match without_contact(tag) {
+        Some(left) if left.is_empty() => folder,
+        Some(left) => left,
+        None => tag.to_owned(),
+    };
+    let (artist, album) = search_names(
+        &named(g.filing_artist(), folder_artist),
+        &named(&g.album, folder_album),
+    );
     if bad(&album) {
         return Ok(Vec::new());
     }
@@ -483,7 +488,8 @@ pub fn from_garbled(g: &Group) -> Option<FixCandidate> {
 }
 
 /// What the path says, for the tags that are missing. Never confident.
-pub fn from_names(g: &Group) -> Option<FixCandidate> {
+/// The artist, album and year the folder names say.
+fn folder_names(g: &Group) -> (String, String, Option<u16>) {
     let mut parts = g.dir.rsplit('/');
     let folder = parts.next().unwrap_or_default();
     let above = parts.next().unwrap_or_default();
@@ -498,6 +504,48 @@ pub fn from_names(g: &Group) -> Option<FixCandidate> {
         artist = a.trim().to_owned();
         album = b.trim().to_owned();
     }
+    (artist, album, year)
+}
+
+/// Names for the tags that hold contact or promo text: what is left of them without it, else
+/// what the folder or file is called. Never certain.
+pub fn from_contact(g: &Group) -> Option<FixCandidate> {
+    let (artist, album, _) = folder_names(g);
+    let mut out = Changes(Vec::new());
+    for s in &g.songs {
+        let file = file_name(&s.uri);
+        let stem = file.rsplit_once('.').map_or(file, |(s, _)| s);
+        let (_, _, title) = parse_file_name(stem);
+        for (field, old, other) in [
+            ("Title", &s.title, &title),
+            ("Artist", &s.artist, &artist),
+            ("Album artist", &s.album_artist, &artist),
+            ("Album", &s.album, &album),
+        ] {
+            let Some(left) = without_contact(old) else {
+                continue;
+            };
+            let new = if left.is_empty() {
+                without_contact(other).unwrap_or_else(|| other.clone())
+            } else {
+                left
+            };
+            if !bad(&new) {
+                out.set(s, field, old, &new);
+            }
+        }
+    }
+    (!out.0.is_empty()).then(|| FixCandidate {
+        source: BY_CONTACT.to_owned(),
+        label: g.dir.clone(),
+        release: None,
+        confident: false,
+        changes: out.0,
+    })
+}
+
+pub fn from_names(g: &Group) -> Option<FixCandidate> {
+    let (artist, album, year) = folder_names(g);
     let mut out = Changes(Vec::new());
     for s in &g.songs {
         let file = file_name(&s.uri);
@@ -707,5 +755,36 @@ mod tests {
         assert!(g.issues.contains(&Issue::Garbled));
         assert!(from_garbled(&g).is_none(), "nothing to read back");
         assert!(!album("Piet Stevens").issues.contains(&Issue::Garbled));
+    }
+
+    #[test]
+    fn a_contact_album_name_takes_the_folders_name_and_is_never_certain() {
+        let g = analyze(vec![
+            song(
+                "Band/Night Train/01.mp3",
+                "Band",
+                "booking@example.com",
+                1,
+                "First",
+            ),
+            song(
+                "Band/Night Train/02.mp3",
+                "Band",
+                "booking@example.com",
+                2,
+                "Second",
+            ),
+        ])
+        .0
+        .remove(0);
+        assert!(g.issues.contains(&Issue::Contact));
+        let c = from_contact(&g).expect("a suggestion");
+        assert!(!c.confident);
+        assert_eq!(c.changes.len(), 2);
+        assert!(
+            c.changes
+                .iter()
+                .all(|c| c.field == "Album" && c.new == "Night Train")
+        );
     }
 }

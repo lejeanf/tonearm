@@ -184,6 +184,11 @@ pub struct Covers {
     writing: tokio::sync::Mutex<()>,
 }
 
+/// Whether the album's name is contact or promo text, which no source would know.
+fn junk_name(a: &AlbumInfo) -> bool {
+    crate::tidy::parse::without_contact(&a.title).is_some()
+}
+
 impl Covers {
     /// Builds the finder and starts the weekly re-check of the Wanted list, and a watch on
     /// the library that publishes the counts once it is read and whenever they change.
@@ -363,6 +368,7 @@ impl Covers {
             has_mbid: a.mb_release_id.as_deref().is_some_and(sources::is_mbid),
             search: Some(sources::search_names(&a.artist, &a.title))
                 .filter(|(artist, album)| *artist != a.artist || *album != a.title),
+            contact: junk_name(a),
         }
     }
 

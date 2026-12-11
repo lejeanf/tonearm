@@ -22,6 +22,8 @@ pub enum Issue {
     TitlePattern,
     /// UTF-16 text read in the wrong byte order.
     Garbled,
+    /// An email, telephone number, web address or promo line where a name belongs.
+    Contact,
 }
 
 impl Issue {
@@ -42,6 +44,7 @@ impl Issue {
             Self::Spelling => "Artist spelled several ways",
             Self::TitlePattern => "Number and artist in titles",
             Self::Garbled => "Garbled tag text",
+            Self::Contact => "Contact info or promo text",
         }
     }
 }

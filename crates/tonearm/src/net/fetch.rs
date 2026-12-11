@@ -215,6 +215,17 @@ impl Fetcher {
 
     /// Fetches `req.url`, following at most `req.redirects` redirects. The `Err` text says
     /// what went wrong, for logs and for the user.
+    /// [`Self::get`], asking a busy server again with growing pauses.
+    pub async fn get_patiently(&self, req: &Request<'_>) -> Result<Fetched, String> {
+        for wait in BACKOFF {
+            match self.get(req).await {
+                Err(e) if is_busy(&e) => tokio::time::sleep(Duration::from_secs(*wait)).await,
+                other => return other,
+            }
+        }
+        self.get(req).await
+    }
+
     pub async fn get(&self, req: &Request<'_>) -> Result<Fetched, String> {
         let mut url = req.url.trim().to_owned();
         let mut hops = 0u8;
@@ -227,7 +238,7 @@ impl Fetcher {
             }
             let answer = tokio::time::timeout(req.timeout, self.hop(&url, &parsed, req))
                 .await
-                .map_err(|_| "the server took too long to answer".to_owned())??;
+                .map_err(|_| TOO_LONG.to_owned())??;
             match answer {
                 Hop::Done(fetched) => return Ok(fetched),
                 Hop::Redirect(location) => {
@@ -285,7 +296,7 @@ impl Fetcher {
                 ),
             )
             .await
-            .map_err(|_| "the server took too long to answer".to_owned())??;
+            .map_err(|_| TOO_LONG.to_owned())??;
             match head.status {
                 200 => return body.copy_to(out, max, STEP, progress).await,
                 301 | 302 | 303 | 307 | 308 => {
@@ -532,13 +543,38 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     Ok(Raw { head, body })
 }
 
-const ANSWERED: &str = "the server answered ";
+const ANSWERED: &str = "the server answered with error ";
+
+const TOO_LONG: &str = "the server took too long to answer";
+
+/// Pauses before a busy server is asked again.
+const BACKOFF: &[u64] = if cfg!(test) { &[0] } else { &[2, 5, 15] };
+
+/// Whether a server asked to wait (503, 429) or did not answer in time.
+pub fn is_busy(error: &str) -> bool {
+    matches!(status_in(error), Some(503 | 429)) || error == TOO_LONG
+}
+
+/// What to show for `source`'s failure: a busy server is said as such.
+pub fn plain(source: &str, error: &str) -> String {
+    if is_busy(error) {
+        format!("{source}{BUSY}: try again in a moment")
+    } else {
+        format!("{source}: {error}")
+    }
+}
+
+/// In the line [`plain`] makes for a busy server.
+pub const BUSY: &str = " is busy";
 
 /// The HTTP status of an error [`Fetcher::get`] returned for an answer other than 200; `None`
 /// for any other failure (no connection, too big, wrong type, ...).
 pub fn status_in(error: &str) -> Option<u16> {
-    let line = error.strip_prefix(ANSWERED)?.strip_prefix('"')?;
-    Some(status_of(line)).filter(|&s| s != 0)
+    error
+        .strip_prefix(ANSWERED)?
+        .parse()
+        .ok()
+        .filter(|&s| s != 0)
 }
 
 fn status_of(head: &str) -> u16 {
@@ -588,8 +624,7 @@ fn judge(url: &str, raw: Raw, req: &Request<'_>) -> Result<Hop, String> {
         return Ok(Hop::Redirect(location.to_owned()));
     }
     if status != 200 {
-        let line = raw.head.lines().next().unwrap_or_default();
-        return Err(format!("{ANSWERED}\"{}\"", clip(line, 80)));
+        return Err(format!("{ANSWERED}{status}"));
     }
     if raw.body.len() > req.max_bytes && !req.truncate {
         return Err("the answer is too big".into());
@@ -634,7 +669,7 @@ pub fn encode(value: &str) -> String {
 mod tests {
     #[test]
     fn the_status_is_read_back_from_a_refusal_only() {
-        let refused = format!("{}\"HTTP/1.1 404 Not Found\"", super::ANSWERED);
+        let refused = format!("{}404", super::ANSWERED);
         assert_eq!(super::status_in(&refused), Some(404));
         assert_eq!(super::status_in("could not connect: 404 Road"), None);
         assert_eq!(super::status_in("the answer is too big"), None);
