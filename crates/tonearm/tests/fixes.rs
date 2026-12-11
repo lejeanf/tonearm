@@ -182,7 +182,7 @@ async fn checking_an_album_finds_what_the_counts_count_there_and_only_there() ->
         before
             .unchecked
             .iter()
-            .any(|u| u == "Tags & names: not scanned yet"),
+            .any(|u| u.kind == ProblemKind::Tags && u.why == "not scanned yet"),
         "the check never starts a scan: {before:?}"
     );
     let mut ws = connect(&rig.web).await?;
@@ -203,6 +203,15 @@ async fn checking_an_album_finds_what_the_counts_count_there_and_only_there() ->
         assert_eq!(c.album, id);
         assert!(c.unchecked.is_empty(), "{c:?}");
         checks.push(c);
+    }
+    let copies: DupOverview = get(&rig, "/api/duplicates").await?;
+    for c in copies.groups.iter().flat_map(|g| &g.copies) {
+        assert_eq!(
+            c.album_id,
+            album_of(&rig, &c.path).await?,
+            "each copy names its library album: {}",
+            c.path
+        );
     }
     let tags: Overview = get(&rig, "/api/tidy").await?;
     let to_fix: Vec<(u32, String)> = tags
