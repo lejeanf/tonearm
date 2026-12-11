@@ -718,7 +718,11 @@ face (`/api/tidy…`). Nothing is written without a confirmed request, and no fi
   Before | After (`views/tidy_diff.rs`): the values every changed file shares in one table, then
   a line per file in track order. The current values come from `/api/tidy/tags`, asked once for
   the files of all sources, so the rows stay the same when the source changes. There is no
-  separate dialog besides the confirmation of a write. The overview is read again in place after a write, so the list keeps
+  separate dialog besides the confirmation of a write. A **mixed folder** (album missing or a
+  placeholder, three or more proposed artists, one track number on several files; judged by the
+  page on the file-names source) shows no shared values: files are grouped by proposed artist,
+  and **Write** sends only the ticked titles and artists to `/api/tidy/edit`. A folder's name
+  proposed as artist by the file names is dropped there. The overview is read again in place after a write, so the list keeps
   its place.
 - **The dry run** (`GET /api/tidy/names`) answers one summary per album to rename plus the
   folders left alone; an album's old and new file names (`/api/tidy/names/{id}`) are read when

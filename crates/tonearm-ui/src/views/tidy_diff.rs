@@ -1,7 +1,9 @@
 //! An album unfolded in Tags & names: the sources to choose from, then Before | After.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use leptos::prelude::*;
-use tonearm_proto::tidy::{AlbumFix, Change, FixCandidate, TagRow, plural};
+use tonearm_proto::tidy::{AlbumFix, Change, FixCandidate, Issue, TagRow, plural};
 
 /// Tracks shown before "Show all".
 const FIRST: usize = 20;
@@ -87,6 +89,236 @@ fn shared(lines: &[Line]) -> Vec<(&'static str, Value)> {
         .map(|field| (field, first.get(field).clone()))
         .filter(|(field, v)| *field != "Disc" || !(v.before.is_empty() && v.after.is_empty()))
         .collect()
+}
+
+/// Names of the folders above a mixed pile, and what stands before " - " in one.
+fn folder_names(folder: &str) -> Vec<String> {
+    folder
+        .split('/')
+        .flat_map(|part| [Some(part), part.split_once(" - ").map(|p| p.0)])
+        .flatten()
+        .map(|part| part.trim().to_lowercase())
+        .collect()
+}
+
+/// The lines of a source as a mixed folder shows them: the folder's name is not an artist.
+fn proposed(f: &AlbumFix, c: &FixCandidate, rows: &[TagRow]) -> Vec<Line> {
+    let folders = folder_names(&f.album.folder);
+    let kept: Vec<Change> = c
+        .changes
+        .iter()
+        .filter(|change| {
+            c.release.is_some()
+                || change.field != "Artist"
+                || !folders.contains(&change.new.trim().to_lowercase())
+        })
+        .cloned()
+        .collect();
+    lines(rows, &kept)
+}
+
+/// Why a folder is not one album.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mixed {
+    artists: usize,
+    /// The most repeated track number, and how many files have it.
+    number: (u32, usize),
+}
+
+/// Judged on the file names (the current values without them), so that changing the source
+/// does not change the answer.
+pub fn mixed(f: &AlbumFix, rows: &[TagRow]) -> Option<Mixed> {
+    let issues = &f.album.issues;
+    if !issues.contains(&Issue::Album) && !issues.contains(&Issue::Placeholder) {
+        return None;
+    }
+    let base = match f.candidates.iter().find(|c| c.release.is_none()) {
+        Some(c) => proposed(f, c, rows),
+        None => lines(rows, &[]),
+    };
+    let artists: BTreeSet<&str> = base
+        .iter()
+        .map(|l| l.get("Artist").after.as_str())
+        .filter(|a| !a.is_empty())
+        .collect();
+    let mut numbers: BTreeMap<(u32, u32), usize> = BTreeMap::new();
+    for l in &base {
+        if let Ok(track) = l.get("Track").after.parse() {
+            let disc = l.get("Disc").after.parse().unwrap_or(0);
+            *numbers.entry((disc, track)).or_default() += 1;
+        }
+    }
+    let ((_, track), files) = numbers.into_iter().max_by_key(|n| n.1)?;
+    (artists.len() >= 3 && files >= 2).then_some(Mixed {
+        artists: artists.len(),
+        number: (track, files),
+    })
+}
+
+/// The files of each proposed artist, the largest group first and the nameless one last.
+fn groups(f: &AlbumFix, c: &FixCandidate, rows: &[TagRow]) -> Vec<(String, Vec<Line>)> {
+    let mut by: BTreeMap<String, Vec<Line>> = BTreeMap::new();
+    for l in proposed(f, c, rows) {
+        by.entry(l.get("Artist").after.clone()).or_default().push(l);
+    }
+    let mut out: Vec<(String, Vec<Line>)> = by.into_iter().collect();
+    for (_, lines) in &mut out {
+        lines.sort_by(|a, b| a.file.cmp(&b.file));
+    }
+    out.sort_by_key(|(name, lines)| (name.is_empty(), std::cmp::Reverse(lines.len())));
+    out
+}
+
+/// What may be written in a mixed folder: titles and artists of the ticked groups.
+pub fn mixed_changes(
+    f: &AlbumFix,
+    c: &FixCandidate,
+    rows: &[TagRow],
+    unticked: &BTreeSet<String>,
+) -> Vec<Change> {
+    let mut out = Vec::new();
+    for (name, lines) in groups(f, c, rows) {
+        if unticked.contains(&name) {
+            continue;
+        }
+        for l in &lines {
+            for field in ["Title", "Artist"] {
+                let v = l.get(field);
+                if v.changed() {
+                    out.push(Change {
+                        file: l.file.clone(),
+                        field: field.to_owned(),
+                        old: v.before.clone(),
+                        new: v.after.clone(),
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Artists shown, and files of each, before "Show all".
+const FIRST_GROUPS: usize = 3;
+
+fn mixed_view(
+    f: &AlbumFix,
+    c: &FixCandidate,
+    rows: &[TagRow],
+    why: &Mixed,
+    unticked: RwSignal<BTreeSet<String>>,
+    all: RwSignal<bool>,
+) -> impl IntoView + use<> {
+    let groups = StoredValue::new(groups(f, c, rows));
+    let more = groups.with_value(|g| g.len().saturating_sub(FIRST_GROUPS));
+    let cut = more > 0 || groups.with_value(|g| g.iter().any(|g| g.1.len() > FIRST_GROUPS));
+    let side = |l: &Line, after: bool| {
+        let of = |field: &str| {
+            let v = l.get(field);
+            let text = if after { &v.after } else { &v.before };
+            (text.clone(), after && v.changed())
+        };
+        let (title, title_changed) = of("Title");
+        let (artist, artist_changed) = of("Artist");
+        view! {
+            <td>
+                {value(&title, title_changed, "no title")}
+                <small>{value(&artist, artist_changed, "no artist")}</small>
+            </td>
+        }
+    };
+    let body = move || {
+        let (take_groups, take) = if all.get() {
+            (usize::MAX, usize::MAX)
+        } else {
+            (FIRST_GROUPS, FIRST_GROUPS)
+        };
+        groups.with_value(|g| {
+            g.iter()
+                .take(take_groups)
+                .map(|(name, lines)| {
+                    let shown = if name.is_empty() { "No artist" } else { name };
+                    let head = format!("{shown} · {}", plural(count(lines.len()), "file"));
+                    let key = StoredValue::new(name.clone());
+                    let rows = lines
+                        .iter()
+                        .take(take)
+                        .map(|l| {
+                            let file = l.file.rsplit('/').next().unwrap_or_default().to_owned();
+                            view! { <tr title=file>{side(l, false)}{side(l, true)}</tr> }
+                        })
+                        .collect_view();
+                    view! {
+                        <tr class="grp">
+                            <th scope="rowgroup" colspan="2">
+                                <label>
+                                    <input
+                                        type="checkbox"
+                                        prop:checked=move || {
+                                            !unticked.with(|u| key.with_value(|k| u.contains(k)))
+                                        }
+                                        on:change=move |e| {
+                                            let on = event_target_checked(&e);
+                                            unticked
+                                                .update(|u| {
+                                                    if on {
+                                                        key.with_value(|k| u.remove(k));
+                                                    } else {
+                                                        u.insert(key.get_value());
+                                                    }
+                                                });
+                                        }
+                                    />
+                                    <span>{head}</span>
+                                </label>
+                            </th>
+                        </tr>
+                        {rows}
+                    }
+                })
+                .collect_view()
+        })
+    };
+    let (track, files) = why.number;
+    let warning = format!(
+        "This folder is not one album: {}, {}, number {track} on {}.",
+        plural(f.album.tracks, "file"),
+        plural(count(why.artists), "artist"),
+        plural(count(files), "file"),
+    );
+    view! {
+        <div class="notone" role="note">
+            <p>{warning}</p>
+            <p>"Album, album artist, year, genre and track numbers are left alone. Only titles and artists can be written, for the artists you tick."</p>
+        </div>
+        <table class="diff d-tracks">
+            <thead>
+                <tr><th scope="col">"Before"</th><th scope="col">"After"</th></tr>
+            </thead>
+            <tbody>{body}</tbody>
+        </table>
+        <p class="c-note">
+            <span>
+                {move || {
+                    (!all.get() && more > 0)
+                        .then(|| plural(count(more), "more artist"))
+                }}
+            </span>
+            {cut
+                .then(|| {
+                    view! {
+                        <button
+                            class="link"
+                            type="button"
+                            aria-expanded=move || all.get().to_string()
+                            on:click=move |_| all.update(|v| *v = !*v)
+                        >
+                            {move || if all.get() { "Show fewer" } else { "Show all" }}
+                        </button>
+                    }
+                })}
+        </p>
+    }
 }
 
 /// A release or the file names, in one line.
@@ -282,6 +514,7 @@ pub fn detail(
     f: AlbumFix,
     tags: RwSignal<Option<Result<Vec<TagRow>, String>>>,
     chosen: RwSignal<usize>,
+    unticked: RwSignal<BTreeSet<String>>,
     online: bool,
     search: impl Fn() + Copy + Send + 'static,
 ) -> AnyView {
@@ -338,9 +571,11 @@ pub fn detail(
                     Some(Err(e)) => view! { <p class="err-msg" role="alert">{e}</p> }.into_any(),
                     Some(Ok(rows)) => fix
                         .with_value(|f| {
-                            f.candidates
-                                .get(chosen.get())
-                                .map(|c| comparison(f, c, &rows, all).into_any())
+                            let c = f.candidates.get(chosen.get())?;
+                            Some(match mixed(f, &rows) {
+                                Some(why) => mixed_view(f, c, &rows, &why, unticked, all).into_any(),
+                                None => comparison(f, c, &rows, all).into_any(),
+                            })
                         })
                         .unwrap_or_else(|| ().into_any()),
                 }
@@ -392,5 +627,59 @@ mod tests {
         let names: Vec<&str> = s.iter().map(|f| f.0).collect();
         assert_eq!(names, ["Album", "Album artist", "Year", "Genre"]);
         assert_eq!(s[0].1.after, "Low Tide");
+    }
+
+    #[test]
+    fn a_pile_of_artists_is_not_one_album_and_only_titles_and_artists_are_written() {
+        let rows = [
+            row("m/a.mp3", 0, ""),
+            row("m/b.mp3", 0, ""),
+            row("m/c.mp3", 0, ""),
+        ];
+        let change = |file: &str, field: &str, new: &str| Change {
+            file: file.into(),
+            field: field.into(),
+            old: String::new(),
+            new: new.into(),
+        };
+        let mut changes = Vec::new();
+        for (file, artist) in [("m/a.mp3", "One"), ("m/b.mp3", "Two"), ("m/c.mp3", "Three")] {
+            changes.push(change(file, "Artist", artist));
+            changes.push(change(file, "Track", "1"));
+        }
+        let f = AlbumFix {
+            album: tonearm_proto::tidy::TidyAlbum {
+                id: "m".into(),
+                artist: String::new(),
+                title: "Unknown Album".into(),
+                folder: "Pile/Unknown Album".into(),
+                tracks: 3,
+                issues: vec![Issue::Placeholder],
+                lookup: tonearm_proto::tidy::Lookup::Not,
+                sure: None,
+            },
+            version: String::new(),
+            candidates: vec![FixCandidate {
+                source: String::new(),
+                label: String::new(),
+                release: None,
+                confident: false,
+                changes,
+            }],
+            note: None,
+        };
+        let why = mixed(&f, &rows).unwrap();
+        assert_eq!((why.artists, why.number), (3, (1, 3)));
+        let skip = BTreeSet::from(["Two".to_owned()]);
+        let written = mixed_changes(&f, &f.candidates[0], &rows, &skip);
+        assert_eq!(written.len(), 2);
+        assert!(
+            written
+                .iter()
+                .all(|c| c.field == "Artist" && c.new != "Two")
+        );
+        let mut own = f.clone();
+        own.album.folder = "One/Two - Three".into();
+        assert_eq!(mixed(&own, &rows), None);
     }
 }

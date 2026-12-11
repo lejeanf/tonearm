@@ -427,10 +427,15 @@ Fix the tags first, then rename: files with missing tags are not renamed.
     or search it. Albums whose only gap is a MusicBrainz id are folded at the bottom.
 
   **Look up N** asks MusicBrainz about every album not asked about yet, one a second. Tap an
-  album to unfold it: one line per release that could match, the best one selected, with a column
-  for each field it would write (the new value, what was there, how many tracks).
-  **Write** on the row writes the selected one. Values read from file and folder names are never
-  counted as certain.
+  album to unfold it: choose where the values come from (the file and folder names, or a
+  release), and read **Before** and **After** side by side. What every track shares (album,
+  album artist, year, genre) is said once, then one line per track in number order; changed
+  values are highlighted. **Write** on the row writes the chosen source. Values read from file
+  and folder names are never counted as certain.
+
+  A folder that mixes many albums (several artists, the same track number twice, no real album
+  name) says **not one album**. Nothing shared and no track number is written there: tick the
+  artists whose titles and artists you want, then **Write**.
 - **Artists** lists each artist spelled several ways. **Merge** writes the most used spelling
   over the others; unfold the row first to keep another one.
 - **File names** previews one convention for the whole library:
