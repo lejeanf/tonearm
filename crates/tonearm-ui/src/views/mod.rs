@@ -2,6 +2,7 @@
 
 pub mod artist_pictures;
 pub mod automations;
+mod bin_table;
 pub mod complete;
 pub mod covers;
 pub mod discover;
@@ -24,6 +25,7 @@ pub mod tag_editor;
 pub mod tidy;
 mod tidy_albums;
 mod tidy_names;
+pub mod trash;
 pub mod unstick;
 pub mod updates;
 pub mod volume;

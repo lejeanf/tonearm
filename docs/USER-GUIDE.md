@@ -154,9 +154,8 @@ say *Missing*. It only offers the album when it is sure which release it is:
 the edition it downloads, which may differ a little. When the album is in your library, each
 track you had before, in another folder, is compared with the copy Lidarr brought: the better
 one stays (lossless first, FLAC over MP3, say; then sample rate, bit depth and bit rate; the
-new copy on a tie) and the other is set aside (as Duplicates does: to the hidden
-`.tonearm-removed` folder, never deleted); **Duplicates > Set aside** lists it, with **Put
-back**. When your copy was the better one, it stays where it was: the new album's folder then
+new copy on a tie) and the other is set aside (as Duplicates does: to the trash, never
+deleted); **Music > Trash** lists it, with **Restore**. When your copy was the better one, it stays where it was: the new album's folder then
 lacks that track, and Lidarr stops monitoring the album for good, so it does not download the
 track again. The request in Requests says how many copies were set aside and which of yours
 were kept. If Lidarr put the album in the same folder as your track, nothing is moved. The
@@ -464,7 +463,7 @@ whose music is read-only the page says so and only previews.
 
 - **To review**: each song with its album, how many copies and why they look alike, then **Kept** (the
   copy that stays: its format and folder) and **Goes** (the exact copies that **Set aside**
-  would move, with their size, or *compare* and the other copy's format). *Exact copies* hold
+  would move to the trash, with their size, or *compare* and the other copy's format). *Exact copies* hold
   the same audio, whatever their tags say; *compare* means they differ (another format, a
   remaster). On a phone, what is kept and what goes is a line under the title. The count of
   songs and **Sort by** share a line: by artist (as it opens), by album, or with the most
@@ -488,21 +487,18 @@ whose music is read-only the page says so and only previews.
   between them. After one confirmation that says how many files it touches, exact copies are
   set aside and, where the copies differ, the copy chosen in each row is kept (the suggested
   one where you did not change it) and the others are flagged. Nothing is deleted:
-  **Flagged** and **Set aside** undo it.
-- **Set aside N exact copies** moves the extra exact copies, after you confirm, to a hidden
-  `.tonearm-removed` folder in your music folder; they leave the library. The copy that is kept
-  is never moved. It runs on the server, so you can leave the page: a card shows how far it is
-  ("Setting aside 412 of 1,200…"), the file it is on and **Stop**, which halts after that
-  file; what is already moved stays in **Set aside**. At the end the page says what happened
-  ("Set aside 1,198 files, 2 failed") and lists each file that could not be moved with the
+  **Flagged** and the trash undo it.
+- **Set aside N exact copies** moves the extra exact copies, after you confirm, to the
+  [trash](#the-trash); they leave the library. The copy that is kept is never moved. It runs on
+  the server, so you can leave the page: a card shows how far it is ("Setting aside 412 of
+  1,200…"), the file it is on and **Stop**, which halts after that file; what is already moved
+  stays in the trash. At the end the page says what happened ("Set aside 1,198 files, 2
+  failed"), with **Open the trash**, and lists each file that could not be moved with the
   reason, until the next run. The other buttons wait while it runs.
 - **Flagged** lists the copies you flagged, with their file, size and the day they were
-  flagged. They are hidden from the library but stay on disk; **Unflag** brings one back.
-- **Set aside** lists the moved copies with where each one was, its size and the day it was
-  moved: **Put back** returns one where it was (with the same card and report), **Delete for
-  good** deletes them all after a confirmation. Nothing else is ever deleted.
-- In both lists, tick copies (or the box at the top for all of them) and a bar offers
-  **Unflag N** or **Put back N** for the selection, with its total size.
+  flagged. They are hidden from the library but stay on disk; **Unflag** brings one back. Tick
+  copies (or the box at the top for all of them) and a bar offers **Unflag N** for the
+  selection, with its total size.
 
 ### Likes and dislikes
 
@@ -520,19 +516,40 @@ unless it has its own. Ratings stay with the music when files are renamed or ret
   likes first.
 
 **Music > Artists > Liked & disliked** lists what you rated, where you can clear it.
-**Download all ratings** saves a copy: keep one if you reinstall the server.
+**Download all ratings** saves a copy: keep one if you reinstall the server. **Trash** at the
+bottom opens [the trash](#the-trash).
 
 ### Removing an album from disk
 
 On an album page, tap **⋯**, then **Remove album from disk…**. Tonearm shows the number of
 files and their size before anything happens. **Move to trash** takes the album out of the
 library and marks it disliked; if Lidarr monitors it, a box (ticked) stops Lidarr from
-downloading it again. **Undo** in the message that follows, or **Restore** under **Liked &
-disliked > Trash**, puts it all back.
+downloading it again. **Undo** in the message that follows, or **Restore** in [the
+trash](#the-trash), puts it all back.
 
-The files stay on disk, in a hidden `.tonearm-trash` folder of your music folder, until you
-tap **Empty trash** and confirm. Only then is the space freed, and it cannot be undone. The
-music folder must be writable by Tonearm.
+### The trash
+
+Removed albums and the copies Duplicates sets aside share one trash: a hidden
+`.tonearm-trash` folder of your music folder, listed under **Music > Trash**. Open it from
+**Liked & disliked**, from the message at the end of a set-aside in Duplicates, or from
+**Settings > Library** (under Advanced settings). It lists each album and song, newest first,
+with where it goes back, its size and when it was trashed.
+
+- **Restore** puts one back where it was. An album comes back whole, with the rating it had
+  and Lidarr monitoring it again; a song comes back in Duplicates' **To review**. Tick several (Shift
+  ticks a run) for **Restore N**: it runs on the server with the same progress card and
+  **Stop** as Duplicates.
+- **Empty trash** deletes everything in it after a confirmation that says how many albums,
+  songs and unlisted folders, and their size. Only then is the space freed, and it cannot be
+  undone.
+- **Not in the list** shows folders the trash holds but does not list: left by a removal that
+  was cut short, or put there by hand. A numbered one can be restored; any can be deleted.
+- After updating from 0.1.8 or earlier, the copies set aside before move from the old
+  `.tonearm-removed` folder into the trash at the first start, with their titles and dates. A
+  file that cannot move stays there, is tried again at each start, and the page says how many
+  are left (Settings > Activity says why).
+
+The music folder must be writable by Tonearm.
 
 ## Queue and player
 
