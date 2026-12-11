@@ -39,7 +39,8 @@ pub enum Screen {
     /// "Check this album" on an album page: the album, whether the block shows, and what
     /// opens the page's Find cover sheet.
     AlbumCheck(u32, RwSignal<bool>, Callback<()>),
-    Duplicates,
+    /// Duplicates, for one library album if it is given.
+    Duplicates(Option<u32>),
     Rated,
     /// The "Remove album from disk" sheet of an album page.
     RemoveAlbum(RwSignal<Option<u32>>),
@@ -122,7 +123,7 @@ impl Screen {
             Screen::Player(_) | Screen::Queue => Chunk::Player,
             Screen::Covers | Screen::CoverFinder(_) => Chunk::Covers,
             Screen::Tidy(_) | Screen::TagEditor(..) | Screen::AlbumCheck(..) => Chunk::Tidy,
-            Screen::Duplicates | Screen::Rated | Screen::RemoveAlbum(_) => Chunk::Duplicates,
+            Screen::Duplicates(_) | Screen::Rated | Screen::RemoveAlbum(_) => Chunk::Duplicates,
             Screen::Requests
             | Screen::RequestArtist(_)
             | Screen::RequestLabel(_)
@@ -147,7 +148,7 @@ fn chunk_of(route: Route) -> Chunk {
         Route::Settings => Chunk::Settings,
         Route::Covers => Chunk::Covers,
         Route::Tidy | Route::TidyAlbum(_) | Route::TidyNames(_) => Chunk::Tidy,
-        Route::Duplicates | Route::Rated => Chunk::Duplicates,
+        Route::Duplicates | Route::DuplicatesOf(_) | Route::Rated => Chunk::Duplicates,
         Route::RequestArtist(_) | Route::RequestLabel(_) | Route::RequestComplete(_) => {
             Chunk::Requests
         }
@@ -264,7 +265,10 @@ fn duplicates(screen: Screen) -> AnyView {
     match screen {
         Screen::Rated => view! { <Rated/> }.into_any(),
         Screen::RemoveAlbum(sel) => view! { <RemoveSheet sel=sel/> }.into_any(),
-        _ => view! { <crate::views::duplicates::Duplicates/> }.into_any(),
+        Screen::Duplicates(of) => {
+            view! { <crate::views::duplicates::Duplicates of=of/> }.into_any()
+        }
+        _ => ().into_any(),
     }
 }
 

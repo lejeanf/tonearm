@@ -374,7 +374,8 @@ pub fn App() -> impl IntoView {
                     Route::Playlist(id) => on_demand(Screen::Playlist(id)),
                     Route::Covers => on_demand(Screen::Covers),
                     at @ (Route::Tidy | Route::TidyAlbum(_) | Route::TidyNames(_)) => on_demand(Screen::Tidy(at)),
-                    Route::Duplicates => on_demand(Screen::Duplicates),
+                    Route::Duplicates => on_demand(Screen::Duplicates(None)),
+                    Route::DuplicatesOf(id) => on_demand(Screen::Duplicates(Some(id))),
                     Route::Rated => on_demand(Screen::Rated),
                     Route::RequestArtist(id) => on_demand(Screen::RequestArtist(id)),
                     Route::RequestLabel(id) => on_demand(Screen::RequestLabel(id)),
@@ -526,6 +527,7 @@ fn shows_sample(r: Route) -> bool {
         | Route::TidyAlbum(_)
         | Route::TidyNames(_)
         | Route::Duplicates
+        | Route::DuplicatesOf(_)
         | Route::Rated
         | Route::Playlists
         | Route::Playlist(_)

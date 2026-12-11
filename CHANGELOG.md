@@ -12,6 +12,14 @@ means nothing has been released yet.
 - **Check this album.** On an album page, **⋯ > Check this album** lists what is wrong with
   that album alone (cover, tags, file names, duplicates), each with a button that opens the
   right page at that album. Nothing is changed by checking.
+- **Duplicates: review faster.** A song unfolds in the list to compare its copies, with no
+  window in the way: each copy shows its waveform, the played part is coloured, and the
+  waveform is the scrub bar. **Play** on the other copy carries on from the same moment. After
+  each decision the next song to compare unfolds by itself, with **Skip**. The list sorts by
+  artist, album or certainty. Ticked songs are fixed in one go with **Fix N** (exact copies
+  set aside, the others flagged keeping the copy chosen in each row, nothing deleted);
+  **Shift+click** ticks a range and **Ctrl+click** adds a row. The selection sits in the
+  header row, which stays in view, instead of floating over the list.
 
 ### Changed
 - The Radios tab downloads about 40 KB less before it first shows, and every other tab a little
@@ -25,6 +33,9 @@ means nothing has been released yet.
   once.
 
 ### Fixed
+- **Duplicates** no longer stays on "Updating the library…" after a set-aside or a put-back
+  that the server has finished: the page now asks again by itself while a job or the first
+  check runs, where it used to wait for the server to tell it.
 - **A key, setting or radio station saved from the command line is no longer lost.** Storing
   a key or a setting with `tonearm setup set-secret` or `set`, or importing radio stations with
   `tonearm import-mympd`, while the server runs could be undone by the server's next save. Both now take turns on
@@ -34,6 +45,11 @@ means nothing has been released yet.
   language, two tags one after the other, or a long gap before the sound are now written. A
   file that still cannot be written safely is left as it was, and the page says why in plain
   words, grouped by reason, with how many files were written. Files over 256 MiB are skipped.
+- **Tags & names** flags names that are contact or promo text (an email, a telephone number, a
+  web address, "download from") and suggests one from the folder and file names. Covers does not
+  search for an album named that way and links to the fix.
+- **A busy cover or MusicBrainz server** is asked again with longer pauses, and is said to be
+  busy instead of showing the server's raw answer. "No source knows this album" shows once.
 - **Duplicates > Set aside no longer ends in "request timeout".** It answers at once and runs
   on the server, with a card that shows how far it is, the file it is on and **Stop**, then
   what happened and each file that could not be moved, with the reason. A stop midway leaves

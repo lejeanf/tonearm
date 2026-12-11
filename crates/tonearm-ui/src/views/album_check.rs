@@ -41,7 +41,12 @@ fn line(p: AlbumProblem, find_cover: Callback<()>) -> impl IntoView {
         .into_any(),
         Kind::Tags => link(Route::TidyAlbum(intern(&p.target)), "Fix tags"),
         Kind::Names => link(Route::TidyNames(intern(&p.target)), "See the names"),
-        Kind::Duplicates => link(Route::Duplicates, "Compare"),
+        Kind::Duplicates => link(
+            p.target
+                .parse()
+                .map_or(Route::Duplicates, Route::DuplicatesOf),
+            "Compare",
+        ),
     };
     view! {
         <li>

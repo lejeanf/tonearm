@@ -97,6 +97,9 @@ fn blocked(g: &Group) -> Option<&'static str> {
     }) {
         return Some("garbled tag text");
     }
+    if g.issues.contains(&Issue::Contact) {
+        return Some("contact info in tags");
+    }
     if g.filing_artist().is_empty() {
         return Some("no album artist, and the artists differ");
     }

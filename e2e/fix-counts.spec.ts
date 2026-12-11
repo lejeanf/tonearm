@@ -75,10 +75,7 @@ test("an open page and the chips follow a change made in another window", async 
 
   await open(page, "duplicates");
   await page.getByRole("button", { name: /^Paper Moon · The Example Band/ }).click();
-  await page
-    .getByRole("dialog", { name: "Compare copies" })
-    .getByRole("button", { name: "Keep this one, flag the others" })
-    .click();
+  await page.getByRole("button", { name: "Keep this one, flag the others" }).click();
   await expect(page.getByText("1 song with copies")).toBeVisible();
 
   await expect(other.getByText("1 song with copies")).toBeVisible();

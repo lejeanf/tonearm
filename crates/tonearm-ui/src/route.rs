@@ -149,6 +149,8 @@ pub enum Route {
     /// Tags & names at one album of its File names tab.
     TidyNames(&'static str),
     Duplicates,
+    /// Duplicates, To review, with only the songs of this library album.
+    DuplicatesOf(u32),
     /// Liked, disliked and the trash.
     Rated,
     Settings,
@@ -192,6 +194,9 @@ impl Route {
             ["music", "tags", "names", n] if tidy_id(n) => Route::TidyNames(intern(n)),
             ["music", "tags", ..] => Route::Tidy,
             ["music", "duplicates"] => Route::Duplicates,
+            ["music", "duplicates", "album", n] => {
+                id(n).map_or(Route::Duplicates, Route::DuplicatesOf)
+            }
             ["music", "rated"] => Route::Rated,
             ["settings"] => Route::Settings,
             ["settings", "devices", n] => id(n).map_or(Route::Settings, Route::Device),
@@ -224,6 +229,7 @@ impl Route {
             Route::TidyAlbum(n) => format!("#/music/tags/album/{n}"),
             Route::TidyNames(n) => format!("#/music/tags/names/{n}"),
             Route::Duplicates => "#/music/duplicates".into(),
+            Route::DuplicatesOf(n) => format!("#/music/duplicates/album/{n}"),
             Route::Rated => "#/music/rated".into(),
             Route::Settings => "#/settings".into(),
             Route::Section(s) => format!("#/settings/{}", s.slug()),
@@ -254,7 +260,7 @@ impl Route {
             | Route::Rated
             | Route::Queue => Some(Route::Artists),
             Route::Playlist(_) => Some(Route::Playlists),
-            Route::RequestComplete(n) => Some(Route::Album(n)),
+            Route::RequestComplete(n) | Route::DuplicatesOf(n) => Some(Route::Album(n)),
             Route::RequestArtist(_) | Route::RequestLabel(_) => Some(Route::Requests),
             Route::Section(_) => Some(Route::Settings),
             Route::Device(_) => Some(Route::Section(Section::Devices)),
@@ -274,7 +280,7 @@ impl Route {
             Route::Queue => "Queue",
             Route::Covers => "Covers",
             Route::Tidy | Route::TidyAlbum(_) | Route::TidyNames(_) => "Tags & names",
-            Route::Duplicates => "Duplicates",
+            Route::Duplicates | Route::DuplicatesOf(_) => "Duplicates",
             Route::Rated => "Liked & disliked",
             Route::RequestArtist(_) => "Choose albums",
             Route::RequestLabel(_) => "Label",
@@ -297,7 +303,7 @@ impl Route {
             | Route::Duplicates
             | Route::Rated => "Artists",
             Route::Queue => "Music",
-            Route::RequestComplete(_) => "Album",
+            Route::RequestComplete(_) | Route::DuplicatesOf(_) => "Album",
             Route::RequestArtist(_) | Route::RequestLabel(_) => "Requests",
             Route::Playlist(_) => "Playlists",
             Route::Section(_) => "Settings",
@@ -354,6 +360,7 @@ mod tests {
             Route::TidyAlbum("00ab12cd34ef5678"),
             Route::TidyNames("00ab12cd34ef5678"),
             Route::Duplicates,
+            Route::DuplicatesOf(12),
             Route::Rated,
             Route::Settings,
             Route::Device(4),

@@ -15,8 +15,6 @@ pub const PACE: Duration = Duration::from_secs(1);
 const MAX_JSON: usize = 2 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(15);
 const PER_SOURCE: usize = 3;
-/// Wait before the one retry of an API call that was told to slow down.
-const RETRY_AFTER: Duration = Duration::from_secs(2);
 /// MusicBrainz search score below which a match is ignored.
 const MIN_SCORE: u64 = 90;
 
@@ -129,15 +127,7 @@ impl Sources {
             headers,
             ..Request::json(url, MAX_JSON, TIMEOUT)
         };
-        let fetched = match self.http.get(&req).await {
-            // "Slow down" (MusicBrainz answers 503 when its rate limit is hit): once more,
-            // after a pause. The pacing already booked the next slot.
-            Err(e) if matches!(crate::net::status_in(&e), Some(503 | 429)) => {
-                tokio::time::sleep(RETRY_AFTER).await;
-                self.http.get(&req).await?
-            }
-            other => other?,
-        };
+        let fetched = self.http.get_patiently(&req).await?;
         serde_json::from_slice(&fetched.body).map_err(|_| "the answer is not valid JSON".to_owned())
     }
 
@@ -168,7 +158,7 @@ impl Sources {
                         .filter(|g| is_mbid(g))
                         .map(str::to_owned),
                     Err(e) => {
-                        out.notes.push(format!("MusicBrainz: {e}"));
+                        out.notes.push(crate::net::fetch::plain("MusicBrainz", &e));
                         None
                     }
                 }
