@@ -1720,8 +1720,9 @@ when a feature makes a new outbound request.
   caller must serialise its writes (a lock or a single writing task). The library
   caches, which several tasks may write at once, still use `library::write_atomic` (a
   temporary file per call).
-- **Files two processes write:** `secrets.json` (the server, and `tonearm setup set-secret`)
-  and `radios.json` (the server, and `tonearm import-mympd`). Each change takes an exclusive
+- **Files two processes write:** `secrets.json` and `settings.json` (the server, and
+  `tonearm setup set-secret` and `set`) and `radios.json` (the server, and
+  `tonearm import-mympd`). Each change takes an exclusive
   `flock` on `<file>.lock` (`fsutil::locked`), reads the file again, changes only what it
   meant to and writes it, so neither undoes the other's change. The lock file is opened
   read-only when it exists, else created with mode 0600 and the owner of the data file (or
