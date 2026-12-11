@@ -21,6 +21,9 @@ pub enum Confidence {
 pub struct DupCopy {
     pub path: String,
     pub album: String,
+    /// The library album that holds this file, a flagged one included.
+    #[serde(default)]
+    pub album_id: u32,
     /// "FLAC · 44.1 kHz · 16-bit".
     pub format: String,
     pub lossless: bool,
@@ -165,6 +168,7 @@ mod tests {
         DupCopy {
             path: String::new(),
             album: String::new(),
+            album_id: 0,
             format: String::new(),
             lossless: true,
             kbps: 0,

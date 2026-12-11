@@ -87,7 +87,7 @@ test("an album with nothing to fix says so, a check that could not run links to 
     json: {
       album: 1,
       problems: [{ kind: "cover", count: 1, words: "Low resolution: 300 px" }],
-      unchecked: ["Tags & names: not scanned yet"],
+      unchecked: [{ kind: "tags", why: "not scanned yet" }],
     },
   };
   block = await check(page);
