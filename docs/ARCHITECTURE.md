@@ -1596,7 +1596,12 @@ earlier, it shows *Loading…* and appears when the chunk does.
 
 - **Build:** trunk cannot split, so its post-build hook `scripts/split-wasm.sh` replaces the
   WASM and JS it produced: cargo's linked module goes through `wasm-split-cli` (pinned; the
-  `#[wasm_split]` macro is `wasm_split_helpers`), `wasm-bindgen` and `wasm-opt`. Every file of
+  `#[wasm_split]` macro is `wasm_split_helpers`), `wasm-bindgen` and `wasm-opt`. wasm-split
+  merges small shared chunks greedily while one more request seems dearer than the bytes it
+  saves; its default (16 KiB) made a tab load code only other tabs use whenever a change tipped
+  a merge (Radios went from 285.5 to 299.5 KB with a Duplicates change). The script passes
+  `--request-cost 6144`: about 13 chunks instead of 7, 7 KB more in all, and every tab's
+  first load lower (at 0.1.9: Radios 259.4, Music 283.7, Settings 240.0, Player 261.7 KB). Every file of
   one build carries the same hash in its name. It needs `-Clink-args=--emit-relocs` and
   `strip = false`; `.cargo/config.toml` also sets Leptos's `erase_components`, which makes the
   whole interface about a quarter smaller.
