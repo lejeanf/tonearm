@@ -89,7 +89,7 @@ pub fn probe(path: &Path, user: &str) -> FolderReport {
                 if identity(&p).is_none_or(|id| seen.insert(id)) {
                     queue.push(p);
                 }
-            } else if crate::tidy::files::is_audio(&p) {
+            } else if crate::library::files::is_audio(&p) {
                 audio += 1;
             }
         }
