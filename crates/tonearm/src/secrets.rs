@@ -84,18 +84,10 @@ impl Secrets {
     pub fn load(state_dir: &Path, credentials_dir: Option<&Path>) -> Result<(Self, Vec<String>)> {
         let path = state_dir.join(FILE_NAME);
         let mut warnings = Vec::new();
-        let stored = match std::fs::read_to_string(&path) {
-            Ok(text) => {
-                warn_if_loose(&path, &mut warnings);
-                let raw: BTreeMap<String, String> =
-                    serde_json::from_str(&text).with_context(|| {
-                        format!("{} is not a JSON object of strings", path.display())
-                    })?;
-                raw.into_iter().map(|(k, v)| (k, Secret(v))).collect()
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
-            Err(e) => return Err(e).with_context(|| format!("cannot read {}", path.display())),
-        };
+        if path.exists() {
+            warn_if_loose(&path, &mut warnings);
+        }
+        let stored = read_stored(&path)?;
         let provisioned = match credentials_dir {
             Some(dir) => read_credentials(dir, &mut warnings)?,
             None => BTreeMap::new(),
@@ -126,39 +118,59 @@ impl Secrets {
         self.apply(vec![(name, None)])
     }
 
-    /// Sets (`Some`) or removes (`None`) several secrets with one write of `secrets.json`. When
-    /// the write fails nothing changes, in memory either.
+    /// Sets (`Some`) or removes (`None`) several secrets with one write of `secrets.json`. The
+    /// file is read again under its lock and only these names change, so what another process
+    /// (the setup helper) wrote meanwhile stays. When the lock or the write fails nothing
+    /// changes, in memory either.
     pub fn apply(&mut self, changes: Vec<(&str, Option<Secret>)>) -> Result<()> {
         if let Some((name, _)) = changes.iter().find(|(n, _)| !valid_name(n)) {
             bail!("invalid secret name {name:?}");
         }
-        let before = self.stored.clone();
+        let _lock = crate::fsutil::locked(&self.path).map_err(|e| {
+            tracing::warn!(file = %self.path.display(), error = %e, "secrets not saved: the file cannot be locked");
+            anyhow::anyhow!("cannot lock {}: {e}", self.path.display())
+        })?;
+        let on_disk = read_stored(&self.path)?;
+        let mut next = on_disk.clone();
         for (name, value) in changes {
             match value {
-                Some(v) => self.stored.insert(name.to_owned(), v),
-                None => self.stored.remove(name),
+                Some(v) => next.insert(name.to_owned(), v),
+                None => next.remove(name),
             };
         }
-        if self.stored == before {
-            return Ok(());
+        if next != on_disk {
+            save(&self.path, &next)?;
         }
-        self.save().inspect_err(|_| self.stored = before)
+        self.stored = next;
+        Ok(())
     }
 
     /// Whether `name` comes from a systemd credential (it cannot be changed from here).
     pub fn is_provisioned(&self, name: &str) -> bool {
         self.provisioned.contains_key(name)
     }
+}
 
-    fn save(&self) -> Result<()> {
-        let plain: BTreeMap<&str, &str> = self
-            .stored
-            .iter()
-            .map(|(k, v)| (k.as_str(), v.expose()))
-            .collect();
-        let json = serde_json::to_vec_pretty(&plain)?;
-        write_private(&self.path, &json)
+/// What `secrets.json` holds; a missing file holds nothing.
+fn read_stored(path: &Path) -> Result<BTreeMap<String, Secret>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => {
+            let raw: BTreeMap<String, String> = serde_json::from_str(&text)
+                .with_context(|| format!("{} is not a JSON object of strings", path.display()))?;
+            Ok(raw.into_iter().map(|(k, v)| (k, Secret(v))).collect())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
     }
+}
+
+fn save(path: &Path, stored: &BTreeMap<String, Secret>) -> Result<()> {
+    let plain: BTreeMap<&str, &str> = stored
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.expose()))
+        .collect();
+    let json = serde_json::to_vec_pretty(&plain)?;
+    write_private(path, &json)
 }
 
 /// Reads a JSON state file. A missing file is the default; a damaged one is renamed to
@@ -265,6 +277,38 @@ mod tests {
         assert!(s.apply(vec![("c", Some(Secret::new("3")))]).is_err());
         assert!(s.get("c").is_none());
         assert_eq!(s.get("a").map(Secret::expose), Some("1"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_name_another_process_set_survives_the_next_save() {
+        let dir = temp_dir("merge");
+        let (mut server, _) = Secrets::load(&dir, None).unwrap();
+        server.set("lidarr_key", Secret::new("l")).unwrap();
+        let (mut helper, _) = Secrets::load(&dir, None).unwrap();
+        helper.set("cover_key", Secret::new("c")).unwrap();
+        server.set("fanart_key", Secret::new("f")).unwrap();
+        let (on_disk, _) = Secrets::load(&dir, None).unwrap();
+        for (name, value) in [("lidarr_key", "l"), ("cover_key", "c"), ("fanart_key", "f")] {
+            assert_eq!(on_disk.get(name).map(Secret::expose), Some(value), "{name}");
+        }
+        assert_eq!(
+            server.get("cover_key").map(Secret::expose),
+            Some("c"),
+            "and the server sees it"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_saved_without_the_lock() {
+        let dir = temp_dir("nolock");
+        let (mut s, _) = Secrets::load(&dir, None).unwrap();
+        std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("secrets.json.lock")).unwrap();
+        assert!(s.set("a", Secret::new("1")).is_err());
+        assert!(s.get("a").is_none());
+        assert!(!dir.join(FILE_NAME).exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

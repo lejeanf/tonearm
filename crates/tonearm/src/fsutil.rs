@@ -61,6 +61,103 @@ pub(crate) fn write_atomic(path: &Path, data: &[u8], mode: u32) -> std::io::Resu
         })
 }
 
+/// Held while a state file that another process also writes is read, changed and replaced:
+/// an exclusive `flock` on `<file>.lock`, released when this is dropped (or the process ends).
+/// Never held across an `.await`.
+#[derive(Debug)]
+pub(crate) struct Locked {
+    _file: std::fs::File,
+}
+
+/// How long [`locked`] waits for another process to let go.
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn lock_path(path: &Path) -> PathBuf {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    path.with_file_name(format!("{name}.lock"))
+}
+
+/// Locks `path` against the other processes that write it (the server, the setup helper,
+/// `tonearm import-mympd`). The lock file is opened read-only when it exists (a lock does not
+/// need more), else created with mode 0600 and the owner of `path` (or of its folder), so the
+/// server and a helper run as root can both open it later. Links are not followed. `Err`: the
+/// caller must not write.
+pub(crate) fn locked(path: &Path) -> std::io::Result<Locked> {
+    let lock = lock_path(path);
+    let file = match open_lock(&lock, false) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => match open_lock(&lock, true) {
+            Ok(f) => {
+                give_owner(path, &lock);
+                Ok(f)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => open_lock(&lock, false),
+            Err(e) => Err(e),
+        },
+        other => other,
+    }?;
+    wait_for(&file)?;
+    Ok(Locked { _file: file })
+}
+
+fn open_lock(lock: &Path, create: bool) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    if create {
+        options.write(true).create_new(true);
+    } else {
+        options.read(true);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    options.open(lock)
+}
+
+#[cfg(unix)]
+fn give_owner(path: &Path, lock: &Path) {
+    use std::os::unix::fs::MetadataExt as _;
+    let like = std::fs::metadata(path)
+        .or_else(|_| std::fs::metadata(path.parent().unwrap_or(Path::new("."))));
+    if let Ok(like) = like {
+        let _ = std::os::unix::fs::chown(lock, Some(like.uid()), Some(like.gid()));
+    }
+}
+
+#[cfg(not(unix))]
+fn give_owner(_: &Path, _: &Path) {}
+
+#[cfg(unix)]
+fn wait_for(file: &std::fs::File) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd as _;
+    let until = std::time::Instant::now() + LOCK_WAIT;
+    loop {
+        // SAFETY: flock on a descriptor this function borrows; it touches no memory.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Ok(());
+        }
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() != Some(libc::EWOULDBLOCK) {
+            return Err(err);
+        }
+        if std::time::Instant::now() >= until {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "another process holds the file",
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[cfg(not(unix))]
+fn wait_for(_: &std::fs::File) -> std::io::Result<()> {
+    Ok(())
+}
+
 fn tmp_path(path: &Path) -> PathBuf {
     let name = path
         .file_name()
@@ -107,6 +204,44 @@ mod tests {
             std::os::unix::fs::symlink(&f, &link).unwrap();
             assert!(read_limited(&link, 10).is_err(), "links are not followed");
         }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_is_exclusive_between_opens_and_works_on_a_read_only_lock_file() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let d = std::env::temp_dir().join(format!("tonearm-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("x.json");
+        let held = locked(&f).unwrap();
+        let lock = d.join("x.json.lock");
+        assert_eq!(
+            std::fs::metadata(&lock).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        let g = f.clone();
+        let other = std::thread::spawn(move || {
+            let l = locked(&g).unwrap();
+            tx.send(()).unwrap();
+            drop(l);
+        });
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_millis(200))
+                .is_err(),
+            "waits while held"
+        );
+        drop(held);
+        rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
+        other.join().unwrap();
+        std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o400)).unwrap();
+        assert!(locked(&f).is_ok(), "a read-only lock file is enough");
+        std::fs::remove_file(&lock).unwrap();
+        std::os::unix::fs::symlink(d.join("elsewhere"), &lock).unwrap();
+        assert!(locked(&f).is_err(), "a link is not followed");
+        assert!(!d.join("elsewhere").exists());
         let _ = std::fs::remove_dir_all(&d);
     }
 

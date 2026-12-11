@@ -123,21 +123,7 @@ impl Settings {
         let defaults = with_known(defaults);
         let path = state_dir.join(FILE_NAME);
         let mut warnings = Vec::new();
-        let raw: Values = match std::fs::read_to_string(&path) {
-            Ok(text) => serde_json::from_str(&text)
-                .with_context(|| format!("{} is not a JSON object of strings", path.display()))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Values::new(),
-            Err(e) => return Err(e).with_context(|| format!("cannot read {}", path.display())),
-        };
-        let mut saved = Values::new();
-        for (k, v) in raw {
-            match validate(&k, &v, false) {
-                Ok(v) => {
-                    saved.insert(k, v);
-                }
-                Err(e) => warnings.push(format!("ignored setting {k} in {}: {e}", path.display())),
-            }
-        }
+        let saved = valid(read_raw(&path)?, &path, &mut warnings);
         let effective = overlay(&defaults, &saved);
         let (tx, _) = watch::channel(effective);
         Ok((
@@ -187,19 +173,29 @@ impl Settings {
         self.tx.subscribe()
     }
 
-    /// Validate, save and publish one setting. The error is meant for the user.
+    /// Validate, save and publish one setting. The file is read again under its lock and only
+    /// this key changes, so what another process (`tonearm setup set`) saved meanwhile stays.
+    /// The error is meant for the user.
     pub fn set(&self, key: &str, value: &str) -> Result<(), String> {
         let value = validate(key, value, self.allow_local)?;
         let mut saved = self.saved.lock().unwrap_or_else(|p| p.into_inner());
-        let mut next = saved.clone();
-        next.insert(key.to_owned(), value);
-        if !self.path.as_os_str().is_empty() {
-            let json = serde_json::to_vec_pretty(&next).map_err(|e| e.to_string())?;
-            crate::secrets::write_private(&self.path, &json).map_err(|e| {
-                tracing::warn!(error = %format!("{e:#}"), "cannot save the settings");
+        let next = if self.path.as_os_str().is_empty() {
+            let mut next = saved.clone();
+            next.insert(key.to_owned(), value);
+            next
+        } else {
+            let failed = |e: String| {
+                tracing::warn!(error = %e, "cannot save the settings");
                 "Could not save the setting on the server".to_owned()
-            })?;
-        }
+            };
+            let _lock = crate::fsutil::locked(&self.path).map_err(|e| failed(e.to_string()))?;
+            let mut on_disk = read_raw(&self.path).map_err(|e| failed(format!("{e:#}")))?;
+            on_disk.insert(key.to_owned(), value);
+            let json = serde_json::to_vec_pretty(&on_disk).map_err(|e| e.to_string())?;
+            crate::secrets::write_private(&self.path, &json)
+                .map_err(|e| failed(format!("{e:#}")))?;
+            valid(on_disk, &self.path, &mut Vec::new())
+        };
         *saved = next;
         let effective = overlay(&self.defaults, &saved);
         self.tx.send_if_modified(|cur| {
@@ -212,6 +208,30 @@ impl Settings {
         });
         Ok(())
     }
+}
+
+/// What `settings.json` holds; a missing file holds nothing.
+fn read_raw(path: &Path) -> Result<Values> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text)
+            .with_context(|| format!("{} is not a JSON object of strings", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Values::new()),
+        Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
+    }
+}
+
+/// The values that still validate; the others are left out with a warning.
+fn valid(raw: Values, path: &Path, warnings: &mut Vec<String>) -> Values {
+    let mut saved = Values::new();
+    for (k, v) in raw {
+        match validate(&k, &v, false) {
+            Ok(v) => {
+                saved.insert(k, v);
+            }
+            Err(e) => warnings.push(format!("ignored setting {k} in {}: {e}", path.display())),
+        }
+    }
+    saved
 }
 
 fn overlay(defaults: &Values, saved: &Values) -> Values {
@@ -229,6 +249,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn a_setting_another_process_saved_survives_the_next_save() {
+        let d = dir("merge");
+        let (server, _) = Settings::load(&d, Values::new()).unwrap();
+        server.set(setting::DISCOVER_SIMILAR, "off").unwrap();
+        let (helper, _) = Settings::load(&d, Values::new()).unwrap();
+        helper.set(setting::DISCOVER_RELATED, "off").unwrap();
+        server.set(setting::DISCOVER_SIMILAR, "on").unwrap();
+        let (again, _) = Settings::load(&d, Values::new()).unwrap();
+        assert_eq!(
+            again.get(setting::DISCOVER_RELATED),
+            "off",
+            "the helper's change stays"
+        );
+        assert_eq!(again.get(setting::DISCOVER_SIMILAR), "on");
+        assert_eq!(
+            server.get(setting::DISCOVER_RELATED),
+            "off",
+            "and the server sees it"
+        );
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
