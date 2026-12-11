@@ -8,11 +8,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::library::model::{album_dir, parent};
 
 /// File types that are music: they are renamed by their tags, not carried along.
-/// The music files the server knows, by extension: albums, tidying, the trash and the setup's
-/// folder probe all use this one list (`lidarr/unzip.rs` keeps a stricter one for downloads).
-const AUDIO: [&str; 18] = [
-    "flac", "mp3", "m4a", "mp4", "aac", "ogg", "oga", "opus", "wav", "wv", "ape", "aif", "aiff",
-    "dsf", "dff", "mpc", "wma", "tta",
+/// The music files the server knows, by extension (docs/ARCHITECTURE.md, "Library").
+const AUDIO: [&str; 19] = [
+    "flac", "mp3", "m4a", "mp4", "aac", "ogg", "oga", "opus", "wav", "wave", "wv", "ape", "aif",
+    "aiff", "dsf", "dff", "mpc", "wma", "tta",
 ];
 
 pub const READ_ONLY: &str = "The music is read-only on this server: preview only.";

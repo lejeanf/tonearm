@@ -423,6 +423,7 @@ mod tests {
             ("Artist B/Big", vec!["01.flac", "Folder.PNG"]),
             ("Artist B/Notes", vec!["readme.txt"]),
             ("Artist C/Ogg", vec!["01.oga", "cover.webp"]),
+            ("Artist C/Dsd", vec!["01.dff"]),
         ] {
             std::fs::create_dir_all(root.join(dir)).unwrap();
             for f in files {
@@ -447,13 +448,22 @@ mod tests {
             .iter()
             .map(|a| (a.artist.as_str(), a.title.as_str()))
             .collect();
-        assert_eq!(names, vec![("Artist A", "First"), ("Artist A", "Second")]);
+        assert_eq!(
+            names,
+            vec![
+                ("Artist A", "First"),
+                ("Artist A", "Second"),
+                ("Artist C", "Dsd")
+            ]
+        );
         assert_eq!(missing[0].cover, CoverFlag::Missing);
         assert_eq!(missing[1].cover, CoverFlag::Present { px: 300 });
         let big = src.album(&folder_id(Path::new("Artist B/Big"))).unwrap();
         assert_eq!(big.cover, CoverFlag::Present { px: 600 });
         let ogg = src.album(&folder_id(Path::new("Artist C/Ogg"))).unwrap();
         assert_eq!(ogg.cover, CoverFlag::Present { px: 500 });
+        let dsd = src.album(&folder_id(Path::new("Artist C/Dsd"))).unwrap();
+        assert_eq!(dsd.cover, CoverFlag::Missing);
         // A cover written later is seen after `cover_changed`.
         let first = missing[0].clone();
         std::fs::write(
