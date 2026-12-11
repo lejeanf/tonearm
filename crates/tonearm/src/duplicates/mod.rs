@@ -18,9 +18,11 @@ use tonearm_proto::duplicates::{
 };
 
 use tonearm_proto::tidy::{WorkStatus, grouped};
+use tonearm_proto::{Severity, Source};
 
 use self::detect::RawGroup;
 use self::store::{Entry, List, Store};
+use crate::engine::activity::{MAX_ITEMS, NewEntry};
 use crate::library::{self, model::Index};
 use crate::tidy::files;
 
@@ -35,6 +37,7 @@ pub struct Config {
     pub state_dir: Option<PathBuf>,
     /// Asked to rescan after files moved; `None` in tests without MPD.
     pub mpd: Option<crate::mpd::Client>,
+    pub activity: Option<crate::engine::Handle>,
 }
 
 /// A refusal, in words, for the HTTP layer.
@@ -83,6 +86,9 @@ pub struct Duplicates {
     stop: AtomicBool,
     /// Rung when the songs to review may have changed.
     bell: crate::fixes::Bell,
+    activity: Option<crate::engine::Handle>,
+    /// The first files the running job has moved, for its Activity entry.
+    moved: Mutex<Vec<String>>,
 }
 
 /// Held by the job's task: when it ends, however it ends, the job no longer runs.
@@ -169,6 +175,10 @@ fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
+fn copies(n: usize) -> &'static str {
+    if n == 1 { "copy" } else { "copies" }
+}
+
 /// A path as MPD knows it: relative, without `..` or empty parts.
 fn plain(path: &str) -> bool {
     !path.is_empty()
@@ -223,6 +233,8 @@ impl Duplicates {
             root: cfg.music_root,
             state_dir: cfg.state_dir,
             mpd: cfg.mpd,
+            activity: cfg.activity,
+            moved: Mutex::new(Vec::new()),
             detected: Mutex::new(None),
             check: Mutex::new(Check::default()),
             hidden: Mutex::new(None),
@@ -560,34 +572,52 @@ impl Duplicates {
             if let Some(bad) = paths.iter().find(|p| !known.contains(p.as_str())) {
                 return Err(refuse(format!("{bad:?} is not a copy to review")));
             }
-            let entries = paths
+            let entries: Vec<(String, Entry)> = paths
                 .iter()
                 .filter_map(|p| {
                     let bytes = audio::stamp(&me.root.join(p)).map_or(0, |s| s.1);
                     Some((p.clone(), me.entry(p, bytes)?))
                 })
                 .collect();
+            let flagged = entries
+                .iter()
+                .map(|e: &(String, Entry)| e.0.clone())
+                .collect();
             me.store
                 .add(List::Flagged, entries)
-                .map(|n| DupDone {
-                    done: count(n),
-                    failed: Vec::new(),
-                })
+                .map(|n| (n, flagged))
                 .map_err(refuse)
         })
         .await
         .map_err(|_| refuse("the request was interrupted"))??;
+        let (n, flagged): (usize, Vec<String>) = done;
         self.apply_hidden();
         self.bell.ring();
-        Ok(done)
+        if n > 0 {
+            let message = format!("Flagged {n} {} as duplicates", copies(n));
+            self.log("duplicates.flag", &message, flagged, n, &[]).await;
+        }
+        Ok(DupDone {
+            done: count(n),
+            failed: Vec::new(),
+        })
     }
 
     pub async fn unflag(self: &Arc<Self>, paths: Vec<String>) -> Result<DupDone, DupError> {
         self.check_request(&paths)?;
         let _w = self.writing.lock().await;
+        let listed = self.store.all(List::Flagged);
         let n = self.store.remove(List::Flagged, &paths);
         self.apply_hidden();
         self.bell.ring();
+        if n > 0 {
+            let gone = paths
+                .into_iter()
+                .filter(|p| listed.contains_key(p))
+                .collect();
+            let message = format!("Unflagged {n} {}", copies(n));
+            self.log("duplicates.unflag", &message, gone, n, &[]).await;
+        }
         Ok(DupDone {
             done: count(n),
             failed: Vec::new(),
@@ -631,6 +661,7 @@ impl Duplicates {
             ..WorkStatus::default()
         };
         self.stop.store(false, Ordering::SeqCst);
+        lock(&self.moved).clear();
         Ok(Running(self.clone()))
     }
 
@@ -647,7 +678,13 @@ impl Duplicates {
         let mut job = lock(&self.job);
         job.done += 1;
         match r {
-            Ok(()) => job.moved += 1,
+            Ok(()) => {
+                job.moved += 1;
+                let mut moved = lock(&self.moved);
+                if moved.len() < MAX_ITEMS {
+                    moved.push(path.to_owned());
+                }
+            }
             Err(why) => {
                 job.errors += 1;
                 job.failed.push(format!("{path}: {why}"));
@@ -655,8 +692,32 @@ impl Duplicates {
         }
     }
 
+    /// One entry in the Activity log, with the files it is about: `items` may be the first of
+    /// `total`.
+    async fn log(
+        &self,
+        code: &'static str,
+        message: &str,
+        items: Vec<String>,
+        total: usize,
+        failed: &[String],
+    ) {
+        let Some(activity) = &self.activity else {
+            return;
+        };
+        let severity = if failed.is_empty() {
+            Severity::Info
+        } else {
+            Severity::Warn
+        };
+        let entry = NewEntry::new(severity, Source::Library, code, message)
+            .items(items, total)
+            .failed(failed);
+        activity.log(entry).await;
+    }
+
     /// The end of the job: the library follows, then the status says what happened.
-    async fn finish(&self, did: &str) {
+    async fn finish(&self, code: &'static str, did: &str) {
         self.apply_hidden();
         self.bell.ring();
         let moved = {
@@ -671,24 +732,33 @@ impl Duplicates {
         } else {
             None
         };
-        let mut job = lock(&self.job);
-        if let Some(why) = rescan {
-            job.failed.push(why);
+        let (summary, total, failed) = {
+            let mut job = lock(&self.job);
+            if let Some(why) = rescan {
+                job.failed.push(why);
+            }
+            let files = if moved == 1 { "file" } else { "files" };
+            let mut summary = format!("{did} {} {files}", grouped(moved));
+            if job.done < job.total {
+                summary.push_str(&format!(
+                    ", stopped before the other {}",
+                    grouped(job.total - job.done)
+                ));
+            }
+            if job.errors > 0 {
+                summary.push_str(&format!(", {} failed", grouped(job.errors)));
+            }
+            job.summary.clone_from(&summary);
+            job.stopping = false;
+            (summary, job.total, job.failed.clone())
+        };
+        if total > 0 {
+            let first = lock(&self.moved).clone();
+            self.log(code, &summary, first, moved as usize, &failed)
+                .await;
         }
-        let files = if moved == 1 { "file" } else { "files" };
-        let mut summary = format!("{did} {} {files}", grouped(moved));
-        if job.done < job.total {
-            summary.push_str(&format!(
-                ", stopped before the other {}",
-                grouped(job.total - job.done)
-            ));
-        }
-        if job.errors > 0 {
-            summary.push_str(&format!(", {} failed", grouped(job.errors)));
-        }
-        job.summary = summary;
-        job.stopping = false;
-        job.running = false;
+        lock(&self.job).running = false;
+        self.bell.ring();
     }
 
     /// The set-aside or put-back that runs, or what the last one came to.
@@ -774,7 +844,7 @@ impl Duplicates {
                     .failed
                     .push("the move was interrupted".to_owned());
             }
-            me.finish("Set aside").await;
+            me.finish("duplicates.set_aside", "Set aside").await;
         });
         Ok(started)
     }
@@ -798,9 +868,10 @@ impl Duplicates {
         }
         let _w = self.writing.lock().await;
         let me = self.clone();
-        let mut done = tokio::task::spawn_blocking(move || {
+        let (mut done, moved) = tokio::task::spawn_blocking(move || {
             me.room_for(paths.len())?;
             let mut done = DupDone::default();
+            let mut moved = Vec::new();
             let mut saved = Saved::new(&me.store);
             for p in &paths {
                 let bytes = audio::stamp(&me.root.join(p)).map_or(0, |s| s.1);
@@ -812,11 +883,14 @@ impl Duplicates {
                     bytes,
                 });
                 match me.move_one(p, entry, &mut saved) {
-                    Ok(()) => done.done += 1,
+                    Ok(()) => {
+                        done.done += 1;
+                        moved.push(p.clone());
+                    }
                     Err(why) => done.failed.push(format!("{p}: {why}")),
                 }
             }
-            Ok::<_, DupError>(done)
+            Ok::<_, DupError>((done, moved))
         })
         .await
         .map_err(|_| refuse("the request was interrupted"))??;
@@ -826,6 +900,16 @@ impl Duplicates {
             && let Some(why) = self.rescan().await
         {
             done.failed.push(why);
+        }
+        if done.done > 0 || !done.failed.is_empty() {
+            let message = format!(
+                "Set aside {} {} replaced by a complete album",
+                done.done,
+                copies(done.done as usize)
+            );
+            let total = moved.len();
+            self.log("duplicates.set_aside", &message, moved, total, &done.failed)
+                .await;
         }
         Ok(done)
     }
@@ -919,7 +1003,7 @@ impl Duplicates {
                     .failed
                     .push("the move was interrupted".to_owned());
             }
-            me.finish("Put back").await;
+            me.finish("duplicates.put_back", "Put back").await;
         });
         Ok(started)
     }
@@ -930,7 +1014,7 @@ impl Duplicates {
         self.writable().map_err(refuse)?;
         let _w = self.writing.lock().await;
         let me = self.clone();
-        tokio::task::spawn_blocking(move || {
+        let (done, gone) = tokio::task::spawn_blocking(move || {
             let aside = me.root.join(ASIDE_DIR);
             let mut done = DupDone::default();
             let mut gone = Vec::new();
@@ -951,10 +1035,18 @@ impl Duplicates {
             }
             me.store.remove(List::Aside, &gone);
             let _ = std::fs::remove_dir(&aside);
-            done
+            (done, gone)
         })
         .await
-        .map_err(|_| refuse("the request was interrupted"))
+        .map_err(|_| refuse("the request was interrupted"))?;
+        if !gone.is_empty() || !done.failed.is_empty() {
+            let n = done.done as usize;
+            let message = format!("Deleted {n} set-aside {} for good", copies(n));
+            let total = gone.len();
+            self.log("duplicates.empty", &message, gone, total, &done.failed)
+                .await;
+        }
+        Ok(done)
     }
 
     pub fn list(&self, which: List) -> DupList {
@@ -1003,6 +1095,7 @@ mod tests {
             music_root: dir.join("music"),
             state_dir: Some(dir.join("state")),
             mpd: None,
+            activity: None,
         });
         (d, dir)
     }
