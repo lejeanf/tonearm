@@ -65,10 +65,10 @@ scp target/x86_64-unknown-linux-musl/release/tonearm root@pve.example.lan:/root/
 
 `proxmox-setup.sh --version vX.Y.Z` downloads
 `tonearm-vX.Y.Z-x86_64-unknown-linux-musl` and `SHA256SUMS` from the GitHub release of
-`lejeanf/tonearm` and checks the SHA-256 sum. It also checks the minisign signatures when
-`deploy/minisign.pub` holds the real release key **and** `minisign` is installed on the host
-(`apt install minisign`). Otherwise it warns, loudly, that only the sum was checked
-([RELEASING.md](RELEASING.md)).
+`lejeanf/tonearm` and checks the minisign signatures with the release key in
+`deploy/minisign.pub`, then the SHA-256 sum ([RELEASING.md](RELEASING.md)). It needs `minisign`
+on the host (`apt install minisign`) and refuses to install without it: the sum alone comes
+from the same place as the binary.
 
 ## 3. Copy the repository to the host
 
@@ -302,7 +302,7 @@ and `tonearm X.Y.Z running`.
 | `Address already in use` after changing the port | Another process holds it: `ss -ltnp` in the container. |
 | `/api/health` does not answer within 30 s | `journalctl -u tonearm -n 50`. A config error is printed at the start. Typos in `config.toml` keys are warnings, bad values are errors. |
 | The SHA-256 or signature check fails (`--version`) | Do not install it. Re-download; if it repeats, report it ([SECURITY.md](../SECURITY.md)). |
-| A warning that `minisign.pub` is the placeholder or that minisign is missing | Only the SHA-256 sum was checked, and it comes from the same place as the binary. Acceptable for a test with a binary you built yourself; install `minisign` before relying on a download. |
+| "minisign is not installed" or "not a release key" (`--version`) | `apt install minisign` on the host, and use a checkout whose `deploy/minisign.pub` is the release key. For a binary you built yourself, use `--binary`. |
 
 ## 11. Upgrade the binary
 
