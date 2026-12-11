@@ -15,7 +15,7 @@ use tonearm::mpd::fake::{FakeMpd, FakeSong, Server};
 use tonearm::mpd::{Client, Endpoint};
 use tonearm::ratings::Ratings;
 use tonearm::settings::{Settings, Values};
-use tonearm::trash::{Config, TRASH_DIR, Trash};
+use tonearm::trash::{Bin, Config, TRASH_DIR, Trash};
 use tonearm_proto::Rating;
 use tonearm_proto::library::LibItem;
 
@@ -107,8 +107,7 @@ impl Rig {
         }
         Trash::new(Config {
             library: Some(self.library.clone()),
-            music_root: self.root(),
-            state_dir: Some(self.dir.join("state")),
+            bin: Bin::open(self.root(), Some(&self.dir.join("state"))),
             mpd: None,
             lidarr,
             ratings: ratings.clone(),

@@ -324,6 +324,7 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
             allow_loopback: cfg.shelly_allow_loopback,
         },
     });
+    let bin = crate::trash::Bin::open(cfg.music_root.clone(), cfg.state_dir.as_deref());
     let duplicates = crate::duplicates::Duplicates::start(crate::duplicates::Config {
         library: cfg.library.clone(),
         music_root: cfg.music_root.clone(),
@@ -370,8 +371,7 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
     lidarr.use_ratings(ratings.clone());
     let trash = crate::trash::Trash::new(crate::trash::Config {
         library: cfg.library.clone(),
-        music_root: cfg.music_root.clone(),
-        state_dir: cfg.state_dir.clone(),
+        bin: bin.clone(),
         mpd: cfg.mpd.clone(),
         lidarr: lidarr.clone(),
         ratings: ratings.clone(),
