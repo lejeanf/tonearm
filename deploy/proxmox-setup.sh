@@ -48,9 +48,9 @@ Usage:
 The binary (exactly one of):
   --binary PATH     A tonearm binary built for x86_64-unknown-linux-musl, copied to this
                     host (docs/DEPLOYMENT.md shows how to build it).
-  --version vX.Y.Z  Download that GitHub release (lejeanf/tonearm), check its SHA-256 sum
-                    and, when deploy/minisign.pub is a real key and minisign is installed,
-                    its minisign signature.
+  --version vX.Y.Z  Download that GitHub release (lejeanf/tonearm) and check its minisign
+                    signature and SHA-256 sum. Needs minisign on this host
+                    (apt install minisign).
 
 Other options:
   --ctid N          Upgrade the binary inside the existing container N: pushes the binary
@@ -257,10 +257,13 @@ fetch_release() {
   if [[ "${DRY_RUN}" -eq 1 ]]; then
     run curl -fsSL -o "<tmp>/${asset}" "${base}/${asset}"
     run curl -fsSL -o "<tmp>/SHA256SUMS" "${base}/SHA256SUMS"
-    log_info "would verify the SHA-256 sum, and the minisign signature when the release key is set and minisign is installed"
+    log_info "would verify the minisign signature (minisign needed on this host) and the SHA-256 sum"
     BINARY_FILE="<tmp>/${asset}"
     return 0
   fi
+  release_pubkey "${PUBKEY_FILE}" >/dev/null \
+    || die "deploy/minisign.pub is not a release key: a download cannot be verified (use --binary with a binary you built)"
+  have minisign || die "minisign is not installed: a download cannot be verified. Install it (apt install minisign) and re-run."
   WORKDIR="$(mktemp -d)"
   curl -fsSL -o "${WORKDIR}/${asset}" "${base}/${asset}" \
     || die "cannot download ${base}/${asset} (does the release ${RELEASE_VERSION} exist?)"
@@ -271,18 +274,10 @@ fetch_release() {
     || die "SHA256SUMS has no entry for ${asset}"
   (cd "${WORKDIR}" && sha256sum -c asset.sha256) || die "SHA-256 mismatch for ${asset}: refusing it"
 
-  if release_pubkey "${PUBKEY_FILE}" >/dev/null; then
-    if have minisign; then
-      curl -fsSL -o "${WORKDIR}/${asset}.minisig" "${base}/${asset}.minisig" || die "cannot download the signature ${asset}.minisig"
-      curl -fsSL -o "${WORKDIR}/SHA256SUMS.minisig" "${base}/SHA256SUMS.minisig" || die "cannot download SHA256SUMS.minisig"
-      verify_signature "${WORKDIR}/${asset}" "${asset}"
-      verify_signature "${WORKDIR}/SHA256SUMS" "SHA256SUMS"
-    else
-      log_warn "minisign is not installed: ONLY the SHA-256 sum was checked, and it comes from the same place as the binary. Install it (apt install minisign) and re-run to verify the signature."
-    fi
-  else
-    log_warn "deploy/minisign.pub is still the placeholder: the signature was NOT checked, only the SHA-256 sum (which comes from the same place as the binary)."
-  fi
+  curl -fsSL -o "${WORKDIR}/${asset}.minisig" "${base}/${asset}.minisig" || die "cannot download the signature ${asset}.minisig"
+  curl -fsSL -o "${WORKDIR}/SHA256SUMS.minisig" "${base}/SHA256SUMS.minisig" || die "cannot download SHA256SUMS.minisig"
+  verify_signature "${WORKDIR}/${asset}" "${asset}"
+  verify_signature "${WORKDIR}/SHA256SUMS" "SHA256SUMS"
   BINARY_FILE="${WORKDIR}/${asset}"
 }
 
