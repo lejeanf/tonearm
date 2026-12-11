@@ -191,6 +191,39 @@ test("a running set-aside shows how far it is, with Stop, and locks the other bu
   expect(stopped).toBe(true);
 });
 
+test("an unfolded song stays as it is while a job refreshes the page, and Skip unfolds the next one", async ({ page }) => {
+  let overviews = 0;
+  await page.route("**/api/duplicates", async (route) => {
+    const overview = await (await route.fetch()).json();
+    const moon = overview.groups.find((g: { title: string }) => g.title === "Paper Moon");
+    overview.groups.push({ ...moon, id: "second", title: "Second Song" });
+    overview.job = { running: true, what: "Setting aside", done: overviews, total: 1200, current: DOWNLOAD, moved: overviews, errors: 0, stoppable: true, stopping: false };
+    overviews += 1;
+    await route.fulfill({ json: overview });
+  });
+  await page.goto(`${target.url}/#/music/duplicates`);
+  await expect(page.getByText("3 songs with copies")).toBeVisible();
+  const rows = page.getByRole("list", { name: "Songs with copies" }).locator(":scope > li");
+  await page.getByRole("button", { name: /^Paper Moon · The Example Band/ }).click();
+  const first = rows.filter({ has: page.getByRole("button", { name: /^Paper Moon · / }) });
+  const moon = first.locator(".cmp");
+  await expect(moon).toContainText("1 of 2 to compare");
+  await moon.getByRole("radio").nth(0).focus();
+  await moon.locator(".wave-seek").first().evaluate((el) => el.setAttribute("data-kept", "yes"));
+
+  const before = overviews;
+  await expect.poll(() => overviews, { timeout: 15_000 }).toBeGreaterThanOrEqual(before + 2);
+  await expect(page.getByRole("region", { name: "Progress" })).toContainText(/Setting aside \d+ of 1,200/);
+  await expect(moon.locator(".wave-seek").first()).toHaveAttribute("data-kept", "yes");
+  await expect(moon.getByRole("radio").nth(0)).toBeFocused();
+
+  await moon.getByRole("button", { name: "Skip" }).click();
+  await expect(first.locator(".cmp")).toHaveCount(0);
+  const second = rows.filter({ hasText: "Second Song" }).locator(".cmp");
+  await expect(second).toContainText("2 of 2 to compare");
+  await expect(second.getByRole("button", { name: "Skip" })).toHaveCount(0);
+});
+
 test("an exact copy is set aside after a confirmation, put back, and deleted for good", async ({ page }) => {
   await open(page);
   await page.getByRole("button", { name: /^Set aside 1 exact copy/ }).click();
