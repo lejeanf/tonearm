@@ -140,3 +140,32 @@ test("a name that cannot be a file name is refused in words", async ({ page }) =
   await create.getByRole("button", { name: "Create" }).click();
   await expect(page.getByText(/cannot contain a slash/)).toBeVisible();
 });
+
+test("an automation offers the server's playlists", async ({ page }) => {
+  await open(page, "#/settings/automations");
+  await page.getByRole("button", { name: "New automation" }).click();
+  await page.locator("button.act.two").first().click();
+  const offered = () => page.evaluate(() => [...document.querySelectorAll("#playlist-names option")].map((o) => (o as HTMLOptionElement).value));
+  await expect.poll(offered).toContain("SomaFM Groove Salad");
+  expect(await offered()).not.toContain("Morning");
+  await expect(page.locator("main")).toContainText(`play '${(await offered())[0]}'`);
+});
+
+test("a newer notice keeps its full time and its Undo", async ({ page }) => {
+  await open(page, "#/music/playlists");
+  await page.locator("main .list .row").filter({ hasText: "Drone Zone" }).click();
+  const rows = page.locator("ol.tracks li");
+  await expect(rows).toHaveCount(1);
+  await page.getByRole("button", { name: "Playlist options" }).click();
+  await page.getByRole("dialog", { name: "Playlist options" }).getByRole("button", { name: "Add to queue" }).click();
+  await expect(toast(page)).toContainText("Added to queue");
+  await page.waitForTimeout(1500);
+  await page.getByRole("button", { name: /^Remove .* from the playlist$/ }).first().click();
+  await expect(rows).toHaveCount(0);
+  await expect(toast(page)).toContainText("Removed");
+  await page.waitForTimeout(3500);
+  await expect(toast(page)).toHaveClass(/\bshow\b/);
+  await expect(toast(page)).toContainText("Removed");
+  await toast(page).getByRole("button", { name: "Undo" }).click();
+  await expect(rows).toHaveCount(1);
+});
