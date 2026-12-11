@@ -928,6 +928,23 @@ shows without a reload. The cover count follows the cover finder's status on its
 not change `rev` (the Covers page already follows that status). The first count after a start
 keeps `rev`. A count that cannot be made (MPD unreachable) keeps the last numbers.
 
+**Check this album** (`GET /api/library/album/{id}/check`, `fixes::Sources::album_check`)
+asks the same functions for one album, matched by its files in the full index (flagged copies
+included): the cover finder's state (`CoverState::to_fix`), the Tags & names albums holding
+its files that `Tidy::to_fix` would count (`to_fix_view`), the files `naming::plan` would
+rename in those, and the Duplicates groups `to_review` would count that hold one of its files
+(`to_review_among`). The answer (`AlbumCheck`) has one problem per line the page shows, with
+the target its button opens: the Tags & names album id for tags and names, the album id for
+duplicates, nothing for a cover. It reads each page's last scan and never starts one, so it
+stays cheap: it waits for no scan that runs (Tags & names keeps its last finished scan
+apart, `Tidy::last`), and its one real cost is one `naming::plan` of the whole library per
+check, the work a File names visit does. A source not scanned yet (Tags & names before the first count, the copies not
+looked for yet) is listed under `unchecked`, never as a problem. It runs only when asked and
+is not gated, like the fixing pages' own lists. A song whose copies sit in two albums counts
+in both, so the albums' sum can pass the Duplicates count; covers, tags and names add up
+exactly. The lines use the pages' own words (`CoverState::words`, `Issue::words`, `tidy::files_to_rename`,
+`duplicates::songs_with_copies`).
+
 The library's own `LibraryStatus.covers` counts flags before the user's marks; the interface
 does not show it.
 
@@ -1602,7 +1619,12 @@ earlier, it shows *Loading…* and appears when the chunk does.
 
 - **Build:** trunk cannot split, so its post-build hook `scripts/split-wasm.sh` replaces the
   WASM and JS it produced: cargo's linked module goes through `wasm-split-cli` (pinned; the
-  `#[wasm_split]` macro is `wasm_split_helpers`), `wasm-bindgen` and `wasm-opt`. Every file of
+  `#[wasm_split]` macro is `wasm_split_helpers`), `wasm-bindgen` and `wasm-opt`. wasm-split
+  merges small shared chunks greedily while one more request seems dearer than the bytes it
+  saves; its default (16 KiB) made a tab load code only other tabs use whenever a change tipped
+  a merge (Radios went from 285.5 to 299.5 KB with a Duplicates change). The script passes
+  `--request-cost 6144`: about 13 chunks instead of 7, 7 KB more in all, and every tab's
+  first load lower (at 0.1.9: Radios 259.4, Music 283.7, Settings 240.0, Player 261.7 KB). Every file of
   one build carries the same hash in its name. It needs `-Clink-args=--emit-relocs` and
   `strip = false`; `.cargo/config.toml` also sets Leptos's `erase_components`, which makes the
   whole interface about a quarter smaller.

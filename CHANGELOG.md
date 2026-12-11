@@ -9,6 +9,8 @@ means nothing has been released yet.
 ## [Unreleased]
 
 ### Changed
+- The Radios tab downloads about 40 KB less before it first shows, and every other tab a little
+  less: the interface's shared code is cut into a few more, smaller pieces.
 - **Covers** rows show before and after: the cover the album has now, an arrow, and the cover
   that was found. On a phone the size and source of what was found ("1200 px · Cover Art
   Archive") are no longer hidden: the text sits under the two pictures.
