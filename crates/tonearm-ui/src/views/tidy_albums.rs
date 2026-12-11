@@ -7,8 +7,8 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::json;
 use tonearm_proto::tidy::{
-    AlbumFix, ApplyConfident, BulkAction, BulkLookup, EditTags, Issue, Lookup, Overview, Pick,
-    SpellingGroup, Sure, TagRow, Tags, TagsOf, TidyAlbum,
+    AlbumFix, ApplyConfident, BulkAction, BulkLookup, EditTags, Issue, Lookup, MAX_EDITS, Overview,
+    Pick, SpellingGroup, Sure, TagRow, Tags, TagsOf, TidyAlbum, grouped,
 };
 
 use super::tidy::{Ask, POLL, Writes, plural};
@@ -17,8 +17,6 @@ use crate::http;
 use crate::ui::{Ic, Store, store};
 
 const PAGE: usize = 100;
-/// Changes `/api/tidy/edit` takes at once.
-const MAX_EDITS: usize = 5000;
 /// Certain albums shown before "Show all".
 const FIRST_SURE: usize = 3;
 
@@ -38,7 +36,6 @@ fn short(i: Issue) -> &'static str {
         Issue::TitlePattern => "number and artist in titles",
         Issue::Garbled => "garbled text",
         Issue::Contact => "contact info",
-        // Said elsewhere: the folded group and the Artists tab.
         Issue::MbId | Issue::Spelling => "",
     }
 }
@@ -291,7 +288,6 @@ impl Row {
                 })
             })
         });
-        // What the chosen source may write into a folder that is not one album.
         let allowed = move || {
             fix.with(|f| {
                 tags.with(|t| match (f, t) {
@@ -379,12 +375,22 @@ impl Row {
                 let Some(mut changes) = untrack(allowed) else {
                     return;
                 };
+                let all = changes.len();
                 changes.truncate(MAX_EDITS);
-                w.ask.set(Some(Ask {
-                    text: format!(
+                let text = if all > MAX_EDITS {
+                    format!(
+                        "Write the first {} of {} title and artist changes? Run it again for the rest. It can be undone.",
+                        grouped(changes.len() as u32),
+                        grouped(all as u32),
+                    )
+                } else {
+                    format!(
                         "Write {} title and artist changes into the files? It can be undone.",
-                        changes.len()
-                    ),
+                        grouped(all as u32),
+                    )
+                };
+                w.ask.set(Some(Ask {
+                    text,
                     button: "Write tags",
                     url: "/api/tidy/edit".into(),
                     body: serde_json::to_value(EditTags { changes }).ok(),
@@ -558,7 +564,6 @@ pub fn Albums(w: Writes, tab: RwSignal<usize>) -> impl IntoView {
         Memo::new(move |_| rest.with(|v| v.iter().filter(|a| a.lookup == Lookup::Not).count()));
     let state = s.state();
 
-    // "Fix tags" on the File names tab: that album, unfolded and in view.
     Effect::new(move |_| {
         if state.get() != 2 {
             return;

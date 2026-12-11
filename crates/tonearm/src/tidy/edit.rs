@@ -1,11 +1,10 @@
 //! What an album page may write: the editor's changes, checked against the library's tags.
 
-use tonearm_proto::tidy::{Change, TagRow};
+use tonearm_proto::tidy::{Change, MAX_EDITS, TagRow};
 
 use super::TidyError;
 use crate::library::model::DbSong;
 
-const MAX_EDITS: usize = 5000;
 const MAX_CHARS: usize = 300;
 
 pub fn row_of(s: &DbSong) -> TagRow {
