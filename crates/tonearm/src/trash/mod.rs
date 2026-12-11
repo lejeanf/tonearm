@@ -16,7 +16,7 @@ use crate::library;
 use crate::ratings::Ratings;
 use crate::tidy::files;
 
-pub use bin::{Bin, FILE_NAME, TRASH_DIR};
+pub use bin::{Bin, FILE_NAME, MAX_ENTRIES, Running, Saved, Song, TRASH_DIR};
 
 pub struct Config {
     pub library: Option<library::Handle>,
@@ -198,6 +198,13 @@ impl Trash {
         let entry = tokio::task::spawn_blocking(move || bin.restore_album(id))
             .await
             .map_err(|_| "The request was interrupted".to_owned())??;
+        if entry.kind == bin::Kind::Song {
+            self.rescan();
+            return Ok(TrashDone {
+                id,
+                warnings: Vec::new(),
+            });
+        }
         self.cfg
             .ratings
             .set_gone_album(&entry.artist, &entry.title, entry.rating);
@@ -232,7 +239,7 @@ impl Trash {
             self.log(
                 "library.trash_emptied",
                 &format!(
-                    "Emptied the trash: {} albums, {}",
+                    "Emptied the trash: {} items, {}",
                     gone.len(),
                     fmt_bytes(bytes)
                 ),

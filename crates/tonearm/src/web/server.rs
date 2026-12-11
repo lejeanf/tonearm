@@ -330,6 +330,7 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         music_root: cfg.music_root.clone(),
         state_dir: cfg.state_dir.clone(),
         mpd: cfg.mpd.clone(),
+        trash: bin.clone(),
     });
     let lidarr = crate::lidarr::Lidarr::start(crate::lidarr::LidarrConfig {
         settings: cfg.settings.clone(),
