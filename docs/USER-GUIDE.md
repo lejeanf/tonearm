@@ -506,6 +506,24 @@ unless it has its own. Ratings stay with the music when files are renamed or ret
 **Music > Artists > Liked & disliked** lists what you rated, where you can clear it.
 **Download all ratings** saves a copy: keep one if you reinstall the server.
 
+### Checking one album
+
+On an album page, tap **⋯**, then **Check this album**. Under the album's buttons, Tonearm
+lists what its fixing pages would change in this album, one line each with its button:
+
+- **Cover** (missing or low resolution): **Find cover** opens the cover finder for this album.
+- **Tags** (what is missing or wrong): **Fix tags** opens **Tags & names** with this album
+  unfolded.
+- **File names** (how many files would be renamed): **See the names** opens **File names**
+  at this album.
+- **Duplicates** (songs with a copy elsewhere): **Compare** opens **Duplicates**.
+
+With nothing to fix, it says so. Nothing is changed by checking, and it looks only when you
+ask. It reads what **Tags & names** and **Duplicates** found the last time they looked
+through the library; if one of them never has, a grey line says so with a link to that page.
+An album that sits in two folders can show two **Tags** or **File names** lines, one per
+folder. **Close** puts the list away.
+
 ### Removing an album from disk
 
 On an album page, tap **⋯**, then **Remove album from disk…**. Tonearm shows the number of

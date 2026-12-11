@@ -8,6 +8,7 @@ use tonearm_proto::tidy::{BatchInfo, Work, WorkStatus, grouped};
 use super::tidy_albums::{Albums, Artists};
 use super::tidy_names::Names;
 use crate::http;
+use crate::route::Route;
 use crate::ui::{Ic, Sheet, store};
 use crate::ws::Conn;
 
@@ -31,6 +32,8 @@ pub(super) struct Writes {
     pub rev: RwSignal<u32>,
     /// An album to show on the Albums tab.
     pub fix: RwSignal<Option<String>>,
+    /// An album to show on the File names tab.
+    pub names: RwSignal<Option<String>>,
 }
 
 impl Writes {
@@ -58,14 +61,20 @@ fn bump(s: RwSignal<u32>) {
 }
 
 #[component]
-pub fn Tidy() -> impl IntoView {
-    let tab = RwSignal::new(0usize);
+pub fn Tidy(at: Route) -> impl IntoView {
+    let (start, fix, names) = match at {
+        Route::TidyAlbum(id) => (0, Some(id.to_owned()), None),
+        Route::TidyNames(id) => (2, None, Some(id.to_owned())),
+        _ => (0, None, None),
+    };
+    let tab = RwSignal::new(start);
     let w = Writes {
         work: RwSignal::new(None),
         ask: RwSignal::new(None),
         poll: RwSignal::new(0),
         rev: RwSignal::new(0),
-        fix: RwSignal::new(None),
+        fix: RwSignal::new(fix),
+        names: RwSignal::new(names),
     };
     Effect::new(move |_| {
         if w.fix.with(Option::is_some) {
