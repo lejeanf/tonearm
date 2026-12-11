@@ -12,6 +12,7 @@ use tonearm_proto::duplicates::DupItem;
 use tonearm_proto::ratings::{TrashGhost, TrashItem, TrashKind, TrashList};
 use tonearm_proto::tidy::{WorkStatus, grouped};
 
+use crate::engine::activity::MAX_ITEMS;
 use crate::library::model::parent;
 use crate::tidy::files;
 
@@ -99,6 +100,8 @@ pub struct Bin {
     job: Mutex<WorkStatus>,
     /// What the last job was started as: its `what` becomes "Updating the library" at the end.
     began: Mutex<String>,
+    /// The first files the running job has moved, for its Activity entry.
+    moved: Mutex<Vec<String>>,
     stop: AtomicBool,
     /// Files the one-time move left in the old set-aside folder (trash::migrate).
     left_behind: AtomicUsize,
@@ -106,6 +109,16 @@ pub struct Bin {
 
 /// Held by a job's task: when it ends, however it ends, the job no longer runs.
 pub struct Running(Arc<Bin>);
+
+/// What a job came to: its summary, and for its Activity entry what it moved and what failed.
+pub struct Ended {
+    pub summary: String,
+    pub total: u32,
+    pub moved: usize,
+    /// The first files moved.
+    pub items: Vec<String>,
+    pub failed: Vec<String>,
+}
 
 impl Drop for Running {
     fn drop(&mut self) {
@@ -304,6 +317,7 @@ impl Bin {
             writing: tokio::sync::Mutex::new(()),
             job: Mutex::new(WorkStatus::default()),
             began: Mutex::new(String::new()),
+            moved: Mutex::new(Vec::new()),
             stop: AtomicBool::new(false),
             left_behind: AtomicUsize::new(0),
         })
@@ -323,6 +337,7 @@ impl Bin {
             ));
         }
         what.clone_into(&mut self.began.lock().unwrap_or_else(|p| p.into_inner()));
+        self.moved.lock().unwrap_or_else(|p| p.into_inner()).clear();
         *job = WorkStatus {
             running: true,
             what: what.to_owned(),
@@ -361,7 +376,13 @@ impl Bin {
         let mut job = self.job_lock();
         job.done += 1;
         match r {
-            Ok(()) => job.moved += 1,
+            Ok(()) => {
+                job.moved += 1;
+                let mut moved = self.moved.lock().unwrap_or_else(|p| p.into_inner());
+                if moved.len() < MAX_ITEMS {
+                    moved.push(path.to_owned());
+                }
+            }
             Err(why) => {
                 job.errors += 1;
                 job.failed.push(format!("{path}: {why}"));
@@ -391,6 +412,13 @@ impl Bin {
     }
 
     pub fn summarize_as(&self, did: &str, noun: (&str, &str), rescan: Option<String>) {
+        self.ending(did, noun, rescan);
+        self.end();
+    }
+
+    /// The summary of the job, written while it still runs, for a caller that logs it first;
+    /// [`Self::end`] then stops it.
+    pub fn ending(&self, did: &str, noun: (&str, &str), rescan: Option<String>) -> Ended {
         let mut job = self.job_lock();
         if let Some(why) = rescan {
             job.failed.push(why);
@@ -406,9 +434,20 @@ impl Bin {
         if job.errors > 0 {
             summary.push_str(&format!(", {} failed", grouped(job.errors)));
         }
-        job.summary = summary;
+        job.summary.clone_from(&summary);
         job.stopping = false;
-        job.running = false;
+        Ended {
+            summary,
+            total: job.total,
+            moved: job.moved as usize,
+            failed: job.failed.clone(),
+            items: self.moved.lock().unwrap_or_else(|p| p.into_inner()).clone(),
+        }
+    }
+
+    /// The job no longer runs.
+    pub fn end(&self) {
+        self.job_lock().running = false;
     }
 
     /// The job that runs, or what the last one came to.
@@ -851,14 +890,19 @@ impl Bin {
     }
 
     /// Deletes for good the songs these pages sent. Returns how many went, and the warnings.
-    pub async fn empty_songs(&self, from: &[&str]) -> Result<(usize, Vec<String>), String> {
+    /// Deletes the songs sent from the pages `from`: answers with their paths, then warnings.
+    pub async fn empty_songs(&self, from: &[&str]) -> Result<(Vec<String>, Vec<String>), String> {
         let (gone, warnings) = self
             .empty_where(
                 |e| e.kind == Kind::Song && from.contains(&e.from.as_str()),
                 false,
             )
             .await?;
-        Ok((gone.len(), warnings))
+        let paths = gone
+            .into_iter()
+            .filter_map(|e| e.units.into_iter().next())
+            .collect();
+        Ok((paths, warnings))
     }
 
     async fn empty_where(
@@ -989,6 +1033,39 @@ mod tests {
         bin.summarize_as("Restored", ("item", "items"), None);
         drop(run);
         assert_eq!(bin.job_of(&mine).summary, "Restored 0 items");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_job_ends_with_the_files_it_moved_and_what_failed_for_the_log() {
+        let root = music("ended");
+        let bin = Bin::open(root.clone(), None);
+        let run = bin.begin("Setting aside", 3).expect("starts");
+        bin.stepped("A/1.flac", Ok(()));
+        bin.stepped("A/2.flac", Err("busy".to_owned()));
+        bin.stepped("A/3.flac", Ok(()));
+        let end = bin.ending("Set aside", ("file", "files"), None);
+        assert!(bin.job().running, "still running until it is logged");
+        assert_eq!(end.summary, "Set aside 2 files, 1 failed");
+        assert_eq!((end.total, end.moved), (3, 2));
+        assert_eq!(end.items, ["A/1.flac", "A/3.flac"]);
+        assert_eq!(end.failed, ["A/2.flac: busy"]);
+        bin.end();
+        drop(run);
+        assert!(!bin.job().running);
+        assert_eq!(
+            bin.job().summary,
+            "Set aside 2 files, 1 failed",
+            "not Interrupted"
+        );
+        let run = bin.begin("Putting back", 1).expect("starts");
+        assert!(
+            bin.ending("Put back", ("file", "files"), None)
+                .items
+                .is_empty(),
+            "a new job starts empty"
+        );
+        drop(run);
         let _ = std::fs::remove_dir_all(root);
     }
 

@@ -217,6 +217,9 @@ a.chip{margin:4px 0 12px}
 .ctbl.logs .c-main{overflow-wrap:anywhere;cursor:auto}
 .ctbl.logs .c-main>*{display:block;white-space:normal}
 .ctbl.logs .c-main small{color:var(--dim);font-size:.75rem}
+.ctbl.logs summary{cursor:pointer;color:var(--dim);font-size:.75rem;min-height:28px;display:list-item;align-content:center}
+.ctbl.logs details small{display:block;overflow-wrap:anywhere}
+@media (pointer:coarse){.ctbl.logs summary{min-height:44px}}
 .ctbl.logs .warn-text{color:var(--warn)}
 .ctbl.logs .err-text{color:var(--err)}
 .ctbl-head.day{min-height:28px;margin:8px 0 0;font-weight:600}
@@ -633,6 +636,7 @@ a.row.now .rt::before,.tile.now .tt::before{content:"\25B6\FE0E\00A0";font-size:
 .ctr .c-main>*{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .ctr .c-main small,.ctr .c-meta{font-size:.8125rem;color:var(--dim)}
 .ctr .c-meta{flex:none;max-width:32%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;text-align:right}
+.ctbl.cov .c-meta:has(a){white-space:normal}
 .ctr .c-act{display:flex;flex:none;align-items:center;gap:6px}
 .ctr .c-act .btn,.ctbl-bar .btn{min-height:34px;padding:0 14px;font-size:.875rem}
 .ctr .c-tog{display:grid;flex:none;place-items:center;width:34px;height:34px;padding:0;border:0;border-radius:8px;background:none;color:var(--dim);cursor:pointer}

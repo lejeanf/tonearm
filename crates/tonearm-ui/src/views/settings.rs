@@ -1,4 +1,5 @@
 use leptos::prelude::*;
+use tonearm_proto::tidy::{grouped, plural};
 use tonearm_proto::{ActivityEntry, Command, Severity, Source, setting};
 
 use super::updates::{bound_choice, bound_switch};
@@ -424,6 +425,25 @@ fn Activity() -> impl IntoView {
     }
 }
 
+/// A list of an entry, folded: how many there are, then the lines kept.
+fn folded(lines: &[String], more: u32, count: String) -> Option<impl IntoView + use<>> {
+    (!lines.is_empty()).then(|| {
+        view! {
+            <details>
+                <summary>{count}</summary>
+                {lines.iter().map(|l| view! { <small>{l.clone()}</small> }).collect_view()}
+                {(more > 0).then(|| view! { <small>{format!("and {} more", grouped(more))}</small> })}
+            </details>
+        }
+    })
+}
+
+fn total(lines: &[String], more: u32) -> u32 {
+    u32::try_from(lines.len())
+        .unwrap_or(u32::MAX)
+        .saturating_add(more)
+}
+
 fn log_row(e: &ActivityEntry) -> impl IntoView {
     let d = date(e.ts_ms);
     let time = format!("{:02}:{:02}", d.get_hours(), d.get_minutes());
@@ -446,6 +466,12 @@ fn log_row(e: &ActivityEntry) -> impl IntoView {
                 <span class="c-main">
                     <span class=level>{message}</span>
                     {e.detail.clone().map(|d| view! { <small>{d}</small> })}
+                    {folded(&e.items, e.items_more, plural(total(&e.items, e.items_more), "file"))}
+                    {folded(
+                        &e.failed,
+                        e.failed_more,
+                        format!("{} failed", grouped(total(&e.failed, e.failed_more))),
+                    )}
                 </span>
             </div>
         </li>

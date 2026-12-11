@@ -122,13 +122,15 @@ impl Trash {
     }
 
     async fn log(&self, code: &'static str, message: &str) {
+        self.log_with(code, message, Vec::new(), 0).await;
+    }
+
+    /// An entry with the files it is about: `items` may be the first of `total`.
+    async fn log_with(&self, code: &'static str, message: &str, items: Vec<String>, total: usize) {
         if let Some(a) = &self.cfg.activity {
-            a.log(NewEntry::new(
-                Severity::Info,
-                Source::Library,
-                code,
-                message,
-            ))
+            a.log(
+                NewEntry::new(Severity::Info, Source::Library, code, message).items(items, total),
+            )
             .await;
         }
     }
@@ -276,6 +278,13 @@ impl Trash {
             .await
             .map_err(|_| "The request was interrupted".to_owned())??;
         if entry.kind == bin::Kind::Song {
+            let line = format!(
+                "Restored {} \u{2013} {} from the trash",
+                entry.artist, entry.title
+            );
+            let n = entry.units.len();
+            self.log_with("library.song_restored", &line, entry.units, n)
+                .await;
             return Ok(TrashDone {
                 id,
                 warnings: Vec::new(),
@@ -323,7 +332,10 @@ impl Trash {
             if folders > 0 {
                 line.push_str(&format!(", and {} not listed", plural(folders, "folder")));
             }
-            self.log("library.trash_emptied", &line).await;
+            let names: Vec<String> = gone.iter().map(|e| e.title.clone()).collect();
+            let n = names.len();
+            self.log_with("library.trash_emptied", &line, names, n)
+                .await;
         }
         Ok(TrashDone { id: 0, warnings })
     }

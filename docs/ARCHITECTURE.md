@@ -680,6 +680,18 @@ face (`/api/tidy…`). Nothing is written without a confirmed request, and no fi
   the album reads back, and comes after the title pattern and before any MusicBrainz match;
   otherwise what reads back is a candidate on the album's page. Albums whose garbled text reads
   back are not renamed until it is fixed.
+- **Contact info or promo text** (`library::names::without_contact`) in a title, artist, album artist or
+  album: an email or web address, a telephone number (international, North American or French in
+  shape, or any long number next to a word such as "booking"), "booking:", "download from",
+  "promo only". `suggest::from_contact` writes what is left of the tag, else the folder or file
+  name; it is never certain, so such an album is Ready to fix only when MusicBrainz agrees
+  (which is asked for the folder's name). The album is not renamed meanwhile, and Covers neither
+  searches for it (bulk, weekly or on opening its row) nor counts it in "Search all".
+- **A busy source** (503 or 429) is asked again after 2, 5 and 15 seconds
+  (`Fetcher::get_patiently`), so waiting adds at most 22 seconds to a call; a call that gets no
+  answer in time (15 to 20 seconds) is not repeated. Both are shown as "busy". A bulk cover
+  search puts an album that got nothing for this reason
+  at the end of its queue once, and never marks it "wanted" for it.
 - **The album page's editor** (`views/tag_editor.rs`, in the `tidy` chunk) reads the files' tags
   with `POST /api/tidy/tags` and writes with `POST /api/tidy/edit`. Each change names the value
   it replaces and is refused when MPD's database (the scan the page was built from, not the
@@ -861,6 +873,7 @@ and the comparison working.
   a request (requests end after 15 s), then writes the summary and the files that failed,
   which stay until the next job. The page's card has the markup of Tags & names' card
   (`views/tidy.rs`, `Job`): keep the two alike.
+- **Activity.** Each action that changed something writes one entry when it ends.
 - **State:** `<state>/duplicates.json` (flagged and dismissed; private, replaced atomically).
   What was set aside before the shared trash moves into it once (`trash/migrate.rs`).
 - **Compare** shows each copy's waveform (`/api/waveform`) and plays it on the room player
@@ -1406,11 +1419,15 @@ found, otherwise one of the artist's own album covers.
 
 `engine/activity.rs`, shown in Settings > Activity log. The player actor owns it: a feature
 sends a `NewEntry` through `engine::Handle::log` (severity, source, a stable code, one line of
-text and an optional detail) and the entry reaches every client in the next patch.
+text, an optional detail and two optional lists, what it is about and what failed) and the
+entry reaches every client in the next patch. Each list (the files of a job) keeps 100 lines
+and counts the rest in a number beside it; the page shows them folded under the entry.
 
 - **Written by** the player (MPD connection, playback and queue errors), automations (each run
   and skip), the cover finder (bulk searches and writes), Requests (searches, grabs,
-  blocklists, links) and a rename in Tags & names (start, end, up to 20 failures).
+  blocklists, links), a rename in Tags & names (start, end, up to 20 failures) and Duplicates
+  (one entry per flag, unflag, set aside, put back or delete for good, with its files and,
+  apart, its failures).
 - The last 1,000 entries are kept in `<state>/activity.json` (0600). The same entry again
   raises a count instead of adding a row, and long texts are cut: they can carry file names
   and words from other programs.

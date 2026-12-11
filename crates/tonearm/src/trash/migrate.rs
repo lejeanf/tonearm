@@ -229,6 +229,7 @@ mod tests {
                 state_dir: Some(dir.join("state")),
                 mpd: None,
                 trash: bin.clone(),
+                activity: None,
             });
             Self { dir, bin, dups }
         }
