@@ -22,7 +22,7 @@ use tonearm_proto::{Severity, Source};
 
 use self::detect::RawGroup;
 use self::store::{Entry, List, Store};
-use crate::engine::activity::NewEntry;
+use crate::engine::activity::{MAX_ITEMS, NewEntry};
 use crate::library::{self, model::Index};
 use crate::tidy::files;
 
@@ -87,7 +87,7 @@ pub struct Duplicates {
     /// Rung when the songs to review may have changed.
     bell: crate::fixes::Bell,
     activity: Option<crate::engine::Handle>,
-    /// The files the running job has moved, for its Activity entry.
+    /// The first files the running job has moved, for its Activity entry.
     moved: Mutex<Vec<String>>,
 }
 
@@ -595,7 +595,7 @@ impl Duplicates {
         self.bell.ring();
         if n > 0 {
             let message = format!("Flagged {n} {} as duplicates", copies(n));
-            self.log("duplicates.flag", &message, flagged, &[]).await;
+            self.log("duplicates.flag", &message, flagged, n, &[]).await;
         }
         Ok(DupDone {
             done: count(n),
@@ -616,7 +616,7 @@ impl Duplicates {
                 .filter(|p| listed.contains_key(p))
                 .collect();
             let message = format!("Unflagged {n} {}", copies(n));
-            self.log("duplicates.unflag", &message, gone, &[]).await;
+            self.log("duplicates.unflag", &message, gone, n, &[]).await;
         }
         Ok(DupDone {
             done: count(n),
@@ -680,7 +680,10 @@ impl Duplicates {
         match r {
             Ok(()) => {
                 job.moved += 1;
-                lock(&self.moved).push(path.to_owned());
+                let mut moved = lock(&self.moved);
+                if moved.len() < MAX_ITEMS {
+                    moved.push(path.to_owned());
+                }
             }
             Err(why) => {
                 job.errors += 1;
@@ -689,8 +692,16 @@ impl Duplicates {
         }
     }
 
-    /// One entry in the Activity log, with the files it is about.
-    async fn log(&self, code: &'static str, message: &str, items: Vec<String>, failed: &[String]) {
+    /// One entry in the Activity log, with the files it is about: `items` may be the first of
+    /// `total`.
+    async fn log(
+        &self,
+        code: &'static str,
+        message: &str,
+        items: Vec<String>,
+        total: usize,
+        failed: &[String],
+    ) {
         let Some(activity) = &self.activity else {
             return;
         };
@@ -699,9 +710,9 @@ impl Duplicates {
         } else {
             Severity::Warn
         };
-        let failed = failed.iter().map(|f| format!("Failed: {f}"));
-        let items = failed.chain(items).collect();
-        let entry = NewEntry::new(severity, Source::Library, code, message).items(items);
+        let entry = NewEntry::new(severity, Source::Library, code, message)
+            .items(items, total)
+            .failed(failed);
         activity.log(entry).await;
     }
 
@@ -742,8 +753,9 @@ impl Duplicates {
             (summary, job.total, job.failed.clone())
         };
         if total > 0 {
-            let moved = lock(&self.moved).clone();
-            self.log(code, &summary, moved, &failed).await;
+            let first = lock(&self.moved).clone();
+            self.log(code, &summary, first, moved as usize, &failed)
+                .await;
         }
         lock(&self.job).running = false;
         self.bell.ring();
@@ -895,7 +907,8 @@ impl Duplicates {
                 done.done,
                 copies(done.done as usize)
             );
-            self.log("duplicates.set_aside", &message, moved, &done.failed)
+            let total = moved.len();
+            self.log("duplicates.set_aside", &message, moved, total, &done.failed)
                 .await;
         }
         Ok(done)
@@ -1029,7 +1042,8 @@ impl Duplicates {
         if !gone.is_empty() || !done.failed.is_empty() {
             let n = done.done as usize;
             let message = format!("Deleted {n} set-aside {} for good", copies(n));
-            self.log("duplicates.empty", &message, gone, &done.failed)
+            let total = gone.len();
+            self.log("duplicates.empty", &message, gone, total, &done.failed)
                 .await;
         }
         Ok(done)

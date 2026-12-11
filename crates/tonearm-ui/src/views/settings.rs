@@ -1,4 +1,5 @@
 use leptos::prelude::*;
+use tonearm_proto::tidy::{grouped, plural};
 use tonearm_proto::{ActivityEntry, Command, Severity, Source, setting};
 
 use super::updates::{bound_choice, bound_switch};
@@ -418,16 +419,23 @@ fn Activity() -> impl IntoView {
     }
 }
 
-/// "12 files", counting what a cut list only mentions.
-fn listed(items: &[String]) -> String {
-    let more = items.last().and_then(|l| {
-        l.strip_prefix("and ")?
-            .strip_suffix(" more")?
-            .parse::<usize>()
-            .ok()
-    });
-    let n = more.map_or(items.len(), |more| items.len() - 1 + more);
-    format!("{n} file{}", if n == 1 { "" } else { "s" })
+/// A list of an entry, folded: how many there are, then the lines kept.
+fn folded(lines: &[String], more: u32, count: String) -> Option<impl IntoView + use<>> {
+    (!lines.is_empty()).then(|| {
+        view! {
+            <details>
+                <summary>{count}</summary>
+                {lines.iter().map(|l| view! { <small>{l.clone()}</small> }).collect_view()}
+                {(more > 0).then(|| view! { <small>{format!("and {} more", grouped(more))}</small> })}
+            </details>
+        }
+    })
+}
+
+fn total(lines: &[String], more: u32) -> u32 {
+    u32::try_from(lines.len())
+        .unwrap_or(u32::MAX)
+        .saturating_add(more)
 }
 
 fn log_row(e: &ActivityEntry) -> impl IntoView {
@@ -452,15 +460,12 @@ fn log_row(e: &ActivityEntry) -> impl IntoView {
                 <span class="c-main">
                     <span class=level>{message}</span>
                     {e.detail.clone().map(|d| view! { <small>{d}</small> })}
-                    {(!e.items.is_empty())
-                        .then(|| {
-                            view! {
-                                <details>
-                                    <summary>{listed(&e.items)}</summary>
-                                    {e.items.iter().map(|i| view! { <small>{i.clone()}</small> }).collect_view()}
-                                </details>
-                            }
-                        })}
+                    {folded(&e.items, e.items_more, plural(total(&e.items, e.items_more), "file"))}
+                    {folded(
+                        &e.failed,
+                        e.failed_more,
+                        format!("{} failed", grouped(total(&e.failed, e.failed_more))),
+                    )}
                 </span>
             </div>
         </li>
