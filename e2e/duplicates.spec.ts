@@ -115,8 +115,10 @@ test("the list sorts by artist or album, and Fix decides the ticked songs after 
   await confirm.getByRole("button", { name: "Fix", exact: true }).click();
   await expect.poll(() => target.musicFile(ASIDE)).toBe(true);
   expect(target.musicFile(MAIN)).toBe(true);
-  await expect(page.getByText("No duplicates found.")).toBeVisible();
-  await expect(bar).toHaveCount(0);
+  await expect(page.getByRole("status").filter({ hasText: "Set aside 1 file" })).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText("1 song with copies")).toBeVisible();
+  await expect(songs).not.toContainText("Paper Moon");
+  await expect(bar).toContainText("1 selected");
 
   await page.getByRole("button", { name: "Flagged", exact: true }).click();
   await page.locator("li", { hasText: "Paper Moon" }).getByRole("button", { name: "Unflag" }).click();
