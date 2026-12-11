@@ -1268,6 +1268,8 @@ pub fn AlbumPage(id: u32) -> impl IntoView {
             }
         });
     };
+    let checking = RwSignal::new(false);
+    let check_cover = Callback::new(move |()| find_cover());
     let editing = RwSignal::new(None::<Vec<String>>);
     let editor = Memo::new(move |_| editing.with(Option::is_some));
     // The tracks of this album for the index in hand: (hash, result).
@@ -1390,6 +1392,16 @@ pub fn AlbumPage(id: u32) -> impl IntoView {
                                             "Find the rest of this album\u{2026}"
                                         </a>
                                     })}
+                                    <button
+                                        class="link-row alt"
+                                        type="button"
+                                        on:click=move |_| {
+                                            checking.set(true);
+                                            more.set(false);
+                                        }
+                                    >
+                                        "Check this album"
+                                    </button>
                                     <button class="link-row alt danger-ghost" type="button" on:click=move |_| removing.set(Some(id))>
                                         "Remove album from disk\u{2026}"
                                     </button>
@@ -1398,6 +1410,7 @@ pub fn AlbumPage(id: u32) -> impl IntoView {
                     }}
                 </div>
             </section>
+            {move || checking.get().then(|| on_demand(Screen::AlbumCheck(id, checking, check_cover)))}
             {move || match tracks.get().map(|(_, r)| r) {
                 _ if editor.get() => ().into_any(),
                 None => view! { <p class="muted pad" role="status">"Loading tracks\u{2026}"</p> }.into_any(),

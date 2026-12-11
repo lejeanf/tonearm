@@ -224,6 +224,30 @@ test("an unfolded song stays as it is while a job refreshes the page, and Skip u
   await expect(second.getByRole("button", { name: "Skip" })).toHaveCount(0);
 });
 
+test("Check this album leads to the songs of that album only, with a way back to all", async ({ page }) => {
+  await open(page);
+  await page.goto(`${target.url}/#/music`);
+  await page.locator('#main a[href*="#/music/artist/"]', { hasText: "The Example Band" }).first().click();
+  await page.locator('#main a[href*="#/music/album/"]', { hasText: "Best Of" }).first().click();
+  await page.getByRole("button", { name: "More album actions" }).click();
+  await page.getByRole("button", { name: "Check this album" }).click();
+  const line = page.getByRole("region", { name: "Album check" }).getByRole("listitem").filter({ hasText: "Duplicates" });
+  await expect(line).toContainText("1 song with copies");
+  await line.getByRole("link", { name: "Compare" }).click();
+
+  await expect(page).toHaveURL(/#\/music\/duplicates\/album\/\d+$/);
+  await expect(page.getByText("1 song with copies")).toBeVisible();
+  const rows = page.getByRole("list", { name: "Songs with copies" }).locator(":scope > li");
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText("Paper Moon");
+  await expect(page.getByRole("button", { name: /^Set aside 1 exact copy/ })).toHaveCount(0);
+  await axe(page);
+
+  await page.getByRole("link", { name: "Show all" }).click();
+  await expect(page.getByText("2 songs with copies")).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Set aside 1 exact copy/ })).toBeVisible();
+});
+
 test("an exact copy is set aside after a confirmation, put back, and deleted for good", async ({ page }) => {
   await open(page);
   await page.getByRole("button", { name: /^Set aside 1 exact copy/ }).click();

@@ -9,12 +9,13 @@ use leptos::task::spawn_local;
 use serde_json::{Value, json};
 use tonearm_proto::Command;
 use tonearm_proto::duplicates::{DupCopy, DupDone, DupGroup, DupList, DupOverview, fmt_bytes};
-use tonearm_proto::library::LibItem;
+use tonearm_proto::library::{AlbumTracks, LibItem};
 use tonearm_proto::tidy::{WorkStatus, grouped};
 
 use super::seek::{Wave, WaveSeek};
 use crate::http;
 use crate::live::{Live, fmt_ms};
+use crate::route::Route;
 use crate::ui::{Ic, Sheet, Store, store};
 use crate::ws::Conn;
 
@@ -256,8 +257,19 @@ fn send(url: &'static str, body: Option<Value>, then: impl FnOnce() + 'static) {
     });
 }
 
+/// Keeps the songs with a copy among these files, an album's, flagged or not, as the album
+/// check counts them. The button that sets aside
+/// every exact copy of the library goes: here, Fix N does it for the songs ticked.
+fn only_album(o: &mut DupOverview, files: &[String]) {
+    o.groups
+        .retain(|g| g.copies.iter().any(|c| files.contains(&c.path)));
+    o.spares = 0;
+    o.spare_bytes = 0;
+}
+
 #[component]
-pub fn Duplicates() -> impl IntoView {
+pub fn Duplicates(of: Option<u32>) -> impl IntoView {
+    let files = StoredValue::new(None::<Vec<String>>);
     let tab = RwSignal::new(0usize);
     let rev = RwSignal::new(0u32);
     let data = RwSignal::new(None::<Result<DupOverview, String>>);
@@ -269,9 +281,25 @@ pub fn Duplicates() -> impl IntoView {
     Effect::new(move |_| {
         rev.get();
         spawn_local(async move {
-            let r = http::get::<DupOverview>("/api/duplicates")
+            let mut r = http::get::<DupOverview>("/api/duplicates")
                 .await
                 .map_err(|e| e.text);
+            if let Some(album) = of
+                && r.is_ok()
+            {
+                if files.try_with_value(Option::is_none) == Some(true) {
+                    match http::get::<AlbumTracks>(&format!("/api/library/album/{album}")).await {
+                        Ok(t) => {
+                            files
+                                .try_set_value(Some(t.tracks.into_iter().map(|t| t.uri).collect()));
+                        }
+                        Err(e) => r = Err(e.text),
+                    }
+                }
+                if let (Ok(o), Some(Some(files))) = (&mut r, files.try_get_value()) {
+                    only_album(o, &files);
+                }
+            }
             let again = matches!(&r, Ok(o) if o.checking || !o.ready || o.job.running);
             if let Ok(o) = &r {
                 picked.try_update(|p| p.0.retain(|id| o.groups.iter().any(|g| &g.id == id)));
@@ -321,6 +349,17 @@ pub fn Duplicates() -> impl IntoView {
             })
         }}
         <Job job=job rev=rev/>
+        {move || {
+            (of.is_some() && tab.get() == 0)
+                .then(|| {
+                    view! {
+                        <p class="muted">
+                            "Only the songs of this album. "
+                            <a class="link" href=Route::Duplicates.href()>"Show all"</a>
+                        </p>
+                    }
+                })
+        }}
         {move || match tab.get() {
             0 => view! { <Review data=data ask=ask rev=rev writable=writable sort=sort picked=picked keeps=keeps/> }.into_any(),
             1 => view! { <Listed url="/api/duplicates/flagged" rev=rev ask=ask writable=writable/> }.into_any(),
@@ -1455,6 +1494,27 @@ mod tests {
             assert!(Sort::from_value(value) == sort && sort.value() == value);
         }
         assert!(Sort::from_value("") == Sort::Artist);
+    }
+
+    #[test]
+    fn for_one_album_only_its_songs_stay_and_nothing_is_set_aside_for_the_whole_library() {
+        let mut o = DupOverview {
+            groups: songs(),
+            spares: 3,
+            spare_bytes: 30,
+            ..DupOverview::default()
+        };
+        only_album(
+            &mut o,
+            &["z/2".to_owned(), "b/2".to_owned(), "elsewhere".to_owned()],
+        );
+        let ids: Vec<&str> = o.groups.iter().map(|g| g.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["c", "b"],
+            "b/2 is a flagged copy: its song still counts"
+        );
+        assert_eq!((o.spares, o.spare_bytes), (0, 0));
     }
 
     #[test]
