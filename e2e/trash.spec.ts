@@ -77,7 +77,7 @@ test("the old set-aside copies are in the trash, unlisted folders apart, and eac
   await page.getByRole("checkbox", { name: `Select ${OLD}` }).check();
   await page.getByRole("region", { name: "Selection" }).getByRole("button", { name: "Restore 1" }).click();
   await expect.poll(() => target.musicFile(OLD)).toBe(true);
-  await expect(page.getByRole("status").filter({ hasText: "Restored 1 item" })).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText("Restored", { exact: true })).toBeVisible();
   await expect(listed.getByRole("listitem")).toHaveCount(1);
 
   await page.getByRole("button", { name: "Empty trash" }).click();
