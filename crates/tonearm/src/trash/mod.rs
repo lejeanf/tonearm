@@ -14,6 +14,9 @@ use tonearm_proto::ratings::{RemovePreview, TrashDone, TrashList};
 use tonearm_proto::tidy::WorkStatus;
 use tonearm_proto::{Rating, Severity, Source};
 
+/// The jobs the trash starts; their ends are told on its page, not in Duplicates.
+pub const JOBS: [&str; 2] = ["Restoring", "Emptying the trash"];
+
 use crate::engine::activity::NewEntry;
 use crate::library;
 use crate::ratings::Ratings;
@@ -236,7 +239,7 @@ impl Trash {
             ));
         }
         let bin = self.cfg.bin.clone();
-        let running = bin.begin("Restoring", ids.len())?;
+        let running = bin.begin(JOBS[0], ids.len())?;
         let started = bin.job();
         let me = self.clone();
         tokio::spawn(async move {
@@ -334,7 +337,7 @@ impl Trash {
         })
         .await
         .map_err(|_| "The request was interrupted".to_owned())?;
-        let running = bin.begin("Emptying the trash", total)?;
+        let running = bin.begin(JOBS[1], total)?;
         let started = bin.job();
         let me = self.clone();
         tokio::spawn(async move {

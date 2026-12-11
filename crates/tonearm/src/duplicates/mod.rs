@@ -21,6 +21,9 @@ use tonearm_proto::tidy::WorkStatus;
 use self::detect::RawGroup;
 use self::store::{Entry, List, Store};
 use crate::library::{self, model::Index};
+
+const SETTING_ASIDE: &str = "Setting aside";
+const PUTTING_BACK: &str = "Putting back";
 use crate::tidy::files;
 use crate::trash::{Bin, Saved, Song};
 
@@ -563,9 +566,9 @@ impl Duplicates {
         self.trash.summarize(did, rescan);
     }
 
-    /// The set-aside or put-back that runs, or what the last job came to.
+    /// The job that runs, or what the last set-aside or put-back came to.
     pub fn job(&self) -> WorkStatus {
-        self.trash.job()
+        self.trash.job_of(&[SETTING_ASIDE, PUTTING_BACK])
     }
 
     /// Asks the running job to stop after the file it is on.
@@ -612,7 +615,7 @@ impl Duplicates {
         self.trash.room_for(paths.len()).map_err(refuse)?;
         let running = self
             .trash
-            .begin("Setting aside", paths.len())
+            .begin(SETTING_ASIDE, paths.len())
             .map_err(refuse)?;
         let started = self.trash.job();
         let me = self.clone();
@@ -739,7 +742,7 @@ impl Duplicates {
         self.check_request(&paths)?;
         let running = self
             .trash
-            .begin("Putting back", paths.len())
+            .begin(PUTTING_BACK, paths.len())
             .map_err(refuse)?;
         let started = self.trash.job();
         let me = self.clone();

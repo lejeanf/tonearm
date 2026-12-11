@@ -971,7 +971,9 @@ Every top-level folder that starts with `.tonearm-` is left out of the library
 - **Page** (`views/trash.rs`, `#/music/trash`, in the `duplicates` chunk with the pages that
   link to it): the job card, Empty trash, the list as `bin_table::Table` (the table of
   Duplicates' Flagged, with Restore; one row calls `restore`, several `restore-many`) and the
-  unlisted folders. It asks `/api/trash` again every 1.5 s while a job runs. Links to it: Liked
+  unlisted folders. It asks `/api/trash` again every 1.5 s while a job runs. Duplicates and the trash share
+  one job (`Bin::begin`): a running job shows on both pages, since it locks both, but the end
+  of one is told only on the page that started it (`Bin::job_of`, `trash::JOBS`). Links to it: Liked
   & disliked, the end of a set-aside in Duplicates (`Job` with `to_trash`), and Settings ›
   Library (in the `sections` chunk). Nothing of it is in a tab's first load: the first module
   only gains the route.
