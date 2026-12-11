@@ -43,6 +43,7 @@ impl Rig {
             state_dir: Some(self.dir.join("state")),
             mpd: None,
             trash: Bin::open(root.clone(), Some(&self.dir.join("state"))),
+            activity: None,
         })
     }
 }

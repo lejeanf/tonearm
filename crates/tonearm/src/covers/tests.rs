@@ -137,6 +137,7 @@ fn candidates_of_dropped_sources_are_forgotten() {
         px: None,
         has_mbid: false,
         search: None,
+        contact: false,
     };
     let s = |c: Candidate, others: Vec<Candidate>| Suggestion {
         album: album("a"),
