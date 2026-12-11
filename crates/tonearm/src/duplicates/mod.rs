@@ -348,6 +348,7 @@ impl Duplicates {
             copies.push(DupCopy {
                 path: p.clone(),
                 album: album.title.clone(),
+                album_id: album.id,
                 format: library::model::describe_format(p, &track.fmt),
                 lossless,
                 kbps,

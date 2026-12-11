@@ -27,6 +27,14 @@ pub struct AlbumProblem {
     pub words: String,
 }
 
+/// A check that could not run: which one, and why ("not scanned yet").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unchecked {
+    /// `Tags` stands for tags and names, which one scan finds.
+    pub kind: AlbumProblemKind,
+    pub why: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct AlbumCheck {
     pub album: u32,
@@ -34,5 +42,5 @@ pub struct AlbumCheck {
     pub problems: Vec<AlbumProblem>,
     /// A check that could not run, with why. Never a problem.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub unchecked: Vec<String>,
+    pub unchecked: Vec<Unchecked>,
 }

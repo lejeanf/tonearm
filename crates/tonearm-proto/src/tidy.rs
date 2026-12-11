@@ -207,6 +207,9 @@ pub struct Tags {
     pub rows: Vec<TagRow>,
 }
 
+/// Changes `POST /api/tidy/edit` takes at once.
+pub const MAX_EDITS: usize = 5000;
+
 /// `POST /api/tidy/edit`: each change names the value it replaces.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EditTags {

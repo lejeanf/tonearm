@@ -9,6 +9,9 @@ means nothing has been released yet.
 ## [Unreleased]
 
 ### Added
+- **Check this album.** On an album page, **⋯ > Check this album** lists what is wrong with
+  that album alone (cover, tags, file names, duplicates), each with a button that opens the
+  right page at that album. Nothing is changed by checking.
 - **Duplicates: review faster.** A song unfolds in the list to compare its copies, with no
   window in the way: each copy shows its waveform, the played part is coloured, and the
   waveform is the scrub bar. **Play** on the other copy carries on from the same moment. After
@@ -31,6 +34,10 @@ means nothing has been released yet.
   deleted. A copy that cannot move stays where it is and is tried again at each start.
   Emptying the trash also deletes the leftover numbered folders of a removal that was cut
   short.
+- **Tags & names: an unfolded album reads Before | After.** What every track shares (album,
+  year…) is said once, tracks are in number order, and changed values are highlighted.
+- **Tags & names: a folder that mixes many albums is no longer written as one.** It says "not
+  one album", and only the titles and artists of the artists you tick can be written.
 - The Radios tab downloads about 40 KB less before it first shows, and every other tab a little
   less: the interface's shared code is cut into a few more, smaller pieces.
 - **Covers** rows show before and after: the cover the album has now, an arrow, and the cover
