@@ -9,6 +9,8 @@ pub const MAX_ENTRIES: usize = 1000;
 pub const FILE_NAME: &str = "activity.json";
 /// A longer text is cut: messages can carry text that came from MPD or a file name.
 const MAX_TEXT: usize = 400;
+/// Lines kept of an entry's list; the rest is counted.
+const MAX_ITEMS: usize = 100;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewEntry {
@@ -17,6 +19,7 @@ pub struct NewEntry {
     pub code: &'static str,
     pub message: String,
     pub detail: Option<String>,
+    pub items: Vec<String>,
     pub retriable: bool,
     pub action: Option<&'static str>,
 }
@@ -29,6 +32,7 @@ impl NewEntry {
             code,
             message: clip(message),
             detail: None,
+            items: Vec::new(),
             retriable: false,
             action: None,
         }
@@ -36,6 +40,16 @@ impl NewEntry {
 
     pub fn detail(mut self, detail: &str) -> Self {
         self.detail = Some(clip(detail));
+        self
+    }
+
+    pub fn items(mut self, mut items: Vec<String>) -> Self {
+        let more = items.len().saturating_sub(MAX_ITEMS);
+        items.truncate(MAX_ITEMS);
+        self.items = items.iter().map(|i| clip(i)).collect();
+        if more > 0 {
+            self.items.push(format!("and {more} more"));
+        }
         self
     }
 
@@ -78,6 +92,7 @@ impl ActivityLog {
             && last.code == new.code
             && last.message == new.message
             && last.detail == new.detail
+            && last.items == new.items
         {
             last.count = last.count.saturating_add(1);
             last.ts_ms = now_ms;
@@ -91,6 +106,7 @@ impl ActivityLog {
             code: new.code.to_owned(),
             message: new.message,
             detail: new.detail,
+            items: new.items,
             retriable: new.retriable,
             action: new.action.map(str::to_owned),
             count: 1,
@@ -172,6 +188,14 @@ mod tests {
         );
         let e = log.record(warn("lost again"), 500);
         assert_eq!((d.id, e.id, e.count), (3, 4, 1));
+    }
+
+    #[test]
+    fn a_long_list_is_cut_and_the_rest_counted() {
+        let names = (0..MAX_ITEMS + 40).map(|i| format!("{i}.mp3")).collect();
+        let items = warn("moved").items(names).items;
+        assert_eq!(items.len(), MAX_ITEMS + 1);
+        assert_eq!(items.last().map(String::as_str), Some("and 40 more"));
     }
 
     #[test]

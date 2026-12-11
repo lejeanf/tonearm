@@ -829,6 +829,8 @@ and the comparison working.
   until the next job. A task that ends any other way still clears `running` (`Running`,
   dropped with the task). The page's card has the markup of Tags & names' card
   (`views/tidy.rs`, `Job`): keep the two alike.
+- **Activity.** Each action that changed something writes one entry when it ends, failures
+  first in its list.
 - **State:** `<state>/duplicates.json` (flagged, set aside, dismissed; private, replaced
   atomically).
 - **Compare** shows each copy's waveform (`/api/waveform`) and plays it on the room player
@@ -1304,11 +1306,15 @@ found, otherwise one of the artist's own album covers.
 
 `engine/activity.rs`, shown in Settings > Activity log. The player actor owns it: a feature
 sends a `NewEntry` through `engine::Handle::log` (severity, source, a stable code, one line of
-text and an optional detail) and the entry reaches every client in the next patch.
+text, an optional detail and an optional list) and the entry reaches every client in the next
+patch. The list (the files of a job) keeps 100 lines and counts the rest; the page shows it
+folded under the entry.
 
 - **Written by** the player (MPD connection, playback and queue errors), automations (each run
   and skip), the cover finder (bulk searches and writes), Requests (searches, grabs,
-  blocklists, links) and a rename in Tags & names (start, end, up to 20 failures).
+  blocklists, links), a rename in Tags & names (start, end, up to 20 failures) and Duplicates
+  (one entry per flag, unflag, set aside, put back or delete for good, with its files and
+  failures).
 - The last 1,000 entries are kept in `<state>/activity.json` (0600). The same entry again
   raises a count instead of adding a row, and long texts are cut: they can carry file names
   and words from other programs.
