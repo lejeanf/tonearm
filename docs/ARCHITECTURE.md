@@ -112,7 +112,7 @@ data; `shows_sample` in `crates/tonearm-ui/src/app.rs` is the list. Planned work
 | `now_playing.rs`, `perf.rs` | The now-playing text saved for the skeleton; performance marks for the budgets. |
 | `ui.rs` | Shared components: icons, app store, bottom sheet, knob, settings controls. |
 | `preview.rs` | Sample data for the pages not wired yet, and small text helpers (initials, hue). |
-| `views/` | One file per page or page group: `player` (also the queue), `seek` (its slider), `music`, `playlists`, `radios`, `radio_import`, `requests` with `unstick`, `discover` and `explore`, `lidarr` (its settings), `covers`, `artist_pictures`, `tidy` (Tags & names) with its tabs `tidy_albums` and `tidy_names`, `duplicates`, `rate` (the heart and ban buttons), `rated` (Liked & disliked, trash, removal sheet), `settings`, `host` (music folder and audio output), `room_card` (the cuemix-web card), `volume` (the dial without cuemix-web), `automations`, `updates`. |
+| `views/` | One file per page or page group: `player` (also the queue), `seek` (its slider), `music`, `playlists`, `radios`, `radio_import`, `requests` with `unstick`, `discover` and `explore`, `lidarr` (its settings), `covers`, `artist_pictures`, `tidy` (Tags & names) with its tabs `tidy_albums` and `tidy_names`, `duplicates` and `trash`, which share `bin_table` (the tick-box table, the job card, the confirmation), `rate` (the heart and ban buttons), `rated` (Liked & disliked, removal sheet), `settings`, `host` (music folder and audio output), `room_card` (the cuemix-web card), `volume` (the dial without cuemix-web), `automations`, `updates`. |
 
 Outside `src/`: `index.html` (critical CSS and skeleton), `style/app.css`,
 `sw/sw.template.js` (service worker, filled in by `scripts/gen-sw.sh`), `scripts/split-wasm.sh`
@@ -608,7 +608,7 @@ other lists should too rather than adding another table style. Tags & names adds
 `.ctbl.cols` (albums in aligned columns), `.ctbl.paths` (file names) and `.ctbl.hist` (changes).
 Duplicates adds `.ctbl.dup` (To review: two `.c-meta.two` cells of two lines, **Kept** and
 **Goes**, under a `.ctbl-head.dup`; unfolded, `.c-more.copies` lists every copy with a `.c-tag`
-of keep, goes, compare or flagged) and `.ctbl.lst` (Flagged and Set aside: tick box, song and
+of keep, goes, compare or flagged) and `.ctbl.lst` (Flagged and the trash: tick box, song and
 path, size and when, one button; the date is `auto::when_text`, as in Automations: with
 a browser date call of its own the build crossed a threshold in wasm-split's grouping of
 shared code, and 25 KB of it moved into every tab's first load).
@@ -968,6 +968,13 @@ Every top-level folder that starts with `.tonearm-` is left out of the library
   A removal runs detached from the request, so a closed page cannot leave a half-done move.
   `GET /api/duplicates/aside`, `POST /api/duplicates/put-back` and `/empty` still work on the
   songs Duplicates sent, for one release.
+- **Page** (`views/trash.rs`, `#/music/trash`, in the `duplicates` chunk with the pages that
+  link to it): the job card, Empty trash, the list as `bin_table::Table` (the table of
+  Duplicates' Flagged, with Restore; one row calls `restore`, several `restore-many`) and the
+  unlisted folders. It asks `/api/trash` again every 1.5 s while a job runs. Links to it: Liked
+  & disliked, the end of a set-aside in Duplicates (`Job` with `to_trash`), and Settings ›
+  Library (in the `sections` chunk). Nothing of it is in a tab's first load: the first module
+  only gains the route.
 
 ## Fix counts
 

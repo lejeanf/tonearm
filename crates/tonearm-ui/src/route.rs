@@ -145,8 +145,10 @@ pub enum Route {
     Covers,
     Tidy,
     Duplicates,
-    /// Liked, disliked and the trash.
+    /// Liked and disliked.
     Rated,
+    /// Removed albums and songs set aside, in one list.
+    Trash,
     Settings,
     Section(Section),
     Device(u32),
@@ -186,6 +188,7 @@ impl Route {
             ["music", "tags"] => Route::Tidy,
             ["music", "duplicates"] => Route::Duplicates,
             ["music", "rated"] => Route::Rated,
+            ["music", "trash"] => Route::Trash,
             ["settings"] => Route::Settings,
             ["settings", "devices", n] => id(n).map_or(Route::Settings, Route::Device),
             ["settings", "automations", n] => id(n).map_or(Route::Settings, Route::Automation),
@@ -216,6 +219,7 @@ impl Route {
             Route::Tidy => "#/music/tags".into(),
             Route::Duplicates => "#/music/duplicates".into(),
             Route::Rated => "#/music/rated".into(),
+            Route::Trash => "#/music/trash".into(),
             Route::Settings => "#/settings".into(),
             Route::Section(s) => format!("#/settings/{}", s.slug()),
             Route::Device(n) => format!("#/settings/devices/{n}"),
@@ -241,6 +245,7 @@ impl Route {
             | Route::Tidy
             | Route::Duplicates
             | Route::Rated
+            | Route::Trash
             | Route::Queue => Some(Route::Artists),
             Route::Playlist(_) => Some(Route::Playlists),
             Route::RequestComplete(n) => Some(Route::Album(n)),
@@ -265,6 +270,7 @@ impl Route {
             Route::Tidy => "Tags & names",
             Route::Duplicates => "Duplicates",
             Route::Rated => "Liked & disliked",
+            Route::Trash => "Trash",
             Route::RequestArtist(_) => "Choose albums",
             Route::RequestLabel(_) => "Label",
             Route::RequestComplete(_) => "Find the rest",
@@ -282,7 +288,8 @@ impl Route {
             | Route::Covers
             | Route::Tidy
             | Route::Duplicates
-            | Route::Rated => "Artists",
+            | Route::Rated
+            | Route::Trash => "Artists",
             Route::Queue => "Music",
             Route::RequestComplete(_) => "Album",
             Route::RequestArtist(_) | Route::RequestLabel(_) => "Requests",
@@ -335,6 +342,7 @@ mod tests {
             Route::Tidy,
             Route::Duplicates,
             Route::Rated,
+            Route::Trash,
             Route::Settings,
             Route::Device(4),
             Route::Automation(9),

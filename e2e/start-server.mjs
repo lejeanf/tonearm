@@ -16,7 +16,8 @@
 //   startServer({ music: ["Artist/Album/01.flac", ...], env: {...}, library }): a temporary
 //                 music root (TONEARM_MUSIC_ROOT) with these empty files, extra TONEARM_*
 //                 settings, and the fake MPD's library (overrides TONEARM_LIBRARY).
-//                 The returned `musicFile(rel)` says whether a file exists under that root.
+//                 The returned `musicFile(rel)` says whether a file exists under that root,
+//                 and `trashed(rel)` whether it is in the trash (`.tonearm-trash/<id>/rel`).
 //   startServer({ audio: { "Artist/Album/01.flac": buffer } })  files with these bytes under the
 //                 music root (waveform.spec.ts).
 //   startServer({ playlists: { name: [uri, ...] } })  stored playlists the fake MPD starts with.
@@ -32,7 +33,7 @@
 //                 (crates/tonearm-ui/dist) with static-server.mjs instead. There is no
 //                 /ws in that mode, so the connection tests are skipped.
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -148,6 +149,15 @@ export async function startServer({ music = [], audio = {}, env = {}, library, f
     wsl
       ? spawnSync("wsl", ["-d", wsl, "--", "test", "-f", path.posix.join(musicRoot, rel)]).status === 0
       : existsSync(path.join(musicRoot, rel));
+  const trashed = (rel) => {
+    const trash = wsl ? path.posix.join(musicRoot, ".tonearm-trash") : path.join(musicRoot, ".tonearm-trash");
+    if (wsl) {
+      const script = 'for d in "$1"/*/; do [ -f "$d$2" ] && exit 0; done; exit 1';
+      return spawnSync("wsl", ["-d", wsl, "--", "sh", "-c", script, "sh", trash, rel]).status === 0;
+    }
+    if (!existsSync(trash)) return false;
+    return readdirSync(trash).some((id) => existsSync(path.join(trash, id, rel)));
+  };
   const fake = process.env.TONEARM_FAKE_MPD;
   // Inside the private state directory, so no other user can take the name first.
   const sock = wsl ? path.posix.join(stateDir, "mpd.sock") : path.join(stateDir, "mpd.sock");
@@ -189,6 +199,7 @@ export async function startServer({ music = [], audio = {}, env = {}, library, f
     hasServer: true,
     hasPlayer: Boolean(fake),
     musicFile,
+    trashed,
     stopMpd,
     startMpd: async () => {
       startMpd();

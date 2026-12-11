@@ -19,6 +19,11 @@ means nothing has been released yet.
   header row, which stays in view, instead of floating over the list.
 
 ### Changed
+- **Music › Trash** lists removed albums and set-aside songs together, newest first, with
+  **Restore** for one or several (with a progress card and **Stop**), **Empty trash**, and the
+  folders a cut-short removal left behind. Open it from Liked & disliked, after a set-aside in
+  Duplicates, or from Settings › Library. Liked & disliked no longer has a Trash tab, and
+  Duplicates no longer has a Set aside tab.
 - **Removed albums and set-aside songs share one trash.** Duplicates' **Set aside** and
   "Find the rest of an album" now move copies to `.tonearm-trash/` in your music folder, like
   **Remove album from disk**. At the first start after the update, the copies set aside
