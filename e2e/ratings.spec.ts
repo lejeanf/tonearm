@@ -114,11 +114,11 @@ test("an album is moved to the trash after a confirmation, undone, and the trash
   await expect.poll(() => target.musicFile(FILES[0])).toBe(false);
   await expect(page.getByRole("button", { name: "Undo" })).toBeVisible();
   await open(page, "#/music/rated");
-  await page.getByRole("button", { name: "Trash", exact: true }).click();
+  await page.getByRole("link", { name: "Trash", exact: true }).click();
   await expect(page.getByRole("button", { name: "Restore Night Trains" })).toBeVisible();
   await axe(page);
   await page.getByRole("button", { name: "Empty trash" }).click();
-  await page.getByRole("dialog", { name: "Empty trash?" }).getByRole("button", { name: "Delete for good" }).click();
+  await page.getByRole("dialog", { name: "Please confirm" }).getByRole("button", { name: "Delete for good" }).click();
   await expect(page.getByText("The trash is empty.")).toBeVisible();
   expect(target.musicFile(FILES[0])).toBe(false);
 });

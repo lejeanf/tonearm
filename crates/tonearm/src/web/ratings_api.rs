@@ -1,14 +1,15 @@
-//! The Liked and Disliked lists and the album trash over HTTP. Changes to the trash are gated
-//! like the cover finder's writes.
+//! The Liked and Disliked lists and the trash over HTTP. Changes to the trash are gated like
+//! the cover finder's writes; reading is not.
 
 use std::net::SocketAddr;
 
 use axum::extract::{ConnectInfo, Path, Request, State};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use tonearm_proto::ratings::{RemoveRequest, TrashDone, TrashRequest};
+use tonearm_proto::ratings::{RemoveRequest, TrashDone, TrashIds, TrashName, TrashRequest};
+use tonearm_proto::tidy::WorkStatus;
 
 use super::guard::{Gate, no_store};
 use super::server::AppState;
@@ -23,7 +24,19 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/api/trash/preview/{album}", get(preview))
         .route("/api/trash/remove", post(remove))
         .route("/api/trash/restore", post(restore))
+        .route("/api/trash/restore-many", post(restore_many))
         .route("/api/trash/empty", post(empty))
+        .route("/api/trash/stop", post(stop))
+        .route("/api/trash/ghost/restore", post(ghost_restore))
+        .route("/api/trash/ghost/delete", post(ghost_delete))
+}
+
+/// A job that was started: 202 and its status. `GET /api/trash` follows it.
+fn started(r: Result<WorkStatus, String>) -> Response {
+    match r {
+        Ok(job) => no_store((StatusCode::ACCEPTED, Json(job)).into_response()),
+        Err(e) => no_store((StatusCode::CONFLICT, e).into_response()),
+    }
 }
 
 fn answer(r: Result<TrashDone, String>) -> Response {
@@ -53,7 +66,7 @@ async fn export(State(app): State<AppState>) -> Response {
 }
 
 async fn trash(State(app): State<AppState>) -> Response {
-    no_store(Json(app.trash.list()).into_response())
+    no_store(Json(app.trash.overview().await).into_response())
 }
 
 async fn preview(State(app): State<AppState>, Path(album): Path<u32>) -> Response {
@@ -88,6 +101,26 @@ async fn restore(
     answer(done.unwrap_or_else(|_| Err("The restore stopped".into())))
 }
 
+async fn restore_many(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+) -> Response {
+    let body: TrashIds = match GATE.json(&app, peer, req, None).await {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    if body.ids.is_empty() || body.ids.len() > crate::trash::Trash::MAX_PER_REQUEST {
+        let why = format!(
+            "send between 1 and {} items at a time",
+            crate::trash::Trash::MAX_PER_REQUEST
+        );
+        return no_store((StatusCode::BAD_REQUEST, why).into_response());
+    }
+    started(app.trash.restore_many(body.ids).await)
+}
+
+/// Starts emptying as the job: 202. Old pages read any 2xx as done.
 async fn empty(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -99,7 +132,46 @@ async fn empty(
     {
         return r;
     }
+    started(app.trash.start_empty().await)
+}
+
+/// Asks the running job to stop after the item it is on.
+async fn stop(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(r) = GATE.check(&app, peer, &headers) {
+        return r;
+    }
+    app.trash.stop();
+    no_store(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn ghost_restore(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+) -> Response {
+    let body: TrashName = match GATE.json(&app, peer, req, None).await {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
     let trash = app.trash.clone();
-    let done = tokio::spawn(async move { trash.empty().await }).await;
-    answer(done.unwrap_or_else(|_| Err("Emptying stopped".into())))
+    let done = tokio::spawn(async move { trash.restore_ghost(body.name).await }).await;
+    answer(done.unwrap_or_else(|_| Err("The restore stopped".into())))
+}
+
+async fn ghost_delete(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+) -> Response {
+    let body: TrashName = match GATE.json(&app, peer, req, None).await {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    let trash = app.trash.clone();
+    let done = tokio::spawn(async move { trash.delete_ghost(body.name).await }).await;
+    answer(done.unwrap_or_else(|_| Err("The deletion stopped".into())))
 }

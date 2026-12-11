@@ -8,10 +8,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tonearm::duplicates::store::List;
-use tonearm::duplicates::{ASIDE_DIR, Config, Duplicates};
+use tonearm::duplicates::{Config, Duplicates};
 use tonearm::library::{self, LibraryConfig};
 use tonearm::mpd::fake::{FakeMpd, FakeSong, Server};
 use tonearm::mpd::{Client, Endpoint};
+use tonearm::trash::{Bin, TRASH_DIR};
 use tonearm_proto::duplicates::DupOverview;
 use tonearm_proto::tidy::WorkStatus;
 
@@ -38,9 +39,10 @@ impl Rig {
     fn finder(&self, root: PathBuf) -> Arc<Duplicates> {
         Duplicates::new(Config {
             library: Some(self.library.clone()),
-            music_root: root,
+            music_root: root.clone(),
             state_dir: Some(self.dir.join("state")),
             mpd: None,
+            trash: Bin::open(root.clone(), Some(&self.dir.join("state"))),
             activity: None,
         })
     }
@@ -139,6 +141,25 @@ fn exists(root: &Path, p: &str) -> bool {
     root.join(p).exists()
 }
 
+/// Whether `p` is in the trash, under whichever entry folder.
+fn in_trash(root: &Path, p: &str) -> bool {
+    std::fs::read_dir(root.join(TRASH_DIR))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|e| e.path().join(p).exists())
+}
+
+/// The entry folders left in the trash.
+fn trash_folders(root: &Path) -> usize {
+    std::fs::read_dir(root.join(TRASH_DIR))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .count()
+}
+
 #[tokio::test]
 async fn exact_copies_are_set_aside_and_put_back_and_other_copies_are_compared() -> TestResult {
     let rig = start("flow").await?;
@@ -197,24 +218,21 @@ async fn exact_copies_are_set_aside_and_put_back_and_other_copies_are_compared()
         "the page reads it in the overview"
     );
     assert!(!exists(&root, DOWNLOAD));
-    assert!(exists(&root, &format!("{ASIDE_DIR}/{DOWNLOAD}")));
+    assert!(in_trash(&root, DOWNLOAD));
     assert!(exists(&root, MAIN));
     assert_eq!(d.list(List::Aside).items[0].path, DOWNLOAD);
 
     d.put_back(vec![DOWNLOAD.into()]).await?;
     assert_eq!(finished(&d).await?.summary, "Put back 1 file");
     assert!(exists(&root, DOWNLOAD));
-    assert!(
-        !root.join(ASIDE_DIR).join("Downloads").exists(),
-        "empty folders go"
-    );
+    assert_eq!(trash_folders(&root), 0, "empty folders go");
     assert!(d.list(List::Aside).items.is_empty());
 
     d.set_aside(Vec::new()).await?;
     finished(&d).await?;
     let emptied = d.empty().await?;
     assert_eq!(emptied.done, 1);
-    assert!(!exists(&root, DOWNLOAD) && !root.join(ASIDE_DIR).exists());
+    assert!(!exists(&root, DOWNLOAD) && trash_folders(&root) == 0);
     assert!(exists(&root, MAIN) && exists(&root, HEROES) && exists(&root, REMASTER));
 
     d.dismiss(&heroes.id).await?;
@@ -253,7 +271,7 @@ async fn the_earlier_copy_of_a_completed_album_is_set_aside_and_can_be_put_back(
         "setting aside rings, so the counts follow"
     );
     assert!(!exists(&root, REMASTER));
-    assert!(exists(&root, &format!("{ASIDE_DIR}/{REMASTER}")));
+    assert!(in_trash(&root, REMASTER));
     let aside = d.list(List::Aside);
     assert_eq!(aside.items.len(), 1);
     assert_eq!(aside.items[0].path, REMASTER);

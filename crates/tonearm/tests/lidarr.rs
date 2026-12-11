@@ -1352,13 +1352,17 @@ async fn the_rest_of_an_album_arrives_and_the_earlier_copy_is_set_aside() -> Tes
     assert_eq!(note, "Set aside 1 copy (Duplicates, Set aside)");
     assert!(music.join(ARRIVED_FLAC).exists());
     assert!(!music.join(LANTERN).exists());
-    assert!(
-        music
-            .join(tonearm::duplicates::ASIDE_DIR)
-            .join(LANTERN)
-            .exists()
-    );
+    assert!(in_trash(&music, LANTERN));
     Ok(())
+}
+
+/// Whether `p` is in the trash, under whichever entry folder.
+fn in_trash(root: &std::path::Path, p: &str) -> bool {
+    std::fs::read_dir(root.join(tonearm::trash::TRASH_DIR))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|e| e.path().join(p).exists())
 }
 
 #[tokio::test]
@@ -1378,12 +1382,7 @@ async fn a_lossless_earlier_copy_stays_and_the_lossy_download_is_set_aside() -> 
     );
     assert!(music.join(earlier).exists());
     assert!(!music.join(arrived).exists());
-    assert!(
-        music
-            .join(tonearm::duplicates::ASIDE_DIR)
-            .join(arrived)
-            .exists()
-    );
+    assert!(in_trash(&music, arrived));
     let unmonitored = r.calls("PUT", "/api/v1/album/monitor");
     let last = unmonitored
         .last()

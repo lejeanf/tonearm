@@ -6,29 +6,24 @@ use std::time::Duration;
 use leptos::ev::MouseEvent;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use serde_json::{Value, json};
+use serde_json::json;
 use tonearm_proto::Command;
-use tonearm_proto::duplicates::{DupCopy, DupDone, DupGroup, DupList, DupOverview, fmt_bytes};
+use tonearm_proto::duplicates::{
+    DupCopy, DupGroup, DupList, DupOverview, fmt_bytes, songs_with_copies,
+};
 use tonearm_proto::library::LibItem;
-use tonearm_proto::tidy::{WorkStatus, grouped};
+use tonearm_proto::tidy::{WorkStatus, plural};
 
+use super::bin_table::{Ask, Columns, Confirm, Job, Picked, Row, Table, bump, send};
 use super::seek::{Wave, WaveSeek};
 use crate::http;
 use crate::live::{Live, fmt_ms};
 use crate::route::Route;
-use crate::ui::{Ic, Sheet, Store, store};
+use crate::ui::Ic;
 use crate::ws::Conn;
 
 const PAGE: usize = 100;
 const POLL: Duration = Duration::from_millis(1500);
-
-fn bump(s: RwSignal<u32>) {
-    s.try_update(|t| *t = t.wrapping_add(1));
-}
-
-fn plural(n: usize, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
-}
 
 /// The folder of a path, for a row's second line.
 fn folder(path: &str) -> &str {
@@ -41,63 +36,6 @@ fn quality(c: &DupCopy) -> String {
         c.format.clone()
     } else {
         format!("{} {} kbps", c.format, c.kbps)
-    }
-}
-
-/// When a copy was flagged or set aside: "Today 14:03", "3 Dec 09:12".
-fn when(ms: u64) -> String {
-    if ms == 0 {
-        return String::new();
-    }
-    let now = crate::auto::now_ms();
-    crate::auto::when_text(
-        ms,
-        now,
-        crate::auto::browser_offset(ms),
-        crate::auto::browser_offset(now),
-    )
-}
-
-/// The rows ticked in a table: paths in Flagged and Set aside, song ids in To review.
-#[derive(Clone, Default)]
-struct Picked(Vec<String>);
-
-impl Picked {
-    fn has(&self, path: &str) -> bool {
-        self.0.iter().any(|p| p == path)
-    }
-
-    fn toggle(&mut self, path: &str) {
-        match self.0.iter().position(|p| p == path) {
-            Some(i) => {
-                self.0.swap_remove(i);
-            }
-            None => self.0.push(path.to_owned()),
-        }
-    }
-
-    /// A click on the row `id` of the rows `ids`, top to bottom. With `range` (Shift) every row
-    /// from the last one clicked to this one is ticked, and what was ticked elsewhere stays;
-    /// otherwise the row is ticked or unticked. Either way it is the last one clicked.
-    fn click(&mut self, ids: &[String], last: &mut Option<String>, id: &str, range: bool) {
-        let at = |id: &str| ids.iter().position(|i| i == id);
-        let from = last.as_deref().filter(|_| range).and_then(at);
-        match (from, at(id)) {
-            (Some(a), Some(b)) => {
-                for i in &ids[a.min(b)..=a.max(b)] {
-                    if !self.has(i) {
-                        self.0.push(i.clone());
-                    }
-                }
-            }
-            _ => self.toggle(id),
-        }
-        *last = Some(id.to_owned());
-    }
-
-    /// Drops what is not among `ids`: a ticked row that left the screen is no longer ticked.
-    fn only(&mut self, ids: &[String]) {
-        self.0.retain(|p| ids.contains(p));
     }
 }
 
@@ -157,6 +95,11 @@ fn listed(groups: &[DupGroup], sort: Sort, shown: usize) -> Vec<String> {
 /// The copy to keep of each song where the suggested one was changed, by song id.
 type Keeps = HashMap<String, usize>;
 
+/// A count with a word that does not just take an "s": "1 exact copy is", "3 exact copies are".
+fn forms(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
 /// The copy of `g` that is kept: the one chosen in its row, else the suggested one.
 fn kept(g: &DupGroup, keeps: &Keeps) -> usize {
     keeps
@@ -178,9 +121,9 @@ struct Plan {
     spare_bytes: u64,
 }
 
-/// Exact copies are set aside; where the copies differ, those that are not kept are flagged.
-/// A song whose kept copy was changed to one the server would set aside has every other copy
-/// flagged and none set aside: the kept copy never moves.
+/// Exact copies go to the trash; where the copies differ, those that are not kept are flagged.
+/// A song whose kept copy was changed to one the server would trash has every other copy
+/// flagged and none trashed: the kept copy never moves.
 fn plan(groups: &[DupGroup], picked: &Picked, keeps: &Keeps) -> Plan {
     let mut plan = Plan::default();
     for g in groups.iter().filter(|g| picked.has(&g.id)) {
@@ -211,50 +154,6 @@ fn plan(groups: &[DupGroup], picked: &Picked, keeps: &Keeps) -> Plan {
 /// The album of the copy that is kept.
 fn album(g: &DupGroup) -> &str {
     g.copies.get(g.keep).map_or("", |c| c.album.as_str())
-}
-
-#[derive(Clone)]
-struct Ask {
-    text: String,
-    button: &'static str,
-    url: &'static str,
-    body: Option<Value>,
-    /// A second write, sent when the first one went through.
-    next: Option<(&'static str, Value)>,
-}
-
-/// One write. Says what failed, and is `true` when the server took the request.
-async fn write(st: Store, url: &'static str, body: &Option<Value>) -> bool {
-    let r = match body {
-        Some(b) => http::post(url, b).await,
-        None => http::post_empty(url).await,
-    };
-    match r {
-        Ok(text) => {
-            if let Ok(d) = serde_json::from_str::<DupDone>(&text)
-                && let Some(first) = d.failed.first()
-            {
-                st.flash(&format!(
-                    "{} not done: {first}",
-                    plural(d.failed.len(), "file", "files")
-                ));
-            }
-            true
-        }
-        Err(e) => {
-            st.flash(&e.text);
-            false
-        }
-    }
-}
-
-/// Sends a write; `then` runs after it.
-fn send(url: &'static str, body: Option<Value>, then: impl FnOnce() + 'static) {
-    let st = store();
-    spawn_local(async move {
-        write(st, url, &body).await;
-        then();
-    });
 }
 
 /// Keeps the songs with a copy in this library album, flagged or not, as the album check
@@ -313,10 +212,9 @@ pub fn Duplicates(of: Option<u32>) -> impl IntoView {
         }
     };
     view! {
-        <div class="seg" role="group" aria-label="Show" style:--n="3" style:--i=move || tab.get().to_string()>
+        <div class="seg" role="group" aria-label="Show" style:--n="2" style:--i=move || tab.get().to_string()>
             {seg(0, "To review")}
             {seg(1, "Flagged")}
-            {seg(2, "Set aside")}
         </div>
         {move || {
             data.with(|d| match d {
@@ -325,7 +223,7 @@ pub fn Duplicates(of: Option<u32>) -> impl IntoView {
                     Some(
                         view! {
                             <p class="muted">
-                                "Flagged copies are hidden from the library. Exact copies are moved to a hidden folder and can be put back. Nothing is deleted until you empty it."
+                                "Flagged copies are hidden from the library. Exact copies move to the trash, where you can restore them. Nothing is deleted until you empty the trash."
                             </p>
                         }
                             .into_any(),
@@ -334,7 +232,7 @@ pub fn Duplicates(of: Option<u32>) -> impl IntoView {
                 _ => None,
             })
         }}
-        <Job job=job rev=rev/>
+        <Job job=job rev=rev stop="/api/duplicates/stop" to_trash=true/>
         {move || {
             (of.is_some() && tab.get() == 0)
                 .then(|| {
@@ -348,8 +246,7 @@ pub fn Duplicates(of: Option<u32>) -> impl IntoView {
         }}
         {move || match tab.get() {
             0 => view! { <Review data=data ask=ask rev=rev writable=writable sort=sort picked=picked keeps=keeps/> }.into_any(),
-            1 => view! { <Listed url="/api/duplicates/flagged" rev=rev ask=ask writable=writable/> }.into_any(),
-            _ => view! { <Listed url="/api/duplicates/aside" rev=rev ask=ask writable=writable/> }.into_any(),
+            _ => view! { <Flagged rev=rev writable=writable/> }.into_any(),
         }}
         <Confirm ask=ask rev=rev/>
     }
@@ -427,15 +324,15 @@ fn Review(
         let mut does = Vec::new();
         if !spare.is_empty() {
             does.push(format!(
-                "{} moved to the hidden .tonearm-removed folder ({})",
-                plural(spare.len(), "exact copy is", "exact copies are"),
+                "{} moved to the trash ({})",
+                forms(spare.len(), "exact copy is", "exact copies are"),
                 fmt_bytes(bytes),
             ));
         }
         if !flag.is_empty() {
             does.push(format!(
                 "{} flagged and hidden from the library",
-                plural(flag.len(), "other copy is", "other copies are"),
+                forms(flag.len(), "other copy is", "other copies are"),
             ));
         }
         let aside = ("/api/duplicates/set-aside", json!({ "paths": spare }));
@@ -450,15 +347,15 @@ fn Review(
         };
         ask.set(Some(Ask {
             text: format!(
-                "Fix {}? {}. {} Nothing is deleted: Flagged and Set aside let you undo it.",
-                plural(songs, "song", "songs"),
+                "Fix {}? {}. {} Nothing is deleted: Flagged and the trash let you undo it.",
+                plural(u32::try_from(songs).unwrap_or(u32::MAX), "song"),
                 does.join("; "),
                 match suggested {
                     0 => "The copy chosen in each row is kept.".to_owned(),
                     n if n == songs => "The suggested copy is kept.".to_owned(),
                     n => format!(
                         "The copy chosen in each row is kept; for {} that is the suggested one.",
-                        plural(n, "song", "songs"),
+                        plural(u32::try_from(n).unwrap_or(u32::MAX), "song"),
                     ),
                 },
             ),
@@ -547,18 +444,18 @@ fn Review(
         } => {
             let set_aside = Ask {
                 text: format!(
-                    "Move {} ({}) to the hidden .tonearm-removed folder? They leave the library; Set aside lets you put them back, or delete them for good.",
-                    plural(spares, "exact copy", "exact copies"),
+                    "Move {} ({}) to the trash? They leave the library; you can restore them from the trash, or delete them for good by emptying it.",
+                    forms(spares, "exact copy", "exact copies"),
                     spare_size.clone(),
                 ),
-                button: "Set aside",
+                button: "Move to trash",
                 url: "/api/duplicates/set-aside",
                 body: None,
                 next: None,
             };
             view! {
                 <div class="dup-top">
-                    <h2 class="big-h">{plural(songs, "song with copies", "songs with copies")}</h2>
+                    <h2 class="big-h">{songs_with_copies(u32::try_from(songs).unwrap_or(u32::MAX))}</h2>
                     {(songs > 0)
                         .then(|| {
                             view! {
@@ -589,7 +486,7 @@ fn Review(
                                 disabled=move || !writable.get()
                                 on:click=move |_| ask.set(Some(set_aside.clone()))
                             >
-                                {format!("Set aside {} ({spare_size})", plural(spares, "exact copy", "exact copies"))}
+                                {format!("Set aside {} ({spare_size})", forms(spares, "exact copy", "exact copies"))}
                             </button>
                         }
                     })}
@@ -702,7 +599,7 @@ fn GroupRow(
     let live = g.copies.iter().filter(|c| !c.flagged).count();
     let what = [
         album(&g).to_owned(),
-        plural(live, "copy", "copies"),
+        forms(live, "copy", "copies"),
         g.reasons.first().cloned().unwrap_or_default(),
     ]
     .into_iter()
@@ -734,7 +631,7 @@ fn GroupRow(
                 (Some(first), _) => (
                     format!(
                         "{} \u{b7} {}",
-                        plural(spare.len(), "exact copy", "exact copies"),
+                        forms(spare.len(), "exact copy", "exact copies"),
                         fmt_bytes(spare.iter().map(|c| c.bytes).sum()),
                     ),
                     folder(&first.path).to_owned(),
@@ -1020,334 +917,86 @@ fn Compare(
     }
 }
 
-/// The running set-aside or put-back and its Stop button, then what it came to and what it
-/// could not do. The markup of Tags & names' card (`tidy.rs`), which it must stay alike.
+/// The flagged copies, with Unflag. The table stays while the list is read again.
 #[component]
-fn Job(job: Memo<WorkStatus>, rev: RwSignal<u32>) -> impl IntoView {
-    let st = store();
-    let running = Memo::new(move |_| job.with(|s| s.running));
-    let asked = RwSignal::new(false);
-    Effect::new(move |was: Option<bool>| {
-        let now = running.get();
-        if was == Some(true) && !now {
-            asked.set(false);
-            bump(rev);
-        }
-        now
-    });
-    let stopping = move || asked.get() || job.with(|s| s.stopping);
-    let stop = move |_| {
-        asked.set(true);
-        spawn_local(async move {
-            if let Err(e) = http::post_empty("/api/duplicates/stop").await {
-                st.flash(&e.text);
-            }
-        });
-    };
-    view! {
-        <Show
-            when=move || running.get()
-            fallback=move || {
-                move || {
-                    let summary = job.with(|s| s.summary.clone());
-                    (!summary.is_empty()).then(|| view! { <p class="job-end" role="status">{summary}</p> })
-                }
-            }
-        >
-            <section class="run-card" aria-label="Progress">
-                <p class="job-head">
-                    {move || {
-                        job.with(|s| {
-                            if s.stoppable {
-                                format!("{} {} of {}\u{2026}", s.what, grouped(s.done), grouped(s.total))
-                            } else {
-                                format!("{}\u{2026}", s.what)
-                            }
-                        })
-                    }}
-                </p>
-                <Show when=move || job.with(|s| s.stoppable)>
-                    <button class="btn ghost" type="button" disabled=stopping on:click=stop>
-                        "Stop"
-                    </button>
-                </Show>
-                <progress
-                    aria-label="Progress"
-                    max=move || job.with(|s| s.total.max(1).to_string())
-                    value=move || job.with(|s| s.stoppable.then(|| s.done.to_string()))
-                ></progress>
-                <p class="job-sub">
-                    {move || {
-                        if stopping() {
-                            return "Stopping after this file\u{2026}".to_owned();
-                        }
-                        job.with(|s| {
-                            let failed = (s.errors > 0).then(|| format!("{} failed", grouped(s.errors)));
-                            [Some(s.current.clone()).filter(|c| !c.is_empty()), failed]
-                                .into_iter()
-                                .flatten()
-                                .collect::<Vec<_>>()
-                                .join(" \u{b7} ")
-                        })
-                    }}
-                </p>
-            </section>
-        </Show>
-        <Show when=move || !running.get() && job.with(|s| !s.failed.is_empty())>
-            <ul class="job-errs" aria-label="Problems" tabindex="0">
-                {move || {
-                    job.with(|s| s.failed.clone())
-                        .into_iter()
-                        .map(|f| view! { <li class="err-msg path">{f}</li> })
-                        .collect_view()
-                }}
-            </ul>
-        </Show>
-    }
-}
-
-/// The flagged copies (Unflag) or those set aside (Put back, Delete for good).
-#[component]
-fn Listed(
-    url: &'static str,
-    rev: RwSignal<u32>,
-    ask: RwSignal<Option<Ask>>,
-    writable: Signal<bool>,
-) -> impl IntoView {
-    let aside = url.ends_with("aside");
+fn Flagged(rev: RwSignal<u32>, writable: Signal<bool>) -> impl IntoView {
     let list = RwSignal::new(None::<Result<DupList, String>>);
-    let selected = RwSignal::new(Picked::default());
-    let last = StoredValue::new(None::<String>);
+    let picked = RwSignal::new(Picked::default());
     Effect::new(move |_| {
         rev.get();
         spawn_local(async move {
-            let r = http::get::<DupList>(url).await.map_err(|e| e.text);
-            if let Ok(l) = &r {
-                selected.try_update(|s| s.0.retain(|p| l.items.iter().any(|i| &i.path == p)));
-            }
+            let r = http::get::<DupList>("/api/duplicates/flagged")
+                .await
+                .map_err(|e| e.text);
             list.try_set(Some(r));
         });
     });
-    let (verb, action) = if aside {
-        ("Put back", "/api/duplicates/put-back")
-    } else {
-        ("Unflag", "/api/duplicates/unflag")
-    };
-    move || match list.get() {
-        None => view! { <p class="muted" role="status">"Loading…"</p> }.into_any(),
-        Some(Err(e)) => view! { <p class="err-msg" role="alert">{e}</p> }.into_any(),
-        Some(Ok(l)) if l.items.is_empty() => {
-            let words = if aside {
-                "Nothing is set aside."
-            } else {
-                "No copy is flagged."
-            };
-            view! { <p class="muted">{words}</p> }.into_any()
-        }
-        Some(Ok(l)) => {
-            let n = l.items.len();
-            let empty = Ask {
-                text: format!(
-                    "Delete {} ({}) for good? This cannot be undone.",
-                    plural(n, "file set aside", "files set aside"),
-                    fmt_bytes(l.bytes),
-                ),
-                button: "Delete for good",
-                url: "/api/duplicates/empty",
-                body: None,
-                next: None,
-            };
-            view! {
-                <h2 class="big-h">{format!("{} \u{b7} {}", plural(n, "copy", "copies"), fmt_bytes(l.bytes))}</h2>
-                {aside
-                    .then(|| {
-                        view! {
-                            <button
-                                class="btn"
-                                type="button"
-                                disabled=move || !writable.get()
-                                on:click=move |_| ask.set(Some(empty.clone()))
-                            >
-                                "Delete for good"
-                            </button>
-                        }
-                    })}
-                {
-                    let all_on = move || selected.with(|s| s.0.len() == n);
-                    let chosen = move || selected.with(|s| s.0.len());
-                    let chosen_bytes = move || {
-                        selected.with(|s| {
-                            list.with_untracked(|l| match l {
-                                Some(Ok(l)) => l.items.iter().filter(|i| s.has(&i.path)).map(|i| i.bytes).sum::<u64>(),
-                                _ => 0,
-                            })
-                        })
-                    };
-                    view! {
-                        <div class="ctbl-head pin">
-                            <input
-                                class="c-sel"
-                                type="checkbox"
-                                aria-label="Select every copy listed"
-                                prop:checked=all_on
-                                on:change=move |_| {
-                                    let on = all_on();
-                                    selected
-                                        .update(|s| {
-                                            s.0.clear();
-                                            if !on {
-                                                list.with_untracked(|l| {
-                                                    if let Some(Ok(l)) = l {
-                                                        s.0.extend(l.items.iter().map(|i| i.path.clone()));
-                                                    }
-                                                });
-                                            }
-                                        });
-                                }
-                            />
-                            {move || {
-                                let n = chosen();
-                                if n == 0 {
-                                    let text = if aside { "Song \u{b7} where it was" } else { "Song \u{b7} file" };
-                                    return view! { <span class="grow">{text}</span> }.into_any();
-                                }
-                                view! {
-                                    <span class="grow c-pick" role="region" aria-label="Selection">
-                                        <span>{format!("{n} selected \u{b7} {}", fmt_bytes(chosen_bytes()))}</span>
-                                        <button
-                                            class="btn"
-                                            type="button"
-                                            disabled=move || !writable.get()
-                                            on:click=move |_| {
-                                                let paths = selected.get_untracked().0;
-                                                selected.set(Default::default());
-                                                send(action, Some(json!({ "paths": paths })), move || bump(rev));
-                                            }
-                                        >
-                                            {format!("{verb} {n}")}
-                                        </button>
-                                        <button class="btn ghost" type="button" on:click=move |_| selected.set(Default::default())>
-                                            "Clear"
-                                        </button>
-                                    </span>
-                                }
-                                    .into_any()
-                            }}
-                            <span>{if aside { "Size \u{b7} set aside" } else { "Size \u{b7} flagged" }}</span>
-                        </div>
-                        <ul class="ctbl lst" aria-label=if aside { "Copies set aside" } else { "Copies flagged" }>
-                            {let rows: std::rc::Rc<[String]> = l.items.iter().map(|i| i.path.clone()).collect();
-                            l
-                                .items
-                                .into_iter()
-                                .map(|i| {
-                                    let path = i.path.clone();
-                                    let key = i.path.clone();
-                                    let key2 = i.path.clone();
-                                    let rows = rows.clone();
-                                    let meta = [fmt_bytes(i.bytes), when(i.since_ms)]
-                                        .into_iter()
-                                        .filter(|t| !t.is_empty())
-                                        .collect::<Vec<_>>()
-                                        .join(" \u{b7} ");
-                                    view! {
-                                        <li>
-                                            <div class="ctr">
-                                                <input
-                                                    class="c-sel"
-                                                    type="checkbox"
-                                                    aria-label=format!("Select {}", i.path)
-                                                    prop:checked=move || selected.with(|s| s.has(&key))
-                                                    on:click=move |e: MouseEvent| {
-                                                        selected
-                                                            .update(|s| {
-                                                                last.update_value(|last| s.click(&rows, last, &key2, e.shift_key()))
-                                                            })
-                                                    }
-                                                />
-                                                <span class="c-main">
-                                                    <span>
-                                                        {i.title.clone()}
-                                                        {(!i.artist.is_empty())
-                                                            .then(|| view! { <span class="muted">" \u{b7} " {i.artist.clone()}</span> })}
-                                                    </span>
-                                                    <small>{i.path.clone()}</small>
-                                                    <small class="c-found">{meta.clone()}</small>
-                                                </span>
-                                                <span class="c-meta">{meta}</span>
-                                                <span class="c-act">
-                                                    <button
-                                                        class="btn ghost"
-                                                        type="button"
-                                                        disabled=move || !writable.get()
-                                                        on:click=move |_| {
-                                                            send(action, Some(json!({ "paths": [path.clone()] })), move || bump(rev));
-                                                        }
-                                                    >
-                                                        {verb}
-                                                    </button>
-                                                </span>
-                                            </div>
-                                        </li>
-                                    }
-                                })
-                                .collect_view()}
-                        </ul>
-                    }
-                }
-            }
-                .into_any()
-        }
-    }
-}
-
-#[component]
-fn Confirm(ask: RwSignal<Option<Ask>>, rev: RwSignal<u32>) -> impl IntoView {
-    let open = RwSignal::new(false);
-    Effect::new(move |_| open.set(ask.with(Option::is_some)));
-    Effect::new(move |_| {
-        if !open.get() && ask.with_untracked(Option::is_some) {
-            ask.set(None);
-        }
+    let state = Memo::new(move |_| {
+        list.with(|d| {
+            d.as_ref().map(|r| {
+                r.as_ref()
+                    .map(|l| l.items.is_empty())
+                    .map_err(String::clone)
+            })
+        })
     });
-    let go = move || {
-        let Some(a) = ask.get_untracked() else { return };
-        ask.set(None);
-        let st = store();
-        spawn_local(async move {
-            if write(st, a.url, &a.body).await
-                && let Some((url, body)) = a.next
-            {
-                write(st, url, &Some(body)).await;
-            }
-            bump(rev);
-        });
+    let head = Memo::new(move |_| {
+        list.with(|d| match d {
+            Some(Ok(l)) => format!(
+                "{} \u{b7} {}",
+                forms(l.items.len(), "copy", "copies"),
+                fmt_bytes(l.bytes)
+            ),
+            _ => String::new(),
+        })
+    });
+    let rows = Memo::new(move |_| {
+        list.with(|d| match d {
+            Some(Ok(l)) => l
+                .items
+                .iter()
+                .map(|i| Row {
+                    key: i.path.clone(),
+                    title: i.title.clone(),
+                    artist: i.artist.clone(),
+                    under: i.path.clone(),
+                    bytes: i.bytes,
+                    since_ms: i.since_ms,
+                })
+                .collect(),
+            _ => Vec::new(),
+        })
+    });
+    let act = Callback::new(move |paths: Vec<String>| {
+        send(
+            "/api/duplicates/unflag",
+            Some(json!({ "paths": paths })),
+            move || bump(rev),
+        );
+    });
+    let cols = Columns {
+        what: "Song \u{b7} file",
+        size: "Size \u{b7} flagged",
+        label: "Copies flagged",
+        every: "Select every copy listed",
+        verb: "Unflag",
     };
-    view! {
-        <Sheet open=open title="Please confirm">
-            {move || {
-                ask.get()
-                    .map(|a| {
-                        view! {
-                            <p>{a.text}</p>
-                            <div class="btns">
-                                <button class="btn ghost" type="button" on:click=move |_| ask.set(None)>
-                                    "Cancel"
-                                </button>
-                                <button class="btn" type="button" on:click=move |_| go()>
-                                    {a.button}
-                                </button>
-                            </div>
-                        }
-                    })
-            }}
-        </Sheet>
+    move || match state.get() {
+        None => view! { <p class="muted" role="status">"Loading\u{2026}"</p> }.into_any(),
+        Some(Err(e)) => view! { <p class="err-msg" role="alert">{e}</p> }.into_any(),
+        Some(Ok(true)) => view! { <p class="muted">"No copy is flagged."</p> }.into_any(),
+        Some(Ok(false)) => view! {
+            <h2 class="big-h">{move || head.get()}</h2>
+            <Table rows=rows picked=picked cols=cols writable=writable act=act/>
+        }
+        .into_any(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
 
     fn song(id: &str, artist: &str, album: &str, copies: &[(&str, bool, bool)]) -> DupGroup {
         let copies: Vec<Value> = copies
@@ -1445,33 +1094,6 @@ mod tests {
             "a flagged copy cannot be the kept one"
         );
         assert_eq!(kept(&all[0], &gone), 0);
-    }
-
-    #[test]
-    fn shift_ticks_from_the_last_row_clicked_and_leaves_other_ticks_alone() {
-        let ids: Vec<String> = "a b c d e f g".split(' ').map(str::to_owned).collect();
-        let (mut p, mut last) = (Picked::default(), None);
-        p.click(&ids, &mut last, "a", false);
-        p.click(&ids, &mut last, "c", true);
-        assert_eq!(p.0, ["a", "b", "c"]);
-        p.click(&ids, &mut last, "e", false);
-        p.click(&ids, &mut last, "g", true);
-        assert_eq!(
-            p.0,
-            ["a", "b", "c", "e", "f", "g"],
-            "d stays out: a gap between two runs"
-        );
-        p.click(&ids, &mut last, "b", false);
-        assert!(!p.has("b") && p.has("a") && p.has("c"));
-        p.click(&ids, &mut last, "a", true);
-        assert!(p.has("b"), "upwards too");
-        let mut q = Picked::default();
-        q.click(&ids, &mut None, "d", true);
-        assert_eq!(
-            q.0,
-            ["d"],
-            "Shift with nothing clicked before is a plain click"
-        );
     }
 
     #[test]

@@ -7,8 +7,7 @@ pub mod rank;
 pub mod store;
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -17,17 +16,28 @@ use tonearm_proto::duplicates::{
     DupCopy, DupDone, DupGroup, DupItem, DupList, DupOverview, sort_groups,
 };
 
-use tonearm_proto::tidy::{WorkStatus, grouped};
+use tonearm_proto::tidy::WorkStatus;
 use tonearm_proto::{Severity, Source};
 
 use self::detect::RawGroup;
 use self::store::{Entry, List, Store};
-use crate::engine::activity::{MAX_ITEMS, NewEntry};
+use crate::engine::activity::NewEntry;
 use crate::library::{self, model::Index};
 use crate::tidy::files;
+use crate::trash::{Bin, Saved, Song};
 
-/// The folder, at the top of the music folder, that copies are set aside in.
+const SETTING_ASIDE: &str = "Setting aside";
+const PUTTING_BACK: &str = "Putting back";
+
+/// The folder copies were set aside in before they went to the trash (docs/ARCHITECTURE.md,
+/// "Trash").
 pub const ASIDE_DIR: &str = ".tonearm-removed";
+/// How the trash knows the songs this page sent.
+const FROM: &str = "duplicates";
+/// The songs "Find the rest of an album" sent.
+const FROM_REQUESTS: &str = "requests";
+/// What Duplicates lists as set aside, puts back and empties.
+const MINE: [&str; 2] = [FROM, FROM_REQUESTS];
 pub const MAX_PER_REQUEST: usize = 200;
 
 pub struct Config {
@@ -37,6 +47,8 @@ pub struct Config {
     pub state_dir: Option<PathBuf>,
     /// Asked to rescan after files moved; `None` in tests without MPD.
     pub mpd: Option<crate::mpd::Client>,
+    /// Where copies go, and the one job that moves them.
+    pub trash: Arc<Bin>,
     pub activity: Option<crate::engine::Handle>,
 }
 
@@ -79,74 +91,12 @@ pub struct Duplicates {
     audio: Mutex<audio::Cache>,
     check: Mutex<Check>,
     hidden: Mutex<Option<Arc<HashSet<String>>>>,
-    /// One write at a time.
+    /// One write at a time. Taken before `trash.writing`, never after it.
     writing: tokio::sync::Mutex<()>,
-    /// The one job (a set-aside or a put-back) and what the last one came to.
-    job: Mutex<WorkStatus>,
-    stop: AtomicBool,
+    trash: Arc<Bin>,
     /// Rung when the songs to review may have changed.
     bell: crate::fixes::Bell,
     activity: Option<crate::engine::Handle>,
-    /// The first files the running job has moved, for its Activity entry.
-    moved: Mutex<Vec<String>>,
-}
-
-/// Held by the job's task: when it ends, however it ends, the job no longer runs.
-struct Running(Arc<Duplicates>);
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        let mut job = lock(&self.0.job);
-        if job.running {
-            job.running = false;
-            job.stopping = false;
-            job.current.clear();
-            "Interrupted".clone_into(&mut job.summary);
-        }
-    }
-}
-
-/// Paces the saving of `duplicates.json` while files move one by one: the lists change in
-/// memory with each file, the file is written at most once a second or every
-/// [`Saved::EVERY`] files, and when this is dropped (the end, a stop, a panic).
-struct Saved<'a> {
-    store: &'a Store,
-    pending: u32,
-    since: std::time::Instant,
-}
-
-impl<'a> Saved<'a> {
-    const EVERY: u32 = 500;
-    const AT_MOST: std::time::Duration = std::time::Duration::from_secs(1);
-
-    fn new(store: &'a Store) -> Self {
-        Self {
-            store,
-            pending: 0,
-            since: std::time::Instant::now(),
-        }
-    }
-
-    fn changed(&mut self) {
-        self.pending += 1;
-        if self.pending >= Self::EVERY || self.since.elapsed() >= Self::AT_MOST {
-            self.write();
-        }
-    }
-
-    fn write(&mut self) {
-        self.store.flush();
-        self.pending = 0;
-        self.since = std::time::Instant::now();
-    }
-}
-
-impl Drop for Saved<'_> {
-    fn drop(&mut self) {
-        if self.pending > 0 {
-            self.write();
-        }
-    }
 }
 
 fn now_ms() -> u64 {
@@ -189,17 +139,6 @@ fn plain(path: &str) -> bool {
             .all(|p| !p.is_empty() && p != "." && p != "..")
 }
 
-/// Removes the empty folders from `dir` up to, not including, `stop`.
-fn prune(mut dir: &Path, stop: &Path) {
-    while dir != stop && dir.starts_with(stop) {
-        if std::fs::remove_dir(dir).is_err() {
-            return;
-        }
-        let Some(up) = dir.parent() else { return };
-        dir = up;
-    }
-}
-
 impl Duplicates {
     /// Builds the finder and starts following the library.
     pub fn start(cfg: Config) -> Arc<Self> {
@@ -234,13 +173,11 @@ impl Duplicates {
             state_dir: cfg.state_dir,
             mpd: cfg.mpd,
             activity: cfg.activity,
-            moved: Mutex::new(Vec::new()),
             detected: Mutex::new(None),
             check: Mutex::new(Check::default()),
             hidden: Mutex::new(None),
             writing: tokio::sync::Mutex::new(()),
-            job: Mutex::new(WorkStatus::default()),
-            stop: AtomicBool::new(false),
+            trash: cfg.trash,
             bell: crate::fixes::Bell::default(),
         });
         me.apply_hidden();
@@ -645,54 +582,6 @@ impl Duplicates {
             .map(|e| format!("MPD did not rescan: {e}"))
     }
 
-    /// Marks the one job as started. `Err` while a job runs.
-    fn begin(self: &Arc<Self>, what: &str, total: usize) -> Result<Running, DupError> {
-        let mut job = lock(&self.job);
-        if job.running {
-            return Err(refuse(format!(
-                "\"{}\" is still running: wait for it, or stop it",
-                job.what
-            )));
-        }
-        *job = WorkStatus {
-            running: true,
-            what: what.to_owned(),
-            total: count(total),
-            stoppable: true,
-            ..WorkStatus::default()
-        };
-        self.stop.store(false, Ordering::SeqCst);
-        lock(&self.moved).clear();
-        Ok(Running(self.clone()))
-    }
-
-    /// Before each file of the job: says which file it is on, unless it was asked to stop.
-    fn stop_asked(&self, path: &str) -> bool {
-        if self.stop.load(Ordering::SeqCst) {
-            return true;
-        }
-        path.clone_into(&mut lock(&self.job).current);
-        false
-    }
-
-    fn stepped(&self, path: &str, r: Result<(), String>) {
-        let mut job = lock(&self.job);
-        job.done += 1;
-        match r {
-            Ok(()) => {
-                job.moved += 1;
-                let mut moved = lock(&self.moved);
-                if moved.len() < MAX_ITEMS {
-                    moved.push(path.to_owned());
-                }
-            }
-            Err(why) => {
-                job.errors += 1;
-                job.failed.push(format!("{path}: {why}"));
-            }
-        }
-    }
-
     /// One entry in the Activity log, with the files it is about: `items` may be the first of
     /// `total`.
     async fn log(
@@ -717,63 +606,33 @@ impl Duplicates {
         activity.log(entry).await;
     }
 
-    /// The end of the job: the library follows, then the status says what happened.
+    /// The end of a job: the library follows, the status says what happened, and the
+    /// Activity log has it before the job stops running.
     async fn finish(&self, code: &'static str, did: &str) {
         self.apply_hidden();
         self.bell.ring();
-        let moved = {
-            let mut job = lock(&self.job);
-            job.current.clear();
-            job.stoppable = false;
-            job.moved
-        };
-        let rescan = if moved > 0 {
-            "Updating the library".clone_into(&mut lock(&self.job).what);
+        let rescan = if self.trash.wind_down() > 0 {
             self.rescan().await
         } else {
             None
         };
-        let (summary, total, failed) = {
-            let mut job = lock(&self.job);
-            if let Some(why) = rescan {
-                job.failed.push(why);
-            }
-            let files = if moved == 1 { "file" } else { "files" };
-            let mut summary = format!("{did} {} {files}", grouped(moved));
-            if job.done < job.total {
-                summary.push_str(&format!(
-                    ", stopped before the other {}",
-                    grouped(job.total - job.done)
-                ));
-            }
-            if job.errors > 0 {
-                summary.push_str(&format!(", {} failed", grouped(job.errors)));
-            }
-            job.summary.clone_from(&summary);
-            job.stopping = false;
-            (summary, job.total, job.failed.clone())
-        };
-        if total > 0 {
-            let first = lock(&self.moved).clone();
-            self.log(code, &summary, first, moved as usize, &failed)
+        let end = self.trash.ending(did, ("file", "files"), rescan);
+        if end.total > 0 {
+            self.log(code, &end.summary, end.items, end.moved, &end.failed)
                 .await;
         }
-        lock(&self.job).running = false;
+        self.trash.end();
         self.bell.ring();
     }
 
-    /// The set-aside or put-back that runs, or what the last one came to.
+    /// The job that runs, or what the last set-aside or put-back came to.
     pub fn job(&self) -> WorkStatus {
-        lock(&self.job).clone()
+        self.trash.job_of(&[SETTING_ASIDE, PUTTING_BACK])
     }
 
     /// Asks the running job to stop after the file it is on.
     pub fn stop(&self) {
-        let mut job = lock(&self.job);
-        if job.running && job.stoppable {
-            job.stopping = true;
-            self.stop.store(true, Ordering::SeqCst);
-        }
+        self.trash.stop();
     }
 
     /// The exact copies that can be set aside now.
@@ -786,7 +645,7 @@ impl Duplicates {
             .collect()
     }
 
-    /// Starts moving exact copies into [`ASIDE_DIR`]; every path must be a spare copy now. No
+    /// Starts moving exact copies to the trash; every path must be a spare copy now. No
     /// path: every spare copy. Answers with the job as started; [`Self::overview`] follows it.
     pub async fn set_aside(self: &Arc<Self>, paths: Vec<String>) -> Result<WorkStatus, DupError> {
         if paths.is_empty() {
@@ -812,38 +671,41 @@ impl Duplicates {
         })
         .await
         .map_err(|_| refuse("the request was interrupted"))??;
-        self.room_for(paths.len())?;
-        let running = self.begin("Setting aside", paths.len())?;
-        let started = lock(&self.job).clone();
+        self.trash.room_for(paths.len()).map_err(refuse)?;
+        let running = self
+            .trash
+            .begin(SETTING_ASIDE, paths.len())
+            .map_err(refuse)?;
+        let started = self.trash.job();
         let me = self.clone();
         tokio::spawn(async move {
             let _running = running;
             let _w = me.writing.lock().await;
+            let _t = me.trash.writing.lock().await;
             let it = me.clone();
             let moves = tokio::task::spawn_blocking(move || {
-                if let Err(full) = it.room_for(paths.len()) {
-                    lock(&it.job).failed.push(full.0);
+                if let Err(full) = it.trash.room_for(paths.len()) {
+                    it.trash.failed(full);
                     return;
                 }
                 let spare = it.spare();
-                let mut saved = Saved::new(&it.store);
+                let flush = || it.store.flush();
+                let mut saved = Saved::new(&it.trash, Some(&flush));
                 for p in &paths {
-                    if it.stop_asked(p) {
+                    if it.trash.stop_asked(p) {
                         break;
                     }
                     let r = if spare.contains(p) {
                         let bytes = audio::stamp(&it.root.join(p)).map_or(0, |s| s.1);
-                        it.move_one(p, it.entry(p, bytes), &mut saved)
+                        it.move_one(p, it.entry(p, bytes), FROM, &mut saved)
                     } else {
                         Err("no longer an exact copy of one that is kept".to_owned())
                     };
-                    it.stepped(p, r);
+                    it.trash.stepped(p, r);
                 }
             });
             if moves.await.is_err() {
-                lock(&me.job)
-                    .failed
-                    .push("the move was interrupted".to_owned());
+                me.trash.failed("the move was interrupted".to_owned());
             }
             me.finish("duplicates.set_aside", "Set aside").await;
         });
@@ -868,12 +730,14 @@ impl Duplicates {
             return Err(refuse(format!("{bad:?} is not a track of the library")));
         }
         let _w = self.writing.lock().await;
+        let _t = self.trash.writing.lock().await;
         let me = self.clone();
         let (mut done, moved) = tokio::task::spawn_blocking(move || {
-            me.room_for(paths.len())?;
+            me.trash.room_for(paths.len()).map_err(refuse)?;
             let mut done = DupDone::default();
             let mut moved = Vec::new();
-            let mut saved = Saved::new(&me.store);
+            let flush = || me.store.flush();
+            let mut saved = Saved::new(&me.trash, Some(&flush));
             for p in &paths {
                 let bytes = audio::stamp(&me.root.join(p)).map_or(0, |s| s.1);
                 let entry = index.track(p).map(|(album, track)| Entry {
@@ -883,7 +747,7 @@ impl Duplicates {
                     album: album.title.clone(),
                     bytes,
                 });
-                match me.move_one(p, entry, &mut saved) {
+                match me.move_one(p, entry, FROM_REQUESTS, &mut saved) {
                     Ok(()) => {
                         done.done += 1;
                         moved.push(p.clone());
@@ -915,155 +779,129 @@ impl Duplicates {
         Ok(done)
     }
 
-    /// `Err` when the set-aside list cannot take `more` entries: asked before the first move,
-    /// so that no file is moved and then left unlisted.
-    fn room_for(&self, more: usize) -> Result<(), DupError> {
-        if self.store.room(List::Aside) < more {
-            return Err(refuse(
-                "too many copies are set aside: empty the list first",
-            ));
-        }
-        Ok(())
-    }
-
-    /// Moves one file into [`ASIDE_DIR`], then lists it as set aside: at once in memory, in
-    /// `duplicates.json` when `saved` says so. Never overwrites. Every set-aside goes through
+    /// Moves one file to the trash, then takes it off Flagged. Every set-aside goes through
     /// here.
     fn move_one(
         &self,
         path: &str,
         entry: Option<Entry>,
+        from: &'static str,
         saved: &mut Saved<'_>,
     ) -> Result<(), String> {
-        let from = self.root.join(path);
-        let to = self.root.join(ASIDE_DIR).join(path);
-        if to.exists() {
-            return Err("a copy of the same name is already set aside".to_owned());
-        }
-        to.parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::rename(&from, &to))
-            .map_err(files::words)?;
+        let e = entry.unwrap_or_default();
+        self.trash.move_song(
+            path,
+            Song {
+                title: e.title,
+                artist: e.artist,
+                album: e.album,
+                bytes: e.bytes,
+                since_ms: if e.since_ms == 0 {
+                    now_ms()
+                } else {
+                    e.since_ms
+                },
+                from,
+            },
+            saved,
+        )?;
         self.store.remove_unsaved(List::Flagged, &[path.to_owned()]);
-        let listed = match entry {
-            Some(e) => self
-                .store
-                .add_unsaved(List::Aside, vec![(path.to_owned(), e)])
-                .map(|_| ())
-                .map_err(|why| format!("moved, but not listed: {why}")),
-            None => Ok(()),
-        };
-        saved.changed();
-        listed
+        Ok(())
     }
 
-    /// Starts moving copies set aside back to where they were. Answers with the job as
-    /// started.
+    /// Starts moving copies set aside from the trash back to where they were. Answers with
+    /// the job as started.
     pub async fn put_back(self: &Arc<Self>, paths: Vec<String>) -> Result<WorkStatus, DupError> {
         self.check_request(&paths)?;
-        let running = self.begin("Putting back", paths.len())?;
-        let started = lock(&self.job).clone();
+        let running = self
+            .trash
+            .begin(PUTTING_BACK, paths.len())
+            .map_err(refuse)?;
+        let started = self.trash.job();
         let me = self.clone();
         tokio::spawn(async move {
             let _running = running;
             let _w = me.writing.lock().await;
+            let _t = me.trash.writing.lock().await;
             let it = me.clone();
             let moves = tokio::task::spawn_blocking(move || {
-                let listed = it.store.all(List::Aside);
-                let aside = it.root.join(ASIDE_DIR);
-                let mut saved = Saved::new(&it.store);
+                let mut saved = Saved::new(&it.trash, None);
                 for p in &paths {
-                    if it.stop_asked(p) {
+                    if it.trash.stop_asked(p) {
                         break;
                     }
-                    let from = aside.join(p);
-                    let to = it.root.join(p);
-                    let r = if !listed.contains_key(p) {
-                        Err("not listed as set aside".to_owned())
-                    } else if to.exists() {
-                        Err("a file is there again: move it away first".to_owned())
-                    } else {
-                        to.parent()
-                            .map_or(Ok(()), std::fs::create_dir_all)
-                            .and_then(|()| std::fs::rename(&from, &to))
-                            .map_err(files::words)
+                    let r = match it.trash.song_id(p, &MINE) {
+                        Some(id) => it.trash.restore_song(id, &mut saved),
+                        None => Err("not listed as set aside".to_owned()),
                     };
-                    if r.is_ok() {
-                        if let Some(dir) = from.parent() {
-                            prune(dir, &aside);
-                        }
-                        it.store
-                            .remove_unsaved(List::Aside, std::slice::from_ref(p));
-                        saved.changed();
-                    }
-                    it.stepped(p, r);
+                    it.trash.stepped(p, r);
                 }
             });
             if moves.await.is_err() {
-                lock(&me.job)
-                    .failed
-                    .push("the move was interrupted".to_owned());
+                me.trash.failed("the move was interrupted".to_owned());
             }
             me.finish("duplicates.put_back", "Put back").await;
         });
         Ok(started)
     }
 
-    /// Deletes the copies set aside, for good. Only files listed as set aside, inside
-    /// [`ASIDE_DIR`], are deleted.
+    /// Deletes the copies set aside, for good: only what the trash lists as sent from here.
     pub async fn empty(self: &Arc<Self>) -> Result<DupDone, DupError> {
         self.writable().map_err(refuse)?;
         let _w = self.writing.lock().await;
-        let me = self.clone();
-        let (done, gone) = tokio::task::spawn_blocking(move || {
-            let aside = me.root.join(ASIDE_DIR);
-            let mut done = DupDone::default();
-            let mut gone = Vec::new();
-            for p in me.store.all(List::Aside).into_keys().filter(|p| plain(p)) {
-                let file = aside.join(&p);
-                match std::fs::remove_file(&file) {
-                    Ok(()) => done.done += 1,
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(e) => {
-                        done.failed.push(format!("{p}: {}", files::words(e)));
-                        continue;
-                    }
-                }
-                if let Some(dir) = file.parent() {
-                    prune(dir, &aside);
-                }
-                gone.push(p);
-            }
-            me.store.remove(List::Aside, &gone);
-            let _ = std::fs::remove_dir(&aside);
-            (done, gone)
-        })
-        .await
-        .map_err(|_| refuse("the request was interrupted"))?;
-        if !gone.is_empty() || !done.failed.is_empty() {
-            let n = done.done as usize;
+        let _t = self.trash.writing.lock().await;
+        let (gone, failed) = self.trash.empty_songs(&MINE).await.map_err(refuse)?;
+        let n = gone.len();
+        if n > 0 || !failed.is_empty() {
             let message = format!("Deleted {n} set-aside {} for good", copies(n));
-            let total = gone.len();
-            self.log("duplicates.empty", &message, gone, total, &done.failed)
+            self.log("duplicates.empty", &message, gone, n, &failed)
                 .await;
         }
-        Ok(done)
+        Ok(DupDone {
+            done: count(n),
+            failed,
+        })
+    }
+
+    /// What was set aside before the shared trash, for its one-time move (trash::migrate).
+    pub(crate) fn old_aside(&self) -> std::collections::BTreeMap<String, Entry> {
+        self.store.all(List::Aside)
+    }
+
+    pub(crate) fn forget_old_aside(&self, paths: &[String]) {
+        self.store.remove_unsaved(List::Aside, paths);
+    }
+
+    pub(crate) fn save_lists(&self) {
+        self.store.flush();
+    }
+
+    pub(crate) fn music_root(&self) -> &std::path::Path {
+        &self.root
+    }
+
+    /// Taken before the trash's own lock, never after it.
+    pub(crate) fn writing(&self) -> &tokio::sync::Mutex<()> {
+        &self.writing
     }
 
     pub fn list(&self, which: List) -> DupList {
-        let mut items: Vec<DupItem> = self
-            .store
-            .all(which)
-            .into_iter()
-            .map(|(path, e)| DupItem {
-                path,
-                title: e.title,
-                artist: e.artist,
-                album: e.album,
-                bytes: e.bytes,
-                since_ms: e.since_ms,
-            })
-            .collect();
+        let mut items: Vec<DupItem> = match which {
+            List::Aside => self.trash.songs(&MINE),
+            List::Flagged => self
+                .store
+                .all(which)
+                .into_iter()
+                .map(|(path, e)| DupItem {
+                    path,
+                    title: e.title,
+                    artist: e.artist,
+                    album: e.album,
+                    bytes: e.bytes,
+                    since_ms: e.since_ms,
+                })
+                .collect(),
+        };
         items.sort_by(|a, b| {
             let k = |i: &DupItem| (tonearm_proto::library::fold(&i.artist), i.album.clone());
             k(a).cmp(&k(b)).then_with(|| a.path.cmp(&b.path))
@@ -1091,32 +929,44 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("tonearm-dupjob-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("state")).expect("a state folder");
+        std::fs::create_dir_all(dir.join("music")).expect("a music folder");
         let d = Duplicates::new(Config {
             library: None,
             music_root: dir.join("music"),
             state_dir: Some(dir.join("state")),
             mpd: None,
+            trash: Bin::open(dir.join("music"), Some(&dir.join("state"))),
             activity: None,
         });
         (d, dir)
     }
 
-    fn set_aside_by_hand(d: &Duplicates, path: &str, with_file: bool) {
-        let file = d.root.join(ASIDE_DIR).join(path);
-        if with_file {
-            std::fs::create_dir_all(file.parent().expect("a parent")).expect("a folder");
-            std::fs::write(&file, b"audio").expect("a file");
-        }
-        let entry = Entry {
+    fn entry(title: &str) -> Entry {
+        Entry {
             since_ms: 1,
-            title: path.to_owned(),
+            title: title.to_owned(),
             artist: String::new(),
             album: String::new(),
             bytes: 5,
-        };
-        d.store
-            .add(List::Aside, vec![(path.to_owned(), entry)])
-            .expect("room");
+        }
+    }
+
+    /// A copy moved to the trash the way a set-aside does it.
+    fn set_aside_by_hand(d: &Duplicates, path: &str) {
+        let file = d.root.join(path);
+        std::fs::create_dir_all(file.parent().expect("a parent")).expect("a folder");
+        std::fs::write(&file, b"audio").expect("a file");
+        let mut saved = Saved::new(&d.trash, None);
+        d.move_one(path, Some(entry(path)), FROM, &mut saved)
+            .expect("moves");
+    }
+
+    fn aside(d: &Duplicates) -> Vec<String> {
+        d.list(List::Aside)
+            .items
+            .into_iter()
+            .map(|i| i.path)
+            .collect()
     }
 
     async fn finished(d: &Duplicates) -> WorkStatus {
@@ -1133,9 +983,8 @@ mod tests {
     #[tokio::test]
     async fn one_job_at_a_time_and_a_stop_leaves_every_file_where_the_list_says() {
         let (d, dir) = rig("stop");
-        std::fs::create_dir_all(&d.root).expect("a music folder");
-        set_aside_by_hand(&d, "A/1.flac", true);
-        set_aside_by_hand(&d, "A/2.flac", true);
+        set_aside_by_hand(&d, "A/1.flac");
+        set_aside_by_hand(&d, "A/2.flac");
         let paths = vec!["A/1.flac".to_owned(), "A/2.flac".to_owned()];
 
         let held = d.writing.lock().await;
@@ -1154,25 +1003,25 @@ mod tests {
         let job = finished(&d).await;
         assert_eq!(job.summary, "Put back 0 files, stopped before the other 2");
         assert!(!job.stopping && job.failed.is_empty(), "{job:?}");
-        assert_eq!(d.store.all(List::Aside).len(), 2, "still listed");
-        assert!(d.root.join(ASIDE_DIR).join("A/1.flac").exists());
+        assert_eq!(aside(&d).len(), 2, "still listed");
+        assert!(!d.root.join("A/1.flac").exists());
 
         d.put_back(paths).await.expect("starts again");
         let job = finished(&d).await;
         assert_eq!((job.summary.as_str(), job.moved), ("Put back 2 files", 2));
         assert!(d.root.join("A/1.flac").exists() && d.root.join("A/2.flac").exists());
-        assert!(d.store.all(List::Aside).is_empty());
+        assert!(aside(&d).is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
     async fn a_file_that_fails_is_reported_and_the_others_still_move() {
         let (d, dir) = rig("fail");
-        std::fs::create_dir_all(&d.root).expect("a music folder");
-        set_aside_by_hand(&d, "A/gone.flac", false);
-        set_aside_by_hand(&d, "A/there.flac", true);
+        set_aside_by_hand(&d, "A/taken.flac");
+        set_aside_by_hand(&d, "A/there.flac");
+        std::fs::write(d.root.join("A/taken.flac"), b"a new one").expect("a file");
         d.put_back(vec![
-            "A/gone.flac".into(),
+            "A/taken.flac".into(),
             "A/there.flac".into(),
             "A/never-listed.flac".into(),
         ])
@@ -1181,54 +1030,45 @@ mod tests {
         let job = finished(&d).await;
         assert_eq!(job.summary, "Put back 1 file, 2 failed");
         assert_eq!((job.done, job.moved, job.errors), (3, 1, 2));
-        assert!(job.failed[0].starts_with("A/gone.flac: "), "{job:?}");
+        assert!(job.failed[0].starts_with("A/taken.flac: "), "{job:?}");
         assert!(d.root.join("A/there.flac").exists());
         assert_eq!(
-            d.store.all(List::Aside).into_keys().collect::<Vec<_>>(),
-            ["A/gone.flac"],
+            std::fs::read(d.root.join("A/taken.flac")).expect("a file"),
+            b"a new one",
+            "never over a file that is there again"
+        );
+        assert_eq!(
+            aside(&d),
+            ["A/taken.flac"],
             "what did not move stays listed"
         );
         let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
-    async fn a_file_is_listed_as_soon_as_it_is_moved_and_never_past_the_room_left() {
+    async fn a_file_is_listed_as_soon_as_it_is_moved_and_saved_once_a_second_at_most() {
         let (d, dir) = rig("one");
         std::fs::create_dir_all(d.root.join("A")).expect("a folder");
         std::fs::write(d.root.join("A/1.flac"), b"audio").expect("a file");
-        let entry = Entry {
-            since_ms: 1,
-            title: "One".into(),
-            artist: String::new(),
-            album: String::new(),
-            bytes: 5,
-        };
+        d.store
+            .add(List::Flagged, vec![("A/1.flac".into(), entry("One"))])
+            .expect("room");
         let state = dir.join("state");
-        let mut saved = Saved::new(&d.store);
-        d.move_one("A/1.flac", Some(entry.clone()), &mut saved)
+        let reopened = || Bin::open(d.root.clone(), Some(&state)).list().items.len();
+        let flush = || d.store.flush();
+        let mut saved = Saved::new(&d.trash, Some(&flush));
+        d.move_one("A/1.flac", Some(entry("One")), FROM, &mut saved)
             .expect("moves");
-        assert!(d.store.all(List::Aside).contains_key("A/1.flac"));
-        assert!(
-            Store::open(Some(&state)).all(List::Aside).is_empty(),
-            "the file is written once a second at most"
-        );
+        assert_eq!(aside(&d), ["A/1.flac"]);
+        assert_eq!(reopened(), 0, "the file is written once a second at most");
         std::fs::write(d.root.join("A/1.flac"), b"again").expect("a file");
-        assert!(
-            d.move_one("A/1.flac", Some(entry), &mut saved).is_err(),
-            "never over a copy already set aside"
-        );
-        assert!(d.root.join("A/1.flac").exists());
+        d.move_one("A/1.flac", Some(entry("One")), FROM, &mut saved)
+            .expect("a second copy of the same name gets its own place");
         drop(saved);
+        assert_eq!(reopened(), 2, "and whenever the moving ends");
         assert!(
-            Store::open(Some(&state))
-                .all(List::Aside)
-                .contains_key("A/1.flac"),
-            "and whenever the moving ends"
-        );
-        assert!(d.room_for(store::MAX_ENTRIES - 1).is_ok());
-        assert!(
-            d.room_for(store::MAX_ENTRIES).is_err(),
-            "asked before any move"
+            Store::open(Some(&state)).all(List::Flagged).is_empty(),
+            "taken off Flagged, saved with it"
         );
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1236,7 +1076,7 @@ mod tests {
     #[tokio::test]
     async fn a_job_that_is_dropped_no_longer_runs() {
         let (d, _dir) = rig("drop");
-        let running = d.begin("Setting aside", 3).expect("starts");
+        let running = d.trash.begin("Setting aside", 3).expect("starts");
         assert!(d.job().running);
         drop(running);
         let job = d.job();
