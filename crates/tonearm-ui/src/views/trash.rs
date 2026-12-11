@@ -9,10 +9,11 @@ use tonearm_proto::duplicates::fmt_bytes;
 use tonearm_proto::ratings::{
     TrashDone, TrashGhost, TrashItem, TrashKind, TrashList, TrashRequest,
 };
-use tonearm_proto::tidy::WorkStatus;
+use tonearm_proto::tidy::{WorkStatus, plural};
 
-use super::bin_table::{Ask, Columns, Confirm, Job, Row, Table, bump, plural, send};
+use super::bin_table::{Ask, Columns, Confirm, Job, Picked, Row, Table, bump, send};
 use crate::http;
+use crate::route::{Route, Section};
 use crate::ui::store;
 
 const POLL: Duration = Duration::from_millis(1500);
@@ -22,7 +23,7 @@ fn row(i: &TrashItem) -> Row {
     let (artist, under) = match i.kind {
         TrashKind::Album => (
             i.artist.clone(),
-            format!("Album \u{b7} {}", plural(i.files as usize, "file", "files")),
+            format!("Album \u{b7} {}", plural(i.files, "file")),
         ),
         TrashKind::Song => {
             let by = [i.artist.as_str(), i.album.as_str()]
@@ -45,16 +46,13 @@ fn row(i: &TrashItem) -> Row {
 
 /// "3 albums and 12 songs", "1 song".
 fn what(items: &[TrashItem]) -> String {
+    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     let albums = items.iter().filter(|i| i.kind == TrashKind::Album).count();
     let songs = items.len() - albums;
-    match (albums, songs) {
-        (0, s) => plural(s, "song", "songs"),
-        (a, 0) => plural(a, "album", "albums"),
-        (a, s) => format!(
-            "{} and {}",
-            plural(a, "album", "albums"),
-            plural(s, "song", "songs")
-        ),
+    match (count(albums), count(songs)) {
+        (0, s) => plural(s, "song"),
+        (a, 0) => plural(a, "album"),
+        (a, s) => format!("{} and {}", plural(a, "album"), plural(s, "song")),
     }
 }
 
@@ -62,8 +60,12 @@ fn what(items: &[TrashItem]) -> String {
 fn empty_text(l: &TrashList) -> String {
     let mut what = [
         (!l.items.is_empty()).then(|| what(&l.items)),
-        (!l.ghosts.is_empty())
-            .then(|| plural(l.ghosts.len(), "unlisted folder", "unlisted folders")),
+        (!l.ghosts.is_empty()).then(|| {
+            plural(
+                u32::try_from(l.ghosts.len()).unwrap_or(u32::MAX),
+                "unlisted folder",
+            )
+        }),
     ]
     .into_iter()
     .flatten()
@@ -74,11 +76,23 @@ fn empty_text(l: &TrashList) -> String {
     format!("Delete {what} for good? This cannot be undone.")
 }
 
+/// A part of the list, read in a memo, so that a list read again redraws only what changed.
+fn of<T: Default>(
+    data: RwSignal<Option<Result<TrashList, String>>>,
+    f: impl Fn(&TrashList) -> T,
+) -> T {
+    data.with(|d| match d {
+        Some(Ok(l)) => f(l),
+        _ => T::default(),
+    })
+}
+
 #[component]
 pub fn Trash() -> impl IntoView {
     let rev = RwSignal::new(0u32);
     let data = RwSignal::new(None::<Result<TrashList, String>>);
     let ask = RwSignal::new(None::<Ask>);
+    let picked = RwSignal::new(Picked::default());
     Effect::new(move |_| {
         rev.get();
         spawn_local(async move {
@@ -91,6 +105,35 @@ pub fn Trash() -> impl IntoView {
             }
         });
     });
+    let state = Memo::new(move |_| {
+        data.with(|d| {
+            d.as_ref()
+                .map(|r| r.as_ref().map(|_| ()).map_err(String::clone))
+        })
+    });
+    let items = Memo::new(move |_| of(data, |l| l.items.clone()));
+    let ghosts = Memo::new(move |_| of(data, |l| l.ghosts.clone()));
+    let behind = Memo::new(move |_| of(data, |l| l.left_behind));
+    let why = Memo::new(move |_| {
+        of(data, |l| {
+            if l.writable {
+                String::new()
+            } else {
+                l.why.clone()
+            }
+        })
+    });
+    let head = Memo::new(move |_| {
+        of(data, |l| {
+            if l.items.is_empty() {
+                "Nothing listed".to_owned()
+            } else {
+                format!("{} \u{b7} {}", what(&l.items), fmt_bytes(l.bytes))
+            }
+        })
+    });
+    let rows = Memo::new(move |_| items.with(|i| i.iter().map(row).collect::<Vec<_>>()));
+    let nothing = Memo::new(move |_| items.with(Vec::is_empty) && ghosts.with(Vec::is_empty));
     let writable = Signal::derive(move || {
         data.with(|d| matches!(d, Some(Ok(l)) if l.writable && !l.job.running))
     });
@@ -122,6 +165,19 @@ pub fn Trash() -> impl IntoView {
             ),
         }
     });
+    let empty = move |_| {
+        let text = data.with_untracked(|d| match d {
+            Some(Ok(l)) => empty_text(l),
+            _ => String::new(),
+        });
+        ask.set(Some(Ask {
+            text,
+            button: "Delete for good",
+            url: "/api/trash/empty",
+            body: None,
+            next: None,
+        }));
+    };
     let cols = Columns {
         what: "Album or song \u{b7} where it goes back",
         size: "Size \u{b7} trashed",
@@ -129,65 +185,48 @@ pub fn Trash() -> impl IntoView {
         every: "Select everything in the trash",
         verb: "Restore",
     };
+    let page = move || {
+        view! {
+            {move || {
+                let w = why.get();
+                (!w.is_empty()).then(|| view! { <p class="muted">{w}</p> })
+            }}
+            <Show when=move || { behind.get() > 0 }>
+                <p class="muted" role="status">
+                    {move || {
+                        format!(
+                            "{} could not move from the old set-aside folder. Tonearm tries again at each start; ",
+                            plural(behind.get(), "file"),
+                        )
+                    }}
+                    <a class="link" href=Route::Section(Section::Activity).href()>
+                        "Settings \u{203a} Activity"
+                    </a>
+                    " says why. A link in that folder is left alone: remove it by hand."
+                </p>
+            </Show>
+            <Show
+                when=move || !nothing.get()
+                fallback=|| view! { <p class="muted pad">"The trash is empty."</p> }
+            >
+                <h2 class="big-h">{move || head.get()}</h2>
+                <p class="muted">"Still on disk until you empty the trash. Restored songs come back in Duplicates' To review."</p>
+                <button class="btn" type="button" disabled=move || !writable.get() on:click=empty>
+                    "Empty trash"
+                </button>
+                <Show when=move || rows.with(|r| !r.is_empty())>
+                    <Table rows=rows picked=picked cols=cols writable=writable act=restore/>
+                </Show>
+                <Unlisted ghosts=ghosts rev=rev ask=ask writable=writable/>
+            </Show>
+        }
+    };
     view! {
         <Job job=job rev=rev stop="/api/trash/stop"/>
-        {move || match data.get() {
+        {move || match state.get() {
             None => view! { <p class="muted pad" role="status">"Loading\u{2026}"</p> }.into_any(),
             Some(Err(e)) => view! { <p class="err-msg" role="alert">{e}</p> }.into_any(),
-            Some(Ok(l)) => {
-                let why = (!l.writable && !l.why.is_empty()).then(|| view! { <p class="muted">{l.why.clone()}</p> });
-                let behind = (l.left_behind > 0)
-                    .then(|| {
-                        view! {
-                            <p class="muted" role="status">
-                                {format!(
-                                    "{} could not move from the old set-aside folder. Tonearm tries again at each start; Settings \u{203a} Activity says why.",
-                                    plural(l.left_behind as usize, "file", "files"),
-                                )}
-                            </p>
-                        }
-                    });
-                if l.items.is_empty() && l.ghosts.is_empty() {
-                    return view! {
-                        {why}
-                        {behind}
-                        <p class="muted pad">"The trash is empty."</p>
-                    }
-                        .into_any();
-                }
-                let empty = Ask {
-                    text: empty_text(&l),
-                    button: "Delete for good",
-                    url: "/api/trash/empty",
-                    body: None,
-                    next: None,
-                };
-                let head = if l.items.is_empty() {
-                    "Nothing listed".to_owned()
-                } else {
-                    format!("{} \u{b7} {}", what(&l.items), fmt_bytes(l.bytes))
-                };
-                let rows: Vec<Row> = l.items.iter().map(row).collect();
-                let listed = (!rows.is_empty())
-                    .then(|| view! { <Table rows=rows cols=cols writable=writable act=restore/> });
-                view! {
-                    {why}
-                    {behind}
-                    <h2 class="big-h">{head}</h2>
-                    <p class="muted">"Still on disk until you empty the trash. Restored songs come back in Duplicates' To review."</p>
-                    <button
-                        class="btn"
-                        type="button"
-                        disabled=move || !writable.get()
-                        on:click=move |_| ask.set(Some(empty.clone()))
-                    >
-                        "Empty trash"
-                    </button>
-                    {listed}
-                    <Unlisted ghosts=l.ghosts rev=rev ask=ask writable=writable/>
-                }
-                    .into_any()
-            }
+            Some(Ok(())) => page().into_any(),
         }}
         <Confirm ask=ask rev=rev/>
     }
@@ -197,21 +236,22 @@ pub fn Trash() -> impl IntoView {
 /// or put there by hand. A numbered folder can go back where its files were.
 #[component]
 fn Unlisted(
-    ghosts: Vec<TrashGhost>,
+    ghosts: Memo<Vec<TrashGhost>>,
     rev: RwSignal<u32>,
     ask: RwSignal<Option<Ask>>,
     writable: Signal<bool>,
 ) -> impl IntoView {
-    (!ghosts.is_empty()).then(|| {
-        view! {
+    view! {
+        <Show when=move || ghosts.with(|g| !g.is_empty())>
             <h2 class="gh">"Not in the list"</h2>
             <p class="muted">"Left by a removal that was cut short, or put in the trash folder by hand."</p>
             <ul class="list gap" aria-label="Not in the list">
-                {ghosts
-                    .into_iter()
-                    .map(|g| {
+                <For
+                    each=move || ghosts.get()
+                    key=|g| (g.name.clone(), g.files, g.bytes, g.restorable)
+                    children=move |g| {
                         let name = g.name.clone();
-                        let sub = format!("{} \u{b7} {}", plural(g.files as usize, "file", "files"), fmt_bytes(g.bytes));
+                        let sub = format!("{} \u{b7} {}", plural(g.files, "file"), fmt_bytes(g.bytes));
                         let gone = Ask {
                             text: format!("Delete {} ({}) for good? This cannot be undone.", g.name, fmt_bytes(g.bytes)),
                             button: "Delete for good",
@@ -252,11 +292,11 @@ fn Unlisted(
                                 </button>
                             </li>
                         }
-                    })
-                    .collect_view()}
+                    }
+                />
             </ul>
-        }
-    })
+        </Show>
+    }
 }
 
 #[cfg(test)]

@@ -110,10 +110,44 @@ test("a running job shows how far it is, with Stop, and locks the buttons", asyn
   const card = page.getByRole("region", { name: "Progress" });
   await expect(card).toContainText("Restoring 3 of 40…");
   await expect(page.getByText("2 files could not move from the old set-aside folder")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Settings › Activity" })).toHaveAttribute("href", "#/settings/activity");
   await expect(page.getByRole("button", { name: "Empty trash" })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Restore Song" })).toBeDisabled();
   await axe(page);
   await card.getByRole("button", { name: "Stop" }).click();
   await expect(card).toContainText("Stopping after this file…");
   expect(stopped).toBe(true);
+});
+
+test("a list read again while a job runs keeps the ticks and the focused box", async ({ page }) => {
+  let reads = 0;
+  const song = (id: number) => ({
+    id, title: `Song ${id}`, artist: "Band", files: 1, bytes: 9, since_ms: 0, kind: "song", album: "Album", path: `Band/Album/0${id} Song.flac`,
+  });
+  await page.route("**/api/trash", (route) => {
+    reads += 1;
+    return route.fulfill({
+      json: {
+        items: [song(1), song(2), song(3)],
+        bytes: 27,
+        ghosts: [{ name: "900", files: 1, bytes: 5, restorable: true }],
+        left_behind: 0,
+        writable: true,
+        job: { running: true, what: "Restoring", done: reads, total: 40, current: "", moved: 0, errors: 0, stoppable: true, stopping: false },
+      },
+    });
+  });
+  await open(page);
+  await page.getByRole("checkbox", { name: "Select Band/Album/01 Song.flac" }).check();
+  const second = page.getByRole("checkbox", { name: "Select Band/Album/02 Song.flac" });
+  await second.check();
+  await second.evaluate((e) => e.setAttribute("data-mark", "same"));
+  const seen = reads;
+  await expect.poll(() => reads, { timeout: 10_000 }).toBeGreaterThanOrEqual(seen + 2);
+  await expect(second).toBeChecked();
+  await expect(page.getByRole("checkbox", { name: "Select Band/Album/01 Song.flac" })).toBeChecked();
+  await expect(page.getByRole("checkbox", { name: "Select Band/Album/03 Song.flac" })).not.toBeChecked();
+  await expect(second).toBeFocused();
+  await expect(second, "the same element, not one drawn again").toHaveAttribute("data-mark", "same");
+  await expect(page.getByRole("region", { name: "Selection" })).toContainText("2 selected");
 });
