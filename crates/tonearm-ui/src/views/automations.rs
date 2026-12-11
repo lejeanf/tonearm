@@ -11,7 +11,7 @@ use tonearm_proto::automation::{
 use super::settings::Group;
 use crate::auto::{Autos, browser_offset, last_run_line, now_ms, trigger_device};
 use crate::route::{Route, Section};
-use crate::ui::{Ic, Saved, Sheet, Store, Switch, go, pulse, store};
+use crate::ui::{Ic, Saved, Sheet, Switch, go, pulse, store};
 use crate::ws::Conn;
 
 const LEARN_SECS: u32 = 30;
@@ -46,9 +46,10 @@ fn first_device(auto: Autos) -> u32 {
     auto.devices.with(|d| d.first().map_or(0, |d| d.id))
 }
 
-fn playlist_names(st: Store) -> Vec<String> {
-    st.playlists
-        .with(|p| p.iter().map(|p| p.name.clone()).collect())
+fn playlist_names() -> Vec<String> {
+    conn()
+        .playlists
+        .with(|l| l.playlists.iter().map(|p| p.name.clone()).collect())
 }
 
 fn parse_password(p: &str) -> Option<Password> {
@@ -673,10 +674,10 @@ pub fn Automations() -> impl IntoView {
                                     class="act two"
                                     type="button"
                                     on:click=move |_| {
-                                        let playlist = playlist_names(st)
+                                        let playlist = playlist_names()
                                             .into_iter()
                                             .next()
-                                            .unwrap_or_else(|| "Morning".to_owned());
+                                            .unwrap_or_default();
                                         auto.draft.set(Some(template(i, first_device(auto), &playlist)));
                                         templates.set(false);
                                         go(Route::Automation(0));
@@ -1322,7 +1323,7 @@ pub fn AutomationEditor(id: u32) -> impl IntoView {
         let rule = auto
             .draft
             .get_untracked()
-            .unwrap_or_else(|| template(3, first_device(auto), "Morning"));
+            .unwrap_or_else(|| template(3, first_device(auto), ""));
         return view! { <Editor orig=rule/> }.into_any();
     }
     let exists = Memo::new(move |_| auto.rules.with(|v| v.iter().any(|r| r.id == id)));
@@ -1331,7 +1332,7 @@ pub fn AutomationEditor(id: u32) -> impl IntoView {
             let rule = auto
                 .rules
                 .with_untracked(|v| v.iter().find(|r| r.id == id).cloned())
-                .unwrap_or_else(|| template(3, 0, "Morning"));
+                .unwrap_or_else(|| template(3, 0, ""));
             view! { <Editor orig=rule/> }.into_any()
         } else if !auto.loaded.get() {
             view! { <p class="muted pad" role="status">"Loading\u{2026}"</p> }.into_any()
@@ -1414,7 +1415,7 @@ fn Editor(orig: Rule) -> impl IntoView {
             Pick::Trigger => draft.update(|d| d.trigger = new_trigger(k, first_device(auto))),
             Pick::Condition => draft.update(|d| d.conditions.push(new_condition(k))),
             Pick::Action => {
-                let playlist = playlist_names(st).into_iter().next().unwrap_or_default();
+                let playlist = playlist_names().into_iter().next().unwrap_or_default();
                 let station = stations(conn).first().map_or(0, |s| s.0);
                 draft.update(|d| d.actions.push(new_action(k, &playlist, station)));
             }
@@ -1599,7 +1600,7 @@ fn Editor(orig: Rule) -> impl IntoView {
         </Group>
         <datalist id="playlist-names">
             {move || {
-                playlist_names(st)
+                playlist_names()
                     .into_iter()
                     .map(|n| view! { <option value=n></option> })
                     .collect_view()
