@@ -37,6 +37,8 @@ means nothing has been released yet.
   a key or a setting with `tonearm setup set-secret` or `set`, or importing radio stations with
   `tonearm import-mympd`, while the server runs could be undone by the server's next save. Both now take turns on
   the file and keep each other's changes.
+- **Duplicates actions are in the Activity log**: setting aside, putting back, flagging,
+  unflagging and deleting for good each leave one entry with the count and the files.
 - **Tags & names can write tags to files it refused before.** MP3s with text stored without a
   byte order mark (the cause of artist names shown as Chinese characters), a blank comment
   language, two tags one after the other, or a long gap before the sound are now written. A
