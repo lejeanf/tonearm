@@ -9,11 +9,14 @@ means nothing has been released yet.
 ## [Unreleased]
 
 ### Added
-- **Duplicates: review faster.** Compare has a seek bar under the copy that is playing, and
-  **Play** on the other copy carries on from the same moment. After each decision the next
-  song to compare opens by itself, with **Skip**. The list sorts by artist, album or
-  certainty, and ticked songs are fixed in one go with **Fix N** (exact copies set aside, the
-  others flagged, nothing deleted).
+- **Duplicates: review faster.** A song unfolds in the list to compare its copies, with no
+  window in the way: each copy shows its waveform, the played part is coloured, and the
+  waveform is the scrub bar. **Play** on the other copy carries on from the same moment. After
+  each decision the next song to compare unfolds by itself, with **Skip**. The list sorts by
+  artist, album or certainty. Ticked songs are fixed in one go with **Fix N** (exact copies
+  set aside, the others flagged keeping the copy chosen in each row, nothing deleted);
+  **Shift+click** ticks a range and **Ctrl+click** adds a row. The selection sits in the
+  header row, which stays in view, instead of floating over the list.
 
 ### Changed
 - **Covers** rows show before and after: the cover the album has now, an arrow, and the cover

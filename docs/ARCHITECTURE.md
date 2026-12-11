@@ -609,14 +609,23 @@ says the same under the title; paths wrap.
 
 **Reviewing duplicates** (`views/duplicates.rs`) is all in the page; the server has no new
 route. The list is `ordered` by the page (artist, album of the kept copy, or the server's
-order, most certain first). `Compare` walks the songs whose copies differ in that order: after
-a flag or a dismissal `sel` moves to the next one, and closes after the last. The copy MPD is
-playing gets the player's `SeekBar` (`views/seek.rs`); Play on another copy of the same song
-sends `LibraryPlay` and, once that is acknowledged, `Seek` to where the first one was. The box at
-the top of the table ticks `listed`, the songs on screen, never one behind **Show more**; a
-change of order unticks the songs it takes off screen (`Picked::only`). **Fix
+order, most certain first). There is no sheet: a song whose copies differ unfolds into
+`Compare`, inside its row. A flag, a dismissal or Skip calls `advance`, which unfolds the next
+such song in that order (showing more rows if it is past the page) and scrolls to it. Each
+copy's `Wave` (`views/seek.rs`) asks `/api/waveform` when the row unfolds, never for a folded
+row; for the copy MPD is playing it is the slider (`WaveSeek`: `Scrub`, the played part
+clipped by `--p`). Play on another copy of the same song sends `LibraryPlay` and, once that
+is acknowledged, `Seek` to where the first one was. The copy to keep that was changed in a
+row lives in `Keeps` (song id to copy index, pruned with each overview); `kept` falls back to
+the suggested one. The box at the top of the table ticks `listed`, the songs on screen, never
+one behind **Show more**; a change of order unticks the songs it takes off screen
+(`Picked::only`); `Picked::click` is the Shift range from the last row clicked. The selection
+(count, Fix, Clear) is in the header row `.ctbl-head.pin`, sticky under the top bar, not in a
+`.ctbl-bar` over the rows. **Fix
 N** builds two writes (`plan`) from the ticked groups, the copies as the overview gave them: `flag`
-for the open copies that are neither kept nor spare, then `set-aside` for the spare ones
+for the open copies that are neither kept nor spare, then `set-aside` for the spare ones (a
+song whose kept copy was changed to a spare one has its other copies flagged and none set
+aside: the kept copy never moves)
 (`Ask::next`: the second is sent only when the first went through; a set-aside that the server
 refuses because the copies changed moves nothing). The page asks for the overview again every
 1.5 s while a job or the first check runs; the server's push alone is not enough, because the
