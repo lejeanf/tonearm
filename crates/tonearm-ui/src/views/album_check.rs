@@ -3,18 +3,20 @@
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use tonearm_proto::album_check::{AlbumCheck as Check, AlbumProblem, AlbumProblemKind as Kind};
+use tonearm_proto::album_check::{
+    AlbumCheck as Check, AlbumProblem, AlbumProblemKind as Kind, Unchecked,
+};
 
 use crate::http;
 use crate::route::{Route, intern};
 use crate::ui::Ic;
 
-/// The page that looks for what a line of `unchecked` names before its colon.
-fn scans(line: &str) -> Option<Route> {
-    match line.split(':').next()? {
-        "Tags & names" => Some(Route::Tidy),
-        "Duplicates" => Some(Route::Duplicates),
-        _ => None,
+/// The page whose scan a check of this kind reads.
+fn scans(kind: Kind) -> Route {
+    match kind {
+        Kind::Cover => Route::Covers,
+        Kind::Tags | Kind::Names => Route::Tidy,
+        Kind::Duplicates => Route::Duplicates,
     }
 }
 
@@ -96,12 +98,12 @@ pub fn AlbumCheck(album: u32, open: RwSignal<bool>, find_cover: Callback<()>) ->
                         {c
                             .unchecked
                             .into_iter()
-                            .map(|text| {
-                                let page = scans(&text);
+                            .map(|Unchecked { kind, why }| {
+                                let page = scans(kind);
                                 view! {
                                     <p class="muted unchecked">
-                                        {format!("Not checked. {text}. ")}
-                                        {page.map(|r| view! { <a class="link" href=r.href()>{format!("Open {}", r.label())}</a> })}
+                                        {format!("Not checked. {}: {why}. ", page.label())}
+                                        <a class="link" href=page.href()>{format!("Open {}", page.label())}</a>
                                     </p>
                                 }
                             })
@@ -120,11 +122,9 @@ mod tests {
 
     #[test]
     fn a_check_that_could_not_run_links_to_the_page_that_scans_it() {
-        assert!(scans("Tags & names: not scanned yet") == Some(Route::Tidy));
-        assert!(
-            scans("Duplicates: the library has not been looked through yet")
-                == Some(Route::Duplicates)
-        );
-        assert!(scans("Something else").is_none());
+        assert!(scans(Kind::Tags) == Route::Tidy);
+        assert!(scans(Kind::Names) == Route::Tidy);
+        assert!(scans(Kind::Duplicates) == Route::Duplicates);
+        assert!(scans(Kind::Cover) == Route::Covers);
     }
 }
