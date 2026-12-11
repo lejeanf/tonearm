@@ -967,6 +967,19 @@ shows without a reload. The cover count follows the cover finder's status on its
 not change `rev` (the Covers page already follows that status). The first count after a start
 keeps `rev`. A count that cannot be made (MPD unreachable) keeps the last numbers.
 
+On the album page (`views/album_check.rs`, a screen of the `tidy` chunk, fetched when the menu
+entry is first used) each problem is a line with a button: a cover opens the page's own
+Find cover sheet, tags and names are links to `Route::TidyAlbum` and `Route::TidyNames`
+(`#/music/tags/album/{id}`, `#/music/tags/names/{id}`, the id checked as sixteen hex digits),
+which open Tags & names on the Albums or File names tab aimed at that album through
+`Writes::fix` and `Writes::names`. An id that a tag fix or a rename has since changed is no
+longer there: the page then shows its whole list and says the album has nothing left.
+Duplicates is a link to `Route::DuplicatesOf` (`#/music/duplicates/album/{library id}`): the
+page reads the album's files once (`/api/library/album/{id}`) and keeps, of each overview,
+the songs with a copy among them (`only_album`); the button that sets aside every exact
+copy of the library is not shown there. A line of `unchecked` links to the page named before
+its colon.
+
 **Check this album** (`GET /api/library/album/{id}/check`, `fixes::Sources::album_check`)
 asks the same functions for one album, matched by its files in the full index (flagged copies
 included): the cover finder's state (`CoverState::to_fix`), the Tags & names albums holding
