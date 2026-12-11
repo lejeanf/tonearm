@@ -356,7 +356,7 @@ fn AlbumCovers() -> impl IntoView {
                                     });
                                 }
                             />
-                            <span class="grow">{format!("{n} albums")}</span>
+                            <span class="grow">{crate::live::plural(n, "album")}</span>
                             <span>"Cover found"</span>
                         </div>
                         <ul class="ctbl cov" aria-label="Albums to fix">
