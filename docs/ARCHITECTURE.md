@@ -976,7 +976,7 @@ which open Tags & names on the Albums or File names tab aimed at that album thro
 longer there: the page then shows its whole list and says the album has nothing left.
 Duplicates is a link to `Route::DuplicatesOf` (`#/music/duplicates/album/{library id}`): the
 page reads the album's files once (`/api/library/album/{id}`) and keeps, of each overview,
-the songs with an open copy among them (`only_album`); the button that sets aside every exact
+the songs with a copy among them (`only_album`); the button that sets aside every exact
 copy of the library is not shown there. A line of `unchecked` links to the page named before
 its colon.
 
