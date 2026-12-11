@@ -128,9 +128,9 @@ impl Mock {
                 {"id": 2, "path": "/other", "accessible": true, "freeSpace": 100}
             ])),
             ("GET", "/api/v1/qualityprofile") => {
-                ok(json!([{"id": 1, "name": "Lossless"}, {"id": 2, "name": "Any"}]))
+                ok(json!([{"id": 1, "name": "Lossless"}, {"id": 2, "name": "\u{1b}Any\u{7}"}]))
             }
-            ("GET", "/api/v1/metadataprofile") => ok(json!([{"id": 1, "name": "Standard"}])),
+            ("GET", "/api/v1/metadataprofile") => ok(json!([{"id": 1, "name": "Stan\u{0}dard"}])),
             ("GET", "/api/v1/search") => {
                 let mut items =
                     vec![json!({"foreignId": ARTIST, "id": 0, "artist": self.artist()})];
@@ -664,6 +664,7 @@ async fn options_search_request_download_import_and_rescan() -> TestResult {
     assert_eq!(options["root_folders"][0]["path"], "/music");
     assert_eq!(options["music_root"], "/srv/music");
     assert_eq!(options["quality_profiles"][1]["name"], "Any");
+    assert_eq!(options["metadata_profiles"][0]["name"], "Standard");
     assert_eq!(options["metadata_profiles"][0]["id"], 1);
 
     let (status, found) = r.get("/api/lidarr/search?q=first%20light").await?;

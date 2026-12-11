@@ -370,6 +370,14 @@ the interface waits for MPD to answer a browsing question.
   stay the same across rebuilds and restarts (deep links keep working). A second album with the
   same artist and title adds its folder to the hash. What the cover pass found is kept in
   `<state>/thumbs/covers.json`, so a restart does not read every picture again.
+- **Music files by extension:** one list, `library::files::is_audio`, says which files
+  are music for the cover finder, tidying, the trash and the setup's folder probe. Three
+  lists differ on purpose: a Lidarr download (`lidarr/unzip.rs`) keeps only the common types
+  plus its extras (cue, log, pictures); the waveform (`waveform::EXTENSIONS`) only what its decoder
+  reads; Duplicates' ranking (`duplicates/rank.rs`) only the lossless types. The library itself
+  takes whatever MPD lists, CUE sheets and images included (`library/model.rs`). Folder
+  pictures are `cover`, `folder` or `front` in JPEG, PNG or WebP (`library::art::NAMES`,
+  `EXTS`), for the library and the cover finder alike.
 - **Rebuilds:** on MPD's `database` idle event and on **Rescan** (`LibraryRescan`, which
   sends `update` to MPD; it needs a paired device when the admin token is on). A gzip JSON
   snapshot in the state directory (`library.json.gz`) is used at start when MPD's
@@ -601,10 +609,38 @@ other lists should too rather than adding another table style. Tags & names adds
 Duplicates adds `.ctbl.dup` (To review: two `.c-meta.two` cells of two lines, **Kept** and
 **Goes**, under a `.ctbl-head.dup`; unfolded, `.c-more.copies` lists every copy with a `.c-tag`
 of keep, goes, compare or flagged) and `.ctbl.lst` (Flagged and Set aside: tick box, song and
-path, size and when, one button; the date is `auto::when_text`, as in Automations: a
-browser date call of its own had moved 25 KB of shared code into every tab's first load).
+path, size and when, one button; the date is `auto::when_text`, as in Automations: with
+a browser date call of its own the build crossed a threshold in wasm-split's grouping of
+shared code, and 25 KB of it moved into every tab's first load).
 At 520 px or less the two cells are hidden and `.c-found`
 says the same under the title; paths wrap.
+
+**Reviewing duplicates** (`views/duplicates.rs`) is all in the page; the server has no new
+route. The list is `ordered` by the page (artist, album of the kept copy, or the server's
+order, most certain first). There is no sheet: a song whose copies differ unfolds into
+`Compare`, inside its row. A flag, a dismissal or Skip calls `advance`, which unfolds the next
+such song in that order (showing more rows if it is past the page) and scrolls to it. Each
+copy's `Wave` (`views/seek.rs`) asks `/api/waveform` when the row unfolds, never for a folded
+row; for the copy MPD is playing it is the slider (`WaveSeek`: `Scrub`, the played part
+clipped by `--p`). Play on another copy of the same song sends `LibraryPlay` and, once that
+is acknowledged, `Seek` to where the first one was. The copy to keep that was changed in a
+row lives in `Keeps` (song id to copy index, pruned with each overview); `kept` falls back to
+the suggested one. The box at the top of the table ticks `listed`, the songs on screen, never
+one behind **Show more**; a change of order unticks the songs it takes off screen
+(`Picked::only`); `Picked::click` is the Shift range from the last row clicked. The selection
+(count, Fix, Clear) is in the header row `.ctbl-head.pin`, sticky under the top bar, not in a
+`.ctbl-bar` over the rows.The rows are a keyed list (`row_key`: the song's id and what
+its copies are), apart from what stands above them (`Top`), so the overview asked for every
+1.5 s during a job leaves an unfolded row, its waves, the focus and a scrub under way as
+they are; a row is built again only when its song changed. **Fix
+N** builds two writes (`plan`) from the ticked groups, the copies as the overview gave them: `flag`
+for the open copies that are neither kept nor spare, then `set-aside` for the spare ones (a
+song whose kept copy was changed to a spare one has its other copies flagged and none set
+aside: the kept copy never moves)
+(`Ask::next`: the second is sent only when the first went through; a set-aside that the server
+refuses because the copies changed moves nothing). The page asks for the overview again every
+1.5 s while a job or the first check runs; the server's push alone is not enough, because the
+last one comes before MPD's rescan ends.
 
 ## Tags and names
 
@@ -957,6 +993,23 @@ when `rev` changes (`Conn::on_fixes_changed`), so a rescan or a change made in a
 shows without a reload. The cover count follows the cover finder's status on its own and does
 not change `rev` (the Covers page already follows that status). The first count after a start
 keeps `rev`. A count that cannot be made (MPD unreachable) keeps the last numbers.
+
+**Check this album** (`GET /api/library/album/{id}/check`, `fixes::Sources::album_check`)
+asks the same functions for one album, matched by its files in the full index (flagged copies
+included): the cover finder's state (`CoverState::to_fix`), the Tags & names albums holding
+its files that `Tidy::to_fix` would count (`to_fix_view`), the files `naming::plan` would
+rename in those, and the Duplicates groups `to_review` would count that hold one of its files
+(`to_review_among`). The answer (`AlbumCheck`) has one problem per line the page shows, with
+the target its button opens: the Tags & names album id for tags and names, the album id for
+duplicates, nothing for a cover. It reads each page's last scan and never starts one, so it
+stays cheap: it waits for no scan that runs (Tags & names keeps its last finished scan
+apart, `Tidy::last`), and its one real cost is one `naming::plan` of the whole library per
+check, the work a File names visit does. A source not scanned yet (Tags & names before the first count, the copies not
+looked for yet) is listed under `unchecked`, never as a problem. It runs only when asked and
+is not gated, like the fixing pages' own lists. A song whose copies sit in two albums counts
+in both, so the albums' sum can pass the Duplicates count; covers, tags and names add up
+exactly. The lines use the pages' own words (`CoverState::words`, `Issue::words`, `tidy::files_to_rename`,
+`duplicates::songs_with_copies`).
 
 The library's own `LibraryStatus.covers` counts flags before the user's marks; the interface
 does not show it.
@@ -1628,7 +1681,12 @@ earlier, it shows *Loading…* and appears when the chunk does.
 
 - **Build:** trunk cannot split, so its post-build hook `scripts/split-wasm.sh` replaces the
   WASM and JS it produced: cargo's linked module goes through `wasm-split-cli` (pinned; the
-  `#[wasm_split]` macro is `wasm_split_helpers`), `wasm-bindgen` and `wasm-opt`. Every file of
+  `#[wasm_split]` macro is `wasm_split_helpers`), `wasm-bindgen` and `wasm-opt`. wasm-split
+  merges small shared chunks greedily while one more request seems dearer than the bytes it
+  saves; its default (16 KiB) made a tab load code only other tabs use whenever a change tipped
+  a merge (Radios went from 285.5 to 299.5 KB with a Duplicates change). The script passes
+  `--request-cost 6144`: about 13 chunks instead of 7, 7 KB more in all, and every tab's
+  first load lower (at 0.1.9: Radios 259.4, Music 283.7, Settings 240.0, Player 261.7 KB). Every file of
   one build carries the same hash in its name. It needs `-Clink-args=--emit-relocs` and
   `strip = false`; `.cargo/config.toml` also sets Leptos's `erase_components`, which makes the
   whole interface about a quarter smaller.
@@ -1760,7 +1818,18 @@ when a feature makes a new outbound request.
   stays behind. Two writes of one path at the same time would share the temporary file: each
   caller must serialise its writes (a lock or a single writing task). The library
   caches, which several tasks may write at once, still use `library::write_atomic` (a
-  temporary file per call). `fsutil::read_limited` reads a bounded regular file without
+  temporary file per call).
+- **Files two processes write:** `secrets.json` and `settings.json` (the server, and
+  `tonearm setup set-secret` and `set`) and `radios.json` (the server, and
+  `tonearm import-mympd`). Each change takes an exclusive
+  `flock` on `<file>.lock` (`fsutil::locked`), reads the file again, changes only what it
+  meant to and writes it, so neither undoes the other's change. The lock file is opened
+  read-only when it exists, else created with mode 0600 and the owner of the data file (or
+  its folder), so the service user and a helper run as root can both take it; a link is not
+  followed. A process waits up to 5 s for the other; when the lock cannot be taken the change
+  is refused and logged, never written without it. The lock is never held across an
+  `.await`. `--pair-link` only reads.
+- `fsutil::read_limited` reads a bounded regular file without
   following a link, and `fsutil::take_request` is how both root helpers pick up their request.
 - **Config:** `/etc/tonearm/config.toml` (`--config` or `TONEARM_CONFIG` for another path),
   written once from `config.example.toml` and never overwritten; `TONEARM_*` environment
@@ -1894,7 +1963,7 @@ Search and filters query the radio-browser directory; a pasted address in the se
 
 ### Radio favourites file
 
-`radios.json` in the state directory. Ids are never reused (`next_id` is saved). Writes go to a temp file, are synced and renamed. The file has a schema `version`; an unreadable or newer file is never overwritten: the store comes up empty and blocked and every change fails with the reason. The file is re-read when it changed on disk (`tonearm import-mympd` writes it while the service runs).
+`radios.json` in the state directory. Ids are never reused (`next_id` is saved). Writes go to a temp file, are synced and renamed. The file has a schema `version`; an unreadable or newer file is never overwritten: the store comes up empty and blocked and every change fails with the reason. The file is re-read when it changed on disk (`tonearm import-mympd` writes it while the service runs), and always before a change, under the lock described in [Configuration and state](#configuration-and-state).
 
 ### Configuration loading
 
@@ -1902,7 +1971,7 @@ The file is `--config`, else `$TONEARM_CONFIG`, else `/etc/tonearm/config.toml`.
 
 ### Secrets file and credentials
 
-`secrets.json` is a flat name/value object, mode 0600, replaced atomically. systemd credentials (`$CREDENTIALS_DIRECTORY`) win over the file and are never written back. A `Secret` does not reveal its value through `Debug`, `Display` or `Serialize`; only `expose()` does.
+`secrets.json` is a flat name/value object, mode 0600, replaced atomically. A change reads the file again under its lock and changes only its own names, so a secret the setup helper stored while the server runs stays. systemd credentials (`$CREDENTIALS_DIRECTORY`) win over the file and are never written back. A `Secret` does not reveal its value through `Debug`, `Display` or `Serialize`; only `expose()` does.
 
 ### Guarded fetcher
 
