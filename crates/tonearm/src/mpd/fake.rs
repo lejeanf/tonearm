@@ -304,6 +304,32 @@ pub fn garbled_library() -> Vec<FakeSong> {
     out
 }
 
+/// Albums named with an email address and a telephone number instead of a name.
+pub fn contact_library() -> Vec<FakeSong> {
+    let mut out = Vec::new();
+    for (dir, artist, album) in [
+        (
+            "Sample Quartet/Night Train",
+            "Sample Quartet",
+            "booking@example.com",
+        ),
+        (
+            "Sample Band/Station Mix",
+            "Sample Band",
+            "Booking: +1 555 0100",
+        ),
+    ] {
+        for (i, title) in ["First", "Second"].iter().enumerate() {
+            let n = i + 1;
+            out.push(
+                FakeSong::new(&format!("{dir}/{n:02}.flac"), title, artist, album, 200)
+                    .album_artist(artist),
+            );
+        }
+    }
+    out
+}
+
 /// Made-up library for scale tests; few albums have a picture, so the cover pass stays cheap.
 pub fn generated_library(albums: usize, tracks: usize) -> Vec<FakeSong> {
     const A: [&str; 16] = [

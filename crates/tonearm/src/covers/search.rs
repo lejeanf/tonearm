@@ -254,7 +254,7 @@ impl Covers {
                     tracing::debug!(error = %e, "no Cover Art Archive image");
                 }
                 Err(e) => {
-                    let note = format!("{}: {e}", f.source);
+                    let note = crate::net::fetch::plain(&f.source, &e);
                     if !notes.contains(&note) {
                         notes.push(note);
                     }

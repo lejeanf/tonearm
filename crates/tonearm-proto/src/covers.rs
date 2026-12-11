@@ -36,6 +36,9 @@ pub struct CoverAlbum {
     /// library's ("Live (Deluxe) CD1" is searched as "Live"; an empty artist: any artist).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search: Option<(String, String)>,
+    /// The album name holds contact or promo text: it is not searched for.
+    #[serde(default)]
+    pub contact: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -187,6 +190,9 @@ pub struct BulkJob {
     /// Albums of this job no source knows (kept until the next job starts).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nothing: Vec<String>,
+    /// Albums a source was too busy for, searched once more at the end of the job.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub busy: Vec<String>,
     /// The best candidate of each album that got one, waiting for approval.
     pub suggestions: Vec<Suggestion>,
     /// Albums for which nothing was found (they went on the Wanted list).

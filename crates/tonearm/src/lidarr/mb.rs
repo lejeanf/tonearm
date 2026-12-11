@@ -22,7 +22,6 @@ const KEPT: usize = 3000;
 const PACE: Duration = Duration::from_secs(1);
 const MAX_BODY: usize = 2 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(20);
-const RETRY_AFTER: Duration = Duration::from_secs(3);
 /// Consecutive failures after which a piece of work gives up.
 const GIVE_UP: usize = 3;
 /// Releases read per browse (MusicBrainz's maximum).
@@ -210,14 +209,7 @@ impl Discover {
             trusted: self.mb_mirror,
             ..Request::json(&url, MAX_BODY, TIMEOUT)
         };
-        let fetched = match self.mb.get(&req).await {
-            // MusicBrainz answers 503 when its rate limit is hit: once more, after a pause.
-            Err(e) if e.contains(" 503 ") || e.contains(" 429 ") => {
-                tokio::time::sleep(RETRY_AFTER).await;
-                self.mb.get(&req).await
-            }
-            other => other,
-        };
+        let fetched = self.mb.get_patiently(&req).await;
         match fetched.and_then(|f| {
             serde_json::from_slice::<Value>(&f.body).map_err(|_| "not valid JSON".to_owned())
         }) {
