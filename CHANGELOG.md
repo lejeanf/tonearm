@@ -8,6 +8,16 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Added
+- **Duplicates: review faster.** A song unfolds in the list to compare its copies, with no
+  window in the way: each copy shows its waveform, the played part is coloured, and the
+  waveform is the scrub bar. **Play** on the other copy carries on from the same moment. After
+  each decision the next song to compare unfolds by itself, with **Skip**. The list sorts by
+  artist, album or certainty. Ticked songs are fixed in one go with **Fix N** (exact copies
+  set aside, the others flagged keeping the copy chosen in each row, nothing deleted);
+  **Shift+click** ticks a range and **Ctrl+click** adds a row. The selection sits in the
+  header row, which stays in view, instead of floating over the list.
+
 ### Changed
 - The Radios tab downloads about 40 KB less before it first shows, and every other tab a little
   less: the interface's shared code is cut into a few more, smaller pieces.
@@ -20,6 +30,9 @@ means nothing has been released yet.
   once.
 
 ### Fixed
+- **Duplicates** no longer stays on "Updating the library…" after a set-aside or a put-back
+  that the server has finished: the page now asks again by itself while a job or the first
+  check runs, where it used to wait for the server to tell it.
 - **A key, setting or radio station saved from the command line is no longer lost.** Storing
   a key or a setting with `tonearm setup set-secret` or `set`, or importing radio stations with
   `tonearm import-mympd`, while the server runs could be undone by the server's next save. Both now take turns on
