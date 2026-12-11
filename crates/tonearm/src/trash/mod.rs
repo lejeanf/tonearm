@@ -2,6 +2,7 @@
 //! until the trash is emptied. See docs/ARCHITECTURE.md, "Album trash".
 
 mod bin;
+pub mod migrate;
 mod plan;
 
 use std::sync::Arc;
