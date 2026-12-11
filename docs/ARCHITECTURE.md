@@ -370,6 +370,14 @@ the interface waits for MPD to answer a browsing question.
   stay the same across rebuilds and restarts (deep links keep working). A second album with the
   same artist and title adds its folder to the hash. What the cover pass found is kept in
   `<state>/thumbs/covers.json`, so a restart does not read every picture again.
+- **Music files by extension:** one list, `library::files::is_audio`, says which files
+  are music for the cover finder, tidying, the trash and the setup's folder probe. Three
+  lists differ on purpose: a Lidarr download (`lidarr/unzip.rs`) keeps only the common types
+  plus its extras (cue, log, pictures); the waveform (`waveform::EXTENSIONS`) only what its decoder
+  reads; Duplicates' ranking (`duplicates/rank.rs`) only the lossless types. The library itself
+  takes whatever MPD lists, CUE sheets and images included (`library/model.rs`). Folder
+  pictures are `cover`, `folder` or `front` in JPEG, PNG or WebP (`library::art::NAMES`,
+  `EXTS`), for the library and the cover finder alike.
 - **Rebuilds:** on MPD's `database` idle event and on **Rescan** (`LibraryRescan`, which
   sends `update` to MPD; it needs a paired device when the admin token is on). A gzip JSON
   snapshot in the state directory (`library.json.gz`) is used at start when MPD's

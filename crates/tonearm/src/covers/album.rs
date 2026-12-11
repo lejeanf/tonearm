@@ -166,12 +166,6 @@ impl std::fmt::Debug for Library {
     }
 }
 
-/// Audio file extensions that make a folder an album.
-const AUDIO: [&str; 11] = [
-    "flac", "mp3", "m4a", "ogg", "opus", "wav", "aiff", "aif", "wv", "ape", "dsf",
-];
-const IMAGE_STEMS: [&str; 3] = ["cover", "folder", "front"];
-const IMAGE_EXTS: [&str; 3] = ["jpg", "jpeg", "png"];
 /// How deep a scan goes below the root (Artist/Album/CD1 is 3).
 const MAX_DEPTH: usize = 4;
 /// Folders visited at most in one scan.
@@ -333,7 +327,7 @@ fn scan(root: &Path) -> HashMap<String, AlbumInfo> {
                 if depth < MAX_DEPTH && !hidden {
                     stack.push((path, depth + 1));
                 }
-            } else if ft.is_file() && has_ext(&path, &AUDIO) {
+            } else if ft.is_file() && crate::library::files::is_audio(&path) {
                 has_audio = true;
             }
         }
@@ -390,7 +384,9 @@ fn folder_cover(dir: &Path) -> CoverFlag {
             .and_then(|s| s.to_str())
             .unwrap_or_default()
             .to_ascii_lowercase();
-        if !IMAGE_STEMS.contains(&stem.as_str()) || !has_ext(&path, &IMAGE_EXTS) {
+        if !crate::library::art::NAMES.contains(&stem.as_str())
+            || !has_ext(&path, &crate::library::art::EXTS)
+        {
             continue;
         }
         if !entry.file_type().is_ok_and(|t| t.is_file()) {
@@ -426,6 +422,8 @@ mod tests {
             ("Artist A/Second", vec!["01.mp3", "cover.jpg"]),
             ("Artist B/Big", vec!["01.flac", "Folder.PNG"]),
             ("Artist B/Notes", vec!["readme.txt"]),
+            ("Artist C/Ogg", vec!["01.oga", "cover.webp"]),
+            ("Artist C/Dsd", vec!["01.dff"]),
         ] {
             std::fs::create_dir_all(root.join(dir)).unwrap();
             for f in files {
@@ -435,6 +433,9 @@ mod tests {
                     }
                     "Folder.PNG" => {
                         crate::covers::image::sample(800, 600, ::image::ImageFormat::Png)
+                    }
+                    "cover.webp" => {
+                        crate::covers::image::sample(500, 500, ::image::ImageFormat::WebP)
                     }
                     _ => b"audio".to_vec(),
                 };
@@ -447,11 +448,22 @@ mod tests {
             .iter()
             .map(|a| (a.artist.as_str(), a.title.as_str()))
             .collect();
-        assert_eq!(names, vec![("Artist A", "First"), ("Artist A", "Second")]);
+        assert_eq!(
+            names,
+            vec![
+                ("Artist A", "First"),
+                ("Artist A", "Second"),
+                ("Artist C", "Dsd")
+            ]
+        );
         assert_eq!(missing[0].cover, CoverFlag::Missing);
         assert_eq!(missing[1].cover, CoverFlag::Present { px: 300 });
         let big = src.album(&folder_id(Path::new("Artist B/Big"))).unwrap();
         assert_eq!(big.cover, CoverFlag::Present { px: 600 });
+        let ogg = src.album(&folder_id(Path::new("Artist C/Ogg"))).unwrap();
+        assert_eq!(ogg.cover, CoverFlag::Present { px: 500 });
+        let dsd = src.album(&folder_id(Path::new("Artist C/Dsd"))).unwrap();
+        assert_eq!(dsd.cover, CoverFlag::Missing);
         // A cover written later is seen after `cover_changed`.
         let first = missing[0].clone();
         std::fs::write(

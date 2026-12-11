@@ -3,6 +3,7 @@
 //! because MPD cannot see changes other machines make on a network share.
 
 pub mod art;
+pub mod files;
 pub mod model;
 pub mod photos;
 pub mod play;
