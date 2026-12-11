@@ -342,7 +342,7 @@ impl Lidarr {
     /// Sets slskd's API key; empty clears it.
     pub fn set_slskd_key(&self, key: &str) -> Result<(), LidarrError> {
         let key = key.trim();
-        if key.len() > 256 || !key.bytes().all(|b| b.is_ascii_graphic()) {
+        if !crate::secrets::valid_key(key) {
             return Err(invalid(
                 "the API key may only contain letters, digits and punctuation",
             ));
