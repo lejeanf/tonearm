@@ -704,37 +704,34 @@ a.row.now .rt::before,.tile.now .tt::before{content:"\25B6\FE0E\00A0";font-size:
 .ctbl fieldset{margin:0;padding:0;border:0}
 .ctbl legend{color:var(--dim);font-size:.75rem}
 .ctbl label{display:flex;align-items:center;gap:10px;min-height:44px}
-/* The table inside an unfolded row, on the same grid: --n field columns share what is right of
-   Tracks. On a phone each release stacks, its fields labelled. */
+/* An unfolded album: the sources, then Before | After. The After column starts at the same x
+   in both tables. */
 .ctbl.cols .c-more{padding:0 0 8px}
-.ctbl table.releases{display:block;margin:0;border-collapse:collapse;font-size:.8125rem}
-.releases tbody,.releases tr{display:block}
-.releases th,.releases td{padding:0 10px 0 0;text-align:left;overflow-wrap:break-word;min-width:0}
-.releases th{color:var(--dim);font-size:.75rem;font-weight:400}
-.releases label{min-height:0;gap:8px}
-.releases label input{flex:none;margin:0;accent-color:var(--accent)}
-.releases small,.releases .dim{color:var(--dim)}
-.releases td small{display:block;font-size:.75rem;line-height:1.25}
-.releases tbody tr{border-top:.5px solid var(--line)}
-@media (min-width:700px){
-.releases thead{display:block}
-.releases tr{display:grid;grid-template-columns:var(--c-artist) minmax(0,1fr) var(--c-tracks) repeat(var(--n),calc((var(--c-what) + var(--c-act) + var(--c-tog)) / var(--n)));align-items:center;min-height:40px}
-.releases thead tr{min-height:36px}
-.releases tr.names td:first-child{grid-column:1/3}
-.releases tr.names td:nth-child(2){display:none}
-}
-@media (max-width:699px){
-.releases thead{display:none}
-.releases tbody tr{display:grid;grid-template-columns:minmax(0,1fr) auto;align-content:center;min-height:40px;padding:4px 0}
-.releases td:nth-child(2){grid-column:1;grid-row:2;padding-left:25px}
-.releases td:nth-child(2) small,.releases td[data-f] small{display:inline;margin-left:8px}
-.releases td.num{grid-column:2;grid-row:1;padding:0;color:var(--dim)}
-.releases td.num span:not(:empty)::after{content:" tracks"}
-.releases tr.names td:nth-child(2){display:none}
-.releases td[data-f]{display:flex;grid-column:1/-1;gap:8px;padding-left:25px}
-.releases td[data-f]::before{content:attr(data-f);flex:0 0 88px;color:var(--dim)}
-.releases td.none{display:none}
-}
+.sources{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0 16px;font-size:.875rem}
+.sources fieldset{display:flex;flex-wrap:wrap;gap:0 18px;min-width:0}
+.sources .link{min-height:34px;padding:0;border:0;background:none;color:var(--accent);font:inherit;cursor:pointer}
+.sources input{flex:none;margin:0;accent-color:var(--accent)}
+table.diff{width:100%;margin:0 0 10px;border-collapse:collapse;table-layout:fixed;font-size:.8125rem;line-height:1.3}
+.diff th,.diff td{padding:3px 8px 3px 0;text-align:left;vertical-align:top;overflow-wrap:anywhere;font-weight:400}
+.diff thead th{color:var(--dim);font-size:.75rem;border-bottom:.5px solid var(--line)}
+.diff tbody tr{border-bottom:.5px solid var(--line);height:25px}
+.diff.d-all thead th:first-child,.diff.d-all tbody th{width:96px;padding-left:12px;color:var(--dim)}
+.diff.d-all thead th:first-child{padding-left:0}
+.diff.d-all thead th:last-child{width:50%}
+.diff.d-all tbody{background:var(--surface)}
+.diff td{color:var(--dim)}
+.diff .changed{color:var(--accent)}
+.diff.d-tracks td{display:table-cell}
+.diff .d-no{float:left;width:2.6em;text-align:right;font-variant-numeric:tabular-nums}
+.diff .d-ti{display:block;margin-left:3.2em}
+.diff small{display:block;font-size:.75rem}
+.diff tr.grp th{padding-left:0;color:inherit;font-weight:500}
+.diff tr.grp label{min-height:34px}
+.diff tr.grp input{margin:0;accent-color:var(--accent)}
+.notone{margin:4px 0 10px;padding:8px 12px;border-radius:var(--r2);background:var(--warn-bg);font-size:.8125rem}
+.notone p{margin:0}
+.notone p:first-child{color:var(--warn)}
+@media (max-width:600px){.diff.d-all thead th:first-child,.diff.d-all tbody th{width:76px;padding-left:4px}.diff .d-no{width:2em}.diff .d-ti{margin-left:2.5em}}
 /* File names (.paths): artist folder, album folder and file name in columns, grouped by artist;
    the track rows of an unfolded album use the same ones. */
 .sumbar>.grow{flex:1;min-width:0;margin:0;font-size:.875rem}
@@ -851,3 +848,13 @@ button.more{display:block;width:100%;min-height:44px;padding:0;border:0;border-b
 .te-changes{max-height:40vh;overflow:auto;margin:0 0 8px;padding:0;list-style:none;font-size:.875rem;overflow-wrap:anywhere}
 .te-changes li{padding:4px 0;border-top:.5px solid var(--line)}
 .te-changes small{display:block;color:var(--dim);font-size:.75rem}
+.alb-check{margin:8px 0 12px;padding:6px 12px 8px;border-radius:var(--r2);background:var(--surface)}
+.alb-check p{margin:0}
+.alb-check .chk-head{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:40px}
+.alb-check ul{margin:0;padding:0;list-style:none}
+.alb-check li{display:flex;align-items:center;gap:12px;padding:8px 0;border-top:.5px solid var(--line)}
+.alb-check li .grow{flex:1;min-width:0;display:flex;flex-direction:column}
+.alb-check li small{color:var(--dim);overflow-wrap:anywhere}
+.alb-check .btn{min-height:34px;width:auto;white-space:nowrap;text-decoration:none;display:inline-flex;align-items:center}
+.alb-check .ok{display:flex;align-items:center;gap:8px;padding:6px 0 4px}
+.alb-check .unchecked{padding:6px 0 2px}

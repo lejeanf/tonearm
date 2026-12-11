@@ -144,7 +144,13 @@ pub enum Route {
     RequestComplete(u32),
     Covers,
     Tidy,
+    /// Tags & names at one album of its Albums tab, by its Tags & names id.
+    TidyAlbum(&'static str),
+    /// Tags & names at one album of its File names tab.
+    TidyNames(&'static str),
     Duplicates,
+    /// Duplicates, To review, with only the songs of this library album.
+    DuplicatesOf(u32),
     /// Liked and disliked.
     Rated,
     /// Removed albums and songs set aside, in one list.
@@ -186,7 +192,13 @@ impl Route {
             }
             ["music", "covers"] => Route::Covers,
             ["music", "tags"] => Route::Tidy,
+            ["music", "tags", "album", n] if tidy_id(n) => Route::TidyAlbum(intern(n)),
+            ["music", "tags", "names", n] if tidy_id(n) => Route::TidyNames(intern(n)),
+            ["music", "tags", ..] => Route::Tidy,
             ["music", "duplicates"] => Route::Duplicates,
+            ["music", "duplicates", "album", n] => {
+                id(n).map_or(Route::Duplicates, Route::DuplicatesOf)
+            }
             ["music", "rated"] => Route::Rated,
             ["music", "trash"] => Route::Trash,
             ["settings"] => Route::Settings,
@@ -217,7 +229,10 @@ impl Route {
             Route::RequestComplete(n) => format!("#/music/requests/complete/{n}"),
             Route::Covers => "#/music/covers".into(),
             Route::Tidy => "#/music/tags".into(),
+            Route::TidyAlbum(n) => format!("#/music/tags/album/{n}"),
+            Route::TidyNames(n) => format!("#/music/tags/names/{n}"),
             Route::Duplicates => "#/music/duplicates".into(),
+            Route::DuplicatesOf(n) => format!("#/music/duplicates/album/{n}"),
             Route::Rated => "#/music/rated".into(),
             Route::Trash => "#/music/trash".into(),
             Route::Settings => "#/settings".into(),
@@ -243,12 +258,14 @@ impl Route {
             | Route::Album(_)
             | Route::Covers
             | Route::Tidy
+            | Route::TidyAlbum(_)
+            | Route::TidyNames(_)
             | Route::Duplicates
             | Route::Rated
             | Route::Trash
             | Route::Queue => Some(Route::Artists),
             Route::Playlist(_) => Some(Route::Playlists),
-            Route::RequestComplete(n) => Some(Route::Album(n)),
+            Route::RequestComplete(n) | Route::DuplicatesOf(n) => Some(Route::Album(n)),
             Route::RequestArtist(_) | Route::RequestLabel(_) => Some(Route::Requests),
             Route::Section(_) => Some(Route::Settings),
             Route::Device(_) => Some(Route::Section(Section::Devices)),
@@ -267,8 +284,8 @@ impl Route {
             Route::Player => "Now playing",
             Route::Queue => "Queue",
             Route::Covers => "Covers",
-            Route::Tidy => "Tags & names",
-            Route::Duplicates => "Duplicates",
+            Route::Tidy | Route::TidyAlbum(_) | Route::TidyNames(_) => "Tags & names",
+            Route::Duplicates | Route::DuplicatesOf(_) => "Duplicates",
             Route::Rated => "Liked & disliked",
             Route::Trash => "Trash",
             Route::RequestArtist(_) => "Choose albums",
@@ -287,11 +304,13 @@ impl Route {
             | Route::Album(_)
             | Route::Covers
             | Route::Tidy
+            | Route::TidyAlbum(_)
+            | Route::TidyNames(_)
             | Route::Duplicates
             | Route::Rated
             | Route::Trash => "Artists",
             Route::Queue => "Music",
-            Route::RequestComplete(_) => "Album",
+            Route::RequestComplete(_) | Route::DuplicatesOf(_) => "Album",
             Route::RequestArtist(_) | Route::RequestLabel(_) => "Requests",
             Route::Playlist(_) => "Playlists",
             Route::Section(_) => "Settings",
@@ -300,6 +319,11 @@ impl Route {
             _ => "",
         }
     }
+}
+
+/// A Tags & names album id as the server writes it: sixteen hex digits.
+fn tidy_id(s: &str) -> bool {
+    s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// Leaked for the life of the page so that `Route` can stay `Copy`.
@@ -340,7 +364,10 @@ mod tests {
             Route::RequestComplete(7),
             Route::Covers,
             Route::Tidy,
+            Route::TidyAlbum("00ab12cd34ef5678"),
+            Route::TidyNames("00ab12cd34ef5678"),
             Route::Duplicates,
+            Route::DuplicatesOf(12),
             Route::Rated,
             Route::Trash,
             Route::Settings,
@@ -362,6 +389,16 @@ mod tests {
         assert_eq!(Route::from_hash("#/settings"), Route::Settings);
         assert_eq!(Route::from_hash("#/nope"), Route::Radios);
         assert_eq!(Route::from_hash("#/music/unknown"), Route::Radios);
+    }
+
+    #[test]
+    fn a_tags_link_without_a_valid_album_id_opens_the_page_itself() {
+        assert_eq!(Route::from_hash("#/music/tags/album/nope"), Route::Tidy);
+        assert_eq!(
+            Route::from_hash("#/music/tags/names/00ab12cd34ef567"),
+            Route::Tidy
+        );
+        assert_eq!(Route::from_hash("#/music/tags/else"), Route::Tidy);
     }
 
     #[test]

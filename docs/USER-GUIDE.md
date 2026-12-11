@@ -426,10 +426,15 @@ Fix the tags first, then rename: files with missing tags are not renamed.
     or search it. Albums whose only gap is a MusicBrainz id are folded at the bottom.
 
   **Look up N** asks MusicBrainz about every album not asked about yet, one a second. Tap an
-  album to unfold it: one line per release that could match, the best one selected, with a column
-  for each field it would write (the new value, what was there, how many tracks).
-  **Write** on the row writes the selected one. Values read from file and folder names are never
-  counted as certain.
+  album to unfold it: choose where the values come from (the file and folder names, or a
+  release), and read **Before** and **After** side by side. What every track shares (album,
+  album artist, year, genre) is said once, then one line per track in number order; changed
+  values are highlighted. **Write** on the row writes the chosen source. Values read from file
+  and folder names are never counted as certain.
+
+  A folder that mixes many albums (several artists, the same track number twice, no real album
+  name) says **not one album**. Nothing shared and no track number is written there: tick the
+  artists whose titles and artists you want, then **Write**.
 - **Artists** lists each artist spelled several ways. **Merge** writes the most used spelling
   over the others; unfold the row first to keep another one.
 - **File names** previews one convention for the whole library:
@@ -523,6 +528,25 @@ unless it has its own. Ratings stay with the music when files are renamed or ret
 **Music > Artists > Liked & disliked** lists what you rated, where you can clear it.
 **Download all ratings** saves a copy: keep one if you reinstall the server. **Trash** at the
 bottom opens [the trash](#the-trash).
+
+### Checking one album
+
+On an album page, tap **⋯**, then **Check this album**. Under the album's buttons, Tonearm
+lists what its fixing pages would change in this album, one line each with its button:
+
+- **Cover** (missing or low resolution): **Find cover** opens the cover finder for this album.
+- **Tags** (what is missing or wrong): **Fix tags** opens **Tags & names** with this album
+  unfolded.
+- **File names** (how many files would be renamed): **See the names** opens **File names**
+  at this album.
+- **Duplicates** (songs with a copy elsewhere): **Compare** opens **Duplicates** with only
+  this album's songs; **Show all** there brings back the whole list.
+
+With nothing to fix, it says so. Nothing is changed by checking, and it looks only when you
+ask. It reads what **Tags & names** and **Duplicates** found the last time they looked
+through the library; if one of them never has, a grey line says so with a link to that page.
+An album that sits in two folders can show two **Tags** or **File names** lines, one per
+folder. **Close** puts the list away.
 
 ### Removing an album from disk
 

@@ -32,10 +32,15 @@ pub enum Screen {
     Covers,
     /// The "Find cover" sheet of an album page.
     CoverFinder(RwSignal<Option<CoverAlbum>>),
-    Tidy,
+    /// Tags & names, at the album its route names if it names one.
+    Tidy(Route),
     /// The tag editor of an album page: the album and its files.
     TagEditor(u32, RwSignal<Option<Vec<String>>>),
-    Duplicates,
+    /// "Check this album" on an album page: the album, whether the block shows, and what
+    /// opens the page's Find cover sheet.
+    AlbumCheck(u32, RwSignal<bool>, Callback<()>),
+    /// Duplicates, for one library album if it is given.
+    Duplicates(Option<u32>),
     Rated,
     Trash,
     /// The "Remove album from disk" sheet of an album page.
@@ -118,8 +123,8 @@ impl Screen {
             Screen::SettingsTab => Chunk::Settings,
             Screen::Player(_) | Screen::Queue => Chunk::Player,
             Screen::Covers | Screen::CoverFinder(_) => Chunk::Covers,
-            Screen::Tidy | Screen::TagEditor(..) => Chunk::Tidy,
-            Screen::Duplicates | Screen::Rated | Screen::Trash | Screen::RemoveAlbum(_) => {
+            Screen::Tidy(_) | Screen::TagEditor(..) | Screen::AlbumCheck(..) => Chunk::Tidy,
+            Screen::Duplicates(_) | Screen::Rated | Screen::Trash | Screen::RemoveAlbum(_) => {
                 Chunk::Duplicates
             }
             Screen::Requests
@@ -145,8 +150,10 @@ fn chunk_of(route: Route) -> Chunk {
         Route::Artist(_) | Route::Album(_) => Chunk::Pages,
         Route::Settings => Chunk::Settings,
         Route::Covers => Chunk::Covers,
-        Route::Tidy => Chunk::Tidy,
-        Route::Duplicates | Route::Rated | Route::Trash => Chunk::Duplicates,
+        Route::Tidy | Route::TidyAlbum(_) | Route::TidyNames(_) => Chunk::Tidy,
+        Route::Duplicates | Route::DuplicatesOf(_) | Route::Rated | Route::Trash => {
+            Chunk::Duplicates
+        }
         Route::RequestArtist(_) | Route::RequestLabel(_) | Route::RequestComplete(_) => {
             Chunk::Requests
         }
@@ -245,7 +252,11 @@ fn tidy(screen: Screen) -> AnyView {
         Screen::TagEditor(album, editing) => {
             view! { <crate::views::tag_editor::TagEditor album=album editing=editing/> }.into_any()
         }
-        _ => view! { <crate::views::tidy::Tidy/> }.into_any(),
+        Screen::AlbumCheck(album, open, find_cover) => {
+            view! { <crate::views::album_check::AlbumCheck album=album open=open find_cover=find_cover/> }.into_any()
+        }
+        Screen::Tidy(at) => view! { <crate::views::tidy::Tidy at=at/> }.into_any(),
+        _ => ().into_any(),
     }
 }
 
@@ -260,7 +271,10 @@ fn duplicates(screen: Screen) -> AnyView {
         Screen::Rated => view! { <Rated/> }.into_any(),
         Screen::Trash => view! { <crate::views::trash::Trash/> }.into_any(),
         Screen::RemoveAlbum(sel) => view! { <RemoveSheet sel=sel/> }.into_any(),
-        _ => view! { <crate::views::duplicates::Duplicates/> }.into_any(),
+        Screen::Duplicates(of) => {
+            view! { <crate::views::duplicates::Duplicates of=of/> }.into_any()
+        }
+        _ => ().into_any(),
     }
 }
 

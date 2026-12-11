@@ -9,7 +9,7 @@ use tonearm_proto::tidy::{
 
 use super::tidy::{Ask, Writes, plural};
 use crate::http;
-use crate::ui::Ic;
+use crate::ui::{Ic, store};
 
 /// Rows drawn before "Show all".
 const FIRST: usize = 100;
@@ -226,10 +226,21 @@ fn left_alone(w: Writes, blocked: Vec<Blocked>, files: u32) -> impl IntoView {
 }
 
 fn plan_view(w: Writes, differs: Memo<bool>, p: NamePlan) -> impl IntoView {
-    let albums = StoredValue::new(p.albums);
     let query = RwSignal::new(String::new());
     let all = RwSignal::new(false);
     let open = RwSignal::new(None::<String>);
+    if let Some(id) = w.names.get_untracked() {
+        w.names.set(None);
+        match p.albums.iter().find(|a| a.id == id) {
+            Some(a) => {
+                query.set(a.title.clone());
+                all.set(true);
+                open.set(Some(id));
+            }
+            None => store().flash("This album has no file left to rename."),
+        }
+    }
+    let albums = StoredValue::new(p.albums);
     let found = Memo::new(move |_| {
         let q = query.with(|q| q.trim().to_lowercase());
         albums.with_value(|v| {
@@ -279,6 +290,7 @@ fn plan_view(w: Writes, differs: Memo<bool>, p: NamePlan) -> impl IntoView {
                                 type="search"
                                 placeholder="Search"
                                 aria-label="Search these albums"
+                                prop:value=move || query.get()
                                 on:input=move |e| query.set(event_target_value(&e))
                             />
                         </div>

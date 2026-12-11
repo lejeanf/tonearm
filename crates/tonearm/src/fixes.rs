@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::{Notify, watch};
-use tonearm_proto::album_check::{AlbumCheck, AlbumProblem, AlbumProblemKind as Kind};
+use tonearm_proto::album_check::{AlbumCheck, AlbumProblem, AlbumProblemKind as Kind, Unchecked};
 use tonearm_proto::duplicates::songs_with_copies;
 use tonearm_proto::library::FixCounts;
 use tonearm_proto::tidy::files_to_rename;
@@ -94,10 +94,14 @@ impl Sources {
                     });
                 }
             }
-            Ok(None) => out
-                .unchecked
-                .push("Tags & names: not scanned yet".to_owned()),
-            Err(e) => out.unchecked.push(format!("Tags & names: {e}")),
+            Ok(None) => out.unchecked.push(Unchecked {
+                kind: Kind::Tags,
+                why: "not scanned yet".to_owned(),
+            }),
+            Err(e) => out.unchecked.push(Unchecked {
+                kind: Kind::Tags,
+                why: e.to_string(),
+            }),
         }
         if self.duplicates.looked() {
             let n = self.duplicates.to_review_among(&files);
@@ -110,8 +114,10 @@ impl Sources {
                 });
             }
         } else {
-            out.unchecked
-                .push("Duplicates: the library has not been looked through yet".to_owned());
+            out.unchecked.push(Unchecked {
+                kind: Kind::Duplicates,
+                why: "the library has not been looked through yet".to_owned(),
+            });
         }
         Some(out)
     }

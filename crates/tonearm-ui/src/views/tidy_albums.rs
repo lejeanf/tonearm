@@ -1,17 +1,18 @@
 //! The Albums and Artists tabs of Tags & names.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::json;
 use tonearm_proto::tidy::{
-    AlbumFix, ApplyConfident, BulkAction, BulkLookup, Change, Issue, Lookup, Overview, Pick,
-    SpellingGroup, Sure, TidyAlbum,
+    AlbumFix, ApplyConfident, BulkAction, BulkLookup, EditTags, Issue, Lookup, MAX_EDITS, Overview,
+    Pick, SpellingGroup, Sure, TagRow, Tags, TagsOf, TidyAlbum, grouped,
 };
 
 use super::tidy::{Ask, POLL, Writes, plural};
+use super::tidy_diff::{detail, mixed, mixed_changes};
 use crate::http;
 use crate::ui::{Ic, Store, store};
 
@@ -35,7 +36,6 @@ fn short(i: Issue) -> &'static str {
         Issue::TitlePattern => "number and artist in titles",
         Issue::Garbled => "garbled text",
         Issue::Contact => "contact info",
-        // Said elsewhere: the folded group and the Artists tab.
         Issue::MbId | Issue::Spelling => "",
     }
 }
@@ -266,7 +266,7 @@ impl Row {
         }
     }
 
-    /// One album: a row that unfolds into its releases and what the chosen one would change.
+    /// One album: a row that unfolds into its sources and what the chosen one would change.
     fn album(self, st: Store, a: TidyAlbum) -> impl IntoView {
         let id = StoredValue::new(a.id.clone());
         let open =
@@ -278,6 +278,27 @@ impl Row {
         let fix = RwSignal::new(None::<Result<AlbumFix, String>>);
         let chosen = RwSignal::new(0usize);
         let tick = RwSignal::new(0u32);
+        let tags = RwSignal::new(None::<Result<Vec<TagRow>, String>>);
+        let unticked = RwSignal::new(BTreeSet::<String>::new());
+        let not_one = Memo::new(move |_| {
+            fix.with(|f| {
+                tags.with(|t| match (f, t) {
+                    (Some(Ok(f)), Some(Ok(rows))) => mixed(f, rows).is_some(),
+                    _ => false,
+                })
+            })
+        });
+        let allowed = move || {
+            fix.with(|f| {
+                tags.with(|t| match (f, t) {
+                    (Some(Ok(f)), Some(Ok(rows))) => f
+                        .candidates
+                        .get(chosen.get())
+                        .map(|c| unticked.with(|u| mixed_changes(f, c, rows, u))),
+                    _ => None,
+                })
+            })
+        };
         Effect::new(move |_| {
             tick.get();
             self.w.rev.get();
@@ -295,7 +316,19 @@ impl Row {
                         POLL,
                     );
                 }
+                let files: BTreeSet<String> = r
+                    .iter()
+                    .flat_map(|f| &f.candidates)
+                    .flat_map(|c| c.changes.iter().map(|c| c.file.clone()))
+                    .collect();
                 fix.try_set(Some(r));
+                if !files.is_empty() {
+                    let files = TagsOf {
+                        files: files.into_iter().collect(),
+                    };
+                    let r = http::post_for::<_, Tags>("/api/tidy/tags", &files).await;
+                    tags.try_set(Some(r.map(|t| t.rows).map_err(String::from)));
+                }
             });
         });
         let search = move || {
@@ -309,19 +342,61 @@ impl Row {
         };
         let title = title_of(&a);
         let words = a.sure.as_ref().map_or_else(|| problems(&a), will_change);
-        let sub = if a.artist.is_empty() {
-            words.clone()
-        } else {
-            format!("{} · {words}", a.artist)
+        let words = StoredValue::new(words);
+        let words = move || {
+            if not_one.get() {
+                "not one album".to_owned()
+            } else {
+                words.get_value()
+            }
+        };
+        let artist = StoredValue::new(a.artist.clone());
+        let sub = move || {
+            artist.with_value(|artist| {
+                if artist.is_empty() {
+                    words()
+                } else {
+                    format!("{artist} · {}", words())
+                }
+            })
         };
         let label = title.clone();
         let w = self.w;
         let writes = move || {
+            if not_one.get() {
+                return allowed().is_some_and(|c| !c.is_empty());
+            }
             fix.with(|f| {
                 matches!(f, Some(Ok(f)) if f.candidates.get(chosen.get()).is_some_and(|c| !c.changes.is_empty()))
             })
         };
         let write = move || {
+            if not_one.get_untracked() {
+                let Some(mut changes) = untrack(allowed) else {
+                    return;
+                };
+                let all = changes.len();
+                changes.truncate(MAX_EDITS);
+                let text = if all > MAX_EDITS {
+                    format!(
+                        "Write the first {} of {} title and artist changes? Run it again for the rest. It can be undone.",
+                        grouped(changes.len() as u32),
+                        grouped(all as u32),
+                    )
+                } else {
+                    format!(
+                        "Write {} title and artist changes into the files? It can be undone.",
+                        grouped(all as u32),
+                    )
+                };
+                w.ask.set(Some(Ask {
+                    text,
+                    button: "Write tags",
+                    url: "/api/tidy/edit".into(),
+                    body: serde_json::to_value(EditTags { changes }).ok(),
+                }));
+                return;
+            }
             let i = chosen.get_untracked();
             let Some(Ok(f)) = fix.get_untracked() else {
                 return;
@@ -390,7 +465,7 @@ impl Row {
                         {move || match fix.get() {
                             None => view! { <p role="status">"Loading…"</p> }.into_any(),
                             Some(Err(e)) => view! { <p class="err-msg" role="alert">{e}</p> }.into_any(),
-                            Some(Ok(f)) => detail(f, chosen, self.online.get(), search),
+                            Some(Ok(f)) => detail(f, tags, chosen, unticked, self.online.get(), search),
                         }}
                     </div>
                 </Show>
@@ -422,148 +497,6 @@ impl Row {
             </ul>
         }
     }
-}
-
-/// The releases to choose from, one row each, under the album's own columns; what a release would
-/// write has a column per field.
-fn detail(
-    f: AlbumFix,
-    chosen: RwSignal<usize>,
-    online: bool,
-    search: impl Fn() + Copy + Send + 'static,
-) -> AnyView {
-    let searching = f.album.lookup == Lookup::Searching;
-    let group = format!("release-{}", f.album.id);
-    if chosen.get_untracked() >= f.candidates.len() {
-        chosen.set(0);
-    }
-    let writes: Vec<Vec<(String, Cell)>> =
-        f.candidates.iter().map(|c| by_field(&c.changes)).collect();
-    let mut fields: Vec<String> = Vec::new();
-    for (field, _) in writes.iter().flatten() {
-        if !fields.contains(field) {
-            fields.push(field.clone());
-        }
-    }
-    fields.sort_by_key(|f| f == IDS);
-    let none = f.candidates.is_empty();
-    let nothing = !none && fields.is_empty();
-    let year_has_column = fields.iter().any(|f| f == "Year");
-    let columns = fields.len().max(1).to_string();
-    let heads = fields
-        .iter()
-        .map(|f| view! { <th scope="col">{heading(f)}</th> })
-        .collect_view();
-    let rows = f
-        .candidates
-        .into_iter()
-        .zip(writes)
-        .enumerate()
-        .map(|(i, (c, mut writes))| {
-            let (names, artist, title, about, tracks) = match c.release {
-                Some(r) => {
-                    let year = r.year.filter(|_| !year_has_column).map(|y| y.to_string());
-                    let about = [year.unwrap_or_default(), r.format, r.country]
-                        .into_iter()
-                        .filter(|s| !s.is_empty())
-                        .collect::<Vec<_>>()
-                        .join(" · ");
-                    (false, r.artist, r.title, about, r.tracks.to_string())
-                }
-                None => (
-                    true,
-                    "From file and folder names".to_owned(),
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                ),
-            };
-            let cells = fields
-                .iter()
-                .map(|field| {
-                    let cell = writes
-                        .iter()
-                        .position(|w| &w.0 == field)
-                        .map(|at| writes.swap_remove(at).1);
-                    let Some(cell) = cell else {
-                        return view! { <td class="none" data-f=heading(field)><span class="dim">"—"</span></td> }
-                            .into_any();
-                    };
-                    let lines = StoredValue::new(cell.lines);
-                    view! {
-                        <td data-f=heading(field)>
-                            <span>
-                                {cell.value}
-                                <small>{cell.was}</small>
-                                {move || {
-                                    (chosen.get() == i)
-                                        .then(|| {
-                                            lines
-                                                .get_value()
-                                                .into_iter()
-                                                .map(|l| view! { <small>{l}</small> })
-                                                .collect_view()
-                                        })
-                                }}
-                            </span>
-                        </td>
-                    }
-                    .into_any()
-                })
-                .collect_view();
-            let group = group.clone();
-            view! {
-                <tr class:names=names>
-                    <td>
-                        <label>
-                            <input type="radio" name=group prop:checked=move || chosen.get() == i on:change=move |_| chosen.set(i)/>
-                            <span>{artist}</span>
-                        </label>
-                    </td>
-                    <td>
-                        <span>{title} <small>{about}</small></span>
-                    </td>
-                    <td class="num">
-                        <span>{tracks}</span>
-                    </td>
-                    {cells}
-                </tr>
-            }
-        })
-        .collect_view();
-    view! {
-        <p class="c-note">
-            <span>{f.album.folder.clone()}</span>
-            {online
-                .then(|| {
-                    view! {
-                        <button class="link" type="button" disabled=searching on:click=move |_| search()>
-                            {if searching { "Asking MusicBrainz…" } else { "Look up on MusicBrainz" }}
-                        </button>
-                    }
-                })}
-        </p>
-        {f.note.map(|n| view! { <p class="err-msg" role="alert">{n}</p> })}
-        {(none && !searching).then(|| view! { <p class="c-note">"No suggestion yet."</p> })}
-        {nothing.then(|| view! { <p class="c-note">"Nothing to add from these."</p> })}
-        {(!none)
-            .then(|| {
-                view! {
-                    <table class="releases" aria-label="Releases" style:--n=columns>
-                        <thead>
-                            <tr>
-                                <th scope="col">"Artist"</th>
-                                <th scope="col">"Release"</th>
-                                <th scope="col">"Tracks"</th>
-                                {heads}
-                            </tr>
-                        </thead>
-                        <tbody>{rows}</tbody>
-                    </table>
-                }
-            })}
-    }
-    .into_any()
 }
 
 #[component]
@@ -631,7 +564,6 @@ pub fn Albums(w: Writes, tab: RwSignal<usize>) -> impl IntoView {
         Memo::new(move |_| rest.with(|v| v.iter().filter(|a| a.lookup == Lookup::Not).count()));
     let state = s.state();
 
-    // "Fix tags" on the File names tab: that album, unfolded and in view.
     Effect::new(move |_| {
         if state.get() != 2 {
             return;
@@ -1068,96 +1000,4 @@ pub fn Artists(w: Writes) -> impl IntoView {
             other => s.waiting(other),
         }}
     }
-}
-
-const IDS: &str = "MusicBrainz ids";
-
-/// A field's column heading; the track number is not to be read as the count beside it.
-fn heading(field: &str) -> String {
-    match field {
-        "Track" => "Track no.".to_owned(),
-        f => f.to_owned(),
-    }
-}
-
-/// What one release would write into one field.
-struct Cell {
-    value: String,
-    was: String,
-    /// One per distinct change, when the tracks do not all get the same one.
-    lines: Vec<String>,
-}
-
-fn by_field(changes: &[Change]) -> Vec<(String, Cell)> {
-    let mut distinct: Vec<(&str, &str, &str, Vec<&str>)> = Vec::new();
-    let mut ids: Vec<&str> = Vec::new();
-    for c in changes {
-        if c.field.starts_with("MusicBrainz") {
-            ids.push(&c.file);
-            continue;
-        }
-        match distinct
-            .iter_mut()
-            .find(|l| l.0 == c.field && l.1 == c.old && l.2 == c.new)
-        {
-            Some(l) => l.3.push(&c.file),
-            None => distinct.push((&c.field, &c.old, &c.new, vec![&c.file])),
-        }
-    }
-    let count = |files: &[&str]| match files {
-        [one] => one.rsplit('/').next().unwrap_or_default().to_owned(),
-        many => format!("{} tracks", many.len()),
-    };
-    let or_empty = |old: &str| {
-        if old.is_empty() {
-            "empty".to_owned()
-        } else {
-            old.to_owned()
-        }
-    };
-    let mut fields: Vec<&str> = Vec::new();
-    for l in &distinct {
-        if !fields.contains(&l.0) {
-            fields.push(l.0);
-        }
-    }
-    let mut out: Vec<(String, Cell)> = fields
-        .into_iter()
-        .map(|field| {
-            let of: Vec<_> = distinct.iter().filter(|l| l.0 == field).collect();
-            let cell = match of.as_slice() {
-                [(_, old, new, files)] => Cell {
-                    value: (*new).to_owned(),
-                    was: if old.is_empty() {
-                        format!("adds to {}", count(files))
-                    } else {
-                        format!("was {old}, {}", count(files))
-                    },
-                    lines: Vec::new(),
-                },
-                many => Cell {
-                    value: format!("{} changes", many.len()),
-                    was: String::new(),
-                    lines: many
-                        .iter()
-                        .map(|(_, old, new, files)| {
-                            format!("{}: {} → {new}", count(files), or_empty(old))
-                        })
-                        .collect(),
-                },
-            };
-            (field.to_owned(), cell)
-        })
-        .collect();
-    if !ids.is_empty() {
-        ids.sort_unstable();
-        ids.dedup();
-        let cell = Cell {
-            value: "added".into(),
-            was: plural(ids.len() as u32, "track"),
-            lines: Vec::new(),
-        };
-        out.push((IDS.into(), cell));
-    }
-    out
 }

@@ -18,6 +18,7 @@ use super::bin_table::{Ask, Columns, Confirm, Job, Picked, Row, Table, bump, sen
 use super::seek::{Wave, WaveSeek};
 use crate::http;
 use crate::live::{Live, fmt_ms};
+use crate::route::Route;
 use crate::ui::Ic;
 use crate::ws::Conn;
 
@@ -155,8 +156,18 @@ fn album(g: &DupGroup) -> &str {
     g.copies.get(g.keep).map_or("", |c| c.album.as_str())
 }
 
+/// Keeps the songs with a copy in this library album, flagged or not, as the album check
+/// counts them. The button that sets aside every exact copy of the library goes: here,
+/// Fix N does it for the songs ticked.
+fn only_album(o: &mut DupOverview, album: u32) {
+    o.groups
+        .retain(|g| g.copies.iter().any(|c| c.album_id == album));
+    o.spares = 0;
+    o.spare_bytes = 0;
+}
+
 #[component]
-pub fn Duplicates() -> impl IntoView {
+pub fn Duplicates(of: Option<u32>) -> impl IntoView {
     let tab = RwSignal::new(0usize);
     let rev = RwSignal::new(0u32);
     let data = RwSignal::new(None::<Result<DupOverview, String>>);
@@ -168,9 +179,12 @@ pub fn Duplicates() -> impl IntoView {
     Effect::new(move |_| {
         rev.get();
         spawn_local(async move {
-            let r = http::get::<DupOverview>("/api/duplicates")
+            let mut r = http::get::<DupOverview>("/api/duplicates")
                 .await
                 .map_err(|e| e.text);
+            if let (Some(album), Ok(o)) = (of, &mut r) {
+                only_album(o, album);
+            }
             let again = matches!(&r, Ok(o) if o.checking || !o.ready || o.job.running);
             if let Ok(o) = &r {
                 picked.try_update(|p| p.0.retain(|id| o.groups.iter().any(|g| &g.id == id)));
@@ -219,6 +233,17 @@ pub fn Duplicates() -> impl IntoView {
             })
         }}
         <Job job=job rev=rev stop="/api/duplicates/stop" to_trash=true/>
+        {move || {
+            (of.is_some() && tab.get() == 0)
+                .then(|| {
+                    view! {
+                        <p class="muted">
+                            "Only the songs of this album. "
+                            <a class="link" href=Route::Duplicates.href()>"Show all"</a>
+                        </p>
+                    }
+                })
+        }}
         {move || match tab.get() {
             0 => view! { <Review data=data ask=ask rev=rev writable=writable sort=sort picked=picked keeps=keeps/> }.into_any(),
             _ => view! { <Flagged rev=rev writable=writable/> }.into_any(),
@@ -978,7 +1003,7 @@ mod tests {
             .iter()
             .map(|(path, spare, flagged)| {
                 json!({
-                    "path": path, "album": album, "format": "FLAC", "lossless": true, "kbps": 0,
+                    "path": path, "album": album, "album_id": path.len(), "format": "FLAC", "lossless": true, "kbps": 0,
                     "ms": 1000, "bytes": 10, "flagged": flagged, "same": 0, "spare": spare,
                 })
             })
@@ -1077,6 +1102,26 @@ mod tests {
             assert!(Sort::from_value(value) == sort && sort.value() == value);
         }
         assert!(Sort::from_value("") == Sort::Artist);
+    }
+
+    #[test]
+    fn for_one_album_only_its_songs_stay_and_nothing_is_set_aside_for_the_whole_library() {
+        let mut o = DupOverview {
+            groups: songs(),
+            spares: 3,
+            spare_bytes: 30,
+            ..DupOverview::default()
+        };
+        o.groups[2].copies[1].album_id = 77;
+        o.groups[0].copies[0].album_id = 77;
+        only_album(&mut o, 77);
+        let ids: Vec<&str> = o.groups.iter().map(|g| g.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["c", "b"],
+            "b/2 is a flagged copy: its song still counts"
+        );
+        assert_eq!((o.spares, o.spare_bytes), (0, 0));
     }
 
     #[test]
