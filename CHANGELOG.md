@@ -27,6 +27,8 @@ means nothing has been released yet.
   on the server, with a card that shows how far it is, the file it is on and **Stop**, then
   what happened and each file that could not be moved, with the reason. A stop midway leaves
   every moved file listed under **Set aside**. **Put back** works the same way.
+- **Covers: a "wanted" or "no cover" mark is never lost.** Two marks set at the same moment
+  could be saved over each other, and one was gone after a restart.
 - **The Proxmox installer always checks a downloaded release's signature.** Without minisign
   on the host, `--version` used to install after checking only the SHA-256 sum, which comes
   from the same place as the binary. It now asks you to `apt install minisign` first.

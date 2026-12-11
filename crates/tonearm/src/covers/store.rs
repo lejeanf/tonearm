@@ -61,22 +61,21 @@ impl MarkStore {
         self.marks.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    /// Changes the marks and saves them; the closure says whether anything changed.
+    /// Changes the marks and saves them; the closure says whether anything changed. The file is
+    /// written under the lock, so two saves never share the temporary file and the last one
+    /// written holds every change.
     pub fn update(&self, f: impl FnOnce(&mut Marks) -> bool) {
-        let json = {
-            let mut m = self.marks.lock().unwrap_or_else(|e| e.into_inner());
-            if !f(&mut m) {
-                return;
-            }
-            while m.wanted.len() > MAX_ENTRIES {
-                m.wanted.pop_first();
-            }
-            while m.no_cover.len() > MAX_ENTRIES {
-                m.no_cover.pop_first();
-            }
-            serde_json::to_vec_pretty(&*m)
-        };
-        let (Some(path), Ok(json)) = (&self.path, json) else {
+        let mut m = self.marks.lock().unwrap_or_else(|e| e.into_inner());
+        if !f(&mut m) {
+            return;
+        }
+        while m.wanted.len() > MAX_ENTRIES {
+            m.wanted.pop_first();
+        }
+        while m.no_cover.len() > MAX_ENTRIES {
+            m.no_cover.pop_first();
+        }
+        let (Some(path), Ok(json)) = (&self.path, serde_json::to_vec_pretty(&*m)) else {
             return;
         };
         if let Err(e) = crate::secrets::write_private(path, &json) {
