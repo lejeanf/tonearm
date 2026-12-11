@@ -110,6 +110,13 @@ async fn restore_many(
         Ok(b) => b,
         Err(r) => return r,
     };
+    if body.ids.is_empty() || body.ids.len() > crate::trash::Trash::MAX_PER_REQUEST {
+        let why = format!(
+            "send between 1 and {} items at a time",
+            crate::trash::Trash::MAX_PER_REQUEST
+        );
+        return no_store((StatusCode::BAD_REQUEST, why).into_response());
+    }
     started(app.trash.restore_many(body.ids).await)
 }
 

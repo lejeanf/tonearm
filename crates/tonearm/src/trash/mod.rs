@@ -153,8 +153,7 @@ impl Trash {
     /// Moves the album to the trash and marks it disliked. `unmonitor`: tell Lidarr first,
     /// and remove nothing if that fails.
     pub async fn remove(&self, album: u32, unmonitor: bool) -> Result<TrashDone, String> {
-        self.cfg.bin.idle()?;
-        let _w = self.cfg.bin.writing.lock().await;
+        let _w = self.cfg.bin.single().await?;
         let (title, artist, plan) = self.look(album).await?;
         let lidarr = if unmonitor {
             let failed = |e| {
@@ -222,8 +221,7 @@ impl Trash {
 
     /// Puts an entry back where it was: an album with its rating and Lidarr monitoring.
     pub async fn restore(&self, id: u64) -> Result<TrashDone, String> {
-        self.cfg.bin.idle()?;
-        let _w = self.cfg.bin.writing.lock().await;
+        let _w = self.cfg.bin.single().await?;
         let done = self.restore_locked(id).await?;
         self.rescan();
         Ok(done)
@@ -306,8 +304,7 @@ impl Trash {
 
     /// Deletes for good everything in the trash but the unlisted items not numbered.
     pub async fn empty(&self) -> Result<TrashDone, String> {
-        self.cfg.bin.idle()?;
-        let _w = self.cfg.bin.writing.lock().await;
+        let _w = self.cfg.bin.single().await?;
         self.empty_locked(false).await
     }
 
@@ -354,8 +351,7 @@ impl Trash {
 
     /// Puts the files of an unlisted numbered folder back where they were.
     pub async fn restore_ghost(&self, name: String) -> Result<TrashDone, String> {
-        self.cfg.bin.idle()?;
-        let _w = self.cfg.bin.writing.lock().await;
+        let _w = self.cfg.bin.single().await?;
         let bin = self.cfg.bin.clone();
         let n = {
             let name = name.clone();
@@ -377,8 +373,7 @@ impl Trash {
 
     /// Deletes an unlisted item of the trash folder for good.
     pub async fn delete_ghost(&self, name: String) -> Result<TrashDone, String> {
-        self.cfg.bin.idle()?;
-        let _w = self.cfg.bin.writing.lock().await;
+        let _w = self.cfg.bin.single().await?;
         let bin = self.cfg.bin.clone();
         {
             let name = name.clone();
