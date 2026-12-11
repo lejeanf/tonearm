@@ -186,7 +186,7 @@ pub struct Covers {
 
 /// Whether the album's name is contact or promo text, which no source would know.
 fn junk_name(a: &AlbumInfo) -> bool {
-    crate::tidy::parse::without_contact(&a.title).is_some()
+    crate::library::names::without_contact(&a.title).is_some()
 }
 
 impl Covers {

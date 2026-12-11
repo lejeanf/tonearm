@@ -125,7 +125,8 @@ fn items(albums: Vec<CoverAlbum>, suggestions: &[Suggestion]) -> Vec<Item> {
 
 const NOTHING: &str = "No source knows this album";
 
-/// A row's line on what was found; for an album named with contact text, where to fix it.
+/// A row's line on what was found (blank when the open finder says it); for an album named
+/// with contact text, where to fix it.
 fn meta_line(item: Item, bulk: Memo<BulkJob>, is_open: Memo<bool>) -> AnyView {
     if item.album.contact && item.sugg.is_none() {
         return view! {
@@ -138,7 +139,6 @@ fn meta_line(item: Item, bulk: Memo<BulkJob>, is_open: Memo<bool>) -> AnyView {
     view! {
         {move || {
             let line = bulk.with(|b| offer(&item, b));
-            // The open finder says it itself.
             if is_open.get() && line == NOTHING { String::new() } else { line }
         }}
     }
@@ -445,7 +445,6 @@ fn AlbumCovers() -> impl IntoView {
                     }
                 })
         }}
-        // Nothing to find when every album listed waits for its name to be fixed.
         {move || {
             all.with(|l| l.is_empty() || l.iter().any(|i| !i.album.contact))
                 .then(|| view! {
@@ -493,7 +492,6 @@ fn CovRow(
     });
     let title = item.album.title.clone();
     let sub = format!("{} · {}", item.album.artist, status(&item.album));
-    // A link cannot sit inside a button: the row of a contact name opens by its arrow.
     let contact = item.album.contact && item.sugg.is_none();
     let wide = meta_line(item.clone(), bulk, is_open);
     let narrow = meta_line(item.clone(), bulk, is_open);

@@ -213,19 +213,20 @@ impl Fetcher {
         }
     }
 
-    /// Fetches `req.url`, following at most `req.redirects` redirects. The `Err` text says
-    /// what went wrong, for logs and for the user.
-    /// [`Self::get`], asking a busy server again with growing pauses.
+    /// [`Self::get`], asking a server that said to wait (503, 429) again after 2, 5 and
+    /// 15 seconds. A timeout is not retried: it has already cost its wait.
     pub async fn get_patiently(&self, req: &Request<'_>) -> Result<Fetched, String> {
         for wait in BACKOFF {
             match self.get(req).await {
-                Err(e) if is_busy(&e) => tokio::time::sleep(Duration::from_secs(*wait)).await,
+                Err(e) if asked_to_wait(&e) => tokio::time::sleep(Duration::from_secs(*wait)).await,
                 other => return other,
             }
         }
         self.get(req).await
     }
 
+    /// Fetches `req.url`, following at most `req.redirects` redirects. The `Err` text says
+    /// what went wrong, for logs and for the user.
     pub async fn get(&self, req: &Request<'_>) -> Result<Fetched, String> {
         let mut url = req.url.trim().to_owned();
         let mut hops = 0u8;
@@ -302,7 +303,7 @@ impl Fetcher {
                 301 | 302 | 303 | 307 | 308 => {
                     url = join_url(&url, head.get("location").unwrap_or_default())?;
                 }
-                status => return Err(format!("the server answered {status}")),
+                status => return Err(format!("{ANSWERED}{status}")),
             }
         }
         Err("too many redirects".into())
@@ -550,9 +551,13 @@ const TOO_LONG: &str = "the server took too long to answer";
 /// Pauses before a busy server is asked again.
 const BACKOFF: &[u64] = if cfg!(test) { &[0] } else { &[2, 5, 15] };
 
-/// Whether a server asked to wait (503, 429) or did not answer in time.
+fn asked_to_wait(error: &str) -> bool {
+    matches!(status_in(error), Some(503 | 429))
+}
+
+/// Whether a server asked to wait or did not answer in time: said as "busy".
 pub fn is_busy(error: &str) -> bool {
-    matches!(status_in(error), Some(503 | 429)) || error == TOO_LONG
+    asked_to_wait(error) || error == TOO_LONG
 }
 
 /// What to show for `source`'s failure: a busy server is said as such.

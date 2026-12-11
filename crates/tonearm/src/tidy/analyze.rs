@@ -5,8 +5,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use tonearm_proto::library::fold;
 use tonearm_proto::tidy::{Issue, Spelling, SpellingGroup};
 
-use super::parse::{embedded, unscrambled, without_contact};
+use super::parse::{embedded, unscrambled};
 use crate::library::model::{DbSong, album_dir, fnv, song_dir};
+use crate::library::names::without_contact;
 
 /// One album as it lies on disk: one folder (disc folders joined) and one album tag.
 #[derive(Debug, Clone)]
