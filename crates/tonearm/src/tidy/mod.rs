@@ -3,6 +3,7 @@
 pub mod analyze;
 pub mod edit;
 pub mod files;
+mod id3;
 pub mod journal;
 pub mod naming;
 pub mod parse;
