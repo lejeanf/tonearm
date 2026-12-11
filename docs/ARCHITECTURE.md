@@ -725,7 +725,8 @@ server"), which leaves every preview working.
   fall; with nothing to judge by, the file is skipped), a comment language that is not three
   letters (written as `XXX`), and ID3v2 tags stacked one after the other (made one, the first
   winning where they disagree, as it does for MPD). A long gap between tag and sound is
-  allowed for up to 1 MiB. The new file has a new inode: the mode and, where the system allows
+  allowed for up to 1 MiB. A file over 256 MiB is skipped, as a write holds it about three
+  times over in memory. The new file has a new inode: the mode and, where the system allows
   it, owner and group are copied, but **hard links keep the old content and extended
   attributes and ACLs are lost**. At startup the server deletes the copies an interrupted write
   left; other `.tonearm-*.tmp` files (a case-only rename in progress, or anything from 0.1.9

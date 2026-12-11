@@ -1148,11 +1148,6 @@ mod tests {
         assert_eq!(of(Field::Genre), Some(Vec::new()));
         assert_eq!(of(Field::Title), Some(vec!["T".to_owned()]));
     }
-}
-
-#[cfg(test)]
-mod skipped_tests {
-    use super::*;
 
     #[test]
     fn skipped_files_are_counted_and_grouped_by_reason() {
