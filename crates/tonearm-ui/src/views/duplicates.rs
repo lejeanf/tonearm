@@ -72,6 +72,11 @@ impl Picked {
             None => self.0.push(path.to_owned()),
         }
     }
+
+    /// Drops what is not among `ids`: a ticked row that left the screen is no longer ticked.
+    fn only(&mut self, ids: &[String]) {
+        self.0.retain(|p| ids.contains(p));
+    }
 }
 
 /// The order of To review, which Compare follows.
@@ -396,7 +401,11 @@ fn Review(
                                 "Sort by "
                                 <select
                                     class="inp"
-                                    on:change=move |e| sort.set(Sort::from_value(&event_target_value(&e)))
+                                    on:change=move |e| {
+                                        sort.set(Sort::from_value(&event_target_value(&e)));
+                                        let ids = untrack(on_screen);
+                                        picked.update(|p| p.only(&ids));
+                                    }
                                     prop:value=move || sort.get().value()
                                 >
                                     {Sort::ALL.into_iter().map(|(_, value, text)| view! { <option value=value>{text}</option> }).collect_view()}
@@ -1186,6 +1195,14 @@ mod tests {
         assert_eq!(listed(&all, Sort::Album, 2), ["c", "b"]);
         assert_eq!(listed(&all, Sort::Certain, 2), ["c", "a"]);
         assert_eq!(listed(&all, Sort::Certain, 100).len(), 3);
+
+        let mut ticked = Picked(listed(&all, Sort::Artist, 2));
+        ticked.only(&listed(&all, Sort::Album, 2));
+        assert_eq!(
+            ticked.0,
+            ["b"],
+            "a song that a new order takes off screen is unticked"
+        );
     }
 
     #[test]
