@@ -15,9 +15,11 @@ use tonearm::mpd::fake::{FakeMpd, FakeSong, Server};
 use tonearm::mpd::{Client, Endpoint};
 use tonearm::ratings::Ratings;
 use tonearm::settings::{Settings, Values};
-use tonearm::trash::{Bin, Config, TRASH_DIR, Trash};
+use tonearm::trash::{Bin, Config, Saved, Song, TRASH_DIR, Trash};
 use tonearm_proto::Rating;
 use tonearm_proto::library::LibItem;
+use tonearm_proto::ratings::TrashKind;
+use tonearm_proto::tidy::WorkStatus;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -84,7 +86,23 @@ impl Rig {
         self.trash_with(ratings, Values::new(), None)
     }
 
+    fn trash_and_bin(&self, ratings: &Arc<Ratings>) -> (Arc<Trash>, Arc<Bin>) {
+        let bin = Bin::open(self.root(), Some(&self.dir.join("state")));
+        (self.build(ratings, Values::new(), None, bin.clone()), bin)
+    }
+
     fn trash_with(&self, ratings: &Arc<Ratings>, values: Values, key: Option<&str>) -> Arc<Trash> {
+        let bin = Bin::open(self.root(), Some(&self.dir.join("state")));
+        self.build(ratings, values, key, bin)
+    }
+
+    fn build(
+        &self,
+        ratings: &Arc<Ratings>,
+        values: Values,
+        key: Option<&str>,
+        bin: Arc<Bin>,
+    ) -> Arc<Trash> {
         let lidarr = Lidarr::start(LidarrConfig {
             settings: Settings::in_memory(values),
             secrets: None,
@@ -107,7 +125,7 @@ impl Rig {
         }
         Trash::new(Config {
             library: Some(self.library.clone()),
-            bin: Bin::open(self.root(), Some(&self.dir.join("state"))),
+            bin,
             mpd: None,
             lidarr,
             ratings: ratings.clone(),
@@ -232,6 +250,115 @@ async fn only_its_own_files_leave_a_shared_folder_and_emptying_deletes_them() ->
     assert!(trash.list().items.is_empty());
     assert!(!root.join(TRASH_DIR).join(done.id.to_string()).exists());
     assert!(root.join("B/mixed/two.flac").exists());
+    Ok(())
+}
+
+fn set_aside(bin: &Bin, path: &str) -> TestResult {
+    let mut saved = Saved::new(bin, None);
+    bin.move_song(
+        path,
+        Song {
+            title: path.to_owned(),
+            artist: "B".into(),
+            album: "Two".into(),
+            bytes: 5,
+            since_ms: 1,
+            from: "duplicates",
+        },
+        &mut saved,
+    )?;
+    Ok(())
+}
+
+async fn finished(trash: &Trash) -> Result<WorkStatus, Box<dyn std::error::Error>> {
+    for _ in 0..500 {
+        let job = trash.overview().await.job;
+        if !job.running {
+            return Ok(job);
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    Err("the job never ended".into())
+}
+
+#[tokio::test]
+async fn albums_and_songs_share_the_list_go_back_together_and_empty_together() -> TestResult {
+    let rig = Rig::start("mixed").await?;
+    let ratings = rig.ratings();
+    let (trash, bin) = rig.trash_and_bin(&ratings);
+    let root = rig.root();
+    let album = trash.remove(rig.album("One"), false).await?.id;
+    set_aside(&bin, "B/mixed/two.flac")?;
+    let list = trash.overview().await;
+    assert!(list.writable, "{list:?}");
+    let kinds: Vec<(TrashKind, &str)> = list
+        .items
+        .iter()
+        .map(|i| (i.kind, i.path.as_str()))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            (TrashKind::Song, "B/mixed/two.flac"),
+            (TrashKind::Album, "")
+        ],
+        "newest first"
+    );
+    let song = list.items[0].id;
+
+    let started = trash.restore_many(vec![song, album, 999]).await?;
+    assert_eq!((started.total, started.what.as_str()), (3, "Restoring"));
+    let job = finished(&trash).await?;
+    assert_eq!(job.summary, "Restored 2 items, 1 failed");
+    assert!(root.join("B/mixed/one.flac").exists() && root.join("B/mixed/two.flac").exists());
+    assert!(trash.list().items.is_empty());
+    assert!(trash.restore_many(Vec::new()).await.is_err());
+
+    trash.remove(rig.album("Own"), false).await?;
+    set_aside(&bin, "B/mixed/two.flac")?;
+    let ghost = root.join(TRASH_DIR).join("77/X/y.flac");
+    std::fs::create_dir_all(ghost.parent().ok_or("no parent")?)?;
+    std::fs::write(&ghost, b"1")?;
+    std::fs::write(root.join(TRASH_DIR).join("notes.txt"), b"1")?;
+    let ghosts = trash.overview().await.ghosts;
+    assert_eq!(ghosts.len(), 2, "{ghosts:?}");
+
+    let started = trash.start_empty().await?;
+    assert_eq!(started.total, 3, "two entries and the numbered folder");
+    assert_eq!(finished(&trash).await?.summary, "Deleted 3 items");
+    let left: Vec<String> = std::fs::read_dir(root.join(TRASH_DIR))?
+        .flatten()
+        .filter_map(|e| e.file_name().to_str().map(str::to_owned))
+        .collect();
+    let mut left = left;
+    left.sort();
+    assert_eq!(
+        left,
+        [".mpdignore", "notes.txt"],
+        "a file not numbered goes only by its own Delete"
+    );
+    assert!(trash.list().items.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_single_change_is_refused_while_a_job_runs() -> TestResult {
+    let rig = Rig::start("busy").await?;
+    let ratings = rig.ratings();
+    let (trash, bin) = rig.trash_and_bin(&ratings);
+    let id = trash.remove(rig.album("One"), false).await?.id;
+    let running = bin.begin("Setting aside", 1)?;
+    let why = trash
+        .restore(id)
+        .await
+        .err()
+        .ok_or("restored during a job")?;
+    assert!(why.contains("wait for it, or stop it"), "{why}");
+    assert!(trash.remove(rig.album("Own"), false).await.is_err());
+    assert!(trash.empty().await.is_err());
+    assert!(trash.start_empty().await.is_err());
+    drop(running);
+    trash.restore(id).await?;
     Ok(())
 }
 

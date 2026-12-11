@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 use tonearm_proto::Rating;
 use tonearm_proto::duplicates::DupItem;
-use tonearm_proto::ratings::{TrashItem, TrashList};
+use tonearm_proto::ratings::{TrashGhost, TrashItem, TrashKind, TrashList};
 use tonearm_proto::tidy::{WorkStatus, grouped};
 
 use crate::library::model::parent;
@@ -19,6 +19,9 @@ pub const TRASH_DIR: &str = ".tonearm-trash";
 pub const FILE_NAME: &str = "trash.json";
 /// Entries the list holds at most: a move that would pass it is refused before it starts.
 pub const MAX_ENTRIES: usize = 100_000;
+/// Files counted in one unlisted folder at most, and folders deep.
+const GHOST_FILES: usize = 100_000;
+const GHOST_DEPTH: usize = 32;
 const VERSION: u32 = 2;
 
 /// What an entry holds: an album, all or nothing, or one song.
@@ -219,6 +222,58 @@ fn prepare(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// A song whose file is back at its place and not in the trash: a restore that was cut short
+/// before the list was saved.
+fn song_is_back(root: &Path, e: &Entry) -> bool {
+    let Some(path) = e.units.first() else {
+        return false;
+    };
+    e.kind == Kind::Song
+        && root.is_dir()
+        && std::fs::symlink_metadata(root.join(path)).is_ok()
+        && std::fs::symlink_metadata(root.join(in_trash(e.id, path))).is_err()
+}
+
+/// The files under `dir`, relative to it with `/`, at most `max`.
+fn files_in(dir: &Path, rel: &str, depth: usize, max: usize, out: &mut Vec<(String, u64)>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        if out.len() >= max {
+            return;
+        }
+        let Ok(kind) = e.file_type() else { continue };
+        let Some(name) = e.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let path = if rel.is_empty() {
+            name
+        } else {
+            format!("{rel}/{name}")
+        };
+        if kind.is_dir() {
+            if depth < GHOST_DEPTH {
+                files_in(&e.path(), &path, depth + 1, max, out);
+            }
+        } else {
+            let bytes = e.metadata().map_or(0, |m| m.len());
+            out.push((path, bytes));
+        }
+    }
+}
+
+/// One name directly in the trash folder: no separators, not `.`, `..` or `.mpdignore`.
+fn plain_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && name != ".mpdignore"
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains('\0')
+}
+
 /// Removes `dir` and the folders in it that hold nothing.
 fn remove_empty(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -235,10 +290,11 @@ fn remove_empty(dir: &Path) {
 impl Bin {
     pub fn open(music_root: PathBuf, state_dir: Option<&Path>) -> Arc<Self> {
         let path = state_dir.map(|d| d.join(FILE_NAME));
-        let store = path
+        let mut store: Store = path
             .as_deref()
             .map(crate::secrets::load_json)
             .unwrap_or_default();
+        store.entries.retain(|e| !song_is_back(&music_root, e));
         Arc::new(Self {
             root: music_root,
             path,
@@ -327,11 +383,15 @@ impl Bin {
 
     /// The end of the job: the status says what happened.
     pub fn summarize(&self, did: &str, rescan: Option<String>) {
+        self.summarize_as(did, ("file", "files"), rescan);
+    }
+
+    pub fn summarize_as(&self, did: &str, noun: (&str, &str), rescan: Option<String>) {
         let mut job = self.job_lock();
         if let Some(why) = rescan {
             job.failed.push(why);
         }
-        let files = if job.moved == 1 { "file" } else { "files" };
+        let files = if job.moved == 1 { noun.0 } else { noun.1 };
         let mut summary = format!("{did} {} {files}", grouped(job.moved));
         if job.done < job.total {
             summary.push_str(&format!(
@@ -350,6 +410,18 @@ impl Bin {
     /// The job that runs, or what the last one came to.
     pub fn job(&self) -> WorkStatus {
         self.job_lock().clone()
+    }
+
+    /// `Err` while a job runs: a single change does not wait behind it.
+    pub fn idle(&self) -> Result<(), String> {
+        let job = self.job_lock();
+        if job.running {
+            return Err(format!(
+                "\"{}\" is still running: wait for it, or stop it",
+                job.what
+            ));
+        }
+        Ok(())
     }
 
     /// Asks the running job to stop after the file it is on.
@@ -500,6 +572,7 @@ impl Bin {
         crate::secrets::write_private(path, &json).map_err(|e| format!("cannot save: {e}"))
     }
 
+    /// What is listed, newest first. [`Self::overview`] adds what is not.
     pub fn list(&self) -> TrashList {
         let items: Vec<TrashItem> = self
             .lock()
@@ -513,12 +586,138 @@ impl Bin {
                 files: e.files,
                 bytes: e.bytes,
                 since_ms: e.since_ms,
+                kind: match e.kind {
+                    Kind::Album => TrashKind::Album,
+                    Kind::Song => TrashKind::Song,
+                },
+                album: e.album.clone(),
+                path: if e.kind == Kind::Song {
+                    e.units.first().cloned().unwrap_or_default()
+                } else {
+                    String::new()
+                },
             })
             .collect();
         TrashList {
             bytes: items.iter().map(|i| i.bytes).sum(),
             items,
+            ..TrashList::default()
         }
+    }
+
+    /// The list, the unlisted items, the job and whether anything can change. Reads the
+    /// disk: call it off the async threads.
+    pub fn overview(&self) -> TrashList {
+        let mut list = self.list();
+        list.ghosts = self.ghosts();
+        list.left_behind = count(self.left_behind());
+        list.job = self.job();
+        match files::writable(&self.root) {
+            Ok(()) => list.writable = true,
+            Err(why) => list.why = why,
+        }
+        list
+    }
+
+    /// What is in the trash folder but not listed.
+    pub fn ghosts(&self) -> Vec<TrashGhost> {
+        let listed: std::collections::HashSet<String> = self
+            .lock()
+            .entries
+            .iter()
+            .map(|e| e.id.to_string())
+            .collect();
+        let trash = self.root.join(TRASH_DIR);
+        if !std::fs::symlink_metadata(&trash).is_ok_and(|m| m.is_dir()) {
+            return Vec::new();
+        }
+        let Ok(entries) = std::fs::read_dir(&trash) else {
+            return Vec::new();
+        };
+        let mut ghosts: Vec<TrashGhost> = entries
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_str()?.to_owned();
+                if !plain_name(&name) || listed.contains(&name) {
+                    return None;
+                }
+                let kind = e.file_type().ok()?;
+                let (files, bytes) = if kind.is_dir() {
+                    let mut found = Vec::new();
+                    files_in(&e.path(), "", 0, GHOST_FILES, &mut found);
+                    (found.len(), found.iter().map(|f| f.1).sum())
+                } else {
+                    (1, e.metadata().map_or(0, |m| m.len()))
+                };
+                Some(TrashGhost {
+                    restorable: kind.is_dir() && name.parse::<u64>().is_ok(),
+                    name,
+                    files: count(files),
+                    bytes,
+                })
+            })
+            .collect();
+        ghosts.sort_by(|a, b| a.name.cmp(&b.name));
+        ghosts
+    }
+
+    /// The unlisted item `name`, checked: one plain name, not listed, inside the music folder
+    /// and not a link.
+    fn ghost(&self, name: &str) -> Result<PathBuf, String> {
+        if !plain_name(name) {
+            return Err(format!("{name:?} is not an item of the trash"));
+        }
+        if self.lock().entries.iter().any(|e| e.id.to_string() == name) {
+            return Err(format!("{name} is listed: restore it from the list"));
+        }
+        let full = files::inside(&self.root, &format!("{TRASH_DIR}/{name}"))?;
+        let meta =
+            std::fs::symlink_metadata(&full).map_err(|_| format!("{name}: not there any more"))?;
+        if meta.file_type().is_symlink() {
+            return Err(format!("{name}: a link, left alone"));
+        }
+        Ok(full)
+    }
+
+    /// Puts the files of an unlisted numbered folder back where they were, all or nothing.
+    /// Refused when something is at one of their places now.
+    pub fn restore_ghost(&self, name: &str) -> Result<usize, String> {
+        files::writable(&self.root)?;
+        let dir = self.ghost(name)?;
+        if name.parse::<u64>().is_err() || !dir.is_dir() {
+            return Err(format!("{name}: only a numbered folder can go back"));
+        }
+        let mut found = Vec::new();
+        files_in(&dir, "", 0, GHOST_FILES, &mut found);
+        let units: Vec<String> = found.into_iter().map(|f| f.0).collect();
+        if let Some(taken) = units
+            .iter()
+            .find(|u| std::fs::symlink_metadata(self.root.join(u)).is_ok())
+        {
+            return Err(format!(
+                "{taken}: something is there again. Move it away first."
+            ));
+        }
+        move_all(
+            &self.root,
+            &units,
+            |u| format!("{TRASH_DIR}/{name}/{u}"),
+            str::to_owned,
+        )?;
+        remove_empty(&dir);
+        Ok(units.len())
+    }
+
+    /// Deletes an unlisted item for good.
+    pub fn delete_ghost(&self, name: &str) -> Result<(), String> {
+        files::writable(&self.root)?;
+        let full = self.ghost(name)?;
+        let r = if full.is_dir() {
+            std::fs::remove_dir_all(&full)
+        } else {
+            std::fs::remove_file(&full)
+        };
+        r.map_err(files::words)
     }
 
     pub(super) fn entry(&self, id: u64) -> Option<Entry> {
@@ -588,15 +787,43 @@ impl Bin {
         Ok(entry)
     }
 
-    /// Deletes everything listed, for good. Returns what went, and the warnings.
-    pub(super) async fn empty(&self) -> Result<(Vec<Entry>, Vec<String>), String> {
-        self.empty_where(|_| true).await
+    /// Deletes for good everything listed and the unlisted numbered folders. Returns what
+    /// went, how many folders, and the warnings. `stepping`: the running job follows each.
+    pub(super) async fn empty(
+        &self,
+        stepping: bool,
+    ) -> Result<(Vec<Entry>, usize, Vec<String>), String> {
+        let (gone, mut warnings) = self.empty_where(|_| true, stepping).await?;
+        let mut folders = 0;
+        for g in self.ghosts().into_iter().filter(|g| g.restorable) {
+            if stepping && self.stop_asked(&g.name) {
+                break;
+            }
+            let r = self.delete_ghost(&g.name);
+            match &r {
+                Ok(()) => folders += 1,
+                Err(why) => warnings.push(format!("{}: {why}", g.name)),
+            }
+            if stepping {
+                self.stepped(&g.name, r);
+            }
+        }
+        Ok((gone, folders, warnings))
+    }
+
+    /// What [`Self::empty`] deletes: entries and unlisted numbered folders.
+    pub fn to_empty(&self) -> usize {
+        let listed = self.lock().entries.len();
+        listed + self.ghosts().iter().filter(|g| g.restorable).count()
     }
 
     /// Deletes for good the songs these pages sent. Returns how many went, and the warnings.
     pub async fn empty_songs(&self, from: &[&str]) -> Result<(usize, Vec<String>), String> {
         let (gone, warnings) = self
-            .empty_where(|e| e.kind == Kind::Song && from.contains(&e.from.as_str()))
+            .empty_where(
+                |e| e.kind == Kind::Song && from.contains(&e.from.as_str()),
+                false,
+            )
             .await?;
         Ok((gone.len(), warnings))
     }
@@ -604,6 +831,7 @@ impl Bin {
     async fn empty_where(
         &self,
         pick: impl Fn(&Entry) -> bool,
+        stepping: bool,
     ) -> Result<(Vec<Entry>, Vec<String>), String> {
         let root = &self.root;
         files::writable(root)?;
@@ -620,15 +848,46 @@ impl Bin {
             .collect();
         let (mut gone, mut warnings) = (Vec::new(), Vec::new());
         for e in entries {
+            if stepping && self.stop_asked(&e.title) {
+                break;
+            }
+            let (one, warned) = (gone.len(), warnings.len());
+            self.empty_one(&e, &mut gone, &mut warnings).await?;
+            if stepping {
+                self.stepped(
+                    &e.title,
+                    if gone.len() > one {
+                        Ok(())
+                    } else {
+                        Err(warnings.get(warned).map_or_else(String::new, |w| {
+                            w.strip_prefix(&format!("{}: ", e.title))
+                                .unwrap_or(w)
+                                .to_owned()
+                        }))
+                    },
+                );
+            }
+        }
+        Ok((gone, warnings))
+    }
+
+    async fn empty_one(
+        &self,
+        e: &Entry,
+        gone: &mut Vec<Entry>,
+        warnings: &mut Vec<String>,
+    ) -> Result<(), String> {
+        let root = &self.root;
+        {
             let dir = match files::inside(root, &format!("{TRASH_DIR}/{}", e.id)) {
                 Ok(d) if !std::fs::symlink_metadata(&d).is_ok_and(|m| !m.is_dir()) => d,
                 Ok(_) => {
                     warnings.push(format!("{}: not a folder, left alone", e.title));
-                    continue;
+                    return Ok(());
                 }
                 Err(why) => {
                     warnings.push(why);
-                    continue;
+                    return Ok(());
                 }
             };
             let removed = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(dir))
@@ -639,15 +898,15 @@ impl Bin {
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
                 Err(err) => {
                     warnings.push(format!("{}: {}", e.title, files::words(err)));
-                    continue;
+                    return Ok(());
                 }
             }
             let mut store = self.lock();
             store.entries.retain(|x| x.id != e.id);
             self.save(&store)?;
-            gone.push(e);
+            gone.push(e.clone());
         }
-        Ok((gone, warnings))
+        Ok(())
     }
 }
 
@@ -779,6 +1038,102 @@ mod tests {
             MAX_ENTRIES,
             "and nothing was dropped"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn write(root: &Path, rel: &str, body: &[u8]) {
+        let f = root.join(rel);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, body).unwrap();
+    }
+
+    #[test]
+    fn unlisted_items_are_ghosts_a_numbered_folder_goes_back_and_any_can_be_deleted() {
+        let root = music("ghosts");
+        let state = root.join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let bin = Bin::open(root.clone(), Some(&state));
+        write(&root, "S/1.flac", b"1");
+        let mut saved = Saved::new(&bin, None);
+        bin.move_song("S/1.flac", song("One"), &mut saved).unwrap();
+        drop(saved);
+        write(&root, &format!("{TRASH_DIR}/9/X/a.flac"), b"aa");
+        write(&root, &format!("{TRASH_DIR}/notes.txt"), b"n");
+        let ghosts = bin.ghosts();
+        let names: Vec<(&str, bool, u32, u64)> = ghosts
+            .iter()
+            .map(|g| (g.name.as_str(), g.restorable, g.files, g.bytes))
+            .collect();
+        assert_eq!(
+            names,
+            [("9", true, 1, 2), ("notes.txt", false, 1, 1)],
+            "not .mpdignore, not 1"
+        );
+        assert_eq!(bin.to_empty(), 2, "the entry and the numbered folder");
+
+        write(&root, "X/a.flac", b"new");
+        let taken = bin.restore_ghost("9").unwrap_err();
+        assert!(taken.starts_with("X/a.flac: "), "{taken}");
+        assert_eq!(std::fs::read(root.join("X/a.flac")).unwrap(), b"new");
+        assert!(root.join(TRASH_DIR).join("9/X/a.flac").exists(), "kept");
+        std::fs::remove_file(root.join("X/a.flac")).unwrap();
+        assert_eq!(bin.restore_ghost("9"), Ok(1));
+        assert_eq!(std::fs::read(root.join("X/a.flac")).unwrap(), b"aa");
+        assert!(!root.join(TRASH_DIR).join("9").exists());
+
+        assert!(
+            bin.restore_ghost("notes.txt").is_err(),
+            "only numbered folders go back"
+        );
+        for bad in ["", ".", "..", ".mpdignore", "a/b", "../S", "1"] {
+            assert!(bin.delete_ghost(bad).is_err(), "{bad:?}");
+        }
+        assert!(root.join(TRASH_DIR).join(".mpdignore").exists());
+        assert!(
+            root.join(TRASH_DIR).join("1/S/1.flac").exists(),
+            "a listed entry stays"
+        );
+        bin.delete_ghost("notes.txt").unwrap();
+        assert!(bin.ghosts().is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_ghost_that_is_a_link_is_left_alone() {
+        let root = music("ghostlink");
+        let outside = music("ghostlink-outside");
+        write(&outside, "keep.flac", b"k");
+        write(&root, &format!("{TRASH_DIR}/.mpdignore"), b"*\n");
+        std::os::unix::fs::symlink(&outside, root.join(TRASH_DIR).join("5")).unwrap();
+        let bin = Bin::open(root.clone(), None);
+        assert!(bin.delete_ghost("5").is_err());
+        assert!(bin.restore_ghost("5").is_err());
+        assert!(outside.join("keep.flac").exists());
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn a_song_already_back_in_its_place_is_dropped_from_the_list_at_open() {
+        let root = music("back");
+        let state = root.join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        write(&root, "S/1.flac", b"1");
+        write(&root, "S/2.flac", b"2");
+        let bin = Bin::open(root.clone(), Some(&state));
+        let mut saved = Saved::new(&bin, None);
+        bin.move_song("S/1.flac", song("One"), &mut saved).unwrap();
+        bin.move_song("S/2.flac", song("Two"), &mut saved).unwrap();
+        drop(saved);
+        std::fs::rename(
+            root.join(TRASH_DIR).join("1/S/1.flac"),
+            root.join("S/1.flac"),
+        )
+        .unwrap();
+        let again = Bin::open(root.clone(), Some(&state));
+        let titles: Vec<String> = again.list().items.into_iter().map(|i| i.title).collect();
+        assert_eq!(titles, ["Two"]);
         let _ = std::fs::remove_dir_all(&root);
     }
 
