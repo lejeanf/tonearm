@@ -677,7 +677,7 @@ pub fn Automations() -> impl IntoView {
                                         let playlist = playlist_names()
                                             .into_iter()
                                             .next()
-                                            .unwrap_or_else(|| "Morning".to_owned());
+                                            .unwrap_or_default();
                                         auto.draft.set(Some(template(i, first_device(auto), &playlist)));
                                         templates.set(false);
                                         go(Route::Automation(0));
@@ -1323,7 +1323,7 @@ pub fn AutomationEditor(id: u32) -> impl IntoView {
         let rule = auto
             .draft
             .get_untracked()
-            .unwrap_or_else(|| template(3, first_device(auto), "Morning"));
+            .unwrap_or_else(|| template(3, first_device(auto), ""));
         return view! { <Editor orig=rule/> }.into_any();
     }
     let exists = Memo::new(move |_| auto.rules.with(|v| v.iter().any(|r| r.id == id)));
@@ -1332,7 +1332,7 @@ pub fn AutomationEditor(id: u32) -> impl IntoView {
             let rule = auto
                 .rules
                 .with_untracked(|v| v.iter().find(|r| r.id == id).cloned())
-                .unwrap_or_else(|| template(3, 0, "Morning"));
+                .unwrap_or_else(|| template(3, 0, ""));
             view! { <Editor orig=rule/> }.into_any()
         } else if !auto.loaded.get() {
             view! { <p class="muted pad" role="status">"Loading\u{2026}"</p> }.into_any()
