@@ -34,6 +34,7 @@ fn short(i: Issue) -> &'static str {
         Issue::Placeholder => "placeholder name",
         Issue::TitlePattern => "number and artist in titles",
         Issue::Garbled => "garbled text",
+        Issue::Contact => "contact info",
         // Said elsewhere: the folded group and the Artists tab.
         Issue::MbId | Issue::Spelling => "",
     }

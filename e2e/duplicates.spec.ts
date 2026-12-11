@@ -1,6 +1,6 @@
 /**
  * Duplicates on a real server and the fake MPD's `duplicates` library: the songs with copies
- * are listed, two copies are compared and one is flagged, and an exact copy is set aside,
+ * are listed, two copies are compared in their row and one is flagged, and an exact copy is set aside,
  * put back, and deleted for good. The files are a few bytes: the two copies of "Opening" are
  * the same bytes (exact copies), the two of "Paper Moon" are not.
  *
@@ -69,21 +69,93 @@ test("on a phone the row says under the title what is kept and what goes", async
   await expect(page.locator(".ctr .c-meta").first()).toBeHidden();
 });
 
-test("two copies are compared and the one not kept is flagged, then unflagged", async ({ page }) => {
+test("two copies are compared inside the row, and the one not kept is flagged, then unflagged", async ({ page }) => {
   await open(page);
+  const song = page.getByRole("list", { name: "Songs with copies" }).locator(":scope > li").filter({ hasText: "Paper Moon" });
   await page.getByRole("button", { name: /^Paper Moon · The Example Band/ }).click();
-  const sheet = page.getByRole("dialog", { name: "Compare copies" });
-  await expect(sheet.getByRole("radio")).toHaveCount(2);
-  await expect(sheet.getByRole("radio").nth(1)).toBeChecked();
-  await expect(sheet.getByRole("button", { name: /^Play the copy in/ })).toHaveCount(2);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  const cmp = song.locator(".cmp");
+  await expect(cmp.getByRole("radio")).toHaveCount(2);
+  await expect(cmp.getByRole("radio").nth(1)).toBeChecked();
+  await expect(cmp.getByRole("button", { name: /^Play the copy in/ })).toHaveCount(2);
+  await expect(cmp).toContainText("1 of 1 to compare");
+  await expect(cmp.getByRole("button", { name: "Skip" })).toHaveCount(0);
+
+  await expect(cmp.locator(".wave-seek")).toHaveCount(2);
+  await expect(cmp.getByRole("slider")).toHaveCount(0);
+  await cmp.getByRole("button", { name: /^Play the copy in/ }).first().click();
+  await expect(cmp.locator("li.copy.on").getByRole("slider", { name: "Seek" })).toBeVisible();
+  await expect(cmp.getByRole("slider")).toHaveCount(1);
+  await expect(cmp.locator(".p-time")).toHaveCount(1);
+
+  const kept = song.locator(".c-meta").nth(0).locator("small");
+  const suggested = await kept.innerText();
+  await cmp.getByRole("radio").nth(0).check();
+  await expect(kept).not.toHaveText(suggested);
+  await cmp.getByRole("radio").nth(1).check();
+  await expect(kept).toHaveText(suggested);
   await axe(page);
-  await sheet.getByRole("button", { name: "Keep this one, flag the others" }).click();
+  await cmp.getByRole("button", { name: "Keep this one, flag the others" }).click();
   await expect(page.getByText("1 song with copies")).toBeVisible();
   await page.getByRole("button", { name: "Flagged", exact: true }).click();
   const row = page.locator("li", { hasText: "Paper Moon (Remastered 2011)" });
   await expect(row).toContainText("The Example Band/Best Of/03 Paper Moon.mp3");
   await row.getByRole("button", { name: "Unflag" }).click();
   await expect(page.getByText("No copy is flagged.")).toBeVisible();
+});
+
+test("Shift ticks every row up to the one clicked, and Ctrl on a row ticks it instead of unfolding it", async ({ page }) => {
+  await open(page);
+  const bar = page.getByRole("region", { name: "Selection" });
+  await page.getByRole("checkbox", { name: "Select Opening" }).click();
+  await expect(bar).toContainText("1 selected");
+  await page.getByRole("checkbox", { name: "Select Paper Moon" }).click({ modifiers: ["Shift"] });
+  await expect(bar).toContainText("2 selected");
+  await expect(page.getByRole("checkbox", { name: "Select Paper Moon" })).toBeChecked();
+  await page.getByRole("button", { name: /^Paper Moon · The Example Band/ }).click({ modifiers: ["Control"] });
+  await expect(bar).toContainText("1 selected");
+  await expect(page.getByRole("checkbox", { name: "Select Paper Moon" })).not.toBeChecked();
+  await expect(page.locator(".ctbl.dup > li.open")).toHaveCount(0);
+  await page.getByRole("button", { name: /^Opening · The Example Band/ }).click({ modifiers: ["Shift"] });
+  await expect(bar).toContainText("2 selected");
+});
+
+test("the list sorts by artist or album, and Fix decides the ticked songs after one confirmation", async ({ page }) => {
+  await open(page);
+  const songs = page.getByRole("list", { name: "Songs with copies" });
+  await expect(songs.getByRole("listitem").first()).toContainText("Opening");
+  await page.getByLabel("Sort by").selectOption("Album");
+  await expect(songs.getByRole("listitem")).toHaveCount(2);
+  await expect(songs.getByRole("listitem").first()).toContainText("First Light ·");
+
+  await page.getByRole("checkbox", { name: "Select Opening" }).check();
+  const bar = page.getByRole("region", { name: "Selection" });
+  await expect(bar).toContainText("1 selected");
+  await page.getByRole("checkbox", { name: "Select every song listed" }).check();
+  await expect(bar).toContainText("2 selected");
+  await axe(page);
+  await bar.getByRole("button", { name: "Fix 2" }).click();
+  const confirm = page.getByRole("dialog", { name: "Please confirm" });
+  await expect(confirm).toContainText("Fix 2 songs?");
+  await expect(confirm).toContainText("1 exact copy is moved to the hidden .tonearm-removed folder");
+  await expect(confirm).toContainText("1 other copy is flagged");
+  expect(target.musicFile(DOWNLOAD)).toBe(true);
+  await confirm.getByRole("button", { name: "Fix", exact: true }).click();
+  await expect.poll(() => target.musicFile(ASIDE)).toBe(true);
+  expect(target.musicFile(MAIN)).toBe(true);
+  await expect(page.getByRole("status").filter({ hasText: "Set aside 1 file" })).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText("1 song with copies")).toBeVisible();
+  await expect(songs).not.toContainText("Paper Moon");
+  await expect(bar).toContainText("1 selected");
+
+  await page.getByRole("button", { name: "Flagged", exact: true }).click();
+  await page.locator("li", { hasText: "Paper Moon" }).getByRole("button", { name: "Unflag" }).click();
+  await expect(page.getByText("No copy is flagged.")).toBeVisible();
+  await page.getByRole("button", { name: "Set aside", exact: true }).click();
+  await page.locator("li", { hasText: DOWNLOAD }).getByRole("button", { name: "Put back" }).click();
+  await expect.poll(() => target.musicFile(DOWNLOAD)).toBe(true);
+  await page.getByRole("button", { name: "To review" }).click();
+  await expect(page.getByText("2 songs with copies")).toBeVisible();
 });
 
 test("a running set-aside shows how far it is, with Stop, and locks the other buttons", async ({ page }) => {
@@ -117,6 +189,63 @@ test("a running set-aside shows how far it is, with Stop, and locks the other bu
   await expect(card).toContainText("Stopping after this file…");
   await expect(card.getByRole("button", { name: "Stop" })).toBeDisabled();
   expect(stopped).toBe(true);
+});
+
+test("an unfolded song stays as it is while a job refreshes the page, and Skip unfolds the next one", async ({ page }) => {
+  let overviews = 0;
+  await page.route("**/api/duplicates", async (route) => {
+    const overview = await (await route.fetch()).json();
+    const moon = overview.groups.find((g: { title: string }) => g.title === "Paper Moon");
+    overview.groups.push({ ...moon, id: "second", title: "Second Song" });
+    overview.job = { running: true, what: "Setting aside", done: overviews, total: 1200, current: DOWNLOAD, moved: overviews, errors: 0, stoppable: true, stopping: false };
+    overviews += 1;
+    await route.fulfill({ json: overview });
+  });
+  await page.goto(`${target.url}/#/music/duplicates`);
+  await expect(page.getByText("3 songs with copies")).toBeVisible();
+  const rows = page.getByRole("list", { name: "Songs with copies" }).locator(":scope > li");
+  await page.getByRole("button", { name: /^Paper Moon · The Example Band/ }).click();
+  const first = rows.filter({ has: page.getByRole("button", { name: /^Paper Moon · / }) });
+  const moon = first.locator(".cmp");
+  await expect(moon).toContainText("1 of 2 to compare");
+  await moon.getByRole("radio").nth(0).focus();
+  await moon.locator(".wave-seek").first().evaluate((el) => el.setAttribute("data-kept", "yes"));
+
+  const before = overviews;
+  await expect.poll(() => overviews, { timeout: 15_000 }).toBeGreaterThanOrEqual(before + 2);
+  await expect(page.getByRole("region", { name: "Progress" })).toContainText(/Setting aside \d+ of 1,200/);
+  await expect(moon.locator(".wave-seek").first()).toHaveAttribute("data-kept", "yes");
+  await expect(moon.getByRole("radio").nth(0)).toBeFocused();
+
+  await moon.getByRole("button", { name: "Skip" }).click();
+  await expect(first.locator(".cmp")).toHaveCount(0);
+  const second = rows.filter({ hasText: "Second Song" }).locator(".cmp");
+  await expect(second).toContainText("2 of 2 to compare");
+  await expect(second.getByRole("button", { name: "Skip" })).toHaveCount(0);
+});
+
+test("Check this album leads to the songs of that album only, with a way back to all", async ({ page }) => {
+  await open(page);
+  await page.goto(`${target.url}/#/music`);
+  await page.locator('#main a[href*="#/music/artist/"]', { hasText: "The Example Band" }).first().click();
+  await page.locator('#main a[href*="#/music/album/"]', { hasText: "Best Of" }).first().click();
+  await page.getByRole("button", { name: "More album actions" }).click();
+  await page.getByRole("button", { name: "Check this album" }).click();
+  const line = page.getByRole("region", { name: "Album check" }).getByRole("listitem").filter({ hasText: "Duplicates" });
+  await expect(line).toContainText("1 song with copies");
+  await line.getByRole("link", { name: "Compare" }).click();
+
+  await expect(page).toHaveURL(/#\/music\/duplicates\/album\/\d+$/);
+  await expect(page.getByText("1 song with copies")).toBeVisible();
+  const rows = page.getByRole("list", { name: "Songs with copies" }).locator(":scope > li");
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText("Paper Moon");
+  await expect(page.getByRole("button", { name: /^Set aside 1 exact copy/ })).toHaveCount(0);
+  await axe(page);
+
+  await page.getByRole("link", { name: "Show all" }).click();
+  await expect(page.getByText("2 songs with copies")).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Set aside 1 exact copy/ })).toBeVisible();
 });
 
 test("an exact copy is set aside after a confirmation, put back, and deleted for good", async ({ page }) => {

@@ -609,10 +609,38 @@ other lists should too rather than adding another table style. Tags & names adds
 Duplicates adds `.ctbl.dup` (To review: two `.c-meta.two` cells of two lines, **Kept** and
 **Goes**, under a `.ctbl-head.dup`; unfolded, `.c-more.copies` lists every copy with a `.c-tag`
 of keep, goes, compare or flagged) and `.ctbl.lst` (Flagged and Set aside: tick box, song and
-path, size and when, one button; the date is `auto::when_text`, as in Automations: a
-browser date call of its own had moved 25 KB of shared code into every tab's first load).
+path, size and when, one button; the date is `auto::when_text`, as in Automations: with
+a browser date call of its own the build crossed a threshold in wasm-split's grouping of
+shared code, and 25 KB of it moved into every tab's first load).
 At 520 px or less the two cells are hidden and `.c-found`
 says the same under the title; paths wrap.
+
+**Reviewing duplicates** (`views/duplicates.rs`) is all in the page; the server has no new
+route. The list is `ordered` by the page (artist, album of the kept copy, or the server's
+order, most certain first). There is no sheet: a song whose copies differ unfolds into
+`Compare`, inside its row. A flag, a dismissal or Skip calls `advance`, which unfolds the next
+such song in that order (showing more rows if it is past the page) and scrolls to it. Each
+copy's `Wave` (`views/seek.rs`) asks `/api/waveform` when the row unfolds, never for a folded
+row; for the copy MPD is playing it is the slider (`WaveSeek`: `Scrub`, the played part
+clipped by `--p`). Play on another copy of the same song sends `LibraryPlay` and, once that
+is acknowledged, `Seek` to where the first one was. The copy to keep that was changed in a
+row lives in `Keeps` (song id to copy index, pruned with each overview); `kept` falls back to
+the suggested one. The box at the top of the table ticks `listed`, the songs on screen, never
+one behind **Show more**; a change of order unticks the songs it takes off screen
+(`Picked::only`); `Picked::click` is the Shift range from the last row clicked. The selection
+(count, Fix, Clear) is in the header row `.ctbl-head.pin`, sticky under the top bar, not in a
+`.ctbl-bar` over the rows.The rows are a keyed list (`row_key`: the song's id and what
+its copies are), apart from what stands above them (`Top`), so the overview asked for every
+1.5 s during a job leaves an unfolded row, its waves, the focus and a scrub under way as
+they are; a row is built again only when its song changed. **Fix
+N** builds two writes (`plan`) from the ticked groups, the copies as the overview gave them: `flag`
+for the open copies that are neither kept nor spare, then `set-aside` for the spare ones (a
+song whose kept copy was changed to a spare one has its other copies flagged and none set
+aside: the kept copy never moves)
+(`Ask::next`: the second is sent only when the first went through; a set-aside that the server
+refuses because the copies changed moves nothing). The page asks for the overview again every
+1.5 s while a job or the first check runs; the server's push alone is not enough, because the
+last one comes before MPD's rescan ends.
 
 ## Tags and names
 
@@ -652,6 +680,18 @@ face (`/api/tidy…`). Nothing is written without a confirmed request, and no fi
   the album reads back, and comes after the title pattern and before any MusicBrainz match;
   otherwise what reads back is a candidate on the album's page. Albums whose garbled text reads
   back are not renamed until it is fixed.
+- **Contact info or promo text** (`library::names::without_contact`) in a title, artist, album artist or
+  album: an email or web address, a telephone number (international, North American or French in
+  shape, or any long number next to a word such as "booking"), "booking:", "download from",
+  "promo only". `suggest::from_contact` writes what is left of the tag, else the folder or file
+  name; it is never certain, so such an album is Ready to fix only when MusicBrainz agrees
+  (which is asked for the folder's name). The album is not renamed meanwhile, and Covers neither
+  searches for it (bulk, weekly or on opening its row) nor counts it in "Search all".
+- **A busy source** (503 or 429) is asked again after 2, 5 and 15 seconds
+  (`Fetcher::get_patiently`), so waiting adds at most 22 seconds to a call; a call that gets no
+  answer in time (15 to 20 seconds) is not repeated. Both are shown as "busy". A bulk cover
+  search puts an album that got nothing for this reason
+  at the end of its queue once, and never marks it "wanted" for it.
 - **The album page's editor** (`views/tag_editor.rs`, in the `tidy` chunk) reads the files' tags
   with `POST /api/tidy/tags` and writes with `POST /api/tidy/edit`. Each change names the value
   it replaces and is refused when MPD's database (the scan the page was built from, not the
@@ -932,8 +972,12 @@ Find cover sheet, tags and names are links to `Route::TidyAlbum` and `Route::Tid
 (`#/music/tags/album/{id}`, `#/music/tags/names/{id}`, the id checked as sixteen hex digits),
 which open Tags & names on the Albums or File names tab aimed at that album through
 `Writes::fix` and `Writes::names`. An id that a tag fix or a rename has since changed is no
-longer there: the page then shows its whole list and says the album has nothing left. A line
-of `unchecked` links to the page named before its colon.
+longer there: the page then shows its whole list and says the album has nothing left.
+Duplicates is a link to `Route::DuplicatesOf` (`#/music/duplicates/album/{library id}`): the
+page reads the album's files once (`/api/library/album/{id}`) and keeps, of each overview,
+the songs with an open copy among them (`only_album`); the button that sets aside every exact
+copy of the library is not shown there. A line of `unchecked` links to the page named before
+its colon.
 
 **Check this album** (`GET /api/library/album/{id}/check`, `fixes::Sources::album_check`)
 asks the same functions for one album, matched by its files in the full index (flagged copies

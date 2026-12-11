@@ -179,7 +179,9 @@ impl Covers {
         };
         let mut seen = std::collections::HashSet::new();
         list.into_iter()
-            .filter(|a| take(self.state_of(a, &marks)) && seen.insert(a.id.clone()))
+            .filter(|a| {
+                !super::junk_name(a) && take(self.state_of(a, &marks)) && seen.insert(a.id.clone())
+            })
             .map(|a| a.id)
             .collect()
     }
@@ -258,7 +260,22 @@ impl Covers {
                 CoverFlag::Missing => 0,
             };
             let q = Self::query_of(&a, &SearchRequest::default());
-            let (cands, _) = self.find(&a.id, &q, floor, |_, _| {}).await;
+            let (cands, notes) = self.find(&a.id, &q, floor, |_, _| {}).await;
+            if cands.is_empty() && notes.iter().any(|n| n.contains(crate::net::fetch::BUSY)) {
+                if self.status.borrow().bulk.busy.contains(&id) {
+                    self.publish(|s| {
+                        s.bulk.done += 1;
+                        s.bulk.busy.retain(|x| *x != id);
+                    });
+                    queue.pop_front();
+                } else {
+                    self.publish(|s| s.bulk.busy.push(id.clone()));
+                    queue.rotate_left(1);
+                }
+                self.save_job(&queue);
+                continue;
+            }
+            self.publish(|s| s.bulk.busy.retain(|x| *x != id));
             let picked = self.pick(cands, floor);
             let (best, others) = match &picked {
                 Some((b, o)) => (Some(b), o.as_slice()),
@@ -304,6 +321,7 @@ impl Covers {
             s.bulk.running = false;
             s.bulk.current = None;
             s.bulk.current_id = None;
+            s.bulk.busy.clear();
             summary = (s.bulk.done, s.bulk.found, s.bulk.not_found);
         });
         self.save_job(&queue);
@@ -354,6 +372,10 @@ impl Covers {
                 }
                 continue;
             };
+            if super::junk_name(&a) {
+                self.marks.checked(id, now_ms());
+                continue;
+            }
             if !a.cover.needs_cover() {
                 // It got a cover some other way: off the Wanted list. (Left there, it would
                 // stay due and take a place in every batch.)
