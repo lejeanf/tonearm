@@ -39,7 +39,6 @@ use crate::tidy::journal::ArtistMove;
 
 pub const KEY_NAME: &str = "lidarr_api_key";
 pub use self::unstick::SLSKD_KEY_NAME;
-const MAX_KEY_LEN: usize = 128;
 /// How often something that is downloading or being set up is looked at; a request that only
 /// waits for Lidarr to find a release is looked at six times less often.
 const FAST: Duration = Duration::from_secs(5);
@@ -280,7 +279,7 @@ impl Lidarr {
     /// Sets the API key; empty clears it. The key never leaves the server.
     pub fn set_key(&self, key: &str) -> Result<(), LidarrError> {
         let key = key.trim();
-        if key.len() > MAX_KEY_LEN || !key.bytes().all(|b| b.is_ascii_graphic()) {
+        if !crate::secrets::valid_key(key) {
             return Err(LidarrError::Invalid(
                 "the API key may only contain letters, digits and punctuation".into(),
             ));
@@ -472,7 +471,7 @@ impl Lidarr {
             v.into_iter()
                 .map(|p| Profile {
                     id: p.id,
-                    name: p.name.chars().take(80).collect(),
+                    name: clip(&p.name, 80),
                 })
                 .collect()
         };
@@ -1274,7 +1273,7 @@ impl Inner {
             .iter()
             .find(|p| Some(p.id) == id)
             .or_else(|| profiles.first())
-            .map(|p| p.name.chars().take(80).collect::<String>());
+            .map(|p| clip(&p.name, 80));
         let mut note = match name {
             Some(n) => format!(
                 "Lidarr does not list this album: its metadata profile {n} probably skips this kind of release (singles, EPs, live). Choose another metadata profile in Settings, Requests"
