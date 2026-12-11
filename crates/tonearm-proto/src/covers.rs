@@ -46,6 +46,23 @@ pub struct CoverCounts {
     pub no_cover: u32,
 }
 
+impl CoverState {
+    /// Still to fix: missing or low-res, not marked "wanted" or "no cover" ([`CoverCounts::to_fix`]).
+    pub fn to_fix(self) -> bool {
+        matches!(self, Self::Missing | Self::LowRes)
+    }
+
+    /// The Covers page's words for a cover still to fix.
+    pub fn words(self, px: Option<u32>) -> String {
+        match (self, px) {
+            (Self::LowRes, Some(px)) => format!("Low-res cover ({px} px)"),
+            (Self::LowRes, None) => "Low-res cover".to_owned(),
+            (Self::Missing, _) => "No cover".to_owned(),
+            _ => String::new(),
+        }
+    }
+}
+
 impl CoverCounts {
     /// Covers still to fix: missing or low-res, not marked "wanted" or "no cover".
     pub fn to_fix(&self) -> u32 {

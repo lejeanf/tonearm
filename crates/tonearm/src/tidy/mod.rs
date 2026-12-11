@@ -64,6 +64,9 @@ struct Found {
 pub struct Tidy {
     cfg: Config,
     scan: tokio::sync::Mutex<Option<Arc<Scan>>>,
+    /// The last finished scan, apart from `scan`'s lock (held for a whole scan), so a reader
+    /// never waits for one.
+    last: Mutex<Option<Arc<Scan>>>,
     found: Mutex<HashMap<String, Found>>,
     job: Mutex<Job>,
     cancel: AtomicBool,
@@ -97,6 +100,10 @@ impl std::fmt::Display for TidyError {
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
+
+/// One album's share of [`Tidy::to_fix`]: its albums to fix, and its files to rename by
+/// Tags & names album.
+pub type AlbumFixes = (Vec<TidyAlbum>, Vec<(String, u32)>);
 
 fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
@@ -134,6 +141,7 @@ impl Tidy {
         Arc::new(Self {
             cfg,
             scan: tokio::sync::Mutex::new(None),
+            last: Mutex::new(None),
             found: Mutex::new(found),
             job: Mutex::new(Job::default()),
             cancel: AtomicBool::new(false),
@@ -148,20 +156,55 @@ impl Tidy {
         self.bell.subscribe()
     }
 
+    /// Whether `g` is under "Ready to fix" or "Needs you": the rule the tab lists by.
+    fn to_fix_view(&self, g: &Group) -> Option<TidyAlbum> {
+        if g.issues.is_empty() {
+            return None;
+        }
+        Some(self.album_view(g)).filter(TidyAlbum::to_fix)
+    }
+
     /// The albums under "Ready to fix" and "Needs you", and the files Rename all would
     /// rename: the numbers the two tabs show.
     pub async fn to_fix(&self) -> Result<(u32, u32), TidyError> {
         let s = self.scan().await?;
-        let albums = s
-            .groups
-            .iter()
-            .filter(|g| !g.issues.is_empty())
-            .filter(|g| self.album_view(g).to_fix())
-            .count();
+        let albums = s.groups.iter().filter_map(|g| self.to_fix_view(g)).count();
         let files = tokio::task::spawn_blocking(move || naming::plan(&s.groups).renames.len())
             .await
             .map_err(|e| TidyError::Unavailable(e.to_string()))?;
         Ok((count(albums), count(files)))
+    }
+
+    /// [`Self::to_fix`] for one album, given its files, on the last scan (none is started):
+    /// the Tags & names albums to fix among those holding them, and per Tags & names album the
+    /// files Rename all would rename. `None`: nothing was scanned yet.
+    pub async fn album_to_fix(
+        &self,
+        files: std::collections::HashSet<String>,
+    ) -> Result<Option<AlbumFixes>, TidyError> {
+        let Some(s) = lock(&self.last).clone() else {
+            return Ok(None);
+        };
+        let mine: Vec<&Group> = s
+            .groups
+            .iter()
+            .filter(|g| g.songs.iter().any(|song| files.contains(&song.uri)))
+            .collect();
+        let tags = mine.iter().filter_map(|g| self.to_fix_view(g)).collect();
+        let ids: std::collections::HashSet<String> = mine.iter().map(|g| g.id.clone()).collect();
+        let names = tokio::task::spawn_blocking(move || {
+            let mut per: std::collections::BTreeMap<String, u32> =
+                std::collections::BTreeMap::new();
+            for r in naming::plan(&s.groups).renames {
+                if ids.contains(&r.album) {
+                    *per.entry(r.album).or_default() += 1;
+                }
+            }
+            per.into_iter().collect()
+        })
+        .await
+        .map_err(|e| TidyError::Unavailable(e.to_string()))?;
+        Ok(Some((tags, names)))
     }
 
     /// The scan of MPD's database as it is now (kept until the database changes).
@@ -194,12 +237,14 @@ impl Tidy {
             spellings,
         });
         *kept = Some(s.clone());
+        *lock(&self.last) = Some(s.clone());
         Ok(s)
     }
 
     /// Read MPD again next time (a change was made).
     async fn forget_scan(&self) {
         *self.scan.lock().await = None;
+        *lock(&self.last) = None;
         self.bell.ring();
     }
 
@@ -545,6 +590,44 @@ fn other_files(root: &std::path::Path, plan: &naming::Plan) -> u32 {
 mod tests {
     use super::analyze::{analyze, tests::song};
     use super::*;
+
+    #[tokio::test]
+    async fn checking_an_album_never_waits_for_a_scan_that_runs() {
+        let tidy = Tidy::new(Config {
+            mpd: None,
+            music_root: None,
+            state_dir: None,
+            http: crate::net::Fetcher::new(None),
+            musicbrainz: String::new(),
+            online: false,
+            lidarr: None,
+            activity: None,
+        });
+        let files: std::collections::HashSet<String> = ["A/B/01.flac".to_owned()].into();
+        assert!(
+            tidy.album_to_fix(files.clone()).await.unwrap().is_none(),
+            "not scanned yet"
+        );
+        let mut one = song("A/B/01.flac", "A", "B", 1, "One");
+        one.genre.clear();
+        let (groups, spellings) = analyze(vec![one]);
+        *lock(&tidy.last) = Some(Arc::new(Scan {
+            db_update: 1,
+            tracks: 1,
+            groups,
+            spellings,
+        }));
+        let scanning = tidy.scan.lock().await;
+        let answer =
+            tokio::time::timeout(std::time::Duration::from_secs(1), tidy.album_to_fix(files))
+                .await
+                .expect("answers while a scan holds its lock")
+                .unwrap()
+                .expect("from the last scan");
+        drop(scanning);
+        assert_eq!(answer.0.len(), 1, "the album without a genre is to fix");
+        assert_eq!(answer.0[0].tracks, 1);
+    }
 
     #[test]
     fn a_confident_match_says_what_it_adds_and_replaces() {

@@ -123,6 +123,21 @@ pub(super) async fn album(State(app): State<AppState>, Path(id): Path<u32>, uri:
     resp
 }
 
+/// `GET /api/library/album/{id}/check`: what the fixing pages would change in this album,
+/// by their own rules. Read only, and only when the album page asks.
+pub(super) async fn album_check(State(app): State<AppState>, Path(id): Path<u32>) -> Response {
+    let sources = crate::fixes::Sources {
+        covers: app.covers.clone(),
+        tidy: app.tidy.clone(),
+        duplicates: app.duplicates.clone(),
+        library: app.cfg.library.clone(),
+    };
+    match sources.album_check(id).await {
+        Some(check) => no_store(Json(check).into_response()),
+        None => not_found(),
+    }
+}
+
 /// `GET /api/library/track?uri=`: the id of the album a file belongs to, found by its path,
 /// which tags cannot always tell.
 pub(super) async fn track(State(app): State<AppState>, uri: Uri) -> Response {
