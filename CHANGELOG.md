@@ -32,6 +32,9 @@ means nothing has been released yet.
   on the server, with a card that shows how far it is, the file it is on and **Stop**, then
   what happened and each file that could not be moved, with the reason. A stop midway leaves
   every moved file listed under **Set aside**. **Put back** works the same way.
+- **Settings > Covers saves its keys all together or not at all.** When one of the three keys
+  was a systemd credential, or the save failed, the keys before it were already changed. Every
+  API key field (Covers, Requests, slskd) now takes up to 256 characters.
 - **Covers: a "wanted" or "no cover" mark is never lost.** Two marks set at the same moment
   could be saved over each other, and one was gone after a restart.
 - **The Proxmox installer always checks a downloaded release's signature.** Without minisign

@@ -434,3 +434,48 @@ fn candidates_sort_by_id_match_then_size() {
     let ids: Vec<&str> = v.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(ids, ["b", "c", "a"]);
 }
+
+#[test]
+fn keys_are_saved_together_or_not_at_all() {
+    let dir = std::env::temp_dir().join(format!("tonearm-cover-keys-{}", std::process::id()));
+    let creds = dir.join("credentials");
+    std::fs::create_dir_all(&creds).unwrap();
+    std::fs::write(creds.join(KEY_DISCOGS), "from-systemd").unwrap();
+    let (secrets, _) = Secrets::load(&dir, Some(&creds)).unwrap();
+    let covers = Covers::new(CoversConfig {
+        music_root: std::env::temp_dir(),
+        state_dir: None,
+        library: Arc::new(Listed(Vec::new())),
+        http: Fetcher::new(None),
+        urls: SourceUrls::default(),
+        custom: Vec::new(),
+        online: false,
+        secrets: Some(Arc::new(Mutex::new(secrets))),
+        activity: None,
+    });
+    let both = KeysRequest {
+        fanart_tv: Some("fanart-key".into()),
+        discogs: Some("other".into()),
+        lastfm: None,
+    };
+    assert!(covers.set_keys(both).is_err());
+    let (on_disk, _) = Secrets::load(&dir, None).unwrap();
+    assert!(on_disk.get(KEY_FANART).is_none());
+    assert!(!covers.keys_status().fanart_tv);
+    let long = KeysRequest {
+        lastfm: Some("k".repeat(crate::secrets::MAX_KEY_LEN + 1)),
+        ..KeysRequest::default()
+    };
+    assert!(covers.set_keys(long).is_err());
+    let fanart = KeysRequest {
+        fanart_tv: Some(" fanart-key ".into()),
+        ..KeysRequest::default()
+    };
+    assert!(covers.set_keys(fanart).unwrap().fanart_tv);
+    let (on_disk, _) = Secrets::load(&dir, None).unwrap();
+    assert_eq!(
+        on_disk.get(KEY_FANART).map(Secret::expose),
+        Some("fanart-key")
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
