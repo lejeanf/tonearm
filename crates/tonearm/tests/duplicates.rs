@@ -41,6 +41,7 @@ impl Rig {
             music_root: root,
             state_dir: Some(self.dir.join("state")),
             mpd: None,
+            activity: None,
         })
     }
 }

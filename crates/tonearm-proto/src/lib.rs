@@ -678,11 +678,26 @@ pub struct ActivityEntry {
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// What the entry is about, one line each (the files of a job); shown on demand.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<String>,
+    /// How many more there were than `items` keeps.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub items_more: u32,
+    /// What did not work, one line each; shown apart from `items`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub failed_more: u32,
     pub retriable: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<String>,
     /// Identical consecutive entries merge.
     pub count: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 #[cfg(test)]

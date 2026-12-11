@@ -9,6 +9,8 @@ pub const MAX_ENTRIES: usize = 1000;
 pub const FILE_NAME: &str = "activity.json";
 /// A longer text is cut: messages can carry text that came from MPD or a file name.
 const MAX_TEXT: usize = 400;
+/// Lines kept of each of an entry's lists; the rest is counted.
+pub const MAX_ITEMS: usize = 100;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewEntry {
@@ -17,6 +19,10 @@ pub struct NewEntry {
     pub code: &'static str,
     pub message: String,
     pub detail: Option<String>,
+    pub items: Vec<String>,
+    pub items_more: u32,
+    pub failed: Vec<String>,
+    pub failed_more: u32,
     pub retriable: bool,
     pub action: Option<&'static str>,
 }
@@ -29,6 +35,10 @@ impl NewEntry {
             code,
             message: clip(message),
             detail: None,
+            items: Vec::new(),
+            items_more: 0,
+            failed: Vec::new(),
+            failed_more: 0,
             retriable: false,
             action: None,
         }
@@ -39,10 +49,28 @@ impl NewEntry {
         self
     }
 
+    /// `total` counts what `items` was taken from, which may already be cut.
+    pub fn items(mut self, items: Vec<String>, total: usize) -> Self {
+        (self.items, self.items_more) = cut(items, total);
+        self
+    }
+
+    pub fn failed(mut self, failed: &[String]) -> Self {
+        (self.failed, self.failed_more) = cut(failed.to_vec(), failed.len());
+        self
+    }
+
     pub fn retriable(mut self) -> Self {
         self.retriable = true;
         self
     }
+}
+
+fn cut(mut lines: Vec<String>, total: usize) -> (Vec<String>, u32) {
+    lines.truncate(MAX_ITEMS);
+    let more = total.saturating_sub(lines.len());
+    let lines = lines.iter().map(|l| clip(l)).collect();
+    (lines, u32::try_from(more).unwrap_or(u32::MAX))
 }
 
 fn clip(s: &str) -> String {
@@ -78,6 +106,10 @@ impl ActivityLog {
             && last.code == new.code
             && last.message == new.message
             && last.detail == new.detail
+            && last.items == new.items
+            && last.items_more == new.items_more
+            && last.failed == new.failed
+            && last.failed_more == new.failed_more
         {
             last.count = last.count.saturating_add(1);
             last.ts_ms = now_ms;
@@ -91,6 +123,10 @@ impl ActivityLog {
             code: new.code.to_owned(),
             message: new.message,
             detail: new.detail,
+            items: new.items,
+            items_more: new.items_more,
+            failed: new.failed,
+            failed_more: new.failed_more,
             retriable: new.retriable,
             action: new.action.map(str::to_owned),
             count: 1,
@@ -172,6 +208,16 @@ mod tests {
         );
         let e = log.record(warn("lost again"), 500);
         assert_eq!((d.id, e.id, e.count), (3, 4, 1));
+    }
+
+    #[test]
+    fn a_long_list_is_cut_and_the_rest_counted() {
+        let names: Vec<String> = (0..MAX_ITEMS + 40).map(|i| format!("{i}.mp3")).collect();
+        let entry = warn("moved")
+            .items(names.clone(), names.len())
+            .failed(&["x.mp3: gone".to_owned()]);
+        assert_eq!((entry.items.len(), entry.items_more), (MAX_ITEMS, 40));
+        assert_eq!((entry.failed.len(), entry.failed_more), (1, 0));
     }
 
     #[test]
