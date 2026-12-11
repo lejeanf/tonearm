@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use tonearm_proto::tidy::{
@@ -130,6 +131,16 @@ impl Tidy {
             .and_then(|d| std::fs::read(d.join(LOOKUPS_FILE)).ok())
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
+        if let Some(root) = cfg.music_root.clone() {
+            // Off the start-up path: a large library on a share takes a while to walk.
+            let before = SystemTime::now() - Duration::from_secs(60);
+            std::thread::spawn(move || {
+                let removed = files::remove_leftovers(&root, before);
+                if removed > 0 {
+                    tracing::info!(removed, "removed temporary files left by an earlier run");
+                }
+            });
+        }
         Arc::new(Self {
             cfg,
             scan: tokio::sync::Mutex::new(None),

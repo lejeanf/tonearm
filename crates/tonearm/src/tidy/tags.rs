@@ -107,8 +107,38 @@ fn release_id(mut tag: Id3v2Tag, edits: &Values) -> Id3v2Tag {
     tag
 }
 
-fn fail(e: impl std::fmt::Display) -> String {
-    format!("the tags cannot be written: {e}")
+/// Padding or junk that may sit before the first audio frame. lofty's own limit (1 KB) lets
+/// such a file be read but not saved.
+const MAX_JUNK: usize = 1 << 20;
+
+fn parse_options() -> ParseOptions {
+    ParseOptions::new()
+        .read_properties(false)
+        .max_junk_bytes(MAX_JUNK)
+}
+
+/// The words for a failure of the tag library, whose own message does not say why: a disk
+/// problem as such, anything else as unreadable tags with the deepest cause in brackets.
+fn fail(e: impl std::error::Error + 'static) -> String {
+    let mut cause: &(dyn std::error::Error + 'static) = &e;
+    loop {
+        if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+            use std::io::ErrorKind as Kind;
+            if matches!(
+                io.kind(),
+                Kind::PermissionDenied | Kind::ReadOnlyFilesystem | Kind::StorageFull
+            ) {
+                return files::words(std::io::Error::new(io.kind(), io.to_string()));
+            }
+        }
+        match cause.source() {
+            Some(next) => cause = next,
+            None => break,
+        }
+    }
+    // ": " separates the file from the reason in the lines of a run.
+    let cause = cause.to_string().replace(": ", ", ");
+    format!("this file's tags cannot be read ({cause})")
 }
 
 fn id3_options(tag: Option<&Id3v2Tag>) -> WriteOptions {
@@ -121,16 +151,17 @@ fn id3_options(tag: Option<&Id3v2Tag>) -> WriteOptions {
 
 /// Applies `edits` to the open file and returns the values that were there.
 fn rewrite(file: &mut File, kind: FileType, edits: &Values, save: bool) -> Result<Values, String> {
-    let parse = ParseOptions::new().read_properties(false);
+    let parse = parse_options();
     let mut before = Values::new();
     macro_rules! optional {
         ($ty:ty, $get:ident, $set:ident, $options:expr, $finish:expr) => {{
             let mut audio = <$ty>::read_from(file, parse).map_err(fail)?;
-            let options = $options(&audio);
+            let mut options = $options(&audio);
+            options.parse_options(parse);
             let tag = audio.$get().cloned().unwrap_or_default();
             audio.$set($finish(edit(tag, edits, &mut before), edits));
             if save {
-                file.rewind().map_err(fail)?;
+                file.rewind().map_err(files::words)?;
                 audio.save_to(file, options).map_err(fail)?;
             }
         }};
@@ -141,8 +172,10 @@ fn rewrite(file: &mut File, kind: FileType, edits: &Values, save: bool) -> Resul
             let tag = std::mem::take(audio.vorbis_comments_mut());
             *audio.vorbis_comments_mut() = edit(tag, edits, &mut before);
             if save {
-                file.rewind().map_err(fail)?;
-                audio.save_to(file, WriteOptions::default()).map_err(fail)?;
+                file.rewind().map_err(files::words)?;
+                let mut options = WriteOptions::default();
+                options.parse_options(parse);
+                audio.save_to(file, options).map_err(fail)?;
             }
         }};
     }
@@ -223,6 +256,7 @@ impl Drop for Copy {
 fn copy_of(path: &Path) -> Result<(Copy, File), String> {
     let temp = files::temp_beside(path);
     let mut from = File::open(path).map_err(files::words)?;
+    let size = from.metadata().map_err(files::words)?.len();
     let mut to = OpenOptions::new()
         .read(true)
         .write(true)
@@ -230,13 +264,18 @@ fn copy_of(path: &Path) -> Result<(Copy, File), String> {
         .open(&temp)
         .map_err(files::words)?;
     let guard = Copy(temp);
-    std::io::copy(&mut from, &mut to).map_err(files::words)?;
+    if std::io::copy(&mut from, &mut to).map_err(files::words)? != size {
+        return Err("the file could not be copied whole; the original is kept".into());
+    }
     to.rewind().map_err(files::words)?;
     Ok((guard, to))
 }
 
 pub fn read(path: &Path, fields: &[Field]) -> Result<Values, String> {
-    let kind = kind_of(path)?;
+    read_as(path, kind_of(path)?, fields)
+}
+
+fn read_as(path: &Path, kind: FileType, fields: &[Field]) -> Result<Values, String> {
     let mut file = File::open(path).map_err(files::words)?;
     let nothing: Values = fields.iter().map(|f| (*f, Vec::new())).collect();
     rewrite(&mut file, kind, &nothing, false)
@@ -257,21 +296,71 @@ fn mark_changed(file: &File, original: &std::fs::Metadata) {
     }
 }
 
+/// How long the audio plays, when that can be told.
+fn duration(path: &Path, kind: FileType) -> Option<std::time::Duration> {
+    let file = std::io::BufReader::new(File::open(path).ok()?);
+    let audio = Probe::new(file)
+        .set_file_type(kind)
+        .options(parse_options().read_properties(true))
+        .read()
+        .ok()?;
+    Some(audio.properties().duration())
+}
+
+/// A tag value as it compares after a round through a file: formats join several values, and
+/// keep track numbers and dates in their own shapes.
+fn comparable(field: Field, values: &[String]) -> String {
+    let joined = values.join("/").replace('\0', "/");
+    match field {
+        Field::Track | Field::Disc => {
+            let digits: String = joined.chars().take_while(char::is_ascii_digit).collect();
+            digits.trim_start_matches('0').to_owned()
+        }
+        Field::Year => joined.chars().take(4).collect(),
+        _ => joined,
+    }
+}
+
+/// Refuses a rewritten `copy` that does not hold what was asked for, or plays differently
+/// from `original`.
+fn check(original: &Path, copy: &Path, kind: FileType, edits: &Values) -> Result<(), String> {
+    const KEPT: &str = "the new file did not check out; the original is kept";
+    let fields: Vec<Field> = edits.iter().map(|e| e.0).collect();
+    let got = read_as(copy, kind, &fields).map_err(|_| KEPT.to_owned())?;
+    let written = edits
+        .iter()
+        .zip(&got)
+        .all(|((f, want), (_, have))| comparable(*f, want) == comparable(*f, have));
+    let plays = duration(original, kind)
+        .is_none_or(|was| duration(copy, kind).is_some_and(|now| was.abs_diff(now).as_secs() < 2));
+    let size = |p: &Path| std::fs::metadata(p).map(|m| m.len()).map_err(files::words);
+    if written && plays && size(copy)? >= size(original)? / 2 {
+        Ok(())
+    } else {
+        Err(KEPT.to_owned())
+    }
+}
+
 pub fn write(path: &Path, edits: &Values) -> Result<(), String> {
+    write_through(path, edits, |from, to| std::fs::rename(from, to))
+}
+
+/// [`write`] with the step that puts the copy in place of the original.
+fn write_through(
+    path: &Path,
+    edits: &Values,
+    replace: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+) -> Result<(), String> {
     let kind = kind_of(path)?;
     let (guard, mut file) = copy_of(path)?;
     rewrite(&mut file, kind, edits, true)?;
     file.sync_all().map_err(files::words)?;
-    file.rewind().map_err(files::words)?;
-    let length = file.metadata().map_err(files::words)?.len();
+    check(path, &guard.0, kind, edits)?;
     let original = std::fs::metadata(path).map_err(files::words)?;
-    if length < original.len() / 2 {
-        return Err("the rewritten file came out too small; the original is kept".into());
-    }
     mark_changed(&file, &original);
     drop(file);
     files::same_owner(&original, &guard.0);
-    std::fs::rename(&guard.0, path).map_err(files::words)
+    replace(&guard.0, path).map_err(files::words)
 }
 
 #[cfg(test)]
@@ -389,6 +478,137 @@ mod tests {
         assert!(write(&path, &vec![(Field::Title, vec!["X".into()])]).is_err());
         assert_eq!(std::fs::read(&path).expect("read"), b"not audio at all");
         assert_eq!(std::fs::read_dir(&d).expect("list").count(), 1);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// An ID3v2.3 tag holding one text frame with these bytes, then audio.
+    fn tagged(frame: &[u8]) -> Vec<u8> {
+        let size = u8::try_from(frame.len()).expect("small");
+        let mut v = b"ID3\x03\0\0\0\0\0".to_vec();
+        v.push(size + 10);
+        v.extend(b"TPE1\0\0\0");
+        v.extend([size, 0, 0]);
+        v.extend(frame);
+        v.extend(mp3());
+        v
+    }
+
+    #[test]
+    fn a_tag_that_cannot_be_read_says_why_and_leaves_the_file() {
+        // UTF-16 without a byte order mark.
+        let mut frame = vec![1];
+        frame.extend("Cat Stevens".encode_utf16().flat_map(u16::to_le_bytes));
+        let bytes = tagged(&frame);
+        let d = dir("bom");
+        let path = d.join("a.mp3");
+        std::fs::write(&path, &bytes).expect("write");
+        let e = write(&path, &vec![(Field::Title, vec!["X".into()])]).expect_err("unreadable");
+        assert!(
+            e.starts_with("this file's tags cannot be read (") && e.contains("byte order mark"),
+            "{e}"
+        );
+        assert_eq!(std::fs::read(&path).expect("read"), bytes);
+        assert_eq!(std::fs::read_dir(&d).expect("list").count(), 1);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn junk_before_the_audio_does_not_stop_a_write() {
+        round_trip("a.mp3", [vec![7; 3000], mp3()].concat());
+    }
+
+    /// A file with these bytes, and the check that nothing about its folder changed.
+    fn untouched_after(bytes: &[u8], act: impl FnOnce(&Path) -> Result<(), String>) -> String {
+        let d = dir("fail");
+        let path = d.join("a.mp3");
+        std::fs::write(&path, bytes).expect("write");
+        let e = act(&path).expect_err("fails");
+        assert_eq!(std::fs::read(&path).expect("read"), bytes, "{e}");
+        assert_eq!(std::fs::read_dir(&d).expect("list").count(), 1, "{e}");
+        let _ = std::fs::remove_dir_all(d);
+        e
+    }
+
+    fn title() -> Values {
+        vec![(Field::Title, vec!["X".into()])]
+    }
+
+    #[test]
+    fn a_save_that_fails_leaves_the_file() {
+        // More junk than is allowed: the file reads, and cannot be saved.
+        let bytes = [vec![7; MAX_JUNK + 10], mp3()].concat();
+        untouched_after(&bytes, |p| {
+            read(p, &[Field::Title]).expect("reads");
+            write(p, &title())
+        });
+    }
+
+    #[test]
+    fn a_rename_that_fails_leaves_the_file() {
+        let e = untouched_after(&mp3(), |p| {
+            write_through(p, &title(), |_, _| {
+                Err(std::io::ErrorKind::PermissionDenied.into())
+            })
+        });
+        assert_eq!(e, files::words(std::io::ErrorKind::PermissionDenied.into()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_that_fails_leaves_the_file() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |p: &Path, m| {
+            let folder = p.parent().expect("folder");
+            std::fs::set_permissions(folder, std::fs::Permissions::from_mode(m)).expect("mode");
+        };
+        let d = dir("root-check");
+        mode(&d.join("x"), 0o500);
+        // Root writes into a read-only folder all the same.
+        let root = std::fs::write(d.join("x"), b"").is_ok();
+        mode(&d.join("x"), 0o700);
+        let _ = std::fs::remove_dir_all(d);
+        if root {
+            return;
+        }
+        untouched_after(&mp3(), |p| {
+            mode(p, 0o500);
+            let result = write(p, &title());
+            mode(p, 0o700);
+            result
+        });
+    }
+
+    #[test]
+    fn a_copy_that_does_not_check_out_is_refused() {
+        let d = dir("check");
+        let [original, copy] = ["a.mp3", "b.tmp"].map(|n| d.join(n));
+        std::fs::write(&original, mp3().repeat(500)).expect("write");
+        // Not edited, then cut short.
+        for bytes in [mp3().repeat(500), mp3()] {
+            std::fs::write(&copy, bytes).expect("write");
+            let e = check(&original, &copy, FileType::Mpeg, &title()).expect_err("refused");
+            assert!(e.ends_with("the original is kept"), "{e}");
+        }
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn values_that_formats_reshape_still_check_out() {
+        let d = dir("shapes");
+        for (name, bytes) in [("a.mp3", mp3()), ("a.flac", flac())] {
+            let path = d.join(name);
+            std::fs::write(&path, bytes).expect("write");
+            let edits: Values = [
+                (Field::Track, vec!["03"]),
+                (Field::Disc, vec!["1"]),
+                (Field::Year, vec!["1999-05-03"]),
+                (Field::Genre, vec!["Folk", "Rock"]),
+                (Field::Artist, vec!["A", "B"]),
+            ]
+            .map(|(f, v)| (f, v.into_iter().map(str::to_owned).collect()))
+            .into();
+            write(&path, &edits).expect(name);
+        }
         let _ = std::fs::remove_dir_all(d);
     }
 

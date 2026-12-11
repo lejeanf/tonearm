@@ -34,14 +34,55 @@ pub fn temp_beside(path: &Path) -> PathBuf {
     path.with_file_name(format!(".tonearm-{}-{}.tmp", std::process::id(), unique()))
 }
 
-/// Gives `path` the mode and, where the system allows it, the group of `like`.
+/// Whether `name` is one [`temp_beside`] makes.
+fn is_temp(name: &str) -> bool {
+    let digits = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+    name.strip_prefix(".tonearm-")
+        .and_then(|n| n.strip_suffix(".tmp"))
+        .and_then(|n| n.split_once('-'))
+        .is_some_and(|(pid, n)| digits(pid) && digits(n))
+}
+
+/// Removes the temporary files under `root` that were last changed before `before`: a stop or a
+/// power cut in the middle of a write leaves one behind. Links are not followed.
+pub fn remove_leftovers(root: &Path, before: std::time::SystemTime) -> usize {
+    let mut removed = 0;
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = std::fs::read_dir(folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
+                folders.push(entry.path());
+            } else if kind.is_file()
+                && entry.file_name().to_str().is_some_and(is_temp)
+                && entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .is_ok_and(|t| t < before)
+                && std::fs::remove_file(entry.path()).is_ok()
+            {
+                removed += 1;
+            }
+        }
+    }
+    removed
+}
+
+/// Gives `path` the mode of `like` and, where the system allows it, its owner and group.
 pub fn same_owner(like: &Metadata, path: &Path) {
-    let _ = std::fs::set_permissions(path, like.permissions());
     #[cfg(unix)]
     {
-        use std::os::unix::fs::MetadataExt as _;
-        let _ = std::os::unix::fs::chown(path, None, Some(like.gid()));
+        use std::os::unix::fs::{MetadataExt as _, chown};
+        // Only a privileged service may give a file away: the group alone otherwise.
+        let _ = chown(path, Some(like.uid()), Some(like.gid()))
+            .or_else(|_| chown(path, None, Some(like.gid())));
     }
+    let _ = std::fs::set_permissions(path, like.permissions());
 }
 
 pub fn writable(root: &Path) -> Result<(), String> {
@@ -140,7 +181,8 @@ pub fn rename(root: &Path, from: &str, to: &str) -> Result<(), String> {
     let like = std::fs::metadata(source.parent().unwrap_or(root)).map_err(words)?;
     make_parents(root, to, &like)?;
     if std::fs::symlink_metadata(&target).is_ok() {
-        let temp = temp_beside(&source);
+        // This holds the file itself, so it must not pass for a leftover copy.
+        let temp = temp_beside(&source).with_extension("renaming");
         std::fs::rename(&source, &temp).map_err(words)?;
         return std::fs::rename(&temp, &target).map_err(words);
     }
@@ -310,5 +352,28 @@ mod tests {
         assert!(writable(&root).is_ok());
         assert!(writable(&root.join("nowhere")).is_err());
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn only_old_temporary_files_are_removed() {
+        let d = std::env::temp_dir().join(format!("tidy-left-{}", unique()));
+        let album = d.join("A");
+        std::fs::create_dir_all(&album).expect("dir");
+        let old = temp_beside(&album.join("x"));
+        let kept = [
+            album.join("01.mp3"),
+            album.join(".tonearm-notes.tmp"),
+            // A file caught half-way through a rename.
+            temp_beside(&album.join("x")).with_extension("renaming"),
+        ];
+        for f in kept.iter().chain([&old]) {
+            std::fs::write(f, b"x").expect("write");
+        }
+        let now = std::time::SystemTime::now();
+        let hour = std::time::Duration::from_secs(3600);
+        assert_eq!(remove_leftovers(&d, now - hour), 0);
+        assert_eq!(remove_leftovers(&d, now + hour), 1);
+        assert!(!old.exists() && kept.iter().all(|f| f.exists()));
+        let _ = std::fs::remove_dir_all(d);
     }
 }

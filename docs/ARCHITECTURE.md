@@ -717,11 +717,19 @@ server"), which leaves every preview working.
   can be undone unless a later one still standing touched the same files. An undo that fails
   partly stays open to be tried again.
 - **Tags** (`tidy/tags.rs`, with `lofty`): the file is copied beside itself, the copy edited and
-  checked, then renamed over the original, so a failure leaves the original. Tags the edit does
+  checked (the values read back, the audio still plays as long), then renamed over the original,
+  so a failure leaves the original. A stop in the middle leaves the copy
+  (`.tonearm-<pid>-<n>.tmp`), removed at the next start. The new file keeps the mode and group,
+  and the owner when the service may set it; hard links and extended attributes are not carried
+  over. Tags the edit does
   not name are kept, and ID3v2.3 files stay 2.3. The modification time always moves on by at
   least a second, or MPD would not read the file again. A write is refused when the album's
   tags or suggestions changed since they were shown. In ID3v2 the release id is written as its
-  own user text frame, which `lofty` reads but does not write back by itself.
+  own user text frame, which `lofty` reads but does not write back by itself. Up to 1 MiB of
+  padding or junk before the first audio frame is allowed: with `lofty`'s 1 KiB default such a
+  file can be read but not saved. `lofty`'s messages only name the file type, so a failure is
+  worded from its deepest cause, and a run with failures ends with how many files were written
+  and why the others were not.
 - **Renames** (`tidy/files.rs`): paths must stay inside the music root; nothing is overwritten;
   an album whose target name is taken is left whole. Covers, booklets and scan folders move
   with an album when all the music of their folder goes to one place. Only empty folders are

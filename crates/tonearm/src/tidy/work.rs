@@ -560,10 +560,8 @@ impl Tidy {
         let mut report = None;
         match job {
             Job::Tags(list) => {
-                self.progress(
-                    "Writing tags",
-                    list.iter().map(|(_, c)| per_file(c).len()).sum(),
-                );
+                let total: usize = list.iter().map(|(_, c)| per_file(c).len()).sum();
+                self.progress("Writing tags", total);
                 let about = match list.as_slice() {
                     [(one, _)] => one.clone(),
                     [(first, _), ..] => format!("{first} and more"),
@@ -579,10 +577,9 @@ impl Tidy {
                     }
                 }
                 let written: usize = batches.iter().map(|b| b.tags.len()).sum();
-                let s = if written == 1 { "" } else { "s" };
                 report = Some((
                     "tidy.tags.written",
-                    format!("Wrote tags in {written} file{s}: {about}"),
+                    written_words(written, total, &failed, &about),
                 ));
             }
             Job::Renames(albums, held) => {
@@ -937,6 +934,38 @@ impl Tidy {
     }
 }
 
+/// The end of a run of tag writes. `failed` holds "file: why (detail)" lines; the files are
+/// counted by why.
+fn written_words(written: usize, total: usize, failed: &[String], about: &str) -> String {
+    let s = |n: usize| if n == 1 { "" } else { "s" };
+    if written == total {
+        return format!("Wrote tags in {written} file{}: {about}", s(written));
+    }
+    let mut reasons: BTreeMap<&str, usize> = BTreeMap::new();
+    for line in failed {
+        let why = line.rsplit_once(": ").map_or(line.as_str(), |(_, why)| why);
+        let why = why.split_once(" (").map_or(why, |(why, _)| why);
+        *reasons.entry(why).or_default() += 1;
+    }
+    let mut reasons: Vec<_> = reasons.into_iter().collect();
+    reasons.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    let why: Vec<String> = reasons
+        .iter()
+        .take(3)
+        .map(|(why, n)| format!("{why} ({n})"))
+        .collect();
+    let why = if why.is_empty() {
+        "stopped".to_owned()
+    } else {
+        why.join(", ")
+    };
+    let skipped = total.saturating_sub(written);
+    format!(
+        "{written} of {total} file{} written, {skipped} skipped: {why} \u{b7} {about}",
+        s(total)
+    )
+}
+
 /// Albums a rename of all leaves for later, and how many files that is.
 #[derive(Debug, Default)]
 struct Held {
@@ -1059,6 +1088,19 @@ mod tests {
         );
         assert_eq!(renamed.len(), 2);
         assert!(held.is_empty());
+    }
+
+    #[test]
+    fn a_run_with_failures_counts_what_was_written_and_why_not() {
+        let failed = [
+            "A/1.mp3: this file's tags cannot be read (bad date)".to_owned(),
+            "A/2.mp3: this file's tags cannot be read (odd length)".to_owned(),
+        ];
+        assert_eq!(
+            written_words(1, 3, &failed, "Tags: A"),
+            "1 of 3 files written, 2 skipped: this file's tags cannot be read (2) \u{b7} Tags: A"
+        );
+        assert_eq!(written_words(1, 1, &[], "A"), "Wrote tags in 1 file: A");
     }
 
     #[test]

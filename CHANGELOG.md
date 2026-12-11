@@ -18,6 +18,9 @@ means nothing has been released yet.
   once.
 
 ### Fixed
+- **Writing tags** works on MP3 files with more than 1 KB of padding or junk before the audio.
+  When a file cannot be written, the message says why, and the end of a run says how many files
+  were written and how many were skipped.
 - **Duplicates > Set aside no longer ends in "request timeout".** It answers at once and runs
   on the server, with a card that shows how far it is, the file it is on and **Stop**, then
   what happened and each file that could not be moved, with the reason. A stop midway leaves
