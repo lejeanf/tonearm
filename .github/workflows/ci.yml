@@ -331,6 +331,8 @@ jobs:
         run: scripts/test-cuemix-url.sh
       - name: Dev instance script (arguments, ports, sample library)
         run: scripts/test-dev-instance.sh
+      - name: Beta test library (what it holds, switching and reset)
+        run: scripts/test-beta-library.sh
       - name: Which CI jobs a change needs
         run: scripts/test-ci-changes.sh
 
