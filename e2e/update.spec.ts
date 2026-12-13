@@ -1,4 +1,3 @@
-// Serves a throwaway copy of dist/, read per request, so index.html and sw.js can be swapped.
 import { expect, test } from "@playwright/test";
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import http from "node:http";
@@ -7,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const dist = path.resolve(here, process.env.TONEARM_DIST ?? "../crates/tonearm-ui/dist");
+const dist = path.resolve(here, process.env.TONEARM_DIST ?? process.env.TONEARM_UI_DIST ?? "../crates/tonearm-ui/dist");
 const TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -40,9 +39,9 @@ test.beforeAll(async () => {
 });
 
 test.afterAll(() => {
-  server.closeAllConnections();
-  server.close();
-  rmSync(dir, { recursive: true, force: true });
+  server?.closeAllConnections();
+  server?.close();
+  if (dir) rmSync(dir, { recursive: true, force: true });
 });
 
 test("favicon and touch icon URLs change with their content", async ({ page }) => {

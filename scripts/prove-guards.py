@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SRC = "crates/tonearm/src/"
+
+MUTATIONS = [
+    (
+        "a list route with a small body limit",
+        "routes::as_many",
+        "routes that refuse what the page can send",
+        "web/duplicates_api.rs",
+        "const MAX_PATHS_JSON: usize = 8 * 1024 * 1024;",
+        "const MAX_PATHS_JSON: usize = 16 * 1024;",
+    ),
+    (
+        "a changing route nobody declared",
+        "routes::every",
+        "declare in tests/guards/routes.rs",
+        "web/duplicates_api.rs",
+        '.route("/api/duplicates/fix", post(fix))',
+        '.route("/api/duplicates/fix", post(fix))\n'
+        '        .route("/api/duplicates/again", post(flag))',
+    ),
+    (
+        "a batch that stops at its first failure",
+        "batch::",
+        "did not move",
+        "duplicates/mod.rs",
+        "let gave_up = r == Err(Refused::NoAnswer);",
+        "let gave_up = r.is_err();",
+    ),
+    (
+        "a flag request refused whole for one bad item",
+        "batch::",
+        "a batch refused whole",
+        "duplicates/mod.rs",
+        'Err(why) => failed.push(format!("{path}: {why}")),',
+        "Err(why) => return Err(Refused::Other(why)),",
+    ),
+    (
+        "system wording in a failure",
+        "batch::",
+        "system wording reached the page",
+        "trash/mover.rs",
+        'Self::ReadOnly => "it cannot be written: read-only, or no permission",',
+        'Self::ReadOnly => "Permission denied (os error 13)",',
+    ),
+    (
+        "a hidden trash folder",
+        "batch::",
+        "somewhere hidden",
+        "trash/bin.rs",
+        'pub const TRASH_DIR: &str = "_Tonearm_Trash";',
+        'pub const TRASH_DIR: &str = ".tonearm-trash";',
+    ),
+    (
+        "a file call on the request thread",
+        "off_thread::no_request",
+        "on the thread that answers requests",
+        "duplicates/mod.rs",
+        "self.check_request(&paths).await?;\n"
+        "        let _w = self.writing.lock().await;\n"
+        "        let me = self.clone();\n"
+        "        let flagged",
+        "self.check_request(&paths).await?;\n"
+        "        let _ = std::fs::metadata(self.root.join(&paths[0]));\n"
+        "        let _w = self.writing.lock().await;\n"
+        "        let me = self.clone();\n"
+        "        let flagged",
+    ),
+    (
+        "an item described after it moved",
+        "crash::a_kill",
+        "killed at",
+        "trash/bin.rs",
+        "let moved = write_info(&self.entry_dir(id), &entry)\n"
+        "            .map_err(Refused::from)\n"
+        "            .and_then(|()| match (entry.units.as_slice(), expect) {\n"
+        "                ([unit], Some(_)) => {\n"
+        "                    mover::move_path(&self.root, &source(unit), &self.at(id, unit), expect)\n"
+        "                }\n"
+        "                (units, _) => move_all(&self.root, units, &source, |u| self.at(id, u)),\n"
+        "            });",
+        "let moved = match (entry.units.as_slice(), expect) {\n"
+        "            ([unit], Some(_)) => {\n"
+        "                mover::move_path(&self.root, &source(unit), &self.at(id, unit), expect)\n"
+        "            }\n"
+        "            (units, _) => move_all(&self.root, units, &source, |u| self.at(id, u)),\n"
+        "        }\n"
+        "        .and_then(|()| write_info(&self.entry_dir(id), &entry).map_err(Refused::from));",
+    ),
+]
+
+
+def run(name):
+    out = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "tonearm", "--test", "guards", name,
+         "--", "--nocapture", "--test-threads=1"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        errors="replace",
+    )
+    return out.returncode, out.stdout + out.stderr
+
+
+def main():
+    wanted = sys.argv[1:]
+    chosen = [m for m in MUTATIONS if not wanted or any(w in m[0] for w in wanted)]
+    if not chosen:
+        print("no mutation matches")
+        return 2
+    code, out = run("")
+    if code != 0:
+        print("baseline is RED:\n" + out[-4000:])
+        return 2
+    print("baseline green")
+    missed = 0
+    for what, test, expected, file, old, new in chosen:
+        path = ROOT / SRC / file
+        original = path.read_bytes()
+        newline = "\r\n" if b"\r\n" in original else "\n"
+        text = original.decode()
+        old, new = old.replace("\n", newline), new.replace("\n", newline)
+        if text.count(old) != 1:
+            print(f"SKIP      {what}: anchor found {text.count(old)} times in {file}")
+            missed += 1
+            continue
+        try:
+            path.write_bytes(text.replace(old, new).encode())
+            code, out = run(test)
+        finally:
+            path.write_bytes(original)
+        assert path.read_bytes() == original, f"{file} was not restored"
+        if code != 0 and expected in out:
+            why = next(line for line in out.splitlines() if expected in line)
+            print(f"caught    {what}: {why.strip()[:200]}")
+        else:
+            missed += 1
+            kind = "SURVIVED" if code == 0 else "RED FOR ANOTHER REASON"
+            print(f"{kind}  {what}\n{out[-3000:]}")
+    print(f"{len(chosen) - missed} of {len(chosen)} caught")
+    return 1 if missed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

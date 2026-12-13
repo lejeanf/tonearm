@@ -72,6 +72,10 @@ test("the schedule is collapsed, and saved on the server", async ({ page }) => {
   await page.getByRole("button", { name: "Weekly", exact: true }).click();
   await auto.click();
   await expect(auto).toHaveAttribute("aria-checked", "true");
+  const other = await page.context().newPage();
+  await open(other);
+  await expect(settingsRow(other)).toContainText("Weekly · auto install");
+  await other.close();
   await page.reload();
   await open(page);
   await expect(settingsRow(page)).toContainText("Weekly · auto install");
