@@ -695,8 +695,11 @@ face (`/api/tidy…`). Nothing is written without a confirmed request, and no fi
   at the end of its queue once, and never marks it "wanted" for it.
 - **The album page's editor** (`views/tag_editor.rs`, in the `tidy` chunk) reads the files' tags
   with `POST /api/tidy/tags` and writes with `POST /api/tidy/edit`. Each change names the value
-  it replaces and is refused when MPD's database (the scan the page was built from, not the
-  file) no longer holds it; `tidy/edit.rs` also refuses other fields than the eight of
+  it replaces. A file that MPD's database (the scan the page was built from, not the file) no
+  longer lists, or whose value there is no longer the one replaced, is left out with all its
+  changes and reported as failed with its reason; the other files are written, and the edit
+  is refused only when no file is left. The request may hold `MAX_EDITS` (5,000) changes in up
+  to 4 MiB. `tidy/edit.rs` refuses the whole edit for other fields than the eight of
   `TagRow::value`, titles emptied, numbers that are not above zero, control characters and more
   than 300 characters. It then runs as any tag write: journal, Undo in Changes, an Activity entry
   ("Wrote tags in N files"; every tag write logs one, the bulk fix and the artist spelling too).

@@ -137,7 +137,7 @@ impl Moving {
 }
 
 enum Job {
-    Tags(Batches, Vec<String>, Option<Seen>),
+    Tags(Batches, Vec<String>, Skipped, Option<Seen>),
     Renames(Vec<Moving>, Held),
     Undo(Vec<Batch>),
 }
@@ -272,7 +272,12 @@ impl Tidy {
         };
         self.start(
             ready,
-            Job::Tags(vec![(label, chosen.changes)], Vec::new(), None),
+            Job::Tags(
+                vec![(label, chosen.changes)],
+                Vec::new(),
+                Skipped::new(),
+                None,
+            ),
             "Writing tags",
         )
     }
@@ -326,7 +331,11 @@ impl Tidy {
                 (label, chunk.iter().flat_map(|(_, c)| c.clone()).collect())
             })
             .collect();
-        self.start(ready, Job::Tags(batches, left_out, None), "Writing tags")
+        self.start(
+            ready,
+            Job::Tags(batches, left_out, Skipped::new(), None),
+            "Writing tags",
+        )
     }
 
     pub async fn retry(self: &Arc<Self>) -> Result<(), TidyError> {
@@ -341,7 +350,7 @@ impl Tidy {
         let kept = batches.clone();
         self.start(
             ready,
-            Job::Tags(batches, Vec::new(), Some(seen)),
+            Job::Tags(batches, Vec::new(), Skipped::new(), Some(seen)),
             "Writing tags",
         )
         .inspect_err(|_| lock(&self.again).batches = kept)
@@ -360,11 +369,16 @@ impl Tidy {
                     .map(move |song| (song.uri.as_str(), (g, song)))
             })
             .collect();
-        let checked = edit::checked(changes, |f| known.get(f).map(|(_, s)| edit::row_of(s)))?;
-        let label = format!("Edit: {}", label_of(known[checked[0].file.as_str()].0));
+        let edit::Checked { changes, left } =
+            edit::checked(changes, |f| known.get(f).map(|(_, s)| edit::row_of(s)))?;
+        let label = format!("Edit: {}", label_of(known[changes[0].file.as_str()].0));
+        let mut left_out = Skipped::new();
+        for (file, why) in left {
+            left_out.entry(why.to_owned()).or_default().push(file);
+        }
         self.start(
             ready,
-            Job::Tags(vec![(label, checked)], Vec::new(), None),
+            Job::Tags(vec![(label, changes)], Vec::new(), left_out, None),
             "Writing tags",
         )
     }
@@ -402,7 +416,7 @@ impl Tidy {
         let label = format!("Spelling: {name}");
         self.start(
             ready,
-            Job::Tags(vec![(label, changes)], Vec::new(), None),
+            Job::Tags(vec![(label, changes)], Vec::new(), Skipped::new(), None),
             "Writing tags",
         )
     }
@@ -549,7 +563,7 @@ impl Tidy {
         let this = self.clone();
         tokio::spawn(async move {
             let mut job = job;
-            if let Job::Tags(batches, _, seen) = &mut job {
+            if let Job::Tags(batches, _, _, seen) = &mut job {
                 let (it, root, planned) = (this.clone(), ready.root.clone(), batches.clone());
                 let known = seen.take();
                 *seen = tokio::task::spawn_blocking(move || {
@@ -747,7 +761,7 @@ impl Tidy {
         let mut undoing: Vec<(Batch, bool)> = Vec::new();
         let mut report = None;
         match job {
-            Job::Tags(list, left_out, seen) => {
+            Job::Tags(list, left_out, mut skipped, seen) => {
                 let seen = seen.unwrap_or_default();
                 let total: usize = list.iter().map(|(_, c)| per_file(c).len()).sum();
                 self.progress("Writing tags", total);
@@ -756,7 +770,7 @@ impl Tidy {
                     [(first, _), ..] => format!("{first} and more"),
                     [] => String::new(),
                 };
-                let mut skipped = Skipped::new();
+                let gone: usize = skipped.values().map(Vec::len).sum();
                 for (label, changes) in list {
                     if self.stopped() {
                         again.batches.push((label, changes));
@@ -790,7 +804,7 @@ impl Tidy {
                 let mut summary = if left + unreached + failed.len() == 0 {
                     format!("Wrote tags in {written} file{s}: {about}")
                 } else {
-                    partly(written, total - written - unreached, unreached)
+                    partly(written, total + gone - written - unreached, unreached)
                 };
                 if !left_out.is_empty() {
                     summary.push_str(&format!(
@@ -1532,6 +1546,33 @@ mod tests {
             );
             assert_eq!(end.retry, 0);
             assert_eq!(rig.title("Band/Record/002.flac"), "Newer");
+        }
+
+        #[tokio::test]
+        async fn an_edit_goes_on_without_a_file_that_left_the_library_or_changed() {
+            let rig = Rig::new(songs(3));
+            let mut changes = retitle(3);
+            changes[1].old = "Older".into();
+            changes.push(Change {
+                file: "Band/Record/009.flac".into(),
+                field: "Title".into(),
+                old: "Old".into(),
+                new: "New 9".into(),
+            });
+            rig.tidy.edit(changes).await.expect("starts for the others");
+            let end = rig.ended().await;
+            assert_eq!(end.summary, "2 of 4 files fixed, 2 failed");
+            assert_eq!(
+                end.failed,
+                [
+                    "It is not in the library any more: Band/Record/009.flac",
+                    "Its tags changed since you looked: Band/Record/002.flac",
+                ]
+            );
+            assert_eq!(end.retry, 0);
+            assert_eq!(rig.title("Band/Record/001.flac"), "New 1");
+            assert_eq!(rig.title("Band/Record/002.flac"), "");
+            assert_eq!(rig.title("Band/Record/003.flac"), "New 3");
         }
 
         #[tokio::test]

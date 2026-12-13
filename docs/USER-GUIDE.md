@@ -136,7 +136,8 @@ cover (always shown on a phone, on hover with a mouse) opens the cover finder fo
 The pencil button, **Edit tags**, turns the track list into editable rows: number, title and
 artist per track, with the album, album artist, year and genre above (a field marked *differs*
 is left alone unless you type in it). **Save** lists what will change before **Write tags**
-writes it into the files. The change is listed in **Tags & names > Changes** with **Undo**, and
+writes it into the files. A file that left the library or whose tags changed since you opened
+the editor is left alone and named; the others are written. The change is listed in **Tags & names > Changes** with **Undo**, and
 in the Activity log. A read-only library cannot be edited.
 
 With Lidarr set up (see **Requests** below), an album with gaps in its track numbers (only 3

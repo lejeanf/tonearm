@@ -14,6 +14,7 @@ use super::server::AppState;
 use crate::tidy::TidyError;
 
 const MAX_PICKS: usize = 512 * 1024;
+const MAX_EDIT: usize = 4 * 1024 * 1024;
 
 const GATE: Gate = Gate::new("tag and file name changes need");
 
@@ -179,7 +180,7 @@ async fn edit(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
 ) -> Response {
-    let body: EditTags = match GATE.json_up_to(&app, peer, req, MAX_PICKS).await {
+    let body: EditTags = match GATE.json_up_to(&app, peer, req, MAX_EDIT).await {
         Ok(b) => b,
         Err(r) => return r,
     };
