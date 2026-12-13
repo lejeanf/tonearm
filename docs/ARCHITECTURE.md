@@ -783,7 +783,8 @@ server"), which leaves every preview working.
   each planned file's size, modification time and inode (`tags::stamp`, taken when the job starts):
   a retry, which can come hours later or after a restart, leaves alone a file that no longer
   matches (`Replanned`, "it was changed since this was planned"), so it never writes over what
-  another tool set in between. A file whose tags cannot be read or rewritten, or that changed
+  another tool set in between. A file that no longer matches but already holds the planned
+  values (written before a restart cut the job) is passed over as done. A file whose tags cannot be read or rewritten, or that changed
   during the write, is not offered again. The file also holds what a running job has
   not reached, so after a restart mid-job the status says how many files may not be done and
   offers the same retry. The next job replaces the list.

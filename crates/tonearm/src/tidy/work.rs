@@ -958,24 +958,34 @@ impl Tidy {
             .collect();
         let read_root = root.clone();
         let seen = seen.clone();
-        let (edits, unreadable) = tokio::task::spawn_blocking(move || {
+        let (edits, unreadable, already) = tokio::task::spawn_blocking(move || {
             let mut edits = Vec::new();
             let mut unreadable = Vec::new();
+            let mut already = 0;
             for (uri, after) in wanted {
                 let fields: Vec<Field> = after.iter().map(|e| e.0).collect();
-                let read = locate(&read_root, &uri).and_then(|p| match tags::stamp(&p) {
-                    Some(now) if seen.get(&uri) != Some(&now) => Err(Skip::Replanned),
-                    _ => tags::read(&p, &fields),
+                let read = locate(&read_root, &uri).and_then(|p| {
+                    let planned = tags::stamp(&p).is_none_or(|now| seen.get(&uri) == Some(&now));
+                    match tags::read(&p, &fields) {
+                        Ok(before) if planned => Ok(Some(before)),
+                        Ok(now) if tags::same_values(&now, &after) => Ok(None),
+                        Err(e) if planned => Err(e),
+                        _ => Err(Skip::Replanned),
+                    }
                 });
                 match read {
-                    Ok(before) => edits.push(TagEdit { uri, before, after }),
+                    Ok(Some(before)) => edits.push(TagEdit { uri, before, after }),
+                    Ok(None) => already += 1,
                     Err(e) => unreadable.push((uri, e)),
                 }
             }
-            (edits, unreadable)
+            (edits, unreadable, already)
         })
         .await
         .map_err(|e| e.to_string())?;
+        for _ in 0..already {
+            self.step();
+        }
         for (uri, why) in unreadable {
             outcome.skip(&uri, &why, changes);
             self.step();
@@ -1608,6 +1618,40 @@ mod tests {
                 ..Again::default()
             };
             assert_eq!(nothing.status().summary, "");
+        }
+
+        #[tokio::test]
+        async fn a_retry_passes_over_a_file_the_cut_off_job_had_already_written() {
+            let rig = Rig::new(songs(2));
+            let pending = Again {
+                interrupted: true,
+                batches: vec![("Edit: Band \u{b7} Record".into(), retitle(2))],
+                seen: (1..=2)
+                    .map(|n| format!("Band/Record/{n:03}.flac"))
+                    .filter_map(|f| Some((f.clone(), tags::stamp(&rig.path(&f))?)))
+                    .collect(),
+            };
+            tags::write(
+                &rig.path("Band/Record/001.flac"),
+                &vec![(Field::Title, vec!["New 1".to_owned()])],
+            )
+            .expect("written before the server stopped");
+            rig.tidy.keep_for_retry(pending);
+            let tidy = rig.restarted();
+            tidy.retry().await.expect("retries");
+            let mut state = tidy.work_status();
+            let ended = state.wait_for(|s| !s.running);
+            let end = tokio::time::timeout(Duration::from_secs(120), ended)
+                .await
+                .expect("ends")
+                .expect("status")
+                .clone();
+            assert_eq!(
+                end.summary,
+                "Wrote tags in 1 file: Edit: Band \u{b7} Record"
+            );
+            assert_eq!((end.failed.len(), end.retry), (0, 0), "{:?}", end.failed);
+            assert_eq!(rig.title("Band/Record/002.flac"), "New 2");
         }
 
         #[tokio::test]
