@@ -8,13 +8,16 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use tonearm_proto::ratings::{RemoveRequest, TrashDone, TrashIds, TrashName, TrashRequest};
+use tonearm_proto::ratings::{
+    RemoveRequest, TrashDone, TrashIds, TrashJob, TrashName, TrashRequest,
+};
 use tonearm_proto::tidy::WorkStatus;
 
 use super::guard::{Gate, no_store};
 use super::server::AppState;
 
 const GATE: Gate = Gate::new("trash changes need");
+const MAX_IDS_JSON: usize = 4 * 1024 * 1024;
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -27,7 +30,8 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/api/trash/restore-many", post(restore_many))
         .route("/api/trash/empty", post(empty))
         .route("/api/trash/stop", post(stop))
-        .route("/api/trash/ghost/restore", post(ghost_restore))
+        .route("/api/trash/job", get(job))
+        .route("/api/trash/retry", post(retry))
         .route("/api/trash/ghost/delete", post(ghost_delete))
 }
 
@@ -106,14 +110,14 @@ async fn restore_many(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
 ) -> Response {
-    let body: TrashIds = match GATE.json(&app, peer, req, None).await {
+    let body: TrashIds = match GATE.json_up_to(&app, peer, req, MAX_IDS_JSON).await {
         Ok(b) => b,
         Err(r) => return r,
     };
-    if body.ids.is_empty() || body.ids.len() > crate::trash::Trash::MAX_PER_REQUEST {
+    if body.ids.is_empty() || body.ids.len() > crate::trash::MAX_ENTRIES {
         let why = format!(
             "send between 1 and {} items at a time",
-            crate::trash::Trash::MAX_PER_REQUEST
+            crate::trash::MAX_ENTRIES
         );
         return no_store((StatusCode::BAD_REQUEST, why).into_response());
     }
@@ -148,18 +152,26 @@ async fn stop(
     no_store(StatusCode::NO_CONTENT.into_response())
 }
 
-async fn ghost_restore(
+async fn job(State(app): State<AppState>) -> Response {
+    let list = app.trash.list();
+    no_store(
+        Json(TrashJob {
+            job: list.job,
+            retry: list.retry,
+        })
+        .into_response(),
+    )
+}
+
+async fn retry(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: Request,
+    headers: HeaderMap,
 ) -> Response {
-    let body: TrashName = match GATE.json(&app, peer, req, None).await {
-        Ok(b) => b,
-        Err(r) => return r,
-    };
-    let trash = app.trash.clone();
-    let done = tokio::spawn(async move { trash.restore_ghost(body.name).await }).await;
-    answer(done.unwrap_or_else(|_| Err("The restore stopped".into())))
+    if let Err(r) = GATE.check(&app, peer, &headers) {
+        return r;
+    }
+    started(app.trash.retry().await)
 }
 
 async fn ghost_delete(

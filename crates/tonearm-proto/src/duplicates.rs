@@ -84,12 +84,22 @@ pub struct DupOverview {
     /// Exact copies that can be set aside, and their size.
     pub spares: u32,
     pub spare_bytes: u64,
-    /// The set-aside or put-back that runs, or what the last one came to.
     #[serde(default)]
     pub job: crate::tidy::WorkStatus,
+    #[serde(default)]
+    pub retry: bool,
 }
 
-/// `POST /api/duplicates/flag`, `/unflag`, `/set-aside`, `/put-back`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DupFix {
+    #[serde(default)]
+    pub flag: Vec<String>,
+    #[serde(default)]
+    pub aside: Vec<String>,
+}
+
+/// `POST /api/duplicates/flag`, `/unflag`, `/set-aside`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DupPaths {
@@ -103,7 +113,7 @@ pub struct DupDismiss {
     pub id: String,
 }
 
-/// A flagged copy or one set aside.
+/// A flagged copy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DupItem {
     pub path: String,
@@ -114,7 +124,7 @@ pub struct DupItem {
     pub since_ms: u64,
 }
 
-/// `GET /api/duplicates/flagged` and `/aside`.
+/// `GET /api/duplicates/flagged`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct DupList {
     pub items: Vec<DupItem>,

@@ -165,6 +165,7 @@ impl Store {
 
     fn save(&self, d: &Data) {
         let Some(path) = &self.path else { return };
+        crate::trash::mover::must_be_off();
         match serde_json::to_vec_pretty(d) {
             Ok(json) => {
                 if let Err(e) = crate::secrets::write_private(path, &json) {

@@ -99,7 +99,7 @@ signed releases.
 | --- | --- | --- |
 | Binary | signed releases, through the updater | any branch, PR or commit, through `scripts/beta-deploy.sh` (updater off) |
 | Sound | the sound card | MPD streams MP3 320k over HTTP: `http://<beta>:8000/` (a browser, a phone, VLC). MPD opens the port on the first play after it starts, then keeps it open |
-| Music share | read-write | **read-only** (`ro=1`): covers and downloads cannot be written |
+| Music share | read-write | **read-only** (`ro=1`): covers and downloads cannot be written; file operations are tried on the [test library](#test-library) |
 | State | its own | its own; optionally copied once from production (never `secrets.json`) |
 | SSH | none needed | root, **one key only**, no password |
 
@@ -193,6 +193,55 @@ Settings go in `~/.config/tonearm-beta.env`: `BETA_SSH` (default `tonearm-beta`,
 entry above), `BETA_URL` (the address printed at the end), `BETA_REPO` (default
 `lejeanf/tonearm`).
 
+### Test library
+
+The real share is read-only on the beta, so moving to the trash, restoring, emptying it and
+writing tags are tried on a generated library on the container's own disk:
+
+```sh
+scripts/beta-library.sh test     # switch to the test library (generated the first time)
+scripts/beta-library.sh real     # back to the real share
+scripts/beta-library.sh reset    # delete the test library and its state, generate both again
+scripts/beta-library.sh status   # which library is in use, file and trash counts
+scripts/beta-library.sh tree     # every file, the trash included, with owner and permissions
+```
+
+It runs in Linux (WSL) over the deploy key, refuses a machine without `/etc/tonearm/beta`, and
+is safe to repeat. Reload open pages after a switch. `beta-deploy.sh` works in either mode.
+
+While the test library is in use, both services have systemd drop-ins (`zz-testlib.conf`) that
+point them at copies of their configs and hide `/mnt/music`:
+
+| | Real | Test |
+| --- | --- | --- |
+| Music | `/mnt/music` | `/srv/tonearm-testlib/music` |
+| Tonearm state | `/var/lib/tonearm` | `/var/lib/tonearm-test` |
+| MPD database, playlists, stickers | `/var/lib/mpd` | `/var/lib/mpd/testlib` |
+
+Nothing that depends on paths (trash list, duplicate flags, ratings, caches, queue) crosses
+over. The test state starts empty, so it holds no API keys, Lidarr, room or radio settings.
+`/var/lib/tonearm` is not writable to the server meanwhile.
+
+Host settings (the audio output, for example) and updates only work on the real share: the
+root helpers that carry them out keep reading the real config and `/var/lib/tonearm`, so a
+request made on the test library silently does nothing.
+
+`scripts/beta-library-gen.py` writes about 500 short generated tones with invented names
+(`--plan` lists them without writing). It installs nothing on the build machine; the switch
+installs `ffmpeg` on the beta when it is missing.
+
+| Folder | What it tries |
+| --- | --- |
+| `Library/` | 21 albums of 10 FLAC tracks, names with accents (one decomposed) and characters Windows refuses, covers on some |
+| `Unsorted/` | an exact copy of every one of them under other tags; three files are read-only and owned by root |
+| `Downloads/` | more exact copies, MP3 versions of 15 songs, and a folder Tonearm cannot write (its files cannot move) |
+| `Messy/` | missing, garbled, mixed and promotional tags for Tags & names |
+| `Tag write failures/` | MP3s with UTF-16 without a byte order mark, junk before the audio, two years in the date, two ID3v2 tags in a row, a comment whose language is blank or zero, and a read-only file |
+| `Formats/` | four tracks each in FLAC, MP3, M4A, Ogg Vorbis and Opus |
+| `Broken/` | an empty, a truncated and a random file |
+
+There is no file share: look at the disk with `tree`. After changing the generator, `reset`.
+
 ## Interface chunks
 
 `trunk build` cuts the interface into a first module and chunks
@@ -216,6 +265,9 @@ cd e2e && TONEARM_BIN=../target/release/tonearm \
 ```
 
 ## Tests
+
+`scripts/test-beta-library.sh` checks what the beta's test library holds, and switching and
+reset against a temporary root; it needs no beta and no `ffmpeg`.
 
 `scripts/test-dev-instance.sh [BINARY]` checks port derivation, argument handling and the sample
 generator. When MPD and a release binary are available it also runs a full cycle: `up

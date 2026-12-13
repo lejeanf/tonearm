@@ -1,5 +1,3 @@
-//! What removing an album moves: its folder when only its music is in there, else its files.
-
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -8,13 +6,11 @@ use crate::tidy::files;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Plan {
-    /// Paths to move, relative to the music root: one folder, or files.
     pub units: Vec<String>,
     pub files: u32,
     pub bytes: u64,
 }
 
-/// The file a track is in: itself, or the CUE sheet or container it is listed under.
 fn file_of(root: &Path, uri: &str) -> Result<String, String> {
     if files::file(root, uri).is_ok() {
         return Ok(uri.to_owned());
@@ -28,7 +24,6 @@ fn file_of(root: &Path, uri: &str) -> Result<String, String> {
     ))
 }
 
-/// Every file under `rel` with its size; links are not followed.
 fn walk(root: &Path, rel: &str, depth: u8, out: &mut Vec<(String, u64)>) -> Result<(), String> {
     for entry in std::fs::read_dir(root.join(rel)).map_err(files::words)? {
         let entry = entry.map_err(files::words)?;
@@ -54,7 +49,6 @@ fn size(root: &Path, rel: &str) -> u64 {
     std::fs::symlink_metadata(root.join(rel)).map_or(0, |m| m.len())
 }
 
-/// Whether all of `dir` is this album's.
 fn whole_folder(root: &Path, index: &Index, album: &Album, own: &BTreeSet<String>) -> Option<Plan> {
     let dir = album.dir.as_str();
     let inside = format!("{dir}/");
