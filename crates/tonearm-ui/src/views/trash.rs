@@ -1,8 +1,6 @@
-//! Music › Trash: removed albums and songs set aside by Duplicates, in one list.
-
-use std::time::Duration;
-
 use leptos::prelude::*;
+
+const AGAIN: std::time::Duration = std::time::Duration::from_millis(3000);
 use leptos::task::spawn_local;
 use serde_json::json;
 use tonearm_proto::duplicates::fmt_bytes;
@@ -16,9 +14,6 @@ use crate::http;
 use crate::route::{Route, Section};
 use crate::ui::store;
 
-const POLL: Duration = Duration::from_millis(1500);
-
-/// A row of the list: an album says how many files it holds, a song where it goes back to.
 fn row(i: &TrashItem) -> Row {
     let (artist, under) = match i.kind {
         TrashKind::Album => (
@@ -44,7 +39,6 @@ fn row(i: &TrashItem) -> Row {
     }
 }
 
-/// "3 albums and 12 songs", "1 song".
 fn what(items: &[TrashItem]) -> String {
     let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     let albums = items.iter().filter(|i| i.kind == TrashKind::Album).count();
@@ -56,7 +50,6 @@ fn what(items: &[TrashItem]) -> String {
     }
 }
 
-/// What Empty trash deletes, for its confirmation.
 fn empty_text(l: &TrashList) -> String {
     let mut what = [
         (!l.items.is_empty()).then(|| what(&l.items)),
@@ -76,7 +69,6 @@ fn empty_text(l: &TrashList) -> String {
     format!("Delete {what} for good? This cannot be undone.")
 }
 
-/// A part of the list, read in a memo, so that a list read again redraws only what changed.
 fn of<T: Default>(
     data: RwSignal<Option<Result<TrashList, String>>>,
     f: impl Fn(&TrashList) -> T,
@@ -99,9 +91,9 @@ pub fn Trash() -> impl IntoView {
             let r = http::get::<TrashList>("/api/trash")
                 .await
                 .map_err(|e| e.text);
-            let again = matches!(&r, Ok(l) if l.job.running);
-            if data.try_set(Some(r)).is_none() && again {
-                set_timeout(move || bump(rev), POLL);
+            let failed = r.is_err();
+            if data.try_set(Some(r)).is_none() && failed {
+                set_timeout(move || bump(rev), AGAIN);
             }
         });
     });
@@ -175,9 +167,10 @@ pub fn Trash() -> impl IntoView {
             button: "Delete for good",
             url: "/api/trash/empty",
             body: None,
-            next: None,
         }));
     };
+    let retry = Signal::derive(move || of(data, |l| l.retry));
+    let folder = Memo::new(move |_| of(data, |l| l.folder.clone()));
     let cols = Columns {
         what: "Album or song \u{b7} where it goes back",
         size: "Size \u{b7} trashed",
@@ -205,6 +198,13 @@ pub fn Trash() -> impl IntoView {
                     " says why. A link in that folder is left alone: remove it by hand."
                 </p>
             </Show>
+            <Show when=move || folder.with(|f| !f.is_empty())>
+                <p class="muted">
+                    "The trash is the folder "
+                    <span class="path">{move || folder.get()}</span>
+                    ", at the top of the music folder."
+                </p>
+            </Show>
             <Show
                 when=move || !nothing.get()
                 fallback=|| view! { <p class="muted pad">"The trash is empty."</p> }
@@ -217,12 +217,12 @@ pub fn Trash() -> impl IntoView {
                 <Show when=move || rows.with(|r| !r.is_empty())>
                     <Table rows=rows picked=picked cols=cols writable=writable act=restore/>
                 </Show>
-                <Unlisted ghosts=ghosts rev=rev ask=ask writable=writable/>
+                <Unlisted ghosts=ghosts ask=ask writable=writable/>
             </Show>
         }
     };
     view! {
-        <Job job=job rev=rev stop="/api/trash/stop"/>
+        <Job job=job retry=retry rev=rev/>
         {move || match state.get() {
             None => view! { <p class="muted pad" role="status">"Loading\u{2026}"</p> }.into_any(),
             Some(Err(e)) => view! { <p class="err-msg" role="alert">{e}</p> }.into_any(),
@@ -232,23 +232,20 @@ pub fn Trash() -> impl IntoView {
     }
 }
 
-/// What the trash folder holds that the list does not: left by a removal that was cut short,
-/// or put there by hand. A numbered folder can go back where its files were.
 #[component]
 fn Unlisted(
     ghosts: Memo<Vec<TrashGhost>>,
-    rev: RwSignal<u32>,
     ask: RwSignal<Option<Ask>>,
     writable: Signal<bool>,
 ) -> impl IntoView {
     view! {
         <Show when=move || ghosts.with(|g| !g.is_empty())>
             <h2 class="gh">"Not in the list"</h2>
-            <p class="muted">"Left by a removal that was cut short, or put in the trash folder by hand."</p>
+            <p class="muted">"Put in the trash folder by hand, or left by an older version. To get one back, move it out of the trash folder yourself."</p>
             <ul class="list gap" aria-label="Not in the list">
                 <For
                     each=move || ghosts.get()
-                    key=|g| (g.name.clone(), g.files, g.bytes, g.restorable)
+                    key=|g| (g.name.clone(), g.files, g.bytes)
                     children=move |g| {
                         let name = g.name.clone();
                         let sub = format!("{} \u{b7} {}", plural(g.files, "file"), fmt_bytes(g.bytes));
@@ -257,30 +254,12 @@ fn Unlisted(
                             button: "Delete for good",
                             url: "/api/trash/ghost/delete",
                             body: Some(json!({ "name": g.name })),
-                            next: None,
                         };
-                        let back = g.restorable.then(|| {
-                            let name = name.clone();
-                            view! {
-                                <button
-                                    class="btn ghost sm"
-                                    type="button"
-                                    aria-label=format!("Restore {name}")
-                                    disabled=move || !writable.get()
-                                    on:click=move |_| {
-                                        send("/api/trash/ghost/restore", Some(json!({ "name": name.clone() })), move || bump(rev));
-                                    }
-                                >
-                                    "Restore"
-                                </button>
-                            }
-                        });
                         view! {
                             <li class="split">
                                 <div class="row">
                                     <span class="rt">{g.name.clone()}<small>{sub}</small></span>
                                 </div>
-                                {back}
                                 <button
                                     class="btn ghost sm"
                                     type="button"
@@ -333,7 +312,7 @@ mod tests {
             name: "7".into(),
             files: 1,
             bytes: 5,
-            restorable: true,
+            numbered: true,
         });
         let t = empty_text(&l);
         assert!(

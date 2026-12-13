@@ -502,9 +502,12 @@ whose music is read-only the page says so and only previews.
   [trash](#the-trash); they leave the library. The copy that is kept is never moved. It runs on
   the server, so you can leave the page: a card shows how far it is ("Setting aside 412 of
   1,200…"), the file it is on and **Stop**, which halts after that file; what is already moved
-  stays in the trash. At the end the page says what happened ("Set aside 1,198 files, 2
-  failed"), with **Open the trash**, and lists each file that could not be moved with the
-  reason, until the next run. The other buttons wait while it runs.
+  stays in the trash. A file that cannot be moved does not stop the others. At the end the
+  page says what happened ("1,198 of 1,200 set aside, 2 failed"), with **Open the trash**,
+  and lists each file that could not be moved with the reason, until the next run. **Retry
+  failed** tries those again once you have dealt with the cause. The card is also there when
+  you come back to the page, or open the Trash page, while it runs. **Fix N** works the same
+  way, as one run. The other buttons wait while it runs.
 - **Flagged** lists the copies you flagged, with their file, size and the day they were
   flagged. They are hidden from the library but stay on disk; **Unflag** brings one back. Tick
   copies (or the box at the top for all of them) and a bar offers **Unflag N** for the
@@ -558,8 +561,9 @@ trash](#the-trash), puts it all back.
 
 ### The trash
 
-Removed albums and the copies Duplicates sets aside share one trash: a hidden
-`.tonearm-trash` folder of your music folder, listed under **Music > Trash**. Open it from
+Removed albums and the copies Duplicates sets aside share one trash: the folder
+`_Tonearm_Trash` at the top of your music folder, which you can open from any computer that
+sees the share. The page says where it is. It is listed under **Music > Trash**. Open it from
 **Liked & disliked**, from the message at the end of a set-aside in Duplicates, or from
 **Settings > Library** (under Advanced settings). It lists each album and song, newest first,
 with where it goes back, its size and when it was trashed.
@@ -571,8 +575,15 @@ with where it goes back, its size and when it was trashed.
 - **Empty trash** deletes everything in it after a confirmation that says how many albums,
   songs and unlisted folders, and their size. Only then is the space freed, and it cannot be
   undone.
-- **Not in the list** shows folders the trash holds but does not list: left by a removal that
-  was cut short, or put there by hand. A numbered one can be restored; any can be deleted.
+- **Not in the list** shows what the trash folder holds but does not list: put there by
+  hand, or left by an older version. Each can be deleted; to get one back, move it out of
+  the folder yourself.
+- Inside the folder each album or song has a numbered folder with its files at the paths they
+  had. Tonearm reads the folder at each start, so what is in it is what the page lists, also
+  after a power cut. MPD and Jellyfin skip the folder; in Lidarr it can show under unmapped
+  files.
+- After updating from 0.1.10 or earlier, the hidden `.tonearm-trash` folder is renamed to
+  `_Tonearm_Trash` at the first start, with everything in it.
 - After updating from 0.1.8 or earlier, the copies set aside before move from the old
   `.tonearm-removed` folder into the trash at the first start, with their titles and dates. A
   file that cannot move stays there, is tried again at each start, and the page says how many

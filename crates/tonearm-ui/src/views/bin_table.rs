@@ -1,22 +1,21 @@
-//! The pieces Duplicates and the trash share: the tick-box table, the job card, the
-//! confirmation sheet and the writes behind them. Both pages are in the `duplicates` chunk.
-
 use leptos::ev::MouseEvent;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::Value;
 use tonearm_proto::duplicates::{DupDone, fmt_bytes};
+use tonearm_proto::ratings::TrashJob;
 use tonearm_proto::tidy::{WorkStatus, grouped, plural};
 
 use crate::http;
 use crate::route::Route;
 use crate::ui::{Sheet, Store, store};
 
+const POLL: std::time::Duration = std::time::Duration::from_millis(1000);
+
 pub(super) fn bump(s: RwSignal<u32>) {
     s.try_update(|t| *t = t.wrapping_add(1));
 }
 
-/// When a copy was flagged or trashed: "Today 14:03", "3 Dec 09:12".
 pub(super) fn when(ms: u64) -> String {
     if ms == 0 {
         return String::new();
@@ -30,7 +29,6 @@ pub(super) fn when(ms: u64) -> String {
     )
 }
 
-/// The rows ticked in a table: paths in Flagged, song ids in To review, entries in the trash.
 #[derive(Clone, Default)]
 pub(super) struct Picked(pub(super) Vec<String>);
 
@@ -48,9 +46,6 @@ impl Picked {
         }
     }
 
-    /// A click on the row `id` of the rows `ids`, top to bottom. With `range` (Shift) every row
-    /// from the last one clicked to this one is ticked, and what was ticked elsewhere stays;
-    /// otherwise the row is ticked or unticked. Either way it is the last one clicked.
     pub(super) fn click(
         &mut self,
         ids: &[String],
@@ -73,7 +68,6 @@ impl Picked {
         *last = Some(id.to_owned());
     }
 
-    /// Drops what is not among `ids`: a ticked row that left the screen is no longer ticked.
     pub(super) fn only(&mut self, ids: &[String]) {
         self.0.retain(|p| ids.contains(p));
     }
@@ -85,11 +79,8 @@ pub(super) struct Ask {
     pub(super) button: &'static str,
     pub(super) url: &'static str,
     pub(super) body: Option<Value>,
-    /// A second write, sent when the first one went through.
-    pub(super) next: Option<(&'static str, Value)>,
 }
 
-/// One write. Says what failed, and is `true` when the server took the request.
 async fn write(st: Store, url: &'static str, body: &Option<Value>) -> bool {
     let r = match body {
         Some(b) => http::post(url, b).await,
@@ -114,7 +105,6 @@ async fn write(st: Store, url: &'static str, body: &Option<Value>) -> bool {
     }
 }
 
-/// Sends a write; `then` runs after it.
 pub(super) fn send(url: &'static str, body: Option<Value>, then: impl FnOnce() + 'static) {
     let st = store();
     spawn_local(async move {
@@ -123,18 +113,54 @@ pub(super) fn send(url: &'static str, body: Option<Value>, then: impl FnOnce() +
     });
 }
 
-/// The running job and its Stop button (`stop`, its URL), then what it came to and what it
-/// could not do, with a link to the trash when `to_trash`. The markup of Tags & names' card
-/// (`tidy.rs`), which it must stay alike.
 #[component]
 pub(super) fn Job(
     job: Memo<WorkStatus>,
+    retry: Signal<bool>,
     rev: RwSignal<u32>,
-    stop: &'static str,
     #[prop(optional)] to_trash: bool,
 ) -> impl IntoView {
     let st = store();
+    let live = RwSignal::new(None::<TrashJob>);
+    Effect::new(move |_| {
+        job.track();
+        live.set(None);
+    });
+    let job = Memo::new(move |_| {
+        live.with(|l| l.as_ref().map(|l| l.job.clone()))
+            .unwrap_or_else(|| job.get())
+    });
+    let retry = Memo::new(move |_| {
+        live.with(|l| l.as_ref().map(|l| l.retry))
+            .unwrap_or_else(|| retry.get())
+    });
     let running = Memo::new(move |_| job.with(|s| s.running));
+    let tick = RwSignal::new(0u32);
+    Effect::new(move |_| {
+        tick.track();
+        if !running.get() {
+            return;
+        }
+        set_timeout(
+            move || {
+                spawn_local(async move {
+                    if let Ok(j) = http::get::<TrashJob>("/api/trash/job").await {
+                        live.try_set(Some(j));
+                    }
+                    tick.try_update(|t| *t = t.wrapping_add(1));
+                });
+            },
+            POLL,
+        );
+    });
+    let again = move |_| {
+        spawn_local(async move {
+            if let Err(e) = http::post_empty("/api/trash/retry").await {
+                st.flash(&e.text);
+            }
+            bump(rev);
+        });
+    };
     let asked = RwSignal::new(false);
     Effect::new(move |was: Option<bool>| {
         let now = running.get();
@@ -148,7 +174,7 @@ pub(super) fn Job(
     let stop = move |_| {
         asked.set(true);
         spawn_local(async move {
-            if let Err(e) = http::post_empty(stop).await {
+            if let Err(e) = http::post_empty("/api/trash/stop").await {
                 st.flash(&e.text);
             }
         });
@@ -171,6 +197,16 @@ pub(super) fn Job(
                                                 <a class="link" href=Route::Trash.href()>
                                                     "Open the trash"
                                                 </a>
+                                            }
+                                        })}
+                                    {retry
+                                        .get()
+                                        .then(|| {
+                                            view! {
+                                                " "
+                                                <button class="btn ghost sm" type="button" on:click=again>
+                                                    "Retry failed"
+                                                </button>
                                             }
                                         })}
                                 </p>
@@ -231,21 +267,16 @@ pub(super) fn Job(
     }
 }
 
-/// One row of a [`Table`]: `key` is what the action gets (a path, an entry's id). A row is
-/// drawn again only when something it shows changes.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) struct Row {
     pub(super) key: String,
     pub(super) title: String,
     pub(super) artist: String,
-    /// The second line: a path, or what an album holds.
     pub(super) under: String,
     pub(super) bytes: u64,
     pub(super) since_ms: u64,
 }
 
-/// What a [`Table`] says and does: its column heads, its empty and list labels, and its one
-/// action, `verb`, run with the keys of the rows it is for.
 #[derive(Clone, Copy)]
 pub(super) struct Columns {
     pub(super) what: &'static str,
@@ -255,10 +286,6 @@ pub(super) struct Columns {
     pub(super) verb: &'static str,
 }
 
-/// Rows with tick boxes (Shift ticks a run), one action per row, and the same action for the
-/// ticked rows above them. Flagged copies (Unflag) and the trash (Restore). The page owns
-/// `picked`, and the table stays while the page reads its list again: ticks, focus and the
-/// rows that did not change are kept, and a tick on a row that left is dropped.
 #[component]
 pub(super) fn Table(
     rows: Memo<Vec<Row>>,
@@ -406,11 +433,7 @@ pub(super) fn Confirm(ask: RwSignal<Option<Ask>>, rev: RwSignal<u32>) -> impl In
         ask.set(None);
         let st = store();
         spawn_local(async move {
-            if write(st, a.url, &a.body).await
-                && let Some((url, body)) = a.next
-            {
-                write(st, url, &Some(body)).await;
-            }
+            write(st, a.url, &a.body).await;
             bump(rev);
         });
     };
