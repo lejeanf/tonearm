@@ -140,6 +140,7 @@ pub fn table() -> Vec<(&'static str, Takes)> {
         ("/api/tidy/lidarr/apply", NoList),
         ("/api/tidy/lookup", NoList),
         ("/api/tidy/rename", NoList),
+        ("/api/tidy/retry", NoList),
         ("/api/tidy/run/{id}/undo", NoList),
         ("/api/tidy/spelling", NoList),
         ("/api/tidy/stop", NoList),
@@ -166,7 +167,7 @@ pub fn table() -> Vec<(&'static str, Takes)> {
     ]
 }
 
-const TOO_SMALL_TODAY: &[&str] = &["/api/covers/bulk", "/api/tidy/edit"];
+const TOO_SMALL_TODAY: &[&str] = &["/api/covers/bulk"];
 
 fn call(text: &str, from: usize) -> &str {
     let mut depth = 0usize;

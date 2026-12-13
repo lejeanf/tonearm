@@ -10,12 +10,7 @@ use crate::traced;
 
 const CHILD: &str = "off_thread::child";
 
-const ON_THE_REQUEST_THREAD_TODAY: &[&str] = &[
-    "POST _api_tidy_apply-confident",
-    "POST _api_tidy_edit",
-    "POST _api_tidy_rename",
-    "POST _api_tidy_tags",
-];
+const ON_THE_REQUEST_THREAD_TODAY: &[&str] = &[];
 
 const NOT_RUN: &[&str] = &[
     "/api/admin/pair",
@@ -141,6 +136,7 @@ async fn scenario(dir: &std::path::Path) -> Result<(), Error> {
         ] }),
     )
     .await?;
+    s.post("/api/tidy/retry", json!({})).await?;
     traced::mark(dir, "end")?;
     Ok(())
 }
