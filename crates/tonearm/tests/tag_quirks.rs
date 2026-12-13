@@ -491,3 +491,91 @@ fn a_folder_that_may_not_be_entered_is_not_called_read_only() {
     assert_eq!(std::fs::read(&path).expect("read"), Kind::Flac.bytes());
     assert_eq!((read, written), (Err(Skip::NoAccess), Err(Skip::NoAccess)));
 }
+
+fn renamed(mut bytes: Vec<u8>, from: &[u8], to: &[u8]) -> Vec<u8> {
+    let at = bytes
+        .windows(from.len())
+        .rposition(|w| w == from)
+        .expect("the bytes to rename");
+    bytes[at..at + to.len()].copy_from_slice(to);
+    bytes
+}
+
+#[test]
+fn an_m4a_without_udta_never_gains_a_second_tag_list() {
+    let bytes = renamed(
+        audio::m4a_of(1500, false, false, Meta::Moov(audio::ilst())),
+        b"udta",
+        b"free",
+    );
+    let (_folder, path) = folder_with(Kind::M4a, &bytes);
+    let done = tags::write(&path, &title("A new title"));
+    let after = std::fs::read(&path).expect("read");
+    match done {
+        Ok(()) => assert_eq!(
+            after.windows(4).filter(|w| w == b"ilst").count(),
+            1,
+            "reported done, a second tag list hides the first"
+        ),
+        Err(_) => assert_eq!(after, bytes),
+    }
+}
+
+#[test]
+#[ignore = "defect: tags under moov/meta are not read, and a write adds a second list beside them"]
+fn an_m4a_with_its_tags_under_moov_beside_udta_shows_them() {
+    let bytes = audio::m4a_of(1500, false, false, Meta::Moov(audio::ilst()));
+    let (_folder, path) = folder_with(Kind::M4a, &bytes);
+    assert_eq!(
+        tags::read(&path, &[Field::Album]),
+        Ok(vec![(Field::Album, vec!["Old album".to_owned()])])
+    );
+}
+
+#[test]
+fn a_flac_that_cannot_be_written_is_still_read() {
+    let list = [("TITLE".to_owned(), "Old title".to_owned())];
+    let mut bytes = audio::flac(&list, 1500);
+    let after_stream_info = 4 + 4 + 34;
+    let tiny_picture = audio::flac_block(6, false, &[0; 4]);
+    bytes.splice(after_stream_info..after_stream_info, tiny_picture);
+    let (_folder, path) = folder_with(Kind::Flac, &bytes);
+    assert!(tags::write(&path, &title("A new title")).is_err());
+    assert_eq!(
+        tags::read(&path, &[Field::Title]),
+        Ok(vec![(Field::Title, vec!["Old title".to_owned()])])
+    );
+}
+
+#[test]
+#[ignore = "defect: an MP3, WAV or AIFF with the year unknown cannot be read at all (Unreadable)"]
+fn an_id3_file_with_an_unknown_year_is_still_read() {
+    let tag = audio::id3v2(3, &with_frame("TYER", &audio::latin("unknown")));
+    let mut failures = Vec::new();
+    for (kind, bytes) in [
+        (Kind::Mp3V23, [tag.clone(), audio::mpeg(1500)].concat()),
+        (Kind::Wav, audio::wav(Some(&tag), 1500)),
+        (Kind::Aiff, audio::aiff(Some(&tag), 1500)),
+    ] {
+        let (_folder, path) = folder_with(kind, &bytes);
+        let read = tags::read(&path, &[Field::Title]);
+        if read != Ok(vec![(Field::Title, vec!["Old title".to_owned()])]) {
+            failures.push(format!("{kind:?}: {read:?}"));
+        }
+    }
+    all_pass(&failures);
+}
+
+#[test]
+fn an_m4a_whose_sound_cannot_be_found_is_left_alone() {
+    let mut bytes = audio::m4a_of(1500, false, false, Meta::Udta(audio::ilst()));
+    let at = bytes
+        .windows(4)
+        .position(|w| w == b"mdat")
+        .expect("sound atom");
+    bytes[at..at + 4].copy_from_slice(b"skip");
+    let (_folder, path) = folder_with(Kind::M4a, &bytes);
+    let done = tags::write(&path, &title("A new title"));
+    assert!(done.is_err(), "reported done with no sound to compare");
+    assert_eq!(std::fs::read(&path).expect("read"), bytes);
+}
