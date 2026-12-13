@@ -14,7 +14,8 @@ means nothing has been released yet.
   tries those files again. **Stop** works for tag writes too, between two files. An album
   whose tags changed since the list was shown is left alone instead of refusing the whole
   fix. After a restart of the server in the middle of a write, the page says how many files
-  may not be done and offers them again.
+  may not be done and offers them again. A retry leaves alone a file that was changed since
+  the write was planned, so it never writes over newer tags.
 - **Tags & names: the progress of a running change is back when you return to the page** or
   reload it, with live counts.
 

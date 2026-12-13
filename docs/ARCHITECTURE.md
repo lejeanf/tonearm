@@ -777,10 +777,14 @@ server"), which leaves every preview working.
   wrote.
 - **A tag job goes on past a file that fails.** It ends "N of M files fixed, K failed" (and
   ", stopped before the other X" after Stop), the failures grouped by reason. The files worth
-  another try (read-only file or folder, no room, changed meanwhile, an I/O error, and those a
+  another try (read-only file or folder, no permission, no room, an I/O error, and those a
   Stop left) are kept with their changes in `<state>/tidy-retry.json`; `WorkStatus::retry`
-  counts them and `POST /api/tidy/retry` writes them again as a new job. A file whose tags
-  cannot be read or rewritten is not offered again. The file also holds what a running job has
+  counts them and `POST /api/tidy/retry` writes them again as a new job. The file also keeps
+  each planned file's size, modification time and inode (`tags::stamp`, taken when the job starts):
+  a retry, which can come hours later or after a restart, leaves alone a file that no longer
+  matches (`Replanned`, "it was changed since this was planned"), so it never writes over what
+  another tool set in between. A file whose tags cannot be read or rewritten, or that changed
+  during the write, is not offered again. The file also holds what a running job has
   not reached, so after a restart mid-job the status says how many files may not be done and
   offers the same retry. The next job replaces the list.
 - **Runs**: the batches of a rename of several albums share a `run` id. Changes shows them as
