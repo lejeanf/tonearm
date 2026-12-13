@@ -8,7 +8,7 @@
   "scripts": {
     "budgets": "playwright test budgets.spec.ts",
     "library": "playwright test library.spec.ts",
-    "covers": "playwright test covers.spec.ts",
+    "covers": "playwright test covers.spec.ts covers-search.spec.ts",
     "waveform": "playwright test waveform.spec.ts",
     "playback": "playwright test playback.spec.ts",
     "album-links": "playwright test album-links.spec.ts focus.spec.ts",
@@ -18,6 +18,10 @@
     "duplicates": "playwright test duplicates.spec.ts duplicates-activity.spec.ts trash.spec.ts",
     "fix-counts": "playwright test fix-counts.spec.ts",
     "ratings": "playwright test ratings.spec.ts",
+    "playlists": "playwright test playlists.spec.ts",
+    "radios": "playwright test radio-filters.spec.ts",
+    "room": "playwright test room.spec.ts",
+    "updates": "playwright test update.spec.ts updates.spec.ts",
     "icons": "node scripts/gen-icons.mjs"
   },
   "devDependencies": {
