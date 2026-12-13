@@ -794,6 +794,7 @@ table.diff{width:100%;margin:0 0 10px;border-collapse:collapse;table-layout:fixe
 .job-head{font-variant-numeric:tabular-nums}
 .job-sub{grid-column:1/-1;min-height:1.2em;color:var(--dim);font-size:.75rem;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .job-end{margin:8px 0;font-size:.875rem}
+.job-retry{margin:0 0 8px}
 .job-errs{max-height:30vh;overflow:auto;margin:0 0 8px;padding:0;list-style:none;font-size:.8125rem}
 .job-errs li{margin:0;padding:6px 0;border-top:.5px solid var(--line)}
 @media (max-width:699px){.ctbl.hist .c-meta{flex-basis:56px}.ctbl.hist .c-act{width:68px}}

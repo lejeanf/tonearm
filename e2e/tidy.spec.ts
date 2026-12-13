@@ -1,15 +1,7 @@
-/**
- * Tags & names on a real server and the fake MPD's demo library: albums with something to
- * fix are listed, the rename dry run shows before and after without touching a file, and a
- * confirmed rename can be undone. The music files here are empty, so tag writing is covered
- * by the server's tests.
- *
- * Online lookups are off (TONEARM_COVER_SOURCES=false). Needs TONEARM_BIN and
- * TONEARM_FAKE_MPD.
- */
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import { startServer } from "./start-server.mjs";
+import { doneOf, titlesAudio, trackFile } from "./tag-jobs.mjs";
 
 const FILE = "Sample Quartet/Night Trains/01 Platform.flac";
 
@@ -191,7 +183,6 @@ test("an album is renamed after a confirmation, and the change is undone", async
 
   await page.goto(`${target.url}/#/settings/activity`);
   const today = page.getByRole("list", { name: "Today" });
-  // Only one of the demo album's five tracks is on disk.
   await expect(today).toContainText("Renaming 5 files: Sample Quartet");
   await expect(today).toContainText("Renamed 1 of 5 files: Sample Quartet");
   await expect(today).toContainText("02 Signal.flac: the file is not there");
@@ -204,6 +195,15 @@ test("Rename all shows its progress, can be stopped, and is one change", async (
   const work = { writable: true, why: "", status: { ...idle } as Record<string, unknown>, batches: [] as object[] };
   const names = { renames: 12305, ok: 0, blocked: 0, others: 978, folders: 1320, albums: [], blocked_items: [] };
   const sent: unknown[] = [];
+  let push = () => {};
+  await page.routeWebSocket(/\/ws$/, (socket) => {
+    const server = socket.connectToServer();
+    push = () => socket.send(JSON.stringify({ type: "job", of: "tidy", status: work.status }));
+    server.onMessage((message) => {
+      if (JSON.parse(String(message)).type === "job") push();
+      else socket.send(message);
+    });
+  });
   await page.route("**/api/tidy**", (route) => {
     const path = new URL(route.request().url()).pathname;
     if (route.request().method() === "POST") {
@@ -222,6 +222,7 @@ test("Rename all shows its progress, can be stopped, and is one change", async (
           { id: 11, label: "Rename: 38 albums", files: 400, undone: false, unfinished: false, run: 10, albums: 38 },
         ];
       }
+      push();
       return route.fulfill({ status: 204 });
     }
     if (path === "/api/tidy/work") return route.fulfill({ json: work });
@@ -244,6 +245,11 @@ test("Rename all shows its progress, can be stopped, and is one change", async (
 
   await page.reload();
   await expect(job).toContainText("Renaming 3,410 of 12,305");
+  work.status.stopping = true;
+  push();
+  await expect(job).toContainText("Stopping after this album…");
+  work.status.stopping = false;
+  push();
   await job.getByRole("button", { name: "Stop" }).click();
   await expect(page.getByText("Rename stopped: 3,420 of 12,305 files moved")).toBeVisible();
   await expect(page.getByRole("list", { name: "Problems" })).toContainText("permission denied");
@@ -258,4 +264,88 @@ test("Rename all shows its progress, can be stopped, and is one change", async (
   await run.getByRole("button", { name: "Undo" }).first().click();
   await confirm.getByRole("button", { name: "Undo" }).click();
   await expect.poll(() => (sent[2] as unknown[] | undefined)?.[0]).toBe("/api/tidy/run/10/undo");
+});
+
+test.describe("a tag job", () => {
+  let server: Awaited<ReturnType<typeof startServer>> | undefined;
+  test.afterEach(async () => {
+    await server?.stop();
+    server = undefined;
+  });
+
+  async function start(albums: number, tracks: number, size: number) {
+    server = await startServer({
+      audio: titlesAudio(albums, tracks, size),
+      env: { TONEARM_COVER_SOURCES: "false" },
+      library: `titles:${albums}x${albums * tracks}`,
+    });
+    return server;
+  }
+
+  async function fixAll(page: Page, url: string, albums: number) {
+    await page.goto(`${url}/#/music/tags`);
+    await page.getByRole("button", { name: `Fix ${albums}`, exact: true }).click();
+    await page.getByRole("dialog", { name: "Please confirm" }).getByRole("button", { name: "Write tags" }).click();
+    return page.getByRole("region", { name: "Progress" });
+  }
+
+  test("keeps its card across pages and reloads, and Stop ends it between files", async ({ page }) => {
+    const t = await start(60, 50, 64);
+    const card = await fixAll(page, t.url, 60);
+    await expect(card).toContainText(/Writing tags [\d,]+ of 3,000/);
+    await page.route("**/api/tidy/work", (route) => route.abort());
+    const cut = await doneOf(card);
+    await expect.poll(() => doneOf(card)).toBeGreaterThan(cut + 20);
+    await page.unroute("**/api/tidy/work");
+    await page.goto(`${t.url}/#/music/artists`);
+    await expect(card).toHaveCount(0);
+    await page.goto(`${t.url}/#/music/tags`);
+    await expect(card).toContainText(/of 3,000/);
+    const before = await doneOf(card);
+    await expect.poll(() => doneOf(card)).toBeGreaterThan(before);
+    await page.reload();
+    await expect(card).toContainText(/of 3,000/);
+    await expect(card).toContainText(/Adem\/Set \d\d\/\d\d\.flac/);
+    const reloaded = await doneOf(card);
+    await expect.poll(() => doneOf(card)).toBeGreaterThan(reloaded);
+    await axe(page);
+    await card.getByRole("button", { name: "Stop" }).click();
+    const end = page.getByRole("status").filter({ hasText: /stopped before the other [\d,]+/ });
+    await expect(end).toContainText(/[\d,]+ of 3,000 files fixed, 0 failed/);
+    await expect(card).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /^Retry failed \([\d,]+\)$/ })).toBeVisible();
+  });
+
+  test("ends with what failed and why, and Retry failed writes it", async ({ page }) => {
+    const t = await start(2, 5, 64);
+    t.setMode(trackFile(1, 1), 0o444);
+    await fixAll(page, t.url, 2);
+    const end = page.getByRole("status").filter({ hasText: "9 of 10 files fixed, 1 failed" });
+    await expect(end).toBeVisible();
+    const problems = page.getByRole("list", { name: "Problems" });
+    await expect(problems).toContainText(`The file is read-only: ${trackFile(1, 1)}`);
+    await page.reload();
+    await expect(end).toBeVisible();
+    await expect(problems).toContainText("The file is read-only");
+    await axe(page);
+    t.setMode(trackFile(1, 1), 0o644);
+    await page.getByRole("button", { name: "Retry failed (1)" }).click();
+    await expect(page.getByRole("status").filter({ hasText: "Wrote tags in 1 file" })).toBeVisible();
+    await expect(problems).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /Retry failed/ })).toHaveCount(0);
+  });
+
+  test("cut off by a restart says so and goes on with the rest", async ({ page }) => {
+    const t = await start(30, 20, 64);
+    const card = await fixAll(page, t.url, 30);
+    await expect.poll(() => doneOf(card)).toBeGreaterThan(0);
+    await t.restart();
+    const end = page.getByRole("status").filter({ hasText: "The server restarted while tags were being written" });
+    await expect(end).toBeVisible({ timeout: 30_000 });
+    await expect(card).toHaveCount(0);
+    await axe(page);
+    await page.getByRole("button", { name: /^Retry failed \([\d,]+\)$/ }).click();
+    await expect(card).toContainText("Writing tags");
+    await expect(page.getByRole("status").filter({ hasText: /Wrote tags in [\d,]+ files/ })).toBeVisible({ timeout: 90_000 });
+  });
 });

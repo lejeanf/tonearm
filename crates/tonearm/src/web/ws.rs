@@ -1,6 +1,3 @@
-//! `GET /ws`: the JSON WebSocket.
-// See docs/ARCHITECTURE.md, "WebSocket session".
-
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
@@ -15,7 +12,7 @@ use tokio::sync::{Semaphore, broadcast, mpsc};
 use tokio::time::Instant;
 use tonearm_proto::library::LibItem;
 use tonearm_proto::{
-    Ack, ClientMsg, Command, PROTOCOL_VERSION, RadioList, RoomMeters, ServerMsg,
+    Ack, ClientMsg, Command, JobOf, PROTOCOL_VERSION, RadioList, RoomMeters, ServerMsg,
     Settings as SettingsMsg, Welcome,
 };
 
@@ -31,8 +28,7 @@ use super::server::{AppState, MAX_WS_PER_IP, MAX_WS_TOTAL, client_ip, origin_all
 const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 const PING_EVERY: Duration = Duration::from_secs(20);
 const SEND_TIMEOUT: Duration = Duration::from_secs(2);
-/// Commands of one connection that may wait for their outcome at once (a knob drag is
-/// coalesced by the room, but its acknowledgements still wait).
+const WORK_EVERY: Duration = Duration::from_millis(250);
 const MAX_IN_FLIGHT: usize = 256;
 pub(super) const NOT_PAIRED: &str = "This device isn't paired: open the pairing link first";
 
@@ -90,7 +86,6 @@ pub(super) async fn handler(
         return StatusCode::FORBIDDEN.into_response();
     }
     let ip = client_ip(peer, &headers, trusted);
-    // Decided once, at the upgrade (the cookie comes with it).
     let admin = app.cfg.admin_token.is_some() && super::admin::is_admin(&headers, &app.cfg);
     let Some(slot) = app.ws_slots.take(ip) else {
         tracing::info!(%ip, "refused websocket: too many open connections");
@@ -106,7 +101,6 @@ pub(super) async fn handler(
         })
 }
 
-/// The error is the text of the `Ack`'s `error`.
 fn parse_client_msg(text: &str) -> Result<ClientMsg, String> {
     if text.len() > MAX_MESSAGE_BYTES {
         return Err(format!("message is larger than {MAX_MESSAGE_BYTES} bytes"));
@@ -117,7 +111,6 @@ fn parse_client_msg(text: &str) -> Result<ClientMsg, String> {
     serde_json::from_str(text).map_err(|e| format!("invalid message: {e}"))
 }
 
-/// The `id` of a frame that did not parse, so the error can still be matched to a request.
 fn salvage_id(text: &str) -> u32 {
     serde_json::from_str::<serde_json::Value>(text)
         .ok()
@@ -184,8 +177,6 @@ fn seed() -> u64 {
     u64::from_le_bytes(b)
 }
 
-/// Runs a library command. Play and queue commands only ever name paths of the index; a
-/// rescan needs a paired device when the admin token is on (it makes MPD read the whole share).
 async fn library_command(
     app: &AppState,
     admin: bool,
@@ -245,7 +236,6 @@ async fn library_command(
             };
             match player.run_list(&lines).await {
                 Ok(()) => Ok(()),
-                // Nothing is playing (or MPD is older than 0.23.3): "next" is the end.
                 Err(MpdError::Ack(_)) if next => player
                     .run_list(&lib_play::plan_append(&index, &item)?)
                     .await
@@ -257,7 +247,6 @@ async fn library_command(
     }
 }
 
-/// Runs a playlist command; `Ok` may carry a note for the user.
 async fn playlist_command(app: &AppState, cmd: Command) -> Result<Option<String>, String> {
     let playlists = app
         .cfg
@@ -292,13 +281,11 @@ enum Outcome {
     Later(crate::coalesce::Outcome),
 }
 
-/// Must not await: commands are queued in arrival order; only the wait for the outcome is spawned.
 fn start_command(app: &AppState, admin: bool, cmd: Command) -> Outcome {
     let room = |cmd| match app.room.submit(cmd) {
         Ok(pending) => Outcome::Later(pending),
         Err(e) => Outcome::Now(Err(e)),
     };
-    // Player commands never get here: the session sends them to the engine itself.
     if is_player_command(&cmd) {
         return Outcome::Now(Err("The player is not available".to_owned()));
     }
@@ -320,16 +307,12 @@ fn start_command(app: &AppState, admin: bool, cmd: Command) -> Outcome {
         }
         Command::HeadphonesMute { on } => Outcome::Later(app.headphones.submit(Cmd::Mute(on))),
         Command::SetSetting { key, value } => {
-            // Room commands stay open, like the room controller's own; settings need a paired
-            // device whenever the admin token is on.
             Outcome::Now(if app.cfg.admin_token.is_some() && !admin {
                 Err(NOT_PAIRED.to_owned())
             } else {
                 app.cfg.settings.set(&key, &value)
             })
         }
-        // Installing and rolling back are admin actions, like settings; so is asking GitHub
-        // (it is rate limited per address).
         Command::UpdateCheck | Command::UpdateInstall { .. } | Command::UpdateRollback => {
             Outcome::Now(if app.cfg.admin_token.is_some() && !admin {
                 Err(NOT_PAIRED.to_owned())
@@ -384,6 +367,13 @@ async fn send_server(socket: &mut WebSocket, msg: &ServerMsg) -> Result<(), Send
     }
 }
 
+fn tidy_job(status: tonearm_proto::tidy::WorkStatus) -> ServerMsg {
+    ServerMsg::Job {
+        of: JobOf::Tidy,
+        status,
+    }
+}
+
 fn radios_msg(stations: Vec<tonearm_proto::Station>) -> ServerMsg {
     ServerMsg::Radios(RadioList { stations })
 }
@@ -429,7 +419,6 @@ async fn next_playlists(
     }
 }
 
-/// The next meter reading of a client that asked for them (never ready for one that did not).
 async fn next_meters(watch: &mut Option<crate::room_meters::Watch>) -> Option<RoomMeters> {
     match watch {
         Some(w) => {
@@ -458,7 +447,6 @@ async fn resync(
     }
 }
 
-/// The next updater state; never resolves without an updater. `None`: the updater is gone.
 async fn next_update(
     rx: &mut Option<tokio::sync::watch::Receiver<tonearm_proto::UpdateState>>,
 ) -> Option<tonearm_proto::UpdateState> {
@@ -471,7 +459,6 @@ async fn next_update(
     }
 }
 
-/// One WebSocket client. `admin`: the device is paired.
 async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
     let welcome = ServerMsg::Welcome(Welcome {
         version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -491,7 +478,6 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
     {
         return;
     }
-    // Subscribed before the first read, so a change in between is not missed.
     let mut radio_changes = app.radios.subscribe();
     let first_radios = radios_msg(app.radios.list());
     if send_server(&mut socket, &first_radios).await.is_err() {
@@ -512,7 +498,6 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
     let mut cover_searches = app.covers.subscribe_searches();
     let mut lidarr = app.lidarr.subscribe();
     let mut fixes = app.fixes.subscribe();
-    // Marked seen before sending, so only a later change wakes the loop.
     let first = [
         ServerMsg::Room(room.borrow_and_update().clone()),
         ServerMsg::Headphones(*headphones.borrow_and_update()),
@@ -570,11 +555,18 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
     {
         return;
     }
+    let mut work = app.tidy.work_status();
+    let first = work.borrow_and_update().clone();
+    let mut work_running = first.running;
+    if send_server(&mut socket, &tidy_job(first)).await.is_err() {
+        return;
+    }
+    let mut work_sent = Instant::now();
+    let mut work_held = false;
     let (ack_tx, mut acks) = mpsc::channel::<Ack>(MAX_IN_FLIGHT);
     let (reply_tx, mut replies) = mpsc::channel::<Vec<ServerMsg>>(MAX_IN_FLIGHT);
     let in_flight = Arc::new(Semaphore::new(MAX_IN_FLIGHT));
     let mut ping = tokio::time::interval_at(Instant::now() + PING_EVERY, PING_EVERY);
-    // Meters flow only after the client asked, and end with this connection (the guard drops).
     let mut meters: Option<crate::room_meters::Watch> = None;
     loop {
         tokio::select! {
@@ -593,7 +585,6 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
                             }
                         }
                         Action::Run { id, cmd } if is_player_command(&cmd) => {
-                            // In order, one at a time: a seek drag ends on its last value.
                             if let Command::PlayFrom { id } = cmd {
                                 app.ratings.chose_id(id);
                             }
@@ -606,14 +597,12 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
                             }
                         }
                         Action::Run { id, cmd } if is_library_command(&cmd) => {
-                            // In order, like player commands: "play" then "add next" must not swap.
                             let error = library_command(&app, admin, player.as_ref(), cmd).await.err();
                             if send_server(&mut socket, &ServerMsg::Ack(Ack { id, error, note: None })).await.is_err() {
                                 break;
                             }
                         }
                         Action::Run { id, cmd } if is_playlist_command(&cmd) => {
-                            // In order, like library commands: "create" then "add" must not swap.
                             let (error, note) = match playlist_command(&app, cmd).await {
                                 Ok(note) => (None, note),
                                 Err(e) => (Some(e), None),
@@ -693,7 +682,6 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
                         }
                     },
                     Message::Close(_) => break,
-                    // Binary ignored; Ping is auto-answered by axum; Pong ignored.
                     Message::Binary(_) | Message::Ping(_) | Message::Pong(_) => {}
                 }
             }
@@ -703,7 +691,6 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
                     Err(broadcast::error::RecvError::Lagged(_)) => {
                         resync(&mut socket, player.as_ref(), &mut patches).await
                     }
-                    // The engine stopped; the connection stays up without live data.
                     Err(broadcast::error::RecvError::Closed) => {
                         patches = None;
                         Ok(())
@@ -733,6 +720,31 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
                     failed = failed || send_server(&mut socket, msg).await.is_err();
                 }
                 if failed {
+                    break;
+                }
+            }
+            changed = work.changed(), if !work_held => {
+                if changed.is_err() {
+                    break;
+                }
+                let flipped = work.borrow().running != work_running;
+                if !flipped && work_sent.elapsed() < WORK_EVERY {
+                    work_held = true;
+                    continue;
+                }
+                let status = work.borrow_and_update().clone();
+                work_running = status.running;
+                work_sent = Instant::now();
+                if send_server(&mut socket, &tidy_job(status)).await.is_err() {
+                    break;
+                }
+            }
+            _ = tokio::time::sleep_until(work_sent + WORK_EVERY), if work_held => {
+                work_held = false;
+                let status = work.borrow_and_update().clone();
+                work_running = status.running;
+                work_sent = Instant::now();
+                if send_server(&mut socket, &tidy_job(status)).await.is_err() {
                     break;
                 }
             }
@@ -822,7 +834,6 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
             found = cover_searches.recv() => {
                 let msg = match found {
                     Ok(search) => ServerMsg::CoverSearch(search),
-                    // Missed results are in the next update of the same search.
                     Err(broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(broadcast::error::RecvError::Closed) => break,
                 };

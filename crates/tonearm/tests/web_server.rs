@@ -86,6 +86,12 @@ async fn ws_sends_welcome_then_acknowledges_pings() -> TestResult {
     assert_eq!(autos["type"], "automations");
     assert_eq!(autos["rules"], serde_json::json!([]));
     assert_eq!(next_json(&mut ws).await?["type"], "readings");
+    let work = next_json(&mut ws).await?;
+    assert_eq!(
+        (&work["type"], &work["of"]),
+        (&"job".into(), &"tidy".into())
+    );
+    assert_eq!(work["status"]["running"], false);
 
     ws.send(Message::text(
         r#"{"type":"command","id":7,"cmd":{"cmd":"ping"}}"#,

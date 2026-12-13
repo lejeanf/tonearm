@@ -25,7 +25,6 @@ async fn client(h: &Harness) -> Result<(Ws, Value), Box<dyn std::error::Error>> 
     assert_eq!(next_json(&mut ws).await?["type"], "welcome");
     let radios = next_json(&mut ws).await?;
     assert_eq!(radios["type"], "radios");
-    // The other state frames follow; they are not what these tests are about.
     assert_eq!(next_json(&mut ws).await?["type"], "room");
     assert_eq!(next_json(&mut ws).await?["type"], "headphones");
     assert_eq!(next_json(&mut ws).await?["type"], "settings");
@@ -34,6 +33,7 @@ async fn client(h: &Harness) -> Result<(Ws, Value), Box<dyn std::error::Error>> 
     assert_eq!(next_json(&mut ws).await?["type"], "fixes");
     assert_eq!(next_json(&mut ws).await?["type"], "automations");
     assert_eq!(next_json(&mut ws).await?["type"], "readings");
+    assert_eq!(next_json(&mut ws).await?["type"], "job");
     Ok((ws, radios))
 }
 
@@ -60,7 +60,6 @@ async fn ack_and_radios(ws: &mut Ws) -> Result<(Value, Option<Value>), Box<dyn s
         if ack.is_some() && radios.is_some() {
             break;
         }
-        // A refused command sends no list: do not wait for a second frame that never comes.
         if ack.as_ref().is_some_and(|a| a["error"].is_string()) {
             break;
         }
