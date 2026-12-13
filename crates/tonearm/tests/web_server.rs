@@ -86,6 +86,12 @@ async fn ws_sends_welcome_then_acknowledges_pings() -> TestResult {
     assert_eq!(autos["type"], "automations");
     assert_eq!(autos["rules"], serde_json::json!([]));
     assert_eq!(next_json(&mut ws).await?["type"], "readings");
+    let work = next_json(&mut ws).await?;
+    assert_eq!(
+        (&work["type"], &work["of"]),
+        (&"job".into(), &"tidy".into())
+    );
+    assert_eq!(work["status"]["running"], false);
 
     ws.send(Message::text(
         r#"{"type":"command","id":7,"cmd":{"cmd":"ping"}}"#,
@@ -791,7 +797,8 @@ async fn trash_changes_need_a_paired_device() -> TestResult {
     let routes = [
         ("/api/trash/restore-many", r#"{"ids":[1]}"#),
         ("/api/trash/stop", ""),
-        ("/api/trash/ghost/restore", r#"{"name":"1"}"#),
+        ("/api/trash/retry", ""),
+        ("/api/duplicates/fix", r#"{"flag":["a/1.flac"]}"#),
         ("/api/trash/ghost/delete", r#"{"name":"1"}"#),
     ];
     for (path, body) in routes {
@@ -817,21 +824,52 @@ async fn trash_changes_need_a_paired_device() -> TestResult {
         ("Content-Type", "application/json"),
         ("Cookie", cookie.as_str()),
     ];
-    for ids in ["[]", &format!("[{}]", vec!["1"; 201].join(","))] {
+    let many = |ids: String| {
         let body = format!(r#"{{"ids":{ids}}}"#);
-        let r = http_request(
-            h.addr,
-            "POST",
-            "/api/trash/restore-many",
-            &paired,
-            Some(&body),
-        )
-        .await?;
-        assert_eq!(
-            r.status, 400,
-            "a bad count is a bad request, not a running job"
+        async move {
+            http_request(
+                h.addr,
+                "POST",
+                "/api/trash/restore-many",
+                &paired,
+                Some(&body),
+            )
+            .await
+        }
+    };
+    assert_eq!(
+        many("[]".to_owned()).await?.status,
+        400,
+        "nothing to restore is a bad request, not a running job"
+    );
+    let all = format!("[{}]", vec!["1"; 5000].join(","));
+    assert_eq!(
+        many(all).await?.status,
+        202,
+        "as many as the page can tick, in one request"
+    );
+    let long = format!("{}/01 Song.flac", "Artist/Album ".repeat(8));
+    let paths = serde_json::to_string(&vec![long; 5000])?;
+    for (path, body) in [
+        ("/api/duplicates/unflag", format!(r#"{{"paths":{paths}}}"#)),
+        ("/api/duplicates/flag", format!(r#"{{"paths":{paths}}}"#)),
+        (
+            "/api/duplicates/fix",
+            format!(r#"{{"flag":{paths},"aside":{paths}}}"#),
+        ),
+    ] {
+        assert!(body.len() > 512 * 1024, "larger than any small body limit");
+        let r = http_request(h.addr, "POST", path, &paired, Some(&body)).await?;
+        assert!(
+            r.status != 413 && r.status != 400 && r.status != 403,
+            "{path}: {} for as many paths as a page can tick",
+            r.status
         );
     }
+    let job = http_get(h.addr, "/api/trash/job").await?;
+    assert_eq!(job.status, 200);
+    let job_text = String::from_utf8_lossy(&job.body);
+    assert!(job_text.contains(r#""total":5000"#), "{job_text}");
     Ok(())
 }
 

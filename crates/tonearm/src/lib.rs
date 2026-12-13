@@ -26,6 +26,7 @@ mod fsutil;
 pub mod headphones;
 pub mod host;
 pub mod inline_hashes;
+pub mod jobs;
 pub mod library;
 pub mod lidarr;
 pub mod mixer;

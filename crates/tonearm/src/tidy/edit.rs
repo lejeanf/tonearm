@@ -1,4 +1,4 @@
-//! What an album page may write: the editor's changes, checked against the library's tags.
+use std::collections::BTreeMap;
 
 use tonearm_proto::tidy::{Change, MAX_EDITS, TagRow};
 
@@ -25,7 +25,6 @@ fn refuse(why: impl Into<String>) -> TidyError {
     TidyError::Refused(why.into())
 }
 
-/// Before anything is looked up: there is something to write, and not too much.
 pub fn bounded(changes: &[Change]) -> Result<(), TidyError> {
     if changes.is_empty() || changes.len() > MAX_EDITS {
         return Err(refuse("there is nothing to write, or too much at once"));
@@ -33,23 +32,35 @@ pub fn bounded(changes: &[Change]) -> Result<(), TidyError> {
     Ok(())
 }
 
-/// Each change, trimmed, if its field can be edited, the file is in the library with the value
-/// the change replaces, and the new value is text of a sane length (a number for the numbers).
-/// An empty new value removes the tag, except for the title.
+#[derive(Debug)]
+pub struct Checked {
+    pub changes: Vec<Change>,
+    pub left: BTreeMap<String, &'static str>,
+}
+
+const GONE: &str = "it is not in the library any more";
+const STALE: &str = "its tags changed since you looked";
+
 pub fn checked(
     changes: Vec<Change>,
     row: impl Fn(&str) -> Option<TagRow>,
-) -> Result<Vec<Change>, TidyError> {
+) -> Result<Checked, TidyError> {
     let mut out = Vec::with_capacity(changes.len());
+    let mut left = BTreeMap::new();
     for mut c in changes {
-        let row = row(&c.file).ok_or_else(|| refuse("that file is not in the library any more"))?;
+        if left.contains_key(&c.file) {
+            continue;
+        }
+        let Some(row) = row(&c.file) else {
+            left.insert(c.file, GONE);
+            continue;
+        };
         let now = row
             .value(&c.field)
             .ok_or_else(|| refuse("that tag cannot be edited"))?;
         if now != c.old {
-            return Err(refuse(
-                "the tags changed since you looked: open the editor again",
-            ));
+            left.insert(c.file, STALE);
+            continue;
         }
         c.new = c.new.trim().to_owned();
         if c.new.chars().count() > MAX_CHARS || c.new.chars().any(char::is_control) {
@@ -66,7 +77,15 @@ pub fn checked(
         }
         out.push(c);
     }
-    Ok(out)
+    out.retain(|c| !left.contains_key(&c.file));
+    if out.is_empty() {
+        return Err(refuse(if left.values().any(|why| *why == GONE) {
+            "that file is not in the library any more"
+        } else {
+            "the tags changed since you looked: open the editor again"
+        }));
+    }
+    Ok(Checked { changes: out, left })
 }
 
 #[cfg(test)]
@@ -115,7 +134,7 @@ mod tests {
             row,
         )
         .expect("fine");
-        let new: Vec<_> = ok.iter().map(|c| c.new.as_str()).collect();
+        let new: Vec<_> = ok.changes.iter().map(|c| c.new.as_str()).collect();
         assert_eq!(new, ["New", "", "2001", "2"]);
     }
 
@@ -171,6 +190,39 @@ mod tests {
         let mut c = change("Title", "Old title", "X");
         c.file = "B/b.flac".into();
         assert_eq!(refused(c), "that file is not in the library any more");
+    }
+
+    #[test]
+    fn a_file_that_left_the_library_or_changed_is_left_out_with_all_its_changes() {
+        let mut gone = change("Title", "Old title", "X");
+        gone.file = "B/b.flac".into();
+        let mut other = change("Title", "Old", "New");
+        other.file = "C/c.flac".into();
+        let rows = |f: &str| match f {
+            "C/c.flac" => row("A/a.flac").map(|r| TagRow {
+                title: "Old".into(),
+                ..r
+            }),
+            f => row(f),
+        };
+        let ok = checked(
+            vec![
+                change("Genre", "Folk", "Rock"),
+                gone,
+                change("Title", "Another title", "X"),
+                other.clone(),
+            ],
+            rows,
+        )
+        .expect("the other file is written");
+        assert_eq!(ok.changes, [other]);
+        assert_eq!(
+            ok.left.into_iter().collect::<Vec<_>>(),
+            [
+                ("A/a.flac".to_owned(), "its tags changed since you looked"),
+                ("B/b.flac".to_owned(), "it is not in the library any more"),
+            ]
+        );
     }
 
     #[test]

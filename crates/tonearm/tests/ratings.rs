@@ -15,7 +15,7 @@ use tonearm::mpd::fake::{FakeMpd, FakeSong, Server};
 use tonearm::mpd::{Client, Endpoint};
 use tonearm::ratings::Ratings;
 use tonearm::settings::{Settings, Values};
-use tonearm::trash::{Bin, Config, Saved, Song, TRASH_DIR, Trash};
+use tonearm::trash::{Bin, Config, Song, TRASH_DIR, Trash};
 use tonearm_proto::Rating;
 use tonearm_proto::library::LibItem;
 use tonearm_proto::ratings::TrashKind;
@@ -246,27 +246,31 @@ async fn only_its_own_files_leave_a_shared_folder_and_emptying_deletes_them() ->
     assert!(trash.restore(done.id).await.is_err());
     assert_eq!(std::fs::read(root.join("B/mixed/one.flac"))?, b"new");
 
-    trash.empty().await?;
+    trash.start_empty().await?;
+    assert_eq!(finished(&trash).await?.summary, "1 of 1 deleted");
     assert!(trash.list().items.is_empty());
     assert!(!root.join(TRASH_DIR).join(done.id.to_string()).exists());
     assert!(root.join("B/mixed/two.flac").exists());
     Ok(())
 }
 
-fn set_aside(bin: &Bin, path: &str) -> TestResult {
-    let mut saved = Saved::new(bin, None);
-    bin.move_song(
-        path,
-        Song {
-            title: path.to_owned(),
+async fn set_aside(bin: &Arc<Bin>, path: &str) -> TestResult {
+    let (bin, path) = (bin.clone(), path.to_owned());
+    tonearm::trash::off(move || {
+        let song = Song {
+            title: path.clone(),
             artist: "B".into(),
             album: "Two".into(),
             bytes: 5,
             since_ms: 1,
             from: "duplicates",
-        },
-        &mut saved,
-    )?;
+        };
+        bin.move_song(&path, &path, song, None)?;
+        bin.flush();
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -288,7 +292,7 @@ async fn albums_and_songs_share_the_list_go_back_together_and_empty_together() -
     let (trash, bin) = rig.trash_and_bin(&ratings);
     let root = rig.root();
     let album = trash.remove(rig.album("One"), false).await?.id;
-    set_aside(&bin, "B/mixed/two.flac")?;
+    set_aside(&bin, "B/mixed/two.flac").await?;
     let list = trash.overview().await;
     assert!(list.writable, "{list:?}");
     let kinds: Vec<(TrashKind, &str)> = list
@@ -309,13 +313,15 @@ async fn albums_and_songs_share_the_list_go_back_together_and_empty_together() -
     let started = trash.restore_many(vec![song, album, 999]).await?;
     assert_eq!((started.total, started.what.as_str()), (3, "Restoring"));
     let job = finished(&trash).await?;
-    assert_eq!(job.summary, "Restored 2 items, 1 failed");
+    assert_eq!(job.summary, "2 of 3 restored, 1 failed");
+    assert_eq!(job.failed, ["999: not in the trash any more"]);
+    assert!(trash.list().retry, "what failed can be tried again");
     assert!(root.join("B/mixed/one.flac").exists() && root.join("B/mixed/two.flac").exists());
     assert!(trash.list().items.is_empty());
     assert!(trash.restore_many(Vec::new()).await.is_err());
 
     trash.remove(rig.album("Own"), false).await?;
-    set_aside(&bin, "B/mixed/two.flac")?;
+    set_aside(&bin, "B/mixed/two.flac").await?;
     let ghost = root.join(TRASH_DIR).join("77/X/y.flac");
     std::fs::create_dir_all(ghost.parent().ok_or("no parent")?)?;
     std::fs::write(&ghost, b"1")?;
@@ -325,7 +331,7 @@ async fn albums_and_songs_share_the_list_go_back_together_and_empty_together() -
 
     let started = trash.start_empty().await?;
     assert_eq!(started.total, 3, "two entries and the numbered folder");
-    assert_eq!(finished(&trash).await?.summary, "Deleted 3 items");
+    assert_eq!(finished(&trash).await?.summary, "3 of 3 deleted");
     let left: Vec<String> = std::fs::read_dir(root.join(TRASH_DIR))?
         .flatten()
         .filter_map(|e| e.file_name().to_str().map(str::to_owned))
@@ -334,7 +340,7 @@ async fn albums_and_songs_share_the_list_go_back_together_and_empty_together() -
     left.sort();
     assert_eq!(
         left,
-        [".mpdignore", "notes.txt"],
+        [".ignore", ".mpdignore", "notes.txt"],
         "a file not numbered goes only by its own Delete"
     );
     assert!(trash.list().items.is_empty());
@@ -355,7 +361,6 @@ async fn a_single_change_is_refused_while_a_job_runs() -> TestResult {
         .ok_or("restored during a job")?;
     assert!(why.contains("wait for it, or stop it"), "{why}");
     assert!(trash.remove(rig.album("Own"), false).await.is_err());
-    assert!(trash.empty().await.is_err());
     assert!(trash.start_empty().await.is_err());
     drop(running);
     trash.restore(id).await?;

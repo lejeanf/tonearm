@@ -1,37 +1,26 @@
-//! The one-time move of what Duplicates set aside in [`ASIDE_DIR`] before the shared trash
-//! (docs/ARCHITECTURE.md, "Trash"). It runs at each start while something is left to move,
-//! so a file that could not move once moves when the cause is gone; nothing is deleted.
-
 use std::path::Path;
 use std::sync::Arc;
 
 use tonearm_proto::{Severity, Source};
 
-use super::{Bin, Saved, Song};
+use super::{Bin, Refused, Song};
 use crate::duplicates::{ASIDE_DIR, Duplicates};
 use crate::engine::activity::NewEntry;
 
-/// Folders below [`ASIDE_DIR`] looked into at most.
 const MAX_DEPTH: usize = 16;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Report {
     pub moved: usize,
-    /// "path: reason" for each file that stays in [`ASIDE_DIR`].
     pub failed: Vec<String>,
-    /// Listed entries whose file was not there any more.
     pub dropped: usize,
-    /// Listed entries kept because the old folder itself is not there (a music folder not
-    /// mounted yet is often an empty folder).
     pub waiting: usize,
 }
 
-/// Whether there is anything to move: the old folder, or entries listed in the old list.
 fn wanted(dups: &Duplicates) -> bool {
     dups.music_root().join(ASIDE_DIR).exists() || !dups.old_aside().is_empty()
 }
 
-/// The files under `dir`, relative to it with `/`; links and odd names are left out.
 fn walk(dir: &Path, rel: &str, depth: usize, out: &mut Vec<String>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -54,7 +43,6 @@ fn walk(dir: &Path, rel: &str, depth: usize, out: &mut Vec<String>) {
     }
 }
 
-/// Removes the empty folders under `dir`, then `dir` itself when it is empty.
 fn prune(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -67,9 +55,6 @@ fn prune(dir: &Path) {
     let _ = std::fs::remove_dir(dir);
 }
 
-/// Moves every file of [`ASIDE_DIR`] into the trash, with what the old list knew of it. Each
-/// file moves only while it is still in the old folder, so a second run does nothing. The
-/// caller holds both locks.
 pub fn migrate_now(bin: &Bin, dups: &Duplicates) -> Report {
     let mut report = Report::default();
     let root = dups.music_root();
@@ -79,8 +64,6 @@ pub fn migrate_now(bin: &Bin, dups: &Duplicates) -> Report {
     let listed = dups.old_aside();
     let mut found = Vec::new();
     walk(&root.join(ASIDE_DIR), "", 0, &mut found);
-    let flush = || dups.save_lists();
-    let mut saved = Saved::new(bin, Some(&flush));
     for p in &found {
         let e = listed.get(p).cloned().unwrap_or_default();
         let song = Song {
@@ -103,10 +86,10 @@ pub fn migrate_now(bin: &Bin, dups: &Duplicates) -> Report {
             },
             from: "duplicates",
         };
-        let moved = bin.move_song_at(&format!("{ASIDE_DIR}/{p}"), p, song, &mut saved);
-        bin.stepped(p, moved.clone());
+        let moved = bin.move_song(&format!("{ASIDE_DIR}/{p}"), p, song, None);
+        bin.stepped(p, p, moved.clone().map(|_| true).map_err(String::from));
         match moved {
-            Ok(()) => {
+            Ok(_) => {
                 report.moved += 1;
                 dups.forget_old_aside(std::slice::from_ref(p));
             }
@@ -135,67 +118,105 @@ pub fn migrate_now(bin: &Bin, dups: &Duplicates) -> Report {
         );
         report.dropped = gone.len();
         dups.forget_old_aside(&gone);
-        saved.changed();
     }
-    drop(saved);
+    bin.flush();
+    dups.save_lists();
     prune(&root.join(ASIDE_DIR));
     report
 }
 
-/// Runs [`migrate_now`] as the trash's job when there is anything to move, and says what
-/// happened in the activity log.
-pub async fn run(bin: Arc<Bin>, dups: Arc<Duplicates>, activity: Option<crate::engine::Handle>) {
-    if !dups.music_root().is_dir() || !wanted(&dups) {
-        return;
+const STARTUP_LIMIT: std::time::Duration = std::time::Duration::from_secs(1800);
+
+async fn tell(
+    log: &Option<crate::engine::Handle>,
+    severity: Severity,
+    code: &'static str,
+    text: &str,
+) {
+    if let Some(log) = log {
+        log.log(NewEntry::new(severity, Source::Library, code, text))
+            .await;
     }
-    let Ok(running) = bin.begin("Moving set-aside songs to the trash", 0) else {
+}
+
+pub async fn run(bin: Arc<Bin>, dups: Arc<Duplicates>, log: Option<crate::engine::Handle>) {
+    let Ok(running) = bin.begin("Checking the trash", 0) else {
         return;
     };
     bin.unstoppable();
-    let report = {
+    let done = {
         let _w = dups.writing().lock().await;
         let _t = bin.writing.lock().await;
         let (b, d) = (bin.clone(), dups.clone());
-        tokio::task::spawn_blocking(move || migrate_now(&b, &d))
-            .await
-            .unwrap_or_default()
+        bin.off_within(STARTUP_LIMIT, move || {
+            let started = b.startup();
+            let moved = if d.music_root().is_dir() && wanted(&d) {
+                migrate_now(&b, &d)
+            } else {
+                Report::default()
+            };
+            Ok::<_, Refused>((started, moved))
+        })
+        .await
+    };
+    let (started, report) = match done {
+        Ok(done) => done,
+        Err(why) => {
+            bin.failed(why.to_string());
+            Default::default()
+        }
     };
     bin.set_left_behind(report.failed.len());
-    bin.summarize("Moved to the trash", None);
+    let mut summary = String::new();
+    if report.moved > 0 || !report.failed.is_empty() {
+        summary = format!("{} set-aside files moved to the trash", report.moved);
+        if !report.failed.is_empty() {
+            summary.push_str(&format!(", {} could not move", report.failed.len()));
+        }
+    }
+    bin.end_as(summary);
     drop(running);
-    let Some(log) = activity else { return };
+    let folder = super::TRASH_DIR;
+    if started.renamed {
+        let text = format!("The trash folder is now {folder}, at the top of the music folder");
+        tell(&log, Severity::Info, "library.trash_renamed", &text).await;
+    }
+    if let Some(why) = &started.problem {
+        let text = format!("The old trash folder could not become {folder}: {why}");
+        tell(&log, Severity::Warn, "library.trash_rename_failed", &text).await;
+    }
+    if started.shared {
+        if let Some(why) = dups.rescan().await {
+            tell(&log, Severity::Warn, "library.trash_hidden", &why).await;
+        } else {
+            let text = format!("MPD can read {folder}/.mpdignore again and skips the trash folder");
+            tell(&log, Severity::Info, "library.trash_hidden", &text).await;
+        }
+    }
+    if started.found > 0 || started.dropped > 0 {
+        let text = format!(
+            "The trash list follows its folder: {} listed again, {} no longer there",
+            started.found, started.dropped
+        );
+        tell(&log, Severity::Info, "library.trash_checked", &text).await;
+    }
     if report.moved > 0 {
-        log.log(NewEntry::new(
-            Severity::Info,
-            Source::Library,
-            "library.trash_migrated",
-            &format!("Moved {} set-aside files into the trash", report.moved),
-        ))
-        .await;
+        let text = format!("Moved {} set-aside files into the trash", report.moved);
+        tell(&log, Severity::Info, "library.trash_migrated", &text).await;
     }
     if let Some(first) = report.failed.first() {
-        log.log(NewEntry::new(
-            Severity::Warn,
-            Source::Library,
-            "library.trash_migrate_failed",
-            &format!(
-                "{} set-aside files stay in {ASIDE_DIR}, tried again at the next start; first: {first}",
-                report.failed.len()
-            ),
-        ))
-        .await;
+        let text = format!(
+            "{} set-aside files stay in {ASIDE_DIR}, tried again at the next start; first: {first}",
+            report.failed.len()
+        );
+        tell(&log, Severity::Warn, "library.trash_migrate_failed", &text).await;
     }
     if report.dropped > 0 {
-        log.log(NewEntry::new(
-            Severity::Info,
-            Source::Library,
-            "library.trash_migrate_dropped",
-            &format!(
-                "{} set-aside entries were dropped: their file was not there any more",
-                report.dropped
-            ),
-        ))
-        .await;
+        let text = format!(
+            "{} set-aside entries were dropped: their file was not there any more",
+            report.dropped
+        );
+        tell(&log, Severity::Info, "library.trash_migrate_dropped", &text).await;
     }
 }
 
@@ -238,7 +259,6 @@ mod tests {
             self.dir.join("music")
         }
 
-        /// A file set aside the old way: in the folder, and listed unless `listed` is false.
         fn old(&self, path: &str, listed: bool) {
             let file = self.root().join(ASIDE_DIR).join(path);
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -279,7 +299,7 @@ mod tests {
             (report.moved, report.failed.len(), report.dropped),
             (2, 0, 0)
         );
-        let items = r.dups.list(List::Aside).items;
+        let items = r.bin.list().items;
         let one = items.iter().find(|i| i.path == "A/1.flac").unwrap();
         assert_eq!((one.title.as_str(), one.since_ms), ("Title of A/1.flac", 7));
         assert!(
@@ -360,13 +380,7 @@ mod tests {
         r.old("A/2.flac", false);
         let r = Rig::open(r.dir.clone());
         assert_eq!(migrate_now(&r.bin, &r.dups).moved, 2);
-        let titles: Vec<String> = r
-            .dups
-            .list(List::Aside)
-            .items
-            .into_iter()
-            .map(|i| i.title)
-            .collect();
+        let titles: Vec<String> = r.bin.list().items.into_iter().map(|i| i.title).collect();
         assert!(
             titles.contains(&"Title of A/1.flac".to_owned()),
             "{titles:?}"
