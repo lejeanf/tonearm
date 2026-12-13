@@ -482,20 +482,24 @@ impl Duplicates {
         let me = self.clone();
         let flagged = off(move || {
             let verdicts = flag_verdicts(&me.groups(), &paths, &[]);
-            if let Some(why) = verdicts.into_iter().find_map(Result::err) {
-                return Err(Refused::Other(why));
+            let (mut wanted, mut failed) = (Vec::new(), Vec::new());
+            for (path, verdict) in paths.into_iter().zip(verdicts) {
+                match verdict {
+                    Ok(()) => wanted.push(path),
+                    Err(why) => failed.push(format!("{path}: {why}")),
+                }
             }
-            let entries = me.flag_entries(&paths);
+            let entries = me.flag_entries(&wanted);
             let flagged: Vec<String> = entries.iter().map(|e| e.0.clone()).collect();
             let n = me
                 .store
                 .add(List::Flagged, entries)
                 .map_err(Refused::Other)?;
-            Ok((n, flagged))
+            Ok((n, flagged, failed))
         })
         .await
         .map_err(|e| refuse(e.to_string()))?;
-        let (n, flagged): (usize, Vec<String>) = flagged;
+        let (n, flagged, failed): (usize, Vec<String>, Vec<String>) = flagged;
         self.apply_hidden();
         self.bell.ring();
         if n > 0 {
@@ -504,7 +508,7 @@ impl Duplicates {
         }
         Ok(DupDone {
             done: count(n),
-            failed: Vec::new(),
+            failed,
         })
     }
 
