@@ -38,44 +38,31 @@ pub const PROTOCOL_VERSION: u32 = 1;
 pub enum ServerMsg {
     Welcome(Welcome),
     Ack(Ack),
-    /// Sent after `Welcome` and after every change.
     Radios(RadioList),
-    /// Sent after `Welcome` and on [`ClientMsg::Hello`].
     Snapshot(Snapshot),
     Patch(Patch),
-    /// Sent after `Welcome` and on every change.
     Room(RoomState),
-    /// Only while this client asked ([`Command::RoomMeters`]), when they change.
     RoomMeters(RoomMeters),
-    /// Sent after `Welcome` and on every change.
     Headphones(HeadphonesState),
-    /// No secrets. Sent after `Welcome` and on every change.
     Settings(Settings),
-    /// Sent after `Welcome` and on change.
     Update(UpdateState),
-    /// Sent after `Welcome` and whenever the index or a scan changes.
     Library(library::LibraryStatus),
-    /// Sent after `Welcome` and on every MPD `stored_playlist` change.
     Playlists(playlist::PlaylistList),
-    /// Sent after `Welcome` and on every change.
     CoverStatus(CoverStatus),
     CoverSearch(CoverSearch),
-    /// Sent after `Welcome` and on every change.
     Automations(AutomationState),
-    /// Sent after `Welcome` (with history) and on every change.
     Readings(Readings),
-    /// Sent just before the command's `Ack`.
     AutomationReply(AutomationReply),
-    /// Sent after `Welcome` and on every change.
     Lidarr(LidarrState),
-    /// Sent after `Welcome` and on every change.
     Fixes(library::FixCounts),
-    /// Every rating that matches the library now, one line each: `+` (liked) or `-`, then a
-    /// track's path, or a tab and an album id. One string, so that it adds little to the
-    /// interface's first load. Sent after `Welcome` when there are any, and on every change.
-    Ratings {
-        list: String,
-    },
+    Ratings { list: String },
+    Job { of: JobOf, status: tidy::WorkStatus },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobOf {
+    Tidy,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

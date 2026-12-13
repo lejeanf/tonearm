@@ -1,18 +1,18 @@
-//! Editing an album's tags in place of its track list; part of the Tags & names chunk.
-
 use std::time::Duration;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use tonearm_proto::tidy::{Change, EditTags, TagRow, Tags, TagsOf, Work};
+use tonearm_proto::JobOf;
+use tonearm_proto::tidy::{Change, EditTags, TagRow, Tags, TagsOf, WorkStatus};
 
-use super::tidy::{POLL, plural};
+use super::job_card::JobCard;
+use super::tidy::plural;
 use crate::http;
 use crate::library::lib;
 use crate::route::Route;
 use crate::ui::{Sheet, go, store};
+use crate::ws::Conn;
 
-/// How long a saved edit waits for the library to catch up before the editor closes.
 const PATIENCE: Duration = Duration::from_secs(8);
 const LISTED: usize = 40;
 const ALBUM_FIELDS: [&str; 4] = ["Album", "Album artist", "Year", "Genre"];
@@ -22,7 +22,6 @@ fn value(row: &TagRow, field: &str) -> String {
     row.value(field).unwrap_or_default()
 }
 
-/// What every file holds, if they agree.
 fn shared(rows: &[TagRow], field: &str) -> Option<String> {
     let first = value(rows.first()?, field);
     rows.iter()
@@ -55,7 +54,6 @@ impl Form {
         }
     }
 
-    /// An album field left as it was shown changes nothing, also where the files differ.
     fn changes(self) -> Vec<Change> {
         let mut out = Vec::new();
         let mut set = |row: &TagRow, field: &str, new: String| {
@@ -91,7 +89,6 @@ impl Form {
         out
     }
 
-    /// The album's title and artist once saved, to find it again.
     fn now(self) -> (String, String) {
         (
             self.album[0].get_untracked().trim().to_owned(),
@@ -151,6 +148,7 @@ fn form(album: u32, editing: RwSignal<Option<Vec<String>>>, rows: Vec<TagRow>) -
     let changes = Memo::new(move |_| form.changes().len());
     let review = RwSignal::new(false);
     let saving = RwSignal::new(false);
+    let report = RwSignal::new(false);
     let written = RwSignal::new(None::<Option<String>>);
     let hash = move || {
         lib.catalog
@@ -181,29 +179,20 @@ fn form(album: u32, editing: RwSignal<Option<Vec<String>>>, rows: Vec<TagRow>) -
         }
     });
 
-    fn wait(done: Callback<Vec<String>>) {
-        set_timeout(
-            move || {
-                spawn_local(async move {
-                    match http::get::<Work>("/api/tidy/work").await {
-                        Ok(w) if w.status.running => wait(done),
-                        Ok(w) => {
-                            done.try_run(w.status.failed);
-                        }
-                        Err(e) => {
-                            done.try_run(vec![e.text]);
-                        }
-                    }
-                });
-            },
-            POLL,
-        );
-    }
-    let done = Callback::new(move |failed: Vec<String>| {
-        match failed.first() {
-            Some(why) => st.flash(why),
-            None => st.flash("Tags saved. Undo is in Tags & names, Changes."),
+    let conn = expect_context::<Conn>();
+    let status = Memo::new(move |_| {
+        let pushed = conn.job(JobOf::Tidy).get();
+        if saving.get() && !pushed.running {
+            WorkStatus {
+                running: true,
+                ..Default::default()
+            }
+        } else {
+            pushed
         }
+    });
+    let saved = move || {
+        st.flash("Tags saved. Undo is in Tags & names, Changes.");
         let before = hash();
         written.try_set(Some(before));
         set_timeout(
@@ -214,6 +203,25 @@ fn form(album: u32, editing: RwSignal<Option<Vec<String>>>, rows: Vec<TagRow>) -
             },
             PATIENCE,
         );
+    };
+    Effect::new(move |seen: Option<()>| {
+        let (running, whole) = conn
+            .job(JobOf::Tidy)
+            .with(|s| (s.running, s.failed.is_empty() && s.retry == 0));
+        if seen.is_none() || running || !saving.get_untracked() {
+            return;
+        }
+        saving.set(false);
+        if whole {
+            report.set(false);
+            saved();
+        } else {
+            report.set(true);
+        }
+    });
+    let retried = Callback::new(move |started: bool| {
+        saving.set(started);
+        report.set(!started);
     });
     let save = move || {
         review.set(false);
@@ -222,12 +230,9 @@ fn form(album: u32, editing: RwSignal<Option<Vec<String>>>, rows: Vec<TagRow>) -
             changes: untrack(|| form.changes()),
         };
         spawn_local(async move {
-            match http::post("/api/tidy/edit", &body).await {
-                Ok(_) => wait(done),
-                Err(e) => {
-                    saving.try_set(false);
-                    st.flash(&e.text);
-                }
+            if let Err(e) = http::post("/api/tidy/edit", &body).await {
+                saving.try_set(false);
+                st.flash(&e.text);
             }
         });
     };
@@ -268,24 +273,41 @@ fn form(album: u32, editing: RwSignal<Option<Vec<String>>>, rows: Vec<TagRow>) -
                     if saving.get() {
                         return "Saving\u{2026}".to_owned();
                     }
+                    if report.get() {
+                        return "Not everything was written".to_owned();
+                    }
                     match changes.get() {
                         0 => "Edit the tags".to_owned(),
                         n => plural(n as u32, "change"),
                     }
                 }}
             </p>
-            <button class="btn ghost" type="button" on:click=move |_| editing.set(None)>
-                "Cancel"
-            </button>
-            <button
-                class="btn"
-                type="button"
-                disabled=move || saving.get() || changes.get() == 0
-                on:click=move |_| review.set(true)
+            <Show
+                when=move || !report.get()
+                fallback=move || {
+                    view! {
+                        <button class="btn ghost" type="button" on:click=move |_| leave()>
+                            "Close"
+                        </button>
+                    }
+                }
             >
-                "Save"
-            </button>
+                <button class="btn ghost" type="button" on:click=move |_| editing.set(None)>
+                    "Cancel"
+                </button>
+                <button
+                    class="btn"
+                    type="button"
+                    disabled=move || saving.get() || changes.get() == 0
+                    on:click=move |_| review.set(true)
+                >
+                    "Save"
+                </button>
+            </Show>
         </div>
+        <Show when=move || saving.get() || report.get()>
+            <JobCard status=status stop="/api/tidy/stop" retry="/api/tidy/retry" on_retry=retried/>
+        </Show>
         <div class="te-album">{fields}</div>
         <ol class="te-tracks">{rows}</ol>
         <Sheet open=review title="Save these changes?">
