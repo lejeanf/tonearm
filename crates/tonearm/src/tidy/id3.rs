@@ -1,7 +1,5 @@
-//! The raw ID3v2 tags at the start of an MP3: repairs before lofty reads them, and the
-//! checks that a rewritten file lost nothing. See "Tags and names" in `docs/ARCHITECTURE.md`.
-
 use std::collections::BTreeMap;
+use std::fs::File;
 use std::io::Cursor;
 
 use lofty::config::{ParseOptions, WriteOptions};
@@ -10,6 +8,7 @@ use lofty::id3::v2::Id3v2Tag;
 use lofty::mpeg::MpegFile;
 use lofty::tag::TagExt as _;
 
+use super::sound::{read_at, zeros_at};
 use super::tags::Field;
 
 #[derive(Debug, Clone)]
@@ -24,7 +23,6 @@ struct Raw {
     major: u8,
     flags: u8,
     frames: Vec<Frame>,
-    /// Whether the frames run cleanly into padding or the end of the tag.
     complete: bool,
 }
 
@@ -39,32 +37,16 @@ fn plain(b: &[u8]) -> usize {
 fn to_synchsafe(n: usize) -> [u8; 4] {
     [21, 14, 7, 0].map(|shift| ((n >> shift) & 0x7F) as u8)
 }
-
-/// How many bytes the tag at the start of `b` takes, if one is there.
-fn tag_len(b: &[u8]) -> Option<usize> {
-    if b.len() < 10 || &b[..3] != b"ID3" || !(2..=4).contains(&b[3]) {
-        return None;
-    }
-    let footer = if b[5] & 0x10 != 0 { 10 } else { 0 };
-    let len = 10 + synchsafe(&b[6..10]) + footer;
-    (len <= b.len()).then_some(len)
-}
-
 fn id_like(id: &[u8]) -> bool {
     id.iter()
         .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
 }
-
-/// Whether a frame, padding or the end of the tag starts at `at`.
 fn boundary(body: &[u8], at: usize) -> bool {
     at == body.len()
         || body
             .get(at..)
             .is_some_and(|r| r.first() == Some(&0) || r.get(..4).is_some_and(id_like))
 }
-
-/// The frames of one tag. A 2.4 size that leads nowhere is read as plain, as some writers
-/// put it.
 fn walk(tag: &[u8]) -> Raw {
     let (major, flags) = (tag[3], tag[5]);
     let end = (10 + synchsafe(&tag[6..10])).min(tag.len());
@@ -129,32 +111,55 @@ fn walk(tag: &[u8]) -> Raw {
     }
 }
 
-/// The tags stacked at the start of the file, and where the rest of it begins.
-fn leading(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
+pub const JUNK_WINDOW: usize = 1 << 20;
+const LARGEST_HEAD: u64 = 64 << 20;
+
+pub struct Head {
+    pub bytes: Vec<u8>,
+    tags: Vec<(usize, usize)>,
+}
+
+impl Head {
+    fn raw(&self) -> Vec<Raw> {
+        self.tags
+            .iter()
+            .map(|&(at, len)| walk(&self.bytes[at..at + len]))
+            .collect()
+    }
+}
+
+pub fn head(f: &mut File) -> std::io::Result<Option<Head>> {
+    let end = f.metadata()?.len();
     let mut tags = Vec::new();
     let mut at = 0;
-    while let Some(len) = tag_len(&bytes[at..]) {
-        tags.push((at, len));
+    loop {
+        let mut h = [0; 10];
+        if read_at(f, at, &mut h)? < 10 || &h[..3] != b"ID3" || !(2..=4).contains(&h[3]) {
+            break;
+        }
+        let footer = if h[5] & 0x10 != 0 { 10 } else { 0 };
+        let len = 10 + synchsafe(&h[6..10]) as u64 + footer;
+        if at + len > end {
+            break;
+        }
+        if at + len > LARGEST_HEAD {
+            return Err(std::io::Error::other("the tag is too large"));
+        }
+        tags.push((at as usize, len as usize));
         at += len;
-        let zeros = bytes[at..].iter().take_while(|&&b| b == 0).count();
-        if bytes[at + zeros..].starts_with(b"ID3") {
+        let zeros = zeros_at(f, at)?;
+        let mut next = [0; 3];
+        if read_at(f, at + zeros, &mut next)? == 3 && &next == b"ID3" {
             at += zeros;
         }
     }
-    (tags, at)
-}
-
-/// How far into the file the sound may start when there are tags to skip.
-pub fn junk_window(bytes: &[u8]) -> usize {
-    const ENOUGH: usize = 1 << 20;
-    if bytes.starts_with(b"ID3") {
-        ENOUGH
-    } else {
-        ParseOptions::DEFAULT_MAX_JUNK_BYTES
+    if tags.is_empty() {
+        return Ok(None);
     }
+    let mut bytes = vec![0; at as usize];
+    read_at(f, 0, &mut bytes)?;
+    Ok(Some(Head { bytes, tags }))
 }
-
-/// Splits UTF-16 text at its terminators.
 fn strings(b: &[u8]) -> Vec<&[u8]> {
     let mut out = Vec::new();
     let mut start = 0;
@@ -169,8 +174,6 @@ fn strings(b: &[u8]) -> Vec<&[u8]> {
     out.push(&b[start..]);
     out
 }
-
-/// The first `n` terminated UTF-16 strings and what follows them.
 fn split_terminated(mut b: &[u8], n: usize) -> Option<(Vec<&[u8]>, &[u8])> {
     let mut out = Vec::new();
     for _ in 0..n {
@@ -180,12 +183,9 @@ fn split_terminated(mut b: &[u8], n: usize) -> Option<(Vec<&[u8]>, &[u8])> {
     }
     Some((out, b))
 }
-
-/// The UTF-16 strings of a frame, with what comes before and after them.
 struct Text<'a> {
     head: &'a [u8],
     strings: Vec<&'a [u8]>,
-    /// Whether the last string has its own terminator.
     terminated: bool,
     tail: &'a [u8],
 }
@@ -244,8 +244,6 @@ fn text_of<'a>(
 fn has_bom(s: &[u8]) -> bool {
     s.starts_with(&[0xFF, 0xFE]) || s.starts_with(&[0xFE, 0xFF])
 }
-
-/// The byte order mark that fits text without one, judged by where its zero bytes fall.
 fn order<'a>(strings: impl Iterator<Item = &'a [u8]>) -> Option<[u8; 2]> {
     let (mut little, mut big) = (0u32, 0u32);
     for c in strings
@@ -265,8 +263,6 @@ fn order<'a>(strings: impl Iterator<Item = &'a [u8]>) -> Option<[u8; 2]> {
         std::cmp::Ordering::Equal => None,
     }
 }
-
-/// lofty reads any three bytes as a comment's language but writes only letters.
 fn name_languages(raw: &mut Raw) -> bool {
     if raw.major == 2 || !raw.complete {
         return false;
@@ -284,8 +280,6 @@ fn name_languages(raw: &mut Raw) -> bool {
     }
     changed
 }
-
-/// Gives every UTF-16 string its byte order mark. `false` when no frame needed one.
 fn add_boms(raw: &mut Raw) -> bool {
     if raw.major == 2 || !raw.complete {
         return false;
@@ -351,8 +345,6 @@ fn build(raw: &Raw) -> Vec<u8> {
     out.extend(frames);
     out
 }
-
-/// One tag, read by lofty on its own.
 fn parse(tag: &[u8]) -> Option<Id3v2Tag> {
     let mut sound = vec![0xFF, 0xFB, 0x90, 0x64];
     sound.resize(417, 0);
@@ -365,14 +357,11 @@ fn parse(tag: &[u8]) -> Option<Id3v2Tag> {
         .cloned()
 }
 
-/// The file with byte order marks and comment languages mended and its stacked tags made one,
-/// or `None` when it needs none of that. Where two tags disagree the first one wins, as it does for MPD.
-pub fn repaired(bytes: &[u8]) -> Option<Vec<u8>> {
-    let (tags, rest) = leading(bytes);
-    let mut changed = tags.len() > 1;
+pub fn repaired(head: &Head) -> Option<Vec<u8>> {
+    let mut changed = head.tags.len() > 1;
     let mut fixed = Vec::new();
-    for &(at, len) in &tags {
-        let tag = &bytes[at..at + len];
+    for &(at, len) in &head.tags {
+        let tag = &head.bytes[at..at + len];
         let mut raw = walk(tag);
         if add_boms(&mut raw) | name_languages(&mut raw) {
             changed = true;
@@ -384,60 +373,24 @@ pub fn repaired(bytes: &[u8]) -> Option<Vec<u8>> {
     if !changed {
         return None;
     }
-    let mut out = if let [one] = fixed.as_slice() {
-        one.clone()
-    } else {
-        let mut parsed = fixed.iter().rev().map(|t| parse(t));
-        let mut merged = parsed.next()??;
-        for older in parsed {
-            for frame in older? {
-                merged.insert(frame);
-            }
-        }
-        let mut options = WriteOptions::default();
-        if bytes[3] < 4 {
-            options.use_id3v23(true);
-        }
-        let mut one = Vec::new();
-        merged.dump_to(&mut one, options).ok()?;
-        one
-    };
-    out.extend_from_slice(&bytes[rest..]);
-    Some(out)
-}
-
-/// The file without the tags before and after the sound.
-fn sound(bytes: &[u8]) -> &[u8] {
-    let (_, start) = leading(bytes);
-    let mut b = &bytes[start..];
-    loop {
-        if b.len() >= 128 && b[b.len() - 128..].starts_with(b"TAG") {
-            b = &b[..b.len() - 128];
-            continue;
-        }
-        if b.len() >= 32 && b[b.len() - 32..].starts_with(b"APETAGEX") {
-            let footer = &b[b.len() - 32..];
-            let le = |at: usize| {
-                u32::from_le_bytes([footer[at], footer[at + 1], footer[at + 2], footer[at + 3]])
-            };
-            let header = if le(20) & 0x8000_0000 != 0 { 32 } else { 0 };
-            let len = le(12) as usize + header;
-            if (32..=b.len()).contains(&len) {
-                b = &b[..b.len() - len];
-                continue;
-            }
-        }
-        break;
+    if let [one] = fixed.as_slice() {
+        return Some(one.clone());
     }
-    let zeros = b.iter().take_while(|&&x| x == 0).count();
-    &b[zeros..]
+    let mut parsed = fixed.iter().rev().map(|t| parse(t));
+    let mut merged = parsed.next()??;
+    for older in parsed {
+        for frame in older? {
+            merged.insert(frame);
+        }
+    }
+    let mut options = WriteOptions::default();
+    if head.bytes[3] < 4 {
+        options.use_id3v23(true);
+    }
+    let mut one = Vec::new();
+    merged.dump_to(&mut one, options).ok()?;
+    Some(one)
 }
-
-pub fn same_sound(before: &[u8], after: &[u8]) -> bool {
-    sound(before) == sound(after)
-}
-
-/// Frames that hold the same thing under different names in ID3v2.3 and 2.4.
 fn kin(id: &[u8]) -> &[u8] {
     match id {
         b"TYER" | b"TDAT" | b"TIME" | b"TDRC" => b"date",
@@ -468,8 +421,6 @@ fn repeats(id: &[u8]) -> bool {
         b"APIC" | b"COMM" | b"GEOB" | b"POPM" | b"PRIV" | b"TXXX" | b"UFID" | b"USLT" | b"WXXX"
     )
 }
-
-/// How often each frame is there, those holding only an encoding byte and zeros aside.
 fn count(raw: &Raw) -> BTreeMap<&[u8], usize> {
     let mut out = BTreeMap::new();
     for f in &raw.frames {
@@ -481,16 +432,12 @@ fn count(raw: &Raw) -> BTreeMap<&[u8], usize> {
     out
 }
 
-/// Whether every tag frame of `before` is still in `after`, the edited ones aside. ID3v2.2
-/// names its frames with three letters, so only their number can be compared.
-pub fn keeps_frames(before: &[u8], after: &[u8], fields: &[Field]) -> bool {
-    let tags = |b: &[u8]| -> Vec<Raw> {
-        let (tags, _) = leading(b);
-        tags.iter()
-            .map(|&(at, len)| walk(&b[at..at + len]))
-            .collect()
-    };
+pub fn keeps_frames(before: Option<&Head>, after: Option<&Head>, fields: &[Field]) -> bool {
+    let tags = |h: Option<&Head>| h.map(Head::raw).unwrap_or_default();
     let (old, new) = (tags(before), tags(after));
+    if old.iter().any(|t| !t.complete) {
+        return false;
+    }
     let changed: Vec<&[u8]> = fields.iter().flat_map(|f| edited(*f)).copied().collect();
     let have: BTreeMap<&[u8], usize> = new.first().map(count).unwrap_or_default();
     if old.iter().any(|t| t.major == 2) {
@@ -503,7 +450,7 @@ pub fn keeps_frames(before: &[u8], after: &[u8], fields: &[Field]) -> bool {
             if id == b"TSIZ" || (!repeats(id) && changed.contains(&id)) {
                 true
             } else if repeats(id) {
-                kept + usize::from(changed.contains(&id)) >= n
+                kept + changed.iter().filter(|c| **c == id).count() >= n
             } else {
                 kept > 0
             }

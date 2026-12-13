@@ -1,5 +1,3 @@
-//! Wire types of Tags & names (`/api/tidy…`).
-
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -18,11 +16,8 @@ pub enum Issue {
     MixedYear,
     Placeholder,
     Spelling,
-    /// "01 - Artist - Title" as a title.
     TitlePattern,
-    /// UTF-16 text read in the wrong byte order.
     Garbled,
-    /// An email, telephone number, web address or promo line where a name belongs.
     Contact,
 }
 
@@ -61,9 +56,7 @@ pub enum Lookup {
     #[default]
     Not,
     Searching,
-    /// One match where the track count and every length agree.
     Confident,
-    /// Several possible releases, or one that does not fully agree.
     Choose,
     Nothing,
 }
@@ -77,48 +70,38 @@ pub struct TidyAlbum {
     pub tracks: u32,
     pub issues: Vec<Issue>,
     pub lookup: Lookup,
-    /// Set when the match is confident and would write something.
     pub sure: Option<Sure>,
 }
 
 impl TidyAlbum {
-    /// An artist spelling alone is settled on the Artists tab.
     pub fn listed(&self) -> bool {
         self.sure.is_some() || self.issues.iter().any(|i| *i != Issue::Spelling)
     }
 
-    /// Nothing is wrong that anyone would see or hear.
     pub fn unlinked_only(&self) -> bool {
         self.issues
             .iter()
             .all(|i| matches!(i, Issue::MbId | Issue::Spelling))
     }
 
-    /// Listed under "Ready to fix" or "Needs you".
     pub fn to_fix(&self) -> bool {
         self.sure.is_some() || !self.unlinked_only()
     }
 }
 
-/// What a confident match would write, by tag name. Ids are in neither list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sure {
-    /// Of the tags and changes: a write is refused when they differ by then.
     pub version: u32,
-    /// Tags that are empty now.
     pub adds: Vec<String>,
-    /// Tags where some file has another value now.
     pub replaces: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pick {
     pub id: String,
-    /// [`Sure::version`].
     pub version: u32,
 }
 
-/// The albums of the bulk fix: exactly the ones the page listed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApplyConfident {
     pub albums: Vec<Pick>,
@@ -162,7 +145,6 @@ pub struct Change {
     pub new: String,
 }
 
-/// One file's tags, as the editor of an album page shows them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TagRow {
     pub file: String,
@@ -177,7 +159,6 @@ pub struct TagRow {
 }
 
 impl TagRow {
-    /// The value of an editable tag, in the words of [`Change::field`]; `None` for any other.
     pub fn value(&self, field: &str) -> Option<String> {
         let number = |n: u16| if n == 0 { String::new() } else { n.to_string() };
         Some(match field {
@@ -194,7 +175,6 @@ impl TagRow {
     }
 }
 
-/// `POST /api/tidy/tags`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TagsOf {
     pub files: Vec<String>,
@@ -207,16 +187,13 @@ pub struct Tags {
     pub rows: Vec<TagRow>,
 }
 
-/// Changes `POST /api/tidy/edit` takes at once.
 pub const MAX_EDITS: usize = 5000;
 
-/// `POST /api/tidy/edit`: each change names the value it replaces.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EditTags {
     pub changes: Vec<Change>,
 }
 
-/// What tells one pressing from another.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleaseInfo {
     pub artist: String,
@@ -229,10 +206,8 @@ pub struct ReleaseInfo {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FixCandidate {
-    /// "MusicBrainz id", "MusicBrainz search" or "File and folder names".
     pub source: String,
     pub label: String,
-    /// None when the values come from file and folder names.
     #[serde(default)]
     pub release: Option<ReleaseInfo>,
     pub confident: bool,
@@ -242,7 +217,6 @@ pub struct FixCandidate {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AlbumFix {
     pub album: TidyAlbum,
-    /// Of the tags shown: a write is refused when they changed since.
     pub version: String,
     pub candidates: Vec<FixCandidate>,
     pub note: Option<String>,
@@ -262,7 +236,6 @@ pub struct BulkLookup {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rename {
-    /// The album it belongs to ([`TidyAlbum::id`]).
     pub album: String,
     pub from: String,
     pub to: String,
@@ -270,23 +243,18 @@ pub struct Rename {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Blocked {
-    /// The album, as the Albums tab knows it.
     pub id: String,
     pub folder: String,
     pub files: u32,
     pub reason: String,
 }
 
-/// An album with files to rename; the files themselves are read when it is opened.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RenameAlbum {
-    /// [`TidyAlbum::id`].
     pub id: String,
     pub artist: String,
     pub title: String,
-    /// The deepest folder its files are all in now.
     pub from: String,
-    /// Where they go.
     pub folder: String,
     pub files: u32,
 }
@@ -296,7 +264,6 @@ pub struct NamePlan {
     pub renames: u32,
     pub ok: u32,
     pub blocked: u32,
-    /// Other files (covers, booklets) that would move with their album.
     pub others: u32,
     pub folders: u32,
     pub albums: Vec<RenameAlbum>,
@@ -315,7 +282,6 @@ pub struct LidarrNaming {
     pub set_up: bool,
     pub matches: bool,
     pub settings: Vec<LidarrSetting>,
-    /// Lidarr's "write audio tags", which Tonearm does not change.
     pub write_tags: String,
     pub error: Option<String>,
 }
@@ -323,7 +289,6 @@ pub struct LidarrNaming {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApplyFix {
     pub version: String,
-    /// The suggestion's place in [`AlbumFix::candidates`].
     pub candidate: u32,
 }
 
@@ -334,7 +299,6 @@ pub struct Respell {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RenameRequest {
-    /// One album; none renames everything the dry run lists.
     pub album: Option<String>,
 }
 
@@ -345,32 +309,26 @@ pub struct WorkStatus {
     pub what: String,
     pub done: u32,
     pub total: u32,
-    /// The album being worked on.
     pub current: String,
-    /// Of a rename: files moved, left alone, and that failed.
     pub moved: u32,
     pub skipped: u32,
     pub errors: u32,
     pub stoppable: bool,
     pub stopping: bool,
-    /// What the last run came to; empty while it runs.
     pub summary: String,
     pub failed: Vec<String>,
-    /// Albums that cannot be renamed yet and kept their artist folder out of a rename.
+    pub retry: u32,
     pub held: Vec<Blocked>,
 }
 
-/// "1 file", "12,305 files".
 pub fn plural(n: u32, one: &str) -> String {
     format!("{} {one}{}", grouped(n), if n == 1 { "" } else { "s" })
 }
 
-/// File names' heading, and Check this album's line.
 pub fn files_to_rename(n: u32) -> String {
     format!("{} to rename", plural(n, "file"))
 }
 
-/// "12,305".
 pub fn grouped(n: u32) -> String {
     let digits = n.to_string();
     let mut out = String::new();
@@ -389,9 +347,7 @@ pub struct BatchInfo {
     pub label: String,
     pub files: u32,
     pub undone: bool,
-    /// Interrupted before MPD and the playlists followed.
     pub unfinished: bool,
-    /// Shared by the batches of one rename of several albums; 0 for the others.
     #[serde(default)]
     pub run: u64,
     #[serde(default)]

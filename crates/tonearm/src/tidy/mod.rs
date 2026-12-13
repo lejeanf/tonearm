@@ -1,5 +1,3 @@
-//! Tags and names; see docs/ARCHITECTURE.md.
-
 pub mod analyze;
 pub mod edit;
 pub mod files;
@@ -7,6 +5,7 @@ mod id3;
 pub mod journal;
 pub mod naming;
 pub mod parse;
+mod sound;
 pub mod suggest;
 pub mod sync;
 pub mod tags;
@@ -36,12 +35,9 @@ pub struct Config {
     pub music_root: Option<PathBuf>,
     pub state_dir: Option<PathBuf>,
     pub http: Arc<Fetcher>,
-    /// MusicBrainz's address (tests point it at a fake server).
     pub musicbrainz: String,
     pub online: bool,
-    /// Told about renames, and asked how it names files.
     pub lidarr: Option<crate::lidarr::Lidarr>,
-    /// Where renames are written down for the Activity log.
     pub activity: Option<crate::engine::Handle>,
 }
 
@@ -54,7 +50,6 @@ struct Scan {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Found {
-    /// Of the tags it was found for: other tags, other answer.
     tags: u32,
     state: Lookup,
     candidates: Vec<FixCandidate>,
@@ -64,17 +59,13 @@ struct Found {
 pub struct Tidy {
     cfg: Config,
     scan: tokio::sync::Mutex<Option<Arc<Scan>>>,
-    /// The last finished scan, apart from `scan`'s lock (held for a whole scan), so a reader
-    /// never waits for one.
     last: Mutex<Option<Arc<Scan>>>,
     found: Mutex<HashMap<String, Found>>,
     job: Mutex<Job>,
     cancel: AtomicBool,
-    status: Mutex<WorkStatus>,
-    /// Asks the running change to halt after the album it is on.
-    stop: AtomicBool,
+    work: crate::jobs::Job,
+    again: Mutex<work::Again>,
     listed: journal::Listed,
-    /// Rung when the albums to fix or the files to rename may have changed.
     bell: crate::fixes::Bell,
 }
 
@@ -101,8 +92,6 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// One album's share of [`Tidy::to_fix`]: its albums to fix, and its files to rename by
-/// Tags & names album.
 pub type AlbumFixes = (Vec<TidyAlbum>, Vec<(String, u32)>);
 
 fn count(n: usize) -> u32 {
@@ -138,25 +127,29 @@ impl Tidy {
             .and_then(|d| std::fs::read(d.join(LOOKUPS_FILE)).ok())
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
+        let again = work::Again::load(cfg.state_dir.as_ref());
         Arc::new(Self {
+            work: crate::jobs::Job::resumed(again.status()),
+            again: Mutex::new(again),
             cfg,
             scan: tokio::sync::Mutex::new(None),
             last: Mutex::new(None),
             found: Mutex::new(found),
             job: Mutex::new(Job::default()),
             cancel: AtomicBool::new(false),
-            stop: AtomicBool::new(false),
             listed: journal::Listed::default(),
-            status: Mutex::new(WorkStatus::default()),
             bell: crate::fixes::Bell::default(),
         })
+    }
+
+    pub fn work_status(&self) -> tokio::sync::watch::Receiver<WorkStatus> {
+        self.work.subscribe()
     }
 
     pub fn changes(&self) -> tokio::sync::watch::Receiver<u32> {
         self.bell.subscribe()
     }
 
-    /// Whether `g` is under "Ready to fix" or "Needs you": the rule the tab lists by.
     fn to_fix_view(&self, g: &Group) -> Option<TidyAlbum> {
         if g.issues.is_empty() {
             return None;
@@ -164,8 +157,6 @@ impl Tidy {
         Some(self.album_view(g)).filter(TidyAlbum::to_fix)
     }
 
-    /// The albums under "Ready to fix" and "Needs you", and the files Rename all would
-    /// rename: the numbers the two tabs show.
     pub async fn to_fix(&self) -> Result<(u32, u32), TidyError> {
         let s = self.scan().await?;
         let albums = s.groups.iter().filter_map(|g| self.to_fix_view(g)).count();
@@ -175,9 +166,6 @@ impl Tidy {
         Ok((count(albums), count(files)))
     }
 
-    /// [`Self::to_fix`] for one album, given its files, on the last scan (none is started):
-    /// the Tags & names albums to fix among those holding them, and per Tags & names album the
-    /// files Rename all would rename. `None`: nothing was scanned yet.
     pub async fn album_to_fix(
         &self,
         files: std::collections::HashSet<String>,
@@ -207,7 +195,6 @@ impl Tidy {
         Ok(Some((tags, names)))
     }
 
-    /// The scan of MPD's database as it is now (kept until the database changes).
     async fn scan(&self) -> Result<Arc<Scan>, TidyError> {
         let unavailable = |e: &dyn std::fmt::Display| TidyError::Unavailable(e.to_string());
         let client = self
@@ -241,7 +228,6 @@ impl Tidy {
         Ok(s)
     }
 
-    /// Read MPD again next time (a change was made).
     async fn forget_scan(&self) {
         *self.scan.lock().await = None;
         *lock(&self.last) = None;
@@ -255,14 +241,12 @@ impl Tidy {
             .cloned()
     }
 
-    /// What the confident match of `g` would write, if it still holds and writes anything.
     fn sure_of(g: &Group, f: &Found) -> Option<(Sure, Vec<Change>)> {
         (f.state == Lookup::Confident && f.tags == tags_of(g)).then_some(())?;
         let changes = f.candidates.first()?.changes.clone();
         Self::summed(f.tags, changes)
     }
 
-    /// What can be written without a look: titles taken apart, else a confident match.
     fn certain(g: &Group, found: Option<&Found>) -> Option<(Sure, Vec<Change>)> {
         if let Some(c) = suggest::from_titles(g) {
             return Self::summed(tags_of(g), c.changes);
@@ -312,7 +296,6 @@ impl Tidy {
         }
     }
 
-    /// The tags of these files, in the order asked; files MPD does not know are left out.
     pub async fn tags(&self, files: &[String]) -> Result<Tags, TidyError> {
         let s = self.scan().await?;
         let known: HashMap<&str, &DbSong> = s
@@ -326,7 +309,7 @@ impl Tidy {
             .filter_map(|f| known.get(f.as_str()))
             .map(|s| edit::row_of(s))
             .collect();
-        let ready = self.ready();
+        let ready = self.ready().await;
         Ok(Tags {
             writable: ready.is_ok(),
             why: ready.err().map(|e| e.to_string()).unwrap_or_default(),
@@ -468,7 +451,6 @@ impl Tidy {
         let todo: Vec<usize> = (0..s.groups.len())
             .filter(|i| {
                 let g = &s.groups[*i];
-                // A spelling alone is settled on the Artists tab, without a release.
                 g.issues.iter().any(|i| *i != Issue::Spelling)
                     && self.lookup_of(g).is_none_or(|f| f.state == Lookup::Not)
             })
@@ -548,7 +530,6 @@ impl Tidy {
     }
 }
 
-/// By artist, then album.
 fn renamed_albums(groups: &[Group], plan: &naming::Plan) -> Vec<RenameAlbum> {
     let known: HashMap<&str, &Group> = groups.iter().map(|g| (g.id.as_str(), g)).collect();
     let parent = |p: &str| p.rsplit_once('/').map_or("", |p| p.0).to_owned();

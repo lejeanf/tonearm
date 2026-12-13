@@ -8,6 +8,29 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Changed
+- **Tags & names: a fix goes on past a file that fails.** **Fix N** and every other tag write
+  end with "N of M files fixed, K failed", each failure with its reason, and **Retry failed**
+  tries those files again. **Stop** works for tag writes too, between two files. An album
+  whose tags changed since the list was shown is left alone instead of refusing the whole
+  fix. After a restart of the server in the middle of a write, the page says how many files
+  may not be done and offers them again.
+- **Tags & names: the progress of a running change is back when you return to the page** or
+  reload it, with live counts.
+
+### Fixed
+- **The server stays reachable while tags are written.** A file is copied and edited in small
+  pieces instead of being held several times in memory, which could get the server killed on
+  large files (an error 503 in the browser).
+- **A tag write is checked for every file type**, not only MP3: the new values, every other
+  tag, the cover and the sound are compared before the new file replaces the old one. A
+  read-only file and a file that changed during the write are left alone and reported.
+- **A file with a tag that cannot be read in full is refused instead of losing it**: text
+  that is not UTF-8 in FLAC, Ogg, Opus or M4A, a field with a name outside the standard, a
+  damaged M4A tag.
+- **Undo of a fix that added several MusicBrainz ids to an MP3** no longer fails with
+  "rewriting it would lose other tag fields".
+
 ## [0.1.10] - 2026-12-11
 
 ### Added

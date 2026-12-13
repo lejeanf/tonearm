@@ -81,10 +81,11 @@ data; `shows_sample` in `crates/tonearm-ui/src/app.rs` is the list. Planned work
 | `covers/` | Cover finder. `mod` holds `Covers` (overview, keys, saving, undo, marks); its other methods are in `search` (one album: ask the sources, keep, pick the best), `bulk` (many albums, approval, the weekly re-check, the job file) and `saved` (`cover-suggestions.json`). `candidates` keeps the pictures, `sources` asks the online sources, `image` decodes, `write` writes `cover.jpg` safely, `store` keeps the marks, `album` is the library trait, `custom` the admin's sources. |
 | `radio/` | `store` of favourites, `validate`, `import` and `cli`, `directory` (radio-browser), `resolve` (pasted address), `logo` proxy, `ssrf` address rules. |
 | `lidarr/` | HTTP `client`, JSON `model`, request `store`, the request follower (`mod`); `unstick` ([Stuck requests](#stuck-requests)), its `slskd` client and `unzip`; `discover` and `related` (suggestions), `explore` (projects and labels), `mb` (the cached MusicBrainz reads). |
-| `tidy/` | [Tags and names](#tags-and-names): `analyze` and `naming` (pure), `suggest`, `tags` and `files` (writing), `work` (fixes, renames, undo), `journal`, `sync` (MPD follows renamed files). |
+| `tidy/` | [Tags and names](#tags-and-names): `analyze` and `naming` (pure), `suggest`, `tags` and `files` (writing), `sound` (what a tag write must not change), `work` (fixes, renames, undo, retry), `journal`, `sync` (MPD follows renamed files). |
 | `duplicates/` | [Duplicates](#duplicates): `detect` and `norm` (grouping), `audio` (exact copies), `rank` (the copy to keep), `store`, the work (`mod`). |
 | `ratings/` | [Ratings](#ratings): `store` (`ratings.json`), `resolve` (finds rated music after renames), `taste` (the weights, pure), `skip` (random mode). |
 | `trash/` | [Trash](#trash): `bin` (the folder, the list, the mover, the job), `plan` (what an album removal moves), `migrate` (the one-time move of `.tonearm-removed`), album removal and restore (`mod`). |
+| `jobs.rs` | The state of one long job (`Job`): a watch channel of `tidy::WorkStatus` with begin, update, stop and end. [Writing](#writing) uses it. |
 | `fixes.rs` | [Fix counts](#fix-counts): what each fixing page has left to do, counted in one place. |
 | `waveform/` | Peak envelopes for the seek bar ([Seek bar and waveform](#seek-bar-and-waveform)). |
 | `room.rs`, `room_meters.rs` | The cuemix-web link and its output meters. |
@@ -112,7 +113,7 @@ data; `shows_sample` in `crates/tonearm-ui/src/app.rs` is the list. Planned work
 | `now_playing.rs`, `perf.rs` | The now-playing text saved for the skeleton; performance marks for the budgets. |
 | `ui.rs` | Shared components: icons, app store, bottom sheet, knob, settings controls. |
 | `preview.rs` | Sample data for the pages not wired yet, and small text helpers (initials, hue). |
-| `views/` | One file per page or page group: `player` (also the queue), `seek` (its slider), `music`, `playlists`, `radios`, `radio_import`, `requests` with `unstick`, `discover` and `explore`, `lidarr` (its settings), `covers`, `artist_pictures`, `tidy` (Tags & names) with its tabs `tidy_albums` and `tidy_names`, `duplicates` and `trash`, which share `bin_table` (the tick-box table, the job card, the confirmation), `rate` (the heart and ban buttons), `rated` (Liked & disliked, removal sheet), `settings`, `host` (music folder and audio output), `room_card` (the cuemix-web card), `volume` (the dial without cuemix-web), `automations`, `updates`. |
+| `views/` | One file per page or page group: `player` (also the queue), `seek` (its slider), `music`, `playlists`, `radios`, `radio_import`, `requests` with `unstick`, `discover` and `explore`, `lidarr` (its settings), `covers`, `artist_pictures`, `tidy` (Tags & names) with its tabs `tidy_albums` and `tidy_names`, `job_card` (a running job and its end report, for any `JobOf`), `duplicates` and `trash`, which share `bin_table` (the tick-box table, the job card, the confirmation), `rate` (the heart and ban buttons), `rated` (Liked & disliked, removal sheet), `settings`, `host` (music folder and audio output), `room_card` (the cuemix-web card), `volume` (the dial without cuemix-web), `automations`, `updates`. |
 
 Outside `src/`: `index.html` (critical CSS and skeleton), `style/app.css`,
 `sw/sw.template.js` (service worker, filled in by `scripts/gen-sw.sh`), `scripts/split-wasm.sh`
@@ -702,16 +703,18 @@ face (`/api/tidy…`). Nothing is written without a confirmed request, and no fi
   An empty new value removes the tag (`per_file`); only this path can carry one, because the
   others take their changes from `Changes::set`, which skips empty values, or from an artist
   name that exists. Undo writes back the values the journal read before, empty meaning absent.
-  The editor lives in the album page, not under the `Tidy` component, so it does its own wait on
-  `/api/tidy/work` (the same `POLL`); the track list is replaced rather than hidden, and the
+  The editor lives in the album page, not under the `Tidy` component; it follows the same pushed
+  job state and shows the same end report (`views/job_card.rs`) when a write fails in part;
+  the track list is replaced rather than hidden, and the
   editor is mounted outside the page's `match` so that what was typed survives a change of the
   library. After a write the album can change id (a new title or album artist makes it another
   album to the library): once the catalog has changed the editor leaves for the album with the
   typed title and artist, or for Artists, and after eight seconds it closes anyway.
 - **The bulk fix** writes only what the page listed. A confident match that would change
   something is sent with a summary (tags it adds, tags it replaces) and a version of the tags
-  and changes; `POST /api/tidy/apply-confident` takes those albums and versions and refuses the
-  whole request when one no longer matches.
+  and changes; `POST /api/tidy/apply-confident` takes those albums and versions, writes the
+  ones that still match and leaves out the others, each named in the end report ("its tags or
+  its match changed since the list was shown, so it was left alone").
 - **The page** keeps albums (certain ones apart from the rest), artist spellings and file names
   on separate tabs, in the compact table (`.ctbl`; `.ctbl.cols` lines the rows up in columns from
   700 px). An album row unfolds into its sources (one radio each) and, for the chosen one,
@@ -759,38 +762,70 @@ One change runs at a time (`tidy/work.rs`), in batches (10 albums of tag fixes, 
 files of renames). It is refused when the music root cannot be written ("read-only on this
 server"), which leaves every preview working.
 
-- **The job** answers the request at once and runs on the server. `GET /api/tidy/work` carries
-  its state (phase, counts, current album, then the summary and up to 500 failures), which the
-  page polls while it runs; the state is in memory. `POST /api/tidy/stop` halts a rename or an
-  undo (a rename between albums, an undo between batches). A rename logs its start, its end and
-  up to 20 failures in the Activity log; a tag write logs how many files it wrote.
+- **The job** answers the request at once and runs on the server; every blocking file call
+  runs off the async runtime, so the server keeps answering. Its state (`jobs::Job`, a watch
+  channel of `tidy::WorkStatus`: phase, counts, current album, then the summary and up to 500
+  failures) is pushed to every client as `ServerMsg::Job { of: JobOf::Tidy, status }`, after
+  `Welcome` and on every change (at most every 250 ms, the last state always), so a page
+  opened or reloaded in the middle of a job shows it
+  at once; no page polls. `views/job_card.rs` draws it for any `JobOf`: progress and current
+  file, **Stop**, then the summary, the failures and **Retry failed (N)** when
+  `WorkStatus::retry` is above zero. `GET /api/tidy/work` carries the same status with the
+  Changes list. `POST /api/tidy/stop` halts any job: a tag
+  write between files, a rename between albums, an undo between batches. A rename logs its
+  start, its end and up to 20 failures in the Activity log; a tag write logs how many files it
+  wrote.
+- **A tag job goes on past a file that fails.** It ends "N of M files fixed, K failed" (and
+  ", stopped before the other X" after Stop), the failures grouped by reason. The files worth
+  another try (read-only file or folder, no room, changed meanwhile, an I/O error, and those a
+  Stop left) are kept with their changes in `<state>/tidy-retry.json`; `WorkStatus::retry`
+  counts them and `POST /api/tidy/retry` writes them again as a new job. A file whose tags
+  cannot be read or rewritten is not offered again. The file also holds what a running job has
+  not reached, so after a restart mid-job the status says how many files may not be done and
+  offers the same retry. The next job replaces the list.
 - **Runs**: the batches of a rename of several albums share a `run` id. Changes shows them as
   one row, and `POST /api/tidy/run/{id}/undo` undoes those still standing, newest first.
 - **Undo log** (`tidy/journal.rs`): `<state>/tidy-journal/<id>.json`, written before the first
   file of a batch is touched, with the old tag values or old paths and MPD's stickers. A batch
   can be undone unless a later one still standing touched the same files. An undo that fails
   partly stays open to be tried again.
-- **Tags** (`tidy/tags.rs`, with `lofty`): the file is edited in memory, written to a hidden
-  copy beside itself (`.tonearm-copy-<pid>-<n>.tmp`), read back from the disk and checked, then
-  renamed over the original, so a failure leaves the original. The check refuses a copy that
-  does not hold the new values, or (MP3) whose sound differs or that lost a tag frame the edit
-  does not name. Before `lofty` reads an MP3, `tidy/id3.rs` mends in memory what it would
-  refuse: UTF-16 text without a byte order mark (the order is judged by where the zero bytes
-  fall; with nothing to judge by, the file is skipped), a comment language that is not three
-  letters (written as `XXX`), and ID3v2 tags stacked one after the other (made one, the first
-  winning where they disagree, as it does for MPD). A long gap between tag and sound is
-  allowed for up to 1 MiB. A file over 256 MiB is skipped, as a write holds it about three
-  times over in memory. The new file has a new inode: the mode and, where the system allows
+- **Tags** (`tidy/tags.rs`, with `lofty`): the file is copied in a stream to a hidden copy
+  beside itself (`.tonearm-copy-<pid>-<n>.tmp`), `lofty` edits the copy in place, the copy is
+  read back from the disk and checked, synced, then renamed over the original and the folder
+  synced, so a failure at any step leaves the original and no copy. One code path serves every
+  type (`Kind`: MP3, FLAC, MP4, Ogg Vorbis, Opus, WAV, AIFF, APE, WavPack) and
+  every tag format (`Format`: ID3v2, Vorbis comments, MP4 atoms, APE). Vorbis comments are
+  edited by their own key names, so a comment `lofty`'s generic tag would convert badly (a
+  bare `RATING`) is written back as it was; the other formats go through the generic tag.
+  An item with an empty value is not counted as lost. The check refuses a copy
+  that does not hold the new values (`NotBack`), that lost any other tag item, picture
+  included (`OthersLost`: the items before must all be among the items after), or whose sound
+  differs (`SoundChanged`): `tidy/sound.rs` compares, per container, the bytes that are not
+  tags (MPEG, APE and WavPack streams without ID3 and APE tags; FLAC blocks other than
+  comments and padding plus the frames; the MP4 `mdat`; the RIFF `data` or AIFF `SSND` chunk;
+  Ogg packets other than the comment header). What `lofty` would drop without a word is
+  refused instead: for a write every type but MP3 is parsed strictly (a comment that is not
+  UTF-8, a field name outside the specification, a damaged atom or chunk make the file
+  `Unreadable`); an MP3 whose frames cannot be walked to the end of the tag, and an MP4 whose
+  list of atoms (walked by `sound::keeps_atoms`, not by `lofty`) is not all there after the
+  write, are `OthersLost`. A read-only file and a symbolic link (`Link`) are refused before
+  anything is copied, and a file whose size, time or inode changed while the copy was made is
+  left alone (`Changed`, which wins over any other failure of that write). A real I/O error
+  while `lofty` saves is passed on as such, so the file is offered for retry. MP3 and FLAC are spliced in 64 KiB pieces and allowed up to 4 GiB; the other
+  types are held once in memory by `lofty` and allowed up to 64 MiB (`TooLarge`). Before
+  `lofty` reads an MP3, `tidy/id3.rs` mends the tag at its head (never the sound) of what it
+  would refuse: UTF-16 text without a byte order mark (the order is judged by where the zero
+  bytes fall; with nothing to judge by, the file is skipped), a comment language that is not
+  three letters (written as `XXX`), and ID3v2 tags stacked one after the other (made one, the
+  first winning where they disagree, as it does for MPD). A long gap between tag and sound is
+  allowed for up to 1 MiB. The new file has a new inode: the mode and, where the system allows
   it, owner and group are copied, but **hard links keep the old content and extended
   attributes and ACLs are lost**. At startup the server deletes the copies an interrupted write
   left; other `.tonearm-*.tmp` files (a case-only rename in progress, or anything from 0.1.9
-  and before) are only reported in the log, as they may hold someone's music. Files a write
-  skips are listed grouped by reason, and the run ends "N of M files written; K skipped".
-  Tags the edit does not name are kept, and
-  ID3v2.3 files stay 2.3. The modification time always moves on by at
-  least a second, or MPD would not read the file again. A write is refused when the album's
-  tags or suggestions changed since they were shown. In ID3v2 the release id is written as its
-  own user text frame, which `lofty` reads but does not write back by itself.
+  and before) are only reported in the log, as they may hold someone's music. Tags the edit
+  does not name are kept, and ID3v2.3 files stay 2.3. The modification time always moves on by
+  at least a second, or MPD would not read the file again. In ID3v2 the release id is written
+  as its own user text frame, which `lofty` reads but does not write back by itself.
 - **Renames** (`tidy/files.rs`): paths must stay inside the music root; nothing is overwritten;
   an album whose target name is taken is left whole. Covers, booklets and scan folders move
   with an album when all the music of their folder goes to one place. Only empty folders are
@@ -1898,7 +1933,7 @@ State directory (`/var/lib/tonearm/`, mode 0700 under systemd):
 | `covers.json`, `cover-suggestions.json`, `cover-search-job.json`, `cover-candidates/`, `cover-backups/` | Cover marks, suggestions waiting for review, the running bulk search, their pictures, replaced covers. |
 | `lidarr-requests.json` | Followed requests. |
 | `musicbrainz-cache.json`, `musicbrainz-related.json`, `listenbrainz-similar.json`, `lidarr-covers/` | Rebuildable caches of Requests and Discover. |
-| `tidy-journal/`, `tidy-lookups.json` | Tags & names: the undo log and cached lookups. |
+| `tidy-journal/`, `tidy-lookups.json`, `tidy-retry.json` | Tags & names: the undo log, cached lookups, and the tag changes a job has not written (unreached or failed). |
 | `duplicates.json`, `duplicates-audio.json` | Duplicates: flagged and set-aside copies, groups that are not duplicates; the rebuildable audio keys. |
 | `automations.json` | Devices, rules, last runs. |
 | `ratings.json`, `trash.json` | [Ratings](#ratings) (back this up: it cannot be rebuilt) and what is in the [trash](#trash). |

@@ -449,14 +449,21 @@ Fix the tags first, then rename: files with missing tags are not renamed.
 - **Changes** lists what was done, each with **Undo**. A rename of several albums is one line
   that undoes all of it; unfold it to undo one group of albums.
 
-A change runs on the server, so you can leave the page or close the app. A bar above the tabs
-shows how far it is, the album it is on and how many files were moved, skipped and failed.
-**Stop** finishes the current album and halts; what is done stays in **Changes**.
-At the end it says what happened and lists each problem with its reason (a name already taken,
-no permission). After a tag write that left files alone it says how many were written and how
-many skipped, with one line for each reason naming the first files. A skipped file is exactly as
-before. A written file is a new file on the disk: hard links to the old one keep the old tags. Nothing is ever overwritten. Renames are also written in
-**Settings > Activity log**.
+A change runs on the server, so you can leave the page or close the app; when you come back
+the bar above the tabs is there again. It shows how far the change is, the album it is on and
+how many files were moved, skipped and failed. **Stop** finishes the current file (a rename:
+the current album) and halts; what is done stays in **Changes**.
+
+A change does not stop at the first problem. At the end it says what happened, for tags
+"12 of 14 files fixed, 2 failed", and lists each problem with its reason (the file is
+read-only, it changed while it was being fixed, a name already taken) naming the first files.
+**Retry failed** tries again the files that can succeed once you have dealt with the reason,
+and the ones a Stop or a restart of the server left. An album whose tags changed since the list
+was shown is left alone and named. A file that failed is exactly as before: each file is
+rewritten as a copy, the copy is read back and compared (the new values, every other tag, the
+cover, the sound), and only then takes the place of the original. A written file is a new file
+on the disk: hard links to the old one keep the old tags. Nothing is ever overwritten. Renames
+are also written in **Settings > Activity log**.
 
 With Lidarr set up, while it would name new downloads differently the File names tab says so
 at the top, with **Show differences** and **Apply to Lidarr**; renaming waits until they match,
