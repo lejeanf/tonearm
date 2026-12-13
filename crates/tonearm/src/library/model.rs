@@ -16,6 +16,11 @@ pub const FORMAT: u32 = 5;
 /// Top-level folders of the music folder that start with this are Tonearm's own and are not
 /// part of the library.
 pub const OWN_PREFIX: &str = ".tonearm-";
+
+pub fn is_own(rel: &str) -> bool {
+    let top = rel.split('/').next().unwrap_or(rel);
+    top.starts_with(OWN_PREFIX) || top == crate::trash::TRASH_DIR
+}
 /// The album artist of a compilation without an `AlbumArtist` tag.
 pub const VARIOUS: &str = "Various Artists";
 pub const UNKNOWN_ARTIST: &str = "Unknown artist";
@@ -259,7 +264,7 @@ impl Index {
         let mut groups: Vec<Vec<DbSong>> = Vec::new();
         let mut by_key: HashMap<String, usize> = HashMap::new();
         for s in songs {
-            if s.uri.contains("://") || s.uri.starts_with(OWN_PREFIX) {
+            if s.uri.contains("://") || is_own(&s.uri) {
                 continue;
             }
             let dir = song_dir(&s.uri);
@@ -711,10 +716,34 @@ fn file_stem(uri: &str) -> &str {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn own_folders_share_the_prefix_the_index_skips() {
-        for dir in [crate::duplicates::ASIDE_DIR, crate::trash::TRASH_DIR] {
-            assert!(dir.starts_with(OWN_PREFIX), "{dir}");
+    fn no_scan_lists_what_is_in_one_of_the_apps_own_folders() {
+        for dir in [
+            crate::duplicates::ASIDE_DIR,
+            crate::trash::TRASH_DIR,
+            crate::trash::OLD_DIR,
+        ] {
+            assert!(
+                is_own(dir) && is_own(&format!("{dir}/1/A/01.flac")),
+                "{dir}"
+            );
         }
+        for mine in [
+            "_Tonearm_Trash 2/a.flac",
+            "A/_Tonearm_Trash/a.flac",
+            "Tonearm/a.flac",
+        ] {
+            assert!(!is_own(mine), "{mine}");
+        }
+        let songs = vec![
+            song("_Tonearm_Trash/1/A/B/01.flac", "A", "B", 1),
+            song(".tonearm-trash/1/A/B/01.flac", "A", "B", 1),
+            song("A/B/01.flac", "A", "B", 1),
+        ];
+        let index = Index::build(songs, 0, 0);
+        assert_eq!(
+            index.albums.iter().map(|a| a.tracks.len()).sum::<usize>(),
+            1
+        );
     }
 
     use super::*;
