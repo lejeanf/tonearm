@@ -3,8 +3,10 @@ use std::time::Duration;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::Value;
-use tonearm_proto::tidy::{BatchInfo, Work, WorkStatus, grouped};
+use tonearm_proto::JobOf;
+use tonearm_proto::tidy::{BatchInfo, Blocked, Work, WorkStatus, grouped};
 
+use super::job_card::JobCard;
 use super::tidy_albums::{Albums, Artists};
 use super::tidy_names::Names;
 use crate::http;
@@ -26,20 +28,18 @@ pub(super) struct Ask {
 pub(super) struct Writes {
     pub work: RwSignal<Option<Work>>,
     pub ask: RwSignal<Option<Ask>>,
-    /// Bumped to read the work state again.
+    pub status: Memo<WorkStatus>,
+    pub asked: RwSignal<bool>,
     pub poll: RwSignal<u32>,
-    /// Bumped when the library changed: the lists are read again.
     pub rev: RwSignal<u32>,
-    /// An album to show on the Albums tab.
     pub fix: RwSignal<Option<String>>,
-    /// An album to show on the File names tab.
     pub names: RwSignal<Option<String>>,
 }
 
 impl Writes {
     pub fn open(self) -> bool {
-        self.work
-            .with(|w| w.as_ref().is_some_and(|w| w.writable && !w.status.running))
+        self.work.with(|w| w.as_ref().is_some_and(|w| w.writable))
+            && !self.status.with(|s| s.running)
     }
 
     pub fn button(self, class: &'static str, text: String, ask: Ask) -> impl IntoView {
@@ -68,8 +68,23 @@ pub fn Tidy(at: Route) -> impl IntoView {
         _ => (0, None, None),
     };
     let tab = RwSignal::new(start);
+    let conn = expect_context::<Conn>();
+    let asked = RwSignal::new(false);
+    let status = Memo::new(move |_| {
+        let pushed = conn.job(JobOf::Tidy).get();
+        if asked.get() && !pushed.running {
+            WorkStatus {
+                running: true,
+                ..Default::default()
+            }
+        } else {
+            pushed
+        }
+    });
     let w = Writes {
         work: RwSignal::new(None),
+        status,
+        asked,
         ask: RwSignal::new(None),
         poll: RwSignal::new(0),
         rev: RwSignal::new(0),
@@ -81,23 +96,27 @@ pub fn Tidy(at: Route) -> impl IntoView {
             tab.set(0);
         }
     });
-    expect_context::<Conn>().on_fixes_changed(move || bump(w.rev));
+    conn.on_fixes_changed(move || bump(w.rev));
+    Effect::new(move |seen: Option<()>| {
+        let running = conn.job(JobOf::Tidy).with(|s| s.running);
+        if seen.is_some() {
+            w.asked.set(false);
+            if !running {
+                bump(w.poll);
+                bump(w.rev);
+            }
+        }
+    });
     Effect::new(move |_| {
         w.poll.get();
         spawn_local(async move {
             let Ok(new) = http::get::<Work>("/api/tidy/work").await else {
                 return;
             };
-            let was = w
-                .work
-                .try_with_untracked(|o| o.as_ref().is_some_and(|o| o.status.running));
-            let running = new.status.running;
-            w.work.try_set(Some(new));
-            if running {
-                set_timeout(move || bump(w.poll), POLL);
-            } else if was == Some(true) {
-                bump(w.rev);
+            if !new.status.running {
+                w.asked.try_set(false);
             }
+            w.work.try_set(Some(new));
         });
     });
     let seg = move |i: usize, text: &'static str| {
@@ -119,12 +138,18 @@ pub fn Tidy(at: Route) -> impl IntoView {
                 .with(|o| o.as_ref().filter(|o| !o.writable).map(|o| o.why.clone()))
                 .map(|why| view! { <p class="muted">{why}</p> })
         }}
-        <Job w=w/>
+        <JobCard
+            status=w.status
+            stop="/api/tidy/stop"
+            retry="/api/tidy/retry"
+            line=running_line
+            stopping=stopping_words
+            held=Callback::new(move |b| held_line(w, b))
+        />
         {move || match tab.get() {
             0 => view! { <Albums w=w tab=tab/> }.into_any(),
             1 => view! { <Artists w=w/> }.into_any(),
             2 => {
-                // The dry run is worked out afresh after a write; the tables update in place.
                 w.rev.get();
                 view! { <Names w=w/> }.into_any()
             }
@@ -134,131 +159,44 @@ pub fn Tidy(at: Route) -> impl IntoView {
     }
 }
 
-fn set_status(w: Writes, status: WorkStatus) {
-    w.work.try_update(|o| {
-        if let Some(o) = o {
-            o.status = status;
-        }
+fn running_line(s: &WorkStatus) -> String {
+    let counts = (s.moved + s.skipped + s.errors > 0 || s.what == "Renaming").then(|| {
+        format!(
+            "{} moved \u{b7} {} skipped \u{b7} {} failed",
+            grouped(s.moved),
+            grouped(s.skipped),
+            grouped(s.errors),
+        )
     });
+    [Some(s.current.clone()).filter(|c| !c.is_empty()), counts]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" \u{b7} ")
 }
 
-/// The running job and its Stop button, then what it came to and what it could not do.
-#[component]
-fn Job(w: Writes) -> impl IntoView {
-    let st = store();
-    let s = Memo::new(move |_| {
-        w.work
-            .with(|o| o.as_ref().map(|o| o.status.clone()).unwrap_or_default())
-    });
-    let running = Memo::new(move |_| s.with(|s| s.running));
-    let stoppable = Memo::new(move |_| s.with(|s| s.stoppable));
-    let failed = Memo::new(move |_| s.with(|s| s.failed.clone()));
-    let held = Memo::new(move |_| s.with(|s| s.held.clone()));
-    let stop = move |_| {
-        w.work.try_update(|o| {
-            if let Some(o) = o {
-                o.status.stopping = true;
-            }
-        });
-        spawn_local(async move {
-            if let Err(e) = http::post_empty("/api/tidy/stop").await {
-                st.flash(&e.text);
-            }
-        });
-    };
-    view! {
-        <Show
-            when=move || running.get()
-            fallback=move || {
-                let summary = s.with(|s| s.summary.clone());
-                (!summary.is_empty()).then(|| view! { <p class="job-end" role="status">{summary}</p> })
-            }
-        >
-            <section class="run-card" aria-label="Progress">
-                <p class="job-head">
-                    {move || {
-                        s.with(|s| match (s.what.as_str(), s.total) {
-                            ("", _) => "Starting\u{2026}".to_owned(),
-                            (what, 0) => format!("{what}\u{2026}"),
-                            (what, total) => {
-                                format!("{what} {} of {}\u{2026}", grouped(s.done), grouped(total))
-                            }
-                        })
-                    }}
-                </p>
-                <Show when=move || stoppable.get()>
-                    <button
-                        class="btn ghost"
-                        type="button"
-                        disabled=move || s.with(|s| s.stopping)
-                        on:click=stop
-                    >
-                        "Stop"
-                    </button>
-                </Show>
-                <progress
-                    aria-label="Progress"
-                    max=move || s.with(|s| s.total.max(1).to_string())
-                    value=move || s.with(|s| (s.total > 0).then(|| s.done.to_string()))
-                ></progress>
-                <p class="job-sub">
-                    {move || {
-                        s.with(|s| {
-                            if s.stopping {
-                                return "Stopping after this album\u{2026}".to_owned();
-                            }
-                            let counts = (s.moved + s.skipped + s.errors > 0 || s.what == "Renaming")
-                                .then(|| {
-                                    format!(
-                                        "{} moved \u{b7} {} skipped \u{b7} {} failed",
-                                        grouped(s.moved),
-                                        grouped(s.skipped),
-                                        grouped(s.errors),
-                                    )
-                                });
-                            [Some(s.current.clone()).filter(|c| !c.is_empty()), counts]
-                                .into_iter()
-                                .flatten()
-                                .collect::<Vec<_>>()
-                                .join(" \u{b7} ")
-                        })
-                    }}
-                </p>
-            </section>
-        </Show>
-        <Show when=move || !running.get() && (failed.with(|f| !f.is_empty()) || held.with(|h| !h.is_empty()))>
-            <ul class="job-errs" aria-label="Problems" tabindex="0">
-                {move || {
-                    held.get()
-                        .into_iter()
-                        .map(|b| {
-                            let folder = b.folder.clone();
-                            view! {
-                                <li class="held">
-                                    <span>{format!("{}: {}, so its artist folder was left alone", b.folder, b.reason)}</span>
-                                    <button
-                                        class="link"
-                                        type="button"
-                                        aria-label=format!("Fix tags: {folder}")
-                                        on:click=move |_| w.fix.set(Some(b.id.clone()))
-                                    >
-                                        "Fix tags"
-                                    </button>
-                                </li>
-                            }
-                        })
-                        .collect_view()
-                }}
-                {move || {
-                    failed
-                        .get()
-                        .into_iter()
-                        .map(|f| view! { <li class="err-msg path">{f}</li> })
-                        .collect_view()
-                }}
-            </ul>
-        </Show>
+fn stopping_words(s: &WorkStatus) -> &'static str {
+    match s.what.as_str() {
+        "Preparing" | "Renaming" | "Undoing" => "Stopping after this album\u{2026}",
+        _ => "Stopping after this file\u{2026}",
     }
+}
+
+fn held_line(w: Writes, b: Blocked) -> AnyView {
+    let label = format!("Fix tags: {}", b.folder);
+    let text = format!(
+        "{}: {}, so its artist folder was left alone",
+        b.folder, b.reason
+    );
+    view! {
+        <li class="held">
+            <span>{text}</span>
+            <button class="link" type="button" aria-label=label on:click=move |_| w.fix.set(Some(b.id.clone()))>
+                "Fix tags"
+            </button>
+        </li>
+    }
+    .into_any()
 }
 
 #[component]
@@ -276,19 +214,9 @@ fn Confirm(w: Writes) -> impl IntoView {
             return;
         };
         w.ask.set(None);
-        // The progress panel is up before the server answers.
         let job = a.url != "/api/tidy/lidarr/apply";
-        let before = w
-            .work
-            .with_untracked(|o| o.as_ref().map(|o| o.status.clone()));
         if job {
-            set_status(
-                w,
-                WorkStatus {
-                    running: true,
-                    ..Default::default()
-                },
-            );
+            w.asked.set(true);
         }
         spawn_local(async move {
             let r = match &a.body {
@@ -298,9 +226,7 @@ fn Confirm(w: Writes) -> impl IntoView {
             match r {
                 Ok(_) => bump(w.poll),
                 Err(e) => {
-                    if let Some(before) = before.filter(|_| job) {
-                        set_status(w, before);
-                    }
+                    w.asked.try_set(false);
                     st.flash(&e.text);
                 }
             }
@@ -331,7 +257,6 @@ fn Confirm(w: Writes) -> impl IntoView {
 
 #[component]
 fn Changes(w: Writes) -> impl IntoView {
-    // The runs that are unfolded: the list is drawn again whenever a job ends.
     let open = RwSignal::new(Vec::<u64>::new());
     view! {
         {move || {
@@ -343,7 +268,6 @@ fn Changes(w: Writes) -> impl IntoView {
                 .chunk_by(|a, b| a.run != 0 && a.run == b.run)
                 .map(<[BatchInfo]>::to_vec)
                 .collect();
-            // Rows without a chevron keep its place, so every Undo lines up.
             let spacer = runs.iter().any(|r| r.len() > 1);
             view! {
                 <ul class="ctbl hist" aria-label="Changes">
@@ -370,7 +294,6 @@ fn state(batches: &[BatchInfo]) -> &'static str {
 
 pub(super) use tonearm_proto::tidy::plural;
 
-/// One row of Changes: a change, or all the batches of one rename of several albums.
 fn change(
     w: Writes,
     open: RwSignal<Vec<u64>>,

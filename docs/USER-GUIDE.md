@@ -136,7 +136,8 @@ cover (always shown on a phone, on hover with a mouse) opens the cover finder fo
 The pencil button, **Edit tags**, turns the track list into editable rows: number, title and
 artist per track, with the album, album artist, year and genre above (a field marked *differs*
 is left alone unless you type in it). **Save** lists what will change before **Write tags**
-writes it into the files. The change is listed in **Tags & names > Changes** with **Undo**, and
+writes it into the files. A file that left the library or whose tags changed since you opened
+the editor is left alone and named; the others are written. The change is listed in **Tags & names > Changes** with **Undo**, and
 in the Activity log. A read-only library cannot be edited.
 
 With Lidarr set up (see **Requests** below), an album with gaps in its track numbers (only 3
@@ -449,14 +450,22 @@ Fix the tags first, then rename: files with missing tags are not renamed.
 - **Changes** lists what was done, each with **Undo**. A rename of several albums is one line
   that undoes all of it; unfold it to undo one group of albums.
 
-A change runs on the server, so you can leave the page or close the app. A bar above the tabs
-shows how far it is, the album it is on and how many files were moved, skipped and failed.
-**Stop** finishes the current album and halts; what is done stays in **Changes**.
-At the end it says what happened and lists each problem with its reason (a name already taken,
-no permission). After a tag write that left files alone it says how many were written and how
-many skipped, with one line for each reason naming the first files. A skipped file is exactly as
-before. A written file is a new file on the disk: hard links to the old one keep the old tags. Nothing is ever overwritten. Renames are also written in
-**Settings > Activity log**.
+A change runs on the server, so you can leave the page or close the app; when you come back
+the bar above the tabs is there again. It shows how far the change is, the album it is on and
+how many files were moved, skipped and failed. **Stop** finishes the current file (a rename:
+the current album) and halts; what is done stays in **Changes**.
+
+A change does not stop at the first problem. At the end it says what happened, for tags
+"12 of 14 files fixed, 2 failed", and lists each problem with its reason (the file is
+read-only, it changed while it was being fixed, a name already taken) naming the first files.
+**Retry failed** tries again the files that can succeed once you have dealt with the reason,
+and the ones a Stop or a restart of the server left. A file that was changed in the meantime,
+by you or another program, is left alone and named instead of being written over. An album
+whose tags changed since the list was shown is left alone and named. A file that failed is exactly as before: each file is
+rewritten as a copy, the copy is read back and compared (the new values, every other tag, the
+cover, the sound), and only then takes the place of the original. A written file is a new file
+on the disk: hard links to the old one keep the old tags. Nothing is ever overwritten. Renames
+are also written in **Settings > Activity log**.
 
 With Lidarr set up, while it would name new downloads differently the File names tab says so
 at the top, with **Show differences** and **Apply to Lidarr**; renaming waits until they match,
@@ -502,9 +511,12 @@ whose music is read-only the page says so and only previews.
   [trash](#the-trash); they leave the library. The copy that is kept is never moved. It runs on
   the server, so you can leave the page: a card shows how far it is ("Setting aside 412 of
   1,200…"), the file it is on and **Stop**, which halts after that file; what is already moved
-  stays in the trash. At the end the page says what happened ("Set aside 1,198 files, 2
-  failed"), with **Open the trash**, and lists each file that could not be moved with the
-  reason, until the next run. The other buttons wait while it runs.
+  stays in the trash. A file that cannot be moved does not stop the others. At the end the
+  page says what happened ("1,198 of 1,200 set aside, 2 failed"), with **Open the trash**,
+  and lists each file that could not be moved with the reason, until the next run. **Retry
+  failed** tries those again once you have dealt with the cause. The card is also there when
+  you come back to the page, or open the Trash page, while it runs. **Fix N** works the same
+  way, as one run. The other buttons wait while it runs.
 - **Flagged** lists the copies you flagged, with their file, size and the day they were
   flagged. They are hidden from the library but stay on disk; **Unflag** brings one back. Tick
   copies (or the box at the top for all of them) and a bar offers **Unflag N** for the
@@ -558,8 +570,9 @@ trash](#the-trash), puts it all back.
 
 ### The trash
 
-Removed albums and the copies Duplicates sets aside share one trash: a hidden
-`.tonearm-trash` folder of your music folder, listed under **Music > Trash**. Open it from
+Removed albums and the copies Duplicates sets aside share one trash: the folder
+`_Tonearm_Trash` at the top of your music folder, which you can open from any computer that
+sees the share. The page says where it is. It is listed under **Music > Trash**. Open it from
 **Liked & disliked**, from the message at the end of a set-aside in Duplicates, or from
 **Settings > Library** (under Advanced settings). It lists each album and song, newest first,
 with where it goes back, its size and when it was trashed.
@@ -571,8 +584,15 @@ with where it goes back, its size and when it was trashed.
 - **Empty trash** deletes everything in it after a confirmation that says how many albums,
   songs and unlisted folders, and their size. Only then is the space freed, and it cannot be
   undone.
-- **Not in the list** shows folders the trash holds but does not list: left by a removal that
-  was cut short, or put there by hand. A numbered one can be restored; any can be deleted.
+- **Not in the list** shows what the trash folder holds but does not list: put there by
+  hand, or left by an older version. Each can be deleted; to get one back, move it out of
+  the folder yourself.
+- Inside the folder each album or song has a numbered folder with its files at the paths they
+  had. Tonearm reads the folder at each start, so what is in it is what the page lists, also
+  after a power cut. MPD and Jellyfin skip the folder; in Lidarr it can show under unmapped
+  files.
+- After updating from 0.1.10 or earlier, the hidden `.tonearm-trash` folder is renamed to
+  `_Tonearm_Trash` at the first start, with everything in it.
 - After updating from 0.1.8 or earlier, the copies set aside before move from the old
   `.tonearm-removed` folder into the trash at the first start, with their titles and dates. A
   file that cannot move stays there, is tried again at each start, and the page says how many

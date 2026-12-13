@@ -21,7 +21,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, bail};
 use tonearm::mpd::fake::{
     FakeMpd, contact_library, demo_library, duplicate_library, garbled_library, generated_library,
-    managed_library, titles_library, untagged_library,
+    managed_library, numbered_titles_library, titles_library, untagged_library,
 };
 
 #[tokio::main]
@@ -63,6 +63,10 @@ async fn main() -> Result<()> {
         "contact" => contact_library(),
         "scale" => generated_library(3000, 40_000),
         size => {
+            let (titles, size) = match size.strip_prefix("titles:") {
+                Some(rest) => (true, rest),
+                None => (false, size),
+            };
             let (a, t) = size
                 .split_once('x')
                 .context("--library: demo, scale or ALBUMSxTRACKS")?;
@@ -70,7 +74,11 @@ async fn main() -> Result<()> {
             if a == 0 || t < a {
                 bail!("--library: at least one album and one track per album");
             }
-            generated_library(a, t)
+            if titles {
+                numbered_titles_library(a, t)
+            } else {
+                generated_library(a, t)
+            }
         }
     };
     let mut mpd = FakeMpd::new(songs);

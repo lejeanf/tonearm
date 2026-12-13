@@ -1,28 +1,14 @@
-/**
- * Editing an album's tags from its page, on a real server: the titles that repeat the track
- * number and artist are offered as a certain fix, and what is typed is written after a look
- * at the changes, listed in Changes with Undo and logged. The fake MPD does not read the files
- * again, so the page's own lists stay as they were.
- *
- * Needs TONEARM_BIN and TONEARM_FAKE_MPD.
- */
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import { startServer } from "./start-server.mjs";
+import { doneOf, flac, titlesAudio, trackFile } from "./tag-jobs.mjs";
 
-/** The smallest FLAC file that can be tagged: a stream header and one frame. */
-const flac = Buffer.concat([
-  Buffer.from("fLaC"),
-  Buffer.from([0x80, 0, 0, 34, 0x10, 0, 0x10, 0, 0, 0, 0, 0, 0, 0, 0x01, 0xf4, 0x00, 0xf0, 0, 0, 0, 0]),
-  Buffer.alloc(16),
-  Buffer.from([0xff, 0xf8, 0xc4, 0x08]),
-  Buffer.alloc(64),
-]);
+const small = flac();
 
 let target: Awaited<ReturnType<typeof startServer>>;
 test.beforeAll(async () => {
   target = await startServer({
-    audio: { "Adem/Unknown Album/01.flac": flac, "Adem/Unknown Album/02.flac": flac },
+    audio: { "Adem/Unknown Album/01.flac": small, "Adem/Unknown Album/02.flac": small },
     env: { TONEARM_COVER_SOURCES: "false" },
     library: "titles",
   });
@@ -76,4 +62,75 @@ test("titles are offered as a fix, and an album page edits its tags", async ({ p
 
   await page.goto(`${target.url}/#/settings/activity`);
   await expect(page.getByRole("list", { name: "Today" })).toContainText("Wrote tags in 2 files: Edit: Adem · Unknown Album");
+});
+
+async function openEditor(page: Page, url: string, album: RegExp) {
+  await page.goto(`${url}/#/music/artists`);
+  await page.getByRole("link", { name: /Adem/ }).first().click();
+  await page.getByRole("link", { name: album }).first().click();
+  await page.getByRole("button", { name: "Edit tags" }).click();
+  return page.getByRole("region", { name: "Edit tags" });
+}
+
+async function writeGenre(page: Page, editor: ReturnType<Page["getByRole"]>) {
+  await editor.getByLabel("Genre").fill("Folk");
+  await editor.getByRole("button", { name: "Save" }).click();
+  await page.getByRole("dialog", { name: "Save these changes?" }).getByRole("button", { name: "Write tags" }).click();
+}
+
+test.describe("a tag write that takes a while or partly fails", () => {
+  let server: Awaited<ReturnType<typeof startServer>> | undefined;
+  test.afterEach(async () => {
+    await server?.stop();
+    server = undefined;
+  });
+
+  async function start(tracks: number, size: number) {
+    server = await startServer({
+      audio: titlesAudio(1, tracks, size),
+      env: { TONEARM_COVER_SOURCES: "false" },
+      library: `titles:1x${tracks}`,
+    });
+    return server;
+  }
+
+  test("the editor shows what failed and writes it again", async ({ page }) => {
+    const t = await start(3, 64);
+    t.setMode(trackFile(1, 2), 0o444);
+    const editor = await openEditor(page, t.url, /Set 01/);
+    await writeGenre(page, editor);
+    await expect(editor.getByRole("status").filter({ hasText: "2 of 3 files fixed, 1 failed" })).toBeVisible();
+    await expect(editor.getByRole("list", { name: "Problems" })).toContainText(`The file is read-only: ${trackFile(1, 2)}`);
+    await axe(page);
+    t.setMode(trackFile(1, 2), 0o644);
+    await editor.getByRole("button", { name: "Retry failed (1)" }).click();
+    await expect(page.getByText("Tags saved.")).toBeVisible();
+    await expect(editor).toHaveCount(0, { timeout: 15_000 });
+    await page.goto(`${t.url}/#/music/tags`);
+    await expect(page.getByRole("status").filter({ hasText: "Wrote tags in 1 file" })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Retry failed/ })).toHaveCount(0);
+  });
+
+  test("the editor's write shows its progress, also on another page and after a reload", async ({ page }) => {
+    const t = await start(1500, 64);
+    const editor = await openEditor(page, t.url, /Set 01/);
+    await writeGenre(page, editor);
+    const card = page.getByRole("region", { name: "Progress" });
+    await expect(card).toContainText(/Writing tags [\d,]+ of 1,500/);
+    await expect(card.getByRole("button", { name: "Stop" })).toBeVisible();
+    await page.route("**/api/tidy/work", (route) => route.abort());
+    const cut = await doneOf(card);
+    await expect.poll(() => doneOf(card)).toBeGreaterThan(cut + 20);
+    await page.unroute("**/api/tidy/work");
+    await page.goto(`${t.url}/#/music/tags`);
+    await expect(card).toContainText(/of 1,500/);
+    const before = await doneOf(card);
+    await expect.poll(() => doneOf(card)).toBeGreaterThan(before);
+    await page.reload();
+    await expect(card).toContainText(/of 1,500/);
+    const reloaded = await doneOf(card);
+    await expect.poll(() => doneOf(card)).toBeGreaterThan(reloaded);
+    await expect(page.getByRole("status").filter({ hasText: "Wrote tags in 1500 files" })).toBeVisible({ timeout: 90_000 });
+    await expect(card).toHaveCount(0);
+  });
 });

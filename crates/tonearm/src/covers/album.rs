@@ -323,7 +323,10 @@ fn scan(root: &Path) -> HashMap<String, AlbumInfo> {
             let Ok(ft) = entry.file_type() else { continue };
             let path = entry.path();
             if ft.is_dir() {
-                let hidden = entry.file_name().to_string_lossy().starts_with('.');
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                let hidden =
+                    name.starts_with('.') || (depth == 0 && crate::library::model::is_own(&name));
                 if depth < MAX_DEPTH && !hidden {
                     stack.push((path, depth + 1));
                 }

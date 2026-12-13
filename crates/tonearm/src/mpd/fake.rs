@@ -272,6 +272,22 @@ pub fn titles_library() -> Vec<FakeSong> {
         .collect()
 }
 
+pub fn numbered_titles_library(albums: usize, tracks: usize) -> Vec<FakeSong> {
+    (1..=albums)
+        .flat_map(|a| {
+            (1..=tracks / albums).map(move |n| {
+                FakeSong::new(
+                    &format!("Adem/Set {a:02}/{n:02}.flac"),
+                    &format!("{n:02} - ADEM - Song {n}"),
+                    "Adem",
+                    &format!("Set {a:02}"),
+                    200,
+                )
+            })
+        })
+        .collect()
+}
+
 /// `s` as a tagger shows it when UTF-16 text is read in the wrong byte order; a swap that is not
 /// a character becomes U+FFFD.
 pub fn wrong_byte_order(s: &str) -> String {

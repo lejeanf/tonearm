@@ -99,7 +99,7 @@ signed releases.
 | --- | --- | --- |
 | Binary | signed releases, through the updater | any branch, PR or commit, through `scripts/beta-deploy.sh` (updater off) |
 | Sound | the sound card | MPD streams MP3 320k over HTTP: `http://<beta>:8000/` (a browser, a phone, VLC). MPD opens the port on the first play after it starts, then keeps it open |
-| Music share | read-write | **read-only** (`ro=1`): covers and downloads cannot be written |
+| Music share | read-write | **read-only** (`ro=1`): covers and downloads cannot be written; file operations are tried on the [test library](#test-library) |
 | State | its own | its own; optionally copied once from production (never `secrets.json`) |
 | SSH | none needed | root, **one key only**, no password |
 
@@ -193,6 +193,55 @@ Settings go in `~/.config/tonearm-beta.env`: `BETA_SSH` (default `tonearm-beta`,
 entry above), `BETA_URL` (the address printed at the end), `BETA_REPO` (default
 `lejeanf/tonearm`).
 
+### Test library
+
+The real share is read-only on the beta, so moving to the trash, restoring, emptying it and
+writing tags are tried on a generated library on the container's own disk:
+
+```sh
+scripts/beta-library.sh test     # switch to the test library (generated the first time)
+scripts/beta-library.sh real     # back to the real share
+scripts/beta-library.sh reset    # delete the test library and its state, generate both again
+scripts/beta-library.sh status   # which library is in use, file and trash counts
+scripts/beta-library.sh tree     # every file, the trash included, with owner and permissions
+```
+
+It runs in Linux (WSL) over the deploy key, refuses a machine without `/etc/tonearm/beta`, and
+is safe to repeat. Reload open pages after a switch. `beta-deploy.sh` works in either mode.
+
+While the test library is in use, both services have systemd drop-ins (`zz-testlib.conf`) that
+point them at copies of their configs and hide `/mnt/music`:
+
+| | Real | Test |
+| --- | --- | --- |
+| Music | `/mnt/music` | `/srv/tonearm-testlib/music` |
+| Tonearm state | `/var/lib/tonearm` | `/var/lib/tonearm-test` |
+| MPD database, playlists, stickers | `/var/lib/mpd` | `/var/lib/mpd/testlib` |
+
+Nothing that depends on paths (trash list, duplicate flags, ratings, caches, queue) crosses
+over. The test state starts empty, so it holds no API keys, Lidarr, room or radio settings.
+`/var/lib/tonearm` is not writable to the server meanwhile.
+
+Host settings (the audio output, for example) and updates only work on the real share: the
+root helpers that carry them out keep reading the real config and `/var/lib/tonearm`, so a
+request made on the test library silently does nothing.
+
+`scripts/beta-library-gen.py` writes about 500 short generated tones with invented names
+(`--plan` lists them without writing). It installs nothing on the build machine; the switch
+installs `ffmpeg` on the beta when it is missing.
+
+| Folder | What it tries |
+| --- | --- |
+| `Library/` | 21 albums of 10 FLAC tracks, names with accents (one decomposed) and characters Windows refuses, covers on some |
+| `Unsorted/` | an exact copy of every one of them under other tags; three files are read-only and owned by root |
+| `Downloads/` | more exact copies, MP3 versions of 15 songs, and a folder Tonearm cannot write (its files cannot move) |
+| `Messy/` | missing, garbled, mixed and promotional tags for Tags & names |
+| `Tag write failures/` | MP3s with UTF-16 without a byte order mark, junk before the audio, two years in the date, two ID3v2 tags in a row, a comment whose language is blank or zero, and a read-only file |
+| `Formats/` | four tracks each in FLAC, MP3, M4A, Ogg Vorbis and Opus |
+| `Broken/` | an empty, a truncated and a random file |
+
+There is no file share: look at the disk with `tree`. After changing the generator, `reset`.
+
 ## Interface chunks
 
 `trunk build` cuts the interface into a first module and chunks
@@ -217,9 +266,49 @@ cd e2e && TONEARM_BIN=../target/release/tonearm \
 
 ## Tests
 
+`scripts/test-beta-library.sh` checks what the beta's test library holds, and switching and
+reset against a temporary root; it needs no beta and no `ffmpeg`.
+
 `scripts/test-dev-instance.sh [BINARY]` checks port derivation, argument handling and the sample
 generator. When MPD and a release binary are available it also runs a full cycle: `up
 --no-build`, health, a library search, `down`. CI runs the part that needs no MPD.
+
+### Guards
+
+`crates/tonearm/tests/guards/` holds tests that fail when any part of the app repeats a class of
+bug, a new feature included. They run with `cargo test`, on Linux only, and two of them need
+`strace`.
+
+| Guard | Fails when | A new feature has to |
+|---|---|---|
+| `routes::every_changing_route_says_whether_it_takes_a_list` | a `POST` route of `src/web` is not declared | declare in `routes.rs` whether the page sends it a list, and how long one can be |
+| `routes::as_many_as_the_page_can_tick_are_taken_like_one` | a list route answers a full list differently from one item (a body limit or an item cap) | give the route a large enough limit (`Gate::json_up_to`) |
+| `batch::one_bad_item_does_not_stop_the_others` | one unusable item stops the rest, a failure carries system wording (`os error`), or music lands somewhere hidden | add its route and a bad item to the test |
+| `off_thread::no_request_does_file_work_on_the_thread_that_answers_it` | a request, or the job it starts, touches the music folder on an async thread | add a step to the scenario, or the route to `NOT_RUN` |
+| `crash::a_kill_at_any_step_loses_nothing_and_leaves_nothing_unlisted` | after a kill before any rename, link, removal, new folder or write, a file is lost, doubled, hidden, unlisted or cannot be restored | add the operation to the scenario |
+
+The off-thread guard runs the server on one known thread under `strace` and reads which thread
+made each file call. The crash guard runs the same operations again and again, each time killing
+the process at the next change of the file system.
+
+Known violations are lists in the tests (`TOO_SMALL_TODAY`, `REFUSED_WHOLE_TODAY`,
+`ON_THE_REQUEST_THREAD_TODAY`, `NOT_RUN`). The first three must match exactly: a new violation
+fails, and so does a fixed one that is still listed. `NOT_RUN` is what the off-thread guard does
+not look at.
+
+`scripts/check-tests-run.sh` fails when a browser spec, a `scripts/test-*.sh` or a crate with
+tests is run by no job of `ci.yml`; `--prove` shows that it fails on each.
+
+### Proving a guard
+
+```sh
+python3 scripts/prove-guards.py            # every mutation, on a clean tree
+python3 scripts/prove-guards.py hidden     # those whose description contains "hidden"
+```
+
+Each mutation puts one bug of a class back into the server, runs its guard, requires the
+failure it names and restores the file. A mutation whose anchor is gone is a failure, not a
+pass. Add one for every new guard.
 
 ## Continuous integration
 

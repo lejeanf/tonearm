@@ -1,13 +1,13 @@
-//! The duplicate finder; see docs/ARCHITECTURE.md, "Duplicates".
-
 pub mod audio;
 pub mod detect;
 pub mod norm;
 pub mod rank;
 pub mod store;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -23,36 +23,23 @@ use self::detect::RawGroup;
 use self::store::{Entry, List, Store};
 use crate::engine::activity::NewEntry;
 use crate::library::{self, model::Index};
-use crate::tidy::files;
-use crate::trash::{Bin, Saved, Song};
+use crate::trash::mover::must_be_off;
+use crate::trash::{Bin, Refused, Song, off};
 
-const SETTING_ASIDE: &str = "Setting aside";
-const PUTTING_BACK: &str = "Putting back";
-
-/// The folder copies were set aside in before they went to the trash (docs/ARCHITECTURE.md,
-/// "Trash").
 pub const ASIDE_DIR: &str = ".tonearm-removed";
-/// How the trash knows the songs this page sent.
 const FROM: &str = "duplicates";
-/// The songs "Find the rest of an album" sent.
 const FROM_REQUESTS: &str = "requests";
-/// What Duplicates lists as set aside, puts back and empties.
-const MINE: [&str; 2] = [FROM, FROM_REQUESTS];
-pub const MAX_PER_REQUEST: usize = 200;
+pub const MAX_PER_REQUEST: usize = store::MAX_ENTRIES;
 
 pub struct Config {
-    /// `None`: nothing to look through.
     pub library: Option<library::Handle>,
     pub music_root: PathBuf,
     pub state_dir: Option<PathBuf>,
-    /// Asked to rescan after files moved; `None` in tests without MPD.
     pub mpd: Option<crate::mpd::Client>,
-    /// Where copies go, and the one job that moves them.
     pub trash: Arc<Bin>,
     pub activity: Option<crate::engine::Handle>,
 }
 
-/// A refusal, in words, for the HTTP layer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DupError(pub String);
 
@@ -91,10 +78,8 @@ pub struct Duplicates {
     audio: Mutex<audio::Cache>,
     check: Mutex<Check>,
     hidden: Mutex<Option<Arc<HashSet<String>>>>,
-    /// One write at a time. Taken before `trash.writing`, never after it.
     writing: tokio::sync::Mutex<()>,
     trash: Arc<Bin>,
-    /// Rung when the songs to review may have changed.
     bell: crate::fixes::Bell,
     activity: Option<crate::engine::Handle>,
 }
@@ -129,18 +114,15 @@ fn copies(n: usize) -> &'static str {
     if n == 1 { "copy" } else { "copies" }
 }
 
-/// A path as MPD knows it: relative, without `..` or empty parts.
 fn plain(path: &str) -> bool {
     !path.is_empty()
         && !path.starts_with('/')
-        && !path.contains('\\')
         && path
             .split('/')
             .all(|p| !p.is_empty() && p != "." && p != "..")
 }
 
 impl Duplicates {
-    /// Builds the finder and starts following the library.
     pub fn start(cfg: Config) -> Arc<Self> {
         let me = Self::new(cfg);
         let weak = Arc::downgrade(&me);
@@ -163,7 +145,6 @@ impl Duplicates {
         me
     }
 
-    /// Builds the finder without background work (tests call [`Self::refresh`]).
     pub fn new(cfg: Config) -> Arc<Self> {
         let me = Arc::new(Self {
             store: Store::open(cfg.state_dir.as_deref()),
@@ -184,8 +165,6 @@ impl Duplicates {
         me
     }
 
-    /// Looks through the library again when it changed, then compares the audio of the
-    /// copies not compared yet.
     pub async fn refresh(self: &Arc<Self>) {
         let Some(lib) = &self.library else { return };
         let raw = lib.raw_index();
@@ -219,17 +198,14 @@ impl Duplicates {
         self.bell.subscribe()
     }
 
-    /// How many songs [`Self::groups`] lists, without reading a file.
     pub fn to_review(&self) -> u32 {
         self.to_review_where(|_| true)
     }
 
-    /// [`Self::to_review`] for the groups that hold one of `paths`.
     pub fn to_review_among(&self, paths: &HashSet<String>) -> u32 {
         self.to_review_where(|g| g.paths.iter().any(|p| paths.contains(p)))
     }
 
-    /// Groups with at least two copies that are not flagged, not dismissed: To review.
     fn to_review_where(&self, also: impl Fn(&RawGroup) -> bool) -> u32 {
         let Some(det) = lock(&self.detected).clone() else {
             return 0;
@@ -246,7 +222,6 @@ impl Duplicates {
         count(n)
     }
 
-    /// Whether the copies were looked for since the start.
     pub fn looked(&self) -> bool {
         lock(&self.detected).is_some()
     }
@@ -262,7 +237,6 @@ impl Duplicates {
         }
     }
 
-    /// Reads, one file at a time, the copies whose audio key is not known yet.
     async fn compare_audio(self: &Arc<Self>) {
         let Some(det) = lock(&self.detected).clone() else {
             return;
@@ -313,10 +287,6 @@ impl Duplicates {
             }
         })
         .await;
-    }
-
-    fn writable(&self) -> Result<(), String> {
-        files::writable(&self.root)
     }
 
     fn view(
@@ -380,7 +350,6 @@ impl Duplicates {
             (among[best], why)
         };
         let (keep, keep_why) = pick(&open);
-        // Open copies by audio key; a key two or more share is a set of exact copies.
         let mut sets: Vec<(String, Vec<usize>)> = Vec::new();
         for &i in &open {
             let Some(k) = &keys[i] else { continue };
@@ -421,8 +390,8 @@ impl Duplicates {
         })
     }
 
-    /// The groups to review, best first (reads the size of every member).
     pub fn groups(&self) -> Vec<DupGroup> {
+        must_be_off();
         let Some(det) = lock(&self.detected).clone() else {
             return Vec::new();
         };
@@ -441,15 +410,15 @@ impl Duplicates {
 
     pub async fn overview(self: &Arc<Self>) -> DupOverview {
         let me = self.clone();
-        let groups = tokio::task::spawn_blocking(move || me.groups())
+        let (groups, why) = off(move || Ok((me.groups(), me.trash.writable().err())))
             .await
-            .unwrap_or_default();
+            .unwrap_or_else(|e| (Vec::new(), Some(e.to_string())));
+        let why = why.unwrap_or_default();
         let spare: Vec<&DupCopy> = groups
             .iter()
             .flat_map(|g| g.copies.iter())
             .filter(|c| c.spare)
             .collect();
-        let why = self.writable().err().unwrap_or_default();
         let c = lock(&self.check);
         DupOverview {
             ready: lock(&self.detected).is_some(),
@@ -460,7 +429,8 @@ impl Duplicates {
             why,
             spares: count(spare.len()),
             spare_bytes: spare.iter().map(|c| c.bytes).sum(),
-            job: self.job(),
+            job: self.trash.job(),
+            retry: self.trash.can_retry(),
             groups,
         }
     }
@@ -477,7 +447,14 @@ impl Duplicates {
         })
     }
 
-    fn check_request(&self, paths: &[String]) -> Result<(), DupError> {
+    async fn writable(&self) -> Result<(), DupError> {
+        let trash = self.trash.clone();
+        off(move || trash.writable().map_err(Refused::Other))
+            .await
+            .map_err(|e| refuse(e.to_string()))
+    }
+
+    async fn check_request(&self, paths: &[String]) -> Result<(), DupError> {
         if paths.is_empty() || paths.len() > MAX_PER_REQUEST {
             return Err(refuse(format!(
                 "send between 1 and {MAX_PER_REQUEST} paths at a time"
@@ -486,49 +463,43 @@ impl Duplicates {
         if let Some(bad) = paths.iter().find(|p| !plain(p)) {
             return Err(refuse(format!("{bad:?} is not a path in the music folder")));
         }
-        self.writable().map_err(refuse)
+        self.writable().await
     }
 
-    /// Flags copies: the library hides them. Each group keeps at least one copy.
+    fn flag_entries(&self, paths: &[String]) -> Vec<(String, Entry)> {
+        paths
+            .iter()
+            .filter_map(|p| {
+                let bytes = audio::stamp(&self.root.join(p)).map_or(0, |s| s.1);
+                Some((p.clone(), self.entry(p, bytes)?))
+            })
+            .collect()
+    }
+
     pub async fn flag(self: &Arc<Self>, paths: Vec<String>) -> Result<DupDone, DupError> {
-        self.check_request(&paths)?;
+        self.check_request(&paths).await?;
         let _w = self.writing.lock().await;
         let me = self.clone();
-        let done = tokio::task::spawn_blocking(move || {
-            let wanted: HashSet<&str> = paths.iter().map(String::as_str).collect();
-            let groups = me.groups();
-            let mut known = HashSet::new();
-            for g in &groups {
-                let open: Vec<&DupCopy> = g.copies.iter().filter(|c| !c.flagged).collect();
-                known.extend(open.iter().map(|c| c.path.as_str()));
-                if open.iter().all(|c| wanted.contains(c.path.as_str())) {
-                    return Err(refuse(
-                        "keep at least one copy of each song: choose the one to keep",
-                    ));
+        let flagged = off(move || {
+            let verdicts = flag_verdicts(&me.groups(), &paths, &[]);
+            let (mut wanted, mut failed) = (Vec::new(), Vec::new());
+            for (path, verdict) in paths.into_iter().zip(verdicts) {
+                match verdict {
+                    Ok(()) => wanted.push(path),
+                    Err(why) => failed.push(format!("{path}: {why}")),
                 }
             }
-            if let Some(bad) = paths.iter().find(|p| !known.contains(p.as_str())) {
-                return Err(refuse(format!("{bad:?} is not a copy to review")));
-            }
-            let entries: Vec<(String, Entry)> = paths
-                .iter()
-                .filter_map(|p| {
-                    let bytes = audio::stamp(&me.root.join(p)).map_or(0, |s| s.1);
-                    Some((p.clone(), me.entry(p, bytes)?))
-                })
-                .collect();
-            let flagged = entries
-                .iter()
-                .map(|e: &(String, Entry)| e.0.clone())
-                .collect();
-            me.store
+            let entries = me.flag_entries(&wanted);
+            let flagged: Vec<String> = entries.iter().map(|e| e.0.clone()).collect();
+            let n = me
+                .store
                 .add(List::Flagged, entries)
-                .map(|n| (n, flagged))
-                .map_err(refuse)
+                .map_err(Refused::Other)?;
+            Ok((n, flagged, failed))
         })
         .await
-        .map_err(|_| refuse("the request was interrupted"))??;
-        let (n, flagged): (usize, Vec<String>) = done;
+        .map_err(|e| refuse(e.to_string()))?;
+        let (n, flagged, failed): (usize, Vec<String>, Vec<String>) = flagged;
         self.apply_hidden();
         self.bell.ring();
         if n > 0 {
@@ -537,15 +508,19 @@ impl Duplicates {
         }
         Ok(DupDone {
             done: count(n),
-            failed: Vec::new(),
+            failed,
         })
     }
 
     pub async fn unflag(self: &Arc<Self>, paths: Vec<String>) -> Result<DupDone, DupError> {
-        self.check_request(&paths)?;
+        self.check_request(&paths).await?;
         let _w = self.writing.lock().await;
         let listed = self.store.all(List::Flagged);
-        let n = self.store.remove(List::Flagged, &paths);
+        let me = self.clone();
+        let wanted = paths.clone();
+        let n = off(move || Ok(me.store.remove(List::Flagged, &wanted)))
+            .await
+            .map_err(|e| refuse(e.to_string()))?;
         self.apply_hidden();
         self.bell.ring();
         if n > 0 {
@@ -562,19 +537,21 @@ impl Duplicates {
         })
     }
 
-    /// "Not duplicates": the group is no longer listed (until its copies change).
-    pub async fn dismiss(&self, id: &str) -> Result<(), DupError> {
+    pub async fn dismiss(self: &Arc<Self>, id: &str) -> Result<(), DupError> {
         if id.len() != 16 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(refuse("not a group"));
         }
-        self.writable().map_err(refuse)?;
+        self.writable().await?;
         let _w = self.writing.lock().await;
-        self.store.dismiss(id).map_err(refuse)?;
+        let (me, id) = (self.clone(), id.to_owned());
+        off(move || me.store.dismiss(&id).map_err(Refused::Other))
+            .await
+            .map_err(|e| refuse(e.to_string()))?;
         self.bell.ring();
         Ok(())
     }
 
-    async fn rescan(&self) -> Option<String> {
+    pub(crate) async fn rescan(&self) -> Option<String> {
         let client = self.mpd.as_ref()?;
         crate::tidy::sync::rescan(client)
             .await
@@ -582,8 +559,6 @@ impl Duplicates {
             .map(|e| format!("MPD did not rescan: {e}"))
     }
 
-    /// One entry in the Activity log, with the files it is about: `items` may be the first of
-    /// `total`.
     async fn log(
         &self,
         code: &'static str,
@@ -606,9 +581,22 @@ impl Duplicates {
         activity.log(entry).await;
     }
 
-    /// The end of a job: the library follows, the status says what happened, and the
-    /// Activity log has it before the job stops running.
-    async fn finish(&self, code: &'static str, did: &str) {
+    async fn save_lists_off(self: &Arc<Self>) {
+        let me = self.clone();
+        let saved = off(move || {
+            me.store.flush();
+            me.trash.flush();
+            Ok(())
+        })
+        .await;
+        if let Err(why) = saved {
+            self.trash
+                .failed(format!("the lists were not saved: {why}"));
+        }
+    }
+
+    async fn finish(self: &Arc<Self>, code: &'static str, did: &str) {
+        self.save_lists_off().await;
         self.apply_hidden();
         self.bell.ring();
         let rescan = if self.trash.wind_down() > 0 {
@@ -616,111 +604,153 @@ impl Duplicates {
         } else {
             None
         };
-        let end = self.trash.ending(did, ("file", "files"), rescan);
+        let end = self.trash.ending(did, rescan);
         if end.total > 0 {
-            self.log(code, &end.summary, end.items, end.moved, &end.failed)
+            let message = format!("Duplicates: {}", end.summary);
+            self.log(code, &message, end.items, end.moved, &end.failed)
                 .await;
         }
         self.trash.end();
         self.bell.ring();
     }
 
-    /// The job that runs, or what the last set-aside or put-back came to.
     pub fn job(&self) -> WorkStatus {
-        self.trash.job_of(&[SETTING_ASIDE, PUTTING_BACK])
+        self.trash.job()
     }
 
-    /// Asks the running job to stop after the file it is on.
-    pub fn stop(&self) {
-        self.trash.stop();
-    }
-
-    /// The exact copies that can be set aside now.
-    fn spare(&self) -> HashSet<String> {
-        self.groups()
-            .into_iter()
-            .flat_map(|g| g.copies.into_iter())
-            .filter(|c| c.spare)
-            .map(|c| c.path)
-            .collect()
-    }
-
-    /// Starts moving exact copies to the trash; every path must be a spare copy now. No
-    /// path: every spare copy. Answers with the job as started; [`Self::overview`] follows it.
     pub async fn set_aside(self: &Arc<Self>, paths: Vec<String>) -> Result<WorkStatus, DupError> {
-        if paths.is_empty() {
-            self.writable().map_err(refuse)?;
+        let aside = if paths.is_empty() {
+            self.writable().await?;
+            let me = self.clone();
+            let mut all: Vec<String> = off(move || Ok(spares(&me.groups()).into_keys().collect()))
+                .await
+                .map_err(|e| refuse(e.to_string()))?;
+            if all.is_empty() {
+                return Err(refuse("no exact copy to set aside"));
+            }
+            all.sort();
+            all
         } else {
-            self.check_request(&paths)?;
+            paths
+        };
+        self.launch(Work::SET_ASIDE, Vec::new(), aside).await
+    }
+
+    pub async fn fix(
+        self: &Arc<Self>,
+        flag: Vec<String>,
+        aside: Vec<String>,
+    ) -> Result<WorkStatus, DupError> {
+        self.launch(Work::FIX, flag, aside).await
+    }
+
+    fn again(
+        self: Arc<Self>,
+        work: Work,
+        flag: Vec<String>,
+        aside: Vec<String>,
+    ) -> Pin<Box<dyn Future<Output = Result<WorkStatus, String>> + Send>> {
+        Box::pin(async move { self.launch(work, flag, aside).await.map_err(|e| e.0) })
+    }
+
+    async fn launch(
+        self: &Arc<Self>,
+        work: Work,
+        flag: Vec<String>,
+        aside: Vec<String>,
+    ) -> Result<WorkStatus, DupError> {
+        let total = flag.len() + aside.len();
+        if total == 0 || total > MAX_PER_REQUEST {
+            return Err(refuse(format!(
+                "send between 1 and {MAX_PER_REQUEST} paths at a time"
+            )));
         }
-        let me = self.clone();
-        let paths = tokio::task::spawn_blocking(move || {
-            let spare = me.spare();
-            let paths: Vec<String> = if paths.is_empty() {
-                let mut all: Vec<String> = spare.into_iter().collect();
-                all.sort();
-                all
-            } else if let Some(bad) = paths.iter().find(|p| !spare.contains(*p)) {
-                return Err(refuse(format!(
-                    "{bad:?} is not an exact copy of one that is kept"
-                )));
-            } else {
-                paths
-            };
-            Ok(paths)
-        })
-        .await
-        .map_err(|_| refuse("the request was interrupted"))??;
-        self.trash.room_for(paths.len()).map_err(refuse)?;
-        let running = self
-            .trash
-            .begin(SETTING_ASIDE, paths.len())
-            .map_err(refuse)?;
+        self.writable().await?;
+        self.trash.room_for(aside.len()).map_err(refuse)?;
+        let running = self.trash.begin(work.what, total).map_err(refuse)?;
+        let (again, flagging) = (self.clone(), flag.iter().cloned().collect::<HashSet<_>>());
+        self.trash.retry_with(Arc::new(move |keys| {
+            let me = again.clone();
+            let (flag, aside) = keys.into_iter().partition(|k| flagging.contains(k));
+            me.again(work, flag, aside)
+        }));
         let started = self.trash.job();
         let me = self.clone();
         tokio::spawn(async move {
             let _running = running;
             let _w = me.writing.lock().await;
             let _t = me.trash.writing.lock().await;
-            let it = me.clone();
-            let moves = tokio::task::spawn_blocking(move || {
-                if let Err(full) = it.trash.room_for(paths.len()) {
-                    it.trash.failed(full);
-                    return;
-                }
-                let spare = it.spare();
-                let flush = || it.store.flush();
-                let mut saved = Saved::new(&it.trash, Some(&flush));
-                for p in &paths {
-                    if it.trash.stop_asked(p) {
-                        break;
-                    }
-                    let r = if spare.contains(p) {
-                        let bytes = audio::stamp(&it.root.join(p)).map_or(0, |s| s.1);
-                        it.move_one(p, it.entry(p, bytes), FROM, &mut saved)
-                    } else {
-                        Err("no longer an exact copy of one that is kept".to_owned())
-                    };
-                    it.trash.stepped(p, r);
-                }
-            });
-            if moves.await.is_err() {
-                me.trash.failed("the move was interrupted".to_owned());
+            if let Err(why) = me.run(&flag, &aside).await {
+                me.trash.failed(why.to_string());
             }
-            me.finish("duplicates.set_aside", "Set aside").await;
+            me.finish(work.code, work.did).await;
         });
         Ok(started)
     }
 
-    /// Sets aside the earlier copies of tracks that a requested album has now brought in
-    /// complete (Requests, "Find the rest of an album"). Unlike [`Self::set_aside`] the copies
-    /// need not hold the same audio: the caller has matched them to the new album's tracks.
-    /// Each path must be a track of the library. Waits behind a running job.
+    async fn run(self: &Arc<Self>, flag: &[String], aside: &[String]) -> Result<(), Refused> {
+        let it = self.clone();
+        let (wanted, going) = (flag.to_vec(), aside.to_vec());
+        let (groups, verdicts, entries) = off(move || {
+            let groups = it.groups();
+            let verdicts = flag_verdicts(&groups, &wanted, &going);
+            let accepted: Vec<String> = wanted
+                .iter()
+                .zip(&verdicts)
+                .filter(|(_, v)| v.is_ok())
+                .map(|(p, _)| p.clone())
+                .collect();
+            Ok((groups, verdicts, it.flag_entries(&accepted)))
+        })
+        .await?;
+        let room = self.store.add_unsaved(List::Flagged, entries);
+        for (p, verdict) in flag.iter().zip(verdicts) {
+            let r = verdict.and_then(|()| room.clone().map(|_| false));
+            self.trash.stepped(p, p, r);
+        }
+        let keepers = spares(&groups);
+        for p in aside {
+            if self.trash.stop_asked(p) {
+                break;
+            }
+            let r = match keepers.get(p) {
+                _ if !plain(p) => Err(Refused::Other("not a path in the music folder".to_owned())),
+                None => Err(Refused::Other(
+                    "not an exact copy of one that is kept".to_owned(),
+                )),
+                Some(keeper) => {
+                    let (it, p, keeper) = (self.clone(), p.clone(), keeper.clone());
+                    self.trash.off(move || it.move_spare(&p, &keeper)).await
+                }
+            };
+            let gave_up = r == Err(Refused::NoAnswer);
+            self.trash
+                .stepped(p, p, r.map(|()| true).map_err(String::from));
+            if gave_up {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn move_spare(&self, path: &str, keeper: &str) -> Result<(), Refused> {
+        if std::fs::symlink_metadata(self.root.join(keeper)).is_err() {
+            return Err(Refused::Other(
+                "the copy to keep is not there any more".to_owned(),
+            ));
+        }
+        let at = audio::stamp(&self.root.join(path)).ok_or(Refused::Missing)?;
+        if lock(&self.audio).get(path, at).is_none() {
+            return Err(Refused::Changed);
+        }
+        self.move_one(path, self.entry(path, at.1), FROM, Some(at))
+    }
+
     pub async fn set_aside_replaced(
         self: &Arc<Self>,
         paths: Vec<String>,
     ) -> Result<DupDone, DupError> {
-        self.check_request(&paths)?;
+        self.check_request(&paths).await?;
         let index = self
             .library
             .as_ref()
@@ -731,34 +761,40 @@ impl Duplicates {
         }
         let _w = self.writing.lock().await;
         let _t = self.trash.writing.lock().await;
-        let me = self.clone();
-        let (mut done, moved) = tokio::task::spawn_blocking(move || {
-            me.trash.room_for(paths.len()).map_err(refuse)?;
-            let mut done = DupDone::default();
-            let mut moved = Vec::new();
-            let flush = || me.store.flush();
-            let mut saved = Saved::new(&me.trash, Some(&flush));
-            for p in &paths {
-                let bytes = audio::stamp(&me.root.join(p)).map_or(0, |s| s.1);
-                let entry = index.track(p).map(|(album, track)| Entry {
-                    since_ms: now_ms(),
-                    title: track.title.clone(),
-                    artist: detect::effective_artist(album, track),
-                    album: album.title.clone(),
-                    bytes,
-                });
-                match me.move_one(p, entry, FROM_REQUESTS, &mut saved) {
-                    Ok(()) => {
-                        done.done += 1;
-                        moved.push(p.clone());
+        self.trash.settled().map_err(refuse)?;
+        self.trash.room_for(paths.len()).map_err(refuse)?;
+        let mut done = DupDone::default();
+        let mut moved = Vec::new();
+        for p in paths {
+            let (me, index, path) = (self.clone(), index.clone(), p.clone());
+            let r = self
+                .trash
+                .off(move || {
+                    let bytes = audio::stamp(&me.root.join(&path)).map_or(0, |s| s.1);
+                    let entry = index.track(&path).map(|(album, track)| Entry {
+                        since_ms: now_ms(),
+                        title: track.title.clone(),
+                        artist: detect::effective_artist(album, track),
+                        album: album.title.clone(),
+                        bytes,
+                    });
+                    me.move_one(&path, entry, FROM_REQUESTS, None)
+                })
+                .await;
+            match r {
+                Ok(()) => {
+                    done.done += 1;
+                    moved.push(p);
+                }
+                Err(why) => {
+                    done.failed.push(format!("{p}: {why}"));
+                    if why == Refused::NoAnswer {
+                        break;
                     }
-                    Err(why) => done.failed.push(format!("{p}: {why}")),
                 }
             }
-            Ok::<_, DupError>((done, moved))
-        })
-        .await
-        .map_err(|_| refuse("the request was interrupted"))??;
+        }
+        self.save_lists_off().await;
         self.apply_hidden();
         self.bell.ring();
         if done.done > 0
@@ -779,17 +815,16 @@ impl Duplicates {
         Ok(done)
     }
 
-    /// Moves one file to the trash, then takes it off Flagged. Every set-aside goes through
-    /// here.
     fn move_one(
         &self,
         path: &str,
         entry: Option<Entry>,
         from: &'static str,
-        saved: &mut Saved<'_>,
-    ) -> Result<(), String> {
+        expect: Option<audio::Stamp>,
+    ) -> Result<(), Refused> {
         let e = entry.unwrap_or_default();
         self.trash.move_song(
+            path,
             path,
             Song {
                 title: e.title,
@@ -803,67 +838,12 @@ impl Duplicates {
                 },
                 from,
             },
-            saved,
+            expect,
         )?;
         self.store.remove_unsaved(List::Flagged, &[path.to_owned()]);
         Ok(())
     }
 
-    /// Starts moving copies set aside from the trash back to where they were. Answers with
-    /// the job as started.
-    pub async fn put_back(self: &Arc<Self>, paths: Vec<String>) -> Result<WorkStatus, DupError> {
-        self.check_request(&paths)?;
-        let running = self
-            .trash
-            .begin(PUTTING_BACK, paths.len())
-            .map_err(refuse)?;
-        let started = self.trash.job();
-        let me = self.clone();
-        tokio::spawn(async move {
-            let _running = running;
-            let _w = me.writing.lock().await;
-            let _t = me.trash.writing.lock().await;
-            let it = me.clone();
-            let moves = tokio::task::spawn_blocking(move || {
-                let mut saved = Saved::new(&it.trash, None);
-                for p in &paths {
-                    if it.trash.stop_asked(p) {
-                        break;
-                    }
-                    let r = match it.trash.song_id(p, &MINE) {
-                        Some(id) => it.trash.restore_song(id, &mut saved),
-                        None => Err("not listed as set aside".to_owned()),
-                    };
-                    it.trash.stepped(p, r);
-                }
-            });
-            if moves.await.is_err() {
-                me.trash.failed("the move was interrupted".to_owned());
-            }
-            me.finish("duplicates.put_back", "Put back").await;
-        });
-        Ok(started)
-    }
-
-    /// Deletes the copies set aside, for good: only what the trash lists as sent from here.
-    pub async fn empty(self: &Arc<Self>) -> Result<DupDone, DupError> {
-        self.writable().map_err(refuse)?;
-        let _w = self.writing.lock().await;
-        let _t = self.trash.writing.lock().await;
-        let (gone, failed) = self.trash.empty_songs(&MINE).await.map_err(refuse)?;
-        let n = gone.len();
-        if n > 0 || !failed.is_empty() {
-            let message = format!("Deleted {n} set-aside {} for good", copies(n));
-            self.log("duplicates.empty", &message, gone, n, &failed)
-                .await;
-        }
-        Ok(DupDone {
-            done: count(n),
-            failed,
-        })
-    }
-
-    /// What was set aside before the shared trash, for its one-time move (trash::migrate).
     pub(crate) fn old_aside(&self) -> std::collections::BTreeMap<String, Entry> {
         self.store.all(List::Aside)
     }
@@ -880,28 +860,24 @@ impl Duplicates {
         &self.root
     }
 
-    /// Taken before the trash's own lock, never after it.
     pub(crate) fn writing(&self) -> &tokio::sync::Mutex<()> {
         &self.writing
     }
 
-    pub fn list(&self, which: List) -> DupList {
-        let mut items: Vec<DupItem> = match which {
-            List::Aside => self.trash.songs(&MINE),
-            List::Flagged => self
-                .store
-                .all(which)
-                .into_iter()
-                .map(|(path, e)| DupItem {
-                    path,
-                    title: e.title,
-                    artist: e.artist,
-                    album: e.album,
-                    bytes: e.bytes,
-                    since_ms: e.since_ms,
-                })
-                .collect(),
-        };
+    pub fn flagged(&self) -> DupList {
+        let mut items: Vec<DupItem> = self
+            .store
+            .all(List::Flagged)
+            .into_iter()
+            .map(|(path, e)| DupItem {
+                path,
+                title: e.title,
+                artist: e.artist,
+                album: e.album,
+                bytes: e.bytes,
+                since_ms: e.since_ms,
+            })
+            .collect();
         items.sort_by(|a, b| {
             let k = |i: &DupItem| (tonearm_proto::library::fold(&i.artist), i.album.clone());
             k(a).cmp(&k(b)).then_with(|| a.path.cmp(&b.path))
@@ -913,175 +889,221 @@ impl Duplicates {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Work {
+    what: &'static str,
+    did: &'static str,
+    code: &'static str,
+}
+
+impl Work {
+    const FIX: Self = Self {
+        what: "Fixing",
+        did: "fixed",
+        code: "duplicates.fix",
+    };
+    const SET_ASIDE: Self = Self {
+        what: "Setting aside",
+        did: "set aside",
+        code: "duplicates.set_aside",
+    };
+}
+
+fn spares(groups: &[DupGroup]) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for g in groups {
+        for c in g.copies.iter().filter(|c| c.spare) {
+            if let Some(keeper) = g
+                .copies
+                .iter()
+                .find(|k| k.same == c.same && !k.spare && !k.flagged)
+            {
+                out.insert(c.path.clone(), keeper.path.clone());
+            }
+        }
+    }
+    out
+}
+
+fn flag_verdicts(
+    groups: &[DupGroup],
+    flag: &[String],
+    aside: &[String],
+) -> Vec<Result<(), String>> {
+    let leaving: HashSet<&str> = flag.iter().chain(aside).map(String::as_str).collect();
+    let mut known = HashSet::new();
+    let mut emptied = HashSet::new();
+    for g in groups {
+        let open: Vec<&str> = g
+            .copies
+            .iter()
+            .filter(|c| !c.flagged)
+            .map(|c| c.path.as_str())
+            .collect();
+        if open.iter().all(|p| leaving.contains(p)) {
+            emptied.extend(open.iter().copied());
+        }
+        known.extend(open);
+    }
+    flag.iter()
+        .map(|p| {
+            if !plain(p) {
+                Err("not a path in the music folder".to_owned())
+            } else if !known.contains(p.as_str()) {
+                Err("not a copy to review".to_owned())
+            } else if emptied.contains(p.as_str()) {
+                Err("keep at least one copy of each song: choose the one to keep".to_owned())
+            } else {
+                Ok(())
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tonearm_proto::duplicates::Confidence;
 
     #[test]
     fn only_plain_relative_paths_are_taken() {
         assert!(plain("A/B/01.flac"));
-        for bad in ["", "/etc/passwd", "A/../B", "./a", "A//B", "A\\B", "A/"] {
+        assert!(plain("A/Back\\Slash/01.flac"), "a backslash is a letter");
+        for bad in [
+            "",
+            "/etc/passwd",
+            "A/../B",
+            "./a",
+            "A//B",
+            "A/",
+            "..",
+            "A/..",
+        ] {
             assert!(!plain(bad), "{bad}");
         }
     }
 
-    fn rig(tag: &str) -> (Arc<Duplicates>, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("tonearm-dupjob-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("state")).expect("a state folder");
-        std::fs::create_dir_all(dir.join("music")).expect("a music folder");
+    fn copy(path: &str, same: u32, spare: bool, flagged: bool) -> DupCopy {
+        DupCopy {
+            path: path.to_owned(),
+            album: String::new(),
+            album_id: 0,
+            format: String::new(),
+            lossless: true,
+            kbps: 0,
+            ms: 0,
+            bytes: 1,
+            flagged,
+            same,
+            spare,
+        }
+    }
+
+    fn group(id: &str, copies: Vec<DupCopy>) -> DupGroup {
+        DupGroup {
+            id: id.to_owned(),
+            artist: String::new(),
+            title: String::new(),
+            confidence: Confidence::High,
+            reasons: Vec::new(),
+            copies,
+            keep: 0,
+            keep_why: String::new(),
+            wasted: 0,
+        }
+    }
+
+    fn paths(p: &[&str]) -> Vec<String> {
+        p.iter().map(|p| (*p).to_owned()).collect()
+    }
+
+    #[test]
+    fn each_copy_to_flag_gets_its_own_verdict_and_a_song_never_loses_every_copy() {
+        let groups = [
+            group(
+                "a",
+                vec![copy("a/1", 0, false, false), copy("a/2", 0, false, false)],
+            ),
+            group(
+                "b",
+                vec![
+                    copy("b/1", 1, false, false),
+                    copy("b/2", 1, true, false),
+                    copy("b/3", 0, false, true),
+                ],
+            ),
+        ];
+        let v = flag_verdicts(&groups, &paths(&["a/2", "nope/1", "../x", "b/3"]), &[]);
+        assert_eq!(v[0], Ok(()));
+        assert!(v[1].as_ref().is_err_and(|e| e.contains("not a copy")));
+        assert!(v[2].as_ref().is_err_and(|e| e.contains("not a path")));
+        assert!(v[3].is_err(), "already flagged: not open");
+        let v = flag_verdicts(&groups, &paths(&["a/1", "a/2"]), &[]);
+        assert!(
+            v.iter()
+                .all(|r| r.as_ref().is_err_and(|e| e.contains("keep at least one")))
+        );
+        let v = flag_verdicts(&groups, &paths(&["b/1", "a/2"]), &paths(&["b/2"]));
+        assert!(
+            v[0].is_err(),
+            "with the spare set aside nothing of b would stay"
+        );
+        assert_eq!(v[1], Ok(()), "another song's refusal does not spread");
+    }
+
+    #[test]
+    fn a_spare_copy_knows_the_copy_that_is_kept() {
+        let groups = [group(
+            "b",
+            vec![
+                copy("b/keep", 1, false, false),
+                copy("b/spare", 1, true, false),
+                copy("b/other", 0, false, false),
+            ],
+        )];
+        let s = spares(&groups);
+        assert_eq!(s.len(), 1);
+        assert_eq!(s["b/spare"], "b/keep");
+        let lonely = [group("c", vec![copy("c/spare", 2, true, false)])];
+        assert!(spares(&lonely).is_empty(), "no kept copy, no spare");
+    }
+
+    #[tokio::test]
+    async fn a_spare_moves_only_while_its_keeper_is_there_and_it_is_the_file_that_was_compared() {
+        let root = std::env::temp_dir().join(format!("tonearm-dup-spare-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::fs::write(root.join("a/spare.flac"), b"audio").unwrap();
         let d = Duplicates::new(Config {
             library: None,
-            music_root: dir.join("music"),
-            state_dir: Some(dir.join("state")),
+            music_root: root.clone(),
+            state_dir: None,
             mpd: None,
-            trash: Bin::open(dir.join("music"), Some(&dir.join("state"))),
+            trash: Bin::open(root.clone(), None),
             activity: None,
         });
-        (d, dir)
-    }
-
-    fn entry(title: &str) -> Entry {
-        Entry {
-            since_ms: 1,
-            title: title.to_owned(),
-            artist: String::new(),
-            album: String::new(),
-            bytes: 5,
-        }
-    }
-
-    /// A copy moved to the trash the way a set-aside does it.
-    fn set_aside_by_hand(d: &Duplicates, path: &str) {
-        let file = d.root.join(path);
-        std::fs::create_dir_all(file.parent().expect("a parent")).expect("a folder");
-        std::fs::write(&file, b"audio").expect("a file");
-        let mut saved = Saved::new(&d.trash, None);
-        d.move_one(path, Some(entry(path)), FROM, &mut saved)
-            .expect("moves");
-    }
-
-    fn aside(d: &Duplicates) -> Vec<String> {
-        d.list(List::Aside)
-            .items
-            .into_iter()
-            .map(|i| i.path)
-            .collect()
-    }
-
-    async fn finished(d: &Duplicates) -> WorkStatus {
-        for _ in 0..500 {
-            let job = d.job();
-            if !job.running {
-                return job;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        panic!("the job never ended: {:?}", d.job());
-    }
-
-    #[tokio::test]
-    async fn one_job_at_a_time_and_a_stop_leaves_every_file_where_the_list_says() {
-        let (d, dir) = rig("stop");
-        set_aside_by_hand(&d, "A/1.flac");
-        set_aside_by_hand(&d, "A/2.flac");
-        let paths = vec!["A/1.flac".to_owned(), "A/2.flac".to_owned()];
-
-        let held = d.writing.lock().await;
-        let started = d.put_back(paths.clone()).await.expect("starts");
-        assert!(started.running && started.stoppable, "{started:?}");
-        assert_eq!((started.total, started.done), (2, 0));
-        assert!(
-            d.put_back(paths.clone()).await.is_err(),
-            "one job at a time"
-        );
-        assert!(d.set_aside(Vec::new()).await.is_err(), "whichever started");
-        d.stop();
-        assert!(d.job().stopping);
-        drop(held);
-
-        let job = finished(&d).await;
-        assert_eq!(job.summary, "Put back 0 files, stopped before the other 2");
-        assert!(!job.stopping && job.failed.is_empty(), "{job:?}");
-        assert_eq!(aside(&d).len(), 2, "still listed");
-        assert!(!d.root.join("A/1.flac").exists());
-
-        d.put_back(paths).await.expect("starts again");
-        let job = finished(&d).await;
-        assert_eq!((job.summary.as_str(), job.moved), ("Put back 2 files", 2));
-        assert!(d.root.join("A/1.flac").exists() && d.root.join("A/2.flac").exists());
-        assert!(aside(&d).is_empty());
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[tokio::test]
-    async fn a_file_that_fails_is_reported_and_the_others_still_move() {
-        let (d, dir) = rig("fail");
-        set_aside_by_hand(&d, "A/taken.flac");
-        set_aside_by_hand(&d, "A/there.flac");
-        std::fs::write(d.root.join("A/taken.flac"), b"a new one").expect("a file");
-        d.put_back(vec![
-            "A/taken.flac".into(),
-            "A/there.flac".into(),
-            "A/never-listed.flac".into(),
-        ])
-        .await
-        .expect("starts");
-        let job = finished(&d).await;
-        assert_eq!(job.summary, "Put back 1 file, 2 failed");
-        assert_eq!((job.done, job.moved, job.errors), (3, 1, 2));
-        assert!(job.failed[0].starts_with("A/taken.flac: "), "{job:?}");
-        assert!(d.root.join("A/there.flac").exists());
+        let it = d.clone();
+        let gone = off(move || it.move_spare("a/spare.flac", "a/keep.flac")).await;
         assert_eq!(
-            std::fs::read(d.root.join("A/taken.flac")).expect("a file"),
-            b"a new one",
-            "never over a file that is there again"
+            gone,
+            Err(Refused::Other(
+                "the copy to keep is not there any more".to_owned()
+            ))
         );
+        std::fs::write(root.join("a/keep.flac"), b"audio").unwrap();
+        let it = d.clone();
+        let unknown = off(move || it.move_spare("a/spare.flac", "a/keep.flac")).await;
         assert_eq!(
-            aside(&d),
-            ["A/taken.flac"],
-            "what did not move stays listed"
+            unknown,
+            Err(Refused::Changed),
+            "never compared as it is now"
         );
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[tokio::test]
-    async fn a_file_is_listed_as_soon_as_it_is_moved_and_saved_once_a_second_at_most() {
-        let (d, dir) = rig("one");
-        std::fs::create_dir_all(d.root.join("A")).expect("a folder");
-        std::fs::write(d.root.join("A/1.flac"), b"audio").expect("a file");
-        d.store
-            .add(List::Flagged, vec![("A/1.flac".into(), entry("One"))])
-            .expect("room");
-        let state = dir.join("state");
-        let reopened = || Bin::open(d.root.clone(), Some(&state)).list().items.len();
-        let flush = || d.store.flush();
-        let mut saved = Saved::new(&d.trash, Some(&flush));
-        d.move_one("A/1.flac", Some(entry("One")), FROM, &mut saved)
-            .expect("moves");
-        assert_eq!(aside(&d), ["A/1.flac"]);
-        assert_eq!(reopened(), 0, "the file is written once a second at most");
-        std::fs::write(d.root.join("A/1.flac"), b"again").expect("a file");
-        d.move_one("A/1.flac", Some(entry("One")), FROM, &mut saved)
-            .expect("a second copy of the same name gets its own place");
-        drop(saved);
-        assert_eq!(reopened(), 2, "and whenever the moving ends");
-        assert!(
-            Store::open(Some(&state)).all(List::Flagged).is_empty(),
-            "taken off Flagged, saved with it"
-        );
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[tokio::test]
-    async fn a_job_that_is_dropped_no_longer_runs() {
-        let (d, _dir) = rig("drop");
-        let running = d.trash.begin("Setting aside", 3).expect("starts");
-        assert!(d.job().running);
-        drop(running);
-        let job = d.job();
-        assert!(!job.running, "{job:?}");
-        assert_eq!(job.summary, "Interrupted");
+        let it = d.clone();
+        let missing = off(move || it.move_spare("a/none.flac", "a/keep.flac")).await;
+        assert_eq!(missing, Err(Refused::Missing));
+        assert_eq!(std::fs::read(root.join("a/spare.flac")).unwrap(), b"audio");
+        assert!(d.trash.list().items.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
