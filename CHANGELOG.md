@@ -45,6 +45,8 @@ means nothing has been released yet.
   not "server unreachable".
 - Flagging several copies at once no longer stops at one that cannot be flagged: the others
   are flagged and the page says which one was not, and why.
+- MPD and Tags & names no longer list what is in the trash: the files that tell MPD to skip
+  the trash folder can be read by MPD, and are repaired at start.
 - A file or folder with a backslash in its name can be set aside, restored and deleted from
   the trash like any other.
 - A move that ran out of time says it may still finish, and nothing else starts in the trash
