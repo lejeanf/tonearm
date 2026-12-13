@@ -8,6 +8,8 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+## [0.1.11] - 2026-12-13
+
 ### Changed
 
 - **The trash is a folder you can see.** It is `_Tonearm_Trash` at the top of the music
