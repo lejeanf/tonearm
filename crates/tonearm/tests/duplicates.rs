@@ -1,13 +1,7 @@
-//! The duplicate finder against the fake MPD and real files in a temporary music folder:
-//! exact copies found by their audio, flagging hides a copy from the library, setting aside
-//! moves a file into the hidden folder and back, emptying deletes only what was set aside,
-//! and a music folder that cannot be written is only previewed.
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tonearm::duplicates::store::List;
 use tonearm::duplicates::{Config, Duplicates};
 use tonearm::library::{self, LibraryConfig};
 use tonearm::mpd::fake::{FakeMpd, FakeSong, Server};
@@ -37,18 +31,23 @@ impl Rig {
     }
 
     fn finder(&self, root: PathBuf) -> Arc<Duplicates> {
-        Duplicates::new(Config {
+        self.finder_and_bin(root).0
+    }
+
+    fn finder_and_bin(&self, root: PathBuf) -> (Arc<Duplicates>, Arc<Bin>) {
+        let bin = Bin::open(root.clone(), Some(&self.dir.join("state")));
+        let d = Duplicates::new(Config {
             library: Some(self.library.clone()),
-            music_root: root.clone(),
+            music_root: root,
             state_dir: Some(self.dir.join("state")),
             mpd: None,
-            trash: Bin::open(root.clone(), Some(&self.dir.join("state"))),
+            trash: bin.clone(),
             activity: None,
-        })
+        });
+        (d, bin)
     }
 }
 
-/// A FLAC whose STREAMINFO carries the audio checksum `sum`, with a comment `tag`.
 fn flac(sum: u8, tag: &str) -> Vec<u8> {
     let mut v = b"fLaC".to_vec();
     v.extend([0x00, 0, 0, 34]);
@@ -114,6 +113,10 @@ async fn start(tag: &str) -> Result<Rig, Box<dyn std::error::Error>> {
     })
 }
 
+fn open_again(rig: &Rig) -> Arc<Bin> {
+    Bin::open(rig.root(), Some(&rig.dir.join("state")))
+}
+
 async fn until(what: &str, ok: impl Fn() -> bool) -> TestResult {
     let started = Instant::now();
     while !ok() {
@@ -141,7 +144,6 @@ fn exists(root: &Path, p: &str) -> bool {
     root.join(p).exists()
 }
 
-/// Whether `p` is in the trash, under whichever entry folder.
 fn in_trash(root: &Path, p: &str) -> bool {
     std::fs::read_dir(root.join(TRASH_DIR))
         .into_iter()
@@ -150,7 +152,6 @@ fn in_trash(root: &Path, p: &str) -> bool {
         .any(|e| e.path().join(p).exists())
 }
 
-/// The entry folders left in the trash.
 fn trash_folders(root: &Path) -> usize {
     std::fs::read_dir(root.join(TRASH_DIR))
         .into_iter()
@@ -161,10 +162,10 @@ fn trash_folders(root: &Path) -> usize {
 }
 
 #[tokio::test]
-async fn exact_copies_are_set_aside_and_put_back_and_other_copies_are_compared() -> TestResult {
+async fn exact_copies_are_set_aside_and_other_copies_are_compared() -> TestResult {
     let rig = start("flow").await?;
     let root = rig.root();
-    let d = rig.finder(root.clone());
+    let (d, bin) = rig.finder_and_bin(root.clone());
     d.refresh().await;
     let o = d.overview().await;
     assert!(o.ready && o.writable && !o.checking, "{o:?}");
@@ -186,7 +187,9 @@ async fn exact_copies_are_set_aside_and_put_back_and_other_copies_are_compared()
     assert!(heroes.copies.iter().all(|c| !c.spare && c.same == 0));
     assert_eq!(heroes.copies[heroes.keep].path, HEROES, "lossless is kept");
 
-    assert!(d.flag(vec![HEROES.into(), REMASTER.into()]).await.is_err());
+    let both = d.flag(vec![HEROES.into(), REMASTER.into()]).await?;
+    assert_eq!((both.done, both.failed.len()), (0, 2), "{both:?}");
+    assert!(both.failed[0].contains("keep at least one copy"));
     assert_eq!(d.flag(vec![REMASTER.into()]).await?.done, 1);
     until("the flagged copy leaves the library", || {
         rig.library.index().track(REMASTER).is_none()
@@ -194,15 +197,13 @@ async fn exact_copies_are_set_aside_and_put_back_and_other_copies_are_compared()
     .await?;
     assert!(rig.library.raw_index().track(REMASTER).is_some());
     assert!(exists(&root, REMASTER), "flagging never touches a file");
-    assert_eq!(d.list(List::Flagged).items.len(), 1);
+    assert_eq!(d.flagged().items.len(), 1);
     assert_eq!(d.unflag(vec![REMASTER.into()]).await?.done, 1);
     until("an unflagged copy comes back", || {
         rig.library.index().track(REMASTER).is_some()
     })
     .await?;
 
-    assert!(d.set_aside(vec![MAIN.into()]).await.is_err());
-    assert!(d.set_aside(vec![REMASTER.into()]).await.is_err());
     let started = d.set_aside(Vec::new()).await?;
     assert!(
         started.running,
@@ -211,7 +212,7 @@ async fn exact_copies_are_set_aside_and_put_back_and_other_copies_are_compared()
     assert_eq!((started.total, started.what.as_str()), (1, "Setting aside"));
     let done = finished(&d).await?;
     assert_eq!((done.moved, done.failed.len()), (1, 0), "{done:?}");
-    assert_eq!(done.summary, "Set aside 1 file");
+    assert_eq!(done.summary, "1 of 1 set aside");
     assert_eq!(
         d.overview().await.job,
         done,
@@ -220,20 +221,8 @@ async fn exact_copies_are_set_aside_and_put_back_and_other_copies_are_compared()
     assert!(!exists(&root, DOWNLOAD));
     assert!(in_trash(&root, DOWNLOAD));
     assert!(exists(&root, MAIN));
-    assert_eq!(d.list(List::Aside).items[0].path, DOWNLOAD);
-
-    d.put_back(vec![DOWNLOAD.into()]).await?;
-    assert_eq!(finished(&d).await?.summary, "Put back 1 file");
-    assert!(exists(&root, DOWNLOAD));
-    assert_eq!(trash_folders(&root), 0, "empty folders go");
-    assert!(d.list(List::Aside).items.is_empty());
-
-    d.set_aside(Vec::new()).await?;
-    finished(&d).await?;
-    let emptied = d.empty().await?;
-    assert_eq!(emptied.done, 1);
-    assert!(!exists(&root, DOWNLOAD) && trash_folders(&root) == 0);
-    assert!(exists(&root, MAIN) && exists(&root, HEROES) && exists(&root, REMASTER));
+    assert_eq!(bin.list().items[0].path, DOWNLOAD);
+    assert!(exists(&root, HEROES) && exists(&root, REMASTER));
 
     d.dismiss(&heroes.id).await?;
     assert!(
@@ -247,10 +236,10 @@ async fn exact_copies_are_set_aside_and_put_back_and_other_copies_are_compared()
 }
 
 #[tokio::test]
-async fn the_earlier_copy_of_a_completed_album_is_set_aside_and_can_be_put_back() -> TestResult {
+async fn the_earlier_copy_of_a_completed_album_is_set_aside() -> TestResult {
     let rig = start("replaced").await?;
     let root = rig.root();
-    let d = rig.finder(root.clone());
+    let (d, bin) = rig.finder_and_bin(root.clone());
     assert!(
         d.set_aside_replaced(vec!["Nowhere/01 Gone.flac".into()])
             .await
@@ -272,13 +261,11 @@ async fn the_earlier_copy_of_a_completed_album_is_set_aside_and_can_be_put_back(
     );
     assert!(!exists(&root, REMASTER));
     assert!(in_trash(&root, REMASTER));
-    let aside = d.list(List::Aside);
-    assert_eq!(aside.items.len(), 1);
-    assert_eq!(aside.items[0].path, REMASTER);
-    assert_eq!(aside.items[0].title, "Heroes (Remastered 2011)");
-    d.put_back(vec![REMASTER.into()]).await?;
-    assert_eq!(finished(&d).await?.moved, 1);
-    assert!(exists(&root, REMASTER));
+    let aside = bin.list().items;
+    assert_eq!(aside.len(), 1);
+    assert_eq!(aside[0].path, REMASTER);
+    assert_eq!(aside[0].title, "Heroes (Remastered 2011)");
+    assert_eq!(open_again(&rig).list().items.len(), 1, "the list is saved");
     Ok(())
 }
 
@@ -291,7 +278,6 @@ async fn a_music_folder_that_cannot_be_written_is_only_previewed() -> TestResult
     assert!(o.ready && !o.writable && !o.why.is_empty(), "{o:?}");
     assert!(d.flag(vec![REMASTER.into()]).await.is_err());
     assert!(d.set_aside(Vec::new()).await.is_err());
-    assert!(d.empty().await.is_err());
     assert!(d.dismiss("0123456789abcdef").await.is_err());
     assert!(exists(&rig.root(), DOWNLOAD));
     Ok(())
@@ -336,5 +322,162 @@ async fn the_count_for_the_music_page_is_the_number_of_songs_listed() -> TestRes
         listed(&d).await,
         "the same before MPD has scanned again"
     );
+    Ok(())
+}
+
+const VISIBLE_TRASH: &str = "_Tonearm_Trash";
+
+fn files_under(dir: &Path, out: &mut Vec<PathBuf>) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            files_under(&e.path(), out);
+        } else {
+            out.push(e.path());
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_set_aside_file_is_on_disk_in_the_visible_trash_folder_with_its_bytes() -> TestResult {
+    let rig = start("on-disk").await?;
+    let root = rig.root();
+    let before = std::fs::read(root.join(DOWNLOAD))?;
+    let d = rig.finder(root.clone());
+    d.refresh().await;
+    d.set_aside(Vec::new()).await?;
+    assert_eq!(finished(&d).await?.moved, 1);
+    assert!(!root.join(DOWNLOAD).exists(), "gone from its place");
+    let mut found = Vec::new();
+    files_under(&root.join(VISIBLE_TRASH), &mut found);
+    let moved: Vec<&PathBuf> = found.iter().filter(|f| f.ends_with(DOWNLOAD)).collect();
+    assert_eq!(moved.len(), 1, "once, under {VISIBLE_TRASH}: {found:?}");
+    assert_eq!(std::fs::read(moved[0])?, before, "the same bytes");
+    assert!(
+        !root.join(".tonearm-trash").exists(),
+        "no hidden trash folder"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_batch_goes_on_past_what_cannot_be_set_aside_and_says_why() -> TestResult {
+    let rig = start("batch").await?;
+    let root = rig.root();
+    let d = rig.finder(root.clone());
+    d.refresh().await;
+    d.set_aside(vec![REMASTER.into(), DOWNLOAD.into(), MAIN.into()])
+        .await?;
+    let job = finished(&d).await?;
+    assert_eq!((job.total, job.moved, job.errors), (3, 1, 2), "{job:?}");
+    assert_eq!(job.summary, "1 of 3 set aside, 2 failed");
+    assert!(!root.join(DOWNLOAD).exists(), "the good one moved");
+    assert!(root.join(REMASTER).exists() && root.join(MAIN).exists());
+    assert!(
+        job.failed.iter().any(|f| f.starts_with(REMASTER)),
+        "{job:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn flagging_goes_on_past_a_file_it_cannot_flag_and_says_why() -> TestResult {
+    let rig = start("flag-some").await?;
+    let d = rig.finder(rig.root());
+    d.refresh().await;
+    let done = d
+        .flag(vec!["Nowhere/1.flac".into(), REMASTER.into()])
+        .await?;
+    assert_eq!(done.done, 1, "{done:?}");
+    assert_eq!(done.failed, ["Nowhere/1.flac: not a copy to review"]);
+    assert!(d.flagged().items.iter().any(|f| f.path == REMASTER));
+    assert!(d.flag(vec!["../out.flac".into()]).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_batch_of_more_than_200_copies_is_taken() -> TestResult {
+    let rig = start("many").await?;
+    let root = rig.root();
+    let d = rig.finder(root.clone());
+    d.refresh().await;
+    let mut paths: Vec<String> = (0..300).map(|i| format!("Gone/{i}.flac")).collect();
+    paths.push(DOWNLOAD.into());
+    d.set_aside(paths).await?;
+    let job = finished(&d).await?;
+    assert_eq!((job.total, job.moved, job.errors), (301, 1, 300), "{job:?}");
+    assert!(!root.join(DOWNLOAD).exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn fix_flags_and_sets_aside_in_one_job_and_what_failed_can_be_tried_again() -> TestResult {
+    let rig = start("fix").await?;
+    let root = rig.root();
+    let (d, bin) = rig.finder_and_bin(root.clone());
+    d.refresh().await;
+    std::fs::rename(root.join(MAIN), root.join("held.flac"))?;
+    let started = d
+        .fix(
+            vec![REMASTER.into(), "Nowhere/1.flac".into()],
+            vec![DOWNLOAD.into()],
+        )
+        .await?;
+    assert_eq!((started.total, started.what.as_str()), (3, "Fixing"));
+    let job = finished(&d).await?;
+    assert_eq!(job.summary, "1 of 3 fixed, 2 failed");
+    assert_eq!(
+        job.failed,
+        [
+            "Nowhere/1.flac: not a copy to review",
+            "Downloads/X/One/01 Song.flac: not an exact copy of one that is kept"
+        ]
+    );
+    assert!(exists(&root, DOWNLOAD), "never the last copy");
+    assert_eq!(d.flagged().items.len(), 1, "the good one was flagged");
+    let o = d.overview().await;
+    assert!(o.retry, "{o:?}");
+
+    std::fs::rename(root.join("held.flac"), root.join(MAIN))?;
+    let again = bin.retry().await?;
+    assert_eq!(again.total, 2, "only what failed");
+    let job = finished(&d).await?;
+    assert_eq!(job.summary, "1 of 2 fixed, 1 failed");
+    assert!(!exists(&root, DOWNLOAD) && in_trash(&root, DOWNLOAD));
+    assert!(exists(&root, MAIN));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_copy_edited_since_it_was_compared_stays_where_it_is() -> TestResult {
+    let rig = start("edited").await?;
+    let root = rig.root();
+    let d = rig.finder(root.clone());
+    d.refresh().await;
+    std::fs::write(root.join(DOWNLOAD), b"not the audio that was compared")?;
+    d.set_aside(vec![DOWNLOAD.into()]).await?;
+    let job = finished(&d).await?;
+    assert_eq!((job.moved, job.errors), (0, 1), "{job:?}");
+    assert_eq!(
+        job.failed,
+        ["Downloads/X/One/01 Song.flac: not an exact copy of one that is kept"]
+    );
+    assert!(exists(&root, DOWNLOAD));
+    assert!(!root.join(VISIBLE_TRASH).exists() || trash_folders(&root) == 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_fix_that_would_leave_a_song_without_a_copy_is_refused_for_that_song_only() -> TestResult
+{
+    let rig = start("keep-one").await?;
+    let root = rig.root();
+    let d = rig.finder(root.clone());
+    d.refresh().await;
+    d.fix(vec![HEROES.into(), REMASTER.into()], vec![DOWNLOAD.into()])
+        .await?;
+    let job = finished(&d).await?;
+    assert_eq!(job.summary, "1 of 3 fixed, 2 failed");
+    assert!(d.flagged().items.is_empty(), "neither copy of Heroes");
+    assert!(in_trash(&root, DOWNLOAD), "the other song was fixed");
     Ok(())
 }

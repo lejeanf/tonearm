@@ -84,7 +84,7 @@ data; `shows_sample` in `crates/tonearm-ui/src/app.rs` is the list. Planned work
 | `tidy/` | [Tags and names](#tags-and-names): `analyze` and `naming` (pure), `suggest`, `tags` and `files` (writing), `sound` (what a tag write must not change), `work` (fixes, renames, undo, retry), `journal`, `sync` (MPD follows renamed files). |
 | `duplicates/` | [Duplicates](#duplicates): `detect` and `norm` (grouping), `audio` (exact copies), `rank` (the copy to keep), `store`, the work (`mod`). |
 | `ratings/` | [Ratings](#ratings): `store` (`ratings.json`), `resolve` (finds rated music after renames), `taste` (the weights, pure), `skip` (random mode). |
-| `trash/` | [Trash](#trash): `bin` (the folder, the list, the mover, the job), `plan` (what an album removal moves), `migrate` (the one-time move of `.tonearm-removed`), album removal and restore (`mod`). |
+| `trash/` | [Trash](#trash): `bin` (the folder, the list, the job), `plan` (what an album removal moves), `mover` (the one way a file moves), `migrate` (the start-up check and the move of `.tonearm-removed`), album removal and restore (`mod`). |
 | `jobs.rs` | The state of one long job (`Job`): a watch channel of `tidy::WorkStatus` with begin, update, stop and end. [Writing](#writing) uses it. |
 | `fixes.rs` | [Fix counts](#fix-counts): what each fixing page has left to do, counted in one place. |
 | `waveform/` | Peak envelopes for the seek bar ([Seek bar and waveform](#seek-bar-and-waveform)). |
@@ -630,18 +630,20 @@ the suggested one. The box at the top of the table ticks `listed`, the songs on 
 one behind **Show more**; a change of order unticks the songs it takes off screen
 (`Picked::only`); `Picked::click` is the Shift range from the last row clicked. The selection
 (count, Fix, Clear) is in the header row `.ctbl-head.pin`, sticky under the top bar, not in a
-`.ctbl-bar` over the rows.The rows are a keyed list (`row_key`: the song's id and what
-its copies are), apart from what stands above them (`Top`), so the overview asked for every
-1.5 s during a job leaves an unfolded row, its waves, the focus and a scrub under way as
+`.ctbl-bar` over the rows. The rows are a keyed list (`row_key`: the song's id and what
+its copies are), apart from what stands above them (`Top`), so an overview read again leaves an unfolded row, its waves, the focus and a scrub under way as
 they are; a row is built again only when its song changed. **Fix
-N** builds two writes (`plan`) from the ticked groups, the copies as the overview gave them: `flag`
-for the open copies that are neither kept nor spare, then `set-aside` for the spare ones (a
-song whose kept copy was changed to a spare one has its other copies flagged and none set
-aside: the kept copy never moves)
-(`Ask::next`: the second is sent only when the first went through; a set-aside that the server
-refuses because the copies changed moves nothing). The page asks for the overview again every
-1.5 s while a job or the first check runs; the server's push alone is not enough, because the
-last one comes before MPD's rescan ends.
+N** is one write (`plan`), built from the ticked groups with the copies as the overview gave
+them: `POST /api/duplicates/fix` with `flag`, the open copies that are neither kept nor spare,
+and `aside`, the spare ones (a song whose kept copy was changed to a spare one has its other
+copies flagged and none set aside: the kept copy never moves). The server runs it as the
+trash's job: each copy succeeds or fails alone, the job goes on past a failure and ends with
+"N of M fixed, K failed" and one reason per failure; **Retry failed**
+(`POST /api/trash/retry`) runs it again on what failed. The job card (`bin_table::Job`)
+follows `GET /api/trash/job` every second while the job runs, also after an answer that
+failed, and the page reads the overview again when the job ends; while the first check runs
+it reads the overview every 1.5 s. The server's push alone is not enough, because the last
+one comes before MPD's rescan ends.
 
 ## Tags and names
 
@@ -905,24 +907,25 @@ and the comparison working.
   same. A group always keeps one copy. **Not duplicates** takes a group off the list until its
   copies change (its id is a hash of their paths).
 - **Set aside** moves spare copies, and only those, to the [trash](#trash), one entry per
-  song, keeping their paths; the trash folder holds a `.mpdignore`, so after one `update` they
-  leave the library. **Put back** moves one home unless a file took its place; **Delete for
-  good** deletes only the songs this page sent. Empty folders left behind are removed.
-- **The job.** `POST /api/duplicates/set-aside` and `/put-back` check the request, start the
-  trash's one job (`trash::Bin`) and answer 202 with its status (`tidy::WorkStatus`); the page
-  follows it in `GET /api/duplicates` (`job`), polled while it runs, and
-  `POST /api/duplicates/stop` ends it after the file it is on. A second start, from here or
-  the Trash page, is refused (409) while one runs. The task holds Duplicates' `writing` lock,
-  then the trash's. Each file is moved, then listed (`move_one`, which every set-aside goes
-  through): in memory at once, so the page and a stop are exact, and in `trash.json` and
-  `duplicates.json` at most once a second or every 500 files, and whenever the moving ends
-  (`trash::Saved`; one write per file is quadratic in the list). A crash while it runs can
-  leave the files of the last second in the trash without the list knowing them: the Trash
-  page lists them as not in the list. A full trash list refuses the job before anything
-  moves. When the files are moved the task asks MPD to rescan and waits for it there, not in
-  a request (requests end after 15 s), then writes the summary and the files that failed,
-  which stay until the next job. The page's card has the markup of Tags & names' card
-  (`views/tidy.rs`, `Job`): keep the two alike.
+  song, keeping their paths; after one `update` they leave the library. A copy moves only
+  while it is still the file whose audio was compared (same size and time, `move_spare`) and
+  the copy that is kept is still there. They are restored and deleted on the Trash page.
+- **Fix** (`POST /api/duplicates/fix`, `{flag, aside}`) decides the ticked songs in one job:
+  the copies to flag, then the exact copies to move. Each copy gets its own verdict
+  (`flag_verdicts`: a song never loses its last copy, and a refusal for one song does not
+  touch another), and the request is as large as the page's selection (8 MiB of JSON, no
+  count limit below the list's own). `POST /api/duplicates/flag` uses the same verdicts
+  without a job: it flags what it can and answers with the others and their reasons
+  (`DupDone.failed`).
+- **The job.** `fix` and `set-aside` check that the folder can be written, start the trash's
+  one job (`trash::Bin`) and answer 202 with its status (`tidy::WorkStatus`); the pages follow
+  it as the [trash](#trash) describes, with its summary ("1,198 of 1,200 fixed, 2 failed"),
+  the failures and **Retry failed**. A second start, from here or the Trash page, is refused
+  (409) while one runs. The task holds Duplicates' `writing` lock, then the trash's. Every
+  set-aside goes through `move_one`. When the moving ends the two lists are saved, the task
+  asks MPD to rescan and waits for it there, not in a request (requests end after 15 s), then
+  writes the summary and the Activity entry. The page's card has the markup of Tags & names'
+  card (`views/tidy.rs`, `Job`): keep the two alike.
 - **Activity.** Each action that changed something writes one entry when it ends.
 - **State:** `<state>/duplicates.json` (flagged and dismissed; private, replaced atomically).
   What was set aside before the shared trash moves into it once (`trash/migrate.rs`).
@@ -968,78 +971,113 @@ rule as `trash.json`, one loader, `secrets::load_json`).
 
 ## Trash
 
-Removed albums and the songs Duplicates sets aside go to one trash: `<music root>/.tonearm-trash/`,
-listed in `<state>/trash.json`. Each entry has its own folder, `<id>/`, holding the files at the
-paths they had, so a move is a rename on the same filesystem. The folder holds a `.mpdignore`
-of `*`. Nothing is deleted until the trash is emptied, and it is never emptied by itself.
-Every top-level folder that starts with `.tonearm-` is left out of the library
-(`library::model::OWN_PREFIX`).
+Removed albums and the songs Duplicates sets aside go to one trash: the visible folder
+`<music root>/_Tonearm_Trash/`. Each entry has its own folder, `<id>/`, holding the files at
+the paths they had, so a move is a rename on the same filesystem, and a file
+`<id>/.tonearm-info.json` that describes the entry. The trash folder holds a `.mpdignore` of
+`*` (MPD) and an empty `.ignore` (Jellyfin). Nothing is deleted until the trash is emptied,
+and it is never emptied by itself. No scan of Tonearm lists what is in it or in a top-level
+folder that starts with `.tonearm-` (`library::model::is_own`: the library index, the cover
+finder's walk, the music-folder probe).
 
-- **One owner** (`trash/bin.rs`, `Bin`): the folder, the list, the mover and the one job. Every
-  move goes through `files::rename`, which checks that the real folders of both paths are
-  inside the music folder (a link that points out is refused), refuses a source that is a link
-  and never overwrites. Album removals and restores (`trash/mod.rs`, `Trash`) and Duplicates
-  both use it.
-- **Two kinds of entry.** An album moves all or nothing: its entry is saved before anything
-  moves, and what moved goes back when a file fails. A song moves alone, one entry per song,
-  with `from` saying which page sent it (`duplicates`, or `requests` for "Find the rest"); it
-  is listed in memory at once and saved at most once a second or every 500 songs (`Saved`).
+- **The disk is the truth.** An entry's description is written into its folder before
+  anything moves, and `<state>/trash.json` is a copy of what the folders say, for a fast
+  start. At each start (`Bin::startup`, run by `trash/migrate.rs` as the trash's job) the list
+  follows the disk: an entry folder that describes itself and holds files is listed, a listed
+  entry whose folder is gone or holds no file is dropped, and a folder that holds only its
+  description (a move cut short before the rename, a restore cut short after it) is removed.
+  Nothing is dropped while the trash folder itself is not there (a share not mounted). The id
+  of an entry is its folder's name, never what the description says, and every path of a
+  description goes through the same checks as any other move.
+- **The folder of an older version**, `.tonearm-trash/`, becomes `_Tonearm_Trash/` at the
+  first start, in one rename. When both exist, each item of the old one moves over and one
+  whose name is taken stays, with a warning in the Activity log. When the rename fails (a
+  read-only share) the old folder stays the trash until a later start (`Bin::dir`).
+- **One mover** (`trash/mover.rs`, `move_path`): every move into and out of the trash. It
+  checks that the real folders of both paths are inside the music folder (a link that points
+  out is refused), refuses a source that is a link, a destination that exists and, when the
+  caller gives the file's size and time, a file that changed since; then renames, and looks
+  at the disk to confirm it. A rename the share reports as failed after doing it counts as
+  done; a stale handle or an interrupted call is tried twice more; across filesystems the
+  file is copied, synced, compared byte by byte and only then removed at the source. It
+  answers with a typed reason (`Refused`), whose text is what the page shows: no system
+  wording.
+- **Off the request threads.** Everything that touches the music folder runs on a blocking
+  thread with a 60 s limit (`mover::off`), so a share that hangs costs one job item, not the
+  server; the job stops at the first item that gets no answer. Work that got no answer may
+  still finish, and its reason says so; until it ends nothing else starts (`Bin::settled`).
+  A folder copied across filesystems that fails halfway is put back whole (`mover::carry`).
+  In debug builds
+  `mover::must_be_off` panics when file work runs on a thread that serves requests, which
+  the tests rely on. Whether the folder can be written is asked of the disk every 10 s at
+  most (`Bin::writable`).
+- **One owner** (`trash/bin.rs`, `Bin`): the folder, the list and the one job. Album removals
+  and restores (`trash/mod.rs`, `Trash`) and Duplicates both use it.
+- **Two kinds of entry.** An album moves all or nothing: what moved goes back when a file
+  fails. A song moves alone, one entry per song, with `from` saying which page sent it
+  (`duplicates`, or `requests` for "Find the rest"). Either way the entry folder is created
+  first (creating it is what claims the id), then its description, then the files; the entry
+  is listed when everything moved, and a failure removes the folder again.
 - **The list** (`trash.json`, version 2): `next` and the entries (`id`, `kind`, `from`,
   `since_ms`, `title`, `artist`, `album`, `files`, `bytes`, `units`, `lidarr`, `rating`). A
-  version 1 list loads with every entry as an album. A new id skips any folder already there.
-  It holds `MAX_ENTRIES` (100,000) at most: a move that would pass it is refused before
-  anything moves, and nothing listed is ever dropped to make room. At start a song entry whose
-  file is back at its place and not in the trash is dropped (a restore cut short before the
-  save). A list that cannot be read is kept as `trash.json.damaged`.
-- **Not in the list** ("ghosts"): anything else in the trash folder, left by a move cut short
-  or put there by hand. A numbered folder can go back (all its files, refused when something
-  is at one of their places or when it holds more than 100,000) or be deleted; anything else
-  can only be deleted. A link is left alone. Each `GET /api/trash` counts the files of every
-  unlisted folder (100,000 a folder at most), which the page reads again while a job runs:
-  cheap for the few such folders a cut-short removal leaves, slow if thousands pile up.
+  version 1 list loads with every entry as an album. It holds `MAX_ENTRIES` (100,000) at
+  most: a move that would pass it is refused before anything moves, and nothing listed is
+  ever dropped to make room. A job saves it when it ends; a crash before that loses nothing,
+  since the next start reads the folders. A list that cannot be read is kept as
+  `trash.json.damaged`.
+- **Not in the list** ("ghosts"): anything in the trash folder that is neither a listed entry
+  nor one of the two ignore files: put there by hand, or a numbered folder of an older
+  version that has no description. Each can be deleted; a link is left alone. To get one
+  back, the user moves it out of the folder.
 - **Removing an album** (`trash/plan.rs` says what moves): the album's folder, with its covers
   and booklets, when no other music is in it; else only its own files. A CUE sheet that shares
   its folder is refused. Lidarr first, when asked to stop monitoring the album (if that fails,
   nothing moves); then the album is marked disliked, the files move, empty folders are pruned
   and MPD rescans.
-- **Restoring** puts an entry back: an album with its earlier rating and Lidarr monitoring. It
-  is refused, and the entry stays, when something is at an old path again. A song comes back
-  in Duplicates' To review.
+- **Restoring** (`Bin::restore`) puts an entry back: an album with its earlier rating and
+  Lidarr monitoring. It is refused, and the entry stays, when something is at an old path
+  again. An entry whose files are gone leaves the list. A song comes back in Duplicates' To
+  review.
 - **Emptying** deletes every entry and every numbered folder not in the list; other unlisted
   items stay until their own Delete.
-- **The job.** Restoring several, emptying, Duplicates' set-aside and put-back, and the
-  one-time move below are one job at a time (`Bin::begin`; a second is refused with 409). The
-  task answers 202 with its status (`tidy::WorkStatus`), which `GET /api/trash` and
-  `GET /api/duplicates` show as `job`; a stop ends it after the item it is on. A single
-  removal or restore is refused (409, "wait for it, or stop it") while a job runs rather than
-  waiting behind it (`Bin::single` checks between short waits for the lock). A task that ends any other way still clears `running` (`Running`).
+- **The job.** Restoring several, emptying, Duplicates' Fix and set-aside, and the start-up
+  check are one job at a time (`Bin::begin`; a second is refused with 409). The task answers
+  202 with its status (`tidy::WorkStatus`). Each item succeeds or fails on its own
+  (`Bin::stepped`) and the job goes on; it ends with "N of M restored, K failed" and one line
+  per failure with its reason, kept until the next job. The job that started keeps how to
+  run again on what failed (`Bin::retry_with`), which `POST /api/trash/retry` does. A stop
+  ends it after the item it is on. A single removal or restore is refused (409, "wait for
+  it, or stop it") while a job runs rather than waiting behind it (`Bin::single`). A task
+  that ends any other way still clears `running` (`Running`).
 - **Locks.** `Bin.writing` is held by every change. Duplicates takes its own `writing` lock
-  first, then the Bin's, never the other way round; album paths take only the Bin's.
-- **The one-time move** (`trash/migrate.rs`): before the shared trash, Duplicates set copies
-  aside in `.tonearm-removed/`. At each start while that folder or its list exists, every file
-  moves into the trash with what the old list knew of it, and leaves the old list. A file that
-  cannot move stays, is logged, counted on the Trash page (`left_behind`) and tried again at
-  the next start. An old entry whose file is gone is dropped and logged, but only when the
-  music folder is there (a NAS not mounted yet changes nothing). Nothing is deleted, and a
-  second run changes nothing.
-- **HTTP** (`web/ratings_api.rs`): `GET /api/trash` (the list newest first, `ghosts`,
-  `left_behind`, `job`, `writable`, `why`), `GET /api/trash/preview/{album}`;
-  `POST /api/trash/remove`, `restore` (one entry, answered when done, for Undo),
-  `restore-many` (`{ids}`, 200 at most, a job), `empty` (a job), `stop`, `ghost/restore` and
-  `ghost/delete` (`{name}`, one plain name). Changes are gated like the cover routes; reading
-  is not. Removals, restores, emptying and the one-time move are written to the Activity log.
-  A removal runs detached from the request, so a closed page cannot leave a half-done move.
-  `GET /api/duplicates/aside`, `POST /api/duplicates/put-back` and `/empty` still work on the
-  songs Duplicates sent, for one release.
+  first, then the Bin's, never the other way round; album paths take only the Bin's. No lock
+  is held across a call into the music folder on a request thread.
+- **The move from `.tonearm-removed/`** (`trash/migrate.rs`): before the shared trash,
+  Duplicates set copies aside there. At each start while that folder or its list exists, every
+  file moves into the trash with what the old list knew of it, and leaves the old list. A file
+  that cannot move stays, is logged, counted on the Trash page (`left_behind`) and tried again
+  at the next start. An old entry whose file is gone is dropped and logged, but only when the
+  music folder is there. Nothing is deleted, and a second run changes nothing.
+- **HTTP** (`web/ratings_api.rs`): `GET /api/trash` (the list newest first, `folder`,
+  `ghosts`, `left_behind`, `job`, `retry`, `writable`, `why`), `GET /api/trash/job` (`job`
+  and `retry` alone, from memory: what a page asks while a job runs),
+  `GET /api/trash/preview/{album}`; `POST /api/trash/remove`, `restore` (one entry, answered
+  when done, for Undo), `restore-many` (`{ids}`, a job), `empty` (a job), `retry` (a job),
+  `stop`, and `ghost/delete` (`{name}`, one plain name). Changes are gated like the cover
+  routes; reading is not. Removals, restores, emptying and what the start-up check did are
+  written to the Activity log. A removal runs detached from the request, so a closed page
+  cannot leave a half-done move.
 - **Page** (`views/trash.rs`, `#/music/trash`, in the `duplicates` chunk with the pages that
-  link to it): the job card, Empty trash, the list as `bin_table::Table` (the table of
-  Duplicates' Flagged, with Restore; one row calls `restore`, several `restore-many`) and the
-  unlisted folders. It asks `/api/trash` again every 1.5 s while a job runs. Duplicates and the trash share
-  one job (`Bin::begin`): a running job shows on both pages, since it locks both, but the end
-  of one is told only on the page that started it (`Bin::job_of`, `trash::JOBS`). Links to it: Liked
-  & disliked, the end of a set-aside in Duplicates (`Job` with `to_trash`), and Settings ›
-  Library (in the `sections` chunk). Nothing of it is in a tab's first load: the first module
-  only gains the route.
+  link to it): the job card, where the folder is, Empty trash, the list as `bin_table::Table`
+  (the table of Duplicates' Flagged, with Restore; one row calls `restore`, several
+  `restore-many`) and the unlisted items. The job card (`bin_table::Job`) is the same on this
+  page and on Duplicates and shows the trash's job whichever page started it, also on a page
+  opened while it runs: it starts from the `job` the page read, follows it with
+  `GET /api/trash/job` every second while it runs, and has the page read its list again when
+  it ends. It shows the summary, the failures and **Retry failed** while there are some.
+  Links to the page: Liked & disliked, the end of a job in Duplicates (`Job` with
+  `to_trash`), and Settings › Library (in the `sections` chunk). Nothing of it is in a tab's
+  first load: the first module only gains the route.
 
 ## Fix counts
 
@@ -1489,7 +1527,7 @@ and counts the rest in a number beside it; the page shows them folded under the 
 - **Written by** the player (MPD connection, playback and queue errors), automations (each run
   and skip), the cover finder (bulk searches and writes), Requests (searches, grabs,
   blocklists, links), a rename in Tags & names (start, end, up to 20 failures) and Duplicates
-  (one entry per flag, unflag, set aside, put back or delete for good, with its files and,
+  (one entry per flag, unflag, Fix or set-aside, with its files and,
   apart, its failures).
 - The last 1,000 entries are kept in `<state>/activity.json` (0600). The same entry again
   raises a count instead of adding a row, and long texts are cut: they can carry file names
@@ -1835,7 +1873,7 @@ when a feature makes a new outbound request.
 - **File system:** the server runs as its own user under `ProtectSystem=strict`. It reads the
   music root and writes to it only `cover.jpg` in album folders, what
   [Tags and names](#tags-and-names) changes (tags and file names) and what
-  the albums and songs the [trash](#trash) moves to `.tonearm-trash/`, restores or deletes
+  the albums and songs the [trash](#trash) moves to `_Tonearm_Trash/`, restores or deletes
   (Duplicates' set-asides included, and once the old `.tonearm-removed/`),
   besides the state directory. The album folder is canonicalised and must stay under the (canonical) music root;
   it is opened with `O_DIRECTORY|O_NOFOLLOW` and the open folder is checked again through
