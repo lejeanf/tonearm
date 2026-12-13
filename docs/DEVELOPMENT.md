@@ -1,8 +1,8 @@
 # Developing Tonearm
 
 Every working copy runs its own throwaway Tonearm: a server, a private MPD and a small sample
-library, all under your home directory. Nothing is shared, so several branches, worktrees or
-Claude sessions can run side by side without overwriting each other's binary. Test here first.
+library, all under your home directory. Nothing is shared, so several branches and worktrees
+can run side by side without overwriting each other's binary. Test here first.
 The [beta container](#beta-environment) is where a branch meets the real library on the
 real network before it is merged. Production ([DEPLOYMENT.md](DEPLOYMENT.md)) is for what only
 real hardware or the real installation can show: the sound card, the Shelly plug, the
