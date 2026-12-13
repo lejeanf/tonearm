@@ -533,7 +533,7 @@ fn copy_beside(path: &Path, source: &mut Source) -> Result<(Copy, File), Skip> {
     Ok((guard, to))
 }
 
-fn same_values(a: &Values, b: &Values) -> bool {
+pub(super) fn same_values(a: &Values, b: &Values) -> bool {
     let parts = |v: &[String]| -> Vec<String> {
         v.iter()
             .flat_map(|s| s.split(['/', '\0', ';']))
