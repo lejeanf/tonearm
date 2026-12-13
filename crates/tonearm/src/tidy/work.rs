@@ -1586,6 +1586,25 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn music_in_the_trash_or_another_folder_of_tonearm_is_not_listed() {
+            let mut library = songs(2);
+            for own in ["_Tonearm_Trash/7/Band/Gone", ".tonearm-removed/Band/Gone"] {
+                library.push(FakeSong::new(
+                    &format!("{own}/001.flac"),
+                    "Old",
+                    "Band",
+                    "Gone",
+                    60,
+                ));
+            }
+            let rig = Rig::new(library);
+            let seen = rig.tidy.overview().await.expect("overview");
+            assert_eq!(seen.tracks, 2);
+            let folders: Vec<&str> = seen.albums.iter().map(|a| a.folder.as_str()).collect();
+            assert_eq!(folders, ["Band/Record"]);
+        }
+
+        #[tokio::test]
         async fn a_file_that_cannot_be_parsed_is_not_offered_for_retry() {
             let rig = Rig::new(songs(2));
             std::fs::write(rig.path("Band/Record/001.flac"), b"fLaC, but not really")
