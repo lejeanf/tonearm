@@ -1,5 +1,3 @@
-//! The Duplicates page (Music › Duplicates).
-
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -25,12 +23,10 @@ use crate::ws::Conn;
 const PAGE: usize = 100;
 const POLL: Duration = Duration::from_millis(1500);
 
-/// The folder of a path, for a row's second line.
 fn folder(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(d, _)| d)
 }
 
-/// "FLAC", "MP3 320 kbps": what a copy is, in a table cell.
 fn quality(c: &DupCopy) -> String {
     if c.lossless || c.kbps == 0 {
         c.format.clone()
@@ -39,12 +35,10 @@ fn quality(c: &DupCopy) -> String {
     }
 }
 
-/// The order of To review, which Compare follows.
 #[derive(Clone, Copy, PartialEq)]
 enum Sort {
     Artist,
     Album,
-    /// As the server sends them: the most certain first.
     Certain,
 }
 
@@ -67,7 +61,6 @@ impl Sort {
     }
 }
 
-/// The songs in the order chosen; an album is the kept copy's.
 fn ordered(mut groups: Vec<DupGroup>, sort: Sort) -> Vec<DupGroup> {
     let low = |t: &str| t.to_ascii_lowercase();
     match sort {
@@ -82,8 +75,6 @@ fn ordered(mut groups: Vec<DupGroup>, sort: Sort) -> Vec<DupGroup> {
     groups
 }
 
-/// The ids of the songs on screen: the first `shown` in the order chosen. What the box at the
-/// top of the table ticks, so that Fix never takes a song that was not shown.
 fn listed(groups: &[DupGroup], sort: Sort, shown: usize) -> Vec<String> {
     ordered(groups.to_vec(), sort)
         .into_iter()
@@ -92,15 +83,12 @@ fn listed(groups: &[DupGroup], sort: Sort, shown: usize) -> Vec<String> {
         .collect()
 }
 
-/// The copy to keep of each song where the suggested one was changed, by song id.
 type Keeps = HashMap<String, usize>;
 
-/// A count with a word that does not just take an "s": "1 exact copy is", "3 exact copies are".
 fn forms(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// The copy of `g` that is kept: the one chosen in its row, else the suggested one.
 fn kept(g: &DupGroup, keeps: &Keeps) -> usize {
     keeps
         .get(&g.id)
@@ -109,21 +97,15 @@ fn kept(g: &DupGroup, keeps: &Keeps) -> usize {
         .unwrap_or(g.keep)
 }
 
-/// What Fix does with the ticked songs.
 #[derive(Default)]
 struct Plan {
-    /// The songs with something to do: a ticked song whose copies are all decided adds none.
     songs: usize,
-    /// Those of them where a copy is flagged and the kept one is the suggested one.
     suggested: usize,
     flag: Vec<String>,
     spare: Vec<String>,
     spare_bytes: u64,
 }
 
-/// Exact copies go to the trash; where the copies differ, those that are not kept are flagged.
-/// A song whose kept copy was changed to one the server would trash has every other copy
-/// flagged and none trashed: the kept copy never moves.
 fn plan(groups: &[DupGroup], picked: &Picked, keeps: &Keeps) -> Plan {
     let mut plan = Plan::default();
     for g in groups.iter().filter(|g| picked.has(&g.id)) {
@@ -151,14 +133,10 @@ fn plan(groups: &[DupGroup], picked: &Picked, keeps: &Keeps) -> Plan {
     plan
 }
 
-/// The album of the copy that is kept.
 fn album(g: &DupGroup) -> &str {
     g.copies.get(g.keep).map_or("", |c| c.album.as_str())
 }
 
-/// Keeps the songs with a copy in this library album, flagged or not, as the album check
-/// counts them. The button that sets aside every exact copy of the library goes: here,
-/// Fix N does it for the songs ticked.
 fn only_album(o: &mut DupOverview, album: u32) {
     o.groups
         .retain(|g| g.copies.iter().any(|c| c.album_id == album));
@@ -185,7 +163,7 @@ pub fn Duplicates(of: Option<u32>) -> impl IntoView {
             if let (Some(album), Ok(o)) = (of, &mut r) {
                 only_album(o, album);
             }
-            let again = matches!(&r, Ok(o) if o.checking || !o.ready || o.job.running);
+            let again = !matches!(&r, Ok(o) if o.ready && !o.checking);
             if let Ok(o) = &r {
                 picked.try_update(|p| p.0.retain(|id| o.groups.iter().any(|g| &g.id == id)));
                 keeps.try_update(|k| k.retain(|id, _| o.groups.iter().any(|g| &g.id == id)));
@@ -204,6 +182,7 @@ pub fn Duplicates(of: Option<u32>) -> impl IntoView {
             _ => WorkStatus::default(),
         })
     });
+    let retry = Signal::derive(move || data.with(|d| matches!(d, Some(Ok(o)) if o.retry)));
     let seg = move |i: usize, text: &'static str| {
         view! {
             <button type="button" aria-pressed=move || (tab.get() == i).to_string() on:click=move |_| tab.set(i)>
@@ -232,7 +211,7 @@ pub fn Duplicates(of: Option<u32>) -> impl IntoView {
                 _ => None,
             })
         }}
-        <Job job=job rev=rev stop="/api/duplicates/stop" to_trash=true/>
+        <Job job=job retry=retry rev=rev to_trash=true/>
         {move || {
             (of.is_some() && tab.get() == 0)
                 .then(|| {
@@ -252,8 +231,6 @@ pub fn Duplicates(of: Option<u32>) -> impl IntoView {
     }
 }
 
-/// What stands above the rows of To review. The rows are apart (`row_key`), so that a new
-/// overview changes this and leaves an unfolded row as it is.
 #[derive(Clone, PartialEq)]
 enum Top {
     Loading,
@@ -261,15 +238,12 @@ enum Top {
     Reading,
     Ready {
         songs: usize,
-        /// "Comparing the audio: 12 of 40 files", while it does.
         checking: Option<String>,
         spares: usize,
         spare_size: String,
     },
 }
 
-/// What a row shows of its song: while this stays the same across overviews, the row (an
-/// unfolded Compare, its waveforms, the focus, a scrub under way) is kept, not built again.
 fn row_key(g: &DupGroup) -> String {
     let mut key = format!("{}\u{1f}{}\u{1f}{}", g.id, g.keep, g.reasons.len());
     for c in &g.copies {
@@ -335,16 +309,9 @@ fn Review(
                 forms(flag.len(), "other copy is", "other copies are"),
             ));
         }
-        let aside = ("/api/duplicates/set-aside", json!({ "paths": spare }));
-        let (first, next) = match (flag.is_empty(), spare.is_empty()) {
-            (true, true) => return,
-            (true, false) => (aside, None),
-            (false, true) => (("/api/duplicates/flag", json!({ "paths": flag })), None),
-            (false, false) => (
-                ("/api/duplicates/flag", json!({ "paths": flag })),
-                Some(aside),
-            ),
-        };
+        if flag.is_empty() && spare.is_empty() {
+            return;
+        }
         ask.set(Some(Ask {
             text: format!(
                 "Fix {}? {}. {} Nothing is deleted: Flagged and the trash let you undo it.",
@@ -360,9 +327,8 @@ fn Review(
                 },
             ),
             button: "Fix",
-            url: first.0,
-            body: Some(first.1),
-            next,
+            url: "/api/duplicates/fix",
+            body: Some(json!({ "flag": flag, "aside": spare })),
         }));
     };
     let tick = Callback::new(move |(id, range): (String, bool)| {
@@ -451,7 +417,6 @@ fn Review(
                 button: "Move to trash",
                 url: "/api/duplicates/set-aside",
                 body: None,
-                next: None,
             };
             view! {
                 <div class="dup-top">
@@ -565,16 +530,12 @@ fn Review(
     }
 }
 
-/// One song of To review: the copy that is kept, the copies that go, and when unfolded either
-/// every exact copy with its path, or, where the copies differ, the copies to listen to and
-/// choose from (`Compare`). The row unfolds; with Shift or Ctrl it is ticked instead.
 #[component]
 fn GroupRow(
     g: DupGroup,
     open: RwSignal<Option<String>>,
     picked: RwSignal<Picked>,
     keeps: RwSignal<Keeps>,
-    /// "3 of 41 to compare": where this song is among those whose copies differ.
     place: Signal<Option<(usize, usize)>>,
     tick: Callback<(String, bool)>,
     advance: Callback<String>,
@@ -748,9 +709,6 @@ fn GroupRow(
     }
 }
 
-/// The copies of one song that differ, inside its unfolded row: each plays in the room, its
-/// waveform is the player's slider while it does, and one is chosen to keep. Deciding (or
-/// Skip) unfolds the next song to compare.
 #[component]
 fn Compare(
     g: DupGroup,
@@ -917,7 +875,6 @@ fn Compare(
     }
 }
 
-/// The flagged copies, with Unflag. The table stays while the list is read again.
 #[component]
 fn Flagged(rev: RwSignal<u32>, writable: Signal<bool>) -> impl IntoView {
     let list = RwSignal::new(None::<Result<DupList, String>>);

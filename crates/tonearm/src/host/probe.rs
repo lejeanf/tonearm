@@ -77,7 +77,9 @@ pub fn probe(path: &Path, user: &str) -> FolderReport {
                 stopped = true;
                 break 'walk;
             }
-            if entry.file_name().to_string_lossy().starts_with('.') {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with('.') || name == crate::trash::TRASH_DIR {
                 continue;
             }
             let p = entry.path();
