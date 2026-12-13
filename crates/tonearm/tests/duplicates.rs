@@ -187,7 +187,9 @@ async fn exact_copies_are_set_aside_and_other_copies_are_compared() -> TestResul
     assert!(heroes.copies.iter().all(|c| !c.spare && c.same == 0));
     assert_eq!(heroes.copies[heroes.keep].path, HEROES, "lossless is kept");
 
-    assert!(d.flag(vec![HEROES.into(), REMASTER.into()]).await.is_err());
+    let both = d.flag(vec![HEROES.into(), REMASTER.into()]).await?;
+    assert_eq!((both.done, both.failed.len()), (0, 2), "{both:?}");
+    assert!(both.failed[0].contains("keep at least one copy"));
     assert_eq!(d.flag(vec![REMASTER.into()]).await?.done, 1);
     until("the flagged copy leaves the library", || {
         rig.library.index().track(REMASTER).is_none()
@@ -374,6 +376,21 @@ async fn a_batch_goes_on_past_what_cannot_be_set_aside_and_says_why() -> TestRes
         job.failed.iter().any(|f| f.starts_with(REMASTER)),
         "{job:?}"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn flagging_goes_on_past_a_file_it_cannot_flag_and_says_why() -> TestResult {
+    let rig = start("flag-some").await?;
+    let d = rig.finder(rig.root());
+    d.refresh().await;
+    let done = d
+        .flag(vec!["Nowhere/1.flac".into(), REMASTER.into()])
+        .await?;
+    assert_eq!(done.done, 1, "{done:?}");
+    assert_eq!(done.failed, ["Nowhere/1.flac: not a copy to review"]);
+    assert!(d.flagged().items.iter().any(|f| f.path == REMASTER));
+    assert!(d.flag(vec!["../out.flac".into()]).await.is_err());
     Ok(())
 }
 
