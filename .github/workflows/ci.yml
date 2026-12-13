@@ -320,7 +320,6 @@ jobs:
         run: npm --prefix e2e run room
       - name: Updates page and the service worker after a rebuild
         env:
-          TONEARM_DIST: ${{ github.workspace }}/ui-dist
           TONEARM_BIN: ${{ github.workspace }}/bin/tonearm
           TONEARM_FAKE_MPD: ${{ github.workspace }}/bin/fake_mpd
         run: npm --prefix e2e run updates
