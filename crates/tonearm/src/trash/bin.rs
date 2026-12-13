@@ -219,7 +219,6 @@ fn plain_name(name: &str) -> bool {
         && name != ".."
         && IGNORES.iter().all(|i| i.0 != name)
         && !name.contains('/')
-        && !name.contains('\\')
         && !name.contains('\0')
 }
 
@@ -1026,6 +1025,28 @@ mod tests {
     fn trash_song(bin: &Bin, root: &Path, path: &str, title: &str) -> u64 {
         write(root, path, title.as_bytes());
         bin.move_song(path, path, song(title), None).unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_name_with_a_backslash_goes_in_and_comes_back_like_any_other() {
+        let root = music("backslash");
+        let bin = open(&root);
+        let path = "Unsorted/Back\\Slash/01 Road.flac";
+        let id = trash_song(&bin, &root, path, "Road");
+        let inside = root.join(TRASH_DIR).join(id.to_string());
+        assert_eq!(std::fs::read(inside.join(path)).unwrap(), b"Road");
+        assert!(!root.join(path).exists());
+        bin.restore(id).unwrap();
+        assert_eq!(std::fs::read(root.join(path)).unwrap(), b"Road");
+        std::fs::create_dir_all(root.join(TRASH_DIR).join("Old\\Folder")).unwrap();
+        bin.delete_ghost("Old\\Folder").unwrap();
+        assert!(!root.join(TRASH_DIR).join("Old\\Folder").exists());
+        assert!(
+            bin.move_song("../out.flac", "../out.flac", song("Out"), None)
+                .is_err()
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
