@@ -181,7 +181,9 @@ fn mp4_items(f: &mut File) -> Result<Option<Vec<Vec<u8>>>> {
         let Some(inside) = atoms(f, within.clone())? else {
             return Ok(None);
         };
+        let beside = name == b"udta" && inside.iter().any(|a| &a.0 == b"meta");
         match inside.into_iter().find(|a| &a.0 == name) {
+            Some(_) if beside => return Ok(None),
             Some(found) => within = found.1.start + skip..found.1.end,
             None if name == b"udta" => {}
             None => return Ok(Some(Vec::new())),
