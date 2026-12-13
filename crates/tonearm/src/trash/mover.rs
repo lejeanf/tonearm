@@ -359,6 +359,29 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_backslash_is_a_letter_of_a_name_and_two_dots_still_leave_the_folder() {
+        let root = dir("backslash");
+        write(&root, "A/Back\\Slash/1.flac", b"one");
+        move_path(&root, "A/Back\\Slash/1.flac", "B/New\\Name/1.flac", None).unwrap();
+        assert_eq!(
+            std::fs::read(root.join("B/New\\Name/1.flac")).unwrap(),
+            b"one"
+        );
+        for out in ["..\\x/../../1.flac", "B/../../1.flac", "/etc/1.flac"] {
+            assert!(
+                matches!(
+                    move_path(&root, "B/New\\Name/1.flac", out, None),
+                    Err(Refused::Outside(_))
+                ),
+                "{out}"
+            );
+        }
+        assert!(root.join("B/New\\Name/1.flac").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_link_is_left_alone_and_a_folder_without_permission_is_said_so() {
         use std::os::unix::fs::PermissionsExt as _;
         let root = dir("unix");
