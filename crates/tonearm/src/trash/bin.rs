@@ -1115,6 +1115,100 @@ mod tests {
     }
 
     #[test]
+    fn a_job_can_be_stopped_until_it_winds_down_and_says_what_it_did() {
+        let root = music("job-life");
+        let bin = open(&root);
+        bin.stop();
+        let run = bin.begin("Fixing", MAX_ITEMS + 3).expect("starts");
+        assert!(bin.job().stoppable && !bin.job().stopping);
+        assert!(!bin.stop_asked("A/1.flac"));
+        assert_eq!(bin.job().current, "A/1.flac");
+        for n in 0..MAX_ITEMS + 1 {
+            bin.stepped(&n.to_string(), &format!("song {n}"), Ok(true));
+        }
+        bin.failed("the library could not be read again".to_owned());
+        bin.stop();
+        assert!(bin.job().stopping);
+        assert!(bin.stop_asked("A/2.flac"));
+        assert_eq!(bin.job().current, "A/1.flac", "nothing new is begun");
+        assert_eq!(bin.wind_down(), count(MAX_ITEMS + 1));
+        let job = bin.job();
+        assert_eq!(job.what, "Updating the library");
+        assert!(job.current.is_empty() && !job.stoppable);
+        let end = bin.ending("fixed", None);
+        assert_eq!(end.items.len(), MAX_ITEMS, "the log keeps the first ones");
+        assert_eq!(end.failed, ["the library could not be read again"]);
+        assert!(!bin.job().stopping);
+        bin.end();
+        drop(run);
+
+        let run = bin.begin("Restoring", 2).expect("starts");
+        bin.stepped("1", "One", Err("busy".to_owned()));
+        assert_eq!(bin.wind_down(), 0);
+        assert_eq!(bin.job().what, "Restoring", "nothing moved: no rescan");
+        bin.end();
+        drop(run);
+
+        let run = bin.begin("Checking the trash", 0).expect("starts");
+        bin.unstoppable();
+        bin.stop();
+        assert!(!bin.job().stopping && !bin.stop_asked("x"));
+        bin.end_as(String::new());
+        drop(run);
+        assert_eq!(bin.job(), WorkStatus::default(), "nothing to say: no card");
+        let run = bin.begin("Checking the trash", 0).expect("starts");
+        let _ = bin.stop_asked("x");
+        bin.end_as("3 albums moved to the new trash folder".to_owned());
+        drop(run);
+        let job = bin.job();
+        assert_eq!(job.summary, "3 albums moved to the new trash folder");
+        assert!(!job.running && job.current.is_empty());
+
+        assert_eq!(bin.left_behind(), 0);
+        bin.set_left_behind(2);
+        assert_eq!(bin.left_behind(), 2);
+        assert_eq!(bin.list().left_behind, 2);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_limits_on_a_description_and_on_folders_inside_folders_are_where_they_say() {
+        let root = music("limits");
+        let dir = root.join("entry");
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = open(&root);
+        let id = trash_song(&bin, &root, "S/1.flac", "One");
+        let info = std::fs::read(root.join(TRASH_DIR).join(id.to_string()).join(INFO)).unwrap();
+        let padded = |len: usize| {
+            let mut json = info.clone();
+            json.resize(len, b' ');
+            json
+        };
+        std::fs::write(dir.join(INFO), padded(2 * 1024 * 1024)).unwrap();
+        assert!(read_info(&dir, 7).is_some(), "2 MiB is read");
+        std::fs::write(dir.join(INFO), padded(MAX_INFO + 1)).unwrap();
+        assert!(read_info(&dir, 7).is_none(), "over 4 MiB is not");
+
+        let mut deep = root.join("deep");
+        for level in 0..=GHOST_DEPTH + 1 {
+            std::fs::create_dir_all(&deep).unwrap();
+            std::fs::write(deep.join(format!("at{level}")), b"x").unwrap();
+            deep.push("d");
+        }
+        let mut found = Vec::new();
+        files_in(&root.join("deep"), "", 0, 1000, &mut found);
+        let mut names: Vec<&str> = found
+            .iter()
+            .map(|(p, _)| p.rsplit('/').next().unwrap())
+            .collect();
+        names.sort_unstable();
+        let mut want: Vec<String> = (0..=GHOST_DEPTH).map(|l| format!("at{l}")).collect();
+        want.sort_unstable();
+        assert_eq!(names, want, "{GHOST_DEPTH} folders deep and no further");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn move_all_puts_back_what_it_moved_when_a_later_unit_fails() {
         let root = music("move-all");
         write(&root, "d/a.flac", b"a");
