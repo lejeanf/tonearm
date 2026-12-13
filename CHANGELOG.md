@@ -22,6 +22,8 @@ means nothing has been released yet.
   job that runs, its progress, its end and its failures, whichever page started it.
 - In **Trash**, an item that is not in the list can only be deleted; to get it back, move it
   out of the folder.
+- **Tags & names never lists what is in the trash**, also when the player still knows those
+  files.
 - **Tags & names: a fix goes on past a file that fails.** **Fix N** and every other tag write
   end with "N of M files fixed, K failed", each failure with its reason, and **Retry failed**
   tries those files again. **Stop** works for tag writes too, between two files. An album
