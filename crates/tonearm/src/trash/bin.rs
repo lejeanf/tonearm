@@ -159,10 +159,10 @@ fn there(path: &Path) -> bool {
 #[cfg(unix)]
 fn share(file: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt as _;
-    let Ok(meta) = std::fs::metadata(file) else {
+    let Ok(meta) = std::fs::symlink_metadata(file) else {
         return false;
     };
-    if meta.permissions().mode() & 0o044 == 0o044 {
+    if !meta.is_file() || meta.permissions().mode() & 0o044 == 0o044 {
         return false;
     }
     std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o644)).is_ok()
@@ -1161,6 +1161,15 @@ mod tests {
             assert_eq!(mode(name), 0o644, "{name} after a start");
         }
         assert!(!bin.startup().shared, "nothing to repair the second time");
+        let secret = root.join("secret");
+        std::fs::write(&secret, "s").unwrap();
+        std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let link = trash.join(IGNORES[0].0);
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&secret, &link).unwrap();
+        assert!(!bin.startup().shared, "a link is left alone");
+        let after = std::fs::metadata(&secret).unwrap().permissions().mode() & 0o777;
+        assert_eq!(after, 0o600, "what a link points to keeps its mode");
         let _ = std::fs::remove_dir_all(root);
     }
 
