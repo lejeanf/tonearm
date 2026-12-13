@@ -28,6 +28,7 @@ pub enum Skip {
     ReadOnlyFile,
     ReadOnlyFolder,
     Changed,
+    Replanned,
     TooLarge,
     NoRoom,
     Unsupported,
@@ -48,6 +49,7 @@ impl Skip {
             Self::ReadOnlyFile => "the file is read-only",
             Self::ReadOnlyFolder => files::READ_ONLY,
             Self::Changed => "the file changed while it was being fixed",
+            Self::Replanned => "it was changed since this was planned",
             Self::TooLarge => "it is too large to rewrite safely",
             Self::NoRoom => "there is no room left for a copy of the file",
             Self::Unsupported => "this file type cannot be tagged",
@@ -64,8 +66,7 @@ impl Skip {
     pub fn worth_retrying(&self) -> bool {
         matches!(
             self,
-            Self::Changed
-                | Self::NoAccess
+            Self::NoAccess
                 | Self::NoRoom
                 | Self::ReadOnlyFile
                 | Self::ReadOnlyFolder
@@ -604,6 +605,22 @@ fn mark_changed(file: &File, original: &std::fs::Metadata) {
     {
         let _ = file.set_modified(was + std::time::Duration::from_secs(1));
     }
+}
+
+pub type Stamp = (u64, u64, u32, u64);
+
+pub fn stamp(path: &Path) -> Option<Stamp> {
+    let now = std::fs::symlink_metadata(path).ok()?;
+    let at = now
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    #[cfg(unix)]
+    let inode = std::os::unix::fs::MetadataExt::ino(&now);
+    #[cfg(not(unix))]
+    let inode = 0;
+    Some((now.len(), at.as_secs(), at.subsec_nanos(), inode))
 }
 
 fn unchanged(path: &Path, like: &std::fs::Metadata) -> Result<(), Skip> {

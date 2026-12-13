@@ -936,6 +936,7 @@ fn every_way_of_failing_has_its_own_words() {
         Skip::ReadOnlyFile,
         Skip::ReadOnlyFolder,
         Skip::Changed,
+        Skip::Replanned,
         Skip::TooLarge,
         Skip::NoRoom,
         Skip::Unsupported,
@@ -956,7 +957,6 @@ fn every_way_of_failing_has_its_own_words() {
             &Skip::NoAccess,
             &Skip::ReadOnlyFile,
             &Skip::ReadOnlyFolder,
-            &Skip::Changed,
             &Skip::NoRoom,
             &Skip::Other("something else".to_owned())
         ]

@@ -24,11 +24,14 @@ const RETRY_FILE: &str = "tidy-retry.json";
 
 type Skipped = BTreeMap<String, Vec<String>>;
 type Batches = Vec<(String, Vec<Change>)>;
+type Seen = BTreeMap<String, tags::Stamp>;
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Again {
     interrupted: bool,
     batches: Batches,
+    #[serde(default)]
+    seen: Seen,
 }
 
 impl Again {
@@ -134,7 +137,7 @@ impl Moving {
 }
 
 enum Job {
-    Tags(Batches, Vec<String>),
+    Tags(Batches, Vec<String>, Option<Seen>),
     Renames(Vec<Moving>, Held),
     Undo(Vec<Batch>),
 }
@@ -269,7 +272,7 @@ impl Tidy {
         };
         self.start(
             ready,
-            Job::Tags(vec![(label, chosen.changes)], Vec::new()),
+            Job::Tags(vec![(label, chosen.changes)], Vec::new(), None),
             "Writing tags",
         )
     }
@@ -323,18 +326,25 @@ impl Tidy {
                 (label, chunk.iter().flat_map(|(_, c)| c.clone()).collect())
             })
             .collect();
-        self.start(ready, Job::Tags(batches, left_out), "Writing tags")
+        self.start(ready, Job::Tags(batches, left_out, None), "Writing tags")
     }
 
     pub async fn retry(self: &Arc<Self>) -> Result<(), TidyError> {
         let ready = self.ready().await?;
-        let batches = std::mem::take(&mut lock(&self.again).batches);
+        let (batches, seen) = {
+            let mut again = lock(&self.again);
+            (std::mem::take(&mut again.batches), again.seen.clone())
+        };
         if batches.is_empty() {
             return Err(refuse("there is nothing to try again"));
         }
         let kept = batches.clone();
-        self.start(ready, Job::Tags(batches, Vec::new()), "Writing tags")
-            .inspect_err(|_| lock(&self.again).batches = kept)
+        self.start(
+            ready,
+            Job::Tags(batches, Vec::new(), Some(seen)),
+            "Writing tags",
+        )
+        .inspect_err(|_| lock(&self.again).batches = kept)
     }
 
     pub async fn edit(self: &Arc<Self>, changes: Vec<Change>) -> Result<(), TidyError> {
@@ -354,7 +364,7 @@ impl Tidy {
         let label = format!("Edit: {}", label_of(known[checked[0].file.as_str()].0));
         self.start(
             ready,
-            Job::Tags(vec![(label, checked)], Vec::new()),
+            Job::Tags(vec![(label, checked)], Vec::new(), None),
             "Writing tags",
         )
     }
@@ -392,7 +402,7 @@ impl Tidy {
         let label = format!("Spelling: {name}");
         self.start(
             ready,
-            Job::Tags(vec![(label, changes)], Vec::new()),
+            Job::Tags(vec![(label, changes)], Vec::new(), None),
             "Writing tags",
         )
     }
@@ -538,13 +548,28 @@ impl Tidy {
         }
         let this = self.clone();
         tokio::spawn(async move {
-            if let Job::Tags(batches, _) = &job {
-                let pending = Again {
-                    interrupted: true,
-                    batches: batches.clone(),
-                };
-                let it = this.clone();
-                let _ = tokio::task::spawn_blocking(move || it.keep_for_retry(pending)).await;
+            let mut job = job;
+            if let Job::Tags(batches, _, seen) = &mut job {
+                let (it, root, planned) = (this.clone(), ready.root.clone(), batches.clone());
+                let known = seen.take();
+                *seen = tokio::task::spawn_blocking(move || {
+                    let known = known.unwrap_or_else(|| {
+                        let files = planned.iter().flat_map(|(_, c)| c).map(|c| &c.file);
+                        files
+                            .filter_map(|f| {
+                                Some((f.clone(), tags::stamp(&locate(&root, f).ok()?)?))
+                            })
+                            .collect()
+                    });
+                    it.keep_for_retry(Again {
+                        interrupted: true,
+                        batches: planned,
+                        seen: known.clone(),
+                    });
+                    known
+                })
+                .await
+                .ok();
             }
             let (summary, mut failed, again) = this.run(ready, job).await;
             let it = this.clone();
@@ -722,7 +747,8 @@ impl Tidy {
         let mut undoing: Vec<(Batch, bool)> = Vec::new();
         let mut report = None;
         match job {
-            Job::Tags(list, left_out) => {
+            Job::Tags(list, left_out, seen) => {
+                let seen = seen.unwrap_or_default();
                 let total: usize = list.iter().map(|(_, c)| per_file(c).len()).sum();
                 self.progress("Writing tags", total);
                 let about = match list.as_slice() {
@@ -738,7 +764,7 @@ impl Tidy {
                     }
                     let mut outcome = Outcome::default();
                     match self
-                        .write_tags(&ready, label.clone(), &changes, &mut outcome)
+                        .write_tags(&ready, label.clone(), &changes, &seen, &mut outcome)
                         .await
                     {
                         Ok(b) => batches.extend(b),
@@ -753,6 +779,9 @@ impl Tidy {
                     if !outcome.again.is_empty() {
                         again.batches.push((label, outcome.again));
                     }
+                }
+                if !again.batches.is_empty() {
+                    again.seen = seen;
                 }
                 let written: usize = batches.iter().map(|b| b.tags.len()).sum();
                 let left: usize = skipped.values().map(Vec::len).sum();
@@ -919,6 +948,7 @@ impl Tidy {
         ready: &Ready,
         label: String,
         changes: &[Change],
+        seen: &Seen,
         outcome: &mut Outcome,
     ) -> Result<Option<Batch>, String> {
         let root = ready.root.clone();
@@ -927,12 +957,17 @@ impl Tidy {
             .map(|(uri, v)| (uri.to_owned(), v))
             .collect();
         let read_root = root.clone();
+        let seen = seen.clone();
         let (edits, unreadable) = tokio::task::spawn_blocking(move || {
             let mut edits = Vec::new();
             let mut unreadable = Vec::new();
             for (uri, after) in wanted {
                 let fields: Vec<Field> = after.iter().map(|e| e.0).collect();
-                match locate(&read_root, &uri).and_then(|p| tags::read(&p, &fields)) {
+                let read = locate(&read_root, &uri).and_then(|p| match tags::stamp(&p) {
+                    Some(now) if seen.get(&uri) != Some(&now) => Err(Skip::Replanned),
+                    _ => tags::read(&p, &fields),
+                });
+                match read {
                     Ok(before) => edits.push(TagEdit { uri, before, after }),
                     Err(e) => unreadable.push((uri, e)),
                 }
@@ -1305,14 +1340,14 @@ mod tests {
         }
         assert!(outcome.again.is_empty(), "the same file fails the same way");
         outcome.skip("b/1.mp3", &Skip::Gone, &changes);
-        outcome.skip("a/1.mp3", &Skip::Changed, &changes);
+        outcome.skip("a/1.mp3", &Skip::ReadOnlyFile, &changes);
         assert_eq!(outcome.again, [change("a/1.mp3")], "worth another try");
         assert_eq!(
             skipped_lines(&outcome.skipped),
             [
                 "Its layout cannot be rewritten (7 files): a/1.mp3, a/2.mp3, a/3.mp3, a/4.mp3, a/5.mp3 and 2 more",
-                "The file changed while it was being fixed: a/1.mp3",
                 "The file is not there any more: b/1.mp3",
+                "The file is read-only: a/1.mp3",
             ]
         );
         assert_eq!(partly(2, 7, 0), "2 of 9 files fixed, 7 failed");
@@ -1469,6 +1504,36 @@ mod tests {
             assert!(rig.tidy.retry().await.is_err(), "nothing is left to retry");
         }
 
+        #[cfg(unix)]
+        #[tokio::test]
+        async fn retry_leaves_a_file_alone_that_was_changed_since_the_job_planned_it() {
+            let rig = Rig::new(songs(2));
+            let path = rig.path("Band/Record/002.flac");
+            mode(&path, 0o444);
+            rig.tidy.edit(retitle(2)).await.expect("starts");
+            assert_eq!(rig.ended().await.retry, 1);
+
+            mode(&path, 0o644);
+            tags::write(&path, &vec![(Field::Title, vec!["Newer".to_owned()])])
+                .expect("another tool writes the file");
+            let tidy = rig.restarted();
+            tidy.retry().await.expect("retries");
+            let mut state = tidy.work_status();
+            let ended = state.wait_for(|s| !s.running);
+            let end = tokio::time::timeout(Duration::from_secs(120), ended)
+                .await
+                .expect("ends")
+                .expect("status")
+                .clone();
+            assert_eq!(end.summary, "0 of 1 file fixed, 1 failed");
+            assert_eq!(
+                end.failed,
+                ["It was changed since this was planned: Band/Record/002.flac"]
+            );
+            assert_eq!(end.retry, 0);
+            assert_eq!(rig.title("Band/Record/002.flac"), "Newer");
+        }
+
         #[tokio::test]
         async fn a_file_that_cannot_be_parsed_is_not_offered_for_retry() {
             let rig = Rig::new(songs(2));
@@ -1513,6 +1578,10 @@ mod tests {
             let pending = Again {
                 interrupted: true,
                 batches: vec![("Edit: Band \u{b7} Record".into(), retitle(2))],
+                seen: (1..=2)
+                    .map(|n| format!("Band/Record/{n:03}.flac"))
+                    .filter_map(|f| Some((f.clone(), tags::stamp(&rig.path(&f))?)))
+                    .collect(),
             };
             rig.tidy.keep_for_retry(pending);
             let tidy = rig.restarted();
@@ -1536,8 +1605,39 @@ mod tests {
             let nothing = Again {
                 interrupted: true,
                 batches: Vec::new(),
+                ..Again::default()
             };
             assert_eq!(nothing.status().summary, "");
+        }
+
+        #[tokio::test]
+        async fn a_retry_list_without_stamps_is_not_written() {
+            let rig = Rig::new(songs(1));
+            std::fs::write(
+                rig.dir.join("state").join(RETRY_FILE),
+                serde_json::json!({
+                    "interrupted": true,
+                    "batches": [["Edit: Band \u{b7} Record", retitle(1)]],
+                })
+                .to_string(),
+            )
+            .expect("an older list");
+            let tidy = rig.restarted();
+            assert_eq!(tidy.work().status.retry, 1);
+            tidy.retry().await.expect("retries");
+            let mut state = tidy.work_status();
+            let ended = state.wait_for(|s| !s.running);
+            let end = tokio::time::timeout(Duration::from_secs(120), ended)
+                .await
+                .expect("ends")
+                .expect("status")
+                .clone();
+            assert_eq!(
+                end.failed,
+                ["It was changed since this was planned: Band/Record/001.flac"]
+            );
+            assert_eq!(end.retry, 0);
+            assert_eq!(rig.title("Band/Record/001.flac"), "");
         }
 
         #[tokio::test]
