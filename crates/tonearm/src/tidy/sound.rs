@@ -1,0 +1,323 @@
+use std::fs::File;
+use std::hash::{Hash as _, Hasher as _};
+use std::io::{Read as _, Result, Seek as _, SeekFrom};
+use std::ops::Range;
+
+use lofty::file::FileType;
+
+use super::id3;
+
+const CHUNK: usize = 64 * 1024;
+
+pub fn read_at(f: &mut File, at: u64, buf: &mut [u8]) -> Result<usize> {
+    f.seek(SeekFrom::Start(at))?;
+    let mut got = 0;
+    while got < buf.len() {
+        match f.read(&mut buf[got..])? {
+            0 => break,
+            n => got += n,
+        }
+    }
+    Ok(got)
+}
+
+fn exactly<const N: usize>(f: &mut File, at: u64) -> Result<Option<[u8; N]>> {
+    let mut buf = [0; N];
+    Ok((read_at(f, at, &mut buf)? == N).then_some(buf))
+}
+
+pub fn zeros_at(f: &mut File, mut at: u64) -> Result<u64> {
+    let start = at;
+    let mut buf = vec![0; CHUNK];
+    loop {
+        let got = read_at(f, at, &mut buf)?;
+        let zeros = buf[..got].iter().take_while(|&&b| b == 0).count();
+        at += zeros as u64;
+        if zeros < got || got == 0 {
+            return Ok(at - start);
+        }
+    }
+}
+
+fn equal(a: &mut File, at: Range<u64>, b: &mut File, bt: Range<u64>) -> Result<bool> {
+    if at.end - at.start != bt.end - bt.start {
+        return Ok(false);
+    }
+    let (mut x, mut y) = (vec![0; CHUNK], vec![0; CHUNK]);
+    let mut done = 0;
+    let all = at.end - at.start;
+    while done < all {
+        let want = usize::try_from(all - done).map_or(CHUNK, |n| n.min(CHUNK));
+        let got = read_at(a, at.start + done, &mut x[..want])?;
+        if got != want
+            || read_at(b, bt.start + done, &mut y[..want])? != want
+            || x[..want] != y[..want]
+        {
+            return Ok(false);
+        }
+        done += want as u64;
+    }
+    Ok(true)
+}
+
+fn hashed(f: &mut File, range: Range<u64>) -> Result<u64> {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut buf = vec![0; CHUNK];
+    let mut at = range.start;
+    while at < range.end {
+        let want = usize::try_from(range.end - at).map_or(CHUNK, |n| n.min(CHUNK));
+        if read_at(f, at, &mut buf[..want])? != want {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        buf[..want].hash(&mut h);
+        at += want as u64;
+    }
+    Ok(h.finish())
+}
+
+fn tagless(f: &mut File) -> Result<Range<u64>> {
+    let start = id3::head(f)?.map_or(0, |h| h.bytes.len() as u64);
+    let mut end = f.metadata()?.len();
+    loop {
+        if end >= start + 128 && exactly::<3>(f, end - 128)?.is_some_and(|t| &t == b"TAG") {
+            end -= 128;
+            continue;
+        }
+        if end >= start + 32
+            && let Some(footer) = exactly::<32>(f, end - 32)?
+            && footer.starts_with(b"APETAGEX")
+        {
+            let le = |at: usize| {
+                u32::from_le_bytes([footer[at], footer[at + 1], footer[at + 2], footer[at + 3]])
+            };
+            let header = if le(20) & 0x8000_0000 != 0 { 32 } else { 0 };
+            let len = u64::from(le(12)) + header;
+            if (32..=end - start).contains(&len) {
+                end -= len;
+                continue;
+            }
+        }
+        break;
+    }
+    let start = (start + zeros_at(f, start)?).min(end);
+    Ok(start..end)
+}
+
+struct Flac {
+    kept: Vec<(u8, u64)>,
+    audio: Range<u64>,
+}
+
+fn flac(f: &mut File) -> Result<Option<Flac>> {
+    let mut at = id3::head(f)?.map_or(0, |h| h.bytes.len() as u64);
+    if exactly::<4>(f, at)?.is_none_or(|m| &m != b"fLaC") {
+        return Ok(None);
+    }
+    at += 4;
+    let mut kept = Vec::new();
+    loop {
+        let Some(h) = exactly::<4>(f, at)? else {
+            return Ok(None);
+        };
+        let kind = h[0] & 0x7F;
+        let len = u64::from(u32::from_be_bytes([0, h[1], h[2], h[3]]));
+        if kind != 1 && kind != 4 {
+            kept.push((kind, hashed(f, at + 4..at + 4 + len)?));
+        }
+        at += 4 + len;
+        if h[0] & 0x80 != 0 {
+            break;
+        }
+    }
+    kept.sort_unstable();
+    Ok(Some(Flac {
+        kept,
+        audio: at..f.metadata()?.len(),
+    }))
+}
+
+type Atom = ([u8; 4], Range<u64>);
+
+fn atoms(f: &mut File, within: Range<u64>) -> Result<Option<Vec<Atom>>> {
+    let (mut at, end) = (within.start, within.end);
+    let mut out = Vec::new();
+    while at < end {
+        let Some(h) = exactly::<8>(f, at)? else {
+            return Ok(None);
+        };
+        let (mut head, mut len) = (8, u64::from(u32::from_be_bytes([h[0], h[1], h[2], h[3]])));
+        if len == 1 {
+            let Some(wide) = exactly::<8>(f, at + 8)? else {
+                return Ok(None);
+            };
+            (head, len) = (16, u64::from_be_bytes(wide));
+        } else if len == 0 {
+            len = end - at;
+        }
+        if len < head || at + len > end {
+            return Ok(None);
+        }
+        out.push(([h[4], h[5], h[6], h[7]], at + head..at + len));
+        at += len;
+    }
+    Ok(Some(out))
+}
+
+fn mp4(f: &mut File) -> Result<Option<Vec<Range<u64>>>> {
+    let end = f.metadata()?.len();
+    let sound: Option<Vec<Range<u64>>> = atoms(f, 0..end)?.map(|all| {
+        all.into_iter()
+            .filter(|a| &a.0 == b"mdat")
+            .map(|a| a.1)
+            .collect()
+    });
+    Ok(sound.filter(|s| !s.is_empty()))
+}
+
+fn mp4_items(f: &mut File) -> Result<Option<Vec<Vec<u8>>>> {
+    let end = f.metadata()?.len();
+    let mut within = 0..end;
+    for (name, skip) in [(b"moov", 0), (b"udta", 0), (b"meta", 4), (b"ilst", 0)] {
+        let Some(inside) = atoms(f, within.clone())? else {
+            return Ok(None);
+        };
+        match inside.into_iter().find(|a| &a.0 == name) {
+            Some(found) => within = found.1.start + skip..found.1.end,
+            None if name == b"udta" => {}
+            None => return Ok(Some(Vec::new())),
+        }
+    }
+    let Some(items) = atoms(f, within)? else {
+        return Ok(None);
+    };
+    let mut out = Vec::new();
+    for (id, body) in items {
+        let empty = body.end - body.start == 16;
+        if &id == b"free" || (empty && &id != b"----") {
+            continue;
+        }
+        let mut item = if &id == b"gnre" {
+            b"\xA9gen".to_vec()
+        } else {
+            id.to_vec()
+        };
+        if &id == b"----" {
+            let Some(parts) = atoms(f, body)? else {
+                return Ok(None);
+            };
+            if let Some(name) = parts.into_iter().find(|p| &p.0 == b"name") {
+                let mut text = vec![0; (name.1.end - name.1.start).min(256) as usize];
+                let got = read_at(f, name.1.start, &mut text)?;
+                item.extend(&text[..got]);
+            }
+        }
+        out.push(item);
+    }
+    Ok(Some(out))
+}
+
+pub fn keeps_atoms(a: &mut File, b: &mut File, edited: &[&[u8]]) -> Result<bool> {
+    let (Some(was), Some(now)) = (mp4_items(a)?, mp4_items(b)?) else {
+        return Ok(false);
+    };
+    Ok(was
+        .iter()
+        .filter(|item| !edited.iter().any(|e| item.starts_with(e)))
+        .all(|item| now.contains(item)))
+}
+
+fn chunk(f: &mut File, form: &[u8; 4], id: &[u8; 4], big: bool) -> Result<Option<Range<u64>>> {
+    let end = f.metadata()?.len();
+    if exactly::<4>(f, 0)?.is_none_or(|m| &m != form) {
+        return Ok(None);
+    }
+    let mut at = 12;
+    while let Some(h) = exactly::<8>(f, at)? {
+        let size = [h[4], h[5], h[6], h[7]];
+        let len = u64::from(if big {
+            u32::from_be_bytes(size)
+        } else {
+            u32::from_le_bytes(size)
+        });
+        if &h[..4] == id {
+            return Ok(Some(at + 8..(at + 8 + len).min(end)));
+        }
+        at += 8 + len + (len & 1);
+    }
+    Ok(None)
+}
+
+fn ogg(f: &mut File) -> Result<Option<(u64, u64)>> {
+    let end = f.metadata()?.len();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let (mut at, mut packet, mut open) = (0, 0u64, false);
+    let mut body = vec![0; 255 * 255];
+    while at < end {
+        let Some(head) = exactly::<27>(f, at)? else {
+            return Ok(None);
+        };
+        if !head.starts_with(b"OggS") {
+            return Ok(None);
+        }
+        let mut lacing = [0; 255];
+        let segments = usize::from(head[26]);
+        if read_at(f, at + 27, &mut lacing[..segments])? != segments {
+            return Ok(None);
+        }
+        let len: usize = lacing[..segments].iter().map(|&l| usize::from(l)).sum();
+        if read_at(f, at + 27 + segments as u64, &mut body[..len])? != len {
+            return Ok(None);
+        }
+        let mut from = 0;
+        for &l in &lacing[..segments] {
+            let to = from + usize::from(l);
+            if packet != 1 {
+                body[from..to].hash(&mut h);
+            }
+            open = l == 255;
+            if !open {
+                packet.hash(&mut h);
+                packet += 1;
+            }
+            from = to;
+        }
+        at += (27 + segments + len) as u64;
+    }
+    Ok((packet >= 2 && !open).then(|| (packet, h.finish())))
+}
+
+pub fn same(kind: FileType, a: &mut File, b: &mut File) -> Result<bool> {
+    let riff = |a: &mut File, b: &mut File, form, id, big| -> Result<bool> {
+        match (chunk(a, form, id, big)?, chunk(b, form, id, big)?) {
+            (Some(x), Some(y)) => equal(a, x, b, y),
+            _ => Ok(false),
+        }
+    };
+    match kind {
+        FileType::Mpeg | FileType::Ape | FileType::WavPack => {
+            let (x, y) = (tagless(a)?, tagless(b)?);
+            equal(a, x, b, y)
+        }
+        FileType::Flac => match (flac(a)?, flac(b)?) {
+            (Some(x), Some(y)) => Ok(x.kept == y.kept && equal(a, x.audio, b, y.audio)?),
+            _ => Ok(false),
+        },
+        FileType::Mp4 => match (mp4(a)?, mp4(b)?) {
+            (Some(x), Some(y)) if x.len() == y.len() => {
+                for (x, y) in x.into_iter().zip(y) {
+                    if !equal(a, x, b, y)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            _ => Ok(false),
+        },
+        FileType::Wav => riff(a, b, b"RIFF", b"data", false),
+        FileType::Aiff => riff(a, b, b"FORM", b"SSND", true),
+        FileType::Vorbis | FileType::Opus => {
+            Ok(matches!((ogg(a)?, ogg(b)?), (Some(x), Some(y)) if x == y))
+        }
+        _ => Ok(false),
+    }
+}

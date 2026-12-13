@@ -1,5 +1,3 @@
-//! Tags and names over HTTP; changes are gated like the cover finder's.
-
 use std::net::SocketAddr;
 
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State};
@@ -15,7 +13,6 @@ use super::guard::{Gate, no_store};
 use super::server::AppState;
 use crate::tidy::TidyError;
 
-/// A list of album ids: some thousands fit.
 const MAX_PICKS: usize = 512 * 1024;
 
 const GATE: Gate = Gate::new("tag and file name changes need");
@@ -40,6 +37,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/api/tidy/batch/{id}/undo", post(undo))
         .route("/api/tidy/run/{id}/undo", post(undo_run))
         .route("/api/tidy/stop", post(stop))
+        .route("/api/tidy/retry", post(retry))
         .layer(DefaultBodyLimit::max(1024))
 }
 
@@ -221,7 +219,7 @@ async fn undo(
     if let Err(r) = GATE.check(&app, peer, req.headers()) {
         return r;
     }
-    done(app.tidy.undo(id))
+    done(app.tidy.undo(id).await)
 }
 
 async fn stop(
@@ -235,6 +233,17 @@ async fn stop(
     done(app.tidy.stop())
 }
 
+async fn retry(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+) -> Response {
+    if let Err(r) = GATE.check(&app, peer, req.headers()) {
+        return r;
+    }
+    done(app.tidy.retry().await)
+}
+
 async fn undo_run(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -244,7 +253,7 @@ async fn undo_run(
     if let Err(r) = GATE.check(&app, peer, req.headers()) {
         return r;
     }
-    done(app.tidy.undo_run(id))
+    done(app.tidy.undo_run(id).await)
 }
 
 async fn apply_lidarr(
