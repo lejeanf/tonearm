@@ -551,7 +551,7 @@ impl Duplicates {
         Ok(())
     }
 
-    async fn rescan(&self) -> Option<String> {
+    pub(crate) async fn rescan(&self) -> Option<String> {
         let client = self.mpd.as_ref()?;
         crate::tidy::sync::rescan(client)
             .await
