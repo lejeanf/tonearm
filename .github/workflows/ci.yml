@@ -136,8 +136,9 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      # Default members: the server and the shared types.
+      - run: sudo apt-get install -y --no-install-recommends strace
       - run: cargo test --locked
+      - run: cargo test --locked -p tonearm-ui
 
   msrv:
     name: MSRV (1.89)
@@ -298,6 +299,26 @@ jobs:
           TONEARM_BIN: ${{ github.workspace }}/bin/tonearm
           TONEARM_FAKE_MPD: ${{ github.workspace }}/bin/fake_mpd
         run: npm --prefix e2e run library
+      - name: Playlists (build, reorder, play)
+        env:
+          TONEARM_BIN: ${{ github.workspace }}/bin/tonearm
+          TONEARM_FAKE_MPD: ${{ github.workspace }}/bin/fake_mpd
+        run: npm --prefix e2e run playlists
+      - name: Radio search filters
+        env:
+          TONEARM_BIN: ${{ github.workspace }}/bin/tonearm
+          TONEARM_FAKE_MPD: ${{ github.workspace }}/bin/fake_mpd
+        run: npm --prefix e2e run radios
+      - name: Room card (fake room, volume, meters)
+        env:
+          TONEARM_BIN: ${{ github.workspace }}/bin/tonearm
+          TONEARM_FAKE_MPD: ${{ github.workspace }}/bin/fake_mpd
+        run: npm --prefix e2e run room
+      - name: Updates page and the service worker after a rebuild
+        env:
+          TONEARM_BIN: ${{ github.workspace }}/bin/tonearm
+          TONEARM_FAKE_MPD: ${{ github.workspace }}/bin/fake_mpd
+        run: npm --prefix e2e run updates
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
@@ -333,6 +354,10 @@ jobs:
         run: scripts/test-dev-instance.sh
       - name: Which CI jobs a change needs
         run: scripts/test-ci-changes.sh
+      - name: Every test file is run by a job
+        run: |
+          scripts/check-tests-run.sh --prove
+          scripts/check-tests-run.sh
 
   actionlint:
     name: Workflows (actionlint)
