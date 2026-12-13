@@ -4,7 +4,7 @@ use crate::TestResult;
 use crate::app::{App, LOSSLESS, LOSSY, make_tree, original, spare};
 use crate::support::TempDir;
 
-const REFUSED_WHOLE_TODAY: &[&str] = &["/api/tidy/edit"];
+const REFUSED_WHOLE_TODAY: &[&str] = &[];
 
 fn plain_words(job: &Value) -> TestResult {
     for line in job["job"]["failed"].as_array().ok_or("no failed list")? {
