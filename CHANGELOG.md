@@ -16,6 +16,9 @@ means nothing has been released yet.
   fix. After a restart of the server in the middle of a write, the page says how many files
   may not be done and offers them again. A retry leaves alone a file that was changed since
   the write was planned, so it never writes over newer tags.
+- **Edit tags goes on without a file that left the library or changed** since the editor was
+  opened: the other files are written and that one is named. An edit of thousands of tracks at
+  once is no longer refused as too large.
 - **Tags & names: the progress of a running change is back when you return to the page** or
   reload it, with live counts.
 
