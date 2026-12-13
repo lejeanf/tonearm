@@ -185,6 +185,14 @@ pub async fn run(bin: Arc<Bin>, dups: Arc<Duplicates>, log: Option<crate::engine
         let text = format!("The old trash folder could not become {folder}: {why}");
         tell(&log, Severity::Warn, "library.trash_rename_failed", &text).await;
     }
+    if started.shared {
+        if let Some(why) = dups.rescan().await {
+            tell(&log, Severity::Warn, "library.trash_hidden", &why).await;
+        } else {
+            let text = format!("MPD can read {folder}/.mpdignore again and skips the trash folder");
+            tell(&log, Severity::Info, "library.trash_hidden", &text).await;
+        }
+    }
     if started.found > 0 || started.dropped > 0 {
         let text = format!(
             "The trash list follows its folder: {} listed again, {} no longer there",

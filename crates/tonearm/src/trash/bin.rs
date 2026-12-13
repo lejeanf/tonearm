@@ -108,6 +108,7 @@ pub struct Startup {
     pub found: usize,
     pub dropped: usize,
     pub cleared: usize,
+    pub shared: bool,
     pub problem: Option<String>,
 }
 
@@ -153,6 +154,23 @@ fn count(n: usize) -> u32 {
 
 fn there(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok()
+}
+
+#[cfg(unix)]
+fn share(file: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+    let Ok(meta) = std::fs::metadata(file) else {
+        return false;
+    };
+    if meta.permissions().mode() & 0o044 == 0o044 {
+        return false;
+    }
+    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o644)).is_ok()
+}
+
+#[cfg(not(unix))]
+fn share(_file: &Path) -> bool {
+    false
 }
 
 fn real_dir(path: &Path) -> bool {
@@ -542,7 +560,7 @@ impl Bin {
         now
     }
 
-    fn prepare(&self) -> Result<(), Refused> {
+    fn prepare(&self) -> Result<bool, Refused> {
         let dir = self.root.join(self.dir());
         match std::fs::create_dir(&dir) {
             Ok(()) => {
@@ -556,13 +574,17 @@ impl Bin {
         if !real_dir(&dir) {
             return Err(Refused::Other(format!("{} is not a folder", self.dir())));
         }
+        let mut repaired = false;
         for (name, body) in IGNORES {
             let file = dir.join(name);
-            if !there(&file) {
-                std::fs::write(file, body)?;
+            if there(&file) {
+                repaired |= share(&file);
+            } else {
+                std::fs::write(&file, body)?;
+                share(&file);
             }
         }
-        Ok(())
+        Ok(repaired)
     }
 
     fn claim(&self) -> Result<u64, Refused> {
@@ -920,7 +942,7 @@ impl Bin {
         if !real_dir(&trash) {
             return report;
         }
-        let _ = self.prepare();
+        report.shared = self.prepare().unwrap_or(false);
         let mut on_disk = HashSet::new();
         let mut highest = 0;
         for e in std::fs::read_dir(&trash).into_iter().flatten().flatten() {
@@ -1111,6 +1133,34 @@ mod tests {
         let run = bin.begin("Restoring", 3).expect("starts");
         drop(run);
         assert_eq!(bin.job().summary, "Interrupted");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_files_that_hide_the_trash_from_mpd_can_be_read_by_everyone() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = music("ignores");
+        let bin = open(&root);
+        trash_song(&bin, &root, "S/1.flac", "One");
+        let trash = root.join(TRASH_DIR);
+        let mode = |name: &str| {
+            std::fs::metadata(trash.join(name))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777
+        };
+        for (name, _) in IGNORES {
+            assert_eq!(mode(name), 0o644, "{name}");
+            std::fs::set_permissions(trash.join(name), std::fs::Permissions::from_mode(0o600))
+                .unwrap();
+        }
+        assert!(bin.startup().shared, "found unreadable and made readable");
+        for (name, _) in IGNORES {
+            assert_eq!(mode(name), 0o644, "{name} after a start");
+        }
+        assert!(!bin.startup().shared, "nothing to repair the second time");
         let _ = std::fs::remove_dir_all(root);
     }
 

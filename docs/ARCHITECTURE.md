@@ -931,7 +931,9 @@ Removed albums and the songs Duplicates sets aside go to one trash: the visible 
 `<music root>/_Tonearm_Trash/`. Each entry has its own folder, `<id>/`, holding the files at
 the paths they had, so a move is a rename on the same filesystem, and a file
 `<id>/.tonearm-info.json` that describes the entry. The trash folder holds a `.mpdignore` of
-`*` (MPD) and an empty `.ignore` (Jellyfin). Nothing is deleted until the trash is emptied,
+`*` (MPD) and an empty `.ignore` (Jellyfin), both readable by every user (mode 0644) whatever
+the service's umask, since MPD runs as another user; `Bin::startup` repairs their mode and a
+rescan follows a repair. Nothing is deleted until the trash is emptied,
 and it is never emptied by itself. No scan of Tonearm lists what is in it or in a top-level
 folder that starts with `.tonearm-` (`library::model::is_own`: the library index, the cover
 finder's walk, the music-folder probe).
