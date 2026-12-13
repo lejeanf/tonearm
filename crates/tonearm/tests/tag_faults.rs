@@ -3,7 +3,7 @@
 #[path = "support/tag_audio.rs"]
 mod audio;
 
-use std::sync::{Mutex, PoisonError};
+use std::process::Command;
 
 use audio::{EVERY, Folder, Kind};
 use tonearm::tidy::tags::{self, Field, Skip};
@@ -37,10 +37,28 @@ fn grown(kind: Kind, limit: u64) -> (Result<(), Skip>, Vec<String>, bool) {
     (done, folder.names(), kept)
 }
 
-static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+const CHILD: &str = "TONEARM_FILE_SIZE_CHILD";
+
+fn in_its_own_process(name: &str, body: impl FnOnce()) {
+    if std::env::var_os(CHILD).is_some() {
+        body();
+        return;
+    }
+    let done = Command::new(std::env::current_exe().expect("this test binary"))
+        .args([name, "--exact", "--nocapture"])
+        .env(CHILD, "1")
+        .output()
+        .expect("child");
+    let said = String::from_utf8_lossy(&done.stdout);
+    println!("{said}");
+    let errors = String::from_utf8_lossy(&done.stderr);
+    assert!(
+        done.status.success() && said.contains("1 passed"),
+        "{said}\n{errors}"
+    );
+}
 
 fn every_kind_out_of_room(mut check: impl FnMut(Kind, u64, Skip)) {
-    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     // SAFETY: ignoring SIGXFSZ turns an oversized write into an error, with no handler to run.
     unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) };
     for kind in EVERY {
@@ -59,19 +77,26 @@ fn every_kind_out_of_room(mut check: impl FnMut(Kind, u64, Skip)) {
 
 #[test]
 fn a_write_that_runs_out_of_room_leaves_the_file_and_no_copy() {
-    let mut failures = 0;
-    every_kind_out_of_room(|_, _, _| failures += 1);
-    println!("{failures} writes failed part way");
-    assert_eq!(failures, EVERY.len() * 5);
+    in_its_own_process(
+        "a_write_that_runs_out_of_room_leaves_the_file_and_no_copy",
+        || {
+            let mut failures = 0;
+            every_kind_out_of_room(|_, _, _| failures += 1);
+            println!("{failures} writes failed part way");
+            assert_eq!(failures, EVERY.len() * 5);
+        },
+    );
 }
 
 #[test]
 fn a_write_that_runs_out_of_room_is_offered_for_retry() {
-    let mut unretried = Vec::new();
-    every_kind_out_of_room(|kind, limit, why| {
-        if !why.worth_retrying() {
-            unretried.push(format!("{kind:?} at {limit}: {why:?}"));
-        }
+    in_its_own_process("a_write_that_runs_out_of_room_is_offered_for_retry", || {
+        let mut unretried = Vec::new();
+        every_kind_out_of_room(|kind, limit, why| {
+            if !why.worth_retrying() {
+                unretried.push(format!("{kind:?} at {limit}: {why:?}"));
+            }
+        });
+        assert!(unretried.is_empty(), "\n{}", unretried.join("\n"));
     });
-    assert!(unretried.is_empty(), "\n{}", unretried.join("\n"));
 }
