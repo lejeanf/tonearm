@@ -870,7 +870,9 @@ and the comparison working.
   the copies to flag, then the exact copies to move. Each copy gets its own verdict
   (`flag_verdicts`: a song never loses its last copy, and a refusal for one song does not
   touch another), and the request is as large as the page's selection (8 MiB of JSON, no
-  count limit below the list's own).
+  count limit below the list's own). `POST /api/duplicates/flag` uses the same verdicts
+  without a job: it flags what it can and answers with the others and their reasons
+  (`DupDone.failed`).
 - **The job.** `fix` and `set-aside` check that the folder can be written, start the trash's
   one job (`trash::Bin`) and answer 202 with its status (`tidy::WorkStatus`); the pages follow
   it as the [trash](#trash) describes, with its summary ("1,198 of 1,200 fixed, 2 failed"),

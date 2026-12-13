@@ -31,6 +31,8 @@ means nothing has been released yet.
 - **File work no longer stalls the server.** Moves, the write check and saves run apart from
   the requests, with a time limit, so a slow share gives a failed item with its reason and
   not "server unreachable".
+- Flagging several copies at once no longer stops at one that cannot be flagged: the others
+  are flagged and the page says which one was not, and why.
 - A file or folder with a backslash in its name can be set aside, restored and deleted from
   the trash like any other.
 - A move that ran out of time says it may still finish, and nothing else starts in the trash
