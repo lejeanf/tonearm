@@ -117,7 +117,6 @@ fn copies(n: usize) -> &'static str {
 fn plain(path: &str) -> bool {
     !path.is_empty()
         && !path.starts_with('/')
-        && !path.contains('\\')
         && path
             .split('/')
             .all(|p| !p.is_empty() && p != "." && p != "..")
@@ -965,7 +964,17 @@ mod tests {
     #[test]
     fn only_plain_relative_paths_are_taken() {
         assert!(plain("A/B/01.flac"));
-        for bad in ["", "/etc/passwd", "A/../B", "./a", "A//B", "A\\B", "A/"] {
+        assert!(plain("A/Back\\Slash/01.flac"), "a backslash is a letter");
+        for bad in [
+            "",
+            "/etc/passwd",
+            "A/../B",
+            "./a",
+            "A//B",
+            "A/",
+            "..",
+            "A/..",
+        ] {
             assert!(!plain(bad), "{bad}");
         }
     }
