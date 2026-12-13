@@ -815,7 +815,8 @@ server"), which leaves every preview working.
   UTF-8, a field name outside the specification, a damaged atom or chunk make the file
   `Unreadable`); an MP3 whose frames cannot be walked to the end of the tag, and an MP4 whose
   list of atoms (walked by `sound::keeps_atoms`, not by `lofty`) is not all there after the
-  write, are `OthersLost`. A read-only file and a symbolic link (`Link`) are refused before
+  write, or that holds a `meta` directly under `moov` beside a `udta` (`lofty` would add a
+  second tag list there), are `OthersLost`. A read-only file and a symbolic link (`Link`) are refused before
   anything is copied, and a file whose size, time or inode changed while the copy was made is
   left alone (`Changed`, which wins over any other failure of that write). A real I/O error
   while `lofty` saves is passed on as such, so the file is offered for retry. MP3 and FLAC are spliced in 64 KiB pieces and allowed up to 4 GiB; the other

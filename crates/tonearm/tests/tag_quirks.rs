@@ -522,7 +522,7 @@ fn an_m4a_without_udta_never_gains_a_second_tag_list() {
 }
 
 #[test]
-#[ignore = "defect: tags under moov/meta are not read, and a write adds a second list beside them"]
+#[ignore = "defect: tags under moov/meta beside a udta are not read; a write is refused"]
 fn an_m4a_with_its_tags_under_moov_beside_udta_shows_them() {
     let bytes = audio::m4a_of(1500, false, false, Meta::Moov(audio::ilst()));
     let (_folder, path) = folder_with(Kind::M4a, &bytes);
@@ -530,6 +530,17 @@ fn an_m4a_with_its_tags_under_moov_beside_udta_shows_them() {
         tags::read(&path, &[Field::Album]),
         Ok(vec![(Field::Album, vec!["Old album".to_owned()])])
     );
+}
+
+#[test]
+fn an_m4a_with_its_tags_under_moov_beside_udta_is_not_given_a_second_list() {
+    let bytes = audio::m4a_of(1500, false, false, Meta::Moov(audio::ilst()));
+    let (_folder, path) = folder_with(Kind::M4a, &bytes);
+    assert_eq!(
+        tags::write(&path, &title("A new title")),
+        Err(Skip::OthersLost)
+    );
+    assert_eq!(std::fs::read(&path).expect("file"), bytes);
 }
 
 #[test]
