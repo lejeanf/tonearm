@@ -8,6 +8,39 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Changed
+
+- **The trash is a folder you can see.** It is `_Tonearm_Trash` at the top of the music
+  folder (before: the hidden `.tonearm-trash`, which a Windows share does not show). The
+  old folder is renamed at the first start with everything in it, and **Music > Trash** says
+  where it is. MPD and Jellyfin skip it.
+- **Fix N and Set aside go on past a file that fails.** They end with "1,198 of 1,200 fixed,
+  2 failed" and each failure with its reason in plain words; **Retry failed** tries those
+  again. Fix N is one run whatever the number of songs ticked (before: refused above 200
+  files, and stopped whole on one file).
+- **A running job is shown again when you come back.** Duplicates and Trash both show the
+  job that runs, its progress, its end and its failures, whichever page started it.
+- In **Trash**, an item that is not in the list can only be deleted; to get it back, move it
+  out of the folder.
+
+### Fixed
+
+- **What is in the trash is what the page lists, also after a crash or power cut.** Each item
+  in the trash describes itself on disk before its files move, and the list is checked
+  against the folder at each start.
+- **File work no longer stalls the server.** Moves, the write check and saves run apart from
+  the requests, with a time limit, so a slow share gives a failed item with its reason and
+  not "server unreachable".
+- A move that ran out of time says it may still finish, and nothing else starts in the trash
+  until it has ended. An album moved to another disk that fails halfway is put back whole.
+- A copy is set aside only while it is still the file that was compared and the copy that is
+  kept is still there.
+
+### Removed
+
+- `GET /api/duplicates/aside`, `POST /api/duplicates/put-back`, `/empty` and `/stop`, and
+  `POST /api/trash/ghost/restore`. Use `/api/trash`.
+
 ## [0.1.10] - 2026-12-11
 
 ### Added

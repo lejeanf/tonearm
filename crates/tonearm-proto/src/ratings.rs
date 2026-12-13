@@ -54,6 +54,13 @@ pub struct TrashRequest {
     pub id: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TrashJob {
+    pub job: crate::tidy::WorkStatus,
+    #[serde(default)]
+    pub retry: bool,
+}
+
 /// Several entries at once (`/api/trash/restore-many`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrashIds {
@@ -99,8 +106,7 @@ pub struct TrashGhost {
     pub name: String,
     pub files: u32,
     pub bytes: u64,
-    /// A numbered folder: its files can go back where they were.
-    pub restorable: bool,
+    pub numbered: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -121,6 +127,10 @@ pub struct TrashList {
     /// Why nothing can change, when not writable.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub why: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub folder: String,
+    #[serde(default)]
+    pub retry: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]

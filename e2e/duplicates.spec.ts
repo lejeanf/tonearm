@@ -142,7 +142,7 @@ test("the list sorts by artist or album, and Fix decides the ticked songs after 
   await confirm.getByRole("button", { name: "Fix", exact: true }).click();
   await expect.poll(() => target.trashed(DOWNLOAD)).toBe(true);
   expect(target.musicFile(MAIN)).toBe(true);
-  await expect(page.getByRole("status").filter({ hasText: "Set aside 1 file" })).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole("status").filter({ hasText: "2 of 2 fixed" })).toBeVisible({ timeout: 30_000 });
   await expect(page.getByText("1 song with copies")).toBeVisible();
   await expect(songs).not.toContainText("Paper Moon");
   await expect(bar).toContainText("1 selected");
@@ -160,7 +160,7 @@ test("the list sorts by artist or album, and Fix decides the ticked songs after 
 
 test("a running set-aside shows how far it is, with Stop, and locks the other buttons", async ({ page }) => {
   let stopped = false;
-  await page.route("**/api/duplicates/stop", (route) => {
+  await page.route("**/api/trash/stop", (route) => {
     stopped = true;
     return route.fulfill({ status: 204 });
   });
@@ -179,6 +179,14 @@ test("a running set-aside shows how far it is, with Stop, and locks the other bu
     };
     await route.fulfill({ json: overview });
   });
+  await page.route("**/api/trash/job", (route) =>
+    route.fulfill({
+      json: {
+        job: { running: true, what: "Setting aside", done: 34, total: 1200, current: DOWNLOAD, moved: 33, errors: 1, stoppable: true, stopping: stopped },
+        retry: false,
+      },
+    }),
+  );
   await open(page);
   const card = page.getByRole("region", { name: "Progress" });
   await expect(card).toContainText("Setting aside 34 of 1,200…");
@@ -191,13 +199,19 @@ test("a running set-aside shows how far it is, with Stop, and locks the other bu
   expect(stopped).toBe(true);
 });
 
-test("an unfolded song stays as it is while a job refreshes the page, and Skip unfolds the next one", async ({ page }) => {
+test("an unfolded song stays as it is while a job runs, and Skip unfolds the next one", async ({ page }) => {
   let overviews = 0;
+  let asks = 0;
+  const job = () => ({ running: true, what: "Setting aside", done: asks, total: 1200, current: DOWNLOAD, moved: asks, errors: 0, stoppable: true, stopping: false });
+  await page.route("**/api/trash/job", (route) => {
+    asks += 1;
+    return route.fulfill({ json: { job: job(), retry: false } });
+  });
   await page.route("**/api/duplicates", async (route) => {
     const overview = await (await route.fetch()).json();
     const moon = overview.groups.find((g: { title: string }) => g.title === "Paper Moon");
     overview.groups.push({ ...moon, id: "second", title: "Second Song" });
-    overview.job = { running: true, what: "Setting aside", done: overviews, total: 1200, current: DOWNLOAD, moved: overviews, errors: 0, stoppable: true, stopping: false };
+    overview.job = job();
     overviews += 1;
     await route.fulfill({ json: overview });
   });
@@ -211,9 +225,11 @@ test("an unfolded song stays as it is while a job refreshes the page, and Skip u
   await moon.getByRole("radio").nth(0).focus();
   await moon.locator(".wave-seek").first().evaluate((el) => el.setAttribute("data-kept", "yes"));
 
-  const before = overviews;
-  await expect.poll(() => overviews, { timeout: 15_000 }).toBeGreaterThanOrEqual(before + 2);
-  await expect(page.getByRole("region", { name: "Progress" })).toContainText(/Setting aside \d+ of 1,200/);
+  const before = asks;
+  const read = overviews;
+  await expect.poll(() => asks, { timeout: 15_000 }).toBeGreaterThanOrEqual(before + 2);
+  await expect(page.getByRole("region", { name: "Progress" })).toContainText(/Setting aside [1-9]\d* of 1,200/);
+  expect(overviews, "the songs are not read again for the job's progress").toBe(read);
   await expect(moon.locator(".wave-seek").first()).toHaveAttribute("data-kept", "yes");
   await expect(moon.getByRole("radio").nth(0)).toBeFocused();
 
@@ -222,6 +238,32 @@ test("an unfolded song stays as it is while a job refreshes the page, and Skip u
   const second = rows.filter({ hasText: "Second Song" }).locator(".cmp");
   await expect(second).toContainText("2 of 2 to compare");
   await expect(second.getByRole("button", { name: "Skip" })).toHaveCount(0);
+});
+
+test("a copy that cannot be set aside is named with its reason, and Retry failed does it once the cause is gone", async ({ page }) => {
+  await open(page);
+  target.moveMusic(MAIN, "held.flac");
+  try {
+    await page.getByRole("checkbox", { name: "Select Opening" }).check();
+    await page.getByRole("region", { name: "Selection" }).getByRole("button", { name: "Fix 1" }).click();
+    await page.getByRole("dialog", { name: "Please confirm" }).getByRole("button", { name: "Fix", exact: true }).click();
+    await expect(page.getByRole("status").filter({ hasText: "0 of 1 fixed, 1 failed" })).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByRole("list", { name: "Problems" })).toContainText(`${DOWNLOAD}: not an exact copy of one that is kept`);
+    expect(target.musicFile(DOWNLOAD), "the last copy stays").toBe(true);
+    await axe(page);
+  } finally {
+    target.moveMusic("held.flac", MAIN);
+  }
+  await page.getByRole("button", { name: "Retry failed" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "1 of 1 fixed" })).toBeVisible({ timeout: 30_000 });
+  expect(target.trashed(DOWNLOAD)).toBe(true);
+  expect(target.musicFile(MAIN)).toBe(true);
+  await expect(page.getByRole("button", { name: "Retry failed" })).toHaveCount(0);
+
+  await page.getByRole("link", { name: "Open the trash" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "1 of 1 fixed" }), "the trash page shows the same job").toBeVisible();
+  await page.locator("li", { hasText: DOWNLOAD }).getByRole("button", { name: /^Restore / }).click();
+  await expect.poll(() => target.musicFile(DOWNLOAD)).toBe(true);
 });
 
 test("Check this album leads to the songs of that album only, with a way back to all", async ({ page }) => {
@@ -262,7 +304,7 @@ test("an exact copy is set aside into the trash after a confirmation, restored, 
   await expect.poll(() => target.musicFile(DOWNLOAD)).toBe(false);
   expect(target.trashed(DOWNLOAD)).toBe(true);
   expect(target.musicFile(MAIN)).toBe(true);
-  await expect(page.getByRole("status").filter({ hasText: "Set aside 1 file" })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "1 of 1 set aside" })).toBeVisible();
 
   await page.getByRole("link", { name: "Open the trash" }).click();
   await expect(page.getByRole("region", { name: "Selection" })).toHaveCount(0);
