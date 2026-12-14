@@ -94,5 +94,11 @@ mod tests {
     fn a_count_too_big_for_the_page_stays_at_the_largest() {
         assert_eq!(count(12), 12);
         assert_eq!(count(usize::MAX), u32::MAX);
+        let past = usize::try_from(u64::from(u32::MAX) + 1).unwrap();
+        assert_eq!(
+            count(past),
+            u32::MAX,
+            "a count past the range must not wrap"
+        );
     }
 }
