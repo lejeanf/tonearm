@@ -3,9 +3,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
-use tonearm_proto::tidy::BatchInfo;
+use tonearm_proto::tidy::{BatchDetail, BatchInfo, Change, FieldSummary, Rename};
 
-use super::tags::Values;
+use super::tags::{Field, Values};
+use crate::library::model::parent;
 use crate::library::write_atomic;
 
 const SHOWN: usize = 30;
@@ -75,7 +76,92 @@ impl Batch {
             unfinished: !self.synced,
             run: self.run,
             albums: self.albums,
+            summary: self.summary(),
         }
+    }
+
+    fn changes(&self) -> impl Iterator<Item = Change> + '_ {
+        self.tags.iter().flat_map(|edit| {
+            edit.after.iter().filter_map(|(field, after)| {
+                let before = edit.before.iter().find(|(f, _)| f == field);
+                let old = before.map(|(_, v)| v.join("; ")).unwrap_or_default();
+                let new = after.join("; ");
+                (old != new).then(|| Change {
+                    file: edit.uri.clone(),
+                    field: words(*field).to_owned(),
+                    old,
+                    new,
+                })
+            })
+        })
+    }
+
+    fn summary(&self) -> Vec<FieldSummary> {
+        let mut out: Vec<FieldSummary> = Vec::new();
+        for change in self.changes() {
+            count_in(&mut out, &change.field, &change.old, &change.new);
+        }
+        for m in self.moves.iter().filter(|m| m.track) {
+            count_in(&mut out, "Folder", parent(&m.from), parent(&m.to));
+        }
+        out
+    }
+
+    pub fn detail(&self) -> BatchDetail {
+        BatchDetail {
+            changes: self.changes().collect(),
+            moves: self
+                .moves
+                .iter()
+                .map(|m| Rename {
+                    album: parent(&m.from).to_owned(),
+                    from: m.from.clone(),
+                    to: m.to.clone(),
+                })
+                .collect(),
+        }
+    }
+}
+
+fn count_in(summary: &mut Vec<FieldSummary>, field: &str, old: &str, new: &str) {
+    let Some(held) = summary.iter_mut().find(|s| s.field == field) else {
+        summary.push(FieldSummary {
+            field: field.to_owned(),
+            old: old.to_owned(),
+            new: new.to_owned(),
+            files: 1,
+        });
+        return;
+    };
+    held.files = held.files.saturating_add(1);
+    if held.old != old {
+        held.old.clear();
+    }
+    if held.new != new {
+        held.new.clear();
+    }
+}
+
+fn words(field: Field) -> &'static str {
+    match field {
+        Field::Title => "Title",
+        Field::Artist => "Artist",
+        Field::AlbumArtist => "Album artist",
+        Field::Album => "Album",
+        Field::Track => "Track",
+        Field::Disc => "Disc",
+        Field::Year => "Year",
+        Field::Genre => "Genre",
+        Field::MbTrack => "MusicBrainz track id",
+        Field::MbAlbum => "MusicBrainz album id",
+        Field::MbArtist => "MusicBrainz artist id",
+    }
+}
+
+impl super::Tidy {
+    pub fn batch(&self, id: u64) -> Option<BatchDetail> {
+        let state = self.cfg.state_dir.as_ref()?;
+        Some(Journal::new(state, &self.listed).load(id)?.detail())
     }
 }
 

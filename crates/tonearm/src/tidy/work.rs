@@ -8,7 +8,7 @@ use tonearm_proto::tidy::{
 };
 use tonearm_proto::{Severity, Source};
 
-use super::analyze::{Group, spelling_key};
+use super::analyze::{Group, common, spelling_key};
 use super::edit;
 use super::journal::{Batch, Journal, Move, TagEdit};
 use super::log::Entry;
@@ -235,6 +235,33 @@ fn label_of(g: &Group) -> String {
     }
 }
 
+fn label_after(g: &Group, changes: &[Change]) -> String {
+    match names_after(g, changes) {
+        (a, b) if a.is_empty() && b.is_empty() => g.dir.clone(),
+        (a, b) => format!("{a} \u{b7} {b}"),
+    }
+}
+
+fn names_after(g: &Group, changes: &[Change]) -> (String, String) {
+    let new: HashMap<(&str, &str), &str> = changes
+        .iter()
+        .map(|c| ((c.file.as_str(), c.field.as_str()), c.new.as_str()))
+        .collect();
+    let most = |field: &str, was: fn(&DbSong) -> &str| {
+        common(g.songs.iter().map(|s| {
+            let written = new.get(&(s.uri.as_str(), field)).copied();
+            written.unwrap_or_else(|| was(s))
+        }))
+        .0
+    };
+    let album_artist = most("Album artist", |s| &s.album_artist);
+    let artist = match album_artist.is_empty() {
+        true => most("Artist", |s| &s.artist),
+        false => album_artist,
+    };
+    (artist, most("Album", |s| &s.album))
+}
+
 fn top(path: &str) -> &str {
     path.split_once('/').map_or("", |(first, _)| first)
 }
@@ -299,10 +326,15 @@ impl Tidy {
             .nth(candidate as usize)
             .filter(|c| !c.changes.is_empty())
             .ok_or_else(|| refuse("there is nothing to write"))?;
-        let words = [fix.album.artist.as_str(), fix.album.title.as_str()];
-        let label = match words.iter().all(|w| !w.is_empty()) {
-            true => format!("Tags: {} · {}", words[0], words[1]),
-            false => format!("Tags: {}", fix.album.folder),
+        let s = self.scan().await?;
+        let names = s
+            .groups
+            .iter()
+            .find(|g| g.id == id)
+            .map(|g| names_after(g, &chosen.changes));
+        let label = match names {
+            Some((a, b)) if !a.is_empty() && !b.is_empty() => format!("Tags: {a} · {b}"),
+            _ => format!("Tags: {}", fix.album.folder),
         };
         self.start(
             ready,
@@ -361,9 +393,9 @@ impl Tidy {
             .chunks(ALBUMS_PER_BATCH)
             .map(|chunk| {
                 let label = match chunk {
-                    [(g, _)] => format!("Tags: {}", label_of(g)),
-                    [(g, _), rest @ ..] => {
-                        format!("Tags: {} and {} more albums", label_of(g), rest.len())
+                    [(g, c)] => format!("Tags: {}", label_after(g, c)),
+                    [(g, c), rest @ ..] => {
+                        format!("Tags: {} and {} more albums", label_after(g, c), rest.len())
                     }
                     [] => "Tags".to_owned(),
                 };
@@ -416,7 +448,8 @@ impl Tidy {
             .collect();
         let edit::Checked { changes, left } =
             edit::checked(changes, |f| known.get(f).map(|(_, s)| edit::row_of(s)))?;
-        let label = format!("Edit: {}", label_of(known[changes[0].file.as_str()].0));
+        let of = known[changes[0].file.as_str()].0;
+        let label = format!("Edit: {}", label_after(of, &changes));
         let mut left_out = Skipped::new();
         for (file, why) in left {
             left_out.entry(why.to_owned()).or_default().push(file);

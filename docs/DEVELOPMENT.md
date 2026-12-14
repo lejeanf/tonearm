@@ -312,6 +312,13 @@ another test file when written `file|test` (the tag writer's: `tag_merge|…`, `
 or of the library when its name starts with `tidy::`. A mutation whose anchor is gone is a
 failure, not a pass. Add one for every new guard.
 
+```sh
+python3 scripts/prove-tags-ui.py           # the Tags & names unit tests of the interface
+```
+
+The same for the logic of the Changes list and Fix all tags: each mutation breaks one rule in
+`crates/tonearm-ui`, runs the unit test that pins it and restores the file (run by hand).
+
 ## Continuous integration
 
 A pull request runs the heavy jobs only when their inputs changed

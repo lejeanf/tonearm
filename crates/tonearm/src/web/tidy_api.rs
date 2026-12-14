@@ -37,6 +37,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/api/tidy/tags", post(tags))
         .route("/api/tidy/edit", post(edit))
         .route("/api/tidy/rename", post(rename))
+        .route("/api/tidy/batch/{id}", get(batch))
         .route("/api/tidy/batch/{id}/undo", post(undo))
         .route("/api/tidy/run/{id}/undo", post(undo_run))
         .route("/api/tidy/stop", post(stop))
@@ -153,6 +154,14 @@ async fn batches(State(app): State<AppState>, uri: Uri) -> Response {
     let tidy = app.tidy.clone();
     match tokio::task::spawn_blocking(move || tidy.older_changes(before)).await {
         Ok(b) => no_store(Json(b).into_response()),
+        Err(e) => error(TidyError::Unavailable(e.to_string())),
+    }
+}
+
+async fn batch(State(app): State<AppState>, Path(id): Path<u64>) -> Response {
+    let tidy = app.tidy.clone();
+    match tokio::task::spawn_blocking(move || tidy.batch(id)).await {
+        Ok(found) => answer(found.ok_or(TidyError::NotFound)),
         Err(e) => error(TidyError::Unavailable(e.to_string())),
     }
 }
