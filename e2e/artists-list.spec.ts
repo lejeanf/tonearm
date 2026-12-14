@@ -138,6 +138,57 @@ for (const size of sizes) {
   });
 }
 
+for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) {
+  test.describe(`A-Z rail drag at ${viewport.width} px`, () => {
+    test.use({ viewport });
+
+    test("a drag from the top of the list lights every letter it passes, and the rail stays put", async ({ page }) => {
+      await openArtists(page);
+      await scrollToEnd(page);
+      await page.evaluate(() => { (document.querySelector(".shell") as HTMLElement).scrollTop = 0; });
+      await page.waitForTimeout(400);
+      await page.evaluate(() => {
+        const w = window as any;
+        const rail = document.querySelector(".rail")!;
+        w.__letters = new Set<string>();
+        w.__boxes = [] as number[][];
+        new MutationObserver(() => {
+          const at = rail.querySelector(".at");
+          if (at) w.__letters.add(at.textContent);
+          const b = rail.getBoundingClientRect();
+          w.__boxes.push([b.top, b.height]);
+        }).observe(rail, { attributes: true, subtree: true });
+      });
+      const r = (await page.locator(".rail").boundingBox())!;
+      const at = (i: number) => r.y + (r.height * (i + 0.5)) / 27;
+      await page.mouse.move(r.x + r.width / 2, at(0));
+      await page.mouse.down();
+      for (let i = 1; i <= 13; i++) {
+        await page.mouse.move(r.x + r.width / 2, at(i));
+        await page.waitForTimeout(60);
+      }
+      const [letters, boxes, scrolled]: [string[], number[][], number] = await page.evaluate(() => [
+        [...(window as any).__letters],
+        (window as any).__boxes,
+        (document.querySelector(".shell") as HTMLElement).scrollTop,
+      ]);
+      await page.mouse.up();
+      console.log("drag lit", letters.join(""), "scrolled to", scrolled, "rail boxes seen", boxes.length);
+      expect(scrolled, "the drag scrolled the list").toBeGreaterThan(0);
+      const moved = boxes.filter(([t, h]) => Math.abs(t - r.y) > 1 || Math.abs(h - r.height) > 1);
+      expect(moved, "rail box changed during the drag").toEqual([]);
+      expect([..."ABCDEFGHIJKLMN"].filter((l) => !letters.includes(l)), "letters the drag never lit").toEqual([]);
+      await expect
+        .poll(() => page.evaluate(() => {
+          const rail = document.querySelector(".rail")!.getBoundingClientRect();
+          const head = document.querySelector(".msticky")!.getBoundingClientRect();
+          return Math.abs(rail.top - head.bottom) <= 3;
+        }), { timeout: 1500, message: "rail refits to the scrolled list after the drag" })
+        .toBe(true);
+    });
+  });
+}
+
 test.describe("A-Z highlight after a long jump", () => {
   test.use({ viewport: { width: 390, height: 844 } });
 

@@ -65,6 +65,14 @@ MUTATIONS = [
         "settle(measure, queued, UNDRAWN_TRIES);",
         "let _ = UNDRAWN_TRIES;",
     ),
+    (
+        "the rail moving under the finger during a drag",
+        "A-Z rail drag at 1280 px",
+        "rail box changed during the drag",
+        "src/views/music.rs",
+        "                && pane.at.is_none()\n",
+        "",
+    ),
 ]
 
 

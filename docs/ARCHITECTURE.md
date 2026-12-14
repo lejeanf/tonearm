@@ -1779,8 +1779,8 @@ last chunk the list ends with "End of list (N artists)" and **Back to top**.
   header's bottom and the list's top down to 12 px above the player bar, or the list's end when
   that comes first. `fit_rail` reads the header, list and player boxes on mount, on resize and
   when the lines above the list change; each scroll frame then sets the top and height from
-  `scrollTop` and `scrollHeight` alone (`place_rail`), so a drag's scroll does not move it once
-  the header is stuck. Below 13 px a letter, every other letter is a dot. The letters of the rows
+  `scrollTop` and `scrollHeight` alone (`place_rail`). During a drag on the rail it keeps its
+  box, so the letters stay under the finger while the list scrolls, and it refits on release. Below 13 px a letter, every other letter is a dot. The letters of the rows
   on screen (`on`) are found after the scroll settles, one read per frame. After a long jump the
   chunks there are not drawn yet (`content-visibility:auto`) and the probe finds no row; only
   then it tries again on the next frames, up to 8.
