@@ -24,6 +24,8 @@ means nothing has been released yet.
 - A damaged state file is kept as `<name>.damaged` instead of being overwritten.
 - A pasted address that is refused for being too long (over 2,048 characters), for holding
   spaces or for carrying a user name is reported as not valid.
+- A download over its size limit or cut short is reported in the same words as any other
+  answer that is too big or cut short.
 - Loading and error messages look and read the same on every page, and a screen reader
   announces an error when it appears.
 
