@@ -3,6 +3,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures_util::stream::SplitSink;
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -10,6 +11,7 @@ use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
+use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tonearm_proto::validate::is_forbidden_ip;
@@ -567,27 +569,32 @@ async fn run(
     }
 }
 
-async fn link(me: &mut Run, target: &Target) -> End {
+async fn probe(me: &mut Run, target: &Target) -> Result<Option<String>, End> {
     let lost = |was_up, why: String| End::Lost { was_up, why };
 
     let summary = tokio::select! {
         r = http(target, "GET", "/api/v1/summary", None) => r,
-        changed = me.settings_rx.changed() => return if changed.is_ok() { End::Settings } else { lost(false, "stopped".into()) },
+        changed = me.settings_rx.changed() => return Err(if changed.is_ok() { End::Settings } else { lost(false, "stopped".into()) }),
     };
-    let version = match summary {
+    match summary {
         Ok((200, body)) => match serde_json::from_slice::<Summary>(&body) {
-            Ok(s) => Some(s.version.chars().take(40).collect::<String>()),
-            Err(_) => return lost(false, "that address doesn't answer like the room".into()),
-        },
-        Ok((421, _)) => {
-            return lost(
+            Ok(s) => Ok(Some(s.version.chars().take(40).collect::<String>())),
+            Err(_) => Err(lost(
                 false,
-                "the room refused this host name (421); use its IP address".into(),
-            );
-        }
-        Ok((status, _)) => return lost(false, format!("the room answered {status}")),
-        Err(e) => return lost(false, e),
-    };
+                "that address doesn't answer like the room".into(),
+            )),
+        },
+        Ok((421, _)) => Err(lost(
+            false,
+            "the room refused this host name (421); use its IP address".into(),
+        )),
+        Ok((status, _)) => Err(lost(false, format!("the room answered {status}"))),
+        Err(e) => Err(lost(false, e)),
+    }
+}
+
+async fn connect(me: &mut Run, target: &Target) -> Result<WebSocketStream<TcpStream>, End> {
+    let lost = |was_up, why: String| End::Lost { was_up, why };
 
     let config = WebSocketConfig::default()
         .max_message_size(Some(MAX_BYTES))
@@ -600,16 +607,17 @@ async fn link(me: &mut Run, target: &Target) -> End {
             .map(|(ws, _)| ws)
             .map_err(|e| format!("can't connect: {e}"))
     });
-    let ws = tokio::select! {
+    tokio::select! {
         r = connect => match r {
-            Ok(Ok(ws)) => ws,
-            Ok(Err(e)) => return lost(false, e),
-            Err(_) => return lost(false, "can't connect: timed out".into()),
+            Ok(Ok(ws)) => Ok(ws),
+            Ok(Err(e)) => Err(lost(false, e)),
+            Err(_) => Err(lost(false, "can't connect: timed out".into())),
         },
-        changed = me.settings_rx.changed() => return if changed.is_ok() { End::Settings } else { lost(false, "stopped".into()) },
-    };
-    let (mut sink, mut stream) = ws.split();
+        changed = me.settings_rx.changed() => Err(if changed.is_ok() { End::Settings } else { lost(false, "stopped".into()) }),
+    }
+}
 
+fn first_mirror(me: &Run, version: Option<String>) -> Mirror {
     let mut mirror = Mirror {
         state: RoomState {
             configured: true,
@@ -623,6 +631,44 @@ async fn link(me: &mut Run, target: &Target) -> End {
     mirror.state.phones = old.phones;
     mirror.state.error = old.error;
     me.publish(|s| *s = mirror.state.clone());
+    mirror
+}
+
+async fn close(
+    me: &Run,
+    mut coalescer: Coalescer<Slotted, Reply>,
+    awaiting: VecDeque<(Instant, Vec<Reply>)>,
+    mut tasks: JoinSet<Completed>,
+    mut sink: SplitSink<WebSocketStream<TcpStream>, Message>,
+) {
+    for w in coalescer.drain() {
+        let _ = w.send(Err("The room link was interrupted".into()));
+    }
+    for (_, waiters) in awaiting {
+        for w in waiters {
+            let _ = w.send(Ok(()));
+        }
+    }
+    tasks.abort_all();
+    me.meters.reset();
+    let _ = tokio::time::timeout(Duration::from_secs(1), sink.close()).await;
+}
+
+async fn link(me: &mut Run, target: &Target) -> End {
+    let lost = |was_up, why: String| End::Lost { was_up, why };
+
+    let version = match probe(me, target).await {
+        Ok(version) => version,
+        Err(end) => return end,
+    };
+
+    let ws = match connect(me, target).await {
+        Ok(ws) => ws,
+        Err(end) => return end,
+    };
+    let (mut sink, mut stream) = ws.split();
+
+    let mut mirror = first_mirror(me, version);
 
     let mut coalescer: Coalescer<Slotted, Reply> =
         Coalescer::new(MIN_WRITE_INTERVAL).with_after(after);
@@ -746,17 +792,7 @@ async fn link(me: &mut Run, target: &Target) -> End {
         }
     };
 
-    for w in coalescer.drain() {
-        let _ = w.send(Err("The room link was interrupted".into()));
-    }
-    for (_, waiters) in awaiting {
-        for w in waiters {
-            let _ = w.send(Ok(()));
-        }
-    }
-    tasks.abort_all();
-    me.meters.reset();
-    let _ = tokio::time::timeout(Duration::from_secs(1), sink.close()).await;
+    close(me, coalescer, awaiting, tasks, sink).await;
     end
 }
 
