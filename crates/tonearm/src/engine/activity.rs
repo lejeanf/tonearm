@@ -179,6 +179,7 @@ pub fn load(dir: &Path) -> ActivityLog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TempDir;
 
     fn warn(msg: &str) -> NewEntry {
         NewEntry::new(Severity::Warn, Source::Mpd, "mpd.disconnected", msg).retriable()
@@ -254,8 +255,7 @@ mod tests {
 
     #[test]
     fn saving_and_loading_use_the_state_directory() {
-        let dir = std::env::temp_dir().join(format!("tonearm-activity-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("activity");
         let mut log = ActivityLog::new();
         log.record(warn("saved"), 1);
         save(&dir, &log.take_dirty_json().unwrap()).unwrap();

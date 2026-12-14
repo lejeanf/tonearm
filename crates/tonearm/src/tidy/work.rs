@@ -50,8 +50,7 @@ impl Again {
 
     pub(super) fn load(state: Option<&PathBuf>) -> Self {
         state
-            .and_then(|d| std::fs::read(d.join(RETRY_FILE)).ok())
-            .and_then(|b| serde_json::from_slice(&b).ok())
+            .map(|d| crate::fsutil::load_json(&d.join(RETRY_FILE)))
             .unwrap_or_default()
     }
 
@@ -849,9 +848,7 @@ impl Tidy {
                 _ => Err(e),
             })
         } else {
-            serde_json::to_vec(&again)
-                .map_err(std::io::Error::other)
-                .and_then(|json| crate::library::write_atomic(&file, &json))
+            crate::fsutil::save_json(&file, &again, 0o640)
         };
         if let Err(e) = saved {
             tracing::warn!(error = %e, "cannot keep what is left to write");
@@ -1805,6 +1802,7 @@ mod tests {
         use super::super::*;
         use crate::mpd::fake::{FakeMpd, FakeSong, Server, titles_library};
         use crate::mpd::{Client, Endpoint};
+        use crate::testing::TempDir;
         use crate::tidy::{Config, Tidy};
         use tonearm_proto::tidy::LogResult;
 
@@ -1821,7 +1819,7 @@ mod tests {
 
         struct Rig {
             tidy: Arc<Tidy>,
-            dir: PathBuf,
+            dir: TempDir,
             fake: FakeMpd,
             _mpd: Server,
         }
@@ -1841,11 +1839,7 @@ mod tests {
             }
 
             fn new(songs: Vec<FakeSong>) -> Self {
-                let dir = std::env::temp_dir().join(format!(
-                    "tidy-jobs-{}-{}",
-                    std::process::id(),
-                    files::unique()
-                ));
+                let dir = TempDir::new("jobs");
                 for song in &songs {
                     let path = dir.join("music").join(&song.uri);
                     std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
@@ -1900,12 +1894,6 @@ mod tests {
                     Ok(Ok(status)) => status.clone(),
                     _ => panic!("the job never ended: {:?}", self.tidy.work().status),
                 }
-            }
-        }
-
-        impl Drop for Rig {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.dir);
             }
         }
 
@@ -2081,6 +2069,20 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn damaged_retry_and_suggestion_files_are_kept_aside() {
+            let rig = Rig::new(songs(1));
+            let state = rig.tidy.cfg.state_dir.clone().expect("state folder");
+            let names = ["tidy-retry.json", "tidy-lookups.json"];
+            for name in names {
+                std::fs::write(state.join(name), "{broken").unwrap();
+            }
+            assert_eq!(rig.restarted().work().status.retry, 0);
+            for name in names {
+                assert!(state.join(format!("{name}.damaged")).exists(), "{name}");
+            }
+        }
+
+        #[tokio::test]
         async fn what_a_restart_cut_short_is_offered_again() {
             let rig = Rig::new(songs(2));
             let pending = Again {
@@ -2186,7 +2188,7 @@ mod tests {
         async fn a_running_job_keeps_what_it_has_to_write_on_disk() {
             let rig = Rig::new(songs(60));
             let kept = Arc::new(AtomicU32::new(0));
-            let (to, dir) = (kept.clone(), rig.dir.clone());
+            let (to, dir) = (kept.clone(), rig.dir.to_path_buf());
             rig.tidy.work.on_publish(move |s| {
                 if s.running {
                     let restarted = Tidy::new(Rig::config(&dir));
@@ -2479,7 +2481,7 @@ mod tests {
             let scan = rig.tidy.scan().await.expect("scan");
             let joining = vec![rig.tidy.spelling_of(&scan, "Nova").expect("a spelling")];
             let kept = Arc::new(Mutex::new(Vec::new()));
-            let (to, dir) = (kept.clone(), rig.dir.clone());
+            let (to, dir) = (kept.clone(), rig.dir.to_path_buf());
             rig.tidy.work.on_publish(move |s| {
                 if s.running && s.what == "Writing tags" && s.total > 0 {
                     let restarted = Tidy::new(Rig::config(&dir));

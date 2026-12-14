@@ -43,14 +43,7 @@ impl Store {
         let path = dir.map(|d| d.join(FILE_NAME));
         let data = path
             .as_deref()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|text| match serde_json::from_str(&text) {
-                Ok(d) => Some(d),
-                Err(e) => {
-                    tracing::warn!(error = %e, "duplicates.json is damaged: starting empty");
-                    None
-                }
-            })
+            .map(crate::fsutil::load_json)
             .unwrap_or_default();
         Self {
             path,
@@ -159,7 +152,7 @@ impl Store {
         crate::trash::mover::must_be_off();
         match serde_json::to_vec_pretty(d) {
             Ok(json) => {
-                if let Err(e) = crate::secrets::write_private(path, &json) {
+                if let Err(e) = crate::fsutil::write_private(path, &json) {
                     tracing::warn!(error = %e, "cannot save duplicates.json");
                 }
             }
@@ -171,6 +164,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TempDir;
 
     fn entry(title: &str) -> Entry {
         Entry {
@@ -184,9 +178,7 @@ mod tests {
 
     #[test]
     fn lists_survive_a_restart_and_entries_come_off() {
-        let dir = std::env::temp_dir().join(format!("tonearm-dupstore-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("dupstore");
         let s = Store::open(Some(&dir));
         let two = vec![
             ("a/1.mp3".to_owned(), entry("one")),
@@ -214,14 +206,15 @@ mod tests {
         assert_eq!(third.all(List::Flagged).len(), 1);
         std::fs::write(dir.join(FILE_NAME), "{broken").unwrap();
         assert!(Store::open(Some(&dir)).all(List::Flagged).is_empty());
-        let _ = std::fs::remove_dir_all(dir);
+        assert_eq!(
+            std::fs::read(dir.join("duplicates.json.damaged")).unwrap(),
+            b"{broken"
+        );
     }
 
     #[test]
     fn unsaved_changes_show_at_once_and_reach_the_file_with_a_flush() {
-        let dir = std::env::temp_dir().join(format!("tonearm-dupflush-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("dupflush");
         let s = Store::open(Some(&dir));
         s.add(List::Aside, vec![("a/1.mp3".into(), entry("one"))])
             .unwrap();
@@ -250,7 +243,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["a/2.mp3"]
         );
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

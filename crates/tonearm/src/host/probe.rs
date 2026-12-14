@@ -129,17 +129,11 @@ pub fn probe(path: &Path, user: &str) -> FolderReport {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn dir(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("tonearm-probe-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
-    }
+    use crate::testing::TempDir;
 
     #[test]
     fn audio_files_are_counted_in_subfolders_and_hidden_ones_are_skipped() {
-        let d = dir("count");
+        let d = TempDir::new("probe-count");
         for f in [
             "a/b/1.flac",
             "a/2.MP3",
@@ -154,12 +148,11 @@ mod tests {
         assert!(r.readable);
         assert_eq!(r.audio_files, 2);
         assert_eq!(r.message, "2 audio files found");
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
     fn an_empty_a_missing_and_a_file_are_told_apart() {
-        let d = dir("empty");
+        let d = TempDir::new("probe-empty");
         let r = probe(&d, "tonearm");
         assert_eq!(
             (r.readable, r.message.as_str()),
@@ -170,7 +163,6 @@ mod tests {
         assert!(gone.message.starts_with("Not found: "));
         std::fs::write(d.join("f"), "").unwrap();
         assert!(!probe(&d.join("f"), "tonearm").readable);
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[cfg(unix)]
@@ -181,11 +173,10 @@ mod tests {
         if unsafe { libc::geteuid() } == 0 {
             return;
         }
-        let d = dir("closed");
+        let d = TempDir::new("probe-closed");
         std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o000)).unwrap();
         let r = probe(&d, "tonearm");
         assert_eq!(r.message, "Can't read: permission denied for user tonearm");
         std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let _ = std::fs::remove_dir_all(&d);
     }
 }

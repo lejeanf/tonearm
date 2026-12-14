@@ -228,20 +228,13 @@ mod tests {
 
     use super::*;
     use crate::mixer::Level;
+    use crate::testing::TempDir;
 
     struct Fake {
         level: Lock<(u8, Option<bool>)>,
         writes: Lock<Vec<String>>,
         fail: bool,
-        dir: Lock<Option<std::path::PathBuf>>,
-    }
-
-    impl Drop for Fake {
-        fn drop(&mut self) {
-            if let Some(dir) = self.dir.lock().unwrap().take() {
-                let _ = std::fs::remove_dir_all(dir);
-            }
-        }
+        dir: Lock<Option<TempDir>>,
     }
 
     impl Card for Fake {
@@ -286,19 +279,19 @@ mod tests {
                 self.0.switch(c, on)
             }
         }
-        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("tonearm-hp-{}-{n}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        *fake.dir.lock().unwrap() = Some(dir.clone());
+        let dir = TempDir::new("hp");
         let status = r#"{"job":null,"bundled_mpd":true,"output":{"kind":"alsa","device":"hw:0,0","headphones":"hw:1,0"},"devices":[]}"#;
         std::fs::write(dir.join(host::STATUS_FILE), status).unwrap();
         let inner = Inner {
             card: Box::new(Shared(fake.clone())),
-            host: Arc::new(Host::new(Some(dir), std::path::PathBuf::from("/m"))),
+            host: Arc::new(Host::new(
+                Some(dir.to_path_buf()),
+                std::path::PathBuf::from("/m"),
+            )),
             model: Mutex::default(),
             state: watch::channel(HeadphonesState::default()).0,
         };
+        *fake.dir.lock().unwrap() = Some(dir);
         inner.refresh();
         (inner, fake)
     }

@@ -1,4 +1,11 @@
+use std::collections::BTreeMap;
+use std::fs::{DirEntry, FileType};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use anyhow::{Context as _, Result};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 pub(crate) fn read_limited(path: &Path, max: usize) -> std::io::Result<Vec<u8>> {
     use std::io::Read as _;
@@ -27,8 +34,9 @@ pub(crate) fn read_limited(path: &Path, max: usize) -> std::io::Result<Vec<u8>> 
 
 pub(crate) fn write_atomic(path: &Path, data: &[u8], mode: u32) -> std::io::Result<()> {
     use std::io::Write as _;
-    let tmp = tmp_path(path);
-    let _ = std::fs::remove_file(&tmp);
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let tmp = sibling(path, "", &format!(".{}-{n}.tmp", std::process::id()));
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -50,6 +58,51 @@ pub(crate) fn write_atomic(path: &Path, data: &[u8], mode: u32) -> std::io::Resu
         })
 }
 
+pub(crate) fn write_private(path: &Path, data: &[u8]) -> Result<()> {
+    write_atomic(path, data, 0o600).with_context(|| format!("cannot write {}", path.display()))
+}
+
+pub(crate) fn save_json<T: Serialize + ?Sized>(
+    path: &Path,
+    value: &T,
+    mode: u32,
+) -> std::io::Result<()> {
+    let json = serde_json::to_vec(value).map_err(std::io::Error::other)?;
+    write_atomic(path, &json, mode)
+}
+
+pub(crate) fn load_json<T: DeserializeOwned + Default>(path: &Path) -> T {
+    let Ok(text) = std::fs::read(path) else {
+        return T::default();
+    };
+    match serde_json::from_slice(&text) {
+        Ok(v) => v,
+        Err(e) => {
+            let aside = sibling(path, "", ".damaged");
+            tracing::warn!(error = %e, file = %path.display(), kept = %aside.display(), "state file is damaged");
+            let _ = std::fs::rename(path, aside);
+            T::default()
+        }
+    }
+}
+
+pub(crate) fn read_json_map(path: &Path) -> Result<BTreeMap<String, String>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text)
+            .with_context(|| format!("{} is not a JSON object of strings", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
+    }
+}
+
+fn sibling(path: &Path, prefix: &str, suffix: &str) -> PathBuf {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    path.with_file_name(format!("{prefix}{name}{suffix}"))
+}
+
 #[derive(Debug)]
 pub(crate) struct Locked {
     _file: std::fs::File,
@@ -57,16 +110,8 @@ pub(crate) struct Locked {
 
 const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
-fn lock_path(path: &Path) -> PathBuf {
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    path.with_file_name(format!("{name}.lock"))
-}
-
 pub(crate) fn locked(path: &Path) -> std::io::Result<Locked> {
-    let lock = lock_path(path);
+    let lock = sibling(path, "", ".lock");
     let file = match open_lock(&lock, false) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => match open_lock(&lock, true) {
             Ok(f) => {
@@ -138,12 +183,52 @@ fn wait_for(_: &std::fs::File) -> std::io::Result<()> {
     Ok(())
 }
 
-fn tmp_path(path: &Path) -> PathBuf {
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    path.with_file_name(format!(".{name}.tmp"))
+pub(crate) fn walk(dir: &Path, depth: usize) -> impl Iterator<Item = Option<(DirEntry, FileType)>> {
+    let mut open = Vec::new();
+    let mut next = Some((dir.to_path_buf(), depth));
+    std::iter::from_fn(move || {
+        if let Some((dir, left)) = next.take() {
+            match std::fs::read_dir(dir) {
+                Ok(entries) => open.push((entries, left)),
+                Err(_) => return Some(None),
+            }
+        }
+        loop {
+            let (entries, left) = open.last_mut()?;
+            let left = *left;
+            let Some(entry) = entries.next() else {
+                open.pop();
+                continue;
+            };
+            let met = entry.and_then(|e| e.file_type().map(|kind| (e, kind)));
+            return Some(met.ok().and_then(|(e, kind)| {
+                if kind.is_dir() {
+                    next = Some((e.path(), left.checked_sub(1)?));
+                }
+                Some((e, kind))
+            }));
+        }
+    })
+}
+
+pub(crate) fn there(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+pub(crate) fn real_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
+}
+
+pub(crate) fn remove_empty(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            remove_empty(&e.path());
+        }
+    }
+    let _ = std::fs::remove_dir(dir);
 }
 
 pub(crate) fn take_request(path: &Path, max: usize) -> Option<Vec<u8>> {
@@ -159,12 +244,11 @@ pub(crate) fn take_request(path: &Path, max: usize) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TempDir;
 
     #[test]
     fn atomic_writes_replace_and_limited_reads_refuse_big_files() {
-        let d = std::env::temp_dir().join(format!("tonearm-fsutil-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
+        let d = TempDir::new("fsutil");
         let f = d.join("x.json");
         write_atomic(&f, b"one", 0o644).unwrap();
         write_atomic(&f, b"two", 0o644).unwrap();
@@ -182,16 +266,13 @@ mod tests {
             std::os::unix::fs::symlink(&f, &link).unwrap();
             assert!(read_limited(&link, 10).is_err(), "links are not followed");
         }
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[cfg(unix)]
     #[test]
     fn a_lock_is_exclusive_between_opens_and_works_on_a_read_only_lock_file() {
         use std::os::unix::fs::PermissionsExt as _;
-        let d = std::env::temp_dir().join(format!("tonearm-lock-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
+        let d = TempDir::new("lock");
         let f = d.join("x.json");
         let held = locked(&f).unwrap();
         let lock = d.join("x.json.lock");
@@ -220,22 +301,116 @@ mod tests {
         std::os::unix::fs::symlink(d.join("elsewhere"), &lock).unwrap();
         assert!(locked(&f).is_err(), "a link is not followed");
         assert!(!d.join("elsewhere").exists());
-        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn concurrent_writes_of_one_file_are_never_torn() {
+        use std::sync::atomic::AtomicBool;
+        let d = TempDir::new("fsutil-concurrent");
+        let path = d.join("state.json");
+        let contents = [vec![b'a'; 1 << 20], vec![b'b'; 1 << 19]];
+        write_atomic(&path, &contents[0], 0o640).unwrap();
+        let done = AtomicBool::new(false);
+        let (failed, torn) = std::thread::scope(|s| {
+            let writers: Vec<_> = contents
+                .iter()
+                .map(|c| {
+                    let path = &path;
+                    s.spawn(move || {
+                        (0..40)
+                            .filter(|_| write_atomic(path, c, 0o640).is_err())
+                            .count()
+                    })
+                })
+                .collect();
+            let reader = s.spawn(|| {
+                let mut torn = 0;
+                while !done.load(Ordering::Relaxed) {
+                    let seen = std::fs::read(&path).unwrap_or_default();
+                    torn += usize::from(!contents.contains(&seen));
+                }
+                torn
+            });
+            let failed: usize = writers.into_iter().map(|w| w.join().unwrap()).sum();
+            done.store(true, Ordering::Relaxed);
+            (failed, reader.join().unwrap())
+        });
+        assert!(
+            failed == 0 && torn == 0,
+            "two writers of one file got in each other's way: {failed} writes failed, {torn} torn reads"
+        );
+        assert_eq!(
+            std::fs::read_dir(&d).unwrap().count(),
+            1,
+            "no temporary file is left"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o640);
+        }
+    }
+
+    #[test]
+    fn saved_json_reads_back_and_a_damaged_file_is_kept_aside() {
+        let d = TempDir::new("fsutil-json");
+        let f = d.join("x.json");
+        assert_eq!(load_json::<Vec<u8>>(&f), Vec::<u8>::new());
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0);
+        save_json(&f, &[1u8, 2], 0o600).unwrap();
+        assert_eq!(load_json::<Vec<u8>>(&f), [1, 2]);
+        std::fs::write(&f, b"\xff").unwrap();
+        assert_eq!(load_json::<Vec<u8>>(&f), Vec::<u8>::new());
+        assert_eq!(std::fs::read(d.join("x.json.damaged")).unwrap(), b"\xff");
+        assert!(!f.exists());
+    }
+
+    #[test]
+    fn only_a_missing_file_reads_as_an_empty_map() {
+        let d = TempDir::new("fsutil-map");
+        let f = d.join("x.json");
+        assert!(read_json_map(&f).unwrap().is_empty());
+        std::fs::write(&f, r#"{"a":"b"}"#).unwrap();
+        assert_eq!(read_json_map(&f).unwrap()["a"], "b");
+        assert!(read_json_map(&d).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_walk_lists_a_link_to_a_folder_without_following_it_and_stops_at_its_depth() {
+        let d = TempDir::new("fsutil-walk");
+        let top = d.join("top");
+        std::fs::create_dir_all(top.join("a/b")).unwrap();
+        std::fs::write(top.join("a/b/file"), b"x").unwrap();
+        std::fs::create_dir_all(d.join("elsewhere")).unwrap();
+        std::fs::write(d.join("elsewhere/secret"), b"x").unwrap();
+        std::os::unix::fs::symlink(d.join("elsewhere"), top.join("link")).unwrap();
+        let met = |dir: &Path, depth| {
+            let mut all: Vec<String> = walk(dir, depth)
+                .map(|m| match m {
+                    Some((e, _)) => e.path().strip_prefix(&top).unwrap().display().to_string(),
+                    None => "unseen".to_owned(),
+                })
+                .collect();
+            all.sort();
+            all
+        };
+        assert_eq!(met(&top, 2), ["a", "a/b", "a/b/file", "link"]);
+        assert_eq!(met(&top, 1), ["a", "link", "unseen"]);
+        assert_eq!(met(&d.join("nowhere"), 1), ["unseen"]);
     }
 
     #[test]
     fn a_failed_write_leaves_no_temporary_file() {
-        let d = std::env::temp_dir().join(format!("tonearm-fsutil-fail-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
+        let d = TempDir::new("fsutil-fail");
         let target = d.join("x.json");
         std::fs::create_dir_all(target.join("in-the-way")).unwrap();
         assert!(write_atomic(&target, b"one", 0o600).is_err());
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
-        std::fs::write(tmp_path(&target), b"left by a crash").unwrap();
         std::fs::remove_dir_all(&target).unwrap();
         write_atomic(&target, b"two", 0o600).unwrap();
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
         assert_eq!(std::fs::read(&target).unwrap(), b"two");
-        let _ = std::fs::remove_dir_all(&d);
     }
 }

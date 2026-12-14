@@ -134,14 +134,12 @@ pub struct Cache(HashMap<String, (Stamp, String)>);
 
 impl Cache {
     pub fn load(dir: Option<&Path>) -> Self {
-        dir.and_then(|d| std::fs::read(d.join(CACHE_FILE)).ok())
-            .and_then(|b| serde_json::from_slice(&b).ok())
+        dir.map(|d| crate::fsutil::load_json(&d.join(CACHE_FILE)))
             .unwrap_or_default()
     }
 
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
-        let json = serde_json::to_vec(self).map_err(std::io::Error::other)?;
-        crate::library::write_atomic(&dir.join(CACHE_FILE), &json)
+        crate::fsutil::save_json(&dir.join(CACHE_FILE), self, 0o640)
     }
 
     pub fn get(&self, path: &str, at: Stamp) -> Option<&str> {
@@ -166,14 +164,7 @@ impl Cache {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn dir(name: &str) -> std::path::PathBuf {
-        let d =
-            std::env::temp_dir().join(format!("tonearm-dupaudio-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
-    }
+    use crate::testing::TempDir;
 
     fn flac_file(sum: u8, comment: &[u8], frames: &[u8]) -> Vec<u8> {
         let mut v = b"fLaC".to_vec();
@@ -204,7 +195,7 @@ mod tests {
 
     #[test]
     fn copies_that_differ_only_in_tags_share_a_key_and_other_audio_does_not() {
-        let d = dir("tags");
+        let d = TempDir::new("dupaudio-tags");
         let w = |name: &str, bytes: Vec<u8>| {
             let p = d.join(name);
             std::fs::write(&p, bytes).unwrap();
@@ -233,7 +224,14 @@ mod tests {
         let o3 = w("o3.m4a", b"OggS same".to_vec());
         assert_eq!(o1, o2);
         assert_ne!(o1, o3, "another extension never matches");
-        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_damaged_key_cache_is_kept_aside() {
+        let d = TempDir::new("dupaudio-damaged");
+        std::fs::write(d.join(CACHE_FILE), "{broken").unwrap();
+        assert!(Cache::load(Some(&d)).0.is_empty());
+        assert!(d.join(format!("{CACHE_FILE}.damaged")).exists());
     }
 
     #[test]

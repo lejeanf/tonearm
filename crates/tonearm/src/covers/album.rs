@@ -373,11 +373,11 @@ fn read_head(path: &Path, n: u64) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TempDir;
 
     #[test]
     fn folders_with_audio_are_albums_and_folder_images_count() {
-        let root = std::env::temp_dir().join(format!("tonearm-scan-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = TempDir::new("scan");
         for (dir, files) in [
             ("Artist A/First", vec!["01.flac", "02.flac"]),
             ("Artist A/Second", vec!["01.mp3", "cover.jpg"]),
@@ -403,7 +403,7 @@ mod tests {
                 std::fs::write(root.join(dir).join(f), bytes).unwrap();
             }
         }
-        let src = ScanSource(FolderScan::scan_now(root.clone()));
+        let src = ScanSource(FolderScan::scan_now(root.to_path_buf()));
         let missing = src.albums_missing_covers();
         let names: Vec<(&str, &str)> = missing
             .iter()
@@ -436,6 +436,5 @@ mod tests {
             src.album(&first.id).unwrap().cover,
             CoverFlag::Present { px: 700 }
         );
-        std::fs::remove_dir_all(root).unwrap();
     }
 }

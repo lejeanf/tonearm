@@ -26,7 +26,7 @@ use tonearm_proto::tidy::{
 
 use self::analyze::Group;
 use crate::library::model::{DbSong, fnv};
-use crate::library::{scan, write_atomic};
+use crate::library::scan;
 use crate::mpd::Client;
 use crate::net::Fetcher;
 
@@ -120,8 +120,7 @@ impl Tidy {
         let found = cfg
             .state_dir
             .as_ref()
-            .and_then(|d| std::fs::read(d.join(LOOKUPS_FILE)).ok())
-            .and_then(|b| serde_json::from_slice(&b).ok())
+            .map(|d| crate::fsutil::load_json(&d.join(LOOKUPS_FILE)))
             .unwrap_or_default();
         let again = work::Again::load(cfg.state_dir.as_ref());
         Arc::new(Self {
@@ -436,7 +435,7 @@ impl Tidy {
         let mut found = lock(&self.found).clone();
         found.retain(|_, f| !matches!(f.state, Lookup::Searching | Lookup::Not));
         if let Ok(json) = serde_json::to_vec(&found)
-            && let Err(e) = write_atomic(&dir.join(LOOKUPS_FILE), &json)
+            && let Err(e) = crate::fsutil::write_atomic(&dir.join(LOOKUPS_FILE), &json, 0o640)
         {
             tracing::warn!(error = %e, "cannot save the tag suggestions");
         }

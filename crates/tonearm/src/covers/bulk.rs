@@ -195,7 +195,7 @@ impl Covers {
         };
         let written = serde_json::to_vec(&job)
             .map_err(|e| e.to_string())
-            .and_then(|j| crate::secrets::write_private(&file, &j).map_err(|e| e.to_string()));
+            .and_then(|j| crate::fsutil::write_private(&file, &j).map_err(|e| e.to_string()));
         if let Err(e) = written {
             tracing::warn!(error = %e, "cannot save {JOB_FILE}");
         }

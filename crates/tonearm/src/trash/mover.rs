@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use crate::duplicates::audio::{Stamp, stamp};
+use crate::fsutil::there;
 use crate::tidy::files;
 
 pub const DEADLINE: Duration = Duration::from_secs(60);
@@ -132,10 +133,6 @@ fn retried<T>(mut call: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T
             other => return other,
         }
     }
-}
-
-fn there(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok()
 }
 
 fn make_parents(root: &Path, rel: &str, like: &Metadata) -> Result<(), Refused> {
@@ -303,13 +300,7 @@ pub fn move_path(root: &Path, from: &str, to: &str, expect: Option<Stamp>) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn dir(tag: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("tonearm-mover-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
-    }
+    use crate::testing::TempDir;
 
     fn write(root: &Path, rel: &str, body: &[u8]) {
         let f = root.join(rel);
@@ -319,17 +310,16 @@ mod tests {
 
     #[test]
     fn a_file_moves_with_its_bytes_and_the_folders_it_needs() {
-        let root = dir("move");
+        let root = TempDir::new("mover-move");
         write(&root, "A/1.flac", b"audio");
         move_path(&root, "A/1.flac", "T/9/A/1.flac", None).unwrap();
         assert!(!root.join("A/1.flac").exists());
         assert_eq!(std::fs::read(root.join("T/9/A/1.flac")).unwrap(), b"audio");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn each_refusal_leaves_both_places_as_they_were() {
-        let root = dir("refuse");
+        let root = TempDir::new("mover-refuse");
         write(&root, "A/1.flac", b"mine");
         write(&root, "T/1.flac", b"theirs");
         assert_eq!(
@@ -354,13 +344,12 @@ mod tests {
         assert!(root.join("A/1.flac").exists() && !root.join("T/2.flac").exists());
         let now = stamp(&root.join("A/1.flac"));
         move_path(&root, "A/1.flac", "T/2.flac", now).unwrap();
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[cfg(unix)]
     #[test]
     fn a_backslash_is_a_letter_of_a_name_and_two_dots_still_leave_the_folder() {
-        let root = dir("backslash");
+        let root = TempDir::new("mover-backslash");
         write(&root, "A/Back\\Slash/1.flac", b"one");
         move_path(&root, "A/Back\\Slash/1.flac", "B/New\\Name/1.flac", None).unwrap();
         assert_eq!(
@@ -377,14 +366,13 @@ mod tests {
             );
         }
         assert!(root.join("B/New\\Name/1.flac").exists());
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[cfg(unix)]
     #[test]
     fn a_link_is_left_alone_and_a_folder_without_permission_is_said_so() {
         use std::os::unix::fs::PermissionsExt as _;
-        let root = dir("unix");
+        let root = TempDir::new("mover-unix");
         write(&root, "A/1.flac", b"a");
         std::os::unix::fs::symlink(root.join("A/1.flac"), root.join("A/link.flac")).unwrap();
         assert_eq!(
@@ -400,12 +388,11 @@ mod tests {
         }
         assert_eq!(refused, Err(Refused::ReadOnly));
         assert!(root.join("A/1.flac").exists() && !root.join("T/1.flac").exists());
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn a_copy_across_disks_keeps_the_bytes_and_removes_the_source_last() {
-        let root = dir("across");
+        let root = TempDir::new("mover-across");
         write(&root, "A/Album/1.flac", b"one");
         write(&root, "A/Album/cd2/2.flac", b"two");
         std::fs::create_dir_all(root.join("T")).unwrap();
@@ -430,12 +417,11 @@ mod tests {
             .map(|e| e.file_name())
             .collect();
         assert_eq!(left.len(), 2, "no temporary copy stays: {left:?}");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn a_copy_across_disks_that_fails_halfway_puts_everything_back() {
-        let root = dir("halfway");
+        let root = TempDir::new("mover-halfway");
         write(&root, "A/Album/2.flac", b"two");
         write(&root, "T/Album/1.flac", b"one");
         write(&root, "T/Album/cd2/3.flac", b"three");
@@ -492,7 +478,6 @@ mod tests {
             b"theirs",
             "a folder that was already there is not touched"
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -346,6 +346,7 @@ mod tests {
     use std::cell::RefCell;
 
     use super::*;
+    use crate::testing::TempDir;
     use tonearm_proto::host::OutputKind;
 
     #[derive(Default)]
@@ -397,10 +398,8 @@ mod tests {
     const CONFIG: &str = "[library]\nmusic_root = \"/mnt/music\"\n";
     const MPD: &str = "# Written by Tonearm's installer.\nmusic_directory       \"/mnt/music\"\n\naudio_output {\n  type \"null\"\n}\n";
 
-    fn helper(tag: &str, system: Fake) -> (PathBuf, Helper<Fake>) {
-        let d = std::env::temp_dir().join(format!("tonearm-host-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
+    fn helper(tag: &str, system: Fake) -> (TempDir, Helper<Fake>) {
+        let d = TempDir::new(&format!("host-{tag}"));
         std::fs::write(d.join("config.toml"), CONFIG).unwrap();
         std::fs::write(d.join("mpd.conf"), MPD).unwrap();
         let h = Helper {
@@ -408,7 +407,7 @@ mod tests {
             mpd_conf: d.join("mpd.conf"),
             unit_dropin: d.join("tonearm.d/20-library.conf"),
             mpd_dropin: d.join("mpd.d/zz-library.conf"),
-            state_dir: d.clone(),
+            state_dir: d.to_path_buf(),
             system,
         };
         (d, h)
@@ -454,7 +453,6 @@ mod tests {
                 "restart tonearm.service"
             ]
         );
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -476,7 +474,6 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(d.join("mpd.conf")).unwrap(), MPD);
         assert!(!d.join("tonearm.d/20-library.conf").exists());
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -510,7 +507,6 @@ mod tests {
                 CONFIG
             );
             assert!(h.system.calls.borrow().is_empty(), "{tag}");
-            let _ = std::fs::remove_dir_all(&d);
         }
     }
 
@@ -551,7 +547,6 @@ mod tests {
         let (r, job) = ask(&h, Action::Output { output });
         assert!(r.is_err());
         assert!(job.message.contains("not Tonearm's"));
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -562,7 +557,6 @@ mod tests {
         std::fs::write(d.join(REQUEST_FILE), "rm -rf /").unwrap();
         assert!(h.run().is_err());
         assert!(!d.join(REQUEST_FILE).exists());
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -581,12 +575,11 @@ mod tests {
                 "none",
             ),
         ] {
-            let (d, h) = helper(tag, Fake::default());
+            let (_d, h) = helper(tag, Fake::default());
             std::fs::write(&h.config, config).unwrap();
             h.set_output(1, &output).unwrap();
             let conf = std::fs::read_to_string(&h.mpd_conf).unwrap();
             assert!(conf.contains(&format!("mixer_type \"{mixer}\"")), "{conf}");
-            let _ = std::fs::remove_dir_all(d);
         }
     }
 }

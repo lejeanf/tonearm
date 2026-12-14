@@ -1,3 +1,4 @@
+use crate::util::seed;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
@@ -451,10 +452,7 @@ pub fn backoff(attempt: u32, jitter: f64) -> Duration {
 }
 
 fn jitter() -> f64 {
-    let n = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.subsec_nanos());
-    f64::from(n % 1000) / 1000.0
+    f64::from(u32::try_from(seed() % 1000).unwrap_or(0)) / 1000.0
 }
 
 type Completed = (Option<Slotted>, Result<(), String>, Vec<Reply>);

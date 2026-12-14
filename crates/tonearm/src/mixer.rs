@@ -290,6 +290,7 @@ mod tests {
     use std::cell::RefCell;
 
     use super::*;
+    use crate::testing::TempDir;
 
     const SCONTENTS: &str = "Simple mixer control 'PCM',0\n  Capabilities: pvolume pswitch\n";
     const NO_SWITCH: &str = "Simple mixer control 'PCM',0\n  Capabilities: pvolume\n";
@@ -389,10 +390,7 @@ mod tests {
     }
 
     fn probe_answered(answer: &str) -> Result<String, String> {
-        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("tonearm-probe-{}-{n}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("mixer");
         let path = dir.join("mixer.sock");
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
         let answer = answer.to_owned();
@@ -406,7 +404,6 @@ mod tests {
         });
         let probed = Socket::new(path).probe("1");
         server.join().unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
         probed
     }
 
