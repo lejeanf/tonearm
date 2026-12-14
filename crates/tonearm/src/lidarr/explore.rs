@@ -1,6 +1,3 @@
-//! Requests search beyond Lidarr, from MusicBrainz: an artist hit's projects, labels found by
-//! name, and a label's artists and releases. See "Projects and labels" in docs/ARCHITECTURE.md.
-
 use std::collections::{HashMap, HashSet};
 
 use tonearm_proto::library::fold;
@@ -11,22 +8,18 @@ use tonearm_proto::lidarr::{
 
 use super::discover::library_artists;
 use super::mb::{self, Budget};
-use super::{Lidarr, LidarrError, clip};
+use super::{Lidarr, LidarrError};
+use crate::util::clip;
 
-/// Projects listed under an artist hit, at most.
 const PROJECTS: usize = 12;
-/// Artists listed for a label, at most.
 const LABEL_ARTISTS: usize = 60;
-/// Browses of 100 releases read for a label page.
 const LABEL_PAGES: u8 = 3;
-/// Albums and EPs per page of a label's releases.
 const PER_PAGE: usize = 25;
 
 fn no_answer() -> LidarrError {
     LidarrError::Failed("MusicBrainz did not answer; try again in a moment".into())
 }
 
-/// The artists the user has: the library's by folded name, Lidarr's by MusicBrainz id.
 struct Owned {
     library: HashSet<String>,
     lidarr: HashSet<String>,
@@ -70,7 +63,6 @@ impl Lidarr {
         Owned { library, lidarr }
     }
 
-    /// The bands, duos and aliases of an artist.
     pub async fn projects(&self, id: &str) -> Result<Projects, LidarrError> {
         if !valid_mbid(id) {
             return Err(LidarrError::Invalid("not a MusicBrainz artist id".into()));
@@ -89,7 +81,6 @@ impl Lidarr {
         })
     }
 
-    /// Labels named like `q` (case, spaces and punctuation aside).
     pub async fn labels(&self, q: &str) -> Result<LabelResults, LidarrError> {
         let q = q.trim();
         if q.chars().count() < 2 || q.len() > 200 {
@@ -105,7 +96,6 @@ impl Lidarr {
         Ok(LabelResults { labels })
     }
 
-    /// A label and the artists of its releases, most releases first.
     pub async fn label(&self, id: &str) -> Result<LabelDetail, LidarrError> {
         if !valid_mbid(id) {
             return Err(LidarrError::Invalid("not a MusicBrainz label id".into()));
@@ -139,7 +129,6 @@ impl Lidarr {
         })
     }
 
-    /// A page of a label's albums and EPs, newest first.
     pub async fn label_releases(&self, id: &str, page: u32) -> Result<LabelReleases, LidarrError> {
         if !valid_mbid(id) {
             return Err(LidarrError::Invalid("not a MusicBrainz label id".into()));

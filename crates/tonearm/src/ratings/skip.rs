@@ -1,5 +1,3 @@
-//! While MPD plays in random order, a disliked track it picks is skipped.
-
 use std::sync::Arc;
 
 use tokio::sync::broadcast::error::RecvError;
@@ -14,8 +12,6 @@ pub(super) enum Chosen {
     Uri(String),
 }
 
-/// The queue entry to skip now, if any. Never when the whole queue is disliked: that would
-/// skip for ever.
 fn unwanted<'a>(
     p: &'a Player,
     q: &Queue,

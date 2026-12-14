@@ -1,7 +1,3 @@
-//! The library over HTTP (reads only; playing goes through the WebSocket commands). Answers
-//! named by the current index hash or picture version are immutable (docs/ARCHITECTURE.md,
-//! "Library HTTP caching").
-
 use std::io::Read as _;
 
 use axum::Json;
@@ -38,7 +34,6 @@ fn accepts_gzip(headers: &HeaderMap) -> bool {
         })
 }
 
-/// One query parameter, percent-decoded (`+` is a space), control characters dropped.
 pub(super) fn query_param(uri: &Uri, name: &str) -> Option<String> {
     let raw = uri.query()?.split('&').find_map(|kv| {
         let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
@@ -123,8 +118,6 @@ pub(super) async fn album(State(app): State<AppState>, Path(id): Path<u32>, uri:
     resp
 }
 
-/// `GET /api/library/album/{id}/check`: what the fixing pages would change in this album,
-/// by their own rules. Read only, and only when the album page asks.
 pub(super) async fn album_check(State(app): State<AppState>, Path(id): Path<u32>) -> Response {
     let sources = crate::fixes::Sources {
         covers: app.covers.clone(),
@@ -138,8 +131,6 @@ pub(super) async fn album_check(State(app): State<AppState>, Path(id): Path<u32>
     }
 }
 
-/// `GET /api/library/track?uri=`: the id of the album a file belongs to, found by its path,
-/// which tags cannot always tell.
 pub(super) async fn track(State(app): State<AppState>, uri: Uri) -> Response {
     let found = app.cfg.library.as_ref().and_then(|lib| {
         let path = query_param(&uri, "uri")?;
@@ -160,7 +151,6 @@ pub(super) async fn search(State(app): State<AppState>, uri: Uri) -> Response {
         .chars()
         .take(MAX_QUERY_CHARS)
         .collect();
-    // One letter matches nearly every title: only from two on.
     let hits = if q.trim().chars().count() < 2 {
         Vec::new()
     } else {
@@ -199,7 +189,6 @@ pub(super) async fn cover(
     }
 }
 
-/// A thumbnail with a `Server-Timing` entry: how long it took and whether it came from memory.
 fn jpeg((bytes, memory): (axum::body::Bytes, bool), t0: std::time::Instant) -> Response {
     let timing = format!(
         "thumb;dur={:.2};desc={}",
@@ -231,8 +220,6 @@ pub(super) async fn artist_pictures(State(app): State<AppState>) -> Response {
     }
 }
 
-/// `GET /api/artist/{id}/{size}/{v}`: an artist's photo thumbnail; 404 unless `v` is the
-/// artist's current photo or one offered to choose from (and photos are switched on).
 pub(super) async fn artist_photo(
     State(app): State<AppState>,
     Path((id, size, v)): Path<(u32, u32, String)>,

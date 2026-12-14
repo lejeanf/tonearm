@@ -1,20 +1,14 @@
-//! The text of the files the installer and the helper write: one source for both, so a change
-//! from Settings and a re-run of the installer produce the same thing.
-
 use tonearm_proto::host::{Output, OutputKind};
 
-/// The first line of the `mpd.conf` the installer writes.
 pub const MPD_MARKER: &str = "# Written by Tonearm";
 
 const DROPIN_HEADER: &str =
     "# Written by Tonearm (the installer and Settings > Library). The music folder.\n[Service]\n";
 
-/// Whether this `mpd.conf` is Tonearm's own (and may be edited).
 pub fn is_bundled(mpd_conf: &str) -> bool {
     mpd_conf.contains(MPD_MARKER)
 }
 
-/// `config.toml` with `[library] music_root` set to `path`; everything else is kept.
 pub fn set_music_root(config: &str, path: &str) -> String {
     let line = format!("music_root = \"{path}\"");
     let mut out: Vec<String> = Vec::new();
@@ -44,7 +38,6 @@ pub fn set_music_root(config: &str, path: &str) -> String {
     out.join("\n") + "\n"
 }
 
-/// `mpd.conf` with `music_directory` set to `path`.
 pub fn set_music_directory(conf: &str, path: &str) -> String {
     let line = format!("music_directory       \"{path}\"");
     let mut done = false;
@@ -65,17 +58,11 @@ pub fn set_music_directory(conf: &str, path: &str) -> String {
     out.join("\n") + "\n"
 }
 
-/// How MPD sets the level of an output.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mixer {
-    /// Not at all: cuemix-web has the volume.
     Fixed,
     Software,
-    /// The card's own control, on the control device `device`.
-    Card {
-        device: String,
-        control: String,
-    },
+    Card { device: String, control: String },
 }
 
 impl Mixer {
@@ -90,7 +77,6 @@ impl Mixer {
     }
 }
 
-/// The `audio_output` block. `release_card`: MPD gives the sound card back when playback stops.
 pub fn render_output(output: &Output, release_card: bool, mixer: &Mixer) -> String {
     let mixer = mixer.lines();
     let body = match output.kind {
@@ -123,7 +109,6 @@ pub fn render_output(output: &Output, release_card: bool, mixer: &Mixer) -> Stri
     blocks
 }
 
-/// The name of the second sound card's `audio_output`.
 const HEADPHONES: &str = "Tonearm headphones";
 
 fn value_of<'a>(line: &'a str, key: &str) -> Option<&'a str> {
@@ -132,7 +117,6 @@ fn value_of<'a>(line: &'a str, key: &str) -> Option<&'a str> {
         .then(|| rest.trim().trim_matches('"'))
 }
 
-/// The lines inside each `audio_output { }` block of `mpd.conf`.
 fn blocks(conf: &str) -> Vec<Vec<&str>> {
     let mut all = Vec::new();
     let mut open: Option<Vec<&str>> = None;
@@ -149,8 +133,6 @@ fn blocks(conf: &str) -> Vec<Vec<&str>> {
     all
 }
 
-/// The `audio_output` of `mpd.conf` and whether it releases the card, with the second sound
-/// card when there is one.
 pub fn read_output(conf: &str) -> Option<(Output, bool)> {
     let blocks = blocks(conf);
     let (mut output, release) = read_block(blocks.first()?)?;
@@ -187,14 +169,12 @@ fn read_block(lines: &[&str]) -> Option<(Output, bool)> {
         }
     }
     output.kind = kind?;
-    // A card is released only with `always_on "no"`; the other outputs have none to hold.
     if output.kind != OutputKind::Alsa {
         release = true;
     }
     Some((output, release))
 }
 
-/// `mpd.conf` with its `audio_output` blocks replaced by `block`.
 pub fn replace_output(conf: &str, block: &str) -> String {
     let mut out = String::new();
     let mut inside = false;
@@ -212,12 +192,10 @@ pub fn replace_output(conf: &str, block: &str) -> String {
     format!("{}\n\n{block}", out.trim_end())
 }
 
-/// A path under `/home`, which the units hide (`ProtectHome=yes`) unless it is bound back.
 fn in_home(path: &str) -> bool {
     path.starts_with("/home/")
 }
 
-/// The drop-in of `tonearm.service`: the one folder besides its state that it may write.
 pub fn unit_dropin(path: &str) -> String {
     let mut s = format!("{DROPIN_HEADER}ReadWritePaths=\nReadWritePaths=\"-{path}\"\n");
     if in_home(path) {
@@ -226,7 +204,6 @@ pub fn unit_dropin(path: &str) -> String {
     s
 }
 
-/// The drop-in of `mpd.service`: MPD only reads the music.
 pub fn mpd_dropin(path: &str) -> String {
     let mut s = format!("{DROPIN_HEADER}ReadOnlyPaths=\nReadOnlyPaths=\"-{path}\"\n");
     if in_home(path) {

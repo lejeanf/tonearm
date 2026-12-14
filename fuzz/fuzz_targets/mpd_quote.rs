@@ -1,6 +1,3 @@
-//! Command arguments: `quote` must either refuse an argument or produce one word that MPD's
-//! tokenizer (as the fake MPD implements it) reads back unchanged, so no argument can end the
-//! command line or start another command.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;

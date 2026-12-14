@@ -1,9 +1,3 @@
-//! Playlist commands as MPD command lines (pure, so they are unit-tested without a daemon).
-//!
-//! A client never sends MPD text or paths: it names a playlist and a library item (checked
-//! against the index) or queue entries (read from MPD), so a playlist cannot be made to point
-//! at an arbitrary file.
-
 use tonearm_proto::library::LibItem;
 use tonearm_proto::playlist::{MAX_TRACKS, PlaylistTrack, clean_name, existing_name_ok};
 
@@ -28,7 +22,6 @@ fn q(s: &str) -> Result<String, String> {
     quote(s).map_err(|_| "Invalid text".to_owned())
 }
 
-/// The tracks of a library item, every one in the index.
 pub fn library_uris(index: &Index, item: &LibItem) -> Result<Vec<String>, String> {
     let out = lib_play::uris(index, item)?;
     if out.is_empty() {
@@ -37,7 +30,6 @@ pub fn library_uris(index: &Index, item: &LibItem) -> Result<Vec<String>, String
     Ok(out)
 }
 
-/// What is not in the playlist yet (nor twice in `wanted`), and how many were left out.
 pub fn fresh(existing: &[String], wanted: Vec<String>) -> Result<(Vec<String>, usize), String> {
     let mut seen: std::collections::HashSet<&str> = existing.iter().map(String::as_str).collect();
     let total = wanted.len();
@@ -54,7 +46,6 @@ pub fn fresh(existing: &[String], wanted: Vec<String>) -> Result<(Vec<String>, u
     Ok((keep, skipped))
 }
 
-/// "Added 9 tracks, 3 were already there", "Already in the playlist".
 pub fn add_note(added: usize, skipped: usize) -> String {
     let tracks = |n: usize| {
         if n == 1 {
@@ -72,7 +63,6 @@ pub fn add_note(added: usize, skipped: usize) -> String {
     }
 }
 
-/// Put `uri` back at `pos` (at the end when `pos` is past it).
 pub fn restore_line(name: &str, uri: &str, pos: Option<u32>) -> Result<String, String> {
     let line = format!("playlistadd {} {}", q(name)?, q(uri)?);
     Ok(match pos {
@@ -88,7 +78,6 @@ pub fn add_lines(name: &str, uris: &[String]) -> Result<Vec<String>, String> {
         .collect()
 }
 
-/// MPD has no "make an empty playlist": add one track and take it out again.
 pub fn create_lines(name: &str, seed_uri: &str) -> Result<Vec<String>, String> {
     let n = q(name)?;
     Ok(vec![
@@ -113,8 +102,6 @@ pub fn move_line(name: &str, from: u32, to: u32) -> Result<String, String> {
     Ok(format!("playlistmove {} {from} {to}", q(name)?))
 }
 
-/// Replace the queue with the playlist and play. Missing files are left out (MPD would stop
-/// at the first one). `from`: the position of the entry to start at (ignored when shuffling).
 pub fn play_lines(
     tracks: &[PlaylistTrack],
     shuffle: bool,
@@ -287,7 +274,6 @@ clear",
             lines,
             ["clear", r#"add "a/1.flac""#, r#"add "a/2.flac""#, "play 0"]
         );
-        // Entry 2 is the second playable one.
         assert_eq!(
             play_lines(&tracks, false, Some(2), &Taste::default(), 1)
                 .unwrap()
@@ -296,7 +282,6 @@ clear",
             "play 1"
         );
         assert!(play_lines(&tracks, false, Some(1), &Taste::default(), 1).is_err());
-        // Out of range starts at the top; shuffling keeps every playable track.
         assert_eq!(
             play_lines(&tracks, false, Some(99), &Taste::default(), 1)
                 .unwrap()

@@ -1,7 +1,3 @@
-//! The root helper, `tonearm host-apply`, started by `tonearm-host.service`. The request is
-//! untrusted input from the unprivileged service: it is removed first and checked again.
-//! Without a request it only writes the status file, which tells the server it is set up.
-
 use std::path::{Path, PathBuf};
 
 use tonearm_proto::host::{
@@ -19,20 +15,14 @@ const MAX_REQUEST: usize = 8 * 1024;
 
 pub const MPD_CONF: &str = "/etc/mpd.conf";
 pub const UNIT_DROPIN: &str = "/etc/systemd/system/tonearm.service.d/20-library.conf";
-/// Sorts after the installer's `tonearm.conf`, whose `ProtectHome=` it may override.
 pub const MPD_DROPIN: &str = "/etc/systemd/system/mpd.service.d/zz-library.conf";
 
-/// What the helper asks of the machine.
 pub trait System {
-    /// The folder as `user` sees it.
     fn probe(&self, user: &str, path: &str) -> Result<FolderReport, String>;
-    /// The path with its links resolved.
     fn resolve(&self, path: &str) -> Result<String, String>;
     fn systemctl(&self, args: &[&str]) -> Result<(), String>;
-    /// Whether the unit still runs a moment after its restart.
     fn stays_up(&self, unit: &str) -> bool;
     fn devices(&self) -> Vec<Device>;
-    /// The playback control of a card (`hw:1`), as the mixer service names it.
     fn control(&self, device: &str) -> Option<String>;
 }
 
@@ -41,12 +31,10 @@ pub struct Helper<S> {
     pub mpd_conf: PathBuf,
     pub unit_dropin: PathBuf,
     pub mpd_dropin: PathBuf,
-    /// The server's state directory: request and status.
     pub state_dir: PathBuf,
     pub system: S,
 }
 
-/// What a file held before a change; `None`: it did not exist.
 struct Before {
     path: PathBuf,
     text: Option<String>,
@@ -76,7 +64,6 @@ impl Before {
     }
 }
 
-/// Writes in place, so the file keeps its owner and mode (`mpd.conf` is `root:tonearm`).
 fn write(path: &Path, text: &str) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -85,8 +72,6 @@ fn write(path: &Path, text: &str) -> Result<(), String> {
 }
 
 impl<S: System> Helper<S> {
-    /// Runs the pending request, if any, and always leaves a fresh status file. `Ok(true)`:
-    /// the music folder changed and the library is to be rescanned.
     pub fn run(&self) -> Result<bool, String> {
         let Some(raw) = take_request(&self.state_dir.join(REQUEST_FILE), MAX_REQUEST) else {
             let last = super::read_status(&self.state_dir).and_then(|s| s.job);
@@ -159,7 +144,6 @@ impl<S: System> Helper<S> {
         }
     }
 
-    /// The report for the folder: what `tonearm` sees, then whether `mpd` can read it too.
     fn look(&self, raw: &str) -> Result<(String, FolderReport), String> {
         let asked = folder_path(raw)?;
         if asked.starts_with("/tmp/") || asked == "/tmp" {
@@ -169,7 +153,6 @@ impl<S: System> Helper<S> {
         if !report.readable {
             return Ok((asked, report));
         }
-        // A link may lead somewhere the rules refuse.
         let path = folder_path(&self.system.resolve(&asked)?)?;
         if self.bundled().is_some() {
             let mpd = self.system.probe("mpd", &path)?;
@@ -259,7 +242,6 @@ impl<S: System> Helper<S> {
         Ok(("Audio output changed".into(), None, false))
     }
 
-    /// As the server decides it: the setting saved from the interface, else the file.
     fn has_cuemix(&self) -> bool {
         let from_file = std::fs::read_to_string(&self.config)
             .ok()
@@ -272,7 +254,6 @@ impl<S: System> Helper<S> {
         }
     }
 
-    /// Writes the files and restarts the units; puts everything back when one does not stay up.
     fn change(&self, changes: &[(Before, String)], units: &[&str]) -> Result<(), String> {
         let apply = || -> Result<(), String> {
             for (before, text) in changes {
@@ -304,7 +285,6 @@ impl<S: System> Helper<S> {
     }
 }
 
-/// The real machine.
 pub struct Machine {
     pub mixer: Socket,
 }
@@ -371,7 +351,6 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         calls: RefCell<Vec<String>>,
-        /// The unit that does not stay up.
         broken: Option<&'static str>,
         mpd_denied: bool,
         resolves_to: Option<&'static str>,
@@ -399,7 +378,6 @@ mod tests {
             Ok(())
         }
         fn stays_up(&self, unit: &str) -> bool {
-            // The restored settings start again.
             let restarts = self
                 .calls
                 .borrow()

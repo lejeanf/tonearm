@@ -1,5 +1,3 @@
-//! Activity log: kept in memory, pushed to clients, saved across restarts; repeats merge.
-
 use std::collections::VecDeque;
 use std::path::Path;
 
@@ -7,9 +5,7 @@ use tonearm_proto::{ActivityEntry, Severity, Source};
 
 pub const MAX_ENTRIES: usize = 1000;
 pub const FILE_NAME: &str = "activity.json";
-/// A longer text is cut: messages can carry text that came from MPD or a file name.
 const MAX_TEXT: usize = 400;
-/// Lines kept of each of an entry's lists; the rest is counted.
 pub const MAX_ITEMS: usize = 100;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,7 +45,6 @@ impl NewEntry {
         self
     }
 
-    /// `total` counts what `items` was taken from, which may already be cut.
     pub fn items(mut self, items: Vec<String>, total: usize) -> Self {
         (self.items, self.items_more) = cut(items, total);
         self
@@ -97,7 +92,6 @@ impl ActivityLog {
         }
     }
 
-    /// Returns the new entry, or the merged one (same `id`, higher `count`).
     pub fn record(&mut self, new: NewEntry, now_ms: u64) -> ActivityEntry {
         self.dirty = true;
         if let Some(last) = self.entries.back_mut()
@@ -139,7 +133,6 @@ impl ActivityLog {
         entry
     }
 
-    /// The latest `n` entries, oldest first.
     pub fn latest(&self, n: usize) -> Vec<ActivityEntry> {
         let skip = self.entries.len().saturating_sub(n);
         self.entries.iter().skip(skip).cloned().collect()
@@ -161,7 +154,6 @@ impl ActivityLog {
         serde_json::to_string(&self.entries).ok()
     }
 
-    /// Anything unreadable gives an empty log: the file is never a reason not to start.
     pub fn from_json(text: &str) -> Self {
         let mut log = Self::new();
         if let Ok(entries) = serde_json::from_str::<Vec<ActivityEntry>>(text) {

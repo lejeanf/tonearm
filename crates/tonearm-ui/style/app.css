@@ -370,8 +370,7 @@ button.link-row{padding:0;border:0;background:none;font:inherit;cursor:pointer}
 .one{position:absolute;right:8px;bottom:8px;font-size:.625rem}
 .np-open{text-decoration:none}
 
-@media (display-mode:standalone){.shell{bottom:auto;height:100lvh}.tabs{bottom:auto;top:calc(100lvh - var(--tab) - var(--safe))}.np{bottom:auto;top:calc(100lvh - var(--tab) - var(--safe) - var(--np))}}
-@media (display-mode:standalone) and (min-width:900px){.tabs{top:0;height:100lvh}.np{top:calc(100lvh - var(--np))}}
+@media (display-mode:standalone) and (max-width:899px){.tabs{top:calc(min(100%, 100lvh - var(--safe)) - var(--tab));height:auto;padding-bottom:0;align-items:flex-start}.tab{height:var(--tab)}.np{bottom:auto;top:calc(min(100%, 100lvh - var(--safe)) - var(--tab) - var(--np))}}
 
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 

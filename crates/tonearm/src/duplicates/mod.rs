@@ -4,12 +4,12 @@ pub mod norm;
 pub mod rank;
 pub mod store;
 
+use crate::util::{count, lock, now_ms};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 use tonearm_proto::duplicates::{
@@ -84,12 +84,6 @@ pub struct Duplicates {
     activity: Option<crate::engine::Handle>,
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
-
 fn id_of(paths: &[String]) -> String {
     let mut h = Sha256::new();
     for p in paths {
@@ -100,14 +94,6 @@ fn id_of(paths: &[String]) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
-}
-
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-fn count(n: usize) -> u32 {
-    u32::try_from(n).unwrap_or(u32::MAX)
 }
 
 fn copies(n: usize) -> &'static str {

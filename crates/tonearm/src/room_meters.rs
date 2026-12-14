@@ -1,7 +1,3 @@
-//! The room's output meters, read from the room controller's `meter_raw` and `patch` frames
-//! (docs/ARCHITECTURE.md, "Room audio"). Meter frames are scanned without a JSON parse or an
-//! allocation, and only while some client asked.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -11,19 +7,13 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 use tonearm_proto::{METER_SILENCE, RoomMeters};
 
-/// Meter updates are at least this far apart (about 16 a second).
 pub const MIN_INTERVAL: Duration = Duration::from_millis(60);
 
-/// Each output's own processing point on the patch bus: Main L/R, Phones L/R.
 const OWN_POINT: [usize; 4] = [46, 47, 64, 65];
-/// Each output's destination in the device's patch table (Main 38/39, Phones 42/43).
 const DEST: [usize; 4] = [38, 39, 42, 43];
-/// The largest patch table accepted (the device's has a few dozen entries).
 const MAX_PATCH: usize = 256;
-/// Models (by prefix) whose patch bus is laid out as above.
 const MODEL_PREFIX: &str = "UL5";
 
-/// Who wants meters, and the latest ones.
 pub struct Hub {
     watchers: AtomicUsize,
     tx: watch::Sender<RoomMeters>,
@@ -37,12 +27,10 @@ impl Hub {
         })
     }
 
-    /// At least one client asked for meters.
     pub fn watching(&self) -> bool {
         self.watchers.load(Ordering::Relaxed) > 0
     }
 
-    /// Starts watching; dropping the [`Watch`] (for example when its connection ends) stops it.
     pub fn watch(self: &Arc<Self>) -> Watch {
         self.watchers.fetch_add(1, Ordering::Relaxed);
         Watch {
@@ -51,7 +39,6 @@ impl Hub {
         }
     }
 
-    /// Sends the meters to the watchers, if they changed.
     fn publish(&self, meters: RoomMeters) {
         self.tx.send_if_modified(|m| {
             let changed = *m != meters;
@@ -60,13 +47,11 @@ impl Hub {
         });
     }
 
-    /// Back to silence (the link ended, or nobody watches any more).
     pub fn reset(&self) {
         self.publish(RoomMeters::default());
     }
 }
 
-/// One client's interest in meters.
 pub struct Watch {
     hub: Arc<Hub>,
     pub rx: watch::Receiver<RoomMeters>,
@@ -85,7 +70,6 @@ struct PatchEvent {
     sources: Vec<u16>,
 }
 
-/// The model in a `snapshot` (`session.device`) or `session` (`device`) event.
 #[derive(Deserialize)]
 struct ModelEvent {
     session: Option<WithDevice>,
@@ -102,24 +86,18 @@ struct Device {
     model: String,
 }
 
-/// Reads the room controller's meter and patch frames.
 #[derive(Default)]
 pub struct Tap {
-    /// Source point per destination; empty while unknown.
     patch: Vec<u8>,
-    /// The interface is a model whose points are not known.
     unknown_model: bool,
-    /// The loudest byte of each output since the last update.
     held: Option<[u8; 4]>,
     last_sent: Option<Instant>,
 }
 
 impl Tap {
-    /// Handles a text frame if it is a meter or patch one (true), updating `hub` when due.
     pub fn handle(&mut self, text: &str, hub: &Hub, now: Instant) -> bool {
         if text.starts_with(r#"{"event":"snapshot""#) || text.starts_with(r#"{"event":"session""#) {
             self.set_model(text, hub);
-            // The mirror reads these too.
             false
         } else if text.starts_with(r#"{"event":"meter_raw""#) {
             if hub.watching()
@@ -133,12 +111,10 @@ impl Tap {
             self.set_patch(text);
             true
         } else {
-            // `meters` (the decoded older form) is not needed either.
             text.starts_with(r#"{"event":"meter"#)
         }
     }
 
-    /// An event that names no device leaves things as they were.
     fn set_model(&mut self, text: &str, hub: &Hub) {
         let model = serde_json::from_str::<ModelEvent>(text)
             .ok()
@@ -152,7 +128,6 @@ impl Tap {
         }
     }
 
-    /// The patch table; anything unusable counts as unknown (each output's own point).
     fn set_patch(&mut self, text: &str) {
         self.patch = serde_json::from_str::<PatchEvent>(text)
             .ok()
@@ -166,12 +141,10 @@ impl Tap {
             .unwrap_or_default();
     }
 
-    /// The raw points to read: the patched source of each output, or its own point.
     fn points(&self) -> [usize; 4] {
         let mut out = OWN_POINT;
         for (point, dest) in out.iter_mut().zip(DEST) {
             if let Some(&src) = self.patch.get(dest) {
-                // 255: nothing is patched there, so it is silent.
                 *point = if src == METER_SILENCE {
                     usize::MAX
                 } else {
@@ -182,8 +155,6 @@ impl Tap {
         out
     }
 
-    /// The four bytes of a `meter_raw` frame (`None` when it is malformed). Points past the
-    /// end of a short frame are silent.
     fn read(&self, text: &str) -> Option<[u8; 4]> {
         let want = self.points();
         let last = want.iter().copied().filter(|&p| p != usize::MAX).max();
@@ -202,7 +173,6 @@ impl Tap {
                 }
                 b',' | b']' => {
                     let Some(v) = number.take() else {
-                        // Only an empty list may have nothing before the bracket.
                         return (b == b']' && index == 0).then_some(out);
                     };
                     for (o, w) in out.iter_mut().zip(want) {
@@ -225,7 +195,6 @@ impl Tap {
     fn hold(&mut self, bytes: [u8; 4], hub: &Hub, now: Instant) {
         let mut held = self.held.unwrap_or([METER_SILENCE; 4]);
         for (h, b) in held.iter_mut().zip(bytes) {
-            // A smaller byte is louder.
             *h = (*h).min(b);
         }
         if self
@@ -248,7 +217,6 @@ impl Tap {
 mod tests {
     use super::*;
 
-    /// A frame of `len` points, silent except for the given (point, byte) pairs.
     fn frame(len: usize, set: &[(usize, u8)]) -> String {
         let mut raw = vec![255u8; len];
         for &(i, b) in set {
@@ -288,7 +256,6 @@ mod tests {
     #[test]
     fn an_output_follows_the_source_patched_to_its_destination() {
         let (hub, mut w, mut tap) = watched();
-        // Phones follow Main (the default): destinations 42/43 take points 46/47.
         assert!(tap.handle(
             &patch(&[(38, 46), (39, 47), (42, 46), (43, 47)]),
             &hub,
@@ -299,7 +266,6 @@ mod tests {
         let m = *w.rx.borrow_and_update();
         assert_eq!((m.main, m.phones), ([30, 32], [30, 32]));
 
-        // Phones patched to their own mix (points 64/65), Main to nothing.
         let mut tap = Tap::default();
         tap.handle(
             &patch(&[(38, 255), (39, 255), (42, 64), (43, 65)]),
@@ -315,7 +281,6 @@ mod tests {
     fn an_unusable_patch_means_each_outputs_own_point() {
         let (hub, mut w, mut tap) = watched();
         tap.handle(&patch(&[(38, 46), (42, 46)]), &hub, Instant::now());
-        // Too short a table, a value over 255, junk, or an empty list: unknown.
         for bad in [
             r#"{"event":"patch","sources":[1,2,3]}"#,
             r#"{"event":"patch","sources":[1,2,300]}"#,
@@ -327,7 +292,6 @@ mod tests {
             assert!(tap.handle(bad, &hub, Instant::now()), "{bad}");
             assert!(tap.patch.is_empty() || tap.patch.len() == 3, "{bad}");
             if tap.patch.len() == 3 {
-                // Entries missing from a short table are not patched: own points.
                 assert_eq!(tap.points(), OWN_POINT);
             }
         }
@@ -342,12 +306,10 @@ mod tests {
         let t0 = Instant::now();
         let at = |s| t0 + Duration::from_secs(s);
         let f = frame(70, &[(46, 20)]);
-        // The mirror still gets these events (`false`).
         let other = r#"{"event":"snapshot","state":{},"session":{"device":{"model":"828ES"}}}"#;
         assert!(!tap.handle(other, &hub, at(0)));
         tap.handle(&f, &hub, at(1));
         assert_eq!(*w.rx.borrow_and_update(), RoomMeters::default());
-        // No device named (demo, offline): nothing changes.
         assert!(!tap.handle(r#"{"event":"session","modified":true}"#, &hub, at(2)));
         tap.handle(&f, &hub, at(3));
         assert_eq!(*w.rx.borrow_and_update(), RoomMeters::default());
@@ -355,7 +317,6 @@ mod tests {
         assert!(!tap.handle(mk5, &hub, at(4)));
         tap.handle(&f, &hub, at(5));
         assert_eq!(w.rx.borrow_and_update().main[0], 20);
-        // Swapped while playing: the bars empty at once.
         tap.handle(other, &hub, at(6));
         assert_eq!(*w.rx.borrow_and_update(), RoomMeters::default());
     }
@@ -364,11 +325,9 @@ mod tests {
     fn short_and_malformed_frames_are_survived() {
         let (hub, mut w, mut tap) = watched();
         let t0 = Instant::now();
-        // Shorter than the points needed: the rest is silent.
         assert!(tap.handle(&frame(48, &[(46, 7), (47, 9)]), &hub, t0));
         let m = *w.rx.borrow_and_update();
         assert_eq!((m.main, m.phones), ([7, 9], [255, 255]));
-        // Never panics, never publishes.
         let later = t0 + Duration::from_secs(10);
         for bad in [
             r#"{"event":"meter_raw"}"#,
@@ -385,7 +344,6 @@ mod tests {
             assert!(tap.handle(bad, &hub, later), "{bad}");
             assert!(!w.rx.has_changed().unwrap(), "{bad}");
         }
-        // An empty list is a silent frame.
         assert!(tap.handle(r#"{"event":"meter_raw","raw":[]}"#, &hub, later));
         assert_eq!(*w.rx.borrow_and_update(), RoomMeters::default());
         assert!(tap.handle(r#"{"event":"meters","levels":[0.1]}"#, &hub, later));
@@ -400,7 +358,6 @@ mod tests {
         let f = frame(70, &[(46, 20)]);
         assert!(tap.handle(&f, &hub, Instant::now()));
         assert!(tap.held.is_none() && tap.last_sent.is_none());
-        // The first watcher starts it, the last one leaving stops it and silences the meters.
         let w = hub.watch();
         let second = hub.watch();
         tap.handle(&f, &hub, Instant::now());
@@ -418,10 +375,8 @@ mod tests {
         let (hub, mut w, mut tap) = watched();
         let t0 = Instant::now();
         let ms = |n| t0 + Duration::from_millis(n);
-        // 30 frames a second for a second: at most 17 updates.
         let mut updates = 0;
         for i in 0..30u64 {
-            // The level alternates, so every update differs from the one before.
             let byte = 40 + (i % 7) as u8;
             tap.handle(&frame(70, &[(46, byte)]), &hub, ms(i * 33));
             if w.rx.has_changed().unwrap() {
@@ -431,7 +386,6 @@ mod tests {
         }
         assert!((10..=17).contains(&updates), "{updates}");
 
-        // A short peak inside the interval is held until the next update.
         let (hub, mut w, mut tap) = watched();
         tap.handle(&frame(70, &[(46, 50)]), &hub, ms(0));
         w.rx.borrow_and_update();
@@ -441,7 +395,6 @@ mod tests {
         tap.handle(&frame(70, &[(46, 70)]), &hub, ms(70));
         assert_eq!(w.rx.borrow_and_update().main[0], 6);
 
-        // The same level again is not sent.
         tap.handle(&frame(70, &[(46, 6)]), &hub, ms(200));
         w.rx.borrow_and_update();
         tap.handle(&frame(70, &[(46, 6)]), &hub, ms(300));

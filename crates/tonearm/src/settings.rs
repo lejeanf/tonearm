@@ -1,5 +1,4 @@
-//! Settings changed from the interface (`settings.json`); a saved value wins over its default.
-
+use crate::util::lock;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -12,7 +11,6 @@ pub const FILE_NAME: &str = "settings.json";
 
 pub type Values = BTreeMap<String, String>;
 
-/// Every key the server knows and its built-in default, so a snapshot always lists them all.
 const KNOWN: [(&str, &str); 17] = [
     (setting::LIDARR_URL, ""),
     (setting::SLSKD_URL, ""),
@@ -105,20 +103,16 @@ pub struct Settings {
     path: PathBuf,
     defaults: Values,
     saved: Mutex<Values>,
-    /// Addresses on this machine are fine (tests only; see [`Settings::in_memory`]).
     allow_local: bool,
     tx: watch::Sender<Values>,
 }
 
 impl Settings {
-    /// The settings as the server has them: what was saved over `config.toml`'s room address.
     pub fn load_with_room(state_dir: &Path, cuemix_url: &str) -> Result<(Arc<Self>, Vec<String>)> {
         let defaults = Values::from([(setting::ROOM_CUEMIX_URL.to_owned(), cuemix_url.to_owned())]);
         Self::load(state_dir, defaults)
     }
 
-    /// Loads `<state_dir>/settings.json` (absent = none saved) on top of `defaults`. A saved
-    /// value that no longer validates is ignored with a warning (a file from another version).
     pub fn load(state_dir: &Path, defaults: Values) -> Result<(Arc<Self>, Vec<String>)> {
         let defaults = with_known(defaults);
         let path = state_dir.join(FILE_NAME);
@@ -138,7 +132,6 @@ impl Settings {
         ))
     }
 
-    /// A store that is never written and takes any well-formed address (tests and tools).
     pub fn in_memory(defaults: Values) -> Arc<Self> {
         let defaults = with_known(defaults);
         let (tx, _) = watch::channel(defaults.clone());
@@ -159,8 +152,6 @@ impl Settings {
         self.tx.borrow().get(key).cloned().unwrap_or_default()
     }
 
-    /// Whether the room may connect to `url` although it names this machine, a link-local or
-    /// a multicast address: only the operator default may (a saved one never can).
     pub fn local_allowed(&self, url: &str) -> bool {
         self.allow_local
             || self
@@ -173,12 +164,9 @@ impl Settings {
         self.tx.subscribe()
     }
 
-    /// Validate, save and publish one setting. The file is read again under its lock and only
-    /// this key changes, so what another process (`tonearm setup set`) saved meanwhile stays.
-    /// The error is meant for the user.
     pub fn set(&self, key: &str, value: &str) -> Result<(), String> {
         let value = validate(key, value, self.allow_local)?;
-        let mut saved = self.saved.lock().unwrap_or_else(|p| p.into_inner());
+        let mut saved = lock(&self.saved);
         let next = if self.path.as_os_str().is_empty() {
             let mut next = saved.clone();
             next.insert(key.to_owned(), value);
@@ -210,7 +198,6 @@ impl Settings {
     }
 }
 
-/// What `settings.json` holds; a missing file holds nothing.
 fn read_raw(path: &Path) -> Result<Values> {
     match std::fs::read_to_string(path) {
         Ok(text) => serde_json::from_str(&text)
@@ -220,7 +207,6 @@ fn read_raw(path: &Path) -> Result<Values> {
     }
 }
 
-/// The values that still validate; the others are left out with a warning.
 fn valid(raw: Values, path: &Path, warnings: &mut Vec<String>) -> Values {
     let mut saved = Values::new();
     for (k, v) in raw {

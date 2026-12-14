@@ -1,6 +1,3 @@
-//! Image sources an admin adds as JSON definitions in `cover-sources/` (docs/ARCHITECTURE.md,
-//! "Custom cover sources"). Data only, fetched through the guarded client like the built-ins.
-
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -51,7 +48,6 @@ impl CustomSource {
         if !self.search.contains("{album}") && !self.search.contains("{artist}") {
             return Err("search: use {album} or {artist}".into());
         }
-        // The guard checks every request again; refusing here makes the mistake visible at start.
         let sample = self.url(&Query {
             artist: "a".into(),
             album: "b".into(),
@@ -116,7 +112,6 @@ impl CustomSource {
     }
 }
 
-/// A missing folder is the default (no source), not a warning.
 pub fn load(dir: &Path) -> (Vec<CustomSource>, Vec<String>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return (Vec::new(), Vec::new());

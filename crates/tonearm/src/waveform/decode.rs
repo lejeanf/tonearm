@@ -1,5 +1,3 @@
-//! A track decoded read-only into [`BUCKETS`] peaks, the loudest slice 255.
-
 use std::fs::File;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -12,14 +10,11 @@ use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 
 pub const BUCKETS: usize = 600;
-/// Fine slots kept while decoding (even, so pairs merge cleanly).
 const MAX_SLOTS: usize = 2 * BUCKETS;
-/// Consecutive undecodable packets after which the file is given up on.
 const MAX_BAD_PACKETS: u32 = 200;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
-    /// Frames (samples per channel) decoded at most: 2 hours at 48 kHz.
     pub max_frames: u64,
     pub max_time: Duration,
 }
@@ -35,7 +30,6 @@ impl Default for Limits {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum DecodeError {
-    /// No decoder for this container or codec (Opus, DSD, ...): permanent for this file.
     Unsupported,
     Failed,
     Limit,
@@ -44,7 +38,6 @@ pub enum DecodeError {
 struct Slots {
     peaks: Vec<f32>,
     per_slot: u64,
-    /// Frames in the last slot.
     fill: u64,
 }
 
@@ -83,7 +76,6 @@ impl Slots {
         }
     }
 
-    /// The buckets, loudest scaled to 255; `None` for no audio at all.
     fn finish(&self) -> Option<Vec<u8>> {
         let total = self.frames();
         if total == 0 {
@@ -161,7 +153,6 @@ pub fn envelope(path: &Path, limits: &Limits) -> Result<Vec<u8>, DecodeError> {
         let packet = match format.next_packet() {
             Ok(Some(p)) => p,
             Ok(None) => break,
-            // A file cut short still gets the envelope of what is there.
             Err(Error::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
             Err(Error::ResetRequired) => break,
             Err(_) => return Err(DecodeError::Failed),
@@ -200,7 +191,6 @@ pub fn envelope(path: &Path, limits: &Limits) -> Result<Vec<u8>, DecodeError> {
 pub(crate) mod tests {
     use super::*;
 
-    /// A 16-bit mono WAV with `n` samples from `f`.
     pub(crate) fn wav(rate: u32, n: usize, f: impl Fn(usize) -> i16) -> Vec<u8> {
         let data = (n * 2) as u32;
         let mut v = Vec::with_capacity(44 + n * 2);
@@ -234,7 +224,6 @@ pub(crate) mod tests {
 
     #[test]
     fn a_ramp_gives_a_rising_envelope() {
-        // 10 s at 8 kHz, amplitude rising linearly from silence to full scale.
         let n = 80_000;
         let p = temp(
             "ramp.wav",
@@ -255,7 +244,6 @@ pub(crate) mod tests {
 
     #[test]
     fn silence_then_a_burst_is_located() {
-        // 2 s silent, then 1 s loud, then 1 s silent.
         let p = temp(
             "burst.wav",
             &wav(8000, 32_000, |i| {
@@ -278,7 +266,6 @@ pub(crate) mod tests {
 
     #[test]
     fn a_long_file_is_merged_into_the_same_buckets() {
-        // 20 minutes at 2 kHz: far more slots than MAX_SLOTS, so the merge path runs.
         let n = 2000 * 1200;
         let p = temp(
             "long.wav",
@@ -317,14 +304,12 @@ pub(crate) mod tests {
         })
     }
 
-    /// A mono 16-bit FLAC made of verbatim (uncompressed) frames of 4096 samples.
     pub(crate) fn flac(rate: u32, n: usize, f: impl Fn(usize) -> i16) -> Vec<u8> {
         let mut v = b"fLaC".to_vec();
         v.extend_from_slice(&[0x80, 0, 0, 34]);
         v.extend_from_slice(&4096u16.to_be_bytes());
         v.extend_from_slice(&4096u16.to_be_bytes());
         v.extend_from_slice(&[0; 6]);
-        // Rate (20 bits), channels - 1 (3), bits - 1 (5), total samples (36).
         let packed = (u64::from(rate) << 44) | (15 << 36) | n as u64;
         v.extend_from_slice(&packed.to_be_bytes());
         v.extend_from_slice(&[0; 16]);
@@ -361,7 +346,6 @@ pub(crate) mod tests {
 
     #[test]
     fn a_flac_file_gives_the_same_shape() {
-        // 20 s at 8 kHz: quiet, then a loud third in the middle, then quiet.
         let n = 160_000;
         let loud = |i: usize| (n / 3..2 * n / 3).contains(&i);
         let p = temp(
@@ -379,7 +363,6 @@ pub(crate) mod tests {
         assert!(env[2 * BUCKETS / 3 + 3..].iter().all(|&v| v < 10));
     }
 
-    /// Timing on real files: docs/ARCHITECTURE.md, "Seek bar and waveform".
     #[test]
     #[ignore = "needs files of your own"]
     fn bench_real_files() {

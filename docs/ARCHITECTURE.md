@@ -1,7 +1,7 @@
 # Architecture
 
 Tonearm is a web interface and a small server in front of an MPD daemon. This document is
-the public overview and holds the reasoning that code comments point to; the code is the
+the public overview and holds the reasoning behind the code; the code is the
 reference.
 
 - Finding your way: [Code map](#code-map), [Data flows](#data-flows),
@@ -182,12 +182,14 @@ Details: [Updater](#updater) and [RELEASING.md](RELEASING.md).
 - **Look:** Apple-friendly: system fonts, large titles, inset grouped lists, switches,
   bottom sheets, safe areas. Compact rows (44 px, 56 px with a subtitle).
 - **Bottom bars:** the page scrolls inside `.shell` (fixed, `inset:0`); the tab bar and the
-  now-playing bar are fixed to its bottom, above `env(safe-area-inset-bottom)`. In a Home Screen
-  app (`display-mode: standalone`) the shell and both bars are placed from `100lvh` instead of
-  `bottom:0`: there are no browser bars there, so the large viewport is the screen, whatever
-  height WebKit gives the layout viewport. `e2e/artists-list.spec.ts` checks the bars against the
-  viewport's bottom edge with and without an iPhone safe area, and that the standalone rules
-  place them from `100lvh`; Chromium cannot show WebKit's standalone viewport itself.
+  now-playing bar are fixed to its bottom, above `env(safe-area-inset-bottom)`. In a narrow Home
+  Screen app (`display-mode: standalone`) the bars' content ends at
+  `min(100%, 100lvh - safe area)`: WebKit can end the layout viewport, and with it the fixed
+  elements' containing block and their painted area, a status bar's height above the screen's
+  bottom, while `100lvh` is the screen. The tab bar's background still runs to the containing
+  block's bottom. `e2e/artists-list.spec.ts` checks the bars with and without an iPhone safe area,
+  and emulates the short layout viewport with a transformed, shorter `<body>`: every tab icon and
+  label must lie inside the viewport and every ancestor's clip rect, above the bottom inset.
 - **Settings apply at once.** There are no Save buttons: a switch or choice sends one
   `SetSetting` command and shows a "Saved" check when the server acknowledges it; a text
   field applies on Enter or blur when valid. Only secrets, destructive confirmations and
@@ -228,6 +230,7 @@ cuemix-web or a second sound card has a second box.
 - `SetVolume` is `setvol`. MPD has no mute, so `SetMute` sets 0 and remembers the level
   (`muted_from`, not saved: after a restart unmuting goes to 25 %). A volume above 0, from
   anywhere, ends the mute. Open to any client, like the room's commands.
+- **Previous** restarts the track when it is more than 3 s in.
 - No meters: they come from the interface's meter bank, which only cuemix-web relays.
 - `mpd.conf`'s `mixer_type` is chosen by `host::mixer` whenever the output is written (the
   installer, or Settings > Playback): `none` with cuemix-web; else `hardware` on the card's
@@ -248,10 +251,21 @@ The server cannot open a sound card (`PrivateDevices=yes`). A separate unit does
 `tonearm-mixer.socket` (`/run/tonearm-mixer.sock`, group `tonearm`, mode 0660) starts
 `tonearm-mixer@.service` for each connection, a dynamic user in `audio` with `DeviceAllow=char-alsa`,
 no network and no capabilities, running `tonearm mixer` (`mixer.rs`). The server keeps one
-connection and speaks one line a request: `get CARD`, `set CARD PERCENT`, `switch CARD on|off`.
-The process refuses anything else, a card that is not in `/proc/asound` and a level above 100;
-it finds the control as the installer does (`host::playback_control`, `amixer`) and remembers
-it for the connection, so a step of the fader is one `amixer` run. The root helper was not used:
+connection and speaks one line a request on the process's standard input and output:
+
+```text
+get CARD            ->  ok LEVEL on|off|none     (the mute switch, when the card has one)
+probe CARD          ->  ok switch|none CONTROL   (the control that is turned)
+set CARD PERCENT    ->  ok
+switch CARD on|off  ->  ok
+```
+
+`CARD` is an ALSA card number or id, never a path. Anything else, a card that is not in
+`/proc/asound` or a level above 100 is answered `err …`. The root helper uses `probe` instead
+of opening the card; the name goes into `mpd.conf`, so it must be 1 to 64 characters without
+quotes, backslashes or control characters. The process finds the control as the installer
+does (`host::playback_control`, `amixer`) and remembers it for the connection, until a write
+is refused, so a step of the fader is one `amixer` run. The root helper was not used:
 it answers in seconds and holds far more privilege than a fader needs.
 
 Commands go through the `Coalescer` the room uses (`coalesce.rs`): a drag becomes a write every
@@ -289,7 +303,9 @@ down, why.
   with the connection). An output is metered at the source **patched to its destination**
   (Main 38/39, Phones 42/43, so Phones follow Main by default), falling back to the output's
   own point (46/47, 64/65) when the patch is unknown, as in cuemix-web's `meterMap.ts`. Those
-  numbers are the UltraLite-mk5's: when cuemix-web reports another model, the meters stay empty. The
+  numbers are the UltraLite-mk5's (model names starting `UL5`): when cuemix-web reports another
+  model, the meters stay empty. A patch table that is unusable or over 256 entries counts as
+  unknown. The
   server sends `ServerMsg::RoomMeters` (four bytes) **at most every 60 ms and only when they
   changed**, each reading holding the loudest value since the last so a short peak survives
   the rate limit; clients that did not ask receive nothing, and the readings reset to silence
@@ -332,12 +348,14 @@ live in `automations.json` in the state directory; device passwords go to the se
 - **Devices:** Shelly Gen2+ plugs and meters, read every 2 s with `Switch.GetStatus` (or
   `PM1.GetStatus` on a meter without a relay) over HTTP RPC, with Shelly's SHA-256 Digest
   login when a password is saved. The live readings and 5 minutes of history go to clients
-  as `ServerMsg::Readings`; three failed reads in a row mark a device offline and log it once.
+  as `ServerMsg::Readings`; three failed reads in a row mark a device offline and log it once. Saving a
+  device with no password keeps the stored one, an empty one removes it.
 - **Triggers:** power above or below a threshold for a hold time (re-armed only after the
   reading stays clearly on the other side, half or one and a half times the threshold, for
   30 s, so a heater cycling on and off doesn't fire again; a device already past the
   threshold at start doesn't fire), relay on or off (on a change only), a time of day on
-  chosen days, playback starting or stopping (changes the runner causes itself are ignored).
+  chosen days, playback starting or stopping (changes the runner causes itself are ignored, as is any change within
+  3 s after a run).
 - **Conditions:** a time window (wrapping past midnight), weekdays or weekends, nothing
   playing, monitors off, at most once a day (a skip or a failed run doesn't count).
 - **Actions:** monitors and headphones on or off and the monitor level go through the room
@@ -349,7 +367,7 @@ live in `automations.json` in the state directory; device passwords go to the se
   the trigger and its reading in the detail. A **dry run** (`RuleDryRun`) checks an edited,
   unsaved rule against the state now, and flags steps that would fail (no such playlist,
   room unreachable), without acting.
-- **Time** is the server's local time (`/etc/localtime`); the interface shows the zone.
+- **Time** is the server's local time (`/etc/localtime`, or `TZ`); the interface shows the zone.
 - **Outbound rules:** a device address is a host on the local network only (private IPv4,
   IPv6 unique-local; loopback, link-local (the cloud metadata address among them) and public addresses are
   refused), every address a name resolves to must pass, and the connection goes to exactly
@@ -357,6 +375,9 @@ live in `automations.json` in the state directory; device passwords go to the se
   has a 2.5 s limit and a 16 KB cap. Digest is answered only for a SHA-256 `qop=auth`
   challenge (no downgrade). Clients see a generic error; the detail goes to the log. Every
   automation command is an admin action when the admin token is on.
+- **Store:** an unreadable `automations.json` is never overwritten: the store comes up empty
+  and refuses changes. Editing a rule leaves the other rules' triggers, and a hold in
+  progress, as they are.
 
 ## Library
 
@@ -411,7 +432,16 @@ the interface waits for MPD to answer a browsing question.
   hash of the source picture; they are served from `/api/cover/{album}/{size}/{v}` (same
   origin, immutable, `nosniff`), so the page's `img-src 'self' data:` is unchanged. Each
   album carries a flag: unchecked, ok, low-res (short side under 500 px) or missing; an
-  album with no picture shows its initials.
+  album with no picture shows its initials. An MPD before 0.22 has no `readpicture`. The
+  thumbnails read lately are kept in 16 MB of memory (about 4,000 list thumbnails). Each file
+  write has its own temporary file, since a restarted pass can still be writing the same one.
+- **Limits and tags:** at most 500,000 songs, and a snapshot of at most 512 MB uncompressed.
+  `model::FORMAT` is bumped when the snapshot's shape or the grouping rules change, so an older
+  one is rebuilt. Tag values are read leniently (a track number `A1` is 0), so one odd file
+  cannot stop the library loading; an album is filed by its original release year. Of the
+  spellings of one artist the most used is shown, then the one with accents, then the first in
+  byte order. Names that do not start with a letter sort last, under `#`.
+  **Play next** needs MPD 0.23.3 (`add` at `+0`, last track first).
 
 The interface remembers the last index hash in `localStorage`, so on a repeat visit it loads
 that copy from the HTTP cache before the WebSocket has answered.
@@ -462,6 +492,8 @@ MPD's **stored playlists** are the only playlists; Tonearm keeps no copy.
 - **For automations:** `playlists::Handle::play(name, shuffle, from)` plays a playlist by
   name with the same checks (missing or empty playlists are refused before the queue is
   touched); the handle holds the engine and the library, so a caller needs nothing else.
+- **Limits:** at most 1,000 playlists are listed (each costs one MPD command), and only one
+  read of the list runs at a time, so an older one cannot overwrite a newer one.
 - **Interface:** one "Add to playlist" sheet for the whole app (`Store::add_to_playlist`),
   opened by the icon next to "add to queue" on track rows, the album, artist and queue buttons and the full
   player's button (the current track, by queue id). Deleting a playlist takes a second tap.
@@ -481,7 +513,8 @@ a revision the page refetches on) and `cover_search` (candidates as they arrive)
   calls `recheck_cover` for every album that reads that folder (the discs of one release),
   and the finder recounts as soon as the library's status changes.
   Without a library (tests, no MPD) a small folder scan stands in (`FolderScan`: audio files
-  and `cover|folder|front.jpg/png`, every 10 minutes).
+  and `cover|folder|front.jpg/png`, every 10 minutes; 4 levels and 50,000 folders at most,
+  linked folders not followed, embedded art not read).
 - **Names.** Without typed words the finder searches the library's names cleaned by
   `sources::search_names`: disc, format, year, edition and catalog markers are cut from the
   title ("Live (Special Edition) CD1" → "Live"); an album without an artist tag is split as
@@ -497,6 +530,11 @@ a revision the page refetches on) and `cover_search` (candidates as they arrive)
   group), Discogs, Last.fm. Step 4, only when the admin added one: the custom sources (below).
   A step runs only when the previous ones found nothing of at least
   500 px that beats the current cover. Results are ranked: by id, exact title, size, source.
+  A release id typed in wins, and edited words drop the ids from the tags. MusicBrainz matches
+  need a score of 90 and matching names, because its scores are generous ("Re-Discovery"
+  scores 100 for "Discovery"). A `.gif` answer is a placeholder, not a cover. At most four
+  searches run at once, one picture is decoded at a time, and a pasted address has a shorter
+  time limit so the answer fits in the request's.
 - **Fetching.** `net::Fetcher` is the client for every third-party fetch (the updater has
   its own, see Updater): every hop is checked by the SSRF guard
   (`radio/ssrf.rs`), the connection goes to the checked address, redirects are re-checked
@@ -508,9 +546,13 @@ a revision the page refetches on) and `cover_search` (candidates as they arrive)
   the `image` crate with JPEG, PNG and WebP only): input at most 15 MB, 50 megapixels and
   20 000 px a side; EXIF orientation applied; output at most 1500 px and 4 MB of JPEG, and a
   300 px thumbnail served from `/api/covers/candidate/{id}`. The page only ever shows images
-  of its own origin, so the CSP stays `img-src 'self' data:`.
+  of its own origin, so the CSP stays `img-src 'self' data:`. A crop is a square: `zoom` 1
+  keeps the whole short side, and `x`, `y` (0 to 1) place it like CSS `object-position`.
 - **Writing.** See the security model below and `covers/write.rs`. The previous `cover.jpg` is
-  copied to `<state>/cover-backups/` first, for Undo. Marks (Wanted, No cover) live in
+  copied to `<state>/cover-backups/` first, for Undo, which is refused once `cover.jpg` is no
+  longer what Tonearm wrote and puts the old file back byte for byte if it still looks like an
+  image. The mode is set on the open file, past the service's `UMask=0077`, because MPD and
+  file shares must read the cover. Marks (Wanted, No cover; 100,000 at most) live in
   `<state>/covers.json`; Wanted albums are searched again weekly (50 a run, the longest
   waiting first; an album that got a cover some other way, or left the library, leaves the
   list) and what is found becomes a suggestion, never a write.
@@ -860,7 +902,8 @@ server"), which leaves every preview working.
 - **Undo log** (`tidy/journal.rs`): `<state>/tidy-journal/<id>.json`, written before the first
   file of a batch is touched, with the old tag values or old paths and MPD's stickers. A batch
   can be undone unless a later one still standing touched the same files. An undo that fails
-  partly stays open to be tried again.
+  partly stays open to be tried again. Ids rise with time; one that comes from a request is
+  looked up and never builds a path.
 - **Tags** (`tidy/tags.rs`, with `lofty`): the file is copied in a stream to a hidden copy
   beside itself (`.tonearm-copy-<pid>-<n>.tmp`), `lofty` edits the copy in place, the copy is
   read back from the disk and checked, synced, then renamed over the original and the folder
@@ -967,7 +1010,10 @@ and the comparison working.
   "Explicit", "Bonus Track"), mono/stereo, "Album Version", a lone year. Kept apart as a
   version mark, so it never merges by name alone: live, remix (with the remixer), acoustic,
   demo, instrumental, edit, extended, unplugged, session, karaoke, cover. Anything else in
-  brackets stays part of the title ("(Part 2)").
+  brackets stays part of the title ("(Part 2)"). A spaced dash starts a qualifier, an unclosed
+  bracket is read as text, and "don't" and "dont" are one word. Titles such as "Track 01" or
+  "Untitled" match nothing. A track without an artist takes the album's, unless that is a
+  compilation or unknown.
 - **Exact copies** (`audio.rs`): copies that hold the same audio, tags aside. For FLAC the MD5
   of the decoded audio in STREAMINFO (or, when it is zero, a hash of the frames after the
   metadata blocks); for MP3 a hash without the ID3v2, APEv2 and ID3v1 tags; for anything else a
@@ -977,7 +1023,8 @@ and the comparison working.
 - **Keeper** (`rank.rs`): lossless, then sample rate and bit depth, then bit rate (in steps of
   32 kbit/s), then the most complete album, then outside a downloads or incoming folder, then
   the shorter path. In a set of exact copies the group's keeper stays, or the best of the set;
-  the others are **spare**.
+  the others are **spare**. An `m4a` counts as lossless when MPD reports a whole-number bit
+  depth: ALAC decodes to integers, AAC to floating point.
 - **Flagged** copies are hidden from the library: the library keeps the full index for the
   finder and serves one without those paths (`library::Handle::set_hidden`), so ids stay the
   same. A group always keeps one copy. **Not duplicates** takes a group off the list until its
@@ -1003,7 +1050,8 @@ and the comparison working.
   writes the summary and the Activity entry. The page's card has the markup of Tags & names'
   card (`views/tidy.rs`, `Job`): keep the two alike.
 - **Activity.** Each action that changed something writes one entry when it ends.
-- **State:** `<state>/duplicates.json` (flagged and dismissed; private, replaced atomically).
+- **State:** `<state>/duplicates.json` (flagged and dismissed; private, replaced atomically,
+  100,000 entries a list).
   What was set aside before the shared trash moves into it once (`trash/migrate.rs`).
 - **Compare** shows each copy's waveform (`/api/waveform`) and plays it on the room player
   (`LibraryPlay`), which replaces the queue.
@@ -1180,7 +1228,7 @@ move. Each of those counts gives a new `rev`; a fixing page that is open reads i
 when `rev` changes (`Conn::on_fixes_changed`), so a rescan or a change made in another window
 shows without a reload. The cover count follows the cover finder's status on its own and does
 not change `rev` (the Covers page already follows that status). The first count after a start
-keeps `rev`. A count that cannot be made (MPD unreachable) keeps the last numbers.
+keeps `rev`. A count that cannot be made (MPD unreachable) keeps the last numbers. Changes that arrive within 300 ms are counted once.
 
 On the album page (`views/album_check.rs`, a screen of the `tidy` chunk, fetched when the menu
 entry is first used) each problem is a line with a button: a cover opens the page's own
@@ -1248,14 +1296,16 @@ only talks to Tonearm; the server does the rest (`radio/directory.rs`, `radio/re
   your own instead; that one address may be on the local network.
 - **Cache.** Search answers are kept in memory for 10 minutes (256 queries, keyed by the
   lowercased query, filters and limit), the filter lists and the server list for a day.
-  Failures are never cached, nor are filter lists of which one is empty.
+  Failures are never cached, nor are filter lists of which one is empty. An answer is read up to
+  2 MiB, and repeats of one stream address are dropped.
 - **Privacy.** What goes out is the search text and the chosen filters, in one HTTPS request
   per search, with the client name `Tonearm/<version> ( project address )` and nothing about
   the user. Nothing about what is played is ever sent: Tonearm does not report plays to
   radio-browser.
 - **Pasted addresses.** When `q` looks like an address (`tonearm_proto::looks_like_url`), the
   server resolves it and answers with at most one station. It needs a paired device when the
-  admin token is on, because it makes the server contact a host the user named. Order: the
+  admin token is on, because it makes the server contact a host the user named. The whole lookup
+  takes at most 30 s. Order: the
   address passes the SSRF guard (http/https only, no local network, user names refused);
   radio-browser's `/json/stations/byurl` is asked about it; otherwise the address is opened
   once through the guarded client (redirects re-checked at every hop, 10 s, only the first
@@ -1310,7 +1360,7 @@ version can extend.
   status, root folders, profiles, search, artists, albums with their statistics, the queue,
   track files, error bodies): unknown fields are ignored, `null` counts as absent, a document
   of the wrong shape is an error. The fuzz target `lidarr_json` runs them all on arbitrary
-  bytes.
+  bytes. Paths from Lidarr may use `\` (Lidarr on Windows).
 - **Search.** `GET /api/lidarr/search?q=` is Lidarr's `/api/v1/search`: artists and albums
   with the MusicBrainz ids. Each album says whether it is new, known to Lidarr, requested
   through Tonearm, or in the library (`trackFileCount` equals `totalTrackCount`).
@@ -1377,6 +1427,9 @@ version can extend.
   30 s while a request just waits for Lidarr to find a release (for three days, then every
   6 h), and not at all when nothing is in flight. A queue warning on a download still running
   (stalled) keeps it downloading. A request, a settings change or a library change wakes it.
+  An album found unmonitored counts as the user's doing only 30 s after its setup. The list
+  holds 200 requests (the oldest finished go first); finished and removed ones are remembered
+  for 30 days.
 - **Import and rescan.** The first time an album is seen imported, Tonearm asks Lidarr for
   its track files, cuts the chosen **Lidarr root folder** (else the first) off the front of the
   first path and so gets the album's folder under Tonearm's music root (`lidarr_root →
@@ -1454,10 +1507,14 @@ moves when `GET /api/lidarr/why` would answer differently.
     `DownloadedAlbumsScan` for `slskd.downloads_folder/<folder name>`;
   - file or zip address: `Fetcher::download` (public `https` addresses only, on every redirect,
     3 GB) into `[lidarr] import_dir`, unpacked by `lidarr/unzip.rs` (audio and pictures only,
-    flat, no paths from the archive, size limits), then the same command. The folder is a
-    config option, not a setting, so the interface cannot choose where the server writes.
+    flat, no paths from the archive, size limits; Zip64 and encrypted archives are refused, and
+    two discs with the same track names are told apart by their folder), then the same command.
+    The folder is a config option, not a setting, so the interface cannot choose where the
+    server writes. What is written there is opened to the group, so Lidarr can move it. An
+    album still missing 10 minutes after its folder was handed over was not imported.
 - **slskd** (`lidarr/slskd.rs`): only the saved address, the key only as `X-API-Key`, no
-  redirects. The key is the secret `slskd_api_key`.
+  redirects. The key is the secret `slskd_api_key`; asking whether a user is offline needs a
+  read-write one. Older slskd answers a folder request with one directory instead of a list.
 
 ### Discover (Requests)
 
@@ -1465,7 +1522,8 @@ moves when `GET /api/lidarr/why` would answer differently.
 `GET /api/lidarr/discover[?refresh=1]` answers with the three parts.
 
 - **New from your artists.** Lidarr's `GET /artist` and `GET /calendar?start=&end=&unmonitored=true&includeArtist=true` (a year back to a year ahead, all artists; Lidarr's `/album` would list every album and is too big)
-  are kept in memory for 6 hours (or until `?refresh=1`, or until the add job ends). On every
+  are kept in memory for 6 hours (or until `?refresh=1`, or until the add job ends); these two
+  answers may be up to 48 MiB. On every
   call the list is worked out from them, the library index and the followed requests: albums
   by a Lidarr artist whose folded name is a library album artist, released in the last 365
   days or still ahead, of type Album, EP or Single, with files for fewer than all tracks,
@@ -1569,7 +1627,8 @@ found, otherwise one of the artist's own album covers.
   found" only when the source answered 404 (`net::status_in`); a 503 or 429 is retried once
   after a pause.
 - **Storage:** the picture is fetched through `net::Fetcher` (size cap, timeout, no redirects to
-  private space, content sniffing), decoded with the cover pipeline's limits (50 megapixels,
+  private space, content sniffing), dropped when under 200 px (too blurry for the large
+  circle), decoded with the cover pipeline's limits (50 megapixels,
   EXIF orientation), centre-cropped square and written as 96 and 360 px JPEGs next to the album
   thumbnails (`<state>/thumbs`), named by a hash of the source. Decisions, hits and misses, are in
   `<state>/thumbs/artist-photos.json`. When the decisions change (new photos, a namesake
@@ -1609,7 +1668,7 @@ and counts the rest in a number beside it; the page shows them folded under the 
   apart, its failures).
 - The last 1,000 entries are kept in `<state>/activity.json` (0600). The same entry again
   raises a count instead of adding a row, and long texts are cut: they can carry file names
-  and words from other programs.
+  and words from other programs. The limit is 400 characters; an unreadable log starts empty.
 
 ## Back arrow
 
@@ -1672,17 +1731,19 @@ stays small.
   that a tag with a large cover in front of the audio is skipped rather than searched. Opus (and
   anything else without a decoder) gets no waveform and the page keeps the plain bar. The
   file is opened read-only. A decode stops at 2 hours of audio at 48 kHz (decode bombs) or 60 s
-  of wall time, and gives up after 200 undecodable packets in a row.
+  of wall time, and gives up after 200 undecodable packets in a row. A file cut short gets the
+  envelope of what is there.
 - **Scheduling.** One worker thread decodes one file at a time at the lowest CPU priority
   (`setpriority` 19 on Linux); at most 16 files wait, then the endpoint answers 503. The
   engine's state is followed (`spawn_prefetch`) to compute the current and the next queue
   entry before they are asked for; anything else is computed on first request.
 - **Cache.** In memory (512 entries) and in `<state>/waveform/<key>.wf`, where the key is a
-  hash of the format version, the canonical path, the file size and its modification time, so a
+  hash of the format version (`waveform::VERSION`, bumped when the envelope changes), the
+  canonical path, the file size and its modification time, so a
   retagged or replaced file is decoded again and nothing else is. A file with no decoder is
-  remembered as an empty `.wf`. At most 20 000 files are kept (about 12 MB of data); the
-  least recently used (by modification time, touched on every read) are removed first, checked
-  every 32 writes. The folder is rebuildable: delete it at will.
+  remembered as an empty `.wf`; a limit hit or a damaged file is remembered until restart only.
+  At most 20 000 files are kept (about 12 MB of data); past that, the least recently used (by
+  modification time, touched on every read) go until 90 % remain, checked every 32 writes. The folder is rebuildable: delete it at will.
 - **Endpoint.** `GET /api/waveform?uri=<path relative to the music root>` (`web/waveform_api.rs`):
   200 with the 600 bytes, `ETag` and `Cache-Control: private, max-age=86400` (a repeat with
   `If-None-Match` gets 304); 202 with `Retry-After: 2` while computing (the page asks again every
@@ -1734,7 +1795,8 @@ for Proxmox VE. Day-to-day testing uses local instances ([DEVELOPMENT.md](DEVELO
 - **The files** the installer shares with Settings are produced by the binary
   (`tonearm setup render-output`, `dropin`, `probe`, `set`, `set-secret`, ...), so a change in
   Settings and a re-run of the installer give the same text.
-- **The music folder** is checked as the users that will read it. Where one cannot, the
+- **The music folder** is checked as the users that will read it. The `setup` commands are also run as `mpd`, which cannot read the
+  configuration, so only those that touch the state directory load it. Where one cannot, the
   installer offers ACLs and leaves owners and groups of the files alone; it never joins a
   person's own group.
 - A copy stays on the machine as `sudo tonearm-install`; `--upgrade` swaps only the program
@@ -1769,7 +1831,8 @@ for Proxmox VE. Day-to-day testing uses local instances ([DEVELOPMENT.md](DEVELO
 The music folder and MPD's output live in root-owned files, so the service cannot change them
 itself. `host/` splits the work the same way the updater does:
 
-- The service (`web/host_api.rs`, `/api/host`, admin-gated for changes) writes
+- The service (`web/host_api.rs`, `/api/host`, admin-gated for changes, and for **Test**, which
+  reads the server's disk) writes
   `<state>/host-request` and reads `<state>/host-status.json`.
 - `tonearm-host.path` starts `tonearm-host.service`, which runs `tonearm host-apply` as root.
   It treats the request as untrusted: the folder must pass `tonearm_proto::host::folder_path`
@@ -1778,7 +1841,14 @@ itself. `host/` splits the work the same way the updater does:
 - It then writes `config.toml`, the `music_directory` or `audio_output` block of an
   `mpd.conf` the installer wrote, and the systemd drop-ins that let each service see the
   folder (`20-library.conf`, `zz-library.conf`), restarts what changed and, if a service does
-  not stay up, puts the old files back. After a folder change it asks MPD to rescan.
+  not stay up, puts the old files back. After a folder change it asks MPD to rescan. It uses `rescan`, not
+  `update`: another folder may hold other files under the same names.
+- Files are written in place, so they keep their owner and mode (`mpd.conf` is `root:tonearm`).
+  The units hide `/home` (`ProtectHome=yes`), so a folder there is bound back; `zz-library.conf`
+  sorts after the installer's `tonearm.conf`, whose `ProtectHome=` it may override. A link is
+  resolved and the target checked like a typed path.
+- The server gives up on a helper after 90 s. A job's id is the time it was asked, so a
+  restarted server still knows the answer. A folder probe stops counting at 200,000 entries.
 
 The helper's unit has a read-only system apart from `/etc/tonearm`, `/etc/systemd/system`,
 `/etc/mpd.conf` and the state directory, no devices and only the capabilities needed to write
@@ -1792,7 +1862,10 @@ inside the service and saving is refused.
 `update/` in the server, split by privilege:
 
 - `github.rs` lists the releases (ETag cache in `<state>/update-cache.json`; redirects only to
-  GitHub's hosts, or to the configured `[update] api_url`, which tests use for a fake).
+  GitHub's hosts, or to the configured `[update] api_url`, which tests use for a fake). At most 5
+  redirects. A GitHub name that resolves to a local address is refused; a configured mirror may
+  be local. Drafts, duplicates and tags that are not `vX.Y.Z[-pre]` are dropped, and a version
+  with a pre-release part counts as one whatever the flag says.
 - `verify.rs` checks a release: minisign signatures (prehashed, trusted comment
   `tonearm <file name>`) of the binary and `SHA256SUMS`, then the binary's sum. The key is
   `deploy/minisign.pub`, compiled in; `/etc/tonearm/minisign.pub` only stands in for a
@@ -1801,12 +1874,19 @@ inside the service and saving is refused.
   (`update.check`, `update.interval_h`, `update.auto_install`), downloads and verifies, stages
   the files in `<state>/update-staged/` and writes `<state>/update-request`. It publishes an
   `UpdateState` to every client (`ServerMsg::Update`) and follows the helper through
-  `<state>/update-status.json`.
+  `<state>/update-status.json`. "Check now" within 30 s of the last check reuses its answer, a
+  `304` keeps the cached list, the downloads of an install have 10 minutes, a finished job is
+  shown for 30 minutes after a restart, and automatic install does not retry a version the
+  helper failed or rolled back.
 - `apply.rs` is `tonearm update-apply`, run as root by `tonearm-update.service` when
   `tonearm-update.path` sees the request. It trusts nothing it reads from the state
   directory (no symlinks, size caps, signatures checked again), swaps
   `/usr/local/bin/tonearm` by rename, restarts the service, waits for `/api/health` to report
-  the new version and otherwise restores the previous binary.
+  the new version and otherwise restores the previous binary. A healthy or degraded
+  (MPD away) answer counts; after a rollback the running and kept versions swap places.
+- The request file is `install <version>` or `rollback`, nothing else is accepted. The status
+  file carries `helper: 1`, which tells the server the helper is set up: run without a request,
+  the helper only writes that file.
 
 `net/http.rs` is the updater's GET client: it returns the status and headers (`304` with the
 ETag, rate limits), reads chunked bodies and large capped downloads with progress, and uses
@@ -2053,7 +2133,8 @@ when a feature makes a new outbound request.
   picture under 96 pixels, the station's homepage (or the site of the logo address) is read,
   256 KB at most, for the icons its `<head>` lists (`apple-touch-icon`, `icon` links by size,
   then `og:image`, never SVG), and the first one that passes the same checks is kept, all
-  within 25 s. They are cached in `<state>/radio-logos/` under the logo address and served from
+  within 25 s. Four logos are fetched at once, a failed address is not tried again for 15 minutes, and
+  any failure answers a plain 404. They are cached in `<state>/radio-logos/` under the logo address and served from
   `/api/radio/logo/{id}` (`nosniff`, long cache keyed by `?v=`), so the page's
   `img-src 'self' data:` never needs a third party. `net::Fetcher` is the guarded HTTPS
   client for all of these. The updater talks only to `api.github.com` and follows downloads
@@ -2109,7 +2190,7 @@ when a feature makes a new outbound request.
   is refused and logged, never written without it. The lock is never held across an
   `.await`. `--pair-link` only reads.
 - `fsutil::read_limited` reads a bounded regular file without
-  following a link, and `fsutil::take_request` is how both root helpers pick up their request.
+  following a link or blocking on a FIFO, and `fsutil::take_request` is how both root helpers pick up their request.
 - **Config:** `/etc/tonearm/config.toml` (`--config` or `TONEARM_CONFIG` for another path),
   written once from `config.example.toml` and never overwritten; `TONEARM_*` environment
   variables override it. Sections: `[web]`, `[storage]`, `[log]`, `[room]`, `[mpd]`,
@@ -2117,8 +2198,10 @@ when a feature makes a new outbound request.
   file.
   A `cover-sources/` folder next to the file holds the admin's
   [custom cover sources](#custom-cover-sources).
-- **Logs:** `tracing` to journald, one line per event; `RUST_LOG` sets the level.
-- **Health:** `/api/health` is used by the updater and by reverse proxies.
+- **Logs:** `tracing` to journald, one line per event; `RUST_LOG` sets the level. Under systemd
+  the lines carry no timestamp: the journal adds its own.
+- **Health:** `/api/health` is used by the updater and by reverse proxies. MPD being away is a
+  degraded status, not a failure; the updater reads that field to decide on a rollback.
 
 State directory (`/var/lib/tonearm/`, mode 0700 under systemd):
 
@@ -2148,7 +2231,9 @@ cannot write.
 object written atomically with mode 0600 (it holds no secrets; those stay in `secrets.json`).
 The first key is `room.cuemix_url`. Its default comes from `[room] cuemix_url` in
 `config.toml` or `TONEARM_CUEMIX_URL`; a value saved from the interface wins, and an empty
-saved value switches the room off. A change is validated by the server (the interface runs
+saved value switches the room off. A saved value that no longer validates (a file from another
+version) is ignored with a warning. Only the `config.toml` default may name this machine, a
+link-local or a multicast address; a saved address never may. A change is validated by the server (the interface runs
 the same check from `tonearm-proto`), saved, applied live (the room link reconnects) and
 broadcast as `ServerMsg::Settings` to every client.
 
@@ -2197,15 +2282,14 @@ mixing, so both sides of a fade keep their own level.
 
 ## Design notes
 
-Reasoning that code comments point to.
 
 ### MPD connections
 
-The client keeps a small pool of command connections plus one connection that only waits in `idle`. Pooled connections are opened on demand, reused, and dropped on any error that is not an MPD `ACK`, because the stream may be out of step. A command that fails on a reused connection is retried once on a fresh one: MPD closes quiet command connections after its `connection_timeout`, and that must not surface as an error. The idle connection reconnects forever with a short backoff, so the interface is back within seconds of an MPD restart.
+The client keeps a small pool of command connections plus one connection that only waits in `idle`. Pooled connections are opened on demand, reused, and dropped on any error that is not an MPD `ACK`, because the stream may be out of step. A command that fails on a reused connection is retried once on a fresh one: MPD closes quiet command connections after its `connection_timeout`, and that must not surface as an error. The idle connection reconnects forever with a short backoff, so the interface is back within seconds of an MPD restart; losing it also drops the pool, and a refused password waits 30 s before the next try. A quiet idle connection is probed with `noidle`, so a wedged MPD is noticed. MPD's `binarylimit` is 8 KiB by default and can be raised to a few MiB. TCP (`host:port`) is for tests and development: the installer never enables it in MPD.
 
 ### MPD protocol parsing
 
-`mpd/protocol.rs` is pure (no I/O), so it can be tested with recorded replies and fuzzed. It is strict about framing (unrecognised lines, control characters, invalid UTF-8, over-long lines and over-large replies are errors) and tolerant about content: unknown keys are ignored because newer MPD versions add them. A known key with a malformed value is an error, never a guess.
+`mpd/protocol.rs` is pure (no I/O), so it can be tested with recorded replies and fuzzed. It is strict about framing (unrecognised lines, control characters, invalid UTF-8, over-long lines and over-large replies are errors) and tolerant about content: unknown keys are ignored because newer MPD versions add them. A known key with a malformed value is an error, never a guess. A line is capped at 64 KiB, a reply at 32 MiB (the queue of a big library is a few MiB) and a song's joined artists at 1,024 bytes (deduplicating without a cap takes quadratic time). Values quoted in error messages are shortened, so a hostile reply cannot flood the log.
 
 ### Player engine
 
@@ -2219,42 +2303,50 @@ On connect the server sends `Welcome`, the player snapshot, then the current sta
 
 - Every request must name a known host (IP literal, `localhost`, a `.local` name, the configured hostname, or an `allowed_hosts` / `allowed_origins` entry), otherwise 421. This is the DNS-rebinding guard.
 - Routes that call the origin check (`/ws`, admin, radio search/filters/import, covers, Lidarr, Tags & names and Duplicates changes) refuse a cross-site `Origin` with 403. No `Origin` means a non-browser client.
-- `X-Forwarded-For`, `-Host` and `-Proto` count only when `trust_forwarded_headers` is on and the TCP peer is in `trusted_proxies`; the rightmost entry (appended by the proxy) is used.
-- Responses carry a CSP without `'unsafe-inline'`, `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy: no-referrer` and same-origin opener/resource policies.
-- Header-read and request timeouts bound slow-header and slow-body clients; only `GET /ws` upgrades are exempt from the request timeout. `/api/lidarr/*` reads its body within it, then gets a longer time to answer, because Lidarr's searches ask its metadata server. HTTP connections and WebSockets (total and per address) are capped.
-- Only embedded asset names are served, so path traversal is not possible.
+- `X-Forwarded-For`, `-Host` and `-Proto` count only when `trust_forwarded_headers` is on and the TCP peer is in `trusted_proxies`; the rightmost entry (appended by the proxy) is used. An IPv4-mapped peer address counts as IPv4; an IPv4-mapped network is not accepted in `trusted_proxies`, so it is written as IPv4.
+- Responses carry a CSP without `'unsafe-inline'`, `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy: no-referrer` and same-origin opener/resource policies. The CSP also lists the checked host as `ws:`, since older Safari does not count `ws:` as `'self'`.
+- Header-read and request timeouts bound slow-header and slow-body clients; only `GET /ws` upgrades are exempt from the request timeout. `/api/lidarr/*` reads its body within it, then gets a longer time to answer, because Lidarr's searches ask its metadata server. HTTP connections and WebSockets (total and per address) are capped. The header read limit is 10 s (also how long an idle keep-alive connection stays open), a request 15 s including its body, and 256 HTTP connections are served at once. An expired request gets 408 and a closed connection, so a trickled body frees its slot; the timeout sits inside the host guard, so the 408 carries the security headers. When `accept` fails (out of file descriptors) the server waits 100 ms instead of spinning. Shutdown lets open requests finish but does not wait for WebSockets.
+- JSON bodies of changing routes are at most 16 KiB unless the route asks for more, are parsed into typed structs, and may hold no control character other than tab, newline and CR.
+- Only embedded asset names are served, so path traversal is not possible. The shell is also answered to a browser navigation to a client-side route, never under `/api` or `/ws`: a missing API path stays a 404.
 
 ### Admin token
 
-Off by default (`[web] admin_token`). When on, admin actions need a paired device; playback and browsing stay open to the local network. The token is 32 random bytes in `secrets.json` (or the systemd credential `admin_token`). `tonearm --pair-link` prints `http://<hostname>.local:<port>/#pair=<token>`; the log never contains the token. The token sits in the URL fragment so it reaches no server log or `Referer`. Pairing sets an `HttpOnly`, `SameSite=Strict` cookie (`Secure` behind an HTTPS proxy); scripts can use `Authorization: Bearer`. Comparison is constant-time.
+Off by default (`[web] admin_token`). When on, admin actions need a paired device; playback and browsing stay open to the local network. The token is 32 random bytes in `secrets.json` (or the systemd credential `admin_token`). A malformed token is an error, never replaced silently, and a server that should be locked but cannot load its token does not start. `tonearm --pair-link` prints `http://<hostname>.local:<port>/#pair=<token>`; the log never contains the token. The token sits in the URL fragment so it reaches no server log or `Referer`. Pairing sets an `HttpOnly`, `SameSite=Strict` cookie (`Secure` behind an HTTPS proxy); scripts can use `Authorization: Bearer`. Comparison is constant-time. The cookie lasts a year. Failed pairings are logged at most once a minute, with the count of those not logged.
 
 ### Embedded assets
 
-`build.rs` precompresses the trunk output, so serving never compresses: it picks brotli, gzip or identity from `Accept-Encoding`. Each variant has a strong `ETag`. Files with a trunk content hash in the name are `immutable`; the rest (`index.html`, `sw.js`, manifest) are `no-cache`, revalidated cheaply through the ETag.
+`build.rs` precompresses the trunk output (at a low brotli quality in debug builds, skipping dotfiles such as `.trunk-lock`; without a UI build it embeds a placeholder page), so serving never compresses: it picks brotli, gzip or identity from `Accept-Encoding`. Each variant has a strong `ETag`. Files with a trunk content hash in the name (`-<16 or more hex digits>`) are `immutable`; the rest (`index.html`, `sw.js`, manifest) are `no-cache`, revalidated cheaply through the ETag.
 
 ### Library HTTP caching
 
-The browser copy of the index is served only under its current hash, so that response is immutable; any other hash is a 404 and the interface retries with the hash from the latest `Library` message. Album track lists are immutable when requested with the current hash in `v`. Covers are versioned the same way. Search covers track titles only (artists and albums are searched in the browser).
+The browser copy of the index is served only under its current hash, so that response is immutable; any other hash is a 404 and the interface retries with the hash from the latest `Library` message. Album track lists are immutable when requested with the current hash in `v`. Covers are versioned the same way. Search covers track titles only (artists and albums are searched in the browser). A query of one letter matches nearly every title, so it returns no tracks. Artist photos are served only under the current photo's version or one offered to choose from.
 
 ### Radio HTTP routes
 
 Search and filters query the radio-browser directory; a pasted address in the search is resolved to a station through the SSRF guard. Import is two steps: upload returns a preview and saves nothing, commit saves the ticked stations. Both import routes are admin actions when the token is on, since they accept an upload and write state. The upload is the raw file as the body, with its name in `?name=`.
 
+Import reads myMPD's `webradio_favorites.mpack` and `.m3u`, `.m3u8` and `.pls` playlists (`radio/import.rs`), up to 2 MiB and 1,000 entries; the format comes from the extension, else the content. The parsers never fetch, and every entry passes the same check as a hand-added station. They run off the async workers, since the upload is untrusted.
+
+- myMPD 26 writes one MessagePack array of maps: `Name`, `Image`, `Homepage`, `Country`, `Region`, `Description`, `Genres[]`, `Languages[]` and `Streams[]` of `{Uri, Codec, Bitrate}`. A singular `Genre` or `Language`, a bare string as a stream and a single map are accepted too. The first stream describes the station, and `Region` is appended to the country. Nesting is limited to 8 levels (a favourites file has 4), checked before decoding because the decoder recurses per level.
+- In a playlist, `#EXTINF` gives the title (after the first comma outside quotes) and the `tvg-logo`, `#PLAYLIST:` the playlist's name; `.pls` keys are case-insensitive. Entries with one title are the mirrors of one station (SomaFM lists five), different titles are different stations, and untitled entries are one station named after the file.
+
 ### Radio favourites file
 
-`radios.json` in the state directory. Ids are never reused (`next_id` is saved). Writes go to a temp file, are synced and renamed. The file has a schema `version`; an unreadable or newer file is never overwritten: the store comes up empty and blocked and every change fails with the reason. The file is re-read when it changed on disk (`tonearm import-mympd` writes it while the service runs), and always before a change, under the lock described in [Configuration and state](#configuration-and-state).
+`radios.json` in the state directory. Ids are never reused (`next_id` is saved). The list holds at most 500 stations, which keeps the snapshot sent to every client small. Writes go to a temp file, are synced and renamed. The file has a schema `version`; an unreadable or newer file is never overwritten: the store comes up empty and blocked and every change fails with the reason. The file is re-read when it changed on disk (`tonearm import-mympd` writes it while the service runs), and always before a change, under the lock described in [Configuration and state](#configuration-and-state).
 
 ### Configuration loading
 
-The file is `--config`, else `$TONEARM_CONFIG`, else `/etc/tonearm/config.toml`. A missing file means defaults plus a warning; an unreadable or invalid one is an error. Unknown keys only warn, so an older binary still starts with a newer config after a revert. Environment overrides apply last. Warnings are returned to the caller because the logger does not exist yet (its level is configured here).
+The file is `--config`, else `$TONEARM_CONFIG`, else `/etc/tonearm/config.toml`. A missing file means defaults plus a warning; an unreadable or invalid one is an error. Unknown keys only warn, so an older binary still starts with a newer config after a revert. Environment overrides apply last. An invalid `trusted_proxies` entry is a startup error. Warnings are returned to the caller because the logger does not exist yet (its level is configured here).
 
 ### Secrets file and credentials
 
-`secrets.json` is a flat name/value object, mode 0600, replaced atomically. A change reads the file again under its lock and changes only its own names, so a secret the setup helper stored while the server runs stays. systemd credentials (`$CREDENTIALS_DIRECTORY`) win over the file and are never written back. A `Secret` does not reveal its value through `Debug`, `Display` or `Serialize`; only `expose()` does.
+`secrets.json` is a flat name/value object, mode 0600, replaced atomically. A change reads the file again under its lock and changes only its own names, so a secret the setup helper stored while the server runs stays. systemd credentials (`$CREDENTIALS_DIRECTORY`) win over the file and are never written back. A trailing newline in a credential file is not part of the value. An API key typed in Settings is trimmed, printable ASCII without spaces and at most 256 bytes; empty clears it. The MPD password a root helper uses is `/etc/tonearm/mpd_password`, else the one in `secrets.json`. A `Secret` does not reveal its value through `Debug`, `Display` or `Serialize`; only `expose()` does.
 
 ### Guarded fetcher
 
-`net/fetch.rs` is the client for third-party addresses. The first address and every redirect target pass the SSRF text checks, every resolved address must be public, and the connection goes to a checked address. HTTPS uses rustls with the compiled-in Mozilla roots; an https to http redirect is refused. Requests are HTTP/1.0, so no content encodings or chunked bodies. Head and body are size-capped and each hop is timed. Redirects only as many as the caller allows. `truncate` keeps the start of a long (live) body; `trusted` is for an administrator-configured address, which may be local. Images need both an accepted `Content-Type` and matching magic bytes, and the sniffed type counts. Optional per-host pacing. The user agent names the app and project page only.
+`net/fetch.rs` is the client for third-party addresses. The first address and every redirect target pass the SSRF text checks, every resolved address must be public, and the connection goes to a checked address. HTTPS uses rustls with the compiled-in Mozilla roots; an https to http redirect is refused. Requests are HTTP/1.0, so no content encodings or chunked bodies. Head and body are size-capped and each hop is timed. Redirects only as many as the caller allows. `truncate` keeps the start of a long (live) body, or what arrived within 3 s; `trusted` is for an administrator-configured address, which may be local, and follows no redirect. Images need both an accepted `Content-Type` and matching magic bytes, and the sniffed type counts. Optional per-host pacing. The user agent names the app and project page only. MusicBrainz asks for a name, a version and a way to learn about the application. A server that answers 503 or 429 can be asked again after 2, 5 and 15 s; a timeout is not retried. A TLS peer that closes without `close_notify` is tolerated, and what arrived is judged by its bytes. A fetcher may be restricted to listed host names and their sub-domains, over `https`, on every hop. Covers, artist photos, Discover and Tags & names share one, so its pacing holds across them. The `ring` provider is deprecated in rustls for lacking post-quantum key exchange; that does not matter for public pictures and metadata, and `aws-lc-rs` needs a bigger C toolchain.
+
+The address rules (`radio/ssrf.rs`): only public unicast addresses pass, not loopback, private, link-local, shared (CGNAT, which Tailscale uses), multicast, reserved or documentation space, and IPv4 carried in IPv6 (mapped, compatible, NAT64, 6to4) is judged as IPv4. Host names must be ASCII (punycode). A last label that looks numeric is refused outright, because `inet_aton` reads `2130706433`, `0x7f.1` or `0177.0.0.1` as IPv4 although Rust's parser does not. Every address a name resolves to must pass, since one private answer among public ones is how DNS rebinding hides.
 
 ### Updater HTTP client
 
@@ -2262,11 +2354,11 @@ The file is `--config`, else `$TONEARM_CONFIG`, else `/etc/tonearm/config.toml`.
 
 ### Room link
 
-`room.rs` keeps one long-lived WebSocket to cuemix-web (`/ws`) to mirror its state. Commands go out as short `POST /api/v1/command` requests that answer with the real outcome, except the return level, which exists only on the WebSocket. Fades and the speaker plug sequence run on cuemix-web. Traffic goes to the configured host only, with no redirects, a time-out on every step and address validation before saving. No token is needed: cuemix-web accepts requests without an `Origin` header from an allowed host. Knob drags are coalesced: the last value of a burst wins, writes are at least `MIN_WRITE_INTERVAL` apart, and every caller gets the real outcome.
+`room.rs` keeps one long-lived WebSocket to cuemix-web (`/ws`) to mirror its state. Commands go out as short `POST /api/v1/command` requests that answer with the real outcome, except the return level, which exists only on the WebSocket. Fades and the speaker plug sequence run on cuemix-web. Traffic goes to the configured host only, with no redirects, a time-out on every step and address validation before saving. No token is needed: cuemix-web accepts requests without an `Origin` header from an allowed host. Knob drags are coalesced: the last value of a burst wins, writes are at least `MIN_WRITE_INTERVAL` apart, and every caller gets the real outcome. A power change never overtakes a level write of the same channel, and when the link drops every write in flight is forgotten with its task. A write task that dies releases its key, so the knob is not stuck busy. A return-level write counts as accepted unless an `error` event, sent only to the requester, arrives shortly after it. An HTTP answer or WebSocket message is read up to 4 MiB (a full mixer snapshot is a few hundred KiB).
 
 ### Shelly outbound rules and login
 
-`automation/shelly.rs` reads `Switch.GetStatus` (or `PM1.GetStatus` on a meter without a relay) and `Shelly.GetDeviceInfo`. A device address must be on the local network (private IPv4 or IPv6 unique-local; never loopback, link-local or public), so a saved address cannot reach a cloud metadata endpoint or the internet. Every address the name resolves to must pass, and the connection goes to a checked address. Only fixed GET paths are sent, no redirects are followed, each exchange has a time-out and the answer is capped. Clients see a generic error; the detail goes to the server log. Login is Shelly's HTTP Digest (RFC 7616, SHA-256, `qop=auth`, user `admin`), sent only in answer to a challenge; weaker schemes are not answered. Adapted from cuemix-web's plug client.
+`automation/shelly.rs` reads `Switch.GetStatus` (or `PM1.GetStatus` on a meter without a relay) and `Shelly.GetDeviceInfo`. A power meter such as the PM Mini has no switch component and reports through `PM1`. A device address must be on the local network (private IPv4 or IPv6 unique-local; never loopback, link-local or public), so a saved address cannot reach a cloud metadata endpoint or the internet. Every address the name resolves to must pass, and the connection goes to a checked address. Only fixed GET paths are sent, no redirects are followed, each exchange has a time-out and the answer is capped. Clients see a generic error; the detail goes to the server log. Login is Shelly's HTTP Digest (RFC 7616, SHA-256, `qop=auth`, user `admin`), sent only in answer to a challenge; weaker schemes are not answered. Adapted from cuemix-web's plug client.
 
 ### Lock screen (Media Session)
 
