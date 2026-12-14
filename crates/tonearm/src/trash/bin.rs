@@ -16,6 +16,7 @@ use tonearm_proto::tidy::{WorkStatus, grouped};
 use super::mover::{self, Refused, must_be_off};
 use crate::duplicates::audio::Stamp;
 use crate::engine::activity::MAX_ITEMS;
+use crate::fsutil::{real_dir, remove_empty, there, walk};
 use crate::library::model::parent;
 use crate::tidy::files;
 
@@ -149,10 +150,6 @@ impl Drop for Running {
     }
 }
 
-fn there(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok()
-}
-
 #[cfg(unix)]
 fn share(file: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt as _;
@@ -168,10 +165,6 @@ fn share(file: &Path) -> bool {
 #[cfg(not(unix))]
 fn share(_file: &Path) -> bool {
     false
-}
-
-fn real_dir(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
 }
 
 #[derive(Serialize)]
@@ -200,32 +193,17 @@ fn move_all(
     Ok(())
 }
 
-fn files_in(dir: &Path, rel: &str, depth: usize, max: usize, out: &mut Vec<(String, u64)>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for e in entries.flatten() {
-        if out.len() >= max {
-            return;
-        }
-        let Ok(kind) = e.file_type() else { continue };
-        let Some(name) = e.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
-        let path = if rel.is_empty() {
-            name
-        } else {
-            format!("{rel}/{name}")
-        };
-        if kind.is_dir() {
-            if depth < GHOST_DEPTH {
-                files_in(&e.path(), &path, depth + 1, max, out);
-            }
-        } else {
-            let bytes = e.metadata().map_or(0, |m| m.len());
-            out.push((path, bytes));
-        }
-    }
+fn files_in(dir: &Path, max: usize) -> Vec<(String, u64)> {
+    walk(dir, GHOST_DEPTH)
+        .flatten()
+        .filter(|(_, kind)| !kind.is_dir())
+        .filter_map(|(entry, _)| {
+            let path = entry.path();
+            let rel = path.strip_prefix(dir).ok()?.to_str()?.to_owned();
+            Some((rel, entry.metadata().map_or(0, |m| m.len())))
+        })
+        .take(max)
+        .collect()
 }
 
 fn plain_name(name: &str) -> bool {
@@ -237,22 +215,8 @@ fn plain_name(name: &str) -> bool {
         && !name.contains('\0')
 }
 
-fn remove_empty(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for e in entries.flatten() {
-        if e.file_type().is_ok_and(|t| t.is_dir()) {
-            remove_empty(&e.path());
-        }
-    }
-    let _ = std::fs::remove_dir(dir);
-}
-
 fn holds_more_than_info(dir: &Path) -> bool {
-    let mut found = Vec::new();
-    files_in(dir, "", 0, 2, &mut found);
-    found.iter().any(|f| f.0 != INFO)
+    files_in(dir, 2).iter().any(|f| f.0 != INFO)
 }
 
 fn read_info(dir: &Path, id: u64) -> Option<Entry> {
@@ -845,8 +809,7 @@ impl Bin {
                 }
                 let kind = e.file_type().ok()?;
                 let (files, bytes) = if kind.is_dir() {
-                    let mut found = Vec::new();
-                    files_in(&e.path(), "", 0, GHOST_FILES, &mut found);
+                    let found = files_in(&e.path(), GHOST_FILES);
                     (found.len(), found.iter().map(|f| f.1).sum())
                 } else {
                     (1, e.metadata().map_or(0, |m| m.len()))
@@ -1246,8 +1209,7 @@ mod tests {
             std::fs::write(deep.join(format!("at{level}")), b"x").unwrap();
             deep.push("d");
         }
-        let mut found = Vec::new();
-        files_in(&root.join("deep"), "", 0, 1000, &mut found);
+        let found = files_in(&root.join("deep"), 1000);
         let mut names: Vec<&str> = found
             .iter()
             .map(|(p, _)| p.rsplit('/').next().unwrap())

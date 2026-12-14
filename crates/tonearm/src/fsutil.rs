@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fs::{DirEntry, FileType};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -192,6 +193,54 @@ fn wait_for(_: &std::fs::File) -> std::io::Result<()> {
     Ok(())
 }
 
+pub(crate) fn walk(dir: &Path, depth: usize) -> impl Iterator<Item = Option<(DirEntry, FileType)>> {
+    let mut open = Vec::new();
+    let mut next = Some((dir.to_path_buf(), depth));
+    std::iter::from_fn(move || {
+        if let Some((dir, left)) = next.take() {
+            match std::fs::read_dir(dir) {
+                Ok(entries) => open.push((entries, left)),
+                Err(_) => return Some(None),
+            }
+        }
+        loop {
+            let (entries, left) = open.last_mut()?;
+            let left = *left;
+            let Some(entry) = entries.next() else {
+                open.pop();
+                continue;
+            };
+            let met = entry.and_then(|e| e.file_type().map(|kind| (e, kind)));
+            return Some(met.ok().and_then(|(e, kind)| {
+                if kind.is_dir() {
+                    next = Some((e.path(), left.checked_sub(1)?));
+                }
+                Some((e, kind))
+            }));
+        }
+    })
+}
+
+pub(crate) fn there(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+pub(crate) fn real_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
+}
+
+pub(crate) fn remove_empty(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            remove_empty(&e.path());
+        }
+    }
+    let _ = std::fs::remove_dir(dir);
+}
+
 pub(crate) fn take_request(path: &Path, max: usize) -> Option<Vec<u8>> {
     let raw = match read_limited(path, max) {
         Ok(r) => Some(r),
@@ -314,6 +363,31 @@ mod tests {
         std::fs::write(&f, r#"{"a":"b"}"#).unwrap();
         assert_eq!(read_json_map(&f).unwrap()["a"], "b");
         assert!(read_json_map(&d).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_walk_lists_a_link_to_a_folder_without_following_it_and_stops_at_its_depth() {
+        let d = TempDir::new("fsutil-walk");
+        let top = d.join("top");
+        std::fs::create_dir_all(top.join("a/b")).unwrap();
+        std::fs::write(top.join("a/b/file"), b"x").unwrap();
+        std::fs::create_dir_all(d.join("elsewhere")).unwrap();
+        std::fs::write(d.join("elsewhere/secret"), b"x").unwrap();
+        std::os::unix::fs::symlink(d.join("elsewhere"), top.join("link")).unwrap();
+        let met = |dir: &Path, depth| {
+            let mut all: Vec<String> = walk(dir, depth)
+                .map(|m| match m {
+                    Some((e, _)) => e.path().strip_prefix(&top).unwrap().display().to_string(),
+                    None => "unseen".to_owned(),
+                })
+                .collect();
+            all.sort();
+            all
+        };
+        assert_eq!(met(&top, 2), ["a", "a/b", "a/b/file", "link"]);
+        assert_eq!(met(&top, 1), ["a", "link", "unseen"]);
+        assert_eq!(met(&d.join("nowhere"), 1), ["unseen"]);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use crate::fsutil::walk;
 use crate::library::model::{Album, Index, parent};
 use crate::tidy::files;
 
@@ -24,27 +25,6 @@ fn file_of(root: &Path, uri: &str) -> Result<String, String> {
     ))
 }
 
-fn walk(root: &Path, rel: &str, depth: u8, out: &mut Vec<(String, u64)>) -> Result<(), String> {
-    for entry in std::fs::read_dir(root.join(rel)).map_err(files::words)? {
-        let entry = entry.map_err(files::words)?;
-        let name = entry
-            .file_name()
-            .into_string()
-            .map_err(|_| format!("{rel}: holds a file name that is not text"))?;
-        let path = format!("{rel}/{name}");
-        let meta = std::fs::symlink_metadata(entry.path()).map_err(files::words)?;
-        if meta.is_dir() {
-            if depth == 0 {
-                return Err(format!("{rel}: too many folders inside"));
-            }
-            walk(root, &path, depth - 1, out)?;
-        } else {
-            out.push((path, meta.len()));
-        }
-    }
-    Ok(())
-}
-
 fn size(root: &Path, rel: &str) -> u64 {
     std::fs::symlink_metadata(root.join(rel)).map_or(0, |m| m.len())
 }
@@ -66,7 +46,14 @@ fn whole_folder(root: &Path, index: &Index, album: &Album, own: &BTreeSet<String
         return None;
     }
     let mut all = Vec::new();
-    walk(root, dir, 6, &mut all).ok()?;
+    for met in walk(&root.join(dir), 6) {
+        let (entry, kind) = met?;
+        let path = entry.path();
+        let rel = path.strip_prefix(root).ok()?.to_str()?;
+        if !kind.is_dir() {
+            all.push((rel.to_owned(), entry.metadata().ok()?.len()));
+        }
+    }
     let cue = own.iter().any(|f| f.to_ascii_lowercase().ends_with(".cue"));
     if !cue
         && all
