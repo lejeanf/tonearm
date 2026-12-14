@@ -22,9 +22,10 @@ use tonearm_proto::{Severity, Source};
 use self::detect::RawGroup;
 use self::store::{Entry, List, Store};
 use crate::engine::activity::NewEntry;
+use crate::fileerror::FileError;
 use crate::library::{self, model::Index};
 use crate::trash::mover::must_be_off;
-use crate::trash::{Bin, Refused, Song, off};
+use crate::trash::{Bin, Song, off};
 
 pub const ASIDE_DIR: &str = ".tonearm-removed";
 const FROM: &str = "duplicates";
@@ -435,7 +436,7 @@ impl Duplicates {
 
     async fn writable(&self) -> Result<(), DupError> {
         let trash = self.trash.clone();
-        off(move || trash.writable().map_err(Refused::Other))
+        off(move || trash.writable().map_err(FileError::Other))
             .await
             .map_err(|e| refuse(e.to_string()))
     }
@@ -480,7 +481,7 @@ impl Duplicates {
             let n = me
                 .store
                 .add(List::Flagged, entries)
-                .map_err(Refused::Other)?;
+                .map_err(FileError::Other)?;
             Ok((n, flagged, failed))
         })
         .await
@@ -530,7 +531,7 @@ impl Duplicates {
         self.writable().await?;
         let _w = self.writing.lock().await;
         let (me, id) = (self.clone(), id.to_owned());
-        off(move || me.store.dismiss(&id).map_err(Refused::Other))
+        off(move || me.store.dismiss(&id).map_err(FileError::Other))
             .await
             .map_err(|e| refuse(e.to_string()))?;
         self.bell.ring();
@@ -674,7 +675,7 @@ impl Duplicates {
         Ok(started)
     }
 
-    async fn run(self: &Arc<Self>, flag: &[String], aside: &[String]) -> Result<(), Refused> {
+    async fn run(self: &Arc<Self>, flag: &[String], aside: &[String]) -> Result<(), FileError> {
         let it = self.clone();
         let (wanted, going) = (flag.to_vec(), aside.to_vec());
         let (groups, verdicts, entries) = off(move || {
@@ -700,8 +701,10 @@ impl Duplicates {
                 break;
             }
             let r = match keepers.get(p) {
-                _ if !plain(p) => Err(Refused::Other("not a path in the music folder".to_owned())),
-                None => Err(Refused::Other(
+                _ if !plain(p) => Err(FileError::Other(
+                    "not a path in the music folder".to_owned(),
+                )),
+                None => Err(FileError::Other(
                     "not an exact copy of one that is kept".to_owned(),
                 )),
                 Some(keeper) => {
@@ -709,7 +712,7 @@ impl Duplicates {
                     self.trash.off(move || it.move_spare(&p, &keeper)).await
                 }
             };
-            let gave_up = r == Err(Refused::NoAnswer);
+            let gave_up = r == Err(FileError::NoAnswer);
             self.trash
                 .stepped(p, p, r.map(|()| true).map_err(String::from));
             if gave_up {
@@ -719,15 +722,15 @@ impl Duplicates {
         Ok(())
     }
 
-    fn move_spare(&self, path: &str, keeper: &str) -> Result<(), Refused> {
+    fn move_spare(&self, path: &str, keeper: &str) -> Result<(), FileError> {
         if std::fs::symlink_metadata(self.root.join(keeper)).is_err() {
-            return Err(Refused::Other(
+            return Err(FileError::Other(
                 "the copy to keep is not there any more".to_owned(),
             ));
         }
-        let at = audio::stamp(&self.root.join(path)).ok_or(Refused::Missing)?;
+        let at = audio::stamp(&self.root.join(path)).ok_or(FileError::Missing)?;
         if lock(&self.audio).get(path, at).is_none() {
-            return Err(Refused::Changed);
+            return Err(FileError::Changed);
         }
         self.move_one(path, self.entry(path, at.1), FROM, Some(at))
     }
@@ -774,7 +777,7 @@ impl Duplicates {
                 }
                 Err(why) => {
                     done.failed.push(format!("{p}: {why}"));
-                    if why == Refused::NoAnswer {
+                    if why == FileError::NoAnswer {
                         break;
                     }
                 }
@@ -807,7 +810,7 @@ impl Duplicates {
         entry: Option<Entry>,
         from: &'static str,
         expect: Option<audio::Stamp>,
-    ) -> Result<(), Refused> {
+    ) -> Result<(), FileError> {
         let e = entry.unwrap_or_default();
         self.trash.move_song(
             path,
@@ -1072,7 +1075,7 @@ mod tests {
         let gone = off(move || it.move_spare("a/spare.flac", "a/keep.flac")).await;
         assert_eq!(
             gone,
-            Err(Refused::Other(
+            Err(FileError::Other(
                 "the copy to keep is not there any more".to_owned()
             ))
         );
@@ -1081,12 +1084,12 @@ mod tests {
         let unknown = off(move || it.move_spare("a/spare.flac", "a/keep.flac")).await;
         assert_eq!(
             unknown,
-            Err(Refused::Changed),
+            Err(FileError::Changed),
             "never compared as it is now"
         );
         let it = d.clone();
         let missing = off(move || it.move_spare("a/none.flac", "a/keep.flac")).await;
-        assert_eq!(missing, Err(Refused::Missing));
+        assert_eq!(missing, Err(FileError::Missing));
         assert_eq!(std::fs::read(root.join("a/spare.flac")).unwrap(), b"audio");
         assert!(d.trash.list().items.is_empty());
     }

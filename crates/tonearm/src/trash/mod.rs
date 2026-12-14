@@ -14,11 +14,12 @@ use tonearm_proto::tidy::WorkStatus;
 use tonearm_proto::{Rating, Severity, Source};
 
 use crate::engine::activity::NewEntry;
+use crate::fileerror::FileError;
 use crate::library;
 use crate::ratings::Ratings;
 
 pub use bin::{Bin, FILE_NAME, MAX_ENTRIES, OLD_DIR, Retry, Running, Song, Startup, TRASH_DIR};
-pub use mover::{Refused, off};
+pub use mover::off;
 
 const RESTORING: &str = "Restoring";
 const EMPTYING: &str = "Emptying the trash";
@@ -86,9 +87,9 @@ impl Trash {
             let al = index
                 .album(album)
                 .ok_or("That album is not in the library any more")
-                .map_err(|e| Refused::Other(e.to_owned()))?;
-            bin.writable().map_err(Refused::Other)?;
-            let plan = plan::plan(bin.root(), &index, al).map_err(Refused::Other)?;
+                .map_err(|e| FileError::Other(e.to_owned()))?;
+            bin.writable().map_err(FileError::Other)?;
+            let plan = plan::plan(bin.root(), &index, al).map_err(FileError::Other)?;
             Ok((al.title.clone(), al.artist_name.clone(), plan))
         })
         .await
@@ -269,7 +270,7 @@ impl Trash {
                         bin.failed(format!("{name}: {w}"));
                     }
                 }
-                let gave_up = r == Err(Refused::NoAnswer);
+                let gave_up = r == Err(FileError::NoAnswer);
                 bin.stepped(
                     &id.to_string(),
                     &name,
@@ -300,7 +301,7 @@ impl Trash {
         self.cfg.bin.summarize(did, None);
     }
 
-    async fn restore_locked(&self, id: u64) -> Result<TrashDone, Refused> {
+    async fn restore_locked(&self, id: u64) -> Result<TrashDone, FileError> {
         let bin = self.cfg.bin.clone();
         let entry = self.cfg.bin.off(move || bin.restore(id)).await?;
         if entry.kind == bin::Kind::Song {
@@ -345,7 +346,7 @@ impl Trash {
         let (ids, folders) = {
             let bin = bin.clone();
             off(move || {
-                bin.writable().map_err(Refused::Other)?;
+                bin.writable().map_err(FileError::Other)?;
                 let folders: Vec<String> = bin
                     .ghosts()
                     .into_iter()
@@ -377,7 +378,7 @@ impl Trash {
                 }
                 let b = bin.clone();
                 let r = bin.off(move || b.delete(id)).await;
-                gave_up = r.as_ref().err() == Some(&Refused::NoAnswer);
+                gave_up = r.as_ref().err() == Some(&FileError::NoAnswer);
                 if let Ok(e) = &r {
                     bytes += e.bytes;
                     names.push(e.title.clone());
@@ -394,9 +395,9 @@ impl Trash {
                 }
                 let (b, n) = (bin.clone(), name.clone());
                 let r = bin
-                    .off(move || b.delete_ghost(&n).map_err(Refused::Other))
+                    .off(move || b.delete_ghost(&n).map_err(FileError::Other))
                     .await;
-                gave_up = r.as_ref().err() == Some(&Refused::NoAnswer);
+                gave_up = r.as_ref().err() == Some(&FileError::NoAnswer);
                 gone_folders += usize::from(r.is_ok());
                 bin.stepped(&name, &name, r.map(|()| false).map_err(String::from));
             }
@@ -426,7 +427,7 @@ impl Trash {
         let n = name.clone();
         self.cfg
             .bin
-            .off(move || bin.delete_ghost(&n).map_err(Refused::Other))
+            .off(move || bin.delete_ghost(&n).map_err(FileError::Other))
             .await?;
         self.log(
             "library.trash_ghost_deleted",

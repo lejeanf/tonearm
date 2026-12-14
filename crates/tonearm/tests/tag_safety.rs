@@ -16,7 +16,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use audio::{EVERY, Folder, Kind, Rng, all_pass, folder_with};
 use inspect::{Parts, key, parts};
 use support::set_mode;
-use tonearm::tidy::tags::{self, Field, Skip, Values};
+use tonearm::fileerror::FileError;
+use tonearm::tidy::tags::{self, Field, Values};
 
 const TITLE: [Field; 1] = [Field::Title];
 const MARK: usize = 24;
@@ -127,7 +128,7 @@ fn a_file_without_a_write_bit_is_left_alone() {
             let (folder, path) = folder_with("readonly", kind, &kind.bytes());
             set_mode(&path, bits);
             let done = tags::write(&path, &title("X"));
-            assert_eq!(done, Err(Skip::ReadOnlyFile), "{kind:?} {bits:o}");
+            assert_eq!(done, Err(FileError::ReadOnly), "{kind:?} {bits:o}");
             assert_eq!(
                 std::fs::read(&path).expect("read"),
                 kind.bytes(),
@@ -138,8 +139,11 @@ fn a_file_without_a_write_bit_is_left_alone() {
             assert!(tags::read(&path, &TITLE).is_ok(), "{kind:?}");
         }
     }
-    assert_eq!(Skip::ReadOnlyFile.words(), "the file is read-only");
-    assert!(Skip::ReadOnlyFile.worth_retrying());
+    assert_eq!(
+        FileError::ReadOnly.to_string(),
+        "it cannot be written: read-only, or no permission"
+    );
+    assert!(FileError::ReadOnly.worth_retrying());
 }
 
 #[test]
@@ -152,7 +156,7 @@ fn a_file_in_a_read_only_folder_is_left_alone() {
         let (folder, path) = folder_with("locked", kind, &kind.bytes());
         set_mode(folder.path(), 0o555);
         let done = tags::write(&path, &title("X"));
-        assert_eq!(done, Err(Skip::ReadOnlyFolder), "{kind:?}");
+        assert_eq!(done, Err(FileError::ReadOnly), "{kind:?}");
         assert_eq!(
             std::fs::read(&path).expect("read"),
             kind.bytes(),
@@ -161,8 +165,8 @@ fn a_file_in_a_read_only_folder_is_left_alone() {
         assert_eq!(folder.names(), [kind.file()], "{kind:?}");
         assert!(tags::read(&path, &TITLE).is_ok(), "{kind:?}");
     }
-    assert!(Skip::ReadOnlyFolder.words().contains("read-only"));
-    assert!(Skip::ReadOnlyFolder.worth_retrying());
+    assert!(FileError::ReadOnlyFolder.to_string().contains("read-only"));
+    assert!(FileError::ReadOnlyFolder.worth_retrying());
 }
 
 #[test]
@@ -173,12 +177,20 @@ fn a_file_that_is_not_there_is_gone() {
             folder.path().join(kind.file()),
             folder.path().join("no such folder").join(kind.file()),
         ] {
-            assert_eq!(tags::write(&path, &title("X")), Err(Skip::Gone), "{kind:?}");
-            assert_eq!(tags::read(&path, &TITLE), Err(Skip::Gone), "{kind:?}");
+            assert_eq!(
+                tags::write(&path, &title("X")),
+                Err(FileError::Missing),
+                "{kind:?}"
+            );
+            assert_eq!(
+                tags::read(&path, &TITLE),
+                Err(FileError::Missing),
+                "{kind:?}"
+            );
         }
         assert!(folder.names().is_empty(), "{kind:?}");
     }
-    assert!(!Skip::Gone.worth_retrying());
+    assert!(!FileError::Missing.worth_retrying());
 }
 
 #[test]
@@ -212,7 +224,7 @@ fn what_is_not_audio_is_left_alone() {
             let done = tags::write(&path, &title("X"));
             if !matches!(
                 done,
-                Err(Skip::Unsupported | Skip::Unreadable | Skip::Unsaved)
+                Err(FileError::Unsupported | FileError::Unreadable | FileError::Unsaved)
             ) {
                 failures.push(format!("{name} {} bytes: {done:?}", content.len()));
             }
@@ -223,8 +235,8 @@ fn what_is_not_audio_is_left_alone() {
     all_pass(&failures);
     let folder = Folder::new("junk");
     let path = folder.put("a.txt", b"words");
-    assert_eq!(tags::write(&path, &title("X")), Err(Skip::Unsupported));
-    assert_eq!(tags::read(&path, &TITLE), Err(Skip::Unsupported));
+    assert_eq!(tags::write(&path, &title("X")), Err(FileError::Unsupported));
+    assert_eq!(tags::read(&path, &TITLE), Err(FileError::Unsupported));
 }
 
 type Verdict = fn(Kind, &[u8], &[u8]) -> Result<(), String>;
@@ -330,7 +342,7 @@ fn what_is_not_audio_is_called_that() {
         let path = folder.put(name, b"<!doctype html><title>404</title>");
         let done = tags::write(&path, &title("X"));
         assert!(
-            matches!(done, Err(Skip::Unsupported | Skip::Unreadable)),
+            matches!(done, Err(FileError::Unsupported | FileError::Unreadable)),
             "{name}: {done:?}"
         );
     }
@@ -826,7 +838,7 @@ fn a_symlink_is_never_replaced_by_a_copy() {
     let folder = Folder::new("dangling");
     let link = folder.path().join("a.mp3");
     symlink(folder.path().join("nowhere.mp3"), &link).expect("link");
-    assert_eq!(tags::write(&link, &title("X")), Err(Skip::Link));
+    assert_eq!(tags::write(&link, &title("X")), Err(FileError::Link));
     assert_eq!(folder.names(), ["a.mp3"]);
 }
 
@@ -834,7 +846,7 @@ fn a_symlink_is_never_replaced_by_a_copy() {
 fn a_symlink_is_refused_for_what_it_is_or_written_through() {
     let (_folder, _target, link) = linked(Kind::Flac);
     let done = tags::write(&link, &title("X"));
-    assert_ne!(done, Err(Skip::Changed));
+    assert_ne!(done, Err(FileError::Changed));
 }
 
 #[test]
@@ -851,8 +863,8 @@ fn a_file_that_cannot_be_read_is_not_called_a_read_only_library() {
     assert_eq!(std::fs::read(&path).expect("read"), Kind::Flac.bytes());
     assert_eq!(folder.names(), ["a.flac"]);
     assert!(read.is_err() && written.is_err());
-    assert_ne!(read, Err(Skip::ReadOnlyFolder));
-    assert_ne!(written, Err(Skip::ReadOnlyFolder));
+    assert_ne!(read, Err(FileError::ReadOnly));
+    assert_ne!(written, Err(FileError::ReadOnly));
 }
 
 fn once_the_copy_appears(folder: &Path, done: &AtomicBool, act: impl FnOnce()) -> bool {
@@ -870,7 +882,7 @@ fn once_the_copy_appears(folder: &Path, done: &AtomicBool, act: impl FnOnce()) -
 }
 
 struct Race {
-    written: Result<(), Skip>,
+    written: Result<(), FileError>,
     folder: Folder,
     path: PathBuf,
 }
@@ -923,7 +935,7 @@ fn a_file_rewritten_meanwhile_keeps_the_other_writers_bytes() {
 
 #[test]
 fn a_file_rewritten_meanwhile_is_reported_as_changed() {
-    assert_eq!(raced(rewrite).written, Err(Skip::Changed));
+    assert_eq!(raced(rewrite).written, Err(FileError::Changed));
 }
 
 #[test]
@@ -936,7 +948,7 @@ fn a_file_deleted_meanwhile_does_not_come_back() {
 #[test]
 fn a_file_swapped_for_one_of_the_same_size_and_time_is_noticed() {
     let race = raced(|path, spare| std::fs::rename(spare, path).expect("swap"));
-    assert_eq!(race.written, Err(Skip::Changed));
+    assert_eq!(race.written, Err(FileError::Changed));
     let now = std::fs::read(&race.path).expect("read");
     assert_eq!(
         now.last(),
@@ -967,56 +979,78 @@ fn a_file_too_large_to_rewrite_is_refused_and_left_alone() {
         let (folder, path) = grown_to(kind, limit + 1);
         assert_eq!(
             tags::write(&path, &title("X")),
-            Err(Skip::TooLarge),
+            Err(FileError::TooLarge),
             "{kind:?}"
         );
-        assert_eq!(tags::read(&path, &TITLE), Err(Skip::TooLarge), "{kind:?}");
+        assert_eq!(
+            tags::read(&path, &TITLE),
+            Err(FileError::TooLarge),
+            "{kind:?}"
+        );
         assert_eq!(std::fs::metadata(&path).expect("size").len(), limit + 1);
         assert_eq!(folder.names(), [kind.file()], "{kind:?}");
     }
-    assert!(!Skip::TooLarge.worth_retrying());
+    assert!(!FileError::TooLarge.worth_retrying());
 }
 
 #[test]
 fn a_file_of_exactly_the_largest_size_is_not_refused_as_too_large() {
     for kind in [Kind::Ogg, Kind::Ape] {
         let (_folder, path) = grown_to(kind, 64 << 20);
-        assert_ne!(tags::read(&path, &TITLE), Err(Skip::TooLarge), "{kind:?}");
+        assert_ne!(
+            tags::read(&path, &TITLE),
+            Err(FileError::TooLarge),
+            "{kind:?}"
+        );
     }
 }
 
 #[test]
 fn every_way_of_failing_has_its_own_words() {
     let all = [
-        Skip::Gone,
-        Skip::Link,
-        Skip::NoAccess,
-        Skip::ReadOnlyFile,
-        Skip::ReadOnlyFolder,
-        Skip::Changed,
-        Skip::Replanned,
-        Skip::TooLarge,
-        Skip::NoRoom,
-        Skip::Unsupported,
-        Skip::Unreadable,
-        Skip::Unsaved,
-        Skip::OthersLost("TSOP".to_owned()),
-        Skip::SoundChanged,
-        Skip::NotBack,
-        Skip::Other("something else".to_owned()),
+        FileError::Missing,
+        FileError::Link,
+        FileError::NoAccess,
+        FileError::ReadOnly,
+        FileError::ReadOnlyFolder,
+        FileError::Changed,
+        FileError::Replanned,
+        FileError::TooLarge,
+        FileError::Full,
+        FileError::Unsupported,
+        FileError::Unreadable,
+        FileError::Unsaved,
+        FileError::OthersLost("TSOP".to_owned()),
+        FileError::SoundChanged,
+        FileError::NotBack,
+        FileError::Taken,
+        FileError::Outside("somewhere outside".to_owned()),
+        FileError::NoAnswer,
+        FileError::Unconfirmed,
+        FileError::Other("something else".to_owned()),
     ];
-    let words: std::collections::BTreeSet<String> = all.iter().map(Skip::words).collect();
+    let words: std::collections::BTreeSet<String> = all.iter().map(ToString::to_string).collect();
     assert_eq!(words.len(), all.len());
     assert!(words.iter().all(|w| w.len() > 10), "{words:?}");
-    let retried: Vec<&Skip> = all.iter().filter(|s| s.worth_retrying()).collect();
+    for said in [
+        "it is a link, not a file: left alone",
+        "the file changed on disk while Tonearm was working on it",
+        "the disk is full",
+        "it cannot be written: read-only, or no permission",
+    ] {
+        assert!(words.contains(said), "{said:?} is not among {words:?}");
+    }
+    let retried: Vec<&FileError> = all.iter().filter(|s| s.worth_retrying()).collect();
     assert_eq!(
         retried,
         [
-            &Skip::NoAccess,
-            &Skip::ReadOnlyFile,
-            &Skip::ReadOnlyFolder,
-            &Skip::NoRoom,
-            &Skip::Other("something else".to_owned())
+            &FileError::NoAccess,
+            &FileError::ReadOnly,
+            &FileError::ReadOnlyFolder,
+            &FileError::Full,
+            &FileError::NoAnswer,
+            &FileError::Unconfirmed,
+            &FileError::Other("something else".to_owned())
         ]
     );
 }

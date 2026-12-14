@@ -13,10 +13,12 @@ use super::analyze::{Group, common, spelling_key};
 use super::edit;
 use super::journal::{Batch, Journal, Move, TagEdit};
 use super::log::Entry;
-use super::tags::{self, Field, Skip, Values};
+use super::tags::{self, Field, Values};
 use super::{Scan, Tidy, TidyError, count, files, lock, naming, sync, tags_of};
 use crate::engine::activity::NewEntry;
+use crate::fileerror::FileError;
 use crate::library::model::{DbSong, parent};
+use crate::trash::mover;
 
 const ALBUMS_PER_BATCH: usize = 10;
 const FILES_PER_BATCH: usize = 50;
@@ -191,9 +193,9 @@ struct Outcome {
 }
 
 impl Outcome {
-    fn skip(&mut self, uri: &str, why: &Skip, changes: &[Change]) {
+    fn skip(&mut self, uri: &str, why: &FileError, changes: &[Change]) {
         self.skipped
-            .entry(why.words())
+            .entry(why.to_string())
             .or_default()
             .push(uri.to_owned());
         if why.worth_retrying() {
@@ -311,17 +313,6 @@ impl Ready {
     }
 }
 
-fn locate(root: &Path, uri: &str) -> Result<PathBuf, Skip> {
-    files::file(root, uri).map_err(|why| {
-        let why = why.strip_prefix(uri).and_then(|w| w.strip_prefix(": "));
-        match why {
-            Some("the file is not there") => Skip::Gone,
-            Some(why) => Skip::Other(why.to_owned()),
-            None => Skip::Other("not a path in the library".to_owned()),
-        }
-    })
-}
-
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
@@ -413,7 +404,9 @@ impl Tidy {
             .cfg
             .music_root
             .as_deref()
-            .map_or(Err("no music folder is configured".into()), files::writable)
+            .map_or(Err("no music folder is configured".to_owned()), |root| {
+                files::writable(root).map_err(String::from)
+            })
             .err();
         Work {
             writable: why.is_none(),
@@ -613,7 +606,7 @@ impl Tidy {
         let seen: Seen = blocking(move || {
             let files = planned.iter().flat_map(|(_, c)| c).map(|c| &c.file);
             Ok(files
-                .filter_map(|f| Some((f.clone(), tags::stamp(&locate(&root, f).ok()?)?)))
+                .filter_map(|f| Some((f.clone(), tags::stamp(&files::file(&root, f).ok()?)?)))
                 .collect())
         })
         .await
@@ -875,7 +868,7 @@ impl Tidy {
                         let files = planned.iter().flat_map(|(_, c)| c).map(|c| &c.file);
                         files
                             .filter_map(|f| {
-                                Some((f.clone(), tags::stamp(&locate(&root, f).ok()?)?))
+                                Some((f.clone(), tags::stamp(&files::file(&root, f).ok()?)?))
                             })
                             .collect()
                     });
@@ -1358,13 +1351,13 @@ impl Tidy {
             let mut already = Vec::new();
             for (uri, after) in wanted {
                 let fields: Vec<Field> = after.iter().map(|e| e.0).collect();
-                let read = locate(&read_root, &uri).and_then(|p| {
+                let read = files::file(&read_root, &uri).and_then(|p| {
                     let planned = tags::stamp(&p).is_none_or(|now| seen.get(&uri) == Some(&now));
                     match tags::read(&p, &fields) {
                         Ok(before) if planned => Ok(Some(before)),
                         Ok(now) if tags::same_values(&now, &after) => Ok(None),
                         Err(e) if planned => Err(e),
-                        _ => Err(Skip::Replanned),
+                        _ => Err(FileError::Replanned),
                     }
                 });
                 match read {
@@ -1382,7 +1375,7 @@ impl Tidy {
         }
         for (uri, why) in unreadable {
             outcome.skip(&uri, &why, changes);
-            self.wrote(units, &uri, LogResult::Failed, &why.words());
+            self.wrote(units, &uri, LogResult::Failed, &why.to_string());
         }
         let journal = ready.journal.clone();
         let mut batch = Batch {
@@ -1407,10 +1400,10 @@ impl Tidy {
             let root = root.clone();
             let one = edit.clone();
             let done = tokio::task::spawn_blocking(move || {
-                locate(&root, &one.uri).and_then(|p| tags::write(&p, &one.after))
+                files::file(&root, &one.uri).and_then(|p| tags::write(&p, &one.after))
             })
             .await
-            .unwrap_or_else(|e| Err(Skip::Other(e.to_string())));
+            .unwrap_or_else(|e| Err(FileError::Other(e.to_string())));
             match done {
                 Ok(()) => {
                     self.wrote(units, &edit.uri, LogResult::Written, "");
@@ -1418,7 +1411,7 @@ impl Tidy {
                 }
                 Err(e) => {
                     outcome.skip(&edit.uri, &e, changes);
-                    self.wrote(units, &edit.uri, LogResult::Failed, &e.words());
+                    self.wrote(units, &edit.uri, LogResult::Failed, &e.to_string());
                 }
             }
         }
@@ -1491,14 +1484,13 @@ impl Tidy {
                 if m.track {
                     self.at(&m.from, &m.to, &album.label);
                 }
-                let result = blocking(move || files::rename(&root, &from, &to)).await;
+                let result = mover::off(move || mover::move_path(&root, &from, &to, None))
+                    .await
+                    .map_err(|e| e.to_string());
                 if m.track {
                     let (outcome, why) = match &result {
                         Ok(()) => (LogResult::Moved, ""),
-                        Err(e) => {
-                            let own = e.strip_prefix(&m.from).and_then(|w| w.strip_prefix(": "));
-                            (LogResult::Failed, own.unwrap_or(e))
-                        }
+                        Err(e) => (LogResult::Failed, e.as_str()),
                     };
                     self.line(&album.label, &m.from, &m.to, outcome, why);
                     self.work.update(|s| {
@@ -1514,7 +1506,7 @@ impl Tidy {
                         left.insert(parent(&m.from).to_owned());
                         done.push(m);
                     }
-                    Err(e) => failed.push(e),
+                    Err(e) => failed.push(format!("{}: {e}", m.from)),
                 }
             }
             albums += 1;
@@ -1553,7 +1545,7 @@ impl Tidy {
             let root = ready.root.clone();
             let one = edit.clone();
             let done = tokio::task::spawn_blocking(move || {
-                locate(&root, &one.uri).and_then(|p| tags::write(&p, &one.before))
+                files::file(&root, &one.uri).and_then(|p| tags::write(&p, &one.before))
             })
             .await;
             match done {
@@ -1563,7 +1555,13 @@ impl Tidy {
                 }
                 Ok(Err(e)) => {
                     outcome.skip(&edit.uri, &e, &[]);
-                    self.line(&batch.label, &edit.uri, "", LogResult::Failed, &e.words());
+                    self.line(
+                        &batch.label,
+                        &edit.uri,
+                        "",
+                        LogResult::Failed,
+                        &e.to_string(),
+                    );
                 }
                 Err(e) => failed.push(e.to_string()),
             }
@@ -1573,8 +1571,8 @@ impl Tidy {
         let mut left = BTreeSet::new();
         for m in batch.moves.iter().rev() {
             let (root, from, to) = (ready.root.clone(), m.to.clone(), m.from.clone());
-            let moved = blocking(move || match root.join(&from).exists() {
-                true => files::rename(&root, &from, &to).map(|()| true),
+            let moved = mover::off(move || match root.join(&from).exists() {
+                true => mover::move_path(&root, &from, &to, None).map(|()| true),
                 false => Ok(false),
             })
             .await;
@@ -1587,8 +1585,14 @@ impl Tidy {
                 }
                 Ok(false) => {}
                 Err(e) => {
-                    self.line(&batch.label, &m.to, &m.from, LogResult::Failed, &e);
-                    failed.push(e);
+                    self.line(
+                        &batch.label,
+                        &m.to,
+                        &m.from,
+                        LogResult::Failed,
+                        &e.to_string(),
+                    );
+                    failed.push(format!("{}: {e}", m.to));
                 }
             }
             self.step();
@@ -1773,18 +1777,18 @@ mod tests {
         let changes: Vec<Change> = (1..=7).map(|n| change(&format!("a/{n}.mp3"))).collect();
         let mut outcome = Outcome::default();
         for c in &changes {
-            outcome.skip(&c.file, &Skip::Unsaved, &changes);
+            outcome.skip(&c.file, &FileError::Unsaved, &changes);
         }
         assert!(outcome.again.is_empty(), "the same file fails the same way");
-        outcome.skip("b/1.mp3", &Skip::Gone, &changes);
-        outcome.skip("a/1.mp3", &Skip::ReadOnlyFile, &changes);
+        outcome.skip("b/1.mp3", &FileError::Missing, &changes);
+        outcome.skip("a/1.mp3", &FileError::ReadOnly, &changes);
         assert_eq!(outcome.again, [change("a/1.mp3")], "worth another try");
         assert_eq!(
             skipped_lines(&outcome.skipped),
             [
+                "It cannot be written: read-only, or no permission: a/1.mp3",
                 "Its layout cannot be rewritten (7 tracks): a/1.mp3, a/2.mp3, a/3.mp3, a/4.mp3, a/5.mp3 and 2 more",
                 "The file is not there any more: b/1.mp3",
-                "The file is read-only: a/1.mp3",
             ]
         );
         assert_eq!(partly(2, 7, 0), "2 of 9 tracks fixed, 7 failed");
@@ -1936,7 +1940,10 @@ mod tests {
             rig.tidy.edit(retitle(3)).await.expect("starts");
             let end = rig.ended().await;
             assert_eq!(end.summary, "2 of 3 tracks fixed, 1 failed");
-            assert_eq!(end.failed, ["The file is read-only: Band/Record/002.flac"]);
+            assert_eq!(
+                end.failed,
+                ["It cannot be written: read-only, or no permission: Band/Record/002.flac"]
+            );
             assert_eq!(end.retry, 1);
             assert_eq!(rig.title("Band/Record/001.flac"), "New 1");
             assert_eq!(rig.title("Band/Record/002.flac"), "");
@@ -2611,7 +2618,10 @@ mod tests {
                 .iter()
                 .find(|l| l.result == LogResult::Failed)
                 .map(|l| l.why.as_str());
-            assert_eq!(why, Some("the file is read-only"));
+            assert_eq!(
+                why,
+                Some("it cannot be written: read-only, or no permission")
+            );
 
             mode(&rig.path("Band/Record/002.flac"), 0o644);
             rig.tidy.retry().await.expect("retries");
@@ -2714,7 +2724,10 @@ mod tests {
             mode(&rig.path("Band/Record/002.flac"), 0o444);
             let end = undo().await;
             assert_eq!(end.summary, "2 of 3 tracks put back, 1 failed");
-            assert_eq!(end.failed, ["The file is read-only: Band/Record/002.flac"]);
+            assert_eq!(
+                end.failed,
+                ["It cannot be written: read-only, or no permission: Band/Record/002.flac"]
+            );
         }
 
         #[tokio::test]

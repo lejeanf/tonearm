@@ -4,6 +4,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
+use crate::fileerror::FileError;
 use crate::fsutil::walk;
 use crate::library::files::is_audio;
 use crate::library::model::{album_dir, parent};
@@ -13,15 +14,6 @@ pub const READ_ONLY: &str = "The music is read-only on this server: preview only
 pub fn unique() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     NEXT.fetch_add(1, Ordering::Relaxed)
-}
-
-pub fn words(e: std::io::Error) -> String {
-    match e.kind() {
-        std::io::ErrorKind::ReadOnlyFilesystem | std::io::ErrorKind::PermissionDenied => {
-            READ_ONLY.to_owned()
-        }
-        _ => e.to_string(),
-    }
 }
 
 pub fn temp_beside(path: &Path) -> PathBuf {
@@ -70,7 +62,16 @@ pub fn same_owner(like: &Metadata, path: &Path) {
     }
 }
 
-pub fn writable(root: &Path) -> Result<(), String> {
+fn of_folder(e: std::io::Error) -> FileError {
+    match e.kind() {
+        std::io::ErrorKind::ReadOnlyFilesystem | std::io::ErrorKind::PermissionDenied => {
+            FileError::ReadOnlyFolder
+        }
+        _ => e.into(),
+    }
+}
+
+pub fn writable(root: &Path) -> Result<(), FileError> {
     let probe = root.join(format!(".tonearm-write-test-{}", std::process::id()));
     match std::fs::OpenOptions::new()
         .write(true)
@@ -83,24 +84,24 @@ pub fn writable(root: &Path) -> Result<(), String> {
         }
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            Err("the music folder is not there".into())
+            Err(FileError::Other("the music folder is not there".to_owned()))
         }
-        Err(e) => Err(words(e)),
+        Err(e) => Err(of_folder(e)),
     }
 }
 
-pub fn inside(root: &Path, rel: &str) -> Result<PathBuf, String> {
+fn located(root: &Path, rel: &str) -> Result<PathBuf, FileError> {
     let path = Path::new(rel);
     if rel.is_empty() || !path.components().all(|c| matches!(c, Component::Normal(_))) {
-        return Err(format!("{rel}: not a path in the library"));
+        return Err(FileError::Outside("not a path in the library".to_owned()));
     }
-    let root = root.canonicalize().map_err(words)?;
+    let root = root.canonicalize().map_err(of_folder)?;
     let full = root.join(path);
     let mut at = full.parent();
     while let Some(dir) = at {
         if let Ok(real) = dir.canonicalize() {
             if !real.starts_with(&root) {
-                return Err(format!("{rel}: leaves the music folder"));
+                return Err(FileError::Outside("leaves the music folder".to_owned()));
             }
             break;
         }
@@ -109,12 +110,22 @@ pub fn inside(root: &Path, rel: &str) -> Result<PathBuf, String> {
     Ok(full)
 }
 
-pub fn file(root: &Path, rel: &str) -> Result<PathBuf, String> {
-    let full = inside(root, rel)?;
+pub fn inside(root: &Path, rel: &str) -> Result<PathBuf, FileError> {
+    located(root, rel).map_err(|e| match e {
+        FileError::Outside(why) => FileError::Outside(format!("{rel}: {why}")),
+        other => other,
+    })
+}
+
+pub fn file(root: &Path, rel: &str) -> Result<PathBuf, FileError> {
+    let full = located(root, rel).map_err(|e| match e {
+        FileError::Outside(why) => FileError::Other(why),
+        other => other,
+    })?;
     match std::fs::symlink_metadata(&full) {
         Ok(m) if m.is_file() => Ok(full),
-        Ok(_) => Err(format!("{rel}: not an ordinary file")),
-        Err(_) => Err(format!("{rel}: the file is not there")),
+        Ok(_) => Err(FileError::Other("not an ordinary file".to_owned())),
+        Err(_) => Err(FileError::Missing),
     }
 }
 
@@ -134,43 +145,6 @@ pub fn taken(root: &Path, from: &str, to: &str) -> bool {
         return false;
     };
     !std::fs::symlink_metadata(root.join(from)).is_ok_and(|here| same_file(&here, &there))
-}
-
-fn make_parents(root: &Path, rel: &str, like: &Metadata) -> Result<(), String> {
-    let mut dir = root.to_path_buf();
-    for part in parent(rel).split('/').filter(|p| !p.is_empty()) {
-        dir.push(part);
-        match std::fs::create_dir(&dir) {
-            Ok(()) => same_owner(like, &dir),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(words(e)),
-        }
-    }
-    Ok(())
-}
-
-pub fn rename(root: &Path, from: &str, to: &str) -> Result<(), String> {
-    let source = inside(root, from)?;
-    let target = inside(root, to)?;
-    let here =
-        std::fs::symlink_metadata(&source).map_err(|_| format!("{from}: the file is not there"))?;
-    if here.file_type().is_symlink() {
-        return Err(format!("{from}: a link, left alone"));
-    }
-    if taken(root, from, to) {
-        return Err(format!("{to}: something already has this name"));
-    }
-    let like = std::fs::metadata(source.parent().unwrap_or(root)).map_err(words)?;
-    make_parents(root, to, &like)?;
-    if std::fs::symlink_metadata(&target).is_ok() {
-        let temp = temp_beside(&source);
-        std::fs::rename(&source, &temp).map_err(words)?;
-        return std::fs::rename(&temp, &target).map_err(|e| {
-            let _ = std::fs::rename(&temp, &source);
-            words(e)
-        });
-    }
-    std::fs::rename(&source, &target).map_err(words)
 }
 
 pub fn prune(root: &Path, dirs: &BTreeSet<String>) {
@@ -267,22 +241,6 @@ mod tests {
     }
 
     #[test]
-    fn renames_never_overwrite_or_leave_the_library() {
-        let root = library(&["a/1.flac", "b/1.flac"]);
-        assert!(rename(&root, "a/1.flac", "b/1.flac").is_err());
-        assert!(rename(&root, "a/1.flac", "../x.flac").is_err());
-        assert!(rename(&root, "/etc/passwd", "a/2.flac").is_err());
-        rename(&root, "a/1.flac", "c/d/1.flac").expect("moves");
-        prune(&root, &BTreeSet::from(["a".to_owned()]));
-        assert!(!root.join("a").exists());
-        assert_eq!(
-            std::fs::read_to_string(root.join("c/d/1.flac")).ok(),
-            Some("a/1.flac".into())
-        );
-        rename(&root, "c/d/1.flac", "c/d/1.FLAC").expect("case only");
-    }
-
-    #[test]
     fn covers_travel_with_the_whole_album_only() {
         let root = library(&[
             "x/Wall/cover.jpg",
@@ -333,6 +291,46 @@ mod tests {
     fn a_writable_folder_is_seen_as_such() {
         let root = library(&["a"]);
         assert!(writable(&root).is_ok());
-        assert!(writable(&root.join("nowhere")).is_err());
+        assert_eq!(
+            writable(&root.join("nowhere")),
+            Err(FileError::Other("the music folder is not there".to_owned()))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_without_a_write_bit_is_preview_only() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = library(&["a"]);
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o555)).expect("mode");
+        let refused = writable(&root);
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        use std::os::unix::fs::MetadataExt as _;
+        if std::fs::metadata(&root).is_ok_and(|m| m.uid() == 0) {
+            println!("skipped: root writes into read-only folders");
+            return;
+        }
+        assert_eq!(refused, Err(FileError::ReadOnlyFolder));
+    }
+
+    #[test]
+    fn a_path_that_is_not_a_file_of_the_library_says_why() {
+        let root = library(&["a/1.flac"]);
+        assert_eq!(file(&root, "a/1.flac").ok(), inside(&root, "a/1.flac").ok());
+        assert_eq!(file(&root, "a/2.flac"), Err(FileError::Missing));
+        assert_eq!(
+            file(&root, "a"),
+            Err(FileError::Other("not an ordinary file".to_owned()))
+        );
+        assert_eq!(
+            file(&root, "../x"),
+            Err(FileError::Other("not a path in the library".to_owned()))
+        );
+        assert_eq!(
+            inside(&root, "../x"),
+            Err(FileError::Outside(
+                "../x: not a path in the library".to_owned()
+            ))
+        );
     }
 }

@@ -441,10 +441,10 @@ test.describe("a tag job", () => {
     const end = page.getByRole("status").filter({ hasText: "9 of 10 tracks fixed, 1 failed" });
     await expect(end).toBeVisible();
     const problems = page.getByRole("list", { name: "Problems" });
-    await expect(problems).toContainText(`The file is read-only: ${trackFile(1, 1)}`);
+    await expect(problems).toContainText(`It cannot be written: read-only, or no permission: ${trackFile(1, 1)}`);
     await page.reload();
     await expect(end).toBeVisible();
-    await expect(problems).toContainText("The file is read-only");
+    await expect(problems).toContainText("It cannot be written: read-only, or no permission");
     await expectNoSeriousAxe(page);
     t.setMode(trackFile(1, 1), 0o644);
     await page.getByRole("button", { name: "Retry failed (1)" }).click();
