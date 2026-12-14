@@ -41,6 +41,7 @@ expect "${everything}" scripts/ci-changes.sh
 expect "${everything}" scripts/install-wasm-split.sh
 expect "${everything}" .cargo/config.toml
 expect "${everything}" something-new.toml
+expect "${everything}" spikes/x
 expect "${everything}" ""
 
 if [[ "$("${here}/ci-changes.sh" --all | grep -c '=true$')" != 4 ]]; then

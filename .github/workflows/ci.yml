@@ -203,6 +203,9 @@ jobs:
     permissions:
       contents: read
       actions: read
+    env:
+      TONEARM_BIN: ${{ github.workspace }}/bin/tonearm
+      TONEARM_FAKE_MPD: ${{ github.workspace }}/bin/fake_mpd
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -245,85 +248,9 @@ jobs:
       - run: npm --prefix e2e ci --ignore-scripts
       - run: npx --prefix e2e playwright install --with-deps chromium
       - name: Budgets (4x CPU slowdown, 20 Mbit/s, 20 ms RTT)
-        env:
-          TONEARM_BIN: ${{ github.workspace }}/bin/tonearm
-          TONEARM_FAKE_MPD: ${{ github.workspace }}/bin/fake_mpd
         run: npm --prefix e2e run budgets
-      - name: Cover finder review flow (upload, write cover.jpg, undo; no online sources)
-        env:
-          TONEARM_BIN: ${{ github.workspace }}/bin/tonearm
-          TONEARM_FAKE_MPD: ${{ github.workspace }}/bin/fake_mpd
-        run: npm --prefix e2e run covers
-      - name: Waveform seek bar (tap and drag)
-        env:
-          TONEARM_BIN: ${{ github.workspace }}/bin/tonearm
-          TONEARM_FAKE_MPD: ${{ github.workspace }}/bin/fake_mpd
-        run: npm --prefix e2e run waveform
-      - name: Playback settings (survive reload and restarts)
-        env:
-          TONEARM_BIN: ${{ github.workspace }}/bin/tonearm
-          TONEARM_FAKE_MPD: ${{ github.workspace }}/bin/fake_mpd
-        run: npm --prefix e2e run playback
-      - name: Now Playing links and focus rings
-        env:
-          TONEARM_BIN: ${{ github.workspace }}/bin/tonearm
-          TONEARM_FAKE_MPD: ${{ github.workspace }}/bin/fake_mpd
-        run: npm --prefix e2e run album-links
-      - name: Requests (results, projects and labels, Discover, unreachable Lidarr, find the rest of an album; fake Lidarr and MusicBrainz)
-        env:
-          TONEARM_BIN: ${{ github.workspace }}/bin/tonearm
-          TONEARM_FAKE_MPD: ${{ github.workspace }}/bin/fake_mpd
-        run: npm --prefix e2e run requests
-      - name: Tags and names (scan list, rename dry run, rename with Lidarr; no online sources)
-        env:
-          TONEARM_BIN: ${{ github.workspace }}/bin/tonearm
-          TONEARM_FAKE_MPD: ${{ github.workspace }}/bin/fake_mpd
-        run: npm --prefix e2e run tidy
-      - name: Tag editor (album page edit, check, write, undo; titles that repeat number and artist)
-        env:
-          TONEARM_BIN: ${{ github.workspace }}/bin/tonearm
-          TONEARM_FAKE_MPD: ${{ github.workspace }}/bin/fake_mpd
-        run: npm --prefix e2e run tag-editor
-      - name: Duplicates (compare, flag, set aside and put back)
-        env:
-          TONEARM_BIN: ${{ github.workspace }}/bin/tonearm
-          TONEARM_FAKE_MPD: ${{ github.workspace }}/bin/fake_mpd
-        run: npm --prefix e2e run duplicates
-      - name: Fix counts (Music chips equal the fixing pages; open pages follow changes)
-        env:
-          TONEARM_BIN: ${{ github.workspace }}/bin/tonearm
-          TONEARM_FAKE_MPD: ${{ github.workspace }}/bin/fake_mpd
-        run: npm --prefix e2e run fix-counts
-      - name: Ratings (like, dislike, remove an album and undo)
-        env:
-          TONEARM_BIN: ${{ github.workspace }}/bin/tonearm
-          TONEARM_FAKE_MPD: ${{ github.workspace }}/bin/fake_mpd
-        run: npm --prefix e2e run ratings
-      - name: Music folder (Test button; no root helper)
-        env:
-          TONEARM_BIN: ${{ github.workspace }}/bin/tonearm
-          TONEARM_FAKE_MPD: ${{ github.workspace }}/bin/fake_mpd
-        run: npm --prefix e2e run library
-      - name: Playlists (build, reorder, play)
-        env:
-          TONEARM_BIN: ${{ github.workspace }}/bin/tonearm
-          TONEARM_FAKE_MPD: ${{ github.workspace }}/bin/fake_mpd
-        run: npm --prefix e2e run playlists
-      - name: Radio search filters
-        env:
-          TONEARM_BIN: ${{ github.workspace }}/bin/tonearm
-          TONEARM_FAKE_MPD: ${{ github.workspace }}/bin/fake_mpd
-        run: npm --prefix e2e run radios
-      - name: Room card (fake room, volume, meters)
-        env:
-          TONEARM_BIN: ${{ github.workspace }}/bin/tonearm
-          TONEARM_FAKE_MPD: ${{ github.workspace }}/bin/fake_mpd
-        run: npm --prefix e2e run room
-      - name: Updates page and the service worker after a rebuild
-        env:
-          TONEARM_BIN: ${{ github.workspace }}/bin/tonearm
-          TONEARM_FAKE_MPD: ${{ github.workspace }}/bin/fake_mpd
-        run: npm --prefix e2e run updates
+      - name: Browser tests
+        run: npm --prefix e2e test
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
@@ -344,27 +271,13 @@ jobs:
       - name: Syntax check and shellcheck (preinstalled on ubuntu-latest)
         run: |
           set -euo pipefail
-          mapfile -t files < <(git ls-files '*.sh' ':!:spikes/*')
+          mapfile -t files < <(git ls-files '*.sh')
           [[ "${#files[@]}" -gt 0 ]] || { echo "no shell scripts found"; exit 1; }
           for f in "${files[@]}"; do bash -n "$f"; done
           shellcheck --version
           shellcheck -x "${files[@]}"
-      - name: SemVer comparison tests
-        run: scripts/test-semver.sh
-      - name: Proxmox plan tests (id maps, subuid check, config diff)
-        run: scripts/test-proxmox-plan.sh
-      - name: Room address check of the installer
-        run: scripts/test-cuemix-url.sh
-      - name: Dev instance script (arguments, ports, sample library)
-        run: scripts/test-dev-instance.sh
-      - name: Beta test library (what it holds, switching and reset)
-        run: scripts/test-beta-library.sh
-      - name: Which CI jobs a change needs
-        run: scripts/test-ci-changes.sh
-      - name: Every test file is run by a job
-        run: |
-          scripts/check-tests-run.sh --prove
-          scripts/check-tests-run.sh
+      - name: Script tests
+        run: for t in scripts/test-*.sh; do "$t"; done
 
   actionlint:
     name: Workflows (actionlint)
@@ -404,8 +317,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: The check itself
-        run: scripts/test-check-private-ips.sh
       - name: Tracked files
         run: scripts/check-private-ips.sh
 

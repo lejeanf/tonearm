@@ -296,8 +296,9 @@ Known violations are lists in the tests (`TOO_SMALL_TODAY`, `REFUSED_WHOLE_TODAY
 fails, and so does a fixed one that is still listed. `NOT_RUN` is what the off-thread guard does
 not look at.
 
-`scripts/check-tests-run.sh` fails when a browser spec, a `scripts/test-*.sh` or a crate with
-tests is run by no job of `ci.yml`; `--prove` shows that it fails on each.
+CI finds tests by pattern, so a new file needs no registration: `cargo test --locked --workspace`
+covers every crate, `npm --prefix e2e test` runs every `e2e/*.spec.ts` except the `@budget` tests
+(`npm --prefix e2e run budgets`), and a loop runs every `scripts/test-*.sh`.
 
 ### Proving a guard
 

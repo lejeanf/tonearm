@@ -205,7 +205,7 @@ async function tapToFrame(page: Page, link: string, shown: Shown): Promise<numbe
   return page.evaluate(() => (window as any).__tap as Promise<number>);
 }
 
-test.describe("budgets (CI profile)", () => {
+test.describe("budgets (CI profile)", { tag: "@budget" }, () => {
   test("first visit: skeleton paints, app interactive within budget, no layout shift", async ({ browser }) => {
     const ms = await runs(() => firstVisit(browser));
     const med = {
@@ -291,7 +291,7 @@ test.describe("budgets (CI profile)", () => {
   });
 });
 
-test.describe("connection", () => {
+test.describe("connection", { tag: "@budget" }, () => {
   test("a new server version reloads the page onto a fresh shell, once", async ({ page }) => {
     test.skip(!target.hasServer, "needs the Tonearm binary (TONEARM_BIN)");
     let version: string | undefined;
@@ -331,7 +331,7 @@ test.describe("connection", () => {
   });
 });
 
-test.describe("shell", () => {
+test.describe("shell", { tag: "@budget" }, () => {
   test("loads without console errors or CSP violations", async ({ page }) => {
     test.skip(!target.hasServer, "static mode has no /ws, which logs a connection error");
     const problems: string[] = [];
@@ -357,7 +357,7 @@ test.describe("shell", () => {
   });
 });
 
-test.describe("chunks", () => {
+test.describe("chunks", { tag: "@budget" }, () => {
   // Without the service worker, which would fetch every chunk ahead.
   test.use({ serviceWorkers: "block" });
 
@@ -443,7 +443,7 @@ test.describe("chunks", () => {
   });
 });
 
-test.describe("accessibility (axe-core)", () => {
+test.describe("accessibility (axe-core)", { tag: "@budget" }, () => {
   const pages = [
     "radios",
     "radios/discover",
@@ -652,7 +652,7 @@ async function playerNow(url: string): Promise<{ state: string; id: number | nul
   return { state: snap.player.state, id: snap.player.current?.id ?? null };
 }
 
-test.describe("music navigation (sample data)", () => {
+test.describe("music navigation (sample data)", { tag: "@budget" }, () => {
   test("segments, search to request, and back", async ({ page }) => {
     await page.goto(`${target.url}/#/music`);
     await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
@@ -1112,7 +1112,7 @@ test.describe("music navigation (sample data)", () => {
   });
 });
 
-test.describe("library (fake MPD, scale library)", () => {
+test.describe("library (fake MPD, scale library)", { tag: "@budget" }, () => {
   const interactive = (page: Page) =>
     page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
   const libraryIn = (page: Page) =>
