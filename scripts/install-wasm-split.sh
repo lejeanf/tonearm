@@ -1,7 +1,4 @@
 #!/bin/sh
-# Installs wasm-split-cli, which the interface build needs, at one pinned version. The crate
-# is checked against the SHA-256 below before cargo builds it with its own lock file. To
-# update, change both values (the checksum is the `cksum` of that version in the crates.io index).
 set -eu
 
 version=0.2.5

@@ -1,7 +1,4 @@
-# cargo-deny policy. Run: cargo deny check (CI: Security workflow).
-
 [graph]
-# The server (gnu for development, musl for release) and the WASM interface.
 targets = [
     "x86_64-unknown-linux-gnu",
     "x86_64-unknown-linux-musl",
@@ -9,7 +6,6 @@ targets = [
 ]
 
 [advisories]
-# Known vulnerabilities, unmaintained and yanked crates all fail the check.
 version = 2
 yanked = "deny"
 unmaintained = "workspace"
@@ -17,7 +13,6 @@ ignore = []
 
 [licenses]
 version = 2
-# Everything must be compatible with shipping Tonearm under the MIT licence.
 allow = [
     "MIT",
     "Apache-2.0",
@@ -28,15 +23,10 @@ allow = [
     "Unicode-3.0",
     "Zlib",
     "CC0-1.0",
-    # Boost: permissive; needed by xxhash-rust (via leptos server_fn).
     "BSL-1.0",
-    # Mozilla's root certificate list (webpki-roots, for the HTTPS logo fetch): a permissive data licence.
     "CDLA-Permissive-2.0",
 ]
-# MPL-2.0 (file-level copyleft) is NOT allowed by default. If a dependency needs it, add it
-# here in the PR that introduces it, say which crate and why, and flag it in the PR text.
 confidence-threshold = 0.9
-# symphonia (seek bar waveform), used unmodified; approved by the maintainer (docs/ARCHITECTURE.md).
 exceptions = [
     { allow = ["MPL-2.0"], crate = "symphonia" },
     { allow = ["MPL-2.0"], crate = "symphonia-bundle-flac" },
@@ -56,7 +46,6 @@ exceptions = [
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
-# Path dependencies inside the workspace may omit versions.
 allow-wildcard-paths = true
 highlight = "all"
 

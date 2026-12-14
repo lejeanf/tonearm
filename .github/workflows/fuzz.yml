@@ -1,8 +1,5 @@
 name: Fuzz
 
-# cargo-fuzz on the MPD protocol parser and the Lidarr JSON parsing (fuzz/README.md). One minute per target on pull
-# requests that touch the parser or the fuzz targets; half an hour per target every night,
-# with the corpus kept between runs. A crash fails the job and its input is uploaded.
 on:
   pull_request:
     paths:
@@ -11,7 +8,7 @@ on:
       - "fuzz/**"
       - ".github/workflows/fuzz.yml"
   schedule:
-    - cron: "43 2 * * *" # every night, 02:43 UTC
+    - cron: "43 2 * * *"
   workflow_dispatch:
     inputs:
       seconds:
@@ -45,12 +42,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # libFuzzer needs nightly (-Z sanitizer); the rest of CI stays on stable.
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: nightly
-      # fuzz/ is outside the workspace and keeps no lock file of its own: build it with the
-      # exact versions of the workspace's Cargo.lock (cargo only adds libfuzzer-sys).
       - name: Use the workspace lock file
         run: cp Cargo.lock fuzz/Cargo.lock
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -62,7 +56,6 @@ jobs:
           if [[ "$(cargo fuzz --version 2>/dev/null)" != "cargo-fuzz ${CARGO_FUZZ_VERSION}" ]]; then
             cargo install cargo-fuzz --locked --version "${CARGO_FUZZ_VERSION}"
           fi
-      # The corpus grows run after run: restore the newest one, save this run's under a new key.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: fuzz/corpus/${{ matrix.target }}

@@ -1,11 +1,7 @@
 #!/usr/bin/env bash
-# Tests is_cuemix_url (deploy/lib/common.sh): the installer must accept exactly the room
-# addresses the server accepts, or the service refuses to start with a config the installer
-# wrote. Keep in step with tonearm_proto::validate::cuemix_url_syntax.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
-# common.sh's exit trap reads WORKDIR.
 export WORKDIR=""
 # shellcheck source-path=SCRIPTDIR source=../deploy/lib/common.sh
 source "${here}/../deploy/lib/common.sh"

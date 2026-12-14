@@ -13,8 +13,11 @@ installer, and releases.
 - Linux or WSL, Rust 1.89+, `trunk` (`cargo install trunk --locked`), `wasm-split-cli`
   (`sh scripts/install-wasm-split.sh`: one pinned version, checked against its SHA-256) and the
   `wasm32-unknown-unknown` target. A `RUSTFLAGS` variable in your environment breaks the
-  interface build: it replaces the flags of `.cargo/config.toml`.
+  interface build: it replaces the flags of `.cargo/config.toml`, which also makes a newer
+  toolchain keep to dependency versions compatible with Rust 1.89 when it regenerates
+  `Cargo.lock`.
 - `python3` and `curl`.
+- `make help` lists shortcuts for the commands CI runs.
 - MPD 0.23 or newer. Either install it (`mpd` on `PATH`), or point `MPD_BIN` at a binary. For an
   extracted copy that is not installed, also set `MPD_LIBRARY_PATH` to the colon-separated
   directories that hold its shared libraries. MPD is never started as a system service.
@@ -103,6 +106,9 @@ signed releases.
 | State | its own | its own; optionally copied once from production (never `secrets.json`) |
 | SSH | none needed | root, **one key only**, no password |
 
+The beta keeps the updater's units but replaces the command they run, so a signed release never
+replaces a beta build; the unit still removes the request, so the path unit does not loop.
+
 ### Create it (once, on the Proxmox host)
 
 `deploy/beta-ct.sh` drives `deploy/proxmox-setup.sh` with its own settings and installs the
@@ -121,7 +127,9 @@ copies `secrets.json` (API keys) or the updater's files.
 Production keeps filling its caches after that copy, so a favourite whose logo production
 fetched later shows only its initials on the beta. To catch up without touching the beta's
 own settings, radios and playlists, add the cache files the beta lacks (`radio-logos`,
-`thumbs`, `lidarr-covers`, `waveform`; services keep running, safe to repeat):
+`thumbs`, `lidarr-covers`, `waveform`; services keep running, safe to repeat). These folders
+only grow, and their files are named by content; `thumbs/covers.json` is the beta's own index of
+its library, so it is not copied:
 
 ```bash
 deploy/beta-ct.sh --ctid 901 --copy-from 900 --copy-caches --prod-ctid 900
@@ -156,6 +164,9 @@ scripts/beta-deploy.sh --status        # what runs there now
 scripts/beta-deploy.sh --rollback      # the build before the last deploy
 scripts/beta-deploy.sh --build-only 42 # build only, deploy nothing
 ```
+
+`--help` prints the options and settings. A worktree made by Windows git names its repository
+with a Windows path, which the script translates for Linux git.
 
 A pull request's code, its build scripts included, runs on this machine during the build
 and as root on the beta: deploy only pull requests you trust.
@@ -264,7 +275,34 @@ cd e2e && TONEARM_BIN=../target/release/tonearm \
   TONEARM_FAKE_MPD=../target/release/examples/fake_mpd node scripts/screenshots.mjs
 ```
 
+The pictures go to `docs/images/`, or to `OUT_DIR`. Phone shots are 390x844 at 2x and the
+desktop shot is 1280x800 at 1x.
+
+## Icons
+
+`npm --prefix e2e run icons` renders the PNG icons from the SVG sources
+([DESIGN-GUIDELINES.md](DESIGN-GUIDELINES.md#icons)) after an SVG changes; the PNGs are
+committed. They have no alpha channel, and the 512 px one is also the lock screen artwork.
+
 ## Tests
+
+The integration tests in `crates/tonearm/tests/` share `support/`: the test server, the fake MPD
+rig (`mpd_rig`, or `serve_fake` for the daemon alone) and small clients. They never reach the
+internet. A `*_connect_to` setting sends every outbound connection to a mock on the loopback
+address, which tells its hosts apart by the `Host` header. The test server trusts the loopback
+address as its proxy, so a test can send forwarded headers, and `room.rs` checks the order of
+commands on several worker threads. Waits in `covers.rs` are long because fetching, pacing and
+re-encoding pictures takes seconds in a debug build on a busy runner. Where a test needs a
+private or link-local address it builds it from numbers, since the leak check refuses the
+literal.
+
+Two tests are ignored by default because they use the real services, whose rate limits are for
+people and not for every push:
+
+```sh
+TONEARM_REAL_SOURCES=1 cargo test -p tonearm --test covers real_sources -- --ignored --nocapture
+cargo test -p tonearm --test radio_directory the_real_directory_answers -- --ignored
+```
 
 `scripts/test-beta-library.sh` checks what the beta's test library holds, and switching and
 reset against a temporary root; it needs no beta and no `ffmpeg`.
@@ -299,6 +337,37 @@ not look at.
 CI finds tests by pattern, so a new file needs no registration: `cargo test --locked --workspace`
 covers every crate, `npm --prefix e2e test` runs every `e2e/*.spec.ts` except the `@budget` tests
 (`npm --prefix e2e run budgets`), and a loop runs every `scripts/test-*.sh`.
+
+`scripts/check-no-comments.sh` fails on a code comment in a tracked or new file and prints what
+it examined. What stays is what a tool reads: shebangs, `# shellcheck` directives, `// SAFETY:`
+blocks, the version after a SHA-pinned `uses:`, the Lucide licence line, text inside heredocs
+and strings, and the two operator templates (`config.example.toml`,
+`deploy/proxmox.env.example`). Its `pending` pattern names the paths it does not examine yet.
+How code works is written in these documents.
+
+The updater tests use signed release fixtures, two releases from one throw-away key and one
+from an untrusted key. `crates/tonearm/tests/fixtures/update/gen.sh` (bash, `minisign`,
+`sha256sum`) regenerates them and deletes the secret keys. `.gitattributes` keeps the line
+endings of these signed files and of the fuzz seeds, which are raw bytes.
+
+### Browser tests
+
+The specs, their server and their fakes are described in
+[ARCHITECTURE.md](ARCHITECTURE.md#budget-harness). `e2e/helpers.ts` holds what several specs
+share. The run has one worker, so that timing tests do not compete for the CPU.
+
+- The interface often flips before the server has the change: wait for the server's state (poll
+  it) before a reload, a second command or an assertion about MPD.
+- After a navigation, wait for something the new view draws, not only for the address, or the
+  next input races it.
+- Measure a sheet only once it stands still, and remember that it covers what is under it until
+  the route has changed.
+- Only a started track can be sought, and a fresh server has started none. Playing a station
+  replaces the queue, so a test that played one restarts the fake MPD (`freshMpd`).
+- A private network address in a fixture is written in two parts, so that
+  `scripts/check-private-ips.sh` does not report it.
+- The words of a request that outlasts the server's 15 s general limit are tested in the
+  browser; that it may take that long is tested in `crates/tonearm/tests/lidarr.rs`.
 
 ### Proving a guard
 
@@ -342,10 +411,32 @@ A pull request runs the heavy jobs only when their inputs changed
 | `Cargo.toml`, `deploy/minisign.pub` | yes | yes | yes |
 | `.github/`, `scripts/ci-changes.sh`, `scripts/install-*`, any path no rule names | yes | yes | yes |
 
-Always run: format, actionlint, shell scripts, one version, no private network details, cargo
+Always run: format, actionlint, shell scripts (with their tests and the comment check), one version, no private network details, cargo
 audit and deny, npm audit, gitleaks, dependency review, CodeQL for workflows. CodeQL for
 JavaScript runs when JavaScript, TypeScript or HTML changed; CodeQL for Rust never runs on a
-pull request. `fuzz.yml` has its own path filter and a nightly run.
+pull request, because it takes longer than the rest of CI. `fuzz.yml` has its own path filter
+and a nightly run.
+
+The security scans, the release rehearsal and the release tag are jobs of `ci.yml`, so a pull
+request or a merge shows one run. A newer push to a pull request cancels its older run; on
+`main` each commit has its own group, so a merge's run and its release tag are never cancelled.
+The weekly run also catches advisories published since the last merge. Only the musl build
+downloads the built interface: elsewhere `build.rs` embeds a placeholder page. `cargo audit`
+fails on a known vulnerability and only warns on unmaintained or yanked crates; `e2e/` never
+ships but runs in CI, so `npm audit` covers it.
+
+Pins:
+
+- A `# vX.Y.Z` after a pinned `uses:` is read by Dependabot, which keeps it with the SHA.
+  Dependabot groups minor and patch updates, and opens security updates at once when they are
+  enabled in the repository settings.
+- `dtolnay/rust-toolchain` refs are toolchain names, not versions, so it is pinned to a commit
+  of its `master` branch (refresh by hand), Dependabot ignores it, and the toolchain is an input:
+  a ref like `@1.89.0` would be "bumped" to a Rust that does not exist.
+- `trunk` is a prebuilt whose checksum `install-action` verifies; it downloads the
+  `wasm-bindgen` that matches `Cargo.lock`.
+- The actionlint and gitleaks downloads are pinned by version and SHA-256 (from the release's
+  checksums): change both together.
 
 A push to `main`, the Monday run and a manual run do everything. To run everything on a branch:
 
