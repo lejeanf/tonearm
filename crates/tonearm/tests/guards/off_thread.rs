@@ -47,6 +47,7 @@ const NOT_RUN: &[&str] = &[
     "/api/tidy/lookup",
     "/api/tidy/run/{id}/undo",
     "/api/tidy/spelling",
+    "/api/tidy/spellings",
     "/api/tidy/stop",
 ];
 

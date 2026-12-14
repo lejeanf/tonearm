@@ -8,6 +8,20 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Added
+
+- **Tags & names: Fix all spellings.** The Artists tab takes you through the artists spelled
+  several ways one at a time, with the spellings to choose from, **Merge and next**, **Skip**
+  and **Back**, also from the keyboard. **Merge all** merges every artist into its most used
+  spelling, or the one you chose, after one confirmation; a tie is left for you to decide.
+- **Tags & names: the log is always at hand.** **Show log** at the bottom of File names opens
+  the files of the last change and the earlier changes while nothing runs.
+
+### Changed
+
+- **Merging artist spellings no longer waits for the library.** A merge can be started while
+  another is written; they run in order and the library is read again once, after the last.
+
 ## [0.1.12] - 2026-12-14
 
 ### Added

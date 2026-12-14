@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use tonearm_proto::tidy::{
     Blocked, Change, FixCandidate, LogResult, Pick, Work, WorkStatus, grouped,
@@ -22,6 +23,12 @@ const FILES_PER_BATCH: usize = 50;
 const MAX_FAILED: usize = 500;
 const MAX_LOGGED: usize = 20;
 const MAX_NAMED: usize = 5;
+const ENDING_WAITS: usize = 100;
+const ENDING_WAIT: Duration = Duration::from_millis(20);
+#[cfg(not(test))]
+const SETTLE: Duration = Duration::from_secs(2);
+#[cfg(test)]
+const SETTLE: Duration = Duration::from_secs(1);
 
 const RETRY_FILE: &str = "tidy-retry.json";
 
@@ -63,6 +70,84 @@ impl Again {
             summary,
             ..WorkStatus::default()
         }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct SpellQueue {
+    record: Option<Again>,
+    waiting: Batches,
+    written: BTreeSet<String>,
+    turn: u64,
+    ending: bool,
+}
+
+impl SpellQueue {
+    pub(super) fn hides(&self, key: &str) -> bool {
+        self.written.contains(key)
+    }
+
+    fn running(&self) -> bool {
+        self.record.is_some()
+    }
+
+    fn open(&mut self, batches: &Batches, seen: &Seen) {
+        self.record = Some(Again {
+            interrupted: true,
+            batches: batches.clone(),
+            seen: seen.clone(),
+        });
+    }
+
+    fn add(&mut self, batches: &Batches, seen: &Seen) -> Option<Again> {
+        let record = self.record.as_mut()?;
+        record.batches.extend(batches.iter().cloned());
+        record.seen.extend(seen.clone());
+        self.waiting.extend(batches.iter().cloned());
+        Some(Again {
+            interrupted: true,
+            batches: record.batches.clone(),
+            seen: record.seen.clone(),
+        })
+    }
+
+    fn next(&mut self, seen: &mut Seen) -> Batches {
+        let Some(record) = &self.record else {
+            return Batches::new();
+        };
+        if self.waiting.is_empty() {
+            self.record = None;
+            self.ending = true;
+        } else {
+            seen.extend(record.seen.clone());
+        }
+        std::mem::take(&mut self.waiting)
+    }
+
+    fn asked(&mut self, keys: impl IntoIterator<Item = String>) {
+        self.turn += 1;
+        self.written.extend(keys);
+    }
+
+    fn wait(&mut self) -> u64 {
+        self.turn += 1;
+        self.turn
+    }
+
+    fn settled(&self, turn: u64) -> bool {
+        self.turn == turn
+    }
+
+    fn rescanned(&mut self, seen: &BTreeSet<String>) {
+        self.written.retain(|k| !seen.contains(k));
+    }
+
+    fn followed(&mut self) {
+        self.written.clear();
+    }
+
+    fn ended(&mut self) {
+        self.ending = false;
     }
 }
 
@@ -176,6 +261,7 @@ enum Job {
     Undo(Vec<Batch>),
 }
 
+#[derive(Clone)]
 pub(super) struct Ready {
     root: PathBuf,
     journal: Journal,
@@ -470,11 +556,113 @@ impl Tidy {
     pub async fn respell(self: &Arc<Self>, name: &str) -> Result<(), TidyError> {
         let ready = self.ready().await?;
         let s = self.scan().await?;
-        let key = spelling_key(name);
-        if !s
-            .spellings
+        let batch = self.spelling_of(&s, name)?;
+        self.merge(ready, vec![batch]).await
+    }
+
+    pub async fn respell_all(self: &Arc<Self>, names: &[String]) -> Result<(), TidyError> {
+        let ready = self.ready().await?;
+        let s = self.scan().await?;
+        let mut keys = BTreeSet::new();
+        let batches: Batches = names
             .iter()
-            .any(|g| g.names.iter().any(|n| n.name == name))
+            .filter(|n| keys.insert(spelling_key(n)))
+            .filter_map(|n| self.spelling_of(&s, n).ok())
+            .collect();
+        if batches.is_empty() {
+            return Err(refuse("there is nothing to write"));
+        }
+        self.merge(ready, batches).await
+    }
+
+    async fn merge(self: &Arc<Self>, ready: Ready, batches: Batches) -> Result<(), TidyError> {
+        let (root, planned) = (ready.root.clone(), batches.clone());
+        let seen: Seen = blocking(move || {
+            let files = planned.iter().flat_map(|(_, c)| c).map(|c| &c.file);
+            Ok(files
+                .filter_map(|f| Some((f.clone(), tags::stamp(&locate(&root, f).ok()?)?)))
+                .collect())
+        })
+        .await
+        .map_err(refuse)?;
+        let keys = batches.iter().filter_map(|(_, c)| c.first());
+        let keys: Vec<String> = keys.map(|c| spelling_key(&c.new)).collect();
+        let files: usize = batches.iter().map(|(_, c)| per_file(c).len()).sum();
+        for _ in 0..ENDING_WAITS {
+            if !lock(&self.merges).ending {
+                break;
+            }
+            tokio::time::sleep(ENDING_WAIT).await;
+        }
+        let mut merges = lock(&self.merges);
+        match merges.add(&batches, &seen) {
+            Some(record) => {
+                self.keep_for_retry(record);
+                self.work.update(|s| s.total += count(files));
+            }
+            None => {
+                let job = Job::Tags(
+                    batches.clone(),
+                    Vec::new(),
+                    Skipped::new(),
+                    Some(seen.clone()),
+                    Units::default(),
+                );
+                self.start(ready, job, "Writing tags")?;
+                merges.open(&batches, &seen);
+            }
+        }
+        merges.asked(keys);
+        Ok(())
+    }
+
+    fn settle(self: &Arc<Self>, ready: Ready) {
+        let turn = lock(&self.merges).wait();
+        let this = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(SETTLE).await;
+            if lock(&this.merges).settled(turn) && !this.work.status().running {
+                this.catch_up(&ready).await;
+            }
+        });
+    }
+
+    async fn catch_up(&self, ready: &Ready) {
+        let Some(client) = self.cfg.mpd.clone() else {
+            return;
+        };
+        let journal = ready.journal.clone();
+        let Ok(waiting) = blocking(move || Ok(journal.unsynced())).await else {
+            return;
+        };
+        let written = lock(&self.merges).written.clone();
+        let first = sync::queue(&client).await.unwrap_or_default();
+        let mut failed = Vec::new();
+        self.follow(
+            ready,
+            &client,
+            first,
+            waiting,
+            Vec::new(),
+            Vec::new(),
+            &mut failed,
+        )
+        .await;
+        lock(&self.merges).rescanned(&written);
+        self.forget_scan().await;
+        for why in failed.iter().take(MAX_LOGGED) {
+            let message = format!("Problem writing tags: {why}");
+            self.log(Severity::Warn, "tidy.failed", &message, &[]).await;
+        }
+    }
+
+    fn spelling_of(&self, s: &Scan, name: &str) -> Result<(String, Vec<Change>), TidyError> {
+        let key = spelling_key(name);
+        if lock(&self.merges).hides(&key)
+            || !s
+                .spellings
+                .iter()
+                .any(|g| g.names.iter().any(|n| n.name == name))
         {
             return Err(refuse("that spelling is not in the list any more"));
         }
@@ -497,18 +685,7 @@ impl Tidy {
         if changes.is_empty() {
             return Err(refuse("there is nothing to write"));
         }
-        let label = format!("Spelling: {name}");
-        self.start(
-            ready,
-            Job::Tags(
-                vec![(label, changes)],
-                Vec::new(),
-                Skipped::new(),
-                None,
-                Units::default(),
-            ),
-            "Writing tags",
-        )
+        Ok((format!("Spelling: {name}"), changes))
     }
 
     async fn select(&self, s: &Scan, only: Option<&str>) -> Result<(Vec<usize>, Held), TidyError> {
@@ -676,7 +853,13 @@ impl Tidy {
                 .await
                 .ok();
             }
-            let (summary, mut failed, again) = this.run(ready, job).await;
+            let merging = lock(&this.merges).running();
+            let (summary, mut failed, again) = this.run(ready.clone(), job, !merging).await;
+            if merging {
+                this.settle(ready);
+            } else {
+                lock(&this.merges).followed();
+            }
             let it = this.clone();
             let retry = again.files();
             let _ = tokio::task::spawn_blocking(move || it.keep_for_retry(again)).await;
@@ -687,6 +870,7 @@ impl Tidy {
                 s.failed = failed;
                 s.retry = retry;
             });
+            lock(&this.merges).ended();
         });
         Ok(())
     }
@@ -865,7 +1049,7 @@ impl Tidy {
         (code, summary)
     }
 
-    async fn run(&self, ready: Ready, job: Job) -> (String, Vec<String>, Again) {
+    async fn run(&self, ready: Ready, job: Job, follow: bool) -> (String, Vec<String>, Again) {
         let mut failed = Vec::new();
         let mut again = Again::default();
         let Some(client) = self.cfg.mpd.clone() else {
@@ -878,18 +1062,25 @@ impl Tidy {
         let report;
         match job {
             Job::Tags(list, left_out, mut skipped, seen, mut units) => {
-                let seen = seen.unwrap_or_default();
-                let total: usize = list.iter().map(|(_, c)| per_file(c).len()).sum();
+                let mut seen = seen.unwrap_or_default();
+                let mut total: usize = list.iter().map(|(_, c)| per_file(c).len()).sum();
                 self.progress("Writing tags", total);
                 let albums = units.albums.len();
                 self.work.update(|s| s.albums_total = count(albums));
-                let about = match list.as_slice() {
-                    [(one, _)] => one.clone(),
-                    [(first, _), ..] => format!("{first} and more"),
-                    [] => String::new(),
-                };
+                let name = list.first().map(|(l, _)| l.clone()).unwrap_or_default();
+                let mut labels = 0;
                 let gone: usize = skipped.values().map(Vec::len).sum();
-                for (label, changes) in list {
+                let mut list = std::collections::VecDeque::from(list);
+                loop {
+                    let Some((label, changes)) = list.pop_front() else {
+                        list.extend(lock(&self.merges).next(&mut seen));
+                        total += list.iter().map(|(_, c)| per_file(c).len()).sum::<usize>();
+                        if list.is_empty() {
+                            break;
+                        }
+                        continue;
+                    };
+                    labels += 1;
                     if self.stopped() {
                         again.batches.push((label, changes));
                         continue;
@@ -922,6 +1113,10 @@ impl Tidy {
                 if !again.batches.is_empty() {
                     again.seen = seen;
                 }
+                let about = match labels {
+                    0 | 1 => name,
+                    _ => format!("{name} and more"),
+                };
                 let written: usize = batches.iter().map(|b| b.tags.len()).sum();
                 let left: usize = skipped.values().map(Vec::len).sum();
                 let unreached = total.saturating_sub(self.work.status().done as usize);
@@ -1009,23 +1204,25 @@ impl Tidy {
             }
         }
 
-        self.work.update(|s| {
-            s.what = "Updating the library and playlists".into();
-            s.done = 0;
-            s.total = 0;
-            s.current.clear();
-            s.stoppable = false;
-        });
-        self.follow(
-            &ready,
-            &client,
-            first,
-            earlier,
-            batches,
-            undoing,
-            &mut failed,
-        )
-        .await;
+        if follow {
+            self.work.update(|s| {
+                s.what = "Updating the library and playlists".into();
+                s.done = 0;
+                s.total = 0;
+                s.current.clear();
+                s.stoppable = false;
+            });
+            self.follow(
+                &ready,
+                &client,
+                first,
+                earlier,
+                batches,
+                undoing,
+                &mut failed,
+            )
+            .await;
+        }
 
         let (code, summary) = report;
         let what = match code {
@@ -1582,6 +1779,7 @@ mod tests {
         struct Rig {
             tidy: Arc<Tidy>,
             dir: PathBuf,
+            fake: FakeMpd,
             _mpd: Server,
         }
 
@@ -1611,14 +1809,32 @@ mod tests {
                     std::fs::write(path, flac()).expect("file");
                 }
                 std::fs::create_dir_all(dir.join("state")).expect("state");
-                let mpd = FakeMpd::new(songs)
-                    .serve_unix(&dir.join("mpd.sock"))
-                    .expect("fake MPD");
+                let fake = FakeMpd::new(songs);
+                let mpd = fake.serve_unix(&dir.join("mpd.sock")).expect("fake MPD");
                 Self {
                     tidy: Tidy::new(Self::config(&dir)),
                     dir,
+                    fake,
                     _mpd: mpd,
                 }
+            }
+
+            fn rescans(&self) -> usize {
+                let seen = self.fake.commands_seen();
+                seen.iter().filter(|c| c.as_str() == "update").count()
+            }
+
+            fn artist(&self, uri: &str) -> String {
+                let read = tags::read(&self.path(uri), &[Field::Artist]).expect("read");
+                read[0].1.join("")
+            }
+
+            async fn spellings(&self) -> Vec<String> {
+                let groups = self.tidy.overview().await.expect("overview").spellings;
+                groups
+                    .into_iter()
+                    .map(|g| g.names[0].name.clone())
+                    .collect()
             }
 
             fn restarted(&self) -> Arc<Tidy> {
@@ -2032,6 +2248,171 @@ mod tests {
             let half = all.lines[15].n;
             assert_eq!(rig.tidy.run_log(half).lines, all.lines[16..]);
             assert_eq!(rig.tidy.run_log(half).run, all.run);
+        }
+
+        fn spelled(names: &[&str]) -> Vec<FakeSong> {
+            let song = |i: usize, name: &str| {
+                FakeSong::new(
+                    &format!("{name}/Record/{i:03}.flac"),
+                    "Song",
+                    name,
+                    "Record",
+                    60,
+                )
+            };
+            let per = |name: &&str| (1..=3).map(|i| song(i, name)).collect::<Vec<_>>();
+            names.iter().flat_map(per).collect()
+        }
+
+        const TWO_ARTISTS: [&str; 4] = ["Salt & Cedar", "Salt and Cedar", "Nova", "NOVA"];
+
+        #[tokio::test]
+        async fn a_merge_started_while_another_writes_queues_and_the_library_rescans_once() {
+            let rig = Rig::new(spelled(&TWO_ARTISTS));
+            rig.tidy.respell("Salt & Cedar").await.expect("starts");
+            let second = rig.tidy.respell("Nova").await;
+            assert_eq!(second, Ok(()), "a merge queues behind the one that writes");
+            let ended = rig.ended().await;
+            assert_eq!(ended.failed, Vec::<String>::new());
+            assert_eq!(rig.artist("Salt and Cedar/Record/002.flac"), "Salt & Cedar");
+            assert_eq!(rig.artist("NOVA/Record/003.flac"), "Nova");
+            let labels: Vec<String> = rig
+                .tidy
+                .work()
+                .batches
+                .into_iter()
+                .map(|b| b.label)
+                .collect();
+            assert_eq!(
+                labels,
+                ["Spelling: Nova", "Spelling: Salt & Cedar"],
+                "one undo per merge"
+            );
+            assert_eq!(
+                rig.rescans(),
+                0,
+                "the job ends without waiting for the rescan"
+            );
+            tokio::time::sleep(SETTLE * 3).await;
+            assert_eq!(rig.rescans(), 1, "one rescan after the queue is empty");
+        }
+
+        #[test]
+        fn a_batch_that_arrives_as_the_job_ends_starts_a_new_job() {
+            let batch = |name: &str| vec![(name.to_owned(), Vec::new())];
+            let mut queue = SpellQueue::default();
+            let mut seen = Seen::new();
+            assert!(
+                queue.add(&batch("early"), &seen).is_none(),
+                "no job, nothing to join"
+            );
+            queue.open(&batch("first"), &seen);
+            assert!(queue.add(&batch("second"), &seen).is_some());
+            assert_eq!(
+                queue.next(&mut seen),
+                batch("second"),
+                "a queued batch is handed to the job"
+            );
+            assert_eq!(queue.next(&mut seen), Batches::new());
+            assert!(
+                queue.add(&batch("third"), &seen).is_none(),
+                "a job that found the queue empty takes no more batches"
+            );
+        }
+
+        #[tokio::test]
+        async fn merges_asked_as_a_job_ends_are_all_written() {
+            for pause in [0, 1, 2, 4, 8, 16] {
+                let rig = Rig::new(spelled(&TWO_ARTISTS));
+                rig.tidy.respell("Salt & Cedar").await.expect("starts");
+                tokio::time::sleep(Duration::from_millis(pause)).await;
+                let second = rig.tidy.respell("Nova").await;
+                assert_eq!(second, Ok(()), "after {pause} ms");
+                for _ in 0..200 {
+                    if rig.artist("NOVA/Record/003.flac") == "Nova" {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+                assert_eq!(
+                    rig.artist("NOVA/Record/003.flac"),
+                    "Nova",
+                    "after {pause} ms"
+                );
+                assert_eq!(rig.artist("Salt and Cedar/Record/003.flac"), "Salt & Cedar");
+                rig.ended().await;
+            }
+        }
+
+        #[tokio::test]
+        async fn a_merge_during_the_settle_delay_postpones_the_rescan() {
+            let rig = Rig::new(spelled(&TWO_ARTISTS));
+            rig.tidy.respell("Salt & Cedar").await.expect("starts");
+            rig.ended().await;
+            tokio::time::sleep(SETTLE / 2).await;
+            rig.tidy
+                .respell("Nova")
+                .await
+                .expect("starts during the delay");
+            rig.ended().await;
+            tokio::time::sleep(SETTLE * 7 / 10).await;
+            assert_eq!(rig.rescans(), 0, "a new merge restarts the settle delay");
+            tokio::time::sleep(SETTLE * 2).await;
+            assert_eq!(rig.rescans(), 1, "one rescan once the merges have settled");
+            rig.tidy
+                .respell("Nova")
+                .await
+                .expect("merges again after the rescan");
+            rig.ended().await;
+            tokio::time::sleep(SETTLE * 3).await;
+            assert_eq!(
+                rig.rescans(),
+                2,
+                "a merge after a rescan is rescanned once more"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_merged_spelling_leaves_the_list_until_the_library_is_rescanned() {
+            let rig = Rig::new(spelled(&TWO_ARTISTS));
+            assert_eq!(rig.spellings().await, ["NOVA", "Salt & Cedar"]);
+            rig.tidy.respell("Nova").await.expect("starts");
+            assert_eq!(
+                rig.spellings().await,
+                ["Salt & Cedar"],
+                "a merge under way is not offered again"
+            );
+            let again = rig.tidy.respell("NOVA").await;
+            assert_eq!(
+                again,
+                Err(refuse("that spelling is not in the list any more"))
+            );
+            rig.ended().await;
+            tokio::time::sleep(SETTLE * 3).await;
+            assert_eq!(
+                rig.spellings().await.len(),
+                2,
+                "the rescan decides what is left"
+            );
+        }
+
+        #[tokio::test]
+        async fn merge_all_is_one_job_with_one_undo_per_artist() {
+            let rig = Rig::new(spelled(&TWO_ARTISTS));
+            let names = ["Salt and Cedar", "Nova", "Nobody"].map(str::to_owned);
+            rig.tidy.respell_all(&names).await.expect("starts");
+            let ended = rig.ended().await;
+            assert_eq!(rig.tidy.work().batches.len(), 2, "one undo per artist");
+            assert_eq!(
+                ended.summary,
+                "Wrote tags in 6 tracks: Spelling: Salt and Cedar and more"
+            );
+            assert_eq!(rig.artist("Salt & Cedar/Record/001.flac"), "Salt and Cedar");
+            assert_eq!(rig.artist("NOVA/Record/001.flac"), "Nova");
+            let none = rig.tidy.respell_all(&["Nobody".to_owned()]).await;
+            assert_eq!(none, Err(refuse("there is nothing to write")));
+            tokio::time::sleep(SETTLE * 3).await;
+            assert_eq!(rig.rescans(), 1, "merge all rescans once");
         }
 
         #[cfg(unix)]

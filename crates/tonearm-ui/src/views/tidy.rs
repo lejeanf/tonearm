@@ -11,7 +11,7 @@ use super::tidy_albums::{Albums, Artists};
 use super::tidy_changes::Changes;
 use super::tidy_fix::FixAll;
 use super::tidy_names::Names;
-use super::tidy_run::{self, Run};
+use super::tidy_run::{self, Earlier, Run};
 use crate::http;
 use crate::route::Route;
 use crate::ui::{Sheet, store};
@@ -41,9 +41,12 @@ pub(super) struct Writes {
 }
 
 impl Writes {
-    pub fn open(self) -> bool {
+    pub fn writable(self) -> bool {
         self.work.with(|w| w.as_ref().is_some_and(|w| w.writable))
-            && !self.status.with(|s| s.running)
+    }
+
+    pub fn open(self) -> bool {
+        self.writable() && !self.status.with(|s| s.running)
     }
 
     pub fn button(self, class: &'static str, text: String, ask: Ask) -> impl IntoView {
@@ -168,6 +171,9 @@ pub fn Tidy(at: Route) -> impl IntoView {
             }
             _ => view! { <Changes w=w/> }.into_any(),
         }}
+        <Show when=move || tab.get() == 2 && !w.walking.get() && !w.status.with(|s| s.running)>
+            <Earlier w=w/>
+        </Show>
         <Confirm w=w/>
     }
 }
