@@ -1,3 +1,4 @@
+pub mod add_to_playlist;
 pub mod album_check;
 pub mod artist_pictures;
 pub mod automations;

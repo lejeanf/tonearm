@@ -1,3 +1,4 @@
+use crate::ui::{LOADING, failed, loading};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::json;
@@ -160,8 +161,8 @@ fn album_row(
             <Show when=move || unfolded.get()>
                 <div class="c-more">
                     {move || match files.get() {
-                        None => view! { <p role="status">"Loading…"</p> }.into_any(),
-                        Some(Err(e)) => view! { <p class="err-msg" role="alert">{e}</p> }.into_any(),
+                        None => loading(LOADING),
+                        Some(Err(e)) => failed(e),
                         Some(Ok(f)) => files_table(f).into_any(),
                     }}
                 </div>
@@ -342,7 +343,7 @@ fn plan_view(w: Writes, differs: Memo<bool>, p: NamePlan) -> impl IntoView {
 
 fn lidarr_view(w: Writes, l: LidarrNaming) -> impl IntoView {
     if let Some(e) = l.error {
-        return view! { <p class="err-msg" role="alert">{e}</p> }.into_any();
+        return failed(e);
     }
     let shown = RwSignal::new(false);
     let settings = StoredValue::new(l.settings);
@@ -434,8 +435,8 @@ pub fn Names(w: Writes) -> impl IntoView {
     view! {
         {move || lidarr.get().filter(|l| l.set_up && !l.matches).map(|l| lidarr_view(w, l))}
         {move || match plan.get() {
-            None => view! { <p class="muted" role="status">"Working out the new names…"</p> }.into_any(),
-            Some(Err(e)) => view! { <p class="err-msg" role="alert">{e}</p> }.into_any(),
+            None => loading("Working out the new names\u{2026}"),
+            Some(Err(e)) => failed(e),
             Some(Ok(p)) => plan_view(w, differs, p).into_any(),
         }}
     }

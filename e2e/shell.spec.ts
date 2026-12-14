@@ -143,6 +143,7 @@ test.describe("chunks", () => {
     await page.route(/\/tidy-[0-9a-f]{16}\.wasm$/, (route) => route.abort());
     await page.goto(target.url + "/#/music/tags");
     await expect(page.locator("#main")).toContainText("This page could not be loaded.");
+    await expect(page.locator("#main p.err-msg")).toHaveAttribute("role", "alert");
     await expect(page.getByRole("button", { name: "Reload" })).toBeVisible();
     await page.locator("nav.tabs a", { hasText: "Settings" }).click();
     await expect(page.locator("#page-title")).toHaveText("Settings");

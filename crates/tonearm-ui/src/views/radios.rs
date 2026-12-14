@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use crate::ui::failed;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use tonearm_proto::{
@@ -8,9 +9,9 @@ use tonearm_proto::{
 };
 
 use crate::http;
-use crate::preview::CoverState;
 use crate::route::{Route, Section};
 use crate::station;
+use crate::ui::CoverState;
 use crate::ui::{CoverArt, Ic, Sheet, go, store};
 use crate::ws::Conn;
 
@@ -94,7 +95,6 @@ fn meta_line(tags: &[String], country: &str, codec: &str, bitrate: u32) -> Strin
     .join(" \u{b7} ")
 }
 
-/// Only flips the + to a tick; the server decides for real.
 fn same_stream(a: &str, b: &str) -> bool {
     tonearm_proto::radio::stream_key(a) == tonearm_proto::radio::stream_key(b)
 }
@@ -104,7 +104,6 @@ fn Favourites() -> impl IntoView {
     let st = store();
     let conn = expect_context::<Conn>();
     let sure = RwSignal::new(None::<u32>);
-    // A tap on the current favourite must not restart the stream.
     let on_air = Memo::new(move |_| station::playing_id(conn));
     let run = move |cmd: Command| {
         conn.send(cmd, move |r| {
@@ -241,7 +240,6 @@ const DEBOUNCE: Duration = Duration::from_millis(300);
 const COLS: [&str; 3] = ["Genre", "Country", "Language"];
 const LONG_LIST: usize = 12;
 const SHOWN: usize = 100;
-/// Longer than the server's three attempts at the directory.
 const LISTS_WAIT: Duration = Duration::from_secs(35);
 
 fn search_url(q: &str, picked: &[String; 3]) -> String {
@@ -396,7 +394,6 @@ fn Discover() -> impl IntoView {
             DEBOUNCE,
         );
     });
-    // A late answer to a superseded search is dropped.
     let latest = StoredValue::new(0u32);
     Effect::new(move |_| {
         let q = query.get();
@@ -462,7 +459,6 @@ fn load_lists(lists: Lists, asked: StoredValue<u32>) {
             lists.try_set(Some(got));
         }
     });
-    // `fetch` has no time limit of its own.
     set_timeout(
         move || {
             if asked.try_get_value() == Some(id)
@@ -721,7 +717,7 @@ fn StationSheet(open: RwSignal<bool>, target: RwSignal<RadioHit>) -> impl IntoVi
                             {text_row("Description", desc, "text", "Optional")}
                         </div>
                         <p class="muted">"Local network addresses are refused."</p>
-                        {move || error.get().map(|m| view! { <p class="err-msg" role="alert">{m}</p> })}
+                        {move || error.get().map(failed)}
                         <button class="btn" type="submit">"Add to favourites"</button>
                         <button class="btn ghost" type="button" on:click=move |_| open.set(false)>
                             "Cancel"

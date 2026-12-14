@@ -1,17 +1,15 @@
-//! Discover, above "In progress" on the Requests page; the server does the work
-//! (`/api/lidarr/discover…`).
-
 use std::time::Duration;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use tonearm_proto::lidarr::{DiscoverData, NewRelease, Presence, RequestBody, Suggestion};
+use tonearm_proto::lidarr::{DiscoverData, NewRelease, Presence, Suggestion};
 
 use super::lidarr::lidarr_words;
-use super::requests::{Section, effective, kind_text, send_request};
+use super::requests::{RequestButton, Section, kind_text};
+use crate::dates::MONTHS;
 use crate::http;
 use crate::route::{Route, intern};
-use crate::ui::{Ic, Sheet, store};
+use crate::ui::{Sheet, failed, store};
 use crate::ws::Conn;
 
 pub type Data = RwSignal<Option<Result<DiscoverData, String>>>;
@@ -37,22 +35,6 @@ pub fn poll_while_running(data: Data) {
     });
 }
 
-const MONTHS: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-];
-
-/// `2026-03-12` as "out 12 March" (upcoming) or "12 March 2026".
 fn date_words(iso: &str, upcoming: bool) -> String {
     let mut p = iso.split('-');
     let (Some(y), Some(m), Some(d)) = (p.next(), p.next(), p.next()) else {
@@ -78,7 +60,6 @@ fn date_words(iso: &str, upcoming: bool) -> String {
     }
 }
 
-/// A 40 px picture, shown only once it has loaded: a row without one stays a text row.
 #[component]
 pub fn CoverThumb(id: String) -> impl IntoView {
     let loaded = RwSignal::new(false);
@@ -107,7 +88,6 @@ pub fn Discover() -> impl IntoView {
     let conn = expect_context::<Conn>();
     let data: Data = RwSignal::new(None);
     Effect::new(move |_| {
-        // A change in the followed requests (a request sent, an import) changes the list.
         let _ = conn.lidarr.with(|s| s.requests.len());
         load(data, false);
     });
@@ -117,7 +97,7 @@ pub fn Discover() -> impl IntoView {
         Some(Err(e)) => conn
             .lidarr
             .with(|s| s.problem.is_none())
-            .then(|| view! { <p class="err-msg pad" role="alert">{e}</p> })
+            .then(|| failed(e))
             .into_any(),
         Some(Ok(d)) => view! { <Loaded d=d data=data/> }.into_any(),
     }
@@ -162,61 +142,23 @@ fn Loaded(d: DiscoverData, data: Data) -> impl IntoView {
 
 #[component]
 fn ReleaseRow(r: NewRelease, data: Data) -> impl IntoView {
-    let st = store();
-    let conn = expect_context::<Conn>();
-    let busy = RwSignal::new(false);
-    let id = r.id.clone();
-    let presence = Memo::new(move |_| conn.lidarr.with(|s| effective(s, &id, Presence::New)));
-    let body = RequestBody::Album {
-        completes: None,
-        artist: r.artist_id.clone(),
-        album: r.id.clone(),
-    };
-    let request = move |_| {
-        busy.set(true);
-        let body = body.clone();
-        spawn_local(async move {
-            if send_request(st, &body).await {
-                load(data, false);
-            }
-            busy.try_set(false);
-        });
-    };
     let sub = [
         r.artist.clone(),
         date_words(&r.date, r.upcoming),
         kind_text(r.kind).to_owned(),
     ]
     .join(" \u{b7} ");
-    let title = r.title.clone();
     view! {
         <li class="row">
             {r.cover.then(|| view! { <CoverThumb id=r.id.clone()/> })}
             <span class="rt">{r.title.clone()} <small>{sub}</small></span>
-            {move || {
-                if presence.get() == Presence::InLibrary {
-                    return view! { <span class="val">"In your library"</span> }.into_any();
-                }
-                let title = title.clone();
-                view! {
-                    <button
-                        class="btn ghost sm"
-                        type="button"
-                        disabled=move || busy.get() || presence.get() == Presence::Requested
-                        aria-label=move || match presence.get() {
-                            Presence::Requested => format!("Requested: {title}"),
-                            _ => format!("Request {title}"),
-                        }
-                        on:click=request.clone()
-                    >
-                        {move || match presence.get() {
-                            Presence::Requested => view! { <Ic n="check"/>"Requested" }.into_any(),
-                            _ => "Request".into_any(),
-                        }}
-                    </button>
-                }
-                    .into_any()
-            }}
+            <RequestButton
+                artist=r.artist_id
+                album=r.id
+                title=r.title
+                listed=Presence::New
+                on_sent=Callback::new(move |()| load(data, false))
+            />
         </li>
     }
 }

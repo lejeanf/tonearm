@@ -1,5 +1,3 @@
-//! The server is always right: every patch replaces what a tap guessed optimistically.
-
 use std::time::Duration;
 
 use leptos::prelude::*;
@@ -39,7 +37,6 @@ impl Live {
             audio: RwSignal::new(Audio::default()),
             anchor: StoredValue::new((0.0, 0)),
         };
-        // Handle dropped on purpose: lives as long as the page.
         let _ = set_interval_with_handle(move || live.tick(), TICK);
         live
     }
@@ -127,7 +124,6 @@ impl Live {
         self.player.with(|p| p.current.clone())
     }
 
-    /// By id: queue positions shift.
     pub fn current_index(&self) -> Option<usize> {
         let id = self.player.with(|p| p.current.as_ref().map(|t| t.id))?;
         self.queue
@@ -198,7 +194,6 @@ pub fn apply_optimistic(p: &mut Player, q: &mut Queue, cmd: &Command, elapsed_ms
                 o.crossfade_s = *v;
             }
         }
-        // Only the server knows which track comes next.
         _ => {}
     }
 }
@@ -216,7 +211,6 @@ pub fn merge_activity(log: &mut Vec<ActivityEntry>, new: Vec<ActivityEntry>) {
     }
 }
 
-/// 0 off, 1 repeat all, 2 repeat one.
 pub fn repeat_mode(o: &Options) -> u8 {
     match (o.repeat, o.single) {
         (true, Single::On) => 2,
@@ -249,21 +243,10 @@ pub fn fmt_ms(ms: u32) -> String {
     }
 }
 
-/// "1 track", "2 tracks": for nouns that take an "s".
 pub fn plural(n: usize, one: &str) -> String {
     format!("{n} {one}{}", if n == 1 { "" } else { "s" })
 }
 
-pub fn fmt_total(ms: u64) -> String {
-    let m = (ms / 1000 + 30) / 60;
-    if m >= 60 {
-        format!("{} h {:02} min", m / 60, m % 60)
-    } else {
-        format!("{m} min")
-    }
-}
-
-/// `None` unless numeric `rate:bits:channels` (DSD and float formats carry letters).
 pub fn fmt_audio(a: &str) -> Option<String> {
     let mut it = a.split(':');
     let rate: u32 = it.next()?.parse().ok()?;
@@ -447,8 +430,6 @@ mod tests {
         assert_eq!(fmt_ms(0), "0:00");
         assert_eq!(fmt_ms(187_900), "3:07");
         assert_eq!(fmt_ms(3_723_000), "1:02:03");
-        assert_eq!(fmt_total(42 * 60_000), "42 min");
-        assert_eq!(fmt_total(72 * 60_000), "1 h 12 min");
         assert_eq!(plural(1, "track"), "1 track");
         assert_eq!(plural(0, "release"), "0 releases");
         assert_eq!(percent(50_000, Some(200_000)), 25);
