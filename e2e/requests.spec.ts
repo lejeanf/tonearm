@@ -72,7 +72,7 @@ test("requests: when MusicBrainz cannot search labels, the page says so", async 
   await connect(page, lidarr.url);
   await page.goto(`${target.url}/#/music/requests`);
   await page.getByRole("searchbox").first().fill("outage");
-  await expect(page.getByRole("status").filter({ hasText: "Labels unavailable right now, try again." })).toBeVisible();
+  await expect(page.getByRole("alert").filter({ hasText: "Labels unavailable right now, try again." })).toBeVisible();
   await expect(page.getByRole("region", { name: "Labels" })).toHaveCount(0);
 });
 

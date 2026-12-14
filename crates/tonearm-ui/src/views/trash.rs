@@ -1,3 +1,4 @@
+use crate::ui::{LOADING, failed, loading};
 use leptos::prelude::*;
 
 const AGAIN: std::time::Duration = std::time::Duration::from_millis(3000);
@@ -224,8 +225,8 @@ pub fn Trash() -> impl IntoView {
     view! {
         <Job job=job retry=retry rev=rev/>
         {move || match state.get() {
-            None => view! { <p class="muted pad" role="status">"Loading\u{2026}"</p> }.into_any(),
-            Some(Err(e)) => view! { <p class="err-msg" role="alert">{e}</p> }.into_any(),
+            None => loading(LOADING),
+            Some(Err(e)) => failed(e),
             Some(Ok(())) => page().into_any(),
         }}
         <Confirm ask=ask rev=rev/>

@@ -11,12 +11,10 @@ use web_sys::{
 
 use tonearm_proto::playlist::AddSource;
 
-use crate::preview::{self, CoverState};
 use crate::route::Route;
 use crate::ws::Conn;
-use crate::{perf, room};
+use crate::{http, perf, room};
 
-/// The href is built at runtime: `view!` templates literal-only elements, which breaks SVG `<use_>`.
 #[component]
 pub fn Ic(n: &'static str) -> impl IntoView {
     let href = format!("#i-{n}");
@@ -33,14 +31,12 @@ pub struct AddTarget {
 pub struct Store {
     pub search: RwSignal<String>,
     pub radio_q: RwSignal<String>,
-    /// Not persisted: collapsed at every start.
     pub adv_open: RwSignal<bool>,
     pub add_open: RwSignal<bool>,
     pub add_target: RwSignal<Option<AddTarget>>,
     pub artist_title: RwSignal<String>,
     pub toast: RwSignal<Option<String>>,
     pub toast_undo: RwSignal<Option<Callback<()>>>,
-    /// Counts toasts, so a timer clears only the toast it was started for.
     pub toast_n: RwSignal<u32>,
 }
 
@@ -59,8 +55,6 @@ impl Store {
         }
     }
 
-    /// Shows `msg`, with an Undo when given, and hides it after `secs` unless a newer toast
-    /// replaced it.
     fn show(&self, msg: String, undo: Option<Callback<()>>, secs: u64) {
         let n = self.toast_n.get_untracked().wrapping_add(1);
         self.toast_n.set(n);
@@ -76,11 +70,6 @@ impl Store {
             },
             Duration::from_secs(secs),
         );
-    }
-
-    /// A toast for an action that only the sample data pretends to do.
-    pub fn say(&self, msg: &str) {
-        self.show(format!("{msg} (preview)"), None, 3);
     }
 
     pub fn flash(&self, msg: &str) {
@@ -116,7 +105,6 @@ pub fn go(route: Route) {
     }
 }
 
-/// Content exists only while open, so its state resets on every open.
 #[component]
 pub fn Sheet(
     open: RwSignal<bool>,
@@ -141,7 +129,6 @@ pub fn Sheet(
             aria-label=move || title.get()
             on:close=move |_| open.set(false)
             on:click=move |e| {
-                // Only a backdrop click targets the dialog itself.
                 if e.target() == e.current_target() {
                     open.set(false);
                 }
@@ -164,6 +151,36 @@ pub fn Sheet(
             </div>
         </dialog>
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CoverState {
+    Ok,
+    Missing,
+    LowRes,
+    Wanted,
+    NoCover,
+}
+
+impl CoverState {
+    pub fn has_image(self) -> bool {
+        matches!(self, CoverState::Ok | CoverState::LowRes)
+    }
+}
+
+pub fn initials(name: &str) -> String {
+    name.split_whitespace()
+        .filter(|w| w.chars().next().is_some_and(char::is_alphanumeric))
+        .take(2)
+        .filter_map(|w| w.chars().next())
+        .flat_map(char::to_uppercase)
+        .collect()
+}
+
+pub fn hue(name: &str) -> u32 {
+    name.bytes()
+        .fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)))
+        % 360
 }
 
 #[component]
@@ -191,14 +208,14 @@ pub fn CoverArt(
     .filter(|_| badge);
     let badge = tag.map(|t| view! { <span class="badge">{t}</span> });
     if state.has_image() || initials {
-        let h = preview::hue(&title);
+        let h = hue(&title);
         let bg = format!(
             "linear-gradient(135deg,hsl({h} 40% 30%),hsl({} 45% 16%))",
             (h + 40) % 360
         );
         view! {
             <div class=class style:background=bg aria-hidden="true">
-                <span class:gone=move || loaded.get()>{preview::initials(&title)}</span>
+                <span class:gone=move || loaded.get()>{self::initials(&title)}</span>
                 {(!logo.is_empty()).then(|| view! { <Logo src=logo loaded/> })}
                 {badge}
             </div>
@@ -217,7 +234,6 @@ pub fn CoverArt(
 
 #[component]
 pub fn Logo(src: String, loaded: RwSignal<bool>) -> impl IntoView {
-    // A reused `<img>` has already loaded and fires no new `load`, so ask the element.
     let img = NodeRef::<leptos::html::Img>::new();
     Effect::new(move |_| {
         if let Some(el) = img.get()
@@ -242,30 +258,25 @@ pub fn Logo(src: String, loaded: RwSignal<bool>) -> impl IntoView {
     }
 }
 
-/// Initials on a colour derived from the name, with the artist's picture over them once it
-/// has loaded (`src` empty: initials only).
 #[component]
 pub fn Avatar(
     #[prop(into)] name: String,
     #[prop(optional)] big: bool,
     #[prop(optional, into)] src: String,
 ) -> impl IntoView {
-    let bg = format!("hsl({} 35% 28%)", preview::hue(&name));
+    let bg = format!("hsl({} 35% 28%)", hue(&name));
     let loaded = RwSignal::new(false);
     view! {
         <span class=if big { "av big" } else { "av" } style:background=bg aria-hidden="true">
-            {preview::initials(&name)} {(!src.is_empty()).then(|| view! { <Logo src loaded/> })}
+            {initials(&name)} {(!src.is_empty()).then(|| view! { <Logo src loaded/> })}
         </span>
     }
 }
 
-/// cuemix-web's `TRIM_MIN_DB`.
 pub const KNOB_MIN: i32 = -100;
 pub const KNOB_MAX: i32 = 0;
-/// cuemix-web uses 2.5 times the dial size.
 const KNOB_TRAVEL: f64 = 280.0;
 
-// See docs/ARCHITECTURE.md, "Room knob curve".
 const UNITY_POS: f64 = 0.75;
 const MAX_DB: f64 = 12.0;
 
@@ -355,13 +366,10 @@ fn arc_path(from: f64, to: f64) -> String {
     format!("M{x0:.2} {y0:.2}A16 16 0 {large} 1 {x1:.2} {y1:.2}")
 }
 
-/// What a dial's numbers are.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Scale {
-    /// The room's outputs, on cuemix-web's curve.
     #[default]
     Db,
-    /// MPD's volume.
     Percent,
 }
 
@@ -373,7 +381,6 @@ impl Scale {
         }
     }
 
-    /// Always on the circle, whatever the server sends.
     fn norm(self, v: i32) -> f64 {
         match self {
             Self::Db => vol_to_norm(f64::from(v)),
@@ -388,7 +395,6 @@ impl Scale {
         }
     }
 
-    /// What Page Up and Page Down move.
     fn page(self) -> i32 {
         match self {
             Self::Db => 6,
@@ -409,7 +415,6 @@ struct Drag {
     x: f64,
     y: f64,
     start: f64,
-    /// `Some(true)` locks horizontal, `Some(false)` vertical.
     axis: Option<bool>,
 }
 
@@ -418,13 +423,9 @@ pub fn Knob(
     value: RwSignal<i32>,
     label: &'static str,
     #[prop(into)] disabled: Signal<bool>,
-    /// Off: grey arc and needle, still turnable (it sets the return level).
-    #[prop(optional, into)]
-    grey: Signal<bool>,
+    #[prop(optional, into)] grey: Signal<bool>,
     #[prop(optional)] scale: Scale,
-    /// Not called when `value` is set from outside, so a server update does not echo back.
-    #[prop(optional)]
-    on_input: Option<Callback<i32>>,
+    #[prop(optional)] on_input: Option<Callback<i32>>,
 ) -> impl IntoView {
     let drag = StoredValue::new(None::<Drag>);
     let drag_norm = RwSignal::new(None::<f64>);
@@ -475,7 +476,6 @@ pub fn Knob(
                 let horizontal = match d.axis {
                     Some(h) => h,
                     None => {
-                        // Under 3 px is a tap.
                         if dx.abs().max(dy.abs()) <= 2.0 {
                             return;
                         }
@@ -533,7 +533,6 @@ pub fn Knob(
 
 struct MeterLoop {
     conn: Conn,
-    /// Index of the left channel in [`Conn::meters`].
     first: usize,
     els: [HtmlElement; 2],
     bars: [room::Bar; 2],
@@ -553,7 +552,6 @@ impl MeterLoop {
             .calm
             .as_ref()
             .is_some_and(web_sys::MediaQueryList::matches);
-        // Reduced motion: a few coarse updates a second, no sweeping.
         if calm && now - self.drawn < 250.0 {
             return;
         }
@@ -566,7 +564,6 @@ impl MeterLoop {
             let target = room::meter_pos(bytes[self.first + i]);
             let bar = &mut self.bars[i];
             if bar.step(target, now, dt, calm) {
-                // Through the CSSOM: the server's CSP refuses a `style` attribute.
                 let style = self.els[i].style();
                 let _ = style.set_property("--l", &format!("{:.3}", bar.level));
                 let _ = style.set_property("--p", &format!("{:.3}", bar.peak));
@@ -576,8 +573,6 @@ impl MeterLoop {
     }
 }
 
-/// With the wait for the next frame, 30 redraws a second: more is not visible on bars this
-/// small and costs a phone its battery.
 const METER_WAIT: Duration = Duration::from_millis(28);
 
 fn meter_frame(state: Rc<RefCell<MeterLoop>>) {
@@ -593,9 +588,6 @@ fn meter_frame(state: Rc<RefCell<MeterLoop>>) {
 
 type MeterWatch = (IntersectionObserver, Closure<dyn FnMut(js_sys::Array)>);
 
-/// A thin stereo bar meter for two of the room's output levels (`first`: 0 Monitors, 2
-/// Headphones). Two CSS-scaled bars, redrawn only when they move; the loop runs and the server
-/// streams the levels only while a meter is on screen.
 #[component]
 pub fn Meter(first: usize) -> impl IntoView {
     let conn = expect_context::<Conn>();
@@ -691,9 +683,7 @@ pub fn Toggle(
     on: RwSignal<bool>,
     #[prop(optional)] hint: &'static str,
     #[prop(optional, into)] disabled: Signal<bool>,
-    /// Not a stored setting: no "Saved" tick.
-    #[prop(optional)]
-    quiet: bool,
+    #[prop(optional)] quiet: bool,
 ) -> impl IntoView {
     let saved = RwSignal::new(false);
     view! {
@@ -721,42 +711,85 @@ pub fn Toggle(
 }
 
 #[component]
+pub fn Seg(
+    label: &'static str,
+    options: &'static [&'static str],
+    value: RwSignal<usize>,
+    #[prop(optional)] small: bool,
+    #[prop(optional)] on_pick: Option<Callback<usize>>,
+) -> impl IntoView {
+    let class = if small { "seg four" } else { "seg" };
+    view! {
+        <div class=class role="group" aria-label=label style:--n=options.len().to_string() style:--i=move || value.get().to_string()>
+            {options
+                .iter()
+                .enumerate()
+                .map(|(i, o)| {
+                    view! {
+                        <button
+                            type="button"
+                            aria-pressed=move || if value.get() == i { "true" } else { "false" }
+                            on:click=move |_| {
+                                if value.get_untracked() != i {
+                                    value.set(i);
+                                    if let Some(picked) = on_pick {
+                                        picked.run(i);
+                                    }
+                                }
+                            }
+                        >
+                            {*o}
+                        </button>
+                    }
+                })
+                .collect_view()}
+        </div>
+    }
+}
+
+pub const LOADING: &str = "Loading\u{2026}";
+
+pub fn loading(words: &'static str) -> AnyView {
+    view! { <p class="muted pad" role="status">{words}</p> }.into_any()
+}
+
+pub fn failed(why: impl Into<String>) -> AnyView {
+    let why = why.into();
+    view! { <p class="err-msg pad" role="alert">{why}</p> }.into_any()
+}
+
+pub fn fetch_into<T>(slot: RwSignal<Option<Result<T, String>>>, url: impl Into<String>)
+where
+    T: serde::de::DeserializeOwned + Send + Sync + 'static,
+{
+    let url = url.into();
+    leptos::task::spawn_local(async move {
+        let got = http::get::<T>(&url).await.map_err(String::from);
+        slot.try_set(Some(got));
+    });
+}
+
+#[component]
 pub fn Choice(
     label: &'static str,
     options: &'static [&'static str],
     value: RwSignal<usize>,
-    /// Not a stored setting: no "Saved" tick.
-    #[prop(optional)]
-    quiet: bool,
+    #[prop(optional)] quiet: bool,
 ) -> impl IntoView {
     let saved = RwSignal::new(false);
     view! {
-        <div class="setrow col" role="group" aria-label=label>
+        <div class="setrow col">
             <span>{label}<Saved on=saved/></span>
-            <div class="seg" style:--n=options.len().to_string() style:--i=move || value.get().to_string()>
-                {options
-                    .iter()
-                    .enumerate()
-                    .map(|(i, o)| {
-                        view! {
-                            <button
-                                type="button"
-                                aria-pressed=move || if value.get() == i { "true" } else { "false" }
-                                on:click=move |_| {
-                                    if value.get_untracked() != i {
-                                        value.set(i);
-                                        if !quiet {
-                                            pulse(saved);
-                                        }
-                                    }
-                                }
-                            >
-                                {*o}
-                            </button>
-                        }
-                    })
-                    .collect_view()}
-            </div>
+            <Seg
+                label=label
+                options=options
+                value=value
+                on_pick=Callback::new(move |_| {
+                    if !quiet {
+                        pulse(saved);
+                    }
+                })
+            />
         </div>
     }
 }
@@ -798,7 +831,6 @@ fn default_check(kind: &str, v: &str) -> Option<&'static str> {
 
 pub type Submit = Callback<(String, Callback<Result<(), String>>)>;
 
-/// No Save button (as in iOS): applies on Enter or blur; with `submit`, the check waits for the server.
 #[component]
 pub fn Field(
     label: &'static str,
@@ -882,6 +914,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn initials_and_hues() {
+        assert_eq!(initials("Blue Cairn"), "BC");
+        assert_eq!(initials("Cedar & Salt"), "CS");
+        assert_eq!(initials("Osier"), "O");
+        assert_eq!(hue("Blue Cairn"), hue("Blue Cairn"));
+    }
+
+    #[test]
     fn db_formatting_uses_a_real_minus() {
         assert_eq!(fmt_db(-18), "\u{2212}18 dB");
         assert_eq!(fmt_db(0), "0 dB");
@@ -894,7 +934,6 @@ mod tests {
         assert_eq!(clamp_db(-18), -18);
     }
 
-    /// Expected values come from cuemix-web's `volKnobToNorm(db, -100)`.
     #[test]
     fn volume_curve_matches_cuemix_web() {
         for (db, n) in [(-100.0, 0.0), (0.0, 1.0)] {
@@ -916,7 +955,6 @@ mod tests {
     fn arc_ends_where_the_value_says() {
         assert_eq!(Scale::Db.norm(KNOB_MIN), 0.0);
         assert_eq!(Scale::Db.norm(KNOB_MAX), 1.0);
-        // A fade can pass below the floor.
         assert_eq!(Scale::Db.norm(-180), 0.0);
         assert_eq!(Scale::Db.norm(6), 1.0);
         let (x, y) = arc_point(0.0);

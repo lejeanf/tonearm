@@ -1,3 +1,5 @@
+use crate::live::plural;
+use crate::ui::{failed, loading};
 use leptos::prelude::*;
 use tonearm_proto::Command;
 use tonearm_proto::library::fold;
@@ -6,8 +8,10 @@ use tonearm_proto::playlist::{
 };
 
 use super::music::{album_cover, ib, ib_off};
-use crate::library::{fetch_text, fmt_ms, fmt_total, lib};
-use crate::live::plural;
+use crate::dates::{MONTHS_SHORT, civil};
+use crate::http;
+use crate::library::{fmt_total, lib};
+use crate::live::fmt_ms;
 use crate::route::Route;
 use crate::ui::{Ic, Sheet, Store, go, store};
 use crate::ws::Conn;
@@ -22,7 +26,7 @@ fn send(conn: Conn, st: Store, cmd: Command, ok: &'static str) {
     });
 }
 
-fn tracks(n: u32) -> String {
+pub(super) fn tracks(n: u32) -> String {
     plural(n as usize, "track")
 }
 
@@ -38,29 +42,12 @@ fn facts(p: &PlaylistInfo) -> String {
     s
 }
 
-const MONTHS: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
-
 fn fmt_date(secs: u64) -> String {
     if secs == 0 {
         return String::new();
     }
-    // Howard Hinnant's civil-from-days algorithm.
-    let z = i64::try_from(secs / 86_400).unwrap_or(0) + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    let name = MONTHS
-        .get(usize::try_from(month - 1).unwrap_or(0))
-        .copied()
-        .unwrap_or("");
-    format!("{day} {name} {year}")
+    let (year, month, day) = civil(i64::try_from(secs / 86_400).unwrap_or(0));
+    format!("{day} {} {year}", MONTHS_SHORT[month as usize - 1])
 }
 
 fn playlist_row(p: &PlaylistInfo) -> impl IntoView + use<> {
@@ -81,7 +68,7 @@ fn playlist_row(p: &PlaylistInfo) -> impl IntoView + use<> {
     }
 }
 
-fn name_form(
+pub(super) fn name_form(
     st: Store,
     name: RwSignal<String>,
     button: &'static str,
@@ -139,7 +126,7 @@ pub fn Playlists() -> impl IntoView {
         {move || {
             let list = conn.playlists.get();
             if !list.loaded {
-                return view! { <p class="muted pad" role="status">"Loading playlists\u{2026}"</p> }.into_any();
+                return loading("Loading playlists\u{2026}");
             }
             if list.playlists.is_empty() {
                 return view! {
@@ -167,10 +154,8 @@ pub fn Playlists() -> impl IntoView {
 
 async fn fetch_tracks(name: &str) -> Result<Vec<PlaylistTrack>, String> {
     let q: String = js_sys::encode_uri_component(name).into();
-    let text = fetch_text(&format!("/api/playlists/tracks?name={q}")).await?;
-    serde_json::from_str::<PlaylistTracks>(&text)
-        .map(|t| t.tracks)
-        .map_err(|_| "unreadable answer".to_owned())
+    let found: PlaylistTracks = http::get(&format!("/api/playlists/tracks?name={q}")).await?;
+    Ok(found.tracks)
 }
 
 fn row_sub(t: &PlaylistTrack) -> String {
@@ -299,7 +284,6 @@ pub fn PlaylistPage(id: u32) -> impl IntoView {
     let info = Memo::new(move |_| conn.playlists.with(|l| l.find(id).cloned()));
     let tracks = RwSignal::new(None::<Result<Vec<PlaylistTrack>, String>>);
     let seq = StoredValue::new(0u32);
-    // Re-read on every push (even a reorder or rescan); a late answer to an older read is dropped.
     Effect::new(move |_| {
         let Some(name) = conn.playlists.with(|l| l.find(id).map(|p| p.name.clone())) else {
             return;
@@ -356,7 +340,7 @@ pub fn PlaylistPage(id: u32) -> impl IntoView {
                 return if conn.playlists.with(|l| l.loaded) {
                     view! { <p class="muted pad">"This playlist does not exist any more."</p> }.into_any()
                 } else {
-                    view! { <p class="muted pad" role="status">"Loading playlist\u{2026}"</p> }.into_any()
+                    loading("Loading playlist\u{2026}")
                 };
             };
             let sub = facts(&p);
@@ -387,8 +371,8 @@ pub fn PlaylistPage(id: u32) -> impl IntoView {
                     </div>
                 </section>
                 {move || match tracks.get() {
-                    None => view! { <p class="muted pad" role="status">"Loading tracks\u{2026}"</p> }.into_any(),
-                    Some(Err(e)) => view! { <p class="muted pad" role="status">{format!("Could not load the tracks: {e}")}</p> }.into_any(),
+                    None => loading("Loading tracks\u{2026}"),
+                    Some(Err(e)) => failed(format!("Could not load the tracks: {e}")),
                     Some(Ok(list)) if list.is_empty() => {
                         view! { <p class="muted pad">"No tracks yet. Add some from an album, a track or the queue."</p> }.into_any()
                     }
@@ -446,76 +430,6 @@ pub fn PlaylistPage(id: u32) -> impl IntoView {
                 <Ic n="trash"/>
                 {move || if arm.get() { "Tap again to delete" } else { "Delete playlist" }}
             </button>
-        </Sheet>
-    }
-}
-
-#[component]
-pub fn AddToPlaylist() -> impl IntoView {
-    let st = store();
-    let conn = expect_context::<Conn>();
-    let creating = RwSignal::new(false);
-    let name = RwSignal::new(String::new());
-    let add = move |to: String, create: bool| {
-        let Some(t) = st.add_target.get_untracked() else {
-            return;
-        };
-        conn.send_note(
-            Command::PlaylistAdd {
-                name: to,
-                create,
-                add: t.add,
-            },
-            move |r| match r {
-                Ok(note) => {
-                    st.add_open.try_set(false);
-                    name.try_set(String::new());
-                    creating.try_set(false);
-                    st.flash(&note.unwrap_or_default());
-                }
-                Err(e) => st.tell(&e),
-            },
-        );
-    };
-    view! {
-        <Sheet open=st.add_open title="Add to playlist">
-            {move || {
-                st.add_target
-                    .get()
-                    .map(|t| view! { <p class="muted">{t.label}</p> })
-            }}
-            {move || {
-                if creating.get() {
-                    name_form(st, name, "Create and add", Box::new(move |n| add(n, true)))
-                } else {
-                    let list = conn.playlists.get().playlists;
-                    view! {
-                        <ul class="list">
-                            <li>
-                                <button class="row add" type="button" on:click=move |_| creating.set(true)>
-                                    <span class="ico"><Ic n="plus"/></span>
-                                    <span class="rt">"New playlist"</span>
-                                </button>
-                            </li>
-                            {list
-                                .into_iter()
-                                .map(|p| {
-                                    let (n, sub) = (p.name.clone(), tracks(p.tracks));
-                                    view! {
-                                        <li>
-                                            <button class="row" type="button" on:click=move |_| add(n.clone(), false)>
-                                                <span class="ico"><Ic n="list-music"/></span>
-                                                <span class="rt">{p.name.clone()}<small>{sub}</small></span>
-                                            </button>
-                                        </li>
-                                    }
-                                })
-                                .collect_view()}
-                        </ul>
-                    }
-                        .into_any()
-                }
-            }}
         </Sheet>
     }
 }

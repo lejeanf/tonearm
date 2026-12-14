@@ -45,9 +45,7 @@ reference.
  mpd  (distribution package + hardening drop-in): reads the music share, plays through ALSA
 ```
 
-Most screens work against the server. The Library, Cover sources and Security pages under
-Settings > Advanced still carry the orange **Preview** pill: all or part of them is sample
-data; `shows_sample` in `crates/tonearm-ui/src/app.rs` is the list. Planned work is in [ROADMAP.md](ROADMAP.md).
+Planned work is in [ROADMAP.md](ROADMAP.md).
 
 ## Code map
 
@@ -103,6 +101,7 @@ data; `shows_sample` in `crates/tonearm-ui/src/app.rs` is the list. Planned work
 | `main.rs`, `app.rs` | Mounts over the skeleton of `index.html`; the shell (header, tabs, now-playing bar) and route switching. |
 | `route.rs` | Hash routes (no router crate). |
 | `lazy.rs` | The [chunks](#chunks) and when each is fetched. |
+| `dates.rs` | Month names, the calendar day of a moment, and "3 h ago". |
 | `ws.rs` | The one WebSocket: reconnect, command delivery, dispatch of every `ServerMsg` into signals. |
 | `live.rs` | Player and queue state: snapshot, patches, optimistic changes. |
 | `library.rs` | The browser copy of the library. |
@@ -110,8 +109,7 @@ data; `shows_sample` in `crates/tonearm-ui/src/app.rs` is the list. Planned work
 | `http.rs` | `fetch` helpers for the HTTP API. |
 | `media.rs`, `keys.rs` | Lock-screen controls (Media Session) and keyboard shortcuts. |
 | `now_playing.rs`, `perf.rs` | The now-playing text saved for the skeleton; performance marks for the budgets. |
-| `ui.rs` | Shared components: icons, app store, bottom sheet, knob, settings controls. |
-| `preview.rs` | Sample data for the pages not wired yet, and small text helpers (initials, hue). |
+| `ui.rs` | Shared components: icons, app store, bottom sheet, knob, settings controls, cover art and avatars. |
 | `views/` | One file per page or page group: `player` (also the queue), `seek` (its slider), `music`, `playlists`, `radios`, `radio_import`, `requests` with `unstick`, `discover` and `explore`, `lidarr` (its settings), `covers`, `artist_pictures`, `tidy` (Tags & names) with its tabs `tidy_albums` and `tidy_names`, `job_card` (a running job and its end report, for any `JobOf`), `duplicates` and `trash`, which share `bin_table` (the tick-box table, the job card, the confirmation), `rate` (the heart and ban buttons), `rated` (Liked & disliked, removal sheet), `settings`, `host` (music folder and audio output), `room_card` (the cuemix-web card), `volume` (the dial without cuemix-web), `automations`, `updates`. |
 
 Outside `src/`: `index.html` (critical CSS and skeleton), `style/app.css`,
@@ -195,6 +193,40 @@ Details: [Updater](#updater) and [RELEASING.md](RELEASING.md).
   field applies on Enter or blur when valid. Only secrets, destructive confirmations and
   forms that create something keep a button.
 - **Screens:** see the [user guide](USER-GUIDE.md).
+
+### How the pages behave
+
+- **The server is right.** A tap shows its effect at once; every message from the server
+  replaces what the page guessed. Queue entries are addressed by id, because positions shift,
+  and only the server knows which track comes next.
+- **A late answer is dropped.** Where a push makes a page read again (covers while the library
+  is scanned, a playlist after a reorder), only the answer to the newest request is shown.
+- **Signals and memos.** A memo follows its sources only when its value is read, so reading it
+  is what subscribes. Two effects that mirror each other write only on a real change, or they
+  notify each other for ever.
+- **Start.** `index.html`'s skeleton stays until the opening page's chunk is here; clearing and
+  mounting happen in one task, so the browser never paints the gap. The first connect is not
+  shown as an outage.
+- **The full player** is a modal: focus moves into it, Escape closes it, and the page under it
+  is `inert`. With the keyboard, the close button takes focus and the now-playing bar gets it
+  back. A finger held on a `[data-tip]` button shows its label, and letting go then does nothing.
+- **What the CSP rules out.** No `style` attribute in parsed HTML and no `blob:` images, so
+  colours come from classes or the CSSOM and a chosen photo is shown as a `data:` URL. SVG
+  `<use>` elements are built with runtime strings, which is what the `view!` macro does not
+  template.
+- **Radios.** Adding with **+** only turns the button into a tick; the server's list decides. A tap
+  on the favourite that is playing does not restart it. The directory search waits longer than
+  the server's three attempts, because `fetch` has no time limit of its own.
+- **Lidarr settings.** The chosen Lidarr root folder stands for Tonearm's music folder, whatever
+  the two are called. When Tonearm's own time limit runs out before Lidarr answers, the page says
+  what it says for a slow Lidarr.
+- **Tags & names.** Whether a folder is mixed is judged on the file names (the current values
+  without them), so choosing another source does not change the answer.
+- **Requests.** Lidarr lists releases only for artists it holds, so an unknown artist is first
+  added with nothing monitored, and the page reads again every 2 s until releases appear.
+  A search Lidarr has not made before can take half a minute; the page says so.
+- **Updates.** A page left on another version or build reloads once no update job is running.
+  A failed job does not say where it stopped; a rolled-back one means the health check failed.
 
 ### Room card design (Settings, simple view)
 
@@ -2058,6 +2090,8 @@ earlier, it shows *Loading…* and appears when the chunk does.
   Without one (plain HTTP) they come over the network as in the table, and the content hash
   in each name lets the browser keep them. A chunk that cannot be fetched, for instance on a
   page older than the server, shows a **Reload** button; opening the page again retries.
+  The loader is in the first module and writes that failure line itself instead of calling
+  `ui::failed`: the call adds 8.4 KB to the first load of the player.
 - The content security policy is unchanged: chunks are same-origin files.
 
 #### How to add a lazy screen
@@ -2269,7 +2303,7 @@ mixing, so both sides of a fade keep their own level.
 | An HTTP route | `router` in `web/server.rs` or the feature's `web/*_api.rs` | body limit, admin and origin checks (`web/guard.rs`: one `Gate` per area) |
 | A setting | key and check in `tonearm-proto`, `settings.rs` | the page in `views/` |
 | A config key | `config.rs` | `config.example.toml`, [DEPLOYMENT.md](DEPLOYMENT.md) |
-| A page or route | `route.rs`, `app.rs`, `views/` | `shows_sample` in `app.rs` |
+| A page or route | `route.rs`, `app.rs`, `views/` | `lazy.rs` for its chunk |
 | Album grouping or sorting | `library/model.rs` | `tests/library.rs` |
 | A cover source | `covers/sources.rs` | `covers/mod.rs`, `tests/covers.rs` |
 | Which screens are in which chunk | `crates/tonearm-ui/src/lazy.rs` | [Chunks](#chunks) |
@@ -2382,6 +2416,15 @@ A phone that was locked may hand the page back with its socket closed, or open b
 ### Room knob curve
 
 The volume curve of cuemix-web's Monitor and Phones knobs, ported from its `frontend/src/lib/fader.ts` (`volKnobToNorm` / `volKnobFromNorm`): the trim taper, stretched so that the -100 dB floor sits at the start of the arc. Most of the travel goes to the top 40 dB, where listening levels are. The unit tests hold values taken from cuemix-web.
+
+A dial (`ui.rs`, `Knob`) is dragged along whichever axis the pointer first moves 3 px on, over
+280 px for the whole range (cuemix-web: 2.5 times the dial); less than that is a tap. It reports
+only what the hand changed, so a level pushed by the server is not sent back.
+
+The meters (`ui.rs`, `Meter`) redraw at most 30 times a second, which is all a bar that small
+shows and what a phone's battery allows, and about 4 times a second with reduced motion. The
+server streams the levels only while a meter is on screen. The bars are moved through the CSSOM
+because the CSP refuses a `style` attribute.
 
 ### Service worker
 

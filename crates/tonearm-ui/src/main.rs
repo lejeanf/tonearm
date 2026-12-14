@@ -1,5 +1,6 @@
 mod app;
 mod auto;
+mod dates;
 mod http;
 mod keys;
 mod lazy;
@@ -9,7 +10,6 @@ mod media;
 mod now_playing;
 mod perf;
 mod preload;
-mod preview;
 mod room;
 mod route;
 mod station;
@@ -33,18 +33,15 @@ fn main() {
         return;
     };
 
-    // The skeleton stays until the opening page's code is here, so nothing is painted half built.
     wasm_bindgen_futures::spawn_local(async move {
         lazy::load_for(app::current_route()).await;
 
-        // Clear and mount in the same task so the browser never paints the gap.
         perf::mark("ta:swap-start");
         root.set_inner_html("");
         mount_to(root, app::App).forget();
         perf::mark("ta:mounted");
         measure_swap();
 
-        // Interactive means after the first frame.
         request_animation_frame(|| {
             perf::mark("ta:interactive");
             set_timeout(lazy::prefetch, Duration::ZERO);
