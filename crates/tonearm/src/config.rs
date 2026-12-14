@@ -465,6 +465,16 @@ cuemix_url = \"HTTP://192.0.2.9:8080/\"
     }
 
     #[test]
+    fn a_file_that_is_there_but_cannot_be_read_is_an_error_not_the_defaults() {
+        let dir = TempDir::new("config-unreadable");
+        let error = Config::load(&dir, |_| None).err().map(|e| e.to_string());
+        assert!(
+            error.as_ref().is_some_and(|e| e.starts_with("cannot read")),
+            "{error:?}"
+        );
+    }
+
+    #[test]
     fn every_variable_sets_its_field_and_no_other() {
         type Change = fn(&mut Config);
         let cases: [(&str, &str, Change); 15] = [
