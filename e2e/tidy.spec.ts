@@ -398,13 +398,14 @@ test.describe("the changes list", () => {
       await expect(shared.getByRole("columnheader")).toHaveText(["All 3 files", "Before", "After"]);
       await expect(shared.getByRole("row").nth(1)).toContainText("Low Tide");
       const each = change.getByRole("table").nth(1);
-      await expect(each.getByRole("columnheader")).toHaveText(["File · Before", "After"]);
-      await expect(each.getByRole("row")).toHaveCount(4);
+      await expect(each.locator("thead th")).toHaveText(["Before", "After"]);
+      await expect(each.locator("tbody")).toHaveCount(3);
       for (const n of [1, 2, 3]) {
-        const row = each.getByRole("row").nth(n);
-        await expect(row).toContainText(`0${n}.flac`);
-        await expect(row.getByRole("cell").nth(1)).toContainText(`Lantern 0${n}`);
-        await expect(row.getByRole("cell").first()).not.toContainText("Lantern");
+        const file = each.locator("tbody").nth(n - 1);
+        await expect(file.getByRole("row").first()).toHaveText(`0${n}.flac`);
+        const cells = file.getByRole("row").nth(1).getByRole("cell");
+        await expect(cells.nth(1)).toContainText(`Lantern 0${n}`);
+        await expect(cells.first()).not.toContainText("Lantern");
       }
       const wide = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       expect(wide).toBeLessThanOrEqual(0);

@@ -183,7 +183,8 @@ async fn an_edit_of_a_garbled_album_is_listed_under_the_readable_name() -> TestR
     let batch = done(&rig.h, "/api/tidy/edit", json!({ "changes": changes })).await?;
     assert_eq!(
         batch["label"],
-        format!("Edit: Nova Harbor \u{b7} {READABLE}")
+        format!("Edit: Nova Harbor \u{b7} {READABLE}"),
+        "the edit is listed under the readable name"
     );
     Ok(())
 }
@@ -214,7 +215,8 @@ async fn a_fix_of_a_garbled_album_is_listed_under_the_readable_name() -> TestRes
     .await?;
     assert_eq!(
         batch["label"],
-        format!("Tags: Nova Harbor \u{b7} {READABLE}")
+        format!("Tags: Nova Harbor \u{b7} {READABLE}"),
+        "the fix is listed under the readable name"
     );
     Ok(())
 }
@@ -227,7 +229,8 @@ async fn a_confident_fix_of_a_garbled_album_is_listed_under_the_readable_name() 
     let batch = done(&rig.h, "/api/tidy/apply-confident", picks).await?;
     assert_eq!(
         batch["label"],
-        format!("Tags: Nova Harbor \u{b7} {READABLE}")
+        format!("Tags: Nova Harbor \u{b7} {READABLE}"),
+        "the confident fix is listed under the readable name"
     );
     Ok(())
 }
@@ -277,7 +280,8 @@ async fn a_listed_change_says_what_changed_and_how_often() -> TestResult {
             {"field": "Title", "old": "", "new": "", "files": 2},
             {"field": "Track", "old": "2", "new": "3", "files": 1},
             {"field": "Year", "old": "", "new": "2014", "files": 2},
-        ])
+        ]),
+        "what the change says it changed"
     );
     Ok(())
 }
@@ -369,7 +373,7 @@ async fn a_rename_is_listed_with_its_folders_and_unfolds_to_the_paths() -> TestR
     let id = batch["id"].as_u64().ok_or("no id")?;
     let detail = get(&rig.h, &format!("/api/tidy/batch/{id}")).await?;
     let moves = detail["moves"].as_array().ok_or("no moves")?;
-    assert_eq!(moves.len(), 2, "{detail}");
+    assert_eq!(moves.len(), 2, "the paths of the rename: {detail}");
     assert_eq!(moves[0]["from"], songs[0].uri);
     assert!(
         moves[0]["to"]
@@ -391,7 +395,8 @@ async fn an_album_to_fix_lists_every_file_of_its_folder() -> TestResult {
     let fix = get(&rig.h, &format!("/api/tidy/album/{id}")).await?;
     assert_eq!(
         fix["files"],
-        json!(["Nova Harbor/Tide/01.flac", "Nova Harbor/Tide/02.flac"])
+        json!(["Nova Harbor/Tide/01.flac", "Nova Harbor/Tide/02.flac"]),
+        "every file of the folder"
     );
     Ok(())
 }
