@@ -746,6 +746,10 @@ face (`/api/tidy…`). Nothing is written without a confirmed request, and no fi
 - **The dry run** (`GET /api/tidy/names`) answers one summary per album to rename plus the
   folders left alone; an album's old and new file names (`/api/tidy/names/{id}`) are read when
   its row is unfolded.
+- **The walks** (Fix all tags, Fix all spellings) share `views/walk.rs`: `Steps` is the cursor
+  (what became of each step, the step shown, writing, the problem to show; `mark` takes the
+  rule for the step's new state), `walk_keys` filters the key presses once and maps them to
+  leave, write, skip, back or another key, and `end` is the last screen.
 - **Fix all spellings** (`views/tidy_spell.rs`) is a walk through the spelling groups the
   Artists tab held when it started. Merge posts `/api/tidy/spelling` and moves on as soon as
   the server accepts it; a refusal keeps the artist. **Merge all** posts
@@ -756,9 +760,13 @@ face (`/api/tidy…`). Nothing is written without a confirmed request, and no fi
   `add` appends its batch, its file stamps and the restart record (`tidy-retry.json`, written
   by `keep_for_retry` as for any tag job), and the job's loop takes waiting batches with `next`
   until there are none. `next` finding none ends the job's part in the queue under the same
-  lock as `add`, so a batch either joins the running job or starts a new one. A merge job ends
+  lock as `add`, so a batch either joins the running job or starts a new one. Between that
+  moment and the job's end a new merge waits on the queue's `ending` watch channel, which
+  `ended` clears; it is not refused for timing (after `ENDING_PATIENCE`, 10 minutes, it is
+  refused with a reason). A merge job ends
   when its files are written, without `follow`: its batches stay unsynced in the journal.
-  `settle` then waits `SETTLE` (2 s); every merge asked meanwhile takes a new turn, and only
+  `settle` then waits `SETTLE` (2 s; 1 s in the crate's unit tests, so the HTTP tests in
+  `tests/tag_paths.rs` run with 2 s and the job tests with 1 s); every merge asked meanwhile takes a new turn, and only
   the latest turn, with no job running, runs `catch_up`: one `follow` (the MPD rescan) over
   the batches unsynced when it starts. A merge written during that rescan is not in that list
   and gets its own turn. Spellings asked since the last rescan are hidden from the overview
