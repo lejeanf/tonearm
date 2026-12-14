@@ -19,12 +19,11 @@ fail() {
 	exit 1
 }
 
-# First `version = "..."` inside [workspace.package].
-cargo_version="$(awk -F'"' '
-	/^\[/ { in_pkg = ($0 == "[workspace.package]") }
-	in_pkg && /^version = "/ { print $2; exit }' Cargo.toml)"
+# shellcheck source=scripts/semver.sh
+source scripts/semver.sh
+cargo_version="$(workspace_version Cargo.toml)"
 
-if [[ ! "${cargo_version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+if ! semver_release "${cargo_version}"; then
 	fail Cargo.toml "[workspace.package] version '${cargo_version}' is not X.Y.Z or X.Y.Z-pre"
 fi
 

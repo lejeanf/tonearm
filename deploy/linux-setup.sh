@@ -429,14 +429,11 @@ is_mpd_tcp() {
   [[ "$1" =~ ${re} ]]
 }
 is_socket_path() { [[ "$1" =~ ^/[A-Za-z0-9._/-]+$ ]]; }
-is_stream_port() { [[ "$1" =~ ^[1-9][0-9]{3,4}$ ]] && (( $1 <= 65535 )); }
 
 check_settings() {
   [[ "${MPD}" == "0" || "${MPD}" == "1" ]] || die "MPD must be 0 or 1 (got: ${MPD})"
   [[ "${MPD_OUTPUT}" =~ ^(alsa|httpd|null)$ ]] || die "MPD_OUTPUT must be alsa, httpd or null (got: ${MPD_OUTPUT})"
-  is_stream_port "${MPD_HTTPD_PORT}" || die "MPD_HTTPD_PORT must be a port from 1000 to 65535 (got: ${MPD_HTTPD_PORT})"
-  [[ "${MPD_ALSA_DEVICE}" =~ ^[A-Za-z0-9_:,.=-]{1,64}$ ]] || die "MPD_ALSA_DEVICE is not a plain ALSA device name, e.g. hw:0,0 (got: ${MPD_ALSA_DEVICE})"
-  [[ "${MPD_RELEASE_CARD}" == "0" || "${MPD_RELEASE_CARD}" == "1" ]] || die "MPD_RELEASE_CARD must be 0 or 1 (got: ${MPD_RELEASE_CARD})"
+  validate_app_settings
   is_bind "${HTTP_BIND}" || die "HTTP_BIND must be host:port, e.g. 0.0.0.0:8080 (got: ${HTTP_BIND})"
   [[ "${HTTP_BIND##*:}" -ge 1024 ]] || die "the port must be 1024 or higher (the service has no privileges); put a reverse proxy in front for 80 or 443"
   [[ "${MPD}" != "1" || "${MPD_OUTPUT}" != "httpd" || "${MPD_HTTPD_PORT}" != "${HTTP_BIND##*:}" ]] \
@@ -1197,9 +1194,6 @@ install_helpers() {
   run install -d -m 0750 -o root -g "${SERVICE_USER}" "${CONF_DIR}"
   if [[ -f "${PUBKEY_SRC}" ]]; then
     install_if_changed "${PUBKEY_SRC}" "${PUBKEY_DST}" 0644 || true
-    if grep -q PLACEHOLDER "${PUBKEY_SRC}"; then
-      log_warn "deploy/minisign.pub is the placeholder: the updater cannot verify releases until the real key is installed (docs/RELEASING.md)"
-    fi
   fi
   [[ "${changed}" -eq 0 ]] || run systemctl daemon-reload
   run systemctl enable --now tonearm-update.path tonearm-host.path tonearm-mixer.socket

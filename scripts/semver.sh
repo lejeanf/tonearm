@@ -13,6 +13,14 @@ semver_valid() {
 	[[ "${1#v}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]
 }
 
+semver_release() {
+	[[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+}
+
+workspace_version() {
+	awk -F'"' '/^\[/ { p = ($0 == "[workspace.package]") } p && /^version = "/ { print $2; exit }' "${1:-Cargo.toml}"
+}
+
 # semver_cmp A B: precedence of A relative to B (SemVer 2.0.0, section 11).
 semver_cmp() {
 	local LC_COLLATE=C # string comparison below is by ASCII value, as SemVer says

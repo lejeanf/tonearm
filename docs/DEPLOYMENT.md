@@ -349,10 +349,10 @@ The work is split so the service itself never gains any privilege:
 Every step is written to `/var/lib/tonearm/update-status.json`, which the page follows.
 With the admin token on, only a paired device can check, install or roll back.
 
-The release key is compiled into the binary from `deploy/minisign.pub`. While that file is
-still the placeholder (a build from before the real key existed), the updater uses
-`/etc/tonearm/minisign.pub`, which the installer copies from the checkout; with neither, the
-page explains that nothing can be verified and installs nothing. The page also says when
+The release key is compiled into the binary from `deploy/minisign.pub`. A binary whose
+compiled-in key does not parse reads `/etc/tonearm/minisign.pub`, which the installer copies
+from the checkout; with neither, the page explains that nothing can be verified and installs
+nothing. The page also says when
 the helper units are missing: re-run the installer (`--ctid N` on Proxmox, or
 `linux-setup.sh --binary-only` elsewhere).
 
@@ -548,7 +548,7 @@ own build: `sudo deploy/linux-setup.sh --binary ./tonearm`.
 | `/etc/systemd/system/tonearm.service` | The hardened unit | root, 0644 |
 | `/etc/tonearm/config.toml` | Configuration, generated from `config.example.toml` | root:tonearm, 0640 (the service can read it, not rewrite it) |
 | `/etc/tonearm/cover-sources/` | Optional, made by you: [custom cover sources](ARCHITECTURE.md#custom-cover-sources), read at start | root:tonearm, 0750; files 0640 |
-| `/etc/tonearm/minisign.pub` | The release key, used only while the binary carries the placeholder | root, 0644 |
+| `/etc/tonearm/minisign.pub` | The release key, used only when the compiled-in key does not parse | root, 0644 |
 | `/etc/systemd/system/tonearm-update.{path,service}` | The updater's root helper and its trigger (section 11a) | root, 0644 |
 | `/var/lib/tonearm-update/` | The kept binaries: `tonearm.previous` and its version | root, 0700 (created by systemd) |
 | `/var/lib/tonearm/` | State: secrets (`secrets.json`, 0600), the Activity log (`activity.json`), later favourites and caches | tonearm, 0700 (created by systemd) |
