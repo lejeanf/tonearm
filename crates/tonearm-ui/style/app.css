@@ -812,7 +812,9 @@ table.diff{width:100%;margin:0 0 10px;border-collapse:collapse;table-layout:fixe
 .run-now{display:flex;flex-direction:column;min-height:2.4em;color:var(--dim);font-size:.75rem;overflow-wrap:anywhere}
 .run-log{max-height:40vh;overflow:auto;margin:4px 0 0;padding:0;list-style:none;font-size:.8125rem}
 .run-log li{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px 12px;margin:0;padding:6px 0;border-top:.5px solid var(--line);overflow-wrap:anywhere}
-.run-log li:has(>button){display:block}
+.run-log li:has(>button:only-child){display:block}
+.run-log li.earlier>.link{justify-self:start;text-align:left;min-height:0}
+.earlier-detail{grid-column:1/-1;min-width:0}
 .run-log time{color:var(--dim);font-variant-numeric:tabular-nums;white-space:nowrap}
 .run-log em{font-style:normal;text-align:right;max-width:22ch}
 .run-log .dim{color:var(--dim)}

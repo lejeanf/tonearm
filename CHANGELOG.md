@@ -22,7 +22,7 @@ means nothing has been released yet.
 
 - **A rename has one card.** It shows the share done, the files renamed, moved and failed,
   the time left and the file being moved, with a log you can fold open: one line per file
-  with its result, and the earlier changes below. **Rename all** and the lists of files are
+  with its result, and the earlier changes below, each opening to what it changed. **Rename all** and the lists of files are
   hidden until it ends.
 - **Tag fixes count albums and tracks.** The page says "12 albums to fix · 143 tracks", the
   card "Fixing album 5 of 12 · 56 of 143 tracks", and the end "Fixed 12 albums · 143 tracks".
