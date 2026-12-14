@@ -1,5 +1,3 @@
-// See docs/ARCHITECTURE.md, "Radio HTTP routes".
-
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -84,7 +82,6 @@ pub(super) async fn preview(
     };
     let name = file_name(query.as_deref());
     let radios = app.radios.clone();
-    // Decoding is cheap, but it is untrusted input: keep it off the async workers.
     let result = tokio::task::spawn_blocking(move || {
         import::parse(&bytes, &name).map(|parsed| import::preview(parsed, &radios))
     })
@@ -135,7 +132,6 @@ pub(super) async fn commit(
     }
 }
 
-/// Any failure is a plain 404 (the UI shows initials); `?v=` only keys the browser cache.
 pub(super) async fn logo(State(app): State<AppState>, Path(id): Path<u32>) -> Response {
     let (url, homepage) = match app.radios.get(id) {
         Some(s) if !s.station.logo.is_empty() => (s.station.logo, s.station.homepage),
@@ -158,16 +154,13 @@ pub(super) async fn logo(State(app): State<AppState>, Path(id): Path<u32>) -> Re
         .into_response()
 }
 
-/// What the search says when the directory cannot be reached (the cause is in the debug log).
 const DIRECTORY_DOWN: &str = "The station directory did not answer. Try again in a moment.";
-/// Opening a pasted address, redirects and a playlist's streams included.
 const RESOLVE_BUDGET: Duration = Duration::from_secs(30);
 
 fn bad_gateway(message: &str) -> Response {
     refuse(StatusCode::BAD_GATEWAY, message).into_response()
 }
 
-/// An address in `q` needs a paired device (token on): the server contacts a host the user named.
 pub(super) async fn search(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,

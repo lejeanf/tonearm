@@ -1,11 +1,8 @@
-//! Finds each saved rating in the library, following renames and tag fixes. Pure.
-
 use std::collections::HashMap;
 
 use super::store::{AlbumKey, Data, TrackKey};
 use crate::library::model::{Album, Index, Track};
 
-/// Which entry of [`Data`] each rated track and album has.
 #[derive(Debug, Clone, Default)]
 pub struct Found {
     pub tracks: HashMap<String, usize>,
@@ -49,8 +46,6 @@ impl<'a> Lookup<'a> {
         l
     }
 
-    /// In this order: the same path with matching tags or id; the same recording id; the same
-    /// tags; the path alone (its tags were rewritten).
     fn track(&self, index: &'a Index, key: &TrackKey) -> Option<At<'a>> {
         let print = key.print();
         let here = index.track(&key.uri);
@@ -74,7 +69,6 @@ impl<'a> Lookup<'a> {
             .or(here)
     }
 
-    /// The same release id, else the same artist and title, else the only album of its folder.
     fn album(&self, key: &AlbumKey) -> Option<&'a Album> {
         let pick = |v: &Vec<&'a Album>| {
             v.iter()
@@ -95,8 +89,6 @@ impl<'a> Lookup<'a> {
     }
 }
 
-/// Matches every entry and brings its key up to date with what it matched. Entries that match
-/// nothing are left as they are: their music may come back. `true` when a key changed.
 pub fn resolve(data: &mut Data, index: &Index) -> (Found, bool) {
     let lookup = Lookup::new(index);
     let mut found = Found::default();

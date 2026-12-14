@@ -1,6 +1,3 @@
-//! Everything entering the favourites goes through [`clean`], so the file never holds an address
-//! or text the interface could be tricked by.
-
 use tonearm_proto::StationDraft;
 
 use super::ssrf;
@@ -13,7 +10,6 @@ const MAX_SHORT: usize = 60;
 pub const MAX_DESCRIPTION: usize = 500;
 const MAX_BITRATE: u32 = 10_000;
 
-/// `text` trimmed, or an error naming `what` when it has a control character or is too long.
 fn text(what: &str, raw: &str, max: usize) -> Result<String, String> {
     let t = raw.trim();
     if t.chars().any(char::is_control) {
@@ -25,7 +21,6 @@ fn text(what: &str, raw: &str, max: usize) -> Result<String, String> {
     Ok(t.to_owned())
 }
 
-/// Empty is fine; anything else must pass the address rules (it becomes a link or is fetched).
 fn optional_url(what: &str, raw: &str) -> Result<String, String> {
     let t = raw.trim();
     if t.is_empty() {
@@ -35,7 +30,6 @@ fn optional_url(what: &str, raw: &str) -> Result<String, String> {
     Ok(t.to_owned())
 }
 
-/// The draft with every field trimmed and checked, or the reason it is refused.
 pub fn clean(d: StationDraft) -> Result<StationDraft, String> {
     let name = text("the name", &d.name, MAX_NAME)?;
     if name.is_empty() {

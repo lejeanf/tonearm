@@ -1,5 +1,3 @@
-//! Applies the Playback settings to MPD (docs/ARCHITECTURE.md, "Playback settings").
-
 use std::sync::Arc;
 
 use tokio::sync::broadcast::error::RecvError;
@@ -12,7 +10,6 @@ fn folder(uri: &str) -> &str {
     uri.rsplit_once('/').map_or("", |(dir, _)| dir)
 }
 
-/// Whether MPD goes from the current track straight on to the next one of the same album.
 fn album_goes_on(p: &Player, q: &Queue) -> bool {
     if p.options.random || p.options.single != Single::Off {
         return false;
@@ -29,7 +26,6 @@ fn album_goes_on(p: &Player, q: &Queue) -> bool {
         && (folder(&a.uri) == folder(&b.uri) || a.artist == b.artist)
 }
 
-/// The MPD command lines that are due: `[crossfade, replay_gain_mode]`.
 fn wanted(settings: &Settings, p: &Player, q: &Queue) -> [String; 2] {
     let gapless = settings.get(setting::PLAYBACK_GAPLESS) == "on" && album_goes_on(p, q);
     let seconds = if gapless {
@@ -46,8 +42,6 @@ fn wanted(settings: &Settings, p: &Player, q: &Queue) -> [String; 2] {
     ]
 }
 
-/// Sends each line when it changes and again after every reconnect, so an MPD that was
-/// restarted (or never told) ends up as the settings say.
 pub fn spawn(settings: Arc<Settings>, player: Handle) {
     tokio::spawn(async move {
         let mut changed = settings.subscribe();
@@ -132,9 +126,7 @@ mod tests {
     fn only_the_next_track_of_the_same_album_is_joined_without_a_fade() {
         let a = track("A/One/01.flac", "One", "A");
         assert!(goes_on(a.clone(), track("A/One/02.flac", "One", "A")));
-        // A compilation: one folder, several artists.
         assert!(goes_on(a.clone(), track("A/One/02.flac", "One", "B")));
-        // Two discs: two folders, one artist.
         assert!(goes_on(a.clone(), track("A/One CD2/01.flac", "One", "A")));
         assert!(!goes_on(a.clone(), track("B/One/01.flac", "One", "B")));
         assert!(!goes_on(a.clone(), track("A/Two/01.flac", "Two", "A")));

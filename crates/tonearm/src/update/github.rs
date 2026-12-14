@@ -1,11 +1,3 @@
-//! The release list (GitHub REST API) and the downloads, over [`crate::net`].
-//!
-//! Only GitHub is contacted: `api.github.com`, `github.com` and its download hosts
-//! (`*.githubusercontent.com`), over https, at public addresses; or the operator's own
-//! `[update] api_url` origin (a mirror, or the fake server of the tests). Redirects are
-//! followed (a release download always redirects) only to those hosts, at most
-//! [`MAX_REDIRECTS`] times.
-
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -55,8 +47,6 @@ struct GhAsset {
     browser_download_url: String,
 }
 
-/// The releases in a GitHub API answer, newest first by SemVer. Drafts, tags that are not
-/// `vX.Y.Z[-pre]` and duplicates are dropped.
 pub fn parse_list(json: &[u8]) -> Result<Vec<Listed>, String> {
     let raw: Vec<GhRelease> =
         serde_json::from_slice(json).map_err(|_| "GitHub sent an unexpected answer".to_owned())?;
@@ -101,7 +91,6 @@ pub fn parse_list(json: &[u8]) -> Result<Vec<Listed>, String> {
             release: Release {
                 version: version.to_owned(),
                 date,
-                // A version with a pre-release part is one, whatever the flag says.
                 prerelease: r.prerelease || parsed.pre.is_some(),
                 notes: notes.trim().to_owned(),
                 installable: assets.is_some(),
@@ -123,7 +112,6 @@ pub fn parse_list(json: &[u8]) -> Result<Vec<Listed>, String> {
 #[derive(Debug, Clone)]
 pub struct Client {
     pub api_url: String,
-    /// Tests only: connect here whatever the host name.
     pub connect_to: Option<SocketAddr>,
 }
 
@@ -134,7 +122,6 @@ pub struct Fetched {
 }
 
 impl Client {
-    /// The operator's API origin (`scheme://host:port`), when it is not GitHub's own.
     fn custom_origin(&self) -> Option<(bool, String, u16)> {
         let t = Target::parse(&self.api_url).ok()?;
         (t.host != "api.github.com").then(|| (t.https, t.host.clone(), t.port()))
@@ -164,8 +151,6 @@ impl Client {
             .await
             .map_err(|e| format!("cannot resolve {}: {e}", t.host))?
             .collect();
-        // GitHub is on the internet: a name answering with a local address is refused (a
-        // mirror the operator configured is theirs to place).
         if self.custom_origin().is_none_or(|(_, h, _)| h != t.host) {
             let ips: Vec<_> = addrs.iter().map(SocketAddr::ip).collect();
             crate::radio::ssrf::all_public(&ips)?;
@@ -176,8 +161,6 @@ impl Client {
             .ok_or_else(|| "no address".to_owned())
     }
 
-    /// GET `url` (following allowed redirects), refusing bodies over `max`. A `304` (with an
-    /// `If-None-Match` header) comes back with an empty body.
     pub async fn get(
         &self,
         url: &str,
@@ -213,7 +196,6 @@ impl Client {
                         .ok_or("a redirect without a Location")?
                         .to_owned();
                     url = if next.starts_with('/') {
-                        // Same origin, as browsers resolve it.
                         let scheme = if target.https { "https" } else { "http" };
                         format!("{scheme}://{}{next}", target.host_header())
                     } else {

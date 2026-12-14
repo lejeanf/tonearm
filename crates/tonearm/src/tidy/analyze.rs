@@ -1,5 +1,3 @@
-//! Groups MPD's songs into albums and says what is missing. Pure.
-
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use tonearm_proto::library::fold;
@@ -9,12 +7,10 @@ use super::parse::{embedded, unscrambled};
 use crate::library::model::{DbSong, album_dir, fnv, song_dir};
 use crate::library::names::without_contact;
 
-/// One album as it lies on disk: one folder (disc folders joined) and one album tag.
 #[derive(Debug, Clone)]
 pub struct Group {
     pub id: String,
     pub dir: String,
-    /// The most common values; empty when no file has one.
     pub album: String,
     pub album_artist: String,
     pub artist: String,
@@ -24,7 +20,6 @@ pub struct Group {
 }
 
 impl Group {
-    /// The artist the album is filed under, if the tags agree on one.
     pub fn filing_artist(&self) -> &str {
         if self.album_artist.is_empty() {
             &self.artist
@@ -69,7 +64,6 @@ pub fn is_placeholder(v: &str) -> bool {
     })
 }
 
-/// `name` as the song's tags or its folders spell it, if they know it.
 pub fn known_artist<'a>(song: &'a DbSong, dir: &'a str, name: &str) -> Option<&'a str> {
     let key = spelling_key(name);
     let mut folders = dir.rsplit('/');
@@ -101,7 +95,6 @@ fn common<'a>(values: impl Iterator<Item = &'a str>) -> (String, usize) {
     (best, distinct)
 }
 
-/// What two spellings of one artist share: case, accents, punctuation, "The" and "&".
 pub fn spelling_key(name: &str) -> String {
     let folded = fold(name.trim()).replace('&', " and ");
     let words: Vec<String> = folded

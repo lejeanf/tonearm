@@ -1,6 +1,3 @@
-//! The root installer helper, `tonearm update-apply`. Without a request it only writes the status
-//! file, which tells the server the helper is set up. See docs/ARCHITECTURE.md, "Updater".
-
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -16,32 +13,24 @@ use super::{
 use crate::fsutil::{read_limited, take_request, write_atomic};
 use crate::net::http as net;
 
-/// The helper's own directory: the kept binary and its version (root only).
 pub const KEEP_DIR: &str = "/var/lib/tonearm-update";
 pub const BIN: &str = "/usr/local/bin/tonearm";
 const PREVIOUS: &str = "tonearm.previous";
 const PREVIOUS_VERSION: &str = "previous-version";
-/// The running binary while a switch is checked.
 const ASIDE: &str = "tonearm.aside";
 pub const HEALTH_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub struct Helper {
     pub bin: PathBuf,
-    /// Root-only: the kept binary.
     pub keep_dir: PathBuf,
-    /// The server's state directory: request, staged files, status.
     pub state_dir: PathBuf,
-    /// The version of the installed binary (this helper's own).
     pub current: String,
-    /// The release key; `None` refuses every install (a rollback needs none).
     pub key: Option<TrustedKey>,
     pub health: SocketAddr,
     pub health_timeout: Duration,
-    /// Restarts the service (`systemctl restart tonearm.service`).
     pub restart: Box<dyn Fn() -> Result<(), String> + Send + Sync>,
 }
 
-/// The health address for a bind address: a wildcard bind is reached through loopback.
 pub fn health_addr(bind: SocketAddr) -> SocketAddr {
     let ip = match bind.ip() {
         std::net::IpAddr::V4(v4) if v4.is_unspecified() => std::net::Ipv4Addr::LOCALHOST.into(),
@@ -64,8 +53,6 @@ pub fn systemctl_restart() -> Result<(), String> {
 }
 
 impl Helper {
-    /// Runs the pending request, if any, and always leaves a fresh status file. The exit
-    /// status of `tonearm update-apply` is the `Err` (logged to the journal).
     pub async fn run(&self) -> Result<(), String> {
         let Some(raw) = take_request(&self.state_dir.join(REQUEST_FILE), 256) else {
             self.write_status(None)?;
@@ -87,7 +74,6 @@ impl Helper {
             Request::Install(v) => self.install(v).await,
             Request::Rollback => self.rollback().await,
         };
-        // The staged files are not needed any more (and are large).
         let _ = std::fs::remove_dir_all(self.state_dir.join(STAGED_DIR));
         result
     }
@@ -180,7 +166,6 @@ impl Helper {
 
     fn read_staged(&self, version: &str) -> Result<ReleaseFiles, String> {
         let dir = self.state_dir.join(STAGED_DIR);
-        // The directory itself must not be a link to somewhere else.
         match std::fs::symlink_metadata(&dir) {
             Ok(m) if m.is_dir() => {}
             _ => return Err("the downloaded release is missing".into()),
@@ -203,9 +188,6 @@ impl Helper {
         })
     }
 
-    /// Puts `binary` in place, restarts, checks health; rolls back on failure. On success the
-    /// version that ran before becomes the one to roll back to (after a rollback, the two
-    /// swap places).
     async fn switch(&self, action: JobAction, version: &str, binary: &[u8]) -> Result<(), String> {
         let running = match read_limited(&self.bin, MAX_BINARY_BYTES) {
             Ok(b) => b,
@@ -274,7 +256,6 @@ impl Helper {
         }
     }
 
-    /// The aside copy becomes the previous binary, labelled `version`.
     fn keep_aside_as_previous(&self, version: &str) -> Result<(), String> {
         std::fs::rename(self.keep_dir.join(ASIDE), self.keep_dir.join(PREVIOUS))
             .map_err(|e| e.to_string())?;
@@ -286,13 +267,10 @@ impl Helper {
         .map_err(|e| e.to_string())
     }
 
-    /// Atomic replace: a new file next to the binary, then a rename over it (a running
-    /// executable cannot be written, but it can be replaced).
     fn put_binary(&self, bytes: &[u8]) -> std::io::Result<()> {
         write_atomic(&self.bin, bytes, 0o755)
     }
 
-    /// Polls `/api/health` until it reports `version`, healthy or degraded (MPD may be away).
     async fn wait_healthy(&self, version: &str) -> Result<(), String> {
         let deadline = tokio::time::Instant::now() + self.health_timeout;
         let mut last = "no answer".to_owned();
@@ -331,7 +309,6 @@ impl Helper {
     }
 }
 
-/// Root-only directory for the kept binary, created if missing.
 pub fn ensure_keep_dir(dir: &Path) -> std::io::Result<()> {
     let mut b = std::fs::DirBuilder::new();
     b.recursive(true);
@@ -355,13 +332,9 @@ mod tests {
         dir: PathBuf,
         helper: Helper,
         restarts: Arc<AtomicUsize>,
-        /// The version the fake service reports: whatever `bin` holds says it.
         _server: tokio::task::JoinHandle<()>,
     }
 
-    /// A fake service whose `/api/health` reports the version written in the installed
-    /// "binary" (a fixture script `echo "tonearm X (test fixture)"`, or `bad` for a version
-    /// that never answers healthy).
     async fn env(tag: &str) -> Env {
         let dir = std::env::temp_dir().join(format!("tonearm-apply-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -486,7 +459,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_bad_or_missing_signature_installs_nothing() {
-        // Signed by another key.
         let e = env("badsig").await;
         stage(&e, "other-key", "0.2.0");
         let err = e.helper.run().await.unwrap_err();
@@ -494,7 +466,6 @@ mod tests {
         assert!(installed(&e).contains("tonearm 0.1.0"));
         assert_eq!(status(&e).job.unwrap().stage, Stage::Failed);
         assert_eq!(e.restarts.load(Ordering::SeqCst), 0);
-        // A signature file missing.
         stage(&e, "v0.2.0", "0.2.0");
         std::fs::remove_file(
             e.helper
@@ -505,7 +476,6 @@ mod tests {
         .unwrap();
         let err = e.helper.run().await.unwrap_err();
         assert!(err.contains("missing"), "{err}");
-        // A changed binary (the server side was compromised, say).
         stage(&e, "v0.2.0", "0.2.0");
         let bin = e
             .helper
@@ -532,14 +502,10 @@ mod tests {
     #[tokio::test]
     async fn an_unhealthy_version_is_rolled_back_automatically() {
         let e = env("unhealthy").await;
-        // The fake service answers 500 while a binary containing BROKEN is installed; patch
-        // the staged release after verification by making the restart break it.
         let bin = e.helper.bin.clone();
         let restarts = e.restarts.clone();
         let helper = Helper {
             restart: Box::new(move || {
-                // First restart: the new version "crashes" (the file stays signed content in
-                // the real flow; here the fake service reads BROKEN). Second: the old one.
                 if restarts.fetch_add(1, Ordering::SeqCst) == 0 {
                     let text = std::fs::read_to_string(&bin).unwrap();
                     std::fs::write(&bin, format!("{text}# BROKEN\n")).unwrap();

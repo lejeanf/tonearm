@@ -1,6 +1,3 @@
-//! What a name in a tag is, read from its text alone.
-
-/// An address in one word: an email or a web address.
 fn is_address(word: &str) -> bool {
     let word = word
         .trim_matches(|c: char| !c.is_alphanumeric())
@@ -22,8 +19,6 @@ fn is_address(word: &str) -> bool {
     })
 }
 
-/// Whether `text` holds a telephone number: international, North American or French in shape,
-/// or any long number next to a word that asks to call.
 fn has_phone(text: &str) -> bool {
     let words = text.to_lowercase();
     let asks = ["booking", "tel:", "tel.", "phone", "contact", "call "]
@@ -59,9 +54,6 @@ fn is_promo(text: &str) -> bool {
         || has_phone(text)
 }
 
-/// Contact or promo text in a tag: an email or web address, a telephone number, "booking:",
-/// "download from"... `None` when there is none, else the tag without it, empty when nothing
-/// else is left.
 pub fn without_contact(text: &str) -> Option<String> {
     if !is_promo(text) {
         return None;

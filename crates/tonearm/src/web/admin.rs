@@ -1,6 +1,3 @@
-//! Optional admin token (`[web] admin_token`, off by default).
-// See docs/ARCHITECTURE.md, "Admin token".
-
 use anyhow::{Context, Result};
 use axum::Json;
 use axum::body::Bytes;
@@ -19,11 +16,9 @@ use crate::secrets::{Secret, Secrets};
 pub const COOKIE: &str = "tonearm_admin";
 pub const SECRET_NAME: &str = "admin_token";
 const TOKEN_BYTES: usize = 32;
-/// Cookie lifetime (one year; pairing again renews it).
 const COOKIE_MAX_AGE: u32 = 365 * 24 * 3600;
 pub(super) const MAX_BODY_BYTES: usize = 256;
 
-/// A guessing script must not flood the journal.
 const FAILURE_LOG_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
 
 #[derive(Debug, Default)]
@@ -32,7 +27,6 @@ pub(super) struct FailureLog {
 }
 
 impl FailureLog {
-    /// `Some(n)` when this failure should be logged; `n` counts the unlogged ones before it.
     fn record(&self, now: std::time::Instant) -> Option<u32> {
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let (window_start, skipped) = &mut *state;
@@ -49,7 +43,6 @@ impl FailureLog {
     }
 }
 
-/// The admin token. `Debug` never prints it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdminToken(Secret);
 
@@ -67,12 +60,10 @@ impl AdminToken {
         Ok(Self(Secret::new(hex)))
     }
 
-    /// Constant-time comparison with what a client sent.
     pub fn matches(&self, given: &str) -> bool {
         self.0.matches(given)
     }
 
-    /// The link that pairs a device (token in the fragment).
     pub fn pair_link(&self, hostname: &str, port: u16) -> String {
         format!("http://{hostname}.local:{port}/#pair={}", self.0.expose())
     }
@@ -89,7 +80,6 @@ pub fn read_token(secrets: &Secrets) -> Result<Option<AdminToken>> {
         .transpose()
 }
 
-/// Creates and saves the token when missing; the flag says it was just created.
 pub fn load_or_create(secrets: &mut Secrets) -> Result<(AdminToken, bool)> {
     if let Some(t) = read_token(secrets)? {
         return Ok((t, false));
@@ -115,7 +105,6 @@ fn presented(headers: &HeaderMap) -> Option<&str> {
         .find_map(|c| c.trim().strip_prefix(COOKIE)?.strip_prefix('='))
 }
 
-/// Whether the request may do admin things: always when the token is off.
 pub(super) fn is_admin(headers: &HeaderMap, cfg: &WebConfig) -> bool {
     match &cfg.admin_token {
         None => true,
@@ -123,7 +112,6 @@ pub(super) fn is_admin(headers: &HeaderMap, cfg: &WebConfig) -> bool {
     }
 }
 
-/// `GET /api/admin`: `{"required":bool,"paired":bool}`.
 pub(super) async fn status(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -155,7 +143,6 @@ fn cookie(value: &str, max_age: u32, secure: bool) -> Option<HeaderValue> {
     .ok()
 }
 
-/// Whether the client reached the proxy over HTTPS (`trusted`: the peer is a trusted proxy).
 fn behind_https(headers: &HeaderMap, trusted: bool) -> bool {
     trusted
         && headers
@@ -164,7 +151,6 @@ fn behind_https(headers: &HeaderMap, trusted: bool) -> bool {
             .is_some_and(|p| last_value(p).eq_ignore_ascii_case("https"))
 }
 
-/// On a matching token, sets the cookie that pairs this device.
 pub(super) async fn pair(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -333,7 +319,6 @@ mod tests {
         let (again, created) = load_or_create(&mut secrets).unwrap();
         assert!(!created);
         assert_eq!(first, again);
-        // A malformed one is an error, never replaced silently.
         secrets.set(SECRET_NAME, Secret::new("garbage")).unwrap();
         assert!(load_or_create(&mut secrets).is_err());
         let _ = std::fs::remove_dir_all(dir);

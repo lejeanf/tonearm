@@ -1,7 +1,3 @@
-//! Just enough zip reading for an album the user gave a link to: stored and deflated entries,
-//! audio and pictures only, every file written straight into one folder, with hard limits.
-//! Zip64 and encrypted archives are refused.
-
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -20,8 +16,6 @@ pub fn extension(name: &str) -> String {
         .map_or(String::new(), |(_, e)| e.to_ascii_lowercase())
 }
 
-/// A name that is safe as one file or folder: no separators, no control characters, nothing
-/// hidden, not longer than file systems take.
 pub fn safe_name(raw: &str) -> String {
     let cleaned: String = raw
         .chars()
@@ -70,7 +64,6 @@ struct Item {
 fn listing(f: &mut File) -> Result<Vec<Item>, String> {
     let io = |_: io::Error| bad("cannot be read");
     let len = f.seek(SeekFrom::End(0)).map_err(io)?;
-    // The end record is within the last 64 KiB (its comment) plus its own 22 bytes.
     let tail_len = len.min(65_557);
     f.seek(SeekFrom::Start(len - tail_len)).map_err(io)?;
     let mut tail = vec![0; tail_len as usize];
@@ -123,8 +116,6 @@ fn listing(f: &mut File) -> Result<Vec<Item>, String> {
     Ok(out)
 }
 
-/// The file name an entry is written as, or `None` for what is not kept. Two discs that name
-/// their tracks alike are told apart by their folder.
 fn target(path: &str, taken: &[String]) -> Option<String> {
     let mut parts = path.rsplit(['/', '\\']);
     let leaf = parts.next()?;
@@ -144,8 +135,6 @@ fn target(path: &str, taken: &[String]) -> Option<String> {
     (!folder.is_empty() && !taken.contains(&name)).then_some(name)
 }
 
-/// Writes the audio and pictures of `zip` into `into` (which exists). Returns how many audio
-/// files were written.
 pub fn extract(zip: &Path, into: &Path) -> Result<usize, String> {
     let mut f = File::open(zip).map_err(|_| bad("cannot be opened"))?;
     let mut taken: Vec<String> = Vec::new();
@@ -211,7 +200,6 @@ pub fn extract(zip: &Path, into: &Path) -> Result<usize, String> {
 mod tests {
     use super::*;
 
-    /// A zip of stored entries, written by hand.
     pub fn stored(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut out = Vec::new();
         let mut dir = Vec::new();

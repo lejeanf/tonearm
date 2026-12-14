@@ -1,6 +1,3 @@
-//! Artist photos (docs/ARCHITECTURE.md, "Artist images"). Nothing is written to the music
-//! share.
-
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
@@ -21,38 +18,27 @@ use crate::settings::Settings;
 
 pub const FILE_NAME: &str = "artist-photos.json";
 pub const MISS_RETRY_MS: u64 = 30 * 24 * 60 * 60 * 1000;
-/// Smaller pictures would be blurry in the large circle.
 const MIN_SIDE: u32 = 200;
 const MAX_PHOTO_BYTES: usize = 8 * 1024 * 1024;
 const PHOTO_TIMEOUT: Duration = Duration::from_secs(30);
 pub const MAX_NAMESAKES: usize = 4;
-/// Stop a pass after this many failures in a row (the network or Lidarr is down).
 const MAX_FAILURES: u32 = 5;
-/// The source of photos kept before 0.1.6, whose terms do not allow keeping copies: dropped
-/// at start (see [`load`]).
 const DROPPED_SOURCE: &str = "Deezer";
 
 pub const FANART: &str = "fanart.tv";
 pub const LIDARR: &str = "Lidarr";
 
-/// The pictures found, each with what tells it apart from its namesakes.
 pub type Poster<'a> =
     Pin<Box<dyn Future<Output = Result<Vec<(String, Vec<u8>)>, String>> + Send + 'a>>;
 
-/// Lidarr's artist pictures, when Lidarr is set up (the library starts before Lidarr, which
-/// fills this in).
 pub trait ArtistImages: Send + Sync {
-    /// The poster of the artist Lidarr holds under this MusicBrainz id, or else those of the
-    /// artists of exactly this name; empty when Lidarr is not set up or holds none.
     fn poster<'a>(&'a self, name: &'a str, mb: &'a str) -> Poster<'a>;
 }
 
-/// One namesake's photo the user can choose.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Choice {
     pub v: String,
     pub source: String,
-    /// What tells the namesakes apart (Lidarr's disambiguation, "90s US grunge band").
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub label: String,
 }
@@ -61,25 +47,18 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
-/// What is known about one artist's photo.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct PhotoInfo {
-    /// Version of the thumbnails; empty for a miss.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub v: String,
-    /// Where the photo came from; empty for a miss.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub source: String,
-    /// Unix time (ms) of the decision.
     #[serde(default)]
     pub checked_ms: u64,
-    /// The name and id it was decided for (redone when they change).
     #[serde(default)]
     pub key: String,
-    /// The user chose the album cover: no photo is shown or looked for.
     #[serde(default, skip_serializing_if = "is_false")]
     pub album: bool,
-    /// Without a photo: the namesakes found, for the user to choose from.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<Choice>,
 }
@@ -91,8 +70,6 @@ pub fn load(store: &Store) -> HashMap<u32, PhotoInfo> {
         .unwrap_or_default()
 }
 
-/// Forgets the photos and choices of a dropped source, so those artists are looked up again;
-/// returns their versions, whose thumbnails the caller deletes.
 pub fn forget_dropped(photos: &mut HashMap<u32, PhotoInfo>) -> HashSet<String> {
     let mut gone = HashSet::new();
     photos.retain(|_, info| {
@@ -123,15 +100,10 @@ pub fn save(store: &Store, photos: &HashMap<u32, PhotoInfo>) -> std::io::Result<
 pub struct PhotosConfig {
     pub http: Arc<Fetcher>,
     pub urls: SourceUrls,
-    /// `library.artist_photos` is read from here, and followed when it changes.
     pub settings: Arc<Settings>,
-    /// The fanart.tv key, when the user set one for covers.
     pub fanart_key: Arc<dyn Fn() -> Option<String> + Send + Sync>,
-    /// Wait between two requests to one host (tests shorten it).
     pub pace: Duration,
-    /// Wait before a pass that nobody asked for starts, so a start-up is left alone.
     pub start_delay: Duration,
-    /// Lidarr, once it is started.
     pub lidarr: Arc<OnceLock<Arc<dyn ArtistImages>>>,
 }
 
@@ -153,7 +125,6 @@ impl PhotosConfig {
     }
 }
 
-/// A name for comparing: folded, `&` as "and", punctuation as spaces, a leading "the" dropped.
 pub fn norm_name(s: &str) -> String {
     let folded = fold(s).replace('&', " and ");
     let words: Vec<&str> = folded
@@ -190,14 +161,11 @@ pub struct Found {
     pub v: String,
     pub source: &'static str,
     pub thumbs: art::Thumbs,
-    /// For a namesake: what tells it apart.
     pub label: String,
 }
 
-/// What a lookup decided.
 pub enum Outcome {
     Photo(Found),
-    /// Several namesakes, none standing out: the user chooses.
     Choices(Vec<Found>),
     Nothing,
 }
@@ -210,7 +178,6 @@ pub struct Finder {
     lidarr: Option<Arc<dyn ArtistImages>>,
 }
 
-/// An error that is a plain "no such thing" rather than a failure.
 fn not_found(e: &str) -> bool {
     crate::net::status_in(e) == Some(404)
 }
@@ -226,8 +193,6 @@ impl Finder {
         }
     }
 
-    /// A photo for the artist: `Ok(Outcome::Nothing)` is a decision (nothing confident),
-    /// `Err` a failure to be tried again later (nothing is remembered).
     pub async fn find(&self, q: &Query) -> Result<Outcome, String> {
         let mut failure: Option<String> = None;
         let mut soft = |e: String| {
@@ -293,8 +258,6 @@ impl Finder {
         ))
     }
 
-    /// Download one picture and make its thumbnails. `Ok(None)`: not usable (too small, not
-    /// an image the decoder accepts).
     async fn make(&self, url: &str, source: &'static str) -> Result<Option<Found>, String> {
         let req = Request {
             redirects: 3,
@@ -305,7 +268,6 @@ impl Finder {
         Self::made(got.body, source, String::new()).await
     }
 
-    /// Thumbnails of a downloaded picture; `Ok(None)` when it is not usable.
     async fn made(
         body: Vec<u8>,
         source: &'static str,
@@ -343,7 +305,6 @@ fn redact(text: &str, key: &str) -> String {
     }
 }
 
-/// Saves a photo's thumbnails; false when they could not be written.
 async fn keep(store: &Store, f: &Found) -> bool {
     let (s2, v, thumbs) = (store.clone(), f.v.clone(), f.thumbs.clone());
     let saved = tokio::task::spawn_blocking(move || s2.save(&v, &thumbs)).await;
@@ -362,14 +323,10 @@ pub struct Todo {
     pub key: String,
 }
 
-/// The cache key of an artist: its normalised name and MusicBrainz id.
 pub fn key_of(name: &str, mb: &str) -> String {
     format!("{}|{}", norm_name(name), mb.trim().to_ascii_lowercase())
 }
 
-/// Whether an artist has to be looked up: no decision yet, a hit whose thumbnails are gone or
-/// whose name changed, or a miss older than [`MISS_RETRY_MS`]. The user's choice of the album
-/// cover is never redone.
 pub fn needs_lookup(
     info: Option<&PhotoInfo>,
     key: &str,
@@ -390,7 +347,6 @@ pub fn needs_lookup(
     }
 }
 
-/// Names that are not a person or a band: nothing to look up.
 pub fn lookup_worthy(name: &str) -> bool {
     let n = norm_name(name);
     n.chars().count() >= 2
@@ -410,8 +366,6 @@ fn now_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-/// Look up every artist of `todo` in order; `on` is asked before each one (the setting may
-/// have been switched off meanwhile).
 pub async fn run_pass(
     cfg: PhotosConfig,
     store: Store,
@@ -513,7 +467,6 @@ mod tests {
         assert_eq!(norm_name("AC/DC"), norm_name("ac-dc"));
         assert_eq!(norm_name("Guns N' Roses"), "guns n roses");
         assert_eq!(norm_name("Sigur Rós"), "sigur ros");
-        // "The" alone is a name.
         assert_eq!(norm_name("The The"), "the");
         assert_eq!(norm_name("The"), "the");
         assert_eq!(norm_name("東京事変"), "東京事変");

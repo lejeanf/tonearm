@@ -1,6 +1,3 @@
-//! What the ratings mean for shuffle and suggestions. Pure. The weights are described in
-//! docs/ARCHITECTURE.md, "Ratings".
-
 use std::collections::{HashMap, HashSet};
 
 use tonearm_proto::Rating;
@@ -14,17 +11,12 @@ const LIKED: f64 = 3.0;
 const LIKED_ARTIST: f64 = 1.5;
 const LIKED_GENRE: f64 = 1.2;
 
-/// Artist and album names are [`fold`]ed.
 #[derive(Debug, Clone, Default)]
 pub struct Taste {
-    /// The effective rating of each rated track: its own, else its album's.
     tracks: HashMap<String, Rating>,
-    /// Liked tracks and albums per artist.
     liked_artists: HashMap<String, u32>,
-    /// Artists with a disliked album, no like, and no other album in the library.
     disliked_artists: HashSet<String>,
     disliked_albums: HashSet<(String, String)>,
-    /// Unrated tracks of a liked artist or genre, and the weight they get.
     boosted: HashMap<String, f64>,
 }
 
@@ -112,8 +104,6 @@ impl Taste {
         }
     }
 
-    /// Shuffles `items` for playing: disliked ones are left out (unless that would leave
-    /// nothing: they were asked for), and heavier ones tend to come earlier.
     pub fn shuffle<T>(&self, items: &mut Vec<T>, uri: impl Fn(&T) -> &str, seed: u64) {
         let wanted = |t: &T| self.rating(uri(t)) != Some(Rating::Dislike);
         if items.iter().any(wanted) {

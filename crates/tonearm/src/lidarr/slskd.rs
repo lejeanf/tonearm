@@ -1,7 +1,3 @@
-//! The little Tonearm asks of slskd (API v0): its downloads, and for a folder the user names,
-//! what is in it and to download it. The same address rules as the Lidarr client: only the
-//! saved address, which may be on the local network, and no redirects.
-
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
@@ -19,9 +15,7 @@ const MAX_RESPONSE: usize = 8 * 1024 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     Unreachable,
-    /// 401: the key is wrong.
     Unauthorized,
-    /// 403: the key's role does not allow this.
     Forbidden,
     Failed(u16),
 }
@@ -57,13 +51,11 @@ pub struct Directory {
 #[derive(Debug, Default, Clone, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Transfer {
-    /// Flags joined with ", ", such as "Queued, Remotely" or "Completed, Succeeded".
     pub state: String,
     pub size: u64,
     pub bytes_transferred: u64,
 }
 
-/// A file of a folder a user shares.
 #[derive(Debug, Default, Clone, Deserialize)]
 #[serde(default)]
 pub struct Shared {
@@ -100,7 +92,6 @@ impl Client {
         serde_json::from_slice(&bytes).map_err(|_| Error::Failed(0))
     }
 
-    /// Whether the user is offline. Needs a read-write key: `None` when slskd does not say.
     pub async fn offline(&self, user: &str) -> Option<bool> {
         let path = format!("/users/{}/status", encode(user));
         let bytes = self.call("GET", &path, None).await.ok()?;
@@ -108,14 +99,12 @@ impl Client {
         Some(v.get("presence")?.as_str()?.eq_ignore_ascii_case("offline"))
     }
 
-    /// The files directly in `folder` of what `user` shares.
     pub async fn folder(&self, user: &str, folder: &str) -> Result<Vec<Shared>, Error> {
         let path = format!("/users/{}/directory", encode(user));
         let bytes = self
             .call("POST", &path, Some(&json!({ "directory": folder })))
             .await?;
         let v: Value = serde_json::from_slice(&bytes).map_err(|_| Error::Failed(0))?;
-        // Older slskd answers with one directory instead of a list.
         let list = match v {
             Value::Array(a) => a,
             one => vec![one],
@@ -129,7 +118,6 @@ impl Client {
         Ok(listing.files)
     }
 
-    /// Queues files (full remote paths) of `user` for download.
     pub async fn enqueue(&self, user: &str, files: &[Shared]) -> Result<(), Error> {
         let path = format!("/transfers/downloads/{}", encode(user));
         let body: Vec<Value> = files
@@ -196,7 +184,6 @@ impl Client {
     }
 }
 
-/// Letters and digits only, lowercase: how folder names are compared with album names.
 fn fold(s: &str) -> String {
     s.chars()
         .filter(|c| c.is_alphanumeric())
@@ -208,7 +195,6 @@ pub fn has(state: &str, flag: &str) -> bool {
     state.split(", ").any(|f| f == flag)
 }
 
-/// The best-placed download whose folder names the artist and the album.
 pub fn matching<'a>(
     all: &'a [UserTransfers],
     artist: &str,
@@ -244,7 +230,6 @@ pub fn finished(d: &Directory) -> bool {
     !d.files.is_empty() && d.files.iter().all(|f| has(&f.state, "Succeeded"))
 }
 
-/// The folder's transfers in a few words.
 pub fn words(user: &str, d: &Directory, offline: bool) -> String {
     let any = |flag: &str| d.files.iter().any(|f| has(&f.state, flag));
     let gone = if offline { " \u{b7} user offline" } else { "" };
