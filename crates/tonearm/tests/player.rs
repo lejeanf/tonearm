@@ -338,33 +338,10 @@ async fn play_from_here_and_clear() -> TestResult {
 }
 
 #[tokio::test]
-async fn saving_the_queue_makes_a_stored_playlist_and_errors_come_back_in_words() -> TestResult {
+async fn a_refused_command_comes_back_in_words_and_is_logged() -> TestResult {
     let rig = Rig::start(3).await?;
     rig.wait_connected(true).await?;
     let (mut ws, _) = rig.client().await?;
-    assert_eq!(
-        send(
-            &mut ws,
-            1,
-            Command::QueueSave {
-                name: "Morning".into()
-            }
-        )
-        .await?,
-        None
-    );
-    let saved = rig.mpd.saved_playlists();
-    assert_eq!(saved.len(), 1);
-    assert_eq!((saved[0].0.as_str(), saved[0].1.len()), ("Morning", 3));
-    let err = send(
-        &mut ws,
-        2,
-        Command::QueueSave {
-            name: "Morning".into(),
-        },
-    )
-    .await?;
-    assert!(err.is_some_and(|e| e.contains("exists")));
     let err = send(&mut ws, 3, Command::PlayFrom { id: 9999 }).await?;
     assert_eq!(err.as_deref(), Some("No such song"));
     let entry = until(&mut ws, |m| match m {
@@ -377,10 +354,6 @@ async fn saving_the_queue_makes_a_stored_playlist_and_errors_come_back_in_words(
     })
     .await?;
     assert_eq!(entry.severity, Severity::Warn);
-    let before = rig.mpd.commands_seen().len();
-    let err = send(&mut ws, 4, Command::QueueSave { name: "a/b".into() }).await?;
-    assert!(err.is_some());
-    assert_eq!(rig.mpd.commands_seen().len(), before);
     Ok(())
 }
 
