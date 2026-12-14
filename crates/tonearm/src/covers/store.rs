@@ -1,3 +1,4 @@
+use crate::util::lock;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -50,11 +51,11 @@ impl MarkStore {
     }
 
     pub fn get(&self) -> Marks {
-        self.marks.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        lock(&self.marks).clone()
     }
 
     pub fn update(&self, f: impl FnOnce(&mut Marks) -> bool) {
-        let mut m = self.marks.lock().unwrap_or_else(|e| e.into_inner());
+        let mut m = lock(&self.marks);
         if !f(&mut m) {
             return;
         }

@@ -1,3 +1,4 @@
+use crate::util::hex;
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
@@ -423,10 +424,6 @@ pub fn parse_digest(header: &str) -> Option<Challenge> {
         nonce: clean(get("nonce")?)?,
         opaque: get("opaque").and_then(clean),
     })
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn sha(s: &str) -> String {

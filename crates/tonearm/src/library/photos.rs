@@ -1,8 +1,10 @@
+use crate::util::{now_ms, redact};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
+use tonearm_proto::lidarr::valid_mbid;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -11,7 +13,7 @@ use tonearm_proto::library::fold;
 
 use super::art::{self, Store};
 use crate::covers::image as cover_image;
-use crate::covers::sources::{PACE, SourceUrls, Sources, is_mbid};
+use crate::covers::sources::{PACE, SourceUrls, Sources};
 use crate::net::fetch::encode;
 use crate::net::{Fetcher, Request};
 use crate::settings::Settings;
@@ -225,7 +227,7 @@ impl Finder {
                 Err(e) => tracing::debug!(error = %e, "Lidarr artist poster"),
             }
         }
-        if is_mbid(&mb)
+        if valid_mbid(&mb)
             && let Some(key) = (self.fanart_key)()
         {
             match self.fanart(&mb, &key).await {
@@ -297,14 +299,6 @@ impl Finder {
     }
 }
 
-fn redact(text: &str, key: &str) -> String {
-    if key.is_empty() {
-        text.to_owned()
-    } else {
-        text.replace(key, "…")
-    }
-}
-
 async fn keep(store: &Store, f: &Found) -> bool {
     let (s2, v, thumbs) = (store.clone(), f.v.clone(), f.thumbs.clone());
     let saved = tokio::task::spawn_blocking(move || s2.save(&v, &thumbs)).await;
@@ -358,12 +352,6 @@ pub fn lookup_worthy(name: &str) -> bool {
 pub enum PhotoMsg {
     Found(u32, PhotoInfo),
     Done,
-}
-
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 pub async fn run_pass(

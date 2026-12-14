@@ -1,3 +1,4 @@
+use crate::util::lock;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -91,7 +92,7 @@ impl Candidates {
             }
         }
         let gone: Vec<String> = {
-            let mut guard = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = lock(&self.kept);
             let (map, order) = &mut *guard;
             for id in slim {
                 if let Some(k) = map.get_mut(id)
@@ -123,11 +124,7 @@ impl Candidates {
     }
 
     pub(super) fn has(&self, id: &str) -> bool {
-        self.kept
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .0
-            .contains_key(id)
+        lock(&self.kept).0.contains_key(id)
     }
 
     pub(super) fn file(&self, id: &str, thumb: bool) -> Option<PathBuf> {
@@ -160,7 +157,7 @@ impl Candidates {
         } else {
             MAX_CANDIDATES_MEMORY
         };
-        let mut guard = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock(&self.kept);
         let (map, order) = &mut *guard;
         let id = cand.id.clone();
         if map
@@ -191,23 +188,23 @@ impl Candidates {
     }
 
     pub(super) fn meta(&self, id: &str) -> Option<(String, Candidate)> {
-        let guard = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = lock(&self.kept);
         guard.0.get(id).map(|k| (k.album.clone(), k.cand.clone()))
     }
 
     pub(super) fn look(&self, id: &str) -> u64 {
-        let guard = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = lock(&self.kept);
         guard.0.get(id).map_or(0, |k| k.look)
     }
 
     pub(super) fn url(&self, id: &str) -> Option<String> {
-        let guard = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = lock(&self.kept);
         guard.0.get(id).and_then(|k| k.url.clone())
     }
 
     pub(super) fn bytes(&self, id: &str, thumb: bool) -> Option<Vec<u8>> {
         {
-            let guard = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+            let guard = lock(&self.kept);
             let kept = guard.0.get(id)?;
             if let Some((c, t)) = &kept.bytes {
                 let b = if thumb { t } else { c };

@@ -1,3 +1,4 @@
+use crate::util::hex;
 use std::path::Path;
 
 use minisign_verify::{PublicKey, Signature};
@@ -84,10 +85,6 @@ fn sum_for(sums: &[u8], name: &str) -> Option<String> {
         (file == name && hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
             .then(|| hash.to_ascii_lowercase())
     })
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[cfg(test)]

@@ -1,9 +1,10 @@
 pub mod decode;
 
+use crate::util::lock;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
@@ -80,10 +81,6 @@ impl Source {
             .map(|b| format!("{b:02x}"))
             .collect()
     }
-}
-
-fn lock(m: &Mutex<State>) -> MutexGuard<'_, State> {
-    m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 fn resolve(root: &Path, uri: &str) -> Option<Source> {

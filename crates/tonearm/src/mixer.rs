@@ -1,3 +1,4 @@
+use crate::util::lock;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -58,7 +59,7 @@ impl Socket {
     }
 
     fn ask(&self, line: &str) -> Result<String, String> {
-        let mut slot = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let mut slot = lock(&self.conn);
         for attempt in 0..2 {
             let mut conn = match slot.take() {
                 Some(c) => c,

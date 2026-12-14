@@ -1,3 +1,4 @@
+use crate::util::lock;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -58,7 +59,7 @@ impl Store {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Data> {
-        self.data.lock().unwrap_or_else(|e| e.into_inner())
+        lock(&self.data)
     }
 
     pub fn all(&self, list: List) -> BTreeMap<String, Entry> {

@@ -7,10 +7,11 @@ use super::client::Client;
 use super::mb::{Budget, compact};
 use super::model::{Album, SearchItem};
 use super::store::{Completes, Entry};
-use super::{Inner, Lidarr, LidarrError, album_hit, clip, lock, now_ms};
+use super::{Inner, Lidarr, LidarrError, album_hit};
 use crate::duplicates::rank;
 use crate::library::model::{Album as LibAlbum, Index, album_dir, parent};
 use crate::net::fetch::encode;
+use crate::util::{clip, lock, now_ms};
 
 const LOOKUP_CALLS: usize = 2;
 const BROWSED: usize = 25;

@@ -1,3 +1,4 @@
+use crate::util::lock;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -53,12 +54,7 @@ impl Client {
 
     pub async fn lease(&self) -> Lease {
         let permit = self.inner.slots.clone().acquire_owned().await.ok();
-        let conn = self
-            .inner
-            .idle
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .pop();
+        let conn = lock(&self.inner.idle).pop();
         Lease {
             client: self.clone(),
             conn,
@@ -72,11 +68,7 @@ impl Client {
     }
 
     pub fn forget_connections(&self) {
-        self.inner
-            .idle
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clear();
+        lock(&self.inner.idle).clear();
     }
 }
 
@@ -146,12 +138,7 @@ impl Lease {
 impl Drop for Lease {
     fn drop(&mut self) {
         if let Some(conn) = self.conn.take() {
-            self.client
-                .inner
-                .idle
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .push(conn);
+            lock(&self.client.inner.idle).push(conn);
         }
     }
 }

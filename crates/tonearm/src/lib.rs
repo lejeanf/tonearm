@@ -37,5 +37,6 @@ pub mod settings;
 pub mod tidy;
 pub mod trash;
 pub mod update;
+mod util;
 pub mod waveform;
 pub mod web;

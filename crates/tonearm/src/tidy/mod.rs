@@ -11,6 +11,7 @@ pub mod sync;
 pub mod tags;
 mod work;
 
+use crate::util::{count, lock};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -88,15 +89,7 @@ impl std::fmt::Display for TidyError {
     }
 }
 
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|p| p.into_inner())
-}
-
 pub type AlbumFixes = (Vec<TidyAlbum>, Vec<(String, u32)>);
-
-fn count(n: usize) -> u32 {
-    u32::try_from(n).unwrap_or(u32::MAX)
-}
 
 fn tags_of(g: &Group) -> u32 {
     let mut all = String::new();
