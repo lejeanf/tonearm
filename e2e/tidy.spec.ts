@@ -147,6 +147,44 @@ test("certain albums are apart, and the bulk fix sends exactly them", async ({ p
   await expect(confirm).toContainText("Change 46 tracks");
 });
 
+test("while albums are being fixed, the rows look and act disabled, and a phone keeps the track count whole", async ({ page }) => {
+  const sure = (id: string, title: string) => ({
+    id,
+    title,
+    artist: "Sample Quartet",
+    folder: `Sample Quartet/${title}`,
+    tracks: 72,
+    issues: ["year"],
+    lookup: "confident",
+    sure: { version: 1, adds: ["Year"], replaces: [], files: 72 },
+  });
+  const overview = { tracks: 143, scanned: 2, counts: [], albums: [sure("a", "Added"), sure("b", "Also added")], spellings: [], job: { running: false, done: 0, total: 0, current: "" }, online: true };
+  const status = { running: true, what: "Writing tags", done: 5, total: 144, albums_done: 0, albums_total: 2, current_album: "Sample Quartet · Added", failed: [] };
+  await page.routeWebSocket(/\/ws$/, (socket) => {
+    const server = socket.connectToServer();
+    server.onMessage((m) => (JSON.parse(String(m)).type === "job" ? socket.send(JSON.stringify({ type: "job", of: "tidy", status })) : socket.send(m)));
+  });
+  await page.route("**/api/tidy**", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    return route.fulfill({ json: path === "/api/tidy/work" ? { writable: true, why: "", status, batches: [] } : overview });
+  });
+  await open(page);
+  const all = page.getByRole("button", { name: "Fix 2 albums", exact: true });
+  const one = page.getByRole("button", { name: "Fix: Added" });
+  await expect(page.getByRole("region", { name: "Progress" })).toContainText("Fixing album 1 of 2");
+  await expect(all).toBeDisabled();
+  await expect(one).toBeDisabled();
+  await expect(one).toHaveCSS("color", await all.evaluate((e) => getComputedStyle(e).color));
+  const heading = page.getByRole("heading", { name: /albums to fix/ });
+  await expect(heading).toContainText("2 albums to fix · 144 tracks");
+  await page.setViewportSize({ width: 375, height: 760 });
+  await expect(heading.locator(".sep")).toHaveCount(1);
+  await expect(heading.locator(".sep")).toBeHidden();
+  const top = (await heading.boundingBox())!.y;
+  expect((await heading.locator(".units").boundingBox())!.y).toBeGreaterThan(top + 10);
+  await axe(page);
+});
+
 test("the dry run shows every rename and changes nothing", async ({ page }) => {
   await open(page);
   await page.getByRole("button", { name: "File names" }).click();
@@ -264,7 +302,7 @@ test("Rename all shows its progress, can be stopped, and is one change", async (
   const job = page.getByRole("region", { name: "Progress" });
   await expect(job).toContainText("Renaming · 27%");
   const counts = job.locator(".run-counts .count");
-  await expect(counts).toHaveText(["3,410 / 12,305files renamed", "3,400moved", "2failed", "—left"]);
+  await expect(counts).toHaveText(["3,410 / 12,305files renamed", "3,400moved", "2failed", "—time left"]);
   await expect(job).toContainText("Sample Quartet · Night Trains");
   await expect(job).toContainText("03 Crossing.flac → Sample Quartet/1999 - Night Trains/03 - Crossing.flac");
   await expect(job.getByRole("progressbar")).toHaveAttribute("value", "3410");
@@ -284,10 +322,13 @@ test("Rename all shows its progress, can be stopped, and is one change", async (
   await expect(rows).toHaveCount(3);
   await expect(rows.first()).toContainText("03 Crossing.flac");
   expect(asked).toEqual(["0", "2"]);
-  await expect(counts.nth(3)).toHaveText(/^about \d+ minleft$/);
+  await expect(counts.nth(3)).toHaveText(/^about \d+ mintime left$/);
   await axe(page);
   const size = page.viewportSize()!;
   await page.setViewportSize({ width: 375, height: 760 });
+  const bar = await page.getByRole("region", { name: "Progress" }).getByRole("progressbar").boundingBox();
+  const first = await counts.first().boundingBox();
+  expect(first!.y - (bar!.y + bar!.height)).toBeLessThan(20);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
   await page.setViewportSize(size);
   await job.getByRole("button", { name: "Hide log" }).click();
@@ -295,7 +336,7 @@ test("Rename all shows its progress, can be stopped, and is one change", async (
 
   await page.reload();
   await expect(job).toContainText("Renaming · 28%");
-  await expect(counts.nth(3)).toHaveText("—left");
+  await expect(counts.nth(3)).toHaveText("—time left");
   work.status.stopping = true;
   push();
   await expect(job).toContainText("Stopping after this album…");
