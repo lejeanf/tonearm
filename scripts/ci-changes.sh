@@ -21,7 +21,7 @@ classify() {
 	case "$1" in
 	# CI itself, and the scripts that install its tools.
 	.github/* | scripts/ci-changes.sh | scripts/test-ci-changes.sh | scripts/install-*) all ;;
-	docs/* | licenses/* | spikes/* | README.md | */README.md | CHANGELOG.md | CONTRIBUTING.md | SECURITY.md | LICENSE) ;;
+	docs/* | licenses/* | README.md | */README.md | CHANGELOG.md | CONTRIBUTING.md | SECURITY.md | LICENSE) ;;
 	crates/tonearm-ui/* | e2e/* | THIRD-PARTY-LICENSES.txt) web=true ;;
 	# tonearm-proto is shared: both the server and the interface build on it.
 	crates/tonearm/* | crates/tonearm-proto/* | Cargo.lock) server=true web=true ;;

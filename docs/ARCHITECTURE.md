@@ -62,7 +62,6 @@ data; `shows_sample` in `crates/tonearm-ui/src/app.rs` is the list. Planned work
 | `scripts/` | Release, version, privacy checks, which CI jobs a change needs, the pinned `wasm-split-cli` install, the local dev instance. |
 | `e2e/` | Playwright tests, performance budgets and screenshots; never shipped. |
 | `fuzz/` | `cargo-fuzz` targets for the MPD protocol and the Lidarr JSON. |
-| `spikes/` | Throw-away measurement apps; excluded from the workspace. |
 
 ### Server (`crates/tonearm/src/`)
 
@@ -1850,7 +1849,7 @@ The budgets are enforced in CI (`make budgets`): headless Chromium with a 4x CPU
 and a 20 Mbit/s, 20 ms network, on a generated library of 3,000 albums and 40,000 tracks.
 The WASM size budget (`e2e/budgets.json`) counts, brotli-compressed, what each of the three
 tabs and the player downloads before its first frame: the first module, the code the chunks
-share and that page's chunk. The limit is the heaviest tab (Music) plus 3 percent. The 121.5 KB goal of M0 is
+share and that page's chunk. The limit is the heaviest tab (Music) plus 3 percent. A 121.5 KB limit is
 not reachable by splitting screens: Leptos, the decoding of every server message and the player
 are all needed first.
 
