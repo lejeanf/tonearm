@@ -1,11 +1,13 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize, Serializer};
 
 use crate::fsutil::{read_json_map, write_private};
+use crate::util::lock;
 
 pub const FILE_NAME: &str = "secrets.json";
 const REDACTED: &str = "<redacted>";
@@ -62,6 +64,56 @@ pub fn valid_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_'))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyError {
+    Invalid,
+    Provisioned,
+    NotSaved,
+}
+
+pub struct KeySlot<'a> {
+    pub name: &'static str,
+    pub secrets: Option<&'a Mutex<Secrets>>,
+    pub memory: &'a Mutex<Option<Secret>>,
+}
+
+impl KeySlot<'_> {
+    pub fn get(&self) -> Option<Secret> {
+        match self.secrets {
+            Some(s) => lock(s)
+                .get(self.name)
+                .filter(|k| !k.expose().is_empty())
+                .cloned(),
+            None => lock(self.memory).clone(),
+        }
+    }
+
+    pub fn set(&self, key: &str) -> Result<(), KeyError> {
+        let key = key.trim();
+        if !valid_key(key) {
+            return Err(KeyError::Invalid);
+        }
+        match self.secrets {
+            Some(s) => {
+                let mut s = lock(s);
+                if s.is_provisioned(self.name) {
+                    return Err(KeyError::Provisioned);
+                }
+                let result = if key.is_empty() {
+                    s.remove(self.name)
+                } else {
+                    s.set(self.name, Secret::new(key))
+                };
+                result.map_err(|_| KeyError::NotSaved)
+            }
+            None => {
+                *lock(self.memory) = (!key.is_empty()).then(|| Secret::new(key));
+                Ok(())
+            }
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -194,6 +246,29 @@ fn read_credentials(dir: &Path, warnings: &mut Vec<String>) -> Result<BTreeMap<S
 mod tests {
     use super::*;
     use crate::testing::TempDir;
+
+    #[test]
+    fn a_key_slot_keeps_its_key_in_the_file_or_in_memory() {
+        let dir = TempDir::new("secrets-slot");
+        let (secrets, _) = Secrets::load(&dir, None).unwrap();
+        let secrets = Mutex::new(secrets);
+        for stored in [Some(&secrets), None] {
+            let memory = Mutex::new(None);
+            let slot = KeySlot {
+                name: "lidarr_api_key",
+                secrets: stored,
+                memory: &memory,
+            };
+            assert_eq!(slot.get(), None);
+            slot.set(" abc ").unwrap();
+            assert_eq!(slot.get(), Some(Secret::new("abc")));
+            assert_eq!(slot.set("a b"), Err(KeyError::Invalid));
+            assert_eq!(slot.get(), Some(Secret::new("abc")));
+            assert_eq!(memory.lock().unwrap().is_some(), stored.is_none());
+            slot.set("").unwrap();
+            assert_eq!(slot.get(), None);
+        }
+    }
 
     #[test]
     fn several_secrets_change_in_one_write_or_not_at_all() {

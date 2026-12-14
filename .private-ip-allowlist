@@ -21,3 +21,5 @@ crates/tonearm-proto/src/validate.rs|febf::1
 crates/tonearm/src/settings.rs|169.254.169.254
 docs/ARCHITECTURE.md|fe80::
 scripts/test-cuemix-url.sh|fd00::1
+crates/tonearm/src/lidarr/api.rs|169.254.169.254
+crates/tonearm/src/lidarr/api.rs|fe80::1
