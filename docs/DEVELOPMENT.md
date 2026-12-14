@@ -306,9 +306,18 @@ python3 scripts/prove-guards.py            # every mutation, on a clean tree
 python3 scripts/prove-guards.py hidden     # those whose description contains "hidden"
 ```
 
-Each mutation puts one bug of a class back into the server, runs its guard, requires the
-failure it names and restores the file. A mutation whose anchor is gone is a failure, not a
-pass. Add one for every new guard.
+Each mutation puts one bug of a class back into the server, runs its guard or job test,
+requires the failure it names and restores the file. A guard is a test of `tests/guards`, of
+another test file when written `file|test` (the tag writer's: `tag_merge|…`, `tag_paths|…`),
+or of the library when its name starts with `tidy::`. A mutation whose anchor is gone is a
+failure, not a pass. Add one for every new guard.
+
+```sh
+python3 scripts/prove-tags-ui.py           # the Tags & names unit tests of the interface
+```
+
+The same for the logic of the Changes list and Fix all tags: each mutation breaks one rule in
+`crates/tonearm-ui`, runs the unit test that pins it and restores the file (run by hand).
 
 ```sh
 python3 scripts/prove-ui-guards.py         # the interface's browser guards (artists-list.spec.ts)
@@ -325,7 +334,7 @@ an installed copy of `e2e/` if the checkout's has no `node_modules`).
 A pull request runs the heavy jobs only when their inputs changed
 (`scripts/ci-changes.sh`, tested by `scripts/test-ci-changes.sh`):
 
-| Changed | Server clippy, tests, MSRV | Interface, musl binary, browser tests | Release dry run |
+| Changed | Server clippy, tests, MSRV | Interface (clippy, unit tests, build), musl binary, browser tests | Release dry run |
 |---|---|---|---|
 | docs, other `scripts/` and `deploy/` files, `fuzz/` | | | |
 | `crates/tonearm-ui/`, `e2e/`, `THIRD-PARTY-LICENSES.txt` | | yes | |

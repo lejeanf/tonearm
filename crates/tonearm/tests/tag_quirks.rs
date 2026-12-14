@@ -431,7 +431,7 @@ fn an_id3_tag_that_cannot_be_walked_to_its_end_is_refused() {
         let (folder, path) = folder_with(Kind::Mp3V23, &bytes);
         let done = tags::write(&path, &title("A new title"));
         assert!(
-            matches!(done, Err(Skip::OthersLost | Skip::Unreadable)),
+            matches!(done, Err(Skip::OthersLost(_) | Skip::Unreadable)),
             "{name}: {done:?}"
         );
         assert_eq!(std::fs::read(&path).expect("read"), bytes, "{name}");
@@ -536,10 +536,8 @@ fn an_m4a_with_its_tags_under_moov_beside_udta_shows_them() {
 fn an_m4a_with_its_tags_under_moov_beside_udta_is_not_given_a_second_list() {
     let bytes = audio::m4a_of(1500, false, false, Meta::Moov(audio::ilst()));
     let (_folder, path) = folder_with(Kind::M4a, &bytes);
-    assert_eq!(
-        tags::write(&path, &title("A new title")),
-        Err(Skip::OthersLost)
-    );
+    let done = tags::write(&path, &title("A new title"));
+    assert!(matches!(done, Err(Skip::OthersLost(_))), "{done:?}");
     assert_eq!(std::fs::read(&path).expect("file"), bytes);
 }
 
@@ -559,7 +557,6 @@ fn a_flac_that_cannot_be_written_is_still_read() {
 }
 
 #[test]
-#[ignore = "defect: an MP3, WAV or AIFF with the year unknown cannot be read at all (Unreadable)"]
 fn an_id3_file_with_an_unknown_year_is_still_read() {
     let tag = audio::id3v2(3, &with_frame("TYER", &audio::latin("unknown")));
     let mut failures = Vec::new();

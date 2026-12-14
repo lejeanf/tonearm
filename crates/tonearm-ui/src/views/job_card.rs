@@ -12,11 +12,14 @@ pub fn JobCard(
     #[prop(optional)] retry: Option<&'static str>,
     #[prop(optional)] on_retry: Option<Callback<bool>>,
     #[prop(optional)] line: Option<fn(&WorkStatus) -> String>,
+    #[prop(optional)] head: Option<fn(&WorkStatus) -> String>,
+    #[prop(optional)] body: Option<Callback<(), AnyView>>,
     #[prop(optional)] stopping: Option<fn(&WorkStatus) -> &'static str>,
     #[prop(optional)] held: Option<Callback<Blocked, AnyView>>,
 ) -> impl IntoView {
     let line = line.unwrap_or(current_and_failed);
     let stopping_words = stopping.unwrap_or(after_this_file);
+    let head = head.unwrap_or(what_and_counts);
     let st = store();
     let running = Memo::new(move |_| status.with(|s| s.running));
     let stoppable = Memo::new(move |_| status.with(|s| s.stoppable));
@@ -73,15 +76,7 @@ pub fn JobCard(
         >
             <section class="run-card" aria-label="Progress">
                 <p class="job-head">
-                    {move || {
-                        status.with(|s| match (s.what.as_str(), s.total) {
-                            ("", _) => "Starting\u{2026}".to_owned(),
-                            (what, 0) => format!("{what}\u{2026}"),
-                            (what, total) => {
-                                format!("{what} {} of {}\u{2026}", grouped(s.done), grouped(total))
-                            }
-                        })
-                    }}
+                    {move || status.with(head)}
                 </p>
                 <Show when=move || stoppable.get()>
                     <button class="btn ghost" type="button" disabled=is_stopping on:click=ask_stop>
@@ -99,6 +94,7 @@ pub fn JobCard(
                         status.with(|s| if asked { stopping_words(s).to_owned() } else { line(s) })
                     }}
                 </p>
+                {body.map(|body| body.run(()))}
             </section>
         </Show>
         {retry.map(|url| {
@@ -129,6 +125,14 @@ pub fn JobCard(
                 }}
             </ul>
         </Show>
+    }
+}
+
+fn what_and_counts(s: &WorkStatus) -> String {
+    match (s.what.as_str(), s.total) {
+        ("", _) => "Starting\u{2026}".to_owned(),
+        (what, 0) => format!("{what}\u{2026}"),
+        (what, total) => format!("{what} {} of {}\u{2026}", grouped(s.done), grouped(total)),
     }
 }
 
