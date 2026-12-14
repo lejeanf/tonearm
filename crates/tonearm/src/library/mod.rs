@@ -10,7 +10,7 @@ pub mod snapshot;
 use crate::util::now_ms;
 use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
@@ -87,28 +87,6 @@ impl std::fmt::Debug for Handle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("library::Handle").finish_non_exhaustive()
     }
-}
-
-pub(crate) fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(format!(".{}-{n}.tmp", std::process::id()));
-    let tmp = PathBuf::from(tmp);
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        opts.mode(0o640);
-    }
-    let mut file = opts.open(&tmp)?;
-    file.write_all(data)?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&tmp, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })
 }
 
 fn make_browser_copy(
@@ -1033,28 +1011,6 @@ impl Actor {
 mod tests {
     use super::model::DbSong;
     use super::*;
-    use crate::testing::TempDir;
-
-    #[test]
-    fn concurrent_writes_of_one_file_all_succeed() {
-        let dir = TempDir::new("atomic");
-        let path = dir.join("thumb.jpg");
-        let writers: Vec<_> = (0..8)
-            .map(|_| {
-                let path = path.clone();
-                std::thread::spawn(move || {
-                    (0..50).all(|_| write_atomic(&path, &[7u8; 4096]).is_ok())
-                })
-            })
-            .collect();
-        assert!(writers.into_iter().all(|w| w.join().unwrap()));
-        assert_eq!(std::fs::read(&path).unwrap(), vec![7u8; 4096]);
-        assert_eq!(
-            std::fs::read_dir(&dir).unwrap().count(),
-            1,
-            "no temporary file is left"
-        );
-    }
 
     #[test]
     fn the_browser_copy_hash_follows_content_and_covers() {

@@ -8,7 +8,6 @@ use tonearm_proto::tidy::{BatchDetail, BatchInfo, Change, FieldSummary, Rename};
 
 use super::tags::{Field, Values};
 use crate::library::model::parent;
-use crate::library::write_atomic;
 
 const SHOWN: usize = 30;
 
@@ -206,10 +205,7 @@ impl Journal {
 
     pub fn save(&self, batch: &Batch) -> Result<(), String> {
         std::fs::create_dir_all(&self.0)
-            .and_then(|()| {
-                let json = serde_json::to_vec(batch).map_err(std::io::Error::other)?;
-                write_atomic(&self.path(batch.id), &json)
-            })
+            .and_then(|()| crate::fsutil::save_json(&self.path(batch.id), batch, 0o640))
             .map_err(|e| format!("the undo log cannot be written: {e}"))?;
         self.listed().insert(batch.id, batch.info());
         Ok(())

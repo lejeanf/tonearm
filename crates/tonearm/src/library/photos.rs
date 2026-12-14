@@ -66,10 +66,7 @@ pub struct PhotoInfo {
 }
 
 pub fn load(store: &Store) -> HashMap<u32, PhotoInfo> {
-    std::fs::read(store.dir().join(FILE_NAME))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+    crate::fsutil::load_json(&store.dir().join(FILE_NAME))
 }
 
 pub fn forget_dropped(photos: &mut HashMap<u32, PhotoInfo>) -> HashSet<String> {
@@ -95,7 +92,7 @@ pub fn forget_dropped(photos: &mut HashMap<u32, PhotoInfo>) -> HashSet<String> {
 pub fn save(store: &Store, photos: &HashMap<u32, PhotoInfo>) -> std::io::Result<()> {
     std::fs::create_dir_all(store.dir())?;
     let json = serde_json::to_vec(photos).map_err(std::io::Error::other)?;
-    super::write_atomic(&store.dir().join(FILE_NAME), &json)
+    crate::fsutil::write_atomic_concurrent(&store.dir().join(FILE_NAME), &json, 0o640)
 }
 
 #[derive(Clone)]
@@ -441,7 +438,18 @@ pub async fn run_pass(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TempDir;
     use serde_json::json;
+
+    #[test]
+    fn a_damaged_photo_list_is_kept_aside() {
+        let dir = TempDir::new("photos-damaged");
+        let store = Store::new(&dir);
+        std::fs::create_dir_all(store.dir()).unwrap();
+        std::fs::write(store.dir().join(FILE_NAME), "{broken").unwrap();
+        assert!(load(&store).is_empty());
+        assert!(store.dir().join("artist-photos.json.damaged").exists());
+    }
 
     #[test]
     fn names_match_without_case_accents_punctuation_or_the() {

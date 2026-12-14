@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize, Serializer};
 
+use crate::fsutil::{read_json_map, write_private};
+
 pub const FILE_NAME: &str = "secrets.json";
 const REDACTED: &str = "<redacted>";
 const MAX_CREDENTIAL_BYTES: u64 = 4096;
@@ -132,15 +134,8 @@ impl Secrets {
 }
 
 fn read_stored(path: &Path) -> Result<BTreeMap<String, Secret>> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => {
-            let raw: BTreeMap<String, String> = serde_json::from_str(&text)
-                .with_context(|| format!("{} is not a JSON object of strings", path.display()))?;
-            Ok(raw.into_iter().map(|(k, v)| (k, Secret(v))).collect())
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
-        Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
-    }
+    let raw = read_json_map(path)?;
+    Ok(raw.into_iter().map(|(k, v)| (k, Secret(v))).collect())
 }
 
 fn save(path: &Path, stored: &BTreeMap<String, Secret>) -> Result<()> {
@@ -150,26 +145,6 @@ fn save(path: &Path, stored: &BTreeMap<String, Secret>) -> Result<()> {
         .collect();
     let json = serde_json::to_vec_pretty(&plain)?;
     write_private(path, &json)
-}
-
-pub(crate) fn load_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -> T {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return T::default();
-    };
-    match serde_json::from_str(&text) {
-        Ok(v) => v,
-        Err(e) => {
-            let aside = path.with_extension("json.damaged");
-            tracing::warn!(error = %e, file = %path.display(), kept = %aside.display(), "state file is damaged");
-            let _ = std::fs::rename(path, aside);
-            T::default()
-        }
-    }
-}
-
-pub(crate) fn write_private(path: &Path, data: &[u8]) -> Result<()> {
-    crate::fsutil::write_atomic(path, data, 0o600)
-        .with_context(|| format!("cannot write {}", path.display()))
 }
 
 #[cfg(unix)]
