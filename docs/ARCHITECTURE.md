@@ -808,17 +808,26 @@ server"), which leaves every preview working.
   type (`Kind`: MP3, FLAC, MP4, Ogg Vorbis, Opus, WAV, AIFF, APE, WavPack) and
   every tag format (`Format`: ID3v2, Vorbis comments, MP4 atoms, APE). Vorbis comments are
   edited by their own key names, so a comment `lofty`'s generic tag would convert badly (a
-  bare `RATING`) is written back as it was; the other formats go through the generic tag.
+  bare `RATING`) is written back as it was, and every key `lofty` reads as the edited field
+  (`ALBUM ARTIST` beside `ALBUMARTIST`) is replaced with it; the other formats go through the
+  generic tag. After `lofty` has written an ID3v2 tag (MP3, WAV, AIFF), `id3::put_back` walks
+  the tag before and after and puts back, byte for byte and in their order, the frames `lofty`
+  left out or renamed: the sort names `TSOP`, `TSOA` and `TSOT` in ID3v2.3, a second `TXXX`
+  with the same name, and a `TXXX` whose name it wrote in upper case. It does so only when
+  what is missing is exactly what it can put back and it fits the padding; otherwise the check
+  below refuses the file.
   An item with an empty value is not counted as lost. The check refuses a copy
   that does not hold the new values (`NotBack`), that lost any other tag item, picture
-  included (`OthersLost`: the items before must all be among the items after), or whose sound
+  included (`OthersLost`, which names the item, as in "rewriting it would lose a tag it holds
+  (TSOP)": the items before must all be among the items after), or whose sound
   differs (`SoundChanged`): `tidy/sound.rs` compares, per container, the bytes that are not
   tags (MPEG, APE and WavPack streams without ID3 and APE tags; FLAC blocks other than
   comments and padding plus the frames; the MP4 `mdat`; the RIFF `data` or AIFF `SSND` chunk;
   Ogg packets other than the comment header). What `lofty` would drop without a word is
   refused instead: for a write every type but MP3 is parsed strictly (a comment that is not
   UTF-8, a field name outside the specification, a damaged atom or chunk make the file
-  `Unreadable`); an MP3 whose frames cannot be walked to the end of the tag, and an MP4 whose
+  `Unreadable`); an MP3, WAV or AIFF whose ID3 frames cannot be walked to the end of the tag
+  or are fewer after the write (`id3::lost_frame`), and an MP4 whose
   list of atoms (walked by `sound::keeps_atoms`, not by `lofty`) is not all there after the
   write, or that holds a `meta` directly under `moov` beside a `udta` (`lofty` would add a
   second tag list there), are `OthersLost`. A read-only file and a symbolic link (`Link`) are refused before
