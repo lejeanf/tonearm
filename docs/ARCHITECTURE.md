@@ -737,6 +737,14 @@ face (`/api/tidy…`). Nothing is written without a confirmed request, and no fi
 - **The dry run** (`GET /api/tidy/names`) answers one summary per album to rename plus the
   folders left alone; an album's old and new file names (`/api/tidy/names/{id}`) are read when
   its row is unfolded.
+- **Fix all tags** (`views/tidy_fix.rs`) is a walk through those folders inside the File names
+  tab. It first writes the certain fixes (`/api/tidy/apply-confident`), then reads the plan
+  again. A case is `GET /api/tidy/album/{id}`, whose `files` names every file of the folder,
+  with current values from `/api/tidy/tags`. An untouched suggestion goes through
+  `/api/tidy/album/{id}/apply`; typed values go through `/api/tidy/edit` for every file of the
+  folder that differs, without MusicBrainz ids. A mixed folder never gets a suggested album
+  name and is never applied whole. The step waits on `GET /api/tidy/work` until the job ends;
+  a refusal or a failure keeps the case. Skips last until the tab is left.
 
 ### The naming convention
 
@@ -808,6 +816,12 @@ server"), which leaves every preview working.
   offers the same retry. The next job replaces the list.
 - **Runs**: the batches of a rename of several albums share a `run` id. Changes shows them as
   one row, and `POST /api/tidy/run/{id}/undo` undoes those still standing, newest first.
+- **The Changes list**: each batch in `GET /api/tidy/work` carries `summary`, one entry per
+  field with the number of files and the old and new value (empty when the files differ; a
+  rename has one `Folder` entry). `GET /api/tidy/batch/{id}` answers `changes` (file, field,
+  old, new) and `moves` (from, to) for an unfolded row, 404 for an unknown id. A tag batch is
+  labelled with the artist and album as they will read after its changes. The row's date is
+  the batch id, in milliseconds.
 - **Undo log** (`tidy/journal.rs`): `<state>/tidy-journal/<id>.json`, written before the first
   file of a batch is touched, with the old tag values or old paths and MPD's stickers. A batch
   can be undone unless a later one still standing touched the same files. An undo that fails

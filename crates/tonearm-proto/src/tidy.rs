@@ -220,6 +220,8 @@ pub struct FixCandidate {
 pub struct AlbumFix {
     pub album: TidyAlbum,
     pub version: String,
+    #[serde(default)]
+    pub files: Vec<String>,
     pub candidates: Vec<FixCandidate>,
     pub note: Option<String>,
 }
@@ -358,6 +360,22 @@ pub struct BatchInfo {
     pub run: u64,
     #[serde(default)]
     pub albums: u32,
+    #[serde(default)]
+    pub summary: Vec<FieldSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FieldSummary {
+    pub field: String,
+    pub old: String,
+    pub new: String,
+    pub files: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BatchDetail {
+    pub changes: Vec<Change>,
+    pub moves: Vec<Rename>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

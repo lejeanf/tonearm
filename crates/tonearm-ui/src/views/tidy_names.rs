@@ -47,7 +47,7 @@ fn part(from: &str, to: &str) -> AnyView {
     view! { <span class="name changes">{marked(&a, same)}{marked(&b, same)}</span> }.into_any()
 }
 
-fn files_table(files: Vec<Rename>) -> impl IntoView {
+pub(super) fn files_table(files: Vec<Rename>) -> impl IntoView {
     view! {
         <table class="files" aria-label="Files">
             <thead>
@@ -173,13 +173,21 @@ fn album_row(
 fn left_alone(w: Writes, blocked: Vec<Blocked>, files: u32) -> impl IntoView {
     let shown = RwSignal::new(false);
     let blocked = StoredValue::new(blocked);
+    let writable = move || w.work.with(|o| o.as_ref().is_some_and(|o| o.writable));
     view! {
-        <button class="more" type="button" aria-expanded=move || shown.get().to_string() on:click=move |_| shown.update(|s| *s = !*s)>
-            {match files {
-                1 => "Left alone: 1 file, fix its tags first".to_owned(),
-                n => format!("Left alone: {}, fix their tags first", plural(n, "file")),
-            }}
-        </button>
+        <div class="left-head">
+            <button class="more" type="button" aria-expanded=move || shown.get().to_string() on:click=move |_| shown.update(|s| *s = !*s)>
+                {match files {
+                    1 => "Left alone: 1 file, fix its tags first".to_owned(),
+                    n => format!("Left alone: {}, fix their tags first", plural(n, "file")),
+                }}
+            </button>
+            {move || writable().then(|| view! {
+                <button class="btn" type="button" disabled=move || !w.open() on:click=move |_| w.walking.set(true)>
+                    "Fix all tags"
+                </button>
+            })}
+        </div>
         <Show when=move || shown.get()>
             <table class="files why left" aria-label="Left alone">
                 <thead>
