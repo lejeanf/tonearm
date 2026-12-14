@@ -341,6 +341,23 @@ MUTATIONS = [
         "            .filter_map(|n| self.spelling_of(&s, n).ok())\n            .collect();",
         "            .filter_map(|n| self.spelling_of(&s, n).ok())\n            .take(1)\n            .collect();",
     ),
+    (
+        "a rescan under way that holds back the next merge",
+        "tidy::work::tests::jobs::a_merge_asked_while_the_library_rescans",
+        "a merge does not wait for a rescan under way",
+        "tidy/work.rs",
+        "        let written = lock(&self.merges).written.clone();",
+        "        let written = lock(&self.merges).written.clone();\n"
+        '        self.work.begin("Updating the library", false);',
+    ),
+    (
+        "a merge written during a rescan left without its own",
+        "tidy::work::tests::jobs::a_merge_asked_while_the_library_rescans",
+        "exactly one more rescan follows",
+        "tidy/work.rs",
+        "if lock(&this.merges).settled(turn) && !this.work.status().running {",
+        "if lock(&this.merges).settled(turn) && !this.work.status().running && turn < 3 {",
+    ),
 ]
 
 
