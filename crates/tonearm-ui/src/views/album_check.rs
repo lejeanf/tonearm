@@ -1,17 +1,12 @@
-//! "Check this album" on an album page: what the fixing pages would change in this album,
-//! one line per problem with the button that leads there.
-
+use crate::ui::{failed, fetch_into, loading};
 use leptos::prelude::*;
-use leptos::task::spawn_local;
 use tonearm_proto::album_check::{
     AlbumCheck as Check, AlbumProblem, AlbumProblemKind as Kind, Unchecked,
 };
 
-use crate::http;
 use crate::route::{Route, intern};
 use crate::ui::Ic;
 
-/// The page whose scan a check of this kind reads.
 fn scans(kind: Kind) -> Route {
     match kind {
         Kind::Cover => Route::Covers,
@@ -60,10 +55,7 @@ fn line(p: AlbumProblem, find_cover: Callback<()>) -> impl IntoView {
 #[component]
 pub fn AlbumCheck(album: u32, open: RwSignal<bool>, find_cover: Callback<()>) -> impl IntoView {
     let found = RwSignal::new(None::<Result<Check, String>>);
-    spawn_local(async move {
-        let r = http::get::<Check>(&format!("/api/library/album/{album}/check")).await;
-        found.try_set(Some(r.map_err(String::from)));
-    });
+    fetch_into(found, format!("/api/library/album/{album}/check"));
     view! {
         <section class="alb-check" aria-labelledby="h-chk">
             <p class="chk-head">
@@ -71,8 +63,8 @@ pub fn AlbumCheck(album: u32, open: RwSignal<bool>, find_cover: Callback<()>) ->
                 <button class="btn ghost sm" type="button" on:click=move |_| open.set(false)>"Close"</button>
             </p>
             {move || match found.get() {
-                None => view! { <p class="muted" role="status">"Checking\u{2026}"</p> }.into_any(),
-                Some(Err(e)) => view! { <p class="err-msg" role="alert">{e}</p> }.into_any(),
+                None => loading("Checking\u{2026}"),
+                Some(Err(e)) => failed(e),
                 Some(Ok(c)) => {
                     let fine = c.problems.is_empty() && c.unchecked.is_empty();
                     let none = c.problems.is_empty() && !c.unchecked.is_empty();

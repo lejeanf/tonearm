@@ -1,8 +1,6 @@
-//! The full player and the queue page. A tap shows its effect at once; the next server event
-//! corrects it.
-
 use std::time::Duration;
 
+use crate::live::plural;
 use leptos::prelude::*;
 use tonearm_proto::library::{LibItem, THUMB_LARGE, THUMB_SMALL};
 use tonearm_proto::playlist::AddSource;
@@ -11,13 +9,12 @@ use wasm_bindgen::JsCast;
 use web_sys::{Element, MouseEvent, PointerEvent};
 
 use super::rate::{IN_MUSIC, rate_button};
+use crate::library::fmt_total;
 use crate::library::{Lib, lib, track_cover};
-use crate::live::{
-    Live, fmt_audio, fmt_ms, fmt_total, live as live_ctx, next_repeat, plural, repeat_mode,
-};
-use crate::preview::CoverState;
+use crate::live::{Live, fmt_audio, fmt_ms, live as live_ctx, next_repeat, repeat_mode};
 use crate::route::Route;
 use crate::station;
+use crate::ui::CoverState;
 use crate::ui::{AddTarget, CoverArt, Ic, store};
 use crate::views::seek::SeekBar;
 use crate::ws::Conn;
@@ -89,15 +86,10 @@ pub fn Player(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
     let lib = lib();
     let hold = long_press();
     let dragging = RwSignal::new(None::<u32>);
-    // `None`: nothing playing. A separate memo, so an unrelated update never rebuilds the
-    // slider under a finger.
     let length = Memo::new(move |_| {
         live.player
             .with(|p| p.current.as_ref().map(|t| t.duration_ms))
     });
-    // A real modal: focus moves in on open, Escape closes, and the page underneath is `inert`
-    // meanwhile (app.rs), so Tab cannot leave the player. Opened with the keyboard, the close
-    // button takes the focus and the bar gets it back; with a pointer, no control is ringed.
     let by_key = crate::keys::keyboard();
     let close = NodeRef::<leptos::html::Button>::new();
     let sheet = NodeRef::<leptos::html::Div>::new();
@@ -258,8 +250,6 @@ struct LongPress<D, U, C> {
     click: C,
 }
 
-/// Holding a finger on a `[data-tip]` button shows its label; letting go then does nothing
-/// else.
 fn long_press() -> LongPress<
     impl Fn(PointerEvent) + Copy + 'static,
     impl Fn(PointerEvent) + Copy + 'static,
@@ -315,7 +305,6 @@ fn long_press() -> LongPress<
     LongPress { down, up, click }
 }
 
-/// The playing track's album in the library: its page, its title and the artist's page.
 fn library_links(lib: Lib, artist: &str) -> Option<(String, String, String)> {
     let (id, album_artist) = lib.playing.get()?;
     lib.catalog.with(|c| {
@@ -352,7 +341,6 @@ pub fn Queue() -> impl IntoView {
     let (sh, rp) = shuffle_repeat(live, conn);
     let play_from = move |id: u32| conn.command(Command::PlayFrom { id }, None);
 
-    // (current index, earlier tracks newest first, later tracks)
     let split = move || {
         let cur = live.current_index();
         live.queue.with(|q| {
@@ -372,7 +360,8 @@ pub fn Queue() -> impl IntoView {
                     live.queue
                         .with(|q| {
                             let total: u64 = q.tracks.iter().filter_map(|t| t.duration_ms).map(u64::from).sum();
-                            format!("{} · {}", plural(q.tracks.len(), "track"), fmt_total(total))
+                            let secs = u32::try_from(total / 1000).unwrap_or(u32::MAX);
+                            format!("{} · {}", plural(q.tracks.len(), "track"), fmt_total(secs))
                         })
                 }}
             </p>

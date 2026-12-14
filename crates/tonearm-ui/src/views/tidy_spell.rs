@@ -1,3 +1,4 @@
+use crate::ui::failed;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::json;
@@ -181,7 +182,7 @@ fn step(walk: Walk, i: usize, g: SpellingGroup, state: Done) -> impl IntoView {
                 Done::No => "",
             })}
             {body}
-            {move || walk.steps.problem.get().map(|e| view! { <p class="err-msg" role="alert">{e}</p> })}
+            {move || walk.steps.problem.get().map(failed)}
             <div class="btns wrap fx-acts">
                 {open
                     .then(|| {
