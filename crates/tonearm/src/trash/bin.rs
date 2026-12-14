@@ -17,7 +17,9 @@ use super::mover;
 use crate::duplicates::audio::Stamp;
 use crate::engine::activity::MAX_ITEMS;
 use crate::fileerror::FileError;
-use crate::fsutil::{DEADLINE, must_be_off, off, off_late, real_dir, remove_empty, there, walk};
+use crate::fsutil::{
+    DEADLINE, Late, must_be_off, off, off_late, real_dir, remove_empty, there, walk,
+};
 use crate::library::model::parent;
 use crate::tidy::files;
 
@@ -123,7 +125,7 @@ pub struct Bin {
     job: Mutex<Job>,
     stop: AtomicBool,
     left_behind: AtomicUsize,
-    late: Arc<AtomicUsize>,
+    late: Arc<Late>,
     saving: Mutex<()>,
     old_dir: AtomicBool,
     probe: Mutex<Option<(Instant, Result<(), String>)>>,
@@ -308,7 +310,7 @@ impl Bin {
     }
 
     pub fn settled(&self) -> Result<(), String> {
-        if self.late.load(Ordering::SeqCst) == 0 {
+        if self.late.count() == 0 {
             Ok(())
         } else {
             Err(
