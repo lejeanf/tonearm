@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use crate::duplicates::audio::{Stamp, stamp};
+use crate::fsutil::there;
 use crate::tidy::files;
 
 pub const DEADLINE: Duration = Duration::from_secs(60);
@@ -132,10 +133,6 @@ fn retried<T>(mut call: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T
             other => return other,
         }
     }
-}
-
-fn there(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok()
 }
 
 fn make_parents(root: &Path, rel: &str, like: &Metadata) -> Result<(), Refused> {
