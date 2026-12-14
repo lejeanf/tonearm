@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::Cursor;
+use std::io::{Cursor, Seek as _, SeekFrom, Write as _};
 
 use lofty::config::{ParseOptions, WriteOptions};
-use lofty::file::AudioFile as _;
+use lofty::file::{AudioFile as _, FileType};
 use lofty::id3::v2::Id3v2Tag;
 use lofty::mpeg::MpegFile;
 use lofty::tag::TagExt as _;
@@ -432,30 +432,187 @@ fn count(raw: &Raw) -> BTreeMap<&[u8], usize> {
     out
 }
 
-pub fn keeps_frames(before: Option<&Head>, after: Option<&Head>, fields: &[Field]) -> bool {
+fn blank(f: &Frame) -> bool {
+    f.body.iter().skip(1).all(|&b| b == 0)
+}
+
+fn decoded(encoding: u8, b: &[u8]) -> String {
+    let wide = |b: &[u8], big: bool| {
+        let units = b.as_chunks::<2>().0.iter().map(|c| {
+            if big {
+                u16::from_be_bytes(*c)
+            } else {
+                u16::from_le_bytes(*c)
+            }
+        });
+        String::from_utf16_lossy(&units.collect::<Vec<u16>>())
+    };
+    let text = match (encoding, b) {
+        (0, _) => b.iter().map(|&c| char::from(c)).collect(),
+        (1, [0xFE, 0xFF, rest @ ..]) | (2, rest) => wide(rest, true),
+        (1, [0xFF, 0xFE, rest @ ..]) | (1, rest) => wide(rest, false),
+        _ => String::from_utf8_lossy(b).into_owned(),
+    };
+    text.trim_end_matches('\0').to_owned()
+}
+
+fn user_text(f: &Frame) -> Option<(String, String)> {
+    let (&encoding, rest) = f.body.split_first()?;
+    if f.flags[1] != 0 {
+        return None;
+    }
+    let (name, value) = if matches!(encoding, 1 | 2) {
+        let (names, value) = split_terminated(rest, 1)?;
+        (names[0], value)
+    } else {
+        let at = rest.iter().position(|&c| c == 0)?;
+        (&rest[..at], &rest[at + 1..])
+    };
+    Some((decoded(encoding, name), decoded(encoding, value)))
+}
+
+fn restored(old: &Raw, new: &Raw, fields: &[Field]) -> Option<Vec<Frame>> {
+    let same = |a: &Frame, b: &Frame| a.id == b.id && a.body == b.body;
+    let changed: Vec<&[u8]> = fields.iter().flat_map(|f| edited(*f)).copied().collect();
+    let mut out = new.frames.clone();
+    let mut touched = false;
+    for was in old.frames.iter().filter(|f| f.id == b"TXXX") {
+        if out.iter().any(|f| same(f, was)) {
+            continue;
+        }
+        let Some((name, value)) = user_text(was) else {
+            continue;
+        };
+        let respelled = out.iter_mut().find(|f| {
+            f.id == was.id
+                && !old.frames.iter().any(|o| same(o, f))
+                && user_text(f).is_some_and(|(n, v)| n.eq_ignore_ascii_case(&name) && v == value)
+        });
+        if let Some(frame) = respelled {
+            frame.clone_from(was);
+            touched = true;
+        }
+    }
+    let ids: std::collections::BTreeSet<&[u8]> = old.frames.iter().map(|f| &f.id[..]).collect();
+    for id in ids {
+        if changed.contains(&kin(id)) || kin(id) != id {
+            continue;
+        }
+        let ours = |f: &&Frame| f.id == id && !blank(f);
+        let was: Vec<&Frame> = old.frames.iter().filter(ours).collect();
+        let kept = out.iter().filter(ours).count();
+        let lost = was
+            .iter()
+            .filter(|f| !out.iter().any(|o| same(o, f)))
+            .count();
+        if lost == 0 || was.len() < kept {
+            continue;
+        }
+        let at = out.iter().position(|f| f.id == id).unwrap_or(out.len());
+        out.retain(|f| !ours(&f));
+        let at = at.min(out.len());
+        out.splice(at..at, was.into_iter().cloned());
+        touched = true;
+    }
+    touched.then_some(out)
+}
+
+pub fn held(f: &mut File, kind: FileType) -> std::io::Result<Option<(u64, Head)>> {
+    let big = match kind {
+        FileType::Mpeg => return Ok(head(f)?.map(|h| (0, h))),
+        FileType::Aiff => true,
+        FileType::Wav => false,
+        _ => return Ok(None),
+    };
+    let end = f.metadata()?.len();
+    let mut at = 12;
+    let mut h = [0; 8];
+    while at + 8 <= end && read_at(f, at, &mut h)? == 8 {
+        let size = [h[4], h[5], h[6], h[7]];
+        let len = u64::from(if big {
+            u32::from_be_bytes(size)
+        } else {
+            u32::from_le_bytes(size)
+        });
+        if h[..4].eq_ignore_ascii_case(b"id3 ") {
+            if len > LARGEST_HEAD {
+                return Ok(None);
+            }
+            let mut bytes = vec![0; len.min(end - at - 8) as usize];
+            read_at(f, at + 8, &mut bytes)?;
+            if bytes.len() < 10 || &bytes[..3] != b"ID3" || !(2..=4).contains(&bytes[3]) {
+                return Ok(None);
+            }
+            bytes.truncate((10 + synchsafe(&bytes[6..10])).min(bytes.len()));
+            let tags = vec![(0, bytes.len())];
+            return Ok(Some((at + 8, Head { bytes, tags })));
+        }
+        at += 8 + len + (len & 1);
+    }
+    Ok(None)
+}
+
+pub fn put_back(
+    file: &mut File,
+    kind: FileType,
+    before: Option<&(u64, Head)>,
+    fields: &[Field],
+) -> std::io::Result<()> {
+    let (Some((_, before)), Some((at, after))) = (before, held(file, kind)?) else {
+        return Ok(());
+    };
+    let (olds, news) = (before.raw(), after.raw());
+    let ([old], [new], [(0, room)]) = (olds.as_slice(), news.as_slice(), after.tags.as_slice())
+    else {
+        return Ok(());
+    };
+    if old.major != new.major || old.major < 3 || !old.complete || !new.complete {
+        return Ok(());
+    }
+    let Some(frames) = restored(old, new, fields) else {
+        return Ok(());
+    };
+    let mut tag = build(&Raw {
+        major: new.major,
+        flags: new.flags,
+        frames,
+        complete: true,
+    });
+    if tag.len() > *room {
+        return Ok(());
+    }
+    tag.resize(*room, 0);
+    tag[6..10].copy_from_slice(&to_synchsafe(room - 10));
+    file.seek(SeekFrom::Start(at))?;
+    file.write_all(&tag)
+}
+
+pub fn lost_frame(before: Option<&Head>, after: Option<&Head>, fields: &[Field]) -> Option<String> {
     let tags = |h: Option<&Head>| h.map(Head::raw).unwrap_or_default();
     let (old, new) = (tags(before), tags(after));
     if old.iter().any(|t| !t.complete) {
-        return false;
+        return Some("a frame of a tag that cannot be read to its end".to_owned());
     }
     let changed: Vec<&[u8]> = fields.iter().flat_map(|f| edited(*f)).copied().collect();
     let have: BTreeMap<&[u8], usize> = new.first().map(count).unwrap_or_default();
     if old.iter().any(|t| t.major == 2) {
         let most = old.iter().map(|t| t.frames.len()).max().unwrap_or(0);
-        return have.values().sum::<usize>() + changed.len() >= most;
+        let fewer = have.values().sum::<usize>() + changed.len() < most;
+        return fewer.then(|| "a frame".to_owned());
     }
-    let counted = old.iter().all(|t| {
-        count(t).into_iter().all(|(id, n)| {
-            let kept = have.get(id).copied().unwrap_or(0);
-            if id == b"TSIZ" || (!repeats(id) && changed.contains(&id)) {
-                true
-            } else if repeats(id) {
-                kept + changed.iter().filter(|c| **c == id).count() >= n
-            } else {
-                kept > 0
-            }
-        })
-    });
+    for (id, n) in old.iter().flat_map(count) {
+        let kept = have.get(id).copied().unwrap_or(0);
+        let held = if id == b"TSIZ" || (!repeats(id) && changed.contains(&id)) {
+            true
+        } else if repeats(id) {
+            kept + changed.iter().filter(|c| **c == id).count() >= n
+        } else {
+            kept > 0
+        };
+        if !held {
+            return Some(String::from_utf8_lossy(id).into_owned());
+        }
+    }
     let private = |t: &Raw| {
         t.frames
             .iter()
@@ -467,5 +624,5 @@ pub fn keeps_frames(before: Option<&Head>, after: Option<&Head>, fields: &[Field
     let bytes_kept = old
         .first()
         .is_none_or(|t| private(t).iter().all(|p| p.0 == b"GEOB" || now.contains(p)));
-    counted && bytes_kept
+    (!bytes_kept).then(|| "PRIV".to_owned())
 }
