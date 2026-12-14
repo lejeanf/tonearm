@@ -1,5 +1,3 @@
-//! The pages behind the routes. Parts of Music and Settings still show sample data (see `preview`).
-
 pub mod album_check;
 pub mod artist_pictures;
 pub mod automations;
@@ -28,6 +26,7 @@ pub mod tidy;
 mod tidy_albums;
 mod tidy_diff;
 mod tidy_names;
+mod tidy_run;
 pub mod trash;
 pub mod unstick;
 pub mod updates;

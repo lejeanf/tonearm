@@ -87,6 +87,8 @@ async fn scenario(dir: &std::path::Path) -> Result<(), Error> {
     s.get("/api/covers").await?;
     s.get("/api/tidy").await?;
     s.get("/api/tidy/work").await?;
+    s.get("/api/tidy/log?after=0").await?;
+    s.get("/api/tidy/batches?before=1").await?;
     s.get("/api/tidy/names").await?;
     s.post(
         "/api/tidy/tags",
