@@ -182,6 +182,13 @@ Details: [Updater](#updater) and [RELEASING.md](RELEASING.md).
   `#/settings/updates`, ...), so deep links work without server routing.
 - **Look:** Apple-friendly: system fonts, large titles, inset grouped lists, switches,
   bottom sheets, safe areas. Compact rows (44 px, 56 px with a subtitle).
+- **Bottom bars:** the page scrolls inside `.shell` (fixed, `inset:0`); the tab bar and the
+  now-playing bar are fixed to its bottom, above `env(safe-area-inset-bottom)`. In a Home Screen
+  app (`display-mode: standalone`) the shell and both bars are placed from `100lvh` instead of
+  `bottom:0`: there are no browser bars there, so the large viewport is the screen, whatever
+  height WebKit gives the layout viewport. `e2e/artists-list.spec.ts` checks the bars against the
+  viewport's bottom edge with and without an iPhone safe area, and that the standalone rules
+  place them from `100lvh`; Chromium cannot show WebKit's standalone viewport itself.
 - **Settings apply at once.** There are no Save buttons: a switch or choice sends one
   `SetSetting` command and shows a "Saved" check when the server acknowledges it; a text
   field applies on Enter or blur when valid. Only secrets, destructive confirmations and
@@ -1798,15 +1805,29 @@ for the rows, or a reactive slot per chunk, made the first frame slower and cost
 about 10 KB more on its first load.
 Each 40-row chunk is a `ul` with `content-visibility:auto`; its height before it is first drawn
 is `--chunk`, 40 times the first row's height, so a jump does not land on a guessed height.
+A new catalog (the server's index hash changes, for example once the cover check has run)
+draws the list again in place: Leptos keeps the list element, so the chunks appended by hand
+are removed first and the rows built before are appended again in the same task, each artist
+once, so the scroll position and a held rail letter survive the redraw. A chunk holding fewer
+than 40 rows (the first 20, the rest of the first chunk, the last one) gets an intrinsic size
+for its own row count, set through the CSSOM (the page's CSP blocks `style` attributes), so off
+screen it does not count as a whole chunk. After the
+last chunk the list ends with "End of list (N artists)" and **Back to top**.
 - **Now playing**: one effect adds the `now` class to the playing artist's row by its id,
   instead of every row watching the player.
 - **Rail**: a pointer move lights its letter directly (the `at` class), with no reactive update
   in between, and scrolls once per frame, however many moves arrive. The jump builds rows only
   as far as that letter, puts its first artist just under the sticky header, and corrects for a
-  few frames while the chunks it passed are drawn. The rail's position and height are set from
-  where it sits and the player bar's top (`fit_rail`, on mount and on resize); below 13 px a
-  letter, every other letter is a dot. The letters of the rows on screen (`on`) are found after
-  the scroll settles, one read per frame.
+  few frames while the chunks it passed are drawn. The rail runs from the lower of the sticky
+  header's bottom and the list's top down to 12 px above the player bar, or the list's end when
+  that comes first. `fit_rail` reads the header, list and player boxes on mount, on resize and
+  when the lines above the list change; each scroll frame then sets the top and height from
+  `scrollTop` and `scrollHeight` alone (`place_rail`). During a drag on the rail it keeps its
+  box: the height is not refitted and the sticky top is pinned where the rail stood when the
+  drag began, so the letters stay under the finger while the list scrolls; release refits it. Below 13 px a letter, every other letter is a dot. The letters of the rows
+  on screen (`on`) are found after the scroll settles, one read per frame. After a long jump the
+  chunks there are not drawn yet (`content-visibility:auto`) and the probe finds no row; only
+  then it tries again on the next frames, up to 8.
 - **Events**: one native listener on the list handles pointer, wheel (passive, so scrolling never
   waits for it), drag start and picture loads; each `on:` handler would add its own code.
 - **Mouse drag**: a press on the list that moves 6 px scrolls it instead of clicking, and on

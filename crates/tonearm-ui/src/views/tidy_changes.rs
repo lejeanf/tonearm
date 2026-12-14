@@ -472,7 +472,11 @@ mod tests {
         assert_eq!(summary_line(&[a.clone(), a]), "Folder A/x \u{2192} A/y");
         let x = batch(&[("Album", "X", "New", 2)]);
         let y = batch(&[("Album", "Y", "New", 3)]);
-        assert_eq!(summary_line(&[x, y]), "Album \u{2192} New");
+        assert_eq!(
+            summary_line(&[x, y]),
+            "Album \u{2192} New",
+            "differing old values are not said"
+        );
     }
 
     fn change(file: &str, field: &str, old: &str, new: &str) -> Change {
@@ -497,7 +501,8 @@ mod tests {
         assert_eq!(split.files, 2);
         assert_eq!(
             split.shared,
-            [("Album".to_owned(), "Old".to_owned(), "New".to_owned())]
+            [("Album".to_owned(), "Old".to_owned(), "New".to_owned())],
+            "only what every file shares is said once"
         );
         let rows: Vec<(&str, Vec<&str>)> = split
             .rows
@@ -514,7 +519,8 @@ mod tests {
             [
                 ("A/b.flac", vec!["Track"]),
                 ("A/a.flac", vec!["Track", "Title"])
-            ]
+            ],
+            "rows go by track"
         );
     }
 }
