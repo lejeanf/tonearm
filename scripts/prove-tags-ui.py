@@ -10,7 +10,7 @@ MUTATIONS = [
     (
         'a value of some files said for all',
         'what_every_file_shares',
-        'test result: FAILED',
+        'only what every file shares is said once',
         'src/views/tidy_changes.rs',
         '.filter(|(_, n)| **n == files.len())',
         '.filter(|(_, n)| **n >= 1)',
@@ -18,7 +18,7 @@ MUTATIONS = [
     (
         'unfolded rows in path order',
         'what_every_file_shares',
-        'test result: FAILED',
+        'rows go by track',
         'src/views/tidy_changes.rs',
         '(number.unwrap_or(u32::MAX), file.clone())',
         '(number.map_or(0, |_| 0), file.clone())',
@@ -26,7 +26,7 @@ MUTATIONS = [
     (
         "a run that keeps the first batch's values",
         'the_batches_of_a_run_add_up',
-        'test result: FAILED',
+        'differing old values are not said',
         'src/views/tidy_changes.rs',
         'if held.old != s.old {',
         'if held.old.is_empty() {',
@@ -34,7 +34,7 @@ MUTATIONS = [
     (
         'typed values dropped for the suggestion',
         'an_edited_value_goes_to_every_file',
-        'test result: FAILED',
+        'a typed value reaches every file that differs',
         'src/views/tidy_fix.rs',
         'Some(i) if untouched && !case.mixed',
         'Some(i) if !case.mixed',
@@ -42,7 +42,7 @@ MUTATIONS = [
     (
         'a mixed folder applied whole',
         'a_mixed_folder_is_never_applied_whole',
-        'test result: FAILED',
+        'a mixed folder is never applied whole',
         'src/views/tidy_fix.rs',
         'Some(i) if untouched && !case.mixed',
         'Some(i) if untouched',
@@ -50,7 +50,7 @@ MUTATIONS = [
     (
         'an empty input written',
         'an_empty_input_leaves_the_tag_alone',
-        'test result: FAILED',
+        'an empty input leaves the tag alone',
         'src/views/tidy_fix.rs',
         'if value.is_empty() {\n            continue;',
         'if false {\n            continue;',
@@ -58,7 +58,7 @@ MUTATIONS = [
     (
         'per file changes dropped from an edit',
         'an_edited_value_goes_to_every_file',
-        'test result: FAILED',
+        'a typed value reaches every file that differs',
         'src/views/tidy_fix.rs',
         'edits.extend(case.per_file.iter().cloned());',
         '',

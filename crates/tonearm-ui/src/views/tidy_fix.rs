@@ -840,14 +840,19 @@ mod tests {
                 change("a/1", "Album", "", "Mine"),
                 change("a/2", "Album", "Old", "Mine"),
                 change("a/1", "Track", "", "1"),
-            ])
+            ]),
+            "a typed value reaches every file that differs"
         );
     }
 
     #[test]
     fn an_empty_input_leaves_the_tag_alone() {
         let c = case(None, Vec::new());
-        assert_eq!(outcome(&c, &typed("", "")), Outcome::Nothing);
+        assert_eq!(
+            outcome(&c, &typed("", "")),
+            Outcome::Nothing,
+            "an empty input leaves the tag alone"
+        );
     }
 
     #[test]
@@ -857,7 +862,8 @@ mod tests {
         c.fields[0].write = String::new();
         assert_eq!(
             outcome(&c, &typed("", "Folk")),
-            Outcome::Edit(vec![change("a/1", "Title", "x", "y")])
+            Outcome::Edit(vec![change("a/1", "Title", "x", "y")]),
+            "a mixed folder is never applied whole"
         );
     }
 
