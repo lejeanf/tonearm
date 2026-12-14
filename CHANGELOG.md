@@ -21,6 +21,11 @@ means nothing has been released yet.
   were renamed to upper case in MP3, WAV and AIFF).
 - **WAV and AIFF files no longer lose a custom field that is there twice** when their tags are
   written (before: one of the two was dropped without a word).
+- **A tag write no longer rewrites tags it was not asked to change.** In MP3, WAV and AIFF a
+  genre of two values could come out as "(Rock)Pop" and a track "3 of 12" in another form. They now stay byte for byte.
+- **A file with a year that is not a year** ("unknown") is listed with its other tags
+  (before: it could not be read at all).
+- A damaged AIFF or WAV that looked like an MP3 is refused instead of being given an MP3 tag.
 - A file whose tags still cannot all be kept is left as it is and the reason names the field,
   as in "rewriting it would lose a tag it holds (TSOP)"; the rest of the batch is written.
 

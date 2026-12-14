@@ -557,7 +557,6 @@ fn a_flac_that_cannot_be_written_is_still_read() {
 }
 
 #[test]
-#[ignore = "defect: an MP3, WAV or AIFF with the year unknown cannot be read at all (Unreadable)"]
 fn an_id3_file_with_an_unknown_year_is_still_read() {
     let tag = audio::id3v2(3, &with_frame("TYER", &audio::latin("unknown")));
     let mut failures = Vec::new();

@@ -461,7 +461,10 @@ read-only, it changed while it was being fixed, a name already taken) naming the
 **Retry failed** tries again the files that can succeed once you have dealt with the reason,
 and the ones a Stop or a restart of the server left. A file that was changed in the meantime,
 by you or another program, is left alone and named instead of being written over. An album
-whose tags changed since the list was shown is left alone and named. A file that failed is exactly as before: each file is
+whose tags changed since the list was shown is left alone and named. A file whose other tags
+could not all be kept is not written, and the reason names the tag ("rewriting it would lose
+a tag it holds (TSOP)"): this happens with MP3 tags in the old ID3v2.2 form, and with a tag
+that has no spare room left. A file that failed is exactly as before: each file is
 rewritten as a copy, the copy is read back and compared (the new values, every other tag, the
 cover, the sound), and only then takes the place of the original. A written file is a new file
 on the disk: hard links to the old one keep the old tags. Nothing is ever overwritten. Renames
