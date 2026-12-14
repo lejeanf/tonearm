@@ -313,19 +313,15 @@ or of the library when its name starts with `tidy::`. A mutation whose anchor is
 failure, not a pass. Add one for every new guard.
 
 ```sh
-python3 scripts/prove-tags-ui.py           # the Tags & names unit tests of the interface
+python3 scripts/prove-ui.py                # every interface mutation, on a clean tree
+python3 scripts/prove-ui.py rail           # those whose description contains "rail"
 ```
 
-The same for the logic of the Changes list and Fix all tags: each mutation breaks one rule in
-`crates/tonearm-ui`, runs the unit test that pins it and restores the file (run by hand).
-
-```sh
-python3 scripts/prove-ui-guards.py         # the interface's browser guards (artists-list.spec.ts)
-```
-
-The same for the interface, run by hand (no CI job runs it: each mutation needs a build). Each
-mutation puts a fixed bug back into `crates/tonearm-ui`, rebuilds the interface and the server,
-and runs the Playwright test that guards it
+The same for the interface, run by hand (no CI job runs it: a browser mutation needs a build).
+Each mutation puts a fixed bug back into `crates/tonearm-ui`, requires the assertion text it
+names and restores the file. A `unit` mutation runs one unit test of `tonearm-ui` (the logic
+of the Changes list and Fix all tags); a `browser` mutation rebuilds the interface and the
+server and runs the Playwright test of `artists-list.spec.ts` that guards it
 (`TONEARM_BIN` and `TONEARM_FAKE_MPD` from `CARGO_TARGET_DIR`'s debug build; `E2E_DIR` points at
 an installed copy of `e2e/` if the checkout's has no `node_modules`).
 
