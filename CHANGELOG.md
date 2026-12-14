@@ -8,6 +8,22 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Tags & names writes files it refused with "rewriting it would lose other tag fields".**
+  Merging an artist spelled several ways, a fix or an edit now goes through on:
+  - MP3 files tagged in ID3v2.3 that hold a sort name for the artist, album or title (what
+    MusicBrainz Picard and iTunes write);
+  - MP3 files that hold the same custom field twice;
+  - FLAC, Ogg and Opus files with an `ALBUM ARTIST` field beside or instead of `ALBUMARTIST`
+    (before: "the new value did not read back"); the merge now updates both.
+  Every other field stays as it was, custom fields keep the exact name they had (before: some
+  were renamed to upper case in MP3, WAV and AIFF).
+- **WAV and AIFF files no longer lose a custom field that is there twice** when their tags are
+  written (before: one of the two was dropped without a word).
+- A file whose tags still cannot all be kept is left as it is and the reason names the field,
+  as in "rewriting it would lose a tag it holds (TSOP)"; the rest of the batch is written.
+
 ## [0.1.11] - 2026-12-13
 
 ### Changed

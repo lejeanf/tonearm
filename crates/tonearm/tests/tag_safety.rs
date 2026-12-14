@@ -942,7 +942,7 @@ fn every_way_of_failing_has_its_own_words() {
         Skip::Unsupported,
         Skip::Unreadable,
         Skip::Unsaved,
-        Skip::OthersLost,
+        Skip::OthersLost("TSOP".to_owned()),
         Skip::SoundChanged,
         Skip::NotBack,
         Skip::Other("something else".to_owned()),
