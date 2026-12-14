@@ -1,15 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
-import { startServer } from "./start-server.mjs";
+import { useServer } from "./helpers";
 
-let target: Awaited<ReturnType<typeof startServer>>;
-test.beforeAll(async () => {
-  target = await startServer({ library: "demo" });
-});
-test.afterAll(async () => {
-  await target?.stop();
-});
+const target = useServer({ library: "demo" });
 
-/** The first match of `what` in a fresh connection's snapshot. */
 function snapshot(page: Page, what: string): Promise<string> {
   return page.evaluate(
     (what) =>
@@ -36,7 +29,6 @@ test("playback settings are saved and put back on MPD", async ({ page }) => {
   const choice = (group: string, name: string) => page.getByRole("group", { name: group }).getByRole("button", { name });
   const gapless = page.getByRole("switch", { name: /Gapless albums/ });
 
-  // The defaults, on the page and on MPD.
   await expect(choice("Crossfade", "2 s")).toHaveAttribute("aria-pressed", "true");
   await expect(choice("ReplayGain", "Off")).toHaveAttribute("aria-pressed", "true");
   await expect(gapless).toHaveAttribute("aria-checked", "true");
@@ -49,7 +41,6 @@ test("playback settings are saved and put back on MPD", async ({ page }) => {
   await choice("ReplayGain", "Album").click();
   await gapless.click();
   await expect.poll(() => mpdCrossfade(page)).toBe(8);
-  // The switch flips before the server has it: wait for the save before reloading.
   await expect.poll(() => snapshot(page, '"playback.gapless_albums":"([a-z]+)"')).toBe("off");
 
   const kept = async () => {

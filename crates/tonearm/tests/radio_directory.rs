@@ -1,9 +1,3 @@
-//! Radios > Discover over the wire: `GET /api/radio/search` and `/api/radio/filters` against a
-//! mock radio-browser on the loopback address. Nothing here reaches the internet: the
-//! test hook sends every outbound connection to the mock, which tells its hosts apart by the
-//! `Host` header (`rb.example.com` is the directory, `rb-down.example.com` a mirror that is
-//! down, `stream.example.com` serves a stream and playlists).
-
 mod support;
 
 use std::net::SocketAddr;
@@ -16,7 +10,6 @@ use tonearm::web::admin::AdminToken;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-/// radio-browser's JSON shape, hand-written.
 const BBC: &str = r#"[
   {"stationuuid":"9617a958-0601-11e8-ae97-52543be04c81","name":"BBC Radio 1",
    "url":"http://stream.example.com/r1.pls","url_resolved":"https://stream.example.com/r1/live.aac",
@@ -36,9 +29,7 @@ const LANGUAGES: &str =
 
 #[derive(Default)]
 struct Seen {
-    /// The mock's own port.
     port: u16,
-    /// (host, path and query, user agent) of every request.
     requests: Vec<(String, String, String)>,
 }
 
@@ -208,9 +199,7 @@ async fn harness_for(servers: &[&str], admin: Option<AdminToken>) -> (Harness, A
 }
 
 async fn get_json(h: &Harness, path: &str) -> Result<(u16, Value), Box<dyn std::error::Error>> {
-    let r = http_get(h.addr, path).await?;
-    let body = serde_json::from_slice(&r.body).unwrap_or(Value::Null);
-    Ok((r.status, body))
+    http_json(h.addr, "GET", path, None).await
 }
 
 fn names(v: &Value) -> Vec<String> {
@@ -239,13 +228,11 @@ async fn a_search_is_mapped_fails_over_to_a_working_mirror_and_is_cached() -> Te
     assert_eq!(first["bitrate"], 128);
     assert_eq!(first["tags"], serde_json::json!(["pop", "dance"]));
 
-    // Asked again (even in capitals): answered from memory, the directory sees nothing new.
     let (_, again) = get_json(&h, "/api/radio/search?q=BBC").await?;
     assert_eq!(names(&again), names(&found));
     {
         let seen = seen.lock().unwrap();
         assert_eq!(seen.count("rb.", "/json/stations/search"), 1);
-        // Only the query went out, from a polite client that says nothing about the user.
         let (_, path, agent) = seen
             .requests
             .iter()
@@ -259,7 +246,6 @@ async fn a_search_is_mapped_fails_over_to_a_working_mirror_and_is_cached() -> Te
         assert!(agent.starts_with("Tonearm/"), "{agent}");
     }
 
-    // Filters narrow the search; a name nobody has is an empty list, not an error.
     let (_, jazz) = get_json(&h, "/api/radio/search?tag=jazz&country=NO").await?;
     assert_eq!(names(&jazz), ["Harbour Jazz"]);
     let (status, none) = get_json(&h, "/api/radio/search?q=zzzz").await?;
@@ -307,7 +293,6 @@ async fn a_pasted_address_resolves_to_one_station() -> TestResult {
     let (h, seen) = harness_for(&["rb"], None).await;
     let mock_port = seen.lock().unwrap().port;
 
-    // A stream the directory does not list: what it announces.
     let url = format!("http%3A%2F%2Fstream.example.com%3A{mock_port}%2Flive.mp3");
     let (status, r) = get_json(&h, &format!("/api/radio/search?q={url}")).await?;
     assert_eq!(status, 200, "{r}");
@@ -320,7 +305,6 @@ async fn a_pasted_address_resolves_to_one_station() -> TestResult {
     assert_eq!(hit["homepage"], "https://www.example.com/glass");
     assert!(hit.get("stationuuid").is_none());
 
-    // A playlist: its first stream that opens (the first entry is a web page).
     let list = format!("http%3A%2F%2Fstream.example.com%3A{mock_port}%2Flist.pls");
     let (status, r) = get_json(&h, &format!("/api/radio/search?q={list}")).await?;
     assert_eq!(status, 200, "{r}");
@@ -335,7 +319,6 @@ async fn a_pasted_address_resolves_to_one_station() -> TestResult {
         format!("http://stream.example.com:{mock_port}/list.pls")
     );
 
-    // An address the directory lists: the directory's station, without opening the stream.
     let before = seen.lock().unwrap().count("stream.", "/");
     let (status, r) = get_json(
         &h,
@@ -347,7 +330,6 @@ async fn a_pasted_address_resolves_to_one_station() -> TestResult {
     assert_eq!(r["hits"][0]["name"], "Known FM");
     assert_eq!(seen.lock().unwrap().count("stream.", "/"), before);
 
-    // A web page is neither.
     let page = format!("http%3A%2F%2Fstream.example.com%3A{mock_port}%2Fpage.html");
     let r = http_get(h.addr, &format!("/api/radio/search?q={page}")).await?;
     assert_eq!(r.status, 422);
@@ -377,7 +359,6 @@ async fn addresses_on_the_local_network_are_refused_and_never_contacted() -> Tes
         String::from_utf8_lossy(&r.body),
         "Local network addresses are refused."
     );
-    // Only the redirecting address itself was opened; nothing it pointed at, and no local host.
     let seen = seen.lock().unwrap();
     assert!(
         seen.requests
@@ -393,7 +374,6 @@ async fn addresses_on_the_local_network_are_refused_and_never_contacted() -> Tes
 async fn looking_up_an_address_needs_a_paired_device_when_the_admin_token_is_on() -> TestResult {
     let token = AdminToken::parse(&"ab".repeat(32)).ok_or("token")?;
     let (h, _) = harness_for(&["rb"], Some(token)).await;
-    // Searching by name is a plain read.
     assert_eq!(
         http_get(h.addr, "/api/radio/search?q=bbc").await?.status,
         200
@@ -426,7 +406,6 @@ async fn cross_site_requests_are_refused() -> TestResult {
     Ok(())
 }
 
-/// The only test that would reach radio-browser itself; run by hand.
 #[tokio::test]
 #[ignore = "needs the internet"]
 async fn the_real_directory_answers() -> TestResult {

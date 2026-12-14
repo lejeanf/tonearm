@@ -1,7 +1,10 @@
+mod support;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use support::{flac_tagged, in_trash};
 use tonearm::duplicates::{Config, Duplicates};
 use tonearm::library::{self, LibraryConfig};
 use tonearm::mpd::fake::{FakeMpd, FakeSong, Server};
@@ -48,18 +51,6 @@ impl Rig {
     }
 }
 
-fn flac(sum: u8, tag: &str) -> Vec<u8> {
-    let mut v = b"fLaC".to_vec();
-    v.extend([0x00, 0, 0, 34]);
-    let mut info = [0u8; 34];
-    info[18..34].fill(sum);
-    v.extend(info);
-    v.extend([0x84, 0, 0, u8::try_from(tag.len()).unwrap_or(0)]);
-    v.extend(tag.as_bytes());
-    v.extend(b"frames");
-    v
-}
-
 const MAIN: &str = "X/One/01 Song.flac";
 const DOWNLOAD: &str = "Downloads/X/One/01 Song.flac";
 const HEROES: &str = "Y/Original/01 Heroes.flac";
@@ -70,12 +61,12 @@ async fn start(tag: &str) -> Result<Rig, Box<dyn std::error::Error>> {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("state"))?;
     let files: [(&str, Vec<u8>); 6] = [
-        (MAIN, flac(1, "TITLE=Song")),
-        (DOWNLOAD, flac(1, "TITLE=Song, with other tags")),
-        (HEROES, flac(2, "TITLE=Heroes")),
+        (MAIN, flac_tagged(1, "TITLE=Song")),
+        (DOWNLOAD, flac_tagged(1, "TITLE=Song, with other tags")),
+        (HEROES, flac_tagged(2, "TITLE=Heroes")),
         (REMASTER, b"ID3 not really, other audio".to_vec()),
-        ("Z/Studio/01 Tune.flac", flac(3, "")),
-        ("Z/Live/01 Tune.flac", flac(4, "")),
+        ("Z/Studio/01 Tune.flac", flac_tagged(3, "")),
+        ("Z/Live/01 Tune.flac", flac_tagged(4, "")),
     ];
     for (p, bytes) in &files {
         let f = dir.join("music").join(p);
@@ -142,14 +133,6 @@ fn group<'a>(o: &'a DupOverview, title: &str) -> &'a tonearm_proto::duplicates::
 
 fn exists(root: &Path, p: &str) -> bool {
     root.join(p).exists()
-}
-
-fn in_trash(root: &Path, p: &str) -> bool {
-    std::fs::read_dir(root.join(TRASH_DIR))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .any(|e| e.path().join(p).exists())
 }
 
 fn trash_folders(root: &Path) -> usize {

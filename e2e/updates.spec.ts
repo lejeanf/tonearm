@@ -1,59 +1,29 @@
-// Needs TONEARM_BIN. A real install (root helper, signed release) is covered by the Rust tests.
-import { spawn, type ChildProcess } from "node:child_process";
-import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test, type Page } from "@playwright/test";
 import { startFakeGitHub } from "./fake-github.mjs";
-import { startServer } from "./start-server.mjs";
+import { launchFake } from "./fake-server.mjs";
+import { gotoReady, useServer } from "./helpers";
 
-const here = path.dirname(fileURLToPath(import.meta.url));
+const github = fileURLToPath(new URL("./fake-github.mjs", import.meta.url));
 
-let target: Awaited<ReturnType<typeof startServer>>;
 let stopFake: () => Promise<void> = async () => {};
-
-async function fakeGitHub(): Promise<string> {
-  const wsl = process.env.TONEARM_WSL;
-  if (!wsl) {
-    const fake = await startFakeGitHub();
-    stopFake = fake.stop;
-    return fake.url;
-  }
-  const script = path.join(here, "fake-github.mjs").replace(/^([A-Za-z]):/, (_, d: string) => `/mnt/${d.toLowerCase()}`).replace(/\\/g, "/");
-  const child: ChildProcess = spawn("wsl", ["-d", wsl, "--", "node", script, "0"], { stdio: ["ignore", "pipe", "inherit"] });
-  stopFake = async () => {
-    child.kill();
-    await new Promise((r) => spawn("wsl", ["-d", wsl, "--", "pkill", "-f", "fake-github.mjs"]).on("exit", r));
-  };
-  const port = await new Promise<number>((resolve, reject) => {
-    child.stdout!.on("data", (d: Buffer) => {
-      const m = d.toString().match(/listening (\d+)/);
-      if (m) resolve(Number(m[1]));
-    });
-    child.on("exit", () => reject(new Error("the fake GitHub did not start")));
-  });
-  return `http://127.0.0.1:${port}`;
-}
-
-test.beforeAll(async () => {
-  if (!process.env.TONEARM_BIN) return;
-  const gh = await fakeGitHub();
-  target = await startServer({
-    env: { TONEARM_UPDATE_API_URL: `${gh}/repos/lejeanf/tonearm/releases` },
-    // Fakes what the installer helper writes once set up.
-    files: { "update-status.json": JSON.stringify({ helper: 1, previous: "0.0.1", at: 0 }) },
-  });
-});
+const target = useServer(
+  async () => {
+    const gh = await launchFake(github, startFakeGitHub);
+    stopFake = gh.stop;
+    return {
+      env: { TONEARM_UPDATE_API_URL: `${gh.url}/repos/lejeanf/tonearm/releases` },
+      files: { "update-status.json": JSON.stringify({ helper: 1, previous: "0.0.1", at: 0 }) },
+    };
+  },
+  { needs: "server" },
+);
 test.afterAll(async () => {
-  await target?.stop();
   await stopFake();
-});
-test.beforeEach(() => {
-  test.skip(!target?.hasServer, "needs the Tonearm server (TONEARM_BIN)");
 });
 
 async function open(page: Page) {
-  await page.goto(`${target.url}/#/settings/updates`);
-  await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
+  await gotoReady(page, `${target.url}/#/settings/updates`);
   await expect(page.locator("#conn-state, .vers")).not.toHaveCount(0);
 }
 
@@ -123,7 +93,6 @@ test("check now lists the releases, and the chip shows pre-releases", async ({ p
 
 test("install asks for a second tap, then shows its progress and why it stopped", async ({ page }) => {
   await open(page);
-  // The server cached the list in the previous test.
   await expect(versions(page)).toHaveText(["9.0.0", "0.0.1"]);
   await page.getByRole("button", { name: "Install 9.0.0" }).click();
   await page.getByRole("button", { name: "Roll back to 0.0.1" }).click();
@@ -131,7 +100,6 @@ test("install asks for a second tap, then shows its progress and why it stopped"
   await page.getByRole("button", { name: "Install 9.0.0" }).click();
   await page.getByRole("button", { name: "Tap again to install 9.0.0" }).click();
   const sheet = page.getByRole("dialog", { name: "Install 9.0.0" });
-  // Unsigned files and no release key: nothing is installed.
   await expect(sheet.getByRole("alert")).toContainText("Not installed", { timeout: 10_000 });
   await expect(sheet.getByRole("alert")).toContainText(/release key|signature/);
   await expect(sheet.getByRole("listitem")).toHaveCount(0);

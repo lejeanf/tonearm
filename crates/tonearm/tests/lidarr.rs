@@ -1,7 +1,3 @@
-//! Requests through Lidarr end to end, against a mock Lidarr (API v1 shapes written by hand)
-//! on the loopback address: configure, test the connection, search, request an album, follow
-//! the download to the import, the library rescan, an artist's albums, and the refusals.
-
 mod support;
 
 use std::net::SocketAddr;
@@ -13,10 +9,7 @@ use serde_json::{Value, json};
 use support::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_tungstenite::tungstenite::Message;
-use tonearm::engine::{self, EngineConfig};
-use tonearm::library::{self, LibraryConfig};
 use tonearm::mpd::fake::{FakeMpd, FakeSong, Server, demo_library};
-use tonearm::mpd::{Client, Endpoint};
 use tonearm_proto::{ClientMsg, Command};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -36,30 +29,22 @@ struct Album {
     monitored: bool,
     files: u32,
     total: u32,
-    /// Lidarr's metadata profile skips it: not listed until it is added with `POST /album`.
     hidden: bool,
 }
 
 #[derive(Default)]
 struct Mock {
     redirect: bool,
-    /// `POST /album` is refused.
     refuse_add: bool,
-    /// The status answers with a web page instead of Lidarr's JSON.
     not_lidarr: bool,
-    /// A reverse proxy refuses everything with 403 (and says nothing of Lidarr).
     forbidden: bool,
     artist_added: bool,
     artist_monitored: bool,
     new_items: String,
     albums: Vec<Album>,
-    /// The queue record of album 21: (size, size left, status, tracked state, tracked status).
     queue: Option<(f64, f64, &'static str, &'static str, &'static str)>,
-    /// (method, path, body, X-Api-Key)
     log: Vec<(String, String, String, String)>,
-    /// How long searches and lookups take (Lidarr asking its metadata server).
     slow: Duration,
-    /// `GET /trackfile` lists nothing (Lidarr does not say where it put the album).
     no_files: bool,
 }
 
@@ -366,7 +351,6 @@ async fn rig(
     rig_tuned(admin, |_| {}).await
 }
 
-/// Like [`rig`], then `tune` may change the web config.
 async fn rig_tuned(
     admin: Option<tonearm::web::admin::AdminToken>,
     tune: impl FnOnce(&mut tonearm::web::server::WebConfig) + Send + 'static,
@@ -376,20 +360,13 @@ async fn rig_tuned(
     std::fs::create_dir_all(&state)?;
     let mock = Arc::new(Mutex::new(Mock::new()));
     let mock_addr = serve_mock(mock.clone()).await;
-    let mpd = FakeMpd::new(demo_library());
-    let socket = dir.join("mpd.sock");
-    let server = mpd.serve_unix(&socket)?;
-    let client = Client::new(Endpoint::Unix(socket), None);
-    let player = engine::spawn(EngineConfig {
-        client: client.clone(),
-        state_dir: None,
-    });
-    let library = library::spawn(LibraryConfig {
-        client,
-        state_dir: Some(state.clone()),
-        music_root: None,
-        photos: None,
-    });
+    let MpdRig {
+        mpd,
+        server,
+        player,
+        library,
+        ..
+    } = mpd_rig(FakeMpd::new(demo_library()), &dir, None)?;
     let (secrets, _) = tonearm::secrets::Secrets::load(&state, None)?;
     let secrets = Arc::new(Mutex::new(secrets));
     let st = state.clone();
@@ -419,12 +396,7 @@ impl Rig {
     }
 
     async fn get(&self, path: &str) -> Result<(u16, Value), Box<dyn std::error::Error>> {
-        let r = http_get(self.web.addr, path).await?;
-        Ok((
-            r.status,
-            serde_json::from_slice(&r.body)
-                .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&r.body).into_owned())),
-        ))
+        http_json(self.web.addr, "GET", path, None).await
     }
 
     async fn post(
@@ -432,22 +404,9 @@ impl Rig {
         path: &str,
         body: Value,
     ) -> Result<(u16, Value), Box<dyn std::error::Error>> {
-        let r = http_request(
-            self.web.addr,
-            "POST",
-            path,
-            &[("Content-Type", "application/json")],
-            Some(&body.to_string()),
-        )
-        .await?;
-        Ok((
-            r.status,
-            serde_json::from_slice(&r.body)
-                .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&r.body).into_owned())),
-        ))
+        http_json(self.web.addr, "POST", path, Some(&body)).await
     }
 
-    /// The address and the key, saved the way the interface does.
     async fn configure(&self, ws: &mut Ws) -> TestResult {
         assert_eq!(set_setting(ws, 1, "lidarr.url", &self.url()).await?, None);
         assert_eq!(
@@ -493,7 +452,6 @@ async fn set_setting(
     Err("no ack".into())
 }
 
-/// The next `lidarr` message that satisfies `ok`.
 async fn wait_state(
     ws: &mut Ws,
     what: &str,
@@ -646,7 +604,6 @@ async fn redirects_are_not_followed() -> TestResult {
             .contains("redirected"),
         "{test}"
     );
-    // Only the first request was made: the Location was not visited.
     assert_eq!(r.log().len(), 1);
     Ok(())
 }
@@ -978,7 +935,6 @@ async fn lidarr_routes_need_a_paired_device_when_the_token_is_on() -> TestResult
         .0,
         403
     );
-    // The state itself is open, like the rest of what the WebSocket pushes.
     assert_eq!(r.get("/api/lidarr").await?.0, 200);
     Ok(())
 }
@@ -1093,8 +1049,6 @@ async fn a_refused_add_ends_the_request_naming_the_metadata_profile() -> TestRes
     Ok(())
 }
 
-/// A cold Lidarr search can take half a minute (Lidarr asks its metadata server): it must
-/// outlast the general request time limit and still answer, as must an artist lookup.
 #[tokio::test]
 async fn a_slow_lidarr_search_outlasts_the_general_request_time_limit() -> TestResult {
     let r = rig_tuned(None, |cfg| {
@@ -1237,12 +1191,9 @@ async fn a_link_goes_to_lidarr_and_a_file_is_downloaded_into_the_import_folder()
     Ok(())
 }
 
-/// How one "Find the rest of an album" request ends.
 #[derive(Clone, Copy)]
 struct Rest {
-    /// The track the library had before, under the music folder.
     earlier: &'static str,
-    /// The imported track, in the folder Lidarr names; `None`: the album never shows.
     arrived: Option<&'static str>,
     no_files: bool,
     read_only: bool,
@@ -1251,8 +1202,6 @@ struct Rest {
 const LANTERN: &str = "Singles/Lantern.mp3";
 const ARRIVED_FLAC: &str = "Example Artist/First Light (2019)/03 Lantern.flac";
 
-/// Requests First Light as the rest of the library album holding `earlier`, has Lidarr import
-/// it, and returns the request's note once the earlier copy is dealt with, and the music folder.
 async fn find_the_rest(case: Rest) -> Result<(String, TempDir, Rig), Box<dyn std::error::Error>> {
     let music = TempDir::new("rest")?;
     let file = music.join(case.earlier);
@@ -1304,7 +1253,7 @@ async fn find_the_rest(case: Rest) -> Result<(String, TempDir, Rig), Box<dyn std
     assert_eq!(status, 202, "{body}");
     wait_state(&mut ws, "requested", |s| item(s, ALBUM1).is_some()).await?;
     if case.read_only {
-        set_mode(&music, 0o555)?;
+        set_mode(&music, 0o555);
     }
     r.mock.lock().unwrap().albums[0].files = 10;
     wait_state(&mut ws, "imported", |s| {
@@ -1324,20 +1273,9 @@ async fn find_the_rest(case: Rest) -> Result<(String, TempDir, Rig), Box<dyn std
         .unwrap_or_default()
         .to_owned();
     if case.read_only {
-        set_mode(&music, 0o755)?;
+        set_mode(&music, 0o755);
     }
     Ok((note, music, r))
-}
-
-#[cfg(unix)]
-fn set_mode(dir: &std::path::Path, mode: u32) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode))
-}
-
-#[cfg(not(unix))]
-fn set_mode(_: &std::path::Path, _: u32) -> std::io::Result<()> {
-    Ok(())
 }
 
 #[tokio::test]
@@ -1354,15 +1292,6 @@ async fn the_rest_of_an_album_arrives_and_the_earlier_copy_is_set_aside() -> Tes
     assert!(!music.join(LANTERN).exists());
     assert!(in_trash(&music, LANTERN));
     Ok(())
-}
-
-/// Whether `p` is in the trash, under whichever entry folder.
-fn in_trash(root: &std::path::Path, p: &str) -> bool {
-    std::fs::read_dir(root.join(tonearm::trash::TRASH_DIR))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .any(|e| e.path().join(p).exists())
 }
 
 #[tokio::test]

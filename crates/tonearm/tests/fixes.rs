@@ -1,6 +1,3 @@
-//! The counts of the fixing pages over the socket: they are the lengths of the lists the
-//! pages read, and a library that changed gives new counts and a new `rev`.
-
 mod support;
 
 use std::path::PathBuf;
@@ -10,7 +7,6 @@ use serde_json::Value;
 use support::*;
 use tonearm::library::{self, LibraryConfig};
 use tonearm::mpd::fake::{FakeMpd, FakeSong, Server};
-use tonearm::mpd::{Client, Endpoint};
 use tonearm_proto::album_check::{AlbumCheck, AlbumProblemKind as ProblemKind};
 use tonearm_proto::duplicates::DupOverview;
 use tonearm_proto::tidy::{NamePlan, Overview};
@@ -54,9 +50,7 @@ async fn rig(tag: &str) -> Result<Rig, Box<dyn std::error::Error>> {
     std::fs::create_dir_all(&state)?;
     std::fs::create_dir_all(&music)?;
     let mpd = FakeMpd::new(tidy_album());
-    let socket = dir.join("mpd.sock");
-    let server = mpd.serve_unix(&socket)?;
-    let client = Client::new(Endpoint::Unix(socket), None);
+    let (server, client) = serve_fake(&mpd, &dir)?;
     let library = library::spawn(LibraryConfig {
         client: client.clone(),
         state_dir: Some(state.clone()),
@@ -93,12 +87,11 @@ async fn get<T: serde::de::DeserializeOwned>(
     rig: &Rig,
     path: &str,
 ) -> Result<T, Box<dyn std::error::Error>> {
-    let r = http_get(rig.web.addr, path).await?;
-    assert_eq!(r.status, 200, "{path}");
-    Ok(serde_json::from_slice(&r.body)?)
+    let (status, v) = http_json(rig.web.addr, "GET", path, None).await?;
+    assert_eq!(status, 200, "{path}");
+    Ok(serde_json::from_value(v)?)
 }
 
-/// What each page lists now: albums to fix, files to rename, songs with copies.
 async fn listed(rig: &Rig) -> Result<(u64, u64, u64), Box<dyn std::error::Error>> {
     let tags: Overview = get(rig, "/api/tidy").await?;
     let names: NamePlan = get(rig, "/api/tidy/names").await?;
@@ -143,7 +136,6 @@ async fn the_counts_are_the_lengths_of_the_lists_and_follow_the_library() -> Tes
     Ok(())
 }
 
-/// The album a file belongs to.
 async fn album_of(rig: &Rig, path: &str) -> Result<u32, Box<dyn std::error::Error>> {
     let r = http_get(
         rig.web.addr,

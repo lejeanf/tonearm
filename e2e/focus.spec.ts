@@ -1,15 +1,8 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { startServer } from "./start-server.mjs";
+import { gotoReady, useServer } from "./helpers";
 
-let target: Awaited<ReturnType<typeof startServer>>;
-test.beforeAll(async () => {
-  target = await startServer({ library: "demo" });
-});
-test.afterAll(async () => {
-  await target?.stop();
-});
+const target = useServer({ library: "demo" });
 
-/** The focused element when it draws a ring, else "". */
 const ringed = (page: Page) =>
   page.evaluate(() => {
     const el = document.activeElement;
@@ -21,13 +14,11 @@ const outline = (el: Locator) => el.evaluate((e) => getComputedStyle(e).outlineS
 
 test("the mouse leaves no focus ring; the keyboard shows one", async ({ page }) => {
   test.skip(!target.hasPlayer, "needs the Tonearm server and the fake MPD");
-  await page.goto(`${target.url}/`);
-  await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
+  await gotoReady(page, `${target.url}/`);
   const bar = page.getByRole("region", { name: "Now playing" });
   const open = bar.locator(".np-open");
   const dialog = page.getByRole("dialog", { name: "Player" });
   const close = dialog.getByRole("button", { name: "Close player" });
-  // A key press after a click must not draw a ring.
   const none = async () => {
     expect(await ringed(page)).toBe("");
     await page.keyboard.press("Shift");

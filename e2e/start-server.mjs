@@ -1,38 +1,3 @@
-//
-//   TONEARM_BIN   path to a Tonearm binary (e.g. target/release/tonearm). Config is
-//                 passed through TONEARM_* environment variables with a temp state dir.
-//   TONEARM_WSL   optional distro name: run the (Linux) binary through `wsl -d <distro>`,
-//                 for a Windows host that built the server in WSL.
-//   TONEARM_FAKE_MPD  optional path to the `fake_mpd` example binary
-//                 (cargo build --example fake_mpd -p tonearm). It is started next to the server
-//                 and the server is pointed at its socket, so the player, the queue and the
-//                 Activity log have something to talk to. Without it the server runs with no
-//                 MPD (the "reconnecting to player" banner shows) and the tests that need a
-//                 player skip themselves (hasPlayer is false).
-//   TONEARM_LIBRARY  optional: the fake MPD's library, `scale` (default: 3,000 albums and
-//                 40,000 tracks, the size the budgets are set for), `demo` or `ALBUMSxTRACKS`.
-//   E2E_CUEMIX_URL  optional: a running cuemix-web (http://host:port) the server connects to
-//                 (room.spec.ts runs its live tests only when it is set).
-//   startServer({ music: ["Artist/Album/01.flac", ...], env: {...}, library }): a temporary
-//                 music root (TONEARM_MUSIC_ROOT) with these empty files, extra TONEARM_*
-//                 settings, and the fake MPD's library (overrides TONEARM_LIBRARY).
-//                 The returned `musicFile(rel)` says whether a file exists under that root,
-//                 `trashed(rel)` whether it is in the trash (`_Tonearm_Trash/<id>/rel`), and
-//                 `moveMusic(from, to)` renames a file under that root.
-//   startServer({ audio: { "Artist/Album/01.flac": buffer } })  files with these bytes under the
-//                 music root (waveform.spec.ts).
-//   startServer({ playlists: { name: [uri, ...] } })  stored playlists the fake MPD starts with.
-//   startServer({ bin })  another server binary than TONEARM_BIN (the budgets compare with
-//                 main's build this way).
-//   startServer({ files })  also writes `files` ({ name: text }) into the state directory
-//                 before the start (updates.spec.ts points TONEARM_UPDATE_API_URL at a fake
-//                 GitHub and fakes the installer helper's status file). By default the update
-//                 check goes to a closed local port, so no test ever asks the real GitHub; the
-//                 same goes for the station directory (TONEARM_RADIO_DIRECTORY_URL, which
-//                 budgets.spec.ts points at fake-radio-browser.mjs).
-//   TONEARM_DIST  used when TONEARM_BIN is not set: serve this built interface
-//                 (crates/tonearm-ui/dist) with static-server.mjs instead. There is no
-//                 /ws in that mode, so the connection tests are skipped.
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
@@ -86,12 +51,8 @@ function wslTempDir(distro, prefix) {
 export async function startServer({ music = [], audio = {}, env = {}, library, files = {}, playlists = {}, bin = process.env.TONEARM_BIN } = {}) {
   if (!bin) {
     const dist = path.resolve(here, process.env.TONEARM_DIST ?? "../crates/tonearm-ui/dist");
-    const { server, port } = await startStatic(dist);
-    return { url: `http://127.0.0.1:${port}`, hasServer: false, hasPlayer: false, stop: async () => {
-        server.closeAllConnections();
-        server.close();
-      },
-    };
+    const { url, stop } = await startStatic(dist);
+    return { url, hasServer: false, hasPlayer: false, stop };
   }
 
   const port = await freePort();

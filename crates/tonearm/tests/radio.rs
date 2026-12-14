@@ -1,6 +1,3 @@
-//! Radio favourites over the wire: the WebSocket commands and snapshots, and the import
-//! endpoints (preview, commit, admin and size rules).
-
 mod support;
 
 use futures_util::SinkExt;
@@ -19,7 +16,6 @@ fn station(name: &str) -> Value {
     json!({"name": name, "streams": [format!("https://stream.example.com/{name}")]})
 }
 
-/// A connected client that has consumed `welcome` and the first `radios` frame.
 async fn client(h: &Harness) -> Result<(Ws, Value), Box<dyn std::error::Error>> {
     let mut ws = connect(h).await?;
     assert_eq!(next_json(&mut ws).await?["type"], "welcome");
@@ -83,7 +79,6 @@ async fn commands_change_the_list_and_every_client_hears_about_it() -> TestResul
     assert_eq!(ack["id"], 1);
     assert!(ack.get("error").is_none(), "{ack}");
     assert_eq!(names(&radios.ok_or("no list")?), ["alpha"]);
-    // The other client got the new list without asking.
     assert_eq!(names(&next_json(&mut b).await?), ["alpha"]);
 
     a.send(cmd(
@@ -107,7 +102,6 @@ async fn commands_change_the_list_and_every_client_hears_about_it() -> TestResul
     assert_eq!(names(&radios.ok_or("no list")?), ["alpha"]);
     assert_eq!(names(&next_json(&mut b).await?), ["alpha"]);
 
-    // A client that connects later starts from the current list.
     let (_c, now) = client(&h).await?;
     assert_eq!(names(&now), ["alpha"]);
     Ok(())
@@ -269,7 +263,6 @@ async fn import_previews_first_and_saves_only_what_is_committed() -> TestResult 
     );
     assert_eq!(names(&next_json(&mut ws).await?), ["Harbour FM"]);
 
-    // The same file again: the saved one is marked, and committing it adds nothing.
     let r = http_request_bytes(h.addr, "POST", PREVIEW, &[], Some(&mpack())).await?;
     let p2: Value = serde_json::from_slice(&r.body)?;
     assert_eq!(p2["items"][0]["duplicate"], false);
@@ -329,7 +322,6 @@ async fn import_endpoints_refuse_bad_requests() -> TestResult {
         405
     );
     assert_eq!(http_get(h.addr, COMMIT).await?.status, 405);
-    // A cross-site page may not drive the import.
     let evil = [("Origin", "https://evil.example.net")];
     let r = http_request_bytes(h.addr, "POST", PREVIEW, &evil, Some(&mpack())).await?;
     assert_eq!(r.status, 403);
@@ -346,7 +338,6 @@ async fn import_endpoints_refuse_bad_requests() -> TestResult {
     )
     .await?;
     assert_eq!(r.status, 403);
-    // Commit: content type, shape, unknown fields.
     let r = http_request(h.addr, "POST", COMMIT, &[], Some(r#"{"stations":[]}"#)).await?;
     assert_eq!(r.status, 415);
     for bad in [
@@ -358,7 +349,6 @@ async fn import_endpoints_refuse_bad_requests() -> TestResult {
         let r = http_request(h.addr, "POST", COMMIT, &json_ct, Some(bad)).await?;
         assert_eq!(r.status, 400, "{bad}");
     }
-    // Commit re-checks every station: an address on the local network is reported, not saved.
     let body = json!({"stations": [
         {"name":"Bad","streams":["http://localhost/x"]},
         {"name":"Good","streams":["https://stream.example.com/good"]},
@@ -384,7 +374,6 @@ async fn import_needs_a_paired_device_when_the_admin_token_is_on() -> TestResult
     assert!(String::from_utf8_lossy(&r.body).contains("pair"));
     let r = http_request(h.addr, "POST", COMMIT, &json_ct, Some(r#"{"stations":[]}"#)).await?;
     assert_eq!(r.status, 403);
-    // A wrong token is no better.
     let wrong = format!("Bearer {}", "cd".repeat(32));
     let r = http_request_bytes(
         h.addr,
@@ -395,7 +384,6 @@ async fn import_needs_a_paired_device_when_the_admin_token_is_on() -> TestResult
     )
     .await?;
     assert_eq!(r.status, 403);
-    // The paired device (cookie or bearer) can.
     let bearer = format!("Bearer {}", "ab".repeat(32));
     let r = http_request_bytes(
         h.addr,
@@ -418,7 +406,6 @@ async fn import_needs_a_paired_device_when_the_admin_token_is_on() -> TestResult
 
 const PNG_BYTES: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01";
 
-/// A two-picture ICO (16 and 32 pixels), like a site's `favicon.ico`.
 fn ico_bytes() -> Vec<u8> {
     use image::codecs::ico::{IcoEncoder, IcoFrame};
     let frame = |side: u32| {
@@ -432,12 +419,6 @@ fn ico_bytes() -> Vec<u8> {
     out
 }
 
-/// A fake image server on the loopback address. Paths: `/ok.png` (a PNG), `/lie.png` (HTML
-/// sent as `image/png`), `/vector.svg` (SVG), `/huge.png` (a PNG over the size cap),
-/// `/moved.png` (a redirect without an address), `/old/favicon.ico` (a 301 to `/favicon.ico`
-/// on another name of the same site), `/favicon.ico` (an ICO), `/home` (a page listing
-/// `/touch.png` as its `apple-touch-icon`), `/touch.png` (a PNG). Counts the requests it
-/// answers.
 async fn image_server() -> (
     std::net::SocketAddr,
     std::sync::Arc<std::sync::atomic::AtomicUsize>,
@@ -522,7 +503,6 @@ async fn a_logo_is_fetched_checked_cached_and_served_from_here() -> TestResult {
     })
     .await?;
     let (mut ws, _) = client(&h).await?;
-    // The names are public-looking; the test hook sends every connection to the fake server.
     for (i, p) in [
         "ok.png",
         "lie.png",
@@ -542,7 +522,6 @@ async fn a_logo_is_fetched_checked_cached_and_served_from_here() -> TestResult {
         )
         .await?;
     }
-    // A logo on the local network cannot even be saved.
     let mut local = station("local");
     local["logo"] = json!("http://localhost/x.png");
     ws.send(cmd(7, json!({"cmd":"radio_add","station":local})))
@@ -570,20 +549,17 @@ async fn a_logo_is_fetched_checked_cached_and_served_from_here() -> TestResult {
     );
     assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
 
-    // A second request is served from the state directory.
     let again = http_get(h.addr, "/api/radio/logo/1").await?;
     assert_eq!(again.body, PNG_BYTES);
     assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
     let files = std::fs::read_dir(dir.join("radio-logos"))?.count();
     assert_eq!(files, 1, "one file, no temp files left");
 
-    // Bad content, wrong type, too big, a redirect, a missing file, an unknown station: 404.
     for id in [2, 3, 4, 5, 6, 99] {
         let r = http_get(h.addr, &format!("/api/radio/logo/{id}")).await?;
         assert_eq!(r.status, 404, "station {id}");
         assert!(r.body.len() < 16);
     }
-    // Not a number, and the host allowlist applies like on every other route.
     assert_eq!(http_get(h.addr, "/api/radio/logo/x").await?.status, 400);
     let r = http_request(
         h.addr,
@@ -598,8 +574,6 @@ async fn a_logo_is_fetched_checked_cached_and_served_from_here() -> TestResult {
     Ok(())
 }
 
-/// Regression (beta review): a station whose logo is `http://.../favicon.ico` showed only its
-/// initials, because the address redirects and the file is an ICO.
 #[tokio::test]
 async fn a_redirected_favicon_ico_is_followed_and_kept_as_a_png() -> TestResult {
     let (img, _) = image_server().await;
@@ -619,7 +593,6 @@ async fn a_redirected_favicon_ico_is_followed_and_kept_as_a_png() -> TestResult 
         &format!("http://logos.example.com:{port}/old/favicon.ico"),
     )
     .await?;
-    // A dead logo address, but the home page lists an icon.
     let mut st = station("home");
     st["logo"] = json!(format!("http://logos.example.com:{port}/gone.png"));
     st["homepage"] = json!(format!("http://radio.example.com:{port}/home"));
@@ -627,7 +600,6 @@ async fn a_redirected_favicon_ico_is_followed_and_kept_as_a_png() -> TestResult 
         .await?;
     let (ack, _) = ack_and_radios(&mut ws).await?;
     assert!(ack.get("error").is_none(), "{ack}");
-    // A small favicon, and a home page with a bigger icon: the bigger one wins.
     let mut st = station("both");
     st["logo"] = json!(format!(
         "http://www.logos.example.com:{port}/old/favicon.ico"
@@ -658,7 +630,6 @@ async fn a_redirected_favicon_ico_is_followed_and_kept_as_a_png() -> TestResult 
 #[tokio::test]
 async fn a_logo_address_that_does_not_pass_the_guard_is_never_contacted() -> TestResult {
     let (img, hits) = image_server().await;
-    // No test hook here: the real resolver is used, so the fake server sees nothing.
     let h = harness().await?;
     let (mut ws, _) = client(&h).await?;
     let mut st = station("alpha");

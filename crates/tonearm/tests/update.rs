@@ -1,7 +1,3 @@
-//! The updater end to end against a fake GitHub: the release list (with ETag), redirected
-//! downloads, the server's checks, the hand-over to the root helper, the helper's install,
-//! health check, automatic rollback and user rollback, and the WebSocket commands.
-
 mod support;
 
 use std::collections::HashMap;
@@ -26,15 +22,12 @@ fn key() -> TrustedKey {
     TrustedKey::parse(&std::fs::read_to_string(fixtures().join("test.pub")).unwrap()).unwrap()
 }
 
-/// A fake api.github.com + github.com: serves the release list and, for each release, the
-/// files of a fixture directory behind a redirect (like a real release download).
 struct FakeGitHub {
     addr: SocketAddr,
     list_requests: Arc<AtomicUsize>,
     not_modified: Arc<AtomicUsize>,
 }
 
-/// `releases`: (version, fixture directory, files to list).
 async fn fake_github(releases: Vec<(&'static str, &'static str, Vec<String>)>) -> FakeGitHub {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
@@ -139,7 +132,6 @@ fn release_files(v: &str) -> Vec<String> {
     ]
 }
 
-/// A temp directory with `state/`, `keep/` and `bin/tonearm` (the 0.1.0 fixture script).
 fn dirs(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("tonearm-update-it-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
@@ -167,8 +159,6 @@ fn updater(gh: &FakeGitHub, dir: &Path, settings: Arc<Settings>) -> Arc<Updater>
     Updater::start(cfg, settings)
 }
 
-/// The fake service: `/api/health` reports the version the installed fixture script names,
-/// and fails while the script contains `BROKEN`.
 async fn fake_service(bin: PathBuf) -> SocketAddr {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
@@ -222,7 +212,6 @@ fn helper(dir: &Path, health: SocketAddr, current: &str, break_first_start: bool
     }
 }
 
-/// Waits until `f` holds for the updater state.
 async fn until(u: &Updater, what: &str, f: impl Fn(&UpdateState) -> bool) -> UpdateState {
     let mut rx = u.subscribe();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -270,7 +259,6 @@ async fn the_list_is_fetched_once_then_revalidated_with_its_etag() {
         [("0.3.0-rc.1", true), ("0.2.0", true), ("0.1.9", false)]
     );
     assert!(s.releases[0].prerelease && s.checked_at.is_some());
-    // The cache survives a restart, and the next check is a cheap 304.
     drop(u);
     let u = updater(&gh, &d, Settings::in_memory(Values::new()));
     assert_eq!(u.state().releases.len(), 3);
@@ -278,7 +266,6 @@ async fn the_list_is_fetched_once_then_revalidated_with_its_etag() {
     assert_eq!(u.state().releases.len(), 3);
     assert_eq!(gh.list_requests.load(Ordering::SeqCst), 2);
     assert_eq!(gh.not_modified.load(Ordering::SeqCst), 1);
-    // "Check now" right after a check reuses the answer.
     u.check_now();
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(gh.list_requests.load(Ordering::SeqCst), 2);
@@ -290,7 +277,6 @@ async fn install_health_check_and_rollback_end_to_end() {
     let gh = fake_github(vec![("0.2.0", "v0.2.0", release_files("0.2.0"))]).await;
     let d = dirs("e2e");
     let service = fake_service(d.join("bin/tonearm")).await;
-    // The installer ran the helper once: it is set up.
     helper(&d, service, "0.1.0", false).run().await.unwrap();
     let u = updater(&gh, &d, Settings::in_memory(Values::new()));
     assert!(u.state().helper && u.state().previous.is_none());
@@ -308,7 +294,6 @@ async fn install_health_check_and_rollback_end_to_end() {
     );
     assert!(u.install("0.2.0").is_err(), "one job at a time");
 
-    // The root helper (as tonearm-update.service would run it).
     helper(&d, service, "0.1.0", false).run().await.unwrap();
     let s = until(&u, "done", |s| stage_of(s) == Some(Stage::Done)).await;
     assert_eq!(s.previous.as_deref(), Some("0.1.0"));
@@ -318,7 +303,6 @@ async fn install_health_check_and_rollback_end_to_end() {
             .contains("tonearm 0.2.0")
     );
 
-    // After the restart, the new server (0.2.0) shows the outcome, then rolls back.
     let mut cfg = UpdaterConfig::new(
         Some(d.join("state")),
         format!("http://{}/repos/lejeanf/tonearm/releases", gh.addr),
@@ -389,7 +373,6 @@ async fn a_bad_or_missing_signature_never_reaches_the_helper() {
     assert!(s.job.unwrap().message.unwrap().contains("release key"));
     assert!(!d.join("state").join(REQUEST_FILE).exists());
 
-    // A release without its signatures is listed, but cannot be installed.
     let gh2 = fake_github(vec![("0.2.0", "v0.2.0", vec![asset_name("0.2.0")])]).await;
     let u2 = updater(&gh2, &dirs("badsig2"), Settings::in_memory(Values::new()));
     u2.check().await;
@@ -439,7 +422,6 @@ async fn the_helper_not_starting_fails_the_job_and_removes_the_request() {
     let u = updater(&gh, &d, Settings::in_memory(Values::new()));
     u.check().await;
     u.install("0.2.0").unwrap();
-    // Nobody runs the helper: the schedule gives up after helper_timeout.
     let s = until(&u, "the timeout", |s| stage_of(s) == Some(Stage::Failed)).await;
     assert!(s.job.unwrap().message.unwrap().contains("did not start"));
     assert!(!d.join("state").join(REQUEST_FILE).exists());

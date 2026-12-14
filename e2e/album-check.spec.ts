@@ -1,37 +1,13 @@
-/**
- * "Check this album" on a real server and the fake MPD's demo library: the album page lists
- * what the fixing pages would change in that album, and each button leads to that page at
- * that album. The states that the demo library does not produce (nothing to fix, a check
- * that could not run, a failure) are answered by the test in place of the server.
- *
- * Needs TONEARM_BIN and TONEARM_FAKE_MPD.
- */
-import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
-import { startServer } from "./start-server.mjs";
+import { expectNoSeriousAxe, useServer } from "./helpers";
 
 const FILE = "Sample Quartet/Night Trains/01 Platform.flac";
 
-let target: Awaited<ReturnType<typeof startServer>>;
-test.beforeAll(async () => {
-  target = await startServer({
-    music: [FILE],
-    env: { TONEARM_COVER_SOURCES: "false" },
-    library: "demo",
-  });
-});
-test.afterAll(async () => {
-  await target?.stop();
-});
-test.beforeEach(() => {
-  test.skip(!target.hasPlayer, "needs the Tonearm server and the fake MPD (TONEARM_BIN, TONEARM_FAKE_MPD)");
-});
-
-async function axe(page: Page) {
-  const results = await new AxeBuilder({ page }).analyze();
-  const bad = results.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
-  expect(bad, JSON.stringify(bad.map((v) => [v.id, v.nodes.map((n) => n.target)]), null, 1)).toEqual([]);
-}
+const target = useServer({
+  music: [FILE],
+  env: { TONEARM_COVER_SOURCES: "false" },
+  library: "demo",
+}, { needs: "player" });
 
 async function scanTags(page: Page) {
   await page.goto(`${target.url}/#/music/tags`);
@@ -54,7 +30,7 @@ test("the album's problems are listed, and Fix tags opens Tags & names at that a
   const block = await check(page);
   const tags = block.getByRole("listitem").filter({ hasText: "Tags" });
   await expect(tags).toContainText("genre");
-  await axe(page);
+  await expectNoSeriousAxe(page);
 
   await tags.getByRole("link", { name: "Fix tags" }).click();
   await expect(page).toHaveURL(/#\/music\/tags\/album\/[0-9a-f]{16}$/);
@@ -81,7 +57,7 @@ test("an album with nothing to fix says so, a check that could not run links to 
   await page.route("**/api/library/album/*/check", (route) => route.fulfill(answer));
   let block = await check(page);
   await expect(block).toContainText("Nothing to fix: cover, tags, file names and duplicates are fine.");
-  await axe(page);
+  await expectNoSeriousAxe(page);
 
   answer = {
     json: {
@@ -94,7 +70,7 @@ test("an album with nothing to fix says so, a check that could not run links to 
   await expect(block.getByRole("button", { name: "Find cover" })).toBeVisible();
   await expect(block).toContainText("Not checked. Tags & names: not scanned yet.");
   await expect(block.getByRole("link", { name: "Open Tags & names" })).toHaveAttribute("href", "#/music/tags");
-  await axe(page);
+  await expectNoSeriousAxe(page);
 
   answer = { status: 404, body: "unknown album" };
   block = await check(page);

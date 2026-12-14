@@ -1,23 +1,7 @@
-/**
- * Albums named with an email address or a telephone number, on a real server: Tags & names
- * lists them for a look (the folder names alone are never certain), and Covers offers no
- * search for them but a link to the fix.
- *
- * Needs TONEARM_BIN and TONEARM_FAKE_MPD.
- */
 import { expect, test } from "@playwright/test";
-import { startServer } from "./start-server.mjs";
+import { useServer } from "./helpers";
 
-let target: Awaited<ReturnType<typeof startServer>>;
-test.beforeAll(async () => {
-  target = await startServer({ env: { TONEARM_COVER_SOURCES: "false" }, library: "contact" });
-});
-test.afterAll(async () => {
-  await target?.stop();
-});
-test.beforeEach(() => {
-  test.skip(!target.hasPlayer, "needs the Tonearm server and the fake MPD (TONEARM_BIN, TONEARM_FAKE_MPD)");
-});
+const target = useServer({ env: { TONEARM_COVER_SOURCES: "false" }, library: "contact" }, { needs: "player" });
 
 test("a contact name is listed for a look, with the folder's name to write", async ({ page }) => {
   await page.goto(`${target.url}/#/music/tags`);
