@@ -1,15 +1,10 @@
 use std::collections::VecDeque;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use tonearm_proto::tidy::{LogLine, LogResult, RunLog};
 
-const KEPT: usize = 5000;
+use crate::util::now_ms;
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(0))
-}
+const KEPT: usize = 5000;
 
 pub(super) struct Entry<'a> {
     pub album: &'a str,
