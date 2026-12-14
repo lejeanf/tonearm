@@ -263,7 +263,7 @@ impl Store {
             let path = self.path(v, *size).ok_or_else(|| {
                 std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a picture version")
             })?;
-            super::write_atomic(&path, bytes)?;
+            crate::fsutil::write_atomic_concurrent(&path, bytes, 0o640)?;
         }
         Ok(())
     }
@@ -290,16 +290,13 @@ impl Store {
     }
 
     pub fn load_index(&self) -> HashMap<u32, CoverInfo> {
-        std::fs::read(self.dir.join("covers.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+        crate::fsutil::load_json(&self.dir.join("covers.json"))
     }
 
     pub fn save_index(&self, covers: &HashMap<u32, CoverInfo>) -> std::io::Result<()> {
         std::fs::create_dir_all(&self.dir)?;
         let json = serde_json::to_vec(covers).map_err(std::io::Error::other)?;
-        super::write_atomic(&self.dir.join("covers.json"), &json)
+        crate::fsutil::write_atomic_concurrent(&self.dir.join("covers.json"), &json, 0o640)
     }
 }
 
@@ -409,6 +406,16 @@ mod tests {
         assert_eq!(m.bytes, 80);
         m.put(("big".into(), 360), b(101), 100);
         assert!(m.get(&("big".into(), 360)).is_none());
+    }
+
+    #[test]
+    fn a_damaged_cover_list_is_kept_aside() {
+        let dir = TempDir::new("art-damaged");
+        let store = Store::new(&dir);
+        std::fs::create_dir_all(store.dir()).unwrap();
+        std::fs::write(store.dir().join("covers.json"), "{broken").unwrap();
+        assert!(store.load_index().is_empty());
+        assert!(store.dir().join("covers.json.damaged").exists());
     }
 
     #[test]

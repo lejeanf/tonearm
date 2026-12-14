@@ -5,6 +5,14 @@ use crate::testing::TempDir;
 use tonearm_proto::covers::Candidate;
 
 #[test]
+fn a_damaged_suggestions_file_is_kept_aside() {
+    let dir = TempDir::new("cover-suggestions-damaged");
+    std::fs::write(dir.join(SUGGESTIONS_FILE), "{broken").unwrap();
+    assert!(load_suggestions(Some(&dir)).is_empty());
+    assert!(dir.join("cover-suggestions.json.damaged").exists());
+}
+
+#[test]
 fn ids_are_checked() {
     assert!(valid_album_id("a1b2c3d4e5f60708"));
     assert!(valid_album_id("mbid:0f5a2f3c-1b2a-4c3d-9e8f-0123456789ab"));

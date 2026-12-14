@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use tokio::sync::watch;
 use tonearm_proto::setting;
 
@@ -117,7 +117,7 @@ impl Settings {
         let defaults = with_known(defaults);
         let path = state_dir.join(FILE_NAME);
         let mut warnings = Vec::new();
-        let saved = valid(read_raw(&path)?, &path, &mut warnings);
+        let saved = valid(crate::fsutil::read_json_map(&path)?, &path, &mut warnings);
         let effective = overlay(&defaults, &saved);
         let (tx, _) = watch::channel(effective);
         Ok((
@@ -177,10 +177,11 @@ impl Settings {
                 "Could not save the setting on the server".to_owned()
             };
             let _lock = crate::fsutil::locked(&self.path).map_err(|e| failed(e.to_string()))?;
-            let mut on_disk = read_raw(&self.path).map_err(|e| failed(format!("{e:#}")))?;
+            let mut on_disk =
+                crate::fsutil::read_json_map(&self.path).map_err(|e| failed(format!("{e:#}")))?;
             on_disk.insert(key.to_owned(), value);
             let json = serde_json::to_vec_pretty(&on_disk).map_err(|e| e.to_string())?;
-            crate::secrets::write_private(&self.path, &json)
+            crate::fsutil::write_private(&self.path, &json)
                 .map_err(|e| failed(format!("{e:#}")))?;
             valid(on_disk, &self.path, &mut Vec::new())
         };
@@ -195,15 +196,6 @@ impl Settings {
             }
         });
         Ok(())
-    }
-}
-
-fn read_raw(path: &Path) -> Result<Values> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => serde_json::from_str(&text)
-            .with_context(|| format!("{} is not a JSON object of strings", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Values::new()),
-        Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
     }
 }
 

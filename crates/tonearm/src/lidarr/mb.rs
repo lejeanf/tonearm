@@ -146,8 +146,7 @@ impl Discover {
         let cache = c.get_or_insert_with(|| {
             self.state_dir
                 .as_ref()
-                .and_then(|s| std::fs::read(s.join(CACHE_FILE)).ok())
-                .and_then(|b| serde_json::from_slice(&b).ok())
+                .map(|s| crate::fsutil::load_json(&s.join(CACHE_FILE)))
                 .unwrap_or_default()
         });
         f(cache)

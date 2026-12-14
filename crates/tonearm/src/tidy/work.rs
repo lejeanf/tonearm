@@ -50,8 +50,7 @@ impl Again {
 
     pub(super) fn load(state: Option<&PathBuf>) -> Self {
         state
-            .and_then(|d| std::fs::read(d.join(RETRY_FILE)).ok())
-            .and_then(|b| serde_json::from_slice(&b).ok())
+            .map(|d| crate::fsutil::load_json(&d.join(RETRY_FILE)))
             .unwrap_or_default()
     }
 
@@ -823,9 +822,7 @@ impl Tidy {
                 _ => Err(e),
             })
         } else {
-            serde_json::to_vec(&again)
-                .map_err(std::io::Error::other)
-                .and_then(|json| crate::library::write_atomic(&file, &json))
+            crate::fsutil::save_json(&file, &again, 0o640)
         };
         if let Err(e) = saved {
             tracing::warn!(error = %e, "cannot keep what is left to write");
@@ -2041,6 +2038,20 @@ mod tests {
             rig.tidy.retry().await.expect("retries");
             assert_eq!(rig.ended().await.retry, 0);
             assert_eq!(rig.title("Band/Record/120.flac"), "New 120");
+        }
+
+        #[tokio::test]
+        async fn damaged_retry_and_suggestion_files_are_kept_aside() {
+            let rig = Rig::new(songs(1));
+            let state = rig.tidy.cfg.state_dir.clone().expect("state folder");
+            let names = ["tidy-retry.json", "tidy-lookups.json"];
+            for name in names {
+                std::fs::write(state.join(name), "{broken").unwrap();
+            }
+            assert_eq!(rig.restarted().work().status.retry, 0);
+            for name in names {
+                assert!(state.join(format!("{name}.damaged")).exists(), "{name}");
+            }
         }
 
         #[tokio::test]

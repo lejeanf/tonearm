@@ -491,9 +491,11 @@ async fn keep_cover(path: &Path, bytes: &[u8]) {
     let result = async {
         tokio::fs::create_dir_all(dir).await?;
         let (to, data) = (path.to_path_buf(), bytes.to_vec());
-        tokio::task::spawn_blocking(move || crate::library::write_atomic(&to, &data))
-            .await
-            .map_err(std::io::Error::other)??;
+        tokio::task::spawn_blocking(move || {
+            crate::fsutil::write_atomic_concurrent(&to, &data, 0o640)
+        })
+        .await
+        .map_err(std::io::Error::other)??;
         let mut files = Vec::new();
         let mut total = 0u64;
         let mut rd = tokio::fs::read_dir(dir).await?;
@@ -665,8 +667,7 @@ impl Inner {
             *cache = d
                 .state_dir
                 .as_ref()
-                .and_then(|s| std::fs::read(s.join(SIMILAR_FILE)).ok())
-                .and_then(|b| serde_json::from_slice(&b).ok());
+                .and_then(|s| crate::fsutil::load_json(&s.join(SIMILAR_FILE)));
         }
         let stale = cache
             .as_ref()
@@ -681,10 +682,8 @@ impl Inner {
             tokio::spawn(async move {
                 let found = inner.fetch_similar(&seeds).await;
                 if let Some(c) = found {
-                    if let Some(dir) = &inner.discover.state_dir
-                        && let Ok(b) = serde_json::to_vec(&c)
-                    {
-                        let _ = std::fs::write(dir.join(SIMILAR_FILE), b);
+                    if let Some(dir) = &inner.discover.state_dir {
+                        let _ = crate::fsutil::save_json(&dir.join(SIMILAR_FILE), &c, 0o644);
                     }
                     *lock(&inner.discover.similar) = Some(c);
                 }
@@ -705,8 +704,7 @@ impl Inner {
             *cache = d
                 .state_dir
                 .as_ref()
-                .and_then(|s| std::fs::read(s.join(RELATED_FILE)).ok())
-                .and_then(|b| serde_json::from_slice(&b).ok());
+                .and_then(|s| crate::fsutil::load_json(&s.join(RELATED_FILE)));
         }
         let stale = cache.as_ref().is_none_or(|c| c.stale(now));
         if stale
@@ -724,10 +722,8 @@ impl Inner {
                         at_ms: now_ms(),
                         candidates,
                     };
-                    if let Some(dir) = &inner.discover.state_dir
-                        && let Ok(b) = serde_json::to_vec(&c)
-                    {
-                        let _ = std::fs::write(dir.join(RELATED_FILE), b);
+                    if let Some(dir) = &inner.discover.state_dir {
+                        let _ = crate::fsutil::save_json(&dir.join(RELATED_FILE), &c, 0o644);
                     }
                     *lock(&inner.discover.related) = Some(c);
                 }
