@@ -366,6 +366,14 @@ MUTATIONS = [
         "const ENDING_PATIENCE: Duration = Duration::from_secs(600);",
         "const ENDING_PATIENCE: Duration = Duration::from_secs(2);",
     ),
+    (
+        "a count that wraps past the page's range",
+        "lib|util::tests::a_count_too_big",
+        "a count past the range must not wrap",
+        "util.rs",
+        "u32::try_from(n).unwrap_or(u32::MAX)",
+        "n as u32",
+    ),
 ]
 
 

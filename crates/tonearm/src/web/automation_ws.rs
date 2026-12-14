@@ -1,5 +1,3 @@
-//! Every automation command is an admin action: LAN devices, stored passwords, unattended runs.
-
 use tonearm_proto::{Ack, AutomationReply, Command, ServerMsg};
 
 use super::server::AppState;

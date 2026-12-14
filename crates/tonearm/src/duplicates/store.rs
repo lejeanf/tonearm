@@ -1,5 +1,4 @@
-//! `duplicates.json`: flagged and set-aside copies, and groups that are not duplicates.
-
+use crate::util::lock;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -40,7 +39,6 @@ pub struct Store {
 }
 
 impl Store {
-    /// Loads `<dir>/duplicates.json`; a missing or damaged file is empty lists (logged).
     pub fn open(dir: Option<&Path>) -> Self {
         let path = dir.map(|d| d.join(FILE_NAME));
         let data = path
@@ -61,7 +59,7 @@ impl Store {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Data> {
-        self.data.lock().unwrap_or_else(|e| e.into_inner())
+        lock(&self.data)
     }
 
     pub fn all(&self, list: List) -> BTreeMap<String, Entry> {
@@ -76,13 +74,10 @@ impl Store {
         self.lock().dismissed.clone()
     }
 
-    /// Adds the entries (one already there keeps its own) and saves; how many were new.
-    /// `Err` when the list would pass [`MAX_ENTRIES`].
     pub fn add(&self, list: List, entries: Vec<(String, Entry)>) -> Result<usize, String> {
         self.add_and(list, entries, true)
     }
 
-    /// [`Self::add`] in memory only: the caller owes a [`Self::flush`].
     pub fn add_unsaved(&self, list: List, entries: Vec<(String, Entry)>) -> Result<usize, String> {
         self.add_and(list, entries, false)
     }
@@ -111,7 +106,6 @@ impl Store {
         Ok(new)
     }
 
-    /// How many more entries the list takes.
     pub fn room(&self, list: List) -> usize {
         let d = self.lock();
         let len = match list {
@@ -121,17 +115,14 @@ impl Store {
         MAX_ENTRIES.saturating_sub(len)
     }
 
-    /// Takes the paths off the list and saves; how many were on it.
     pub fn remove(&self, list: List, paths: &[String]) -> usize {
         self.remove_and(list, paths, true)
     }
 
-    /// [`Self::remove`] in memory only: the caller owes a [`Self::flush`].
     pub fn remove_unsaved(&self, list: List, paths: &[String]) -> usize {
         self.remove_and(list, paths, false)
     }
 
-    /// Writes the lists as they are now.
     pub fn flush(&self) {
         self.save(&self.lock());
     }

@@ -1,5 +1,4 @@
-//! The server side of the updater. See [`super`] for the privilege split.
-
+use crate::util::lock;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -20,32 +19,21 @@ use super::{
 use crate::fsutil::write_atomic;
 use crate::settings::Settings;
 
-/// The cached release list (in the state directory).
 pub const CACHE_FILE: &str = "update-cache.json";
-/// A "check now" inside this long after the last one reuses its answer.
 pub const CHECK_COOLDOWN: Duration = Duration::from_secs(30);
 const LIST_TIMEOUT: Duration = Duration::from_secs(20);
-/// All four downloads of an install.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
-/// How old a finished job reported by the helper may be and still be shown.
 const SHOW_FINISHED_FOR: u64 = 30 * 60;
 
 #[derive(Debug, Clone)]
 pub struct UpdaterConfig {
-    /// Where the cache, the request, the staged release and the helper's status live;
-    /// `None` keeps everything in memory and never installs (tests of other parts).
     pub state_dir: Option<PathBuf>,
-    /// The release list (`[update] api_url`, GitHub's by default).
     pub api_url: String,
     pub connect_to: Option<SocketAddr>,
-    /// The release key; `None` refuses every install.
     pub key: Option<TrustedKey>,
     pub current: String,
-    /// Delay before the first scheduled check after a start.
     pub first_check_after: Duration,
-    /// How long the helper may take to pick a request up.
     pub helper_timeout: Duration,
-    /// How often the helper's status is read while a job runs.
     pub poll_every: Duration,
 }
 
@@ -76,9 +64,7 @@ struct Cache {
 
 struct Inner {
     cache: Cache,
-    /// When the last check (scheduled or asked for) started.
     last_check: Option<Instant>,
-    /// A request handed to the helper and not yet picked up: when, and for which version.
     waiting_since: Option<(Instant, u64)>,
 }
 
@@ -97,7 +83,6 @@ impl std::fmt::Debug for Updater {
 }
 
 impl Updater {
-    /// Loads the cache and the helper's status and starts the schedule (needs a runtime).
     pub fn start(cfg: UpdaterConfig, settings: Arc<Settings>) -> Arc<Self> {
         let cache: Cache = cfg
             .state_dir
@@ -133,7 +118,6 @@ impl Updater {
         updater
     }
 
-    /// The state for the interface; fires on every change.
     pub fn subscribe(&self) -> watch::Receiver<UpdateState> {
         self.state.subscribe()
     }
@@ -143,7 +127,7 @@ impl Updater {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(|p| p.into_inner())
+        lock(&self.inner)
     }
 
     fn set(&self, f: impl FnOnce(&mut UpdateState)) {
@@ -158,8 +142,6 @@ impl Updater {
             .is_some_and(|j| !j.stage.finished())
     }
 
-    /// "Check now": starts a check unless one ran in the last [`CHECK_COOLDOWN`] (then the
-    /// last answer stands) or one is running.
     pub fn check_now(self: &Arc<Self>) {
         {
             let inner = self.lock();
@@ -177,7 +159,6 @@ impl Updater {
         tokio::spawn(async move { me.check().await });
     }
 
-    /// Fetches the release list (a `304` keeps the cached one).
     pub async fn check(&self) {
         let etag = {
             let mut inner = self.lock();
@@ -273,8 +254,6 @@ impl Updater {
         }
     }
 
-    /// Reads the helper's status into the state: whether it is set up, the version kept for a
-    /// rollback, and the job it reports.
     pub fn refresh_helper(&self) {
         let Some(dir) = &self.cfg.state_dir else {
             return;
@@ -291,18 +270,14 @@ impl Updater {
                 return;
             };
             let (job, at) = job;
-            // A report older than the request being waited for is the previous job's.
             if let Some((_, asked_at)) = waiting
                 && at < asked_at
             {
                 return;
             }
             let ours = match &s.job {
-                // The server's own steps: the helper has not been asked yet.
                 Some(cur) if matches!(cur.stage, Stage::Downloading | Stage::Verifying) => false,
-                // Waiting, or the helper's steps: its report about this job replaces them.
                 Some(cur) if !cur.stage.finished() => cur.version == job.version,
-                // After a restart: show what the helper did, for a while.
                 _ => now_s().saturating_sub(at) < SHOW_FINISHED_FOR || !job.stage.finished(),
             };
             if ours && s.job.as_ref() != Some(&job) {
@@ -320,7 +295,6 @@ impl Updater {
         }
     }
 
-    /// Starts installing `version` (from the release list). The error is meant for the user.
     pub fn install(self: &Arc<Self>, version: &str) -> Result<(), String> {
         let Some(dir) = self.cfg.state_dir.clone() else {
             return Err("Installing is not available here".into());
@@ -397,7 +371,6 @@ impl Updater {
                         max,
                         DOWNLOAD_TIMEOUT,
                         |done, total| {
-                            // About every 256 KiB, and at the end.
                             if max == MAX_BINARY_BYTES
                                 && (done >= last + 256 * 1024 || (total > 0 && done >= total))
                             {
@@ -442,7 +415,6 @@ impl Updater {
         self.request(dir, Request::Install(version.to_owned()))
     }
 
-    /// Writes the four files to `<state>/update-staged/` for the helper.
     fn stage(&self, dir: &Path, version: &str, files: &ReleaseFiles) -> std::io::Result<()> {
         let staged = dir.join(STAGED_DIR);
         let _ = std::fs::remove_dir_all(&staged);
@@ -465,7 +437,6 @@ impl Updater {
         Ok(())
     }
 
-    /// Writes the request the helper's path unit waits for, then waits for the pickup.
     fn request(&self, dir: &Path, request: Request) -> Result<(), String> {
         self.lock().waiting_since = Some((Instant::now(), now_s()));
         write_atomic(&dir.join(REQUEST_FILE), request.to_line().as_bytes(), 0o600)
@@ -474,7 +445,6 @@ impl Updater {
         Ok(())
     }
 
-    /// Puts back the version the helper kept. The error is meant for the user.
     pub fn rollback(self: &Arc<Self>) -> Result<(), String> {
         let Some(dir) = self.cfg.state_dir.clone() else {
             return Err("Rolling back is not available here".into());
@@ -503,8 +473,6 @@ impl Updater {
         r
     }
 
-    /// One round of the schedule: mirror the helper, give up on a request nobody picked up,
-    /// check when due, install by itself when that is on.
     async fn tick(self: &Arc<Self>, check_due_from: Instant) {
         self.refresh_helper();
         let expired = self
@@ -543,7 +511,6 @@ impl Updater {
         }
     }
 
-    /// Installs the newest stable release, unless the helper already failed or rolled it back.
     fn auto_install(self: &Arc<Self>) {
         let Some(version) = self.newest_stable() else {
             return;
@@ -551,8 +518,6 @@ impl Updater {
         if !self.state.borrow().helper || self.job_running() {
             return;
         }
-        // The helper's report of the last job stays until the next one: a version it failed
-        // to install or rolled back is not tried again by itself.
         let tried = self
             .cfg
             .state_dir

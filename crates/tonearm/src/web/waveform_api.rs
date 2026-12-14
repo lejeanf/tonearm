@@ -1,6 +1,3 @@
-//! `GET /api/waveform?uri=<path under the music root>` (docs/ARCHITECTURE.md, "Seek bar and
-//! waveform").
-
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};

@@ -1,7 +1,3 @@
-//! The disk snapshot of the index: `<state>/library.json.gz`, so a restart can serve the
-//! library before MPD has been read again. MPD stays the source of truth: the snapshot is
-//! used only while its `db_update` matches what MPD reports, and rebuilt otherwise.
-
 use std::io::{Read as _, Write as _};
 use std::path::Path;
 
@@ -12,7 +8,6 @@ use flate2::write::GzEncoder;
 use super::model::{FORMAT, Index};
 
 pub const FILE_NAME: &str = "library.json.gz";
-/// The snapshot is refused beyond this size once uncompressed (memory guard).
 const MAX_JSON_BYTES: u64 = 512 * 1024 * 1024;
 
 pub fn save(dir: &Path, index: &Index) -> std::io::Result<()> {
@@ -23,7 +18,6 @@ pub fn save(dir: &Path, index: &Index) -> std::io::Result<()> {
     super::write_atomic(&dir.join(FILE_NAME), &bytes)
 }
 
-/// The saved index, or why it cannot be used (missing, damaged or of another format).
 pub fn load(dir: &Path) -> Result<Index, String> {
     let file = std::fs::File::open(dir.join(FILE_NAME)).map_err(|e| e.to_string())?;
     let mut json = Vec::new();

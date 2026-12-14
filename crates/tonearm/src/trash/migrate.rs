@@ -80,7 +80,7 @@ pub fn migrate_now(bin: &Bin, dups: &Duplicates) -> Report {
                 e.bytes
             },
             since_ms: if e.since_ms == 0 {
-                crate::lidarr::now_ms()
+                crate::util::now_ms()
             } else {
                 e.since_ms
             },

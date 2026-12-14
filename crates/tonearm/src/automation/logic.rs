@@ -1,16 +1,11 @@
-//! Rule logic, free of I/O. Times are local wall-clock minutes; instants are monotonic.
-
 use std::time::{Duration, Instant};
 
 use tonearm_proto::automation::{Check, Condition, Days, parse_hhmm};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Local {
-    /// Days since 1970-01-01 in the local calendar (only compared for equality).
     pub day: i32,
-    /// 1 = Monday … 7 = Sunday.
     pub weekday: u8,
-    /// Minutes after local midnight.
     pub minute: u16,
 }
 
@@ -19,7 +14,6 @@ pub struct Ctx {
     pub now: Local,
     pub playing: bool,
     pub monitors_on: bool,
-    /// The last run that completed today or earlier, in local time.
     pub last_ok: Option<Local>,
 }
 
@@ -37,7 +31,6 @@ const WEEKDAYS: [&str; 7] = [
     "Sunday",
 ];
 
-/// Whether `minute` is in `[from, to)`, wrapping past midnight when `to < from`.
 pub fn in_window(minute: u16, from: u16, to: u16) -> bool {
     if from <= to {
         (from..to).contains(&minute)
@@ -46,7 +39,6 @@ pub fn in_window(minute: u16, from: u16, to: u16) -> bool {
     }
 }
 
-/// `Ok` when `c` holds, else the reason it doesn't (for the user and the Activity log).
 pub fn check(c: &Condition, ctx: &Ctx) -> Result<(), String> {
     match c {
         Condition::Between { from, to } => {
@@ -114,10 +106,6 @@ pub fn first_failure(conditions: &[Condition], ctx: &Ctx) -> Option<String> {
     conditions.iter().find_map(|c| check(c, ctx).err())
 }
 
-/// A power trigger: fires once when the reading stays past `watts` for `hold`, then waits
-/// to be re-armed by the reading staying clearly on the other side (half the threshold for
-/// "above", one and a half times it for "below") for `rearm`. It starts disarmed, so a device
-/// already past the threshold when Tonearm starts (or the rule is saved) does not fire.
 #[derive(Debug, Clone)]
 pub struct PowerWatch {
     above: bool,
@@ -142,7 +130,6 @@ impl PowerWatch {
         }
     }
 
-    /// Feeds one reading (`None`: the device didn't answer). True when the trigger fires.
     pub fn feed(&mut self, watts: Option<f64>, now: Instant) -> bool {
         let Some(w) = watts else {
             self.past_since = None;
@@ -180,7 +167,6 @@ impl PowerWatch {
     }
 }
 
-/// A relay trigger: fires on a change to `on`, never on the first reading.
 #[derive(Debug, Clone)]
 pub struct SwitchWatch {
     on: bool,
@@ -200,7 +186,6 @@ impl SwitchWatch {
     }
 }
 
-/// A time trigger: fires once in the matching minute on a matching day.
 #[derive(Debug, Clone)]
 pub struct TimeWatch {
     minute: Option<u16>,
@@ -339,18 +324,15 @@ mod tests {
         let mut w = PowerWatch::new(true, 300, Duration::from_secs(3), Duration::from_secs(30));
         assert!(!w.feed(Some(2.0), t0));
         assert!(!w.feed(Some(2.0), secs(t0, 30)));
-        // A short spike does not count.
         assert!(!w.feed(Some(1400.0), secs(t0, 32)));
         assert!(!w.feed(Some(3.0), secs(t0, 33)));
         assert!(!w.feed(Some(1400.0), secs(t0, 40)));
         assert!(!w.feed(Some(1380.0), secs(t0, 42)));
         assert!(w.feed(Some(1390.0), secs(t0, 43)));
         assert!(!w.feed(Some(1390.0), secs(t0, 60)));
-        // A heater pause shorter than the re-arm time does not re-arm.
         assert!(!w.feed(Some(3.0), secs(t0, 62)));
         assert!(!w.feed(Some(1400.0), secs(t0, 70)));
         assert!(!w.feed(Some(1400.0), secs(t0, 80)));
-        // Back to idle for the re-arm time: the next brew fires again.
         assert!(!w.feed(Some(3.0), secs(t0, 100)));
         assert!(!w.feed(Some(3.0), secs(t0, 130)));
         assert!(!w.feed(Some(1400.0), secs(t0, 140)));

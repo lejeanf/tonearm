@@ -1,6 +1,3 @@
-//! Whatever Lidarr (or something pretending to be it) answers: every document the server
-//! reads, and the error bodies, on arbitrary bytes. The address check and the path mapping see
-//! user and Lidarr text too. Property: no panic.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;

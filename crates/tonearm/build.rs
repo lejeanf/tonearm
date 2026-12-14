@@ -1,6 +1,3 @@
-//! Embeds the precompressed trunk output, the CSP hashes of `index.html` and the third-party
-//! licences. Without a UI build a placeholder page is embedded, so cargo works anywhere.
-
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -13,7 +10,6 @@ mod inline_hashes;
 
 const PLACEHOLDER: &str = include_str!("placeholder.html");
 
-/// The `ta-build` meta tag that `scripts/gen-sw.sh` writes into index.html.
 fn ui_build(html: &str) -> Option<String> {
     let tag = r#"<meta name="ta-build" content=""#;
     let rest = &html[html.find(tag)? + tag.len()..];
@@ -34,7 +30,6 @@ fn main() {
     let dist = std::env::var_os("TONEARM_UI_DIST")
         .map(PathBuf::from)
         .unwrap_or_else(|| manifest.join("../tonearm-ui/dist"));
-    // Cargo watches a directory recursively, and notices when it appears.
     println!("cargo:rerun-if-changed={}", dist.display());
 
     let mut files = Vec::new();
@@ -56,7 +51,6 @@ fn main() {
     files.sort();
 
     let out = PathBuf::from(env("OUT_DIR"));
-    // Debug builds of the server must not spend minutes in brotli.
     let quality = if env("PROFILE") == "release" { 11 } else { 5 };
 
     let mut code = String::from("pub static EMBEDDED: AssetSet = AssetSet {\n    files: &[\n");
@@ -129,7 +123,6 @@ fn collect(root: &Path, dir: &Path, files: &mut Vec<(String, Vec<u8>)>) {
         std::fs::read_dir(dir).unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()));
     for entry in entries.flatten() {
         let path = entry.path();
-        // Skip dotfiles such as trunk's `.trunk-lock`: build bookkeeping, never served.
         if entry.file_name().to_string_lossy().starts_with('.') {
             continue;
         }

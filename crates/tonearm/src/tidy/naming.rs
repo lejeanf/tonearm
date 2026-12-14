@@ -1,5 +1,3 @@
-//! The naming convention and the dry run. Pure.
-
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde_json::Value;
@@ -11,7 +9,6 @@ use super::parse::unscrambled;
 use crate::library::model::{VARIOUS, parent, song_dir};
 use crate::lidarr::LidarrError;
 
-/// Longest folder or file name, in characters and in bytes (SMB and ext4 stop at 255).
 const MAX_CHARS: usize = 120;
 const MAX_BYTES: usize = 220;
 
@@ -20,7 +17,6 @@ const RESERVED: [&str; 22] = [
     "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
 ];
 
-/// Replaces what Windows and SMB refuse, the way Lidarr does.
 fn replace_illegal(s: &str) -> String {
     let s = s.replace(": ", " - ").replace(':', "-");
     let mut out = String::with_capacity(s.len());
@@ -37,7 +33,6 @@ fn replace_illegal(s: &str) -> String {
     out
 }
 
-/// One folder or file name (without its extension), safe everywhere.
 pub fn safe_name(s: &str) -> String {
     let mut out = String::new();
     for c in replace_illegal(s).chars() {
@@ -158,7 +153,6 @@ impl Plan {
         self.blocked.iter().map(|b| b.files).sum()
     }
 
-    /// The folders files leave from or arrive in.
     pub fn folders(&self) -> usize {
         self.renames
             .iter()
@@ -167,7 +161,6 @@ impl Plan {
             .len()
     }
 
-    /// Source folder -> the one folder all its renamed files go to (`None`: several).
     pub fn moves(&self) -> BTreeMap<&str, Option<&str>> {
         let mut out: BTreeMap<&str, Option<&str>> = BTreeMap::new();
         for r in &self.renames {
@@ -184,7 +177,6 @@ impl Plan {
     }
 }
 
-/// A path as a case-insensitive share sees it.
 fn same_on_smb(path: &str) -> String {
     path.to_lowercase()
 }
@@ -247,7 +239,6 @@ pub fn plan(groups: &[Group]) -> Plan {
     plan
 }
 
-/// The same convention in Lidarr's terms: (setting, its name in Lidarr, value).
 pub(crate) const LIDARR_NAMING: [(&str, &str, &str); 6] = [
     ("renameTracks", "Rename tracks", "true"),
     (
@@ -273,7 +264,6 @@ pub(crate) const LIDARR_NAMING: [(&str, &str, &str); 6] = [
     ),
 ];
 
-/// The values [`LIDARR_NAMING`] stands for, in Lidarr's types.
 pub fn lidarr_values() -> Vec<(&'static str, Value)> {
     LIDARR_NAMING
         .iter()
@@ -296,7 +286,6 @@ fn shown(v: Option<&Value>) -> String {
     }
 }
 
-/// Lidarr's settings next to the ones that match the convention.
 pub fn lidarr_naming(read: Result<Option<(Value, Value)>, LidarrError>) -> LidarrNaming {
     let (naming, tags) = match read {
         Ok(Some(v)) => v,

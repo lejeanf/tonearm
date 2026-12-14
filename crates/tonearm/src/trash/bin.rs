@@ -1,3 +1,4 @@
+use crate::util::{count, lock};
 use std::collections::{BTreeSet, HashSet};
 use std::future::Future;
 use std::io::ErrorKind;
@@ -148,10 +149,6 @@ impl Drop for Running {
     }
 }
 
-fn count(n: usize) -> u32 {
-    u32::try_from(n).unwrap_or(u32::MAX)
-}
-
 fn there(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok()
 }
@@ -299,11 +296,11 @@ impl Bin {
     }
 
     fn job_lock(&self) -> std::sync::MutexGuard<'_, Job> {
-        self.job.lock().unwrap_or_else(|p| p.into_inner())
+        lock(&self.job)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Store> {
-        self.store.lock().unwrap_or_else(|p| p.into_inner())
+        lock(&self.store)
     }
 
     pub(super) fn root(&self) -> &Path {
@@ -548,7 +545,7 @@ impl Bin {
     }
 
     pub fn writable(&self) -> Result<(), String> {
-        let mut probe = self.probe.lock().unwrap_or_else(|p| p.into_inner());
+        let mut probe = lock(&self.probe);
         if let Some((at, known)) = probe.as_ref()
             && at.elapsed() < PROBE_FOR
         {
@@ -672,7 +669,7 @@ impl Bin {
             id: 0,
             kind: Kind::Album,
             from: String::new(),
-            since_ms: crate::lidarr::now_ms(),
+            since_ms: crate::util::now_ms(),
             title: album.title.to_owned(),
             artist: album.artist.to_owned(),
             album: String::new(),
@@ -754,7 +751,7 @@ impl Bin {
 
     pub fn flush(&self) {
         let Some(path) = &self.path else { return };
-        let _order = self.saving.lock().unwrap_or_else(|p| p.into_inner());
+        let _order = lock(&self.saving);
         let json = {
             let store = self.lock();
             serde_json::to_vec_pretty(&Saving {

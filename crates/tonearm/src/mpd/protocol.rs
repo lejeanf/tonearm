@@ -1,15 +1,10 @@
-// See docs/ARCHITECTURE.md, "MPD protocol parsing".
-
 use std::fmt;
 
 use tonearm_proto::{PlayState, Single, Track};
 
-/// Longest line accepted from MPD (tags can be long; 64 KiB is far beyond any real one).
 pub const MAX_LINE: usize = 64 * 1024;
-/// Most bytes in one reply (`playlistinfo` of a big queue is a few MiB).
 pub const MAX_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_PAIRS: usize = 1_000_000;
-/// Cap on the joined `Artist` tags: deduplicating without one takes quadratic time.
 pub const MAX_ARTISTS_LEN: usize = 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,7 +44,6 @@ impl fmt::Display for ProtoError {
 
 impl std::error::Error for ProtoError {}
 
-/// A value in an error message: bounded, so a hostile reply cannot flood the log.
 fn shorten(s: &str) -> String {
     const MAX: usize = 80;
     if s.chars().count() <= MAX {
@@ -60,7 +54,6 @@ fn shorten(s: &str) -> String {
     }
 }
 
-/// `ACK [error@command_listNum] {current_command} message_text`
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AckError {
     pub code: u32,
@@ -77,7 +70,6 @@ impl fmt::Display for AckError {
 
 impl std::error::Error for AckError {}
 
-/// MPD's `ACK_ERROR_PASSWORD` and `ACK_ERROR_PERMISSION`.
 pub const ACK_PASSWORD: u32 = 3;
 pub const ACK_PERMISSION: u32 = 4;
 
@@ -89,7 +81,6 @@ pub enum Line<'a> {
     Pair(&'a str, &'a str),
 }
 
-/// Keys are ASCII letters, digits, `_` and `-` (`Title`, `Last-Modified`, `MUSICBRAINZ_TRACKID`).
 fn valid_key(key: &str) -> bool {
     !key.is_empty()
         && key.len() <= 64
@@ -122,7 +113,6 @@ pub fn parse_line(raw: &[u8]) -> Result<Line<'_>, ProtoError> {
             }
             Ok(Line::Pair(key, value))
         }
-        // A trailing colon is an empty value.
         None if line.ends_with(':') && valid_key(&line[..line.len() - 1]) => {
             Ok(Line::Pair(&line[..line.len() - 1], ""))
         }
@@ -130,7 +120,6 @@ pub fn parse_line(raw: &[u8]) -> Result<Line<'_>, ProtoError> {
     }
 }
 
-/// `[5@0] {play} No such song` (the part after `ACK `).
 fn parse_ack(rest: &str) -> Result<AckError, ProtoError> {
     let bad = || ProtoError::BadAck(format!("ACK {rest}"));
     let rest = rest.strip_prefix('[').ok_or_else(bad)?;
@@ -146,7 +135,6 @@ fn parse_ack(rest: &str) -> Result<AckError, ProtoError> {
     })
 }
 
-/// `OK MPD 0.23.5` -> `(0, 23, 5)`.
 pub fn parse_greeting(raw: &[u8]) -> Result<(u32, u32, u32), ProtoError> {
     let line = std::str::from_utf8(raw).map_err(|_| ProtoError::InvalidUtf8)?;
     let bad = || ProtoError::BadGreeting(line.to_owned());
@@ -168,7 +156,6 @@ pub struct Response {
 }
 
 impl Response {
-    /// First value of `key` (keys compare case-insensitively: MPD's tag case is not fixed).
     pub fn get(&self, key: &str) -> Option<&str> {
         self.pairs
             .iter()
@@ -182,7 +169,6 @@ pub enum Step {
     More,
     Done(Response),
     ListOk(Response),
-    /// `ACK`: the command failed (the reply so far is dropped).
     Failed(AckError),
 }
 
@@ -197,7 +183,6 @@ impl ResponseBuilder {
         Self::default()
     }
 
-    /// Feed one line (without its `\n`). After `Done` or `Failed` start a new builder.
     pub fn push_line(&mut self, raw: &[u8]) -> Result<Step, ProtoError> {
         match parse_line(raw)? {
             Line::Ok => Ok(Step::Done(self.take())),
@@ -222,7 +207,6 @@ impl ResponseBuilder {
     }
 }
 
-/// Refuses line breaks and NUL: they would let an argument start a new command.
 pub fn quote(arg: &str) -> Result<String, ProtoError> {
     if arg.contains(['\n', '\r', '\0']) {
         return Err(ProtoError::ControlChar);
@@ -263,7 +247,6 @@ fn parse_secs_ms(key: &'static str, v: &str) -> Result<u32, ProtoError> {
     if !secs.is_finite() || secs < 0.0 {
         return Err(bad(key, v));
     }
-    // 4.29 million seconds is far beyond any track; clamp instead of failing.
     Ok((secs * 1000.0).round().min(f64::from(u32::MAX)) as u32)
 }
 
@@ -275,7 +258,6 @@ pub struct Status {
     pub single: Single,
     pub consume: bool,
     pub crossfade_s: u32,
-    /// `None`: no enabled output has a mixer (MPD says -1, or nothing).
     pub volume: Option<u8>,
     pub playlist: u32,
     pub playlist_length: u32,
@@ -284,7 +266,6 @@ pub struct Status {
     pub elapsed_ms: Option<u32>,
     pub duration_ms: Option<u32>,
     pub audio: Option<String>,
-    /// MPD's last playback error, when it has one (cleared by the next successful play).
     pub error: Option<String>,
 }
 
@@ -356,7 +337,6 @@ pub struct Song {
     pub title: Option<String>,
     pub artist: Option<String>,
     pub album: Option<String>,
-    /// The `Name` tag (a stream's station name).
     pub name: Option<String>,
     pub duration_ms: Option<u32>,
     pub pos: Option<u32>,
@@ -364,7 +344,6 @@ pub struct Song {
 }
 
 impl Song {
-    /// The queue entry the interface shows; `None` without an id (not a queue song).
     pub fn to_track(&self) -> Option<Track> {
         Some(Track {
             id: self.id?,
@@ -381,7 +360,6 @@ impl Song {
     }
 }
 
-/// File name without folders and extension; a stream URL stays whole.
 pub fn title_from_uri(uri: &str) -> String {
     if uri.contains("://") {
         return uri.to_owned();
@@ -393,7 +371,6 @@ pub fn title_from_uri(uri: &str) -> String {
     }
 }
 
-/// Each song starts at a `file` pair; pairs before the first one are an error.
 pub fn parse_songs(r: &Response) -> Result<Vec<Song>, ProtoError> {
     let mut songs: Vec<Song> = Vec::new();
     for (k, v) in &r.pairs {
@@ -421,7 +398,6 @@ pub fn parse_songs(r: &Response) -> Result<Vec<Song>, ProtoError> {
                 None => song.artist = Some(v.clone()),
             },
             "duration" => song.duration_ms = Some(parse_secs_ms("duration", v)?),
-            // Older MPD only: whole seconds, used when `duration` is absent.
             "time" if song.duration_ms.is_none() => {
                 song.duration_ms = Some(parse_u32("Time", v)?.saturating_mul(1000));
             }
@@ -484,7 +460,6 @@ pub fn parse_iso_secs(s: &str) -> Option<u64> {
     if !(1..=12).contains(&m) || !(1..=31).contains(&day) || hh > 23 || mm > 59 || ss > 60 {
         return None;
     }
-    // Days since 1970-01-01 (Howard Hinnant's civil-date algorithm).
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
@@ -568,7 +543,6 @@ mod tests {
         }
     }
 
-    // Recorded from MPD 0.23.5 (a FLAC album playing), trimmed to the keys that matter.
     const STATUS_PLAYING: &str = "volume: -1\nrepeat: 0\nrandom: 0\nsingle: 0\nconsume: 0\n\
 playlist: 52\nplaylistlength: 12\nmixrandomdb: 0\nstate: play\nsong: 3\nsongid: 17\n\
 nextsong: 4\nnextsongid: 18\ntime: 41:301\nelapsed: 41.352\nbitrate: 912\nduration: 301.200\n\
@@ -710,7 +684,6 @@ playlist: Old\nLast-Modified: not a date\nOK\n",
             parse_files(&r),
             ["a/b.flac", "http://radio.example/s", "gone.mp3"]
         );
-        // Files MPD no longer knows come back without tags, and still parse as songs.
         let songs = parse_songs(&r).unwrap();
         assert_eq!(songs.len(), 3);
         assert_eq!(songs[2].title, None);
@@ -875,7 +848,6 @@ playlist: Old\nLast-Modified: not a date\nOK\n",
         assert!(e.to_string().len() < 200);
     }
 
-    // Fuzz regression (`mpd_line`): a long `ACK` message was displayed whole.
     #[test]
     fn ack_messages_are_shortened_when_displayed() {
         let line = format!("ACK [5@2] {{}} {}", "\u{1e}x".repeat(5_000));
@@ -886,7 +858,6 @@ playlist: Old\nLast-Modified: not a date\nOK\n",
         assert!(a.to_string().chars().count() < 200, "{a}");
     }
 
-    // Regression: a song with many `Artist` tags took quadratic time.
     #[test]
     fn many_artist_tags_stay_bounded() {
         let mut text = String::from("file: a.flac\n");
@@ -906,7 +877,6 @@ playlist: Old\nLast-Modified: not a date\nOK\n",
         assert_eq!(songs[0].artist.as_deref(), Some(long.as_str()));
     }
 
-    /// Stand-in for the fuzz target on stable: must never panic.
     #[test]
     fn mangled_replies_never_panic() {
         let seeds = [

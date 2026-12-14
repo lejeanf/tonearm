@@ -1,7 +1,3 @@
-//! Requests through Lidarr over HTTP (`/api/lidarr…`). All but the state need a paired device
-//! when the admin token is on and refuse cross-site requests. The API key is write-only: it is
-//! never sent back.
-
 use std::net::SocketAddr;
 
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State};
@@ -76,12 +72,10 @@ fn answer<T: serde::Serialize>(r: Result<T, LidarrError>) -> Response {
     }
 }
 
-/// `GET /api/lidarr`: the same state the WebSocket pushes.
 async fn state(State(app): State<AppState>) -> Response {
     no_store(Json(app.lidarr.subscribe().borrow().clone()).into_response())
 }
 
-/// `POST /api/lidarr/key` with `{"key": …}`: stores (or, empty, clears) the API key.
 async fn set_key(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -97,7 +91,6 @@ async fn set_key(
     }
 }
 
-/// `POST /api/lidarr/test`: asks Lidarr for its version with the saved address and key.
 async fn test(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -109,7 +102,6 @@ async fn test(
     no_store(Json(app.lidarr.test().await).into_response())
 }
 
-/// `GET /api/lidarr/options`: root folders and profiles.
 async fn options(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -146,7 +138,6 @@ async fn artist(
     answer(app.lidarr.artist(&id).await)
 }
 
-/// `GET /api/lidarr/projects/{id}`: an artist's bands, duos and aliases (MusicBrainz).
 async fn projects(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -159,7 +150,6 @@ async fn projects(
     answer(app.lidarr.projects(&id).await)
 }
 
-/// `GET /api/lidarr/labels?q=`: record labels named like the search (MusicBrainz).
 async fn labels(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -172,7 +162,6 @@ async fn labels(
     answer(app.lidarr.labels(&q).await)
 }
 
-/// `GET /api/lidarr/label/{id}`: a label and the artists of its releases (MusicBrainz).
 async fn label(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -185,7 +174,6 @@ async fn label(
     answer(app.lidarr.label(&id).await)
 }
 
-/// `GET /api/lidarr/label/{id}/releases?page=`: a page of the label's albums and EPs.
 async fn label_releases(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -201,7 +189,6 @@ async fn label_releases(
     answer(app.lidarr.label_releases(&id, page).await)
 }
 
-/// `POST /api/lidarr/artist/{id}/add`: puts the artist in Lidarr with nothing monitored.
 async fn add_artist(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -214,7 +201,6 @@ async fn add_artist(
     answer(app.lidarr.add_artist(&id).await)
 }
 
-/// `POST /api/lidarr/request`: an album, or albums of an artist.
 async fn request(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -236,7 +222,6 @@ async fn request(
     }
 }
 
-/// `POST /api/lidarr/retry` with `{"id": …}`
 async fn retry(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -256,7 +241,6 @@ fn done(r: Result<(), LidarrError>) -> Response {
     }
 }
 
-/// `GET /api/lidarr/why`: why the requests that have not arrived are waiting.
 async fn why(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -268,7 +252,6 @@ async fn why(
     no_store(Json(app.lidarr.why().await).into_response())
 }
 
-/// `GET /api/lidarr/complete/{album}`: the release a library album comes from, looked up once.
 async fn complete(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -281,7 +264,6 @@ async fn complete(
     answer(app.lidarr.complete(album).await)
 }
 
-/// `GET /api/lidarr/releases/{id}[?refresh=1]`: what the indexers offer for a request.
 async fn releases(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -295,7 +277,6 @@ async fn releases(
     answer(app.lidarr.releases(&id, refresh).await)
 }
 
-/// `POST /api/lidarr/grab`
 async fn grab(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -308,7 +289,6 @@ async fn grab(
     done(app.lidarr.grab(&body).await)
 }
 
-/// `POST /api/lidarr/blocklist` with `{"id": …}`
 async fn blocklist(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -321,7 +301,6 @@ async fn blocklist(
     done(app.lidarr.blocklist(&body.id).await)
 }
 
-/// `POST /api/lidarr/link`
 async fn link(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -334,7 +313,6 @@ async fn link(
     done(app.lidarr.link(body).await)
 }
 
-/// `POST /api/lidarr/slskd-key` with `{"key": …}`: stores (or, empty, clears) slskd's key.
 async fn slskd_key(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -347,7 +325,6 @@ async fn slskd_key(
     done(app.lidarr.set_slskd_key(&body.key))
 }
 
-/// `POST /api/lidarr/dismiss` with `{"id": …}`
 async fn dismiss(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -363,8 +340,6 @@ async fn dismiss(
     }
 }
 
-/// `GET /api/lidarr/discover[?refresh=1]`: new releases, library artists in Lidarr,
-/// suggestions, and the state of the add job.
 async fn discover(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -377,7 +352,6 @@ async fn discover(
     answer(app.lidarr.discover(refresh).await)
 }
 
-/// `POST /api/lidarr/discover/add-artists`: adds the library artists Lidarr lacks, unmonitored.
 async fn add_artists(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -392,7 +366,6 @@ async fn add_artists(
     }
 }
 
-/// `GET /api/lidarr/cover/{id}`: the cover of an album (a MusicBrainz release group id).
 async fn cover(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,

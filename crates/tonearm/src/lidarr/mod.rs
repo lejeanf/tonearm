@@ -1,6 +1,3 @@
-//! Requests through Lidarr: search, request, follow each request to the import, then rescan
-//! the library (docs/ARCHITECTURE.md, "Requests (Lidarr)").
-
 pub mod client;
 mod complete;
 pub mod discover;
@@ -13,6 +10,7 @@ pub mod store;
 mod unstick;
 mod unzip;
 
+use crate::util::{clip, lock, now_ms};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -39,36 +37,25 @@ use crate::tidy::journal::ArtistMove;
 
 pub const KEY_NAME: &str = "lidarr_api_key";
 pub use self::unstick::SLSKD_KEY_NAME;
-/// How often something that is downloading or being set up is looked at; a request that only
-/// waits for Lidarr to find a release is looked at six times less often.
 const FAST: Duration = Duration::from_secs(5);
-/// A request nobody has seen a download for after this long is no longer polled.
 const STALL_AFTER_MS: u64 = 3 * 24 * 3600 * 1000;
-/// An album Lidarr has not listed this long after its artist was added is given up on.
 const LIST_GIVE_UP_MS: u64 = 10 * 60 * 1000;
 const MAX_ALBUMS_PER_REQUEST: usize = 100;
-/// How long the list of Lidarr's artists is reused by the artist pictures.
 const ARTISTS_FOR: Duration = Duration::from_secs(10 * 60);
 
-/// What went wrong, in words for the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LidarrError {
     NotConfigured,
-    /// Nothing answered at the address (refused, timed out, no route, name not found).
     Unreachable(String),
-    /// Connected, but no answer in time.
     Slow,
     Unauthorized,
-    /// The address refused this server with a status that is not Lidarr's own (403).
     Refused(u16),
-    /// Something answered, but not with Lidarr's API.
     NotLidarr,
     Invalid(String),
     Failed(String),
 }
 
 impl LidarrError {
-    /// The typed reason sent to clients, for the errors worth telling apart.
     pub fn problem(&self) -> Problem {
         match self {
             Self::Unreachable(address) => Problem::Unreachable {
@@ -103,41 +90,26 @@ impl fmt::Display for LidarrError {
 
 pub struct LidarrConfig {
     pub settings: Arc<Settings>,
-    /// Where the API key is kept; `None` keeps it in memory (tests).
     pub secrets: Option<Arc<Mutex<Secrets>>>,
     pub state_dir: Option<std::path::PathBuf>,
     pub library: Option<crate::library::Handle>,
-    /// `[library] music_root`: what the chosen Lidarr root folder stands for.
     pub music_root: std::path::PathBuf,
-    /// Tests only: how often a download is looked at (the default is [`FAST`]).
     #[doc(hidden)]
     pub poll: Option<Duration>,
-    /// Tests only: where the cover and ListenBrainz fetches connect, and ListenBrainz's address.
     #[doc(hidden)]
     pub connect_to: Option<std::net::SocketAddr>,
     #[doc(hidden)]
     pub listenbrainz_url: Option<String>,
-    /// The fetcher every MusicBrainz request goes through, shared with the cover finder so
-    /// its pacing (one request a second) holds for all of them; and MusicBrainz's address.
     pub musicbrainz: Arc<crate::net::Fetcher>,
     pub musicbrainz_url: String,
-    /// `musicbrainz_url` is the administrator's mirror (`[library] musicbrainz_url`), which
-    /// may be on the local network.
     pub musicbrainz_mirror: bool,
-    /// Where searches, grabs, blocklists and link imports are logged.
     pub activity: Option<crate::engine::Handle>,
-    /// `[lidarr] import_dir`: the folder direct links are downloaded into, and the same
-    /// folder as Lidarr sees it.
     pub import: Option<(std::path::PathBuf, String)>,
-    /// Where the earlier copies of a completed album are set aside.
     pub duplicates: Option<Arc<crate::duplicates::Duplicates>>,
-    /// Tests only: how long an imported album may take to show in the library before its
-    /// earlier copies are kept (the default is ten minutes).
     #[doc(hidden)]
     pub arrival_wait: Option<Duration>,
 }
 
-/// What the last look at Lidarr said about one request.
 #[derive(Debug, Clone)]
 struct Seen {
     stage: Stage,
@@ -174,10 +146,8 @@ struct Inner {
     state: watch::Sender<LidarrState>,
     kick: Notify,
     discover: discover::Discover,
-    /// Plugged in once the ratings are loaded.
     ratings: std::sync::OnceLock<Arc<crate::ratings::Ratings>>,
     unstick: Unstick,
-    /// Lidarr's artists, read at most every [`ARTISTS_FOR`] for the artist pictures.
     artists: tokio::sync::Mutex<Option<(std::time::Instant, Arc<Vec<Artist>>)>>,
 }
 
@@ -186,18 +156,7 @@ pub struct Lidarr {
     inner: Arc<Inner>,
 }
 
-pub(crate) fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
-
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 impl Lidarr {
-    /// Starts the task that follows the requests. Needs a Tokio runtime.
     pub fn start(cfg: LidarrConfig) -> Self {
         let fast = cfg.poll.unwrap_or(FAST);
         let (state, _) = watch::channel(LidarrState::default());
@@ -243,13 +202,10 @@ impl Lidarr {
         self.inner.state.subscribe()
     }
 
-    /// Ratings, for Discover from now on.
     pub fn use_ratings(&self, ratings: Arc<crate::ratings::Ratings>) {
         let _ = self.inner.ratings.set(ratings);
     }
 
-    /// Lidarr's id of this album when it monitors it (and would download it again once the
-    /// files are gone). `None` also when Lidarr is not set up.
     pub async fn monitored_album(
         &self,
         artist: &str,
@@ -276,7 +232,6 @@ impl Lidarr {
         self.inner.monitor(&client, &[album], on).await
     }
 
-    /// Sets the API key; empty clears it. The key never leaves the server.
     pub fn set_key(&self, key: &str) -> Result<(), LidarrError> {
         let key = key.trim();
         if !crate::secrets::valid_key(key) {
@@ -334,7 +289,6 @@ impl Lidarr {
         }
     }
 
-    /// The naming and tag-writing settings, as Lidarr sends them. `None` when not set up.
     pub async fn naming(&self) -> Result<Option<(Value, Value)>, LidarrError> {
         if !self.inner.configured() {
             return Ok(None);
@@ -348,7 +302,6 @@ impl Lidarr {
         Ok(Some((naming, tags)))
     }
 
-    /// Sets these naming settings, leaving every other one as Lidarr has it.
     pub async fn set_naming(&self, values: Vec<(&str, Value)>) -> Result<(), LidarrError> {
         let client = self.inner.client()?;
         let mut naming: Value = client.get("/config/naming").await?;
@@ -410,8 +363,6 @@ impl Lidarr {
         Ok(())
     }
 
-    /// After files were renamed (`(from, to)` library paths): an artist whose whole folder
-    /// moved gets its new path, and Lidarr rescans the folders. Returns what was touched.
     pub async fn follow_renames(
         &self,
         music_root: &std::path::Path,
@@ -450,7 +401,6 @@ impl Lidarr {
         Ok(touched)
     }
 
-    /// The reverse of [`Self::follow_renames`], after the files are back.
     pub async fn restore_folders(&self, touched: &[ArtistMove]) -> Result<(), LidarrError> {
         if touched.is_empty() || !self.inner.configured() {
             return Ok(());
@@ -521,7 +471,6 @@ impl Lidarr {
         Ok(out)
     }
 
-    /// An artist and its releases. An artist Lidarr does not hold yet has none to list.
     pub async fn artist(&self, mbid: &str) -> Result<ArtistDetail, LidarrError> {
         check_mbid(mbid)?;
         let client = self.inner.client()?;
@@ -558,7 +507,6 @@ impl Lidarr {
         }
     }
 
-    /// Adds the artist to Lidarr with nothing monitored, so its releases can be listed.
     pub async fn add_artist(&self, mbid: &str) -> Result<ArtistDetail, LidarrError> {
         check_mbid(mbid)?;
         let client = self.inner.client()?;
@@ -566,7 +514,6 @@ impl Lidarr {
         self.artist(mbid).await
     }
 
-    /// Asks for an album, or for some albums of an artist. Returns how many were requested.
     pub async fn request(&self, body: RequestBody) -> Result<usize, LidarrError> {
         let client = self.inner.client()?;
         match body {
@@ -647,7 +594,6 @@ impl Lidarr {
         }
     }
 
-    /// Search again for a request that failed.
     pub fn retry(&self, id: &str) -> Result<(), LidarrError> {
         {
             let mut store = lock(&self.inner.store);
@@ -664,7 +610,6 @@ impl Lidarr {
         Ok(())
     }
 
-    /// Stop following a request (Lidarr keeps whatever it already did).
     pub fn dismiss(&self, id: &str) -> Result<(), LidarrError> {
         {
             let mut store = lock(&self.inner.store);
@@ -690,10 +635,6 @@ fn check_mbid(s: &str) -> Result<(), LidarrError> {
     }
 }
 
-fn clip(s: &str, n: usize) -> String {
-    s.chars().filter(|c| !c.is_control()).take(n).collect()
-}
-
 fn entry_for(a: &Album, artist_id: &str, artist: &str, album_id: Option<i64>) -> Entry {
     Entry {
         id: a.foreign_album_id.to_ascii_lowercase(),
@@ -716,7 +657,6 @@ fn entry_for(a: &Album, artist_id: &str, artist: &str, album_id: Option<i64>) ->
     }
 }
 
-/// An album as a search result or release list shows it; `None` when it has no usable ids.
 fn album_hit(a: &Album, owner: Option<&Artist>, tracked: &HashSet<String>) -> Option<AlbumHit> {
     let artist = a.artist.as_ref().or(owner)?;
     if !valid_mbid(&a.foreign_album_id) || !valid_mbid(&artist.foreign_artist_id) {
@@ -753,7 +693,6 @@ async fn find_artist(client: &Client, mbid: &str) -> Result<Option<Artist>, Lida
         .find(|a| a.foreign_artist_id.eq_ignore_ascii_case(mbid)))
 }
 
-/// Lidarr's own lookup of an artist, as the raw object (it is posted back to add the artist).
 async fn lookup_artist(client: &Client, mbid: &str) -> Result<Value, LidarrError> {
     let found: Vec<Value> = client
         .get(&format!(
@@ -804,9 +743,6 @@ impl crate::library::photos::ArtistImages for Lidarr {
     }
 }
 
-/// The Lidarr ids (with what tells them apart) of the artists whose poster may be the
-/// artist's: the one with this MusicBrainz id, or else those of exactly that name (namesakes,
-/// at most [`crate::library::photos::MAX_NAMESAKES`]).
 fn posters_of(artists: &[Artist], name: &str, mb: &str) -> Vec<(i64, String)> {
     let has_poster = |a: &&Artist| a.images.iter().any(|i| i.cover_type == "poster");
     let label = |a: &Artist| a.disambiguation.trim().to_owned();
@@ -834,7 +770,6 @@ fn posters_of(artists: &[Artist], name: &str, mb: &str) -> Vec<(i64, String)> {
 }
 
 impl Inner {
-    /// Has Lidarr monitor the albums, or stop.
     async fn monitor(&self, client: &Client, albums: &[i64], on: bool) -> Result<(), LidarrError> {
         client
             .put(
@@ -864,7 +799,6 @@ impl Inner {
         !self.settings.get(setting::LIDARR_URL).is_empty() && self.key().is_some()
     }
 
-    /// The ids of the requests being followed, which are not failed.
     fn tracked(&self) -> HashSet<String> {
         lock(&self.store)
             .entries
@@ -891,7 +825,6 @@ impl Inner {
         self.kick.notify_one();
     }
 
-    /// Builds what the interfaces see from the stored requests and the last look at Lidarr.
     fn publish(&self) {
         let seen = lock(&self.seen).clone();
         let index = self.library.as_ref().map(crate::library::Handle::index);
@@ -951,8 +884,6 @@ impl Inner {
         });
     }
 
-    /// The artist as Lidarr has it, added first (nothing monitored) when it is missing.
-    /// `future` also has Lidarr request the artist's new releases.
     async fn ensure_artist(
         &self,
         client: &Client,
@@ -1011,8 +942,6 @@ impl Inner {
         Ok(())
     }
 
-    /// The root folder, quality profile and metadata profile to add artists with: the ones
-    /// chosen in the settings when Lidarr still has them, else the first of each.
     async fn defaults(&self, client: &Client) -> Result<(String, i64, i64), LidarrError> {
         let roots: Vec<model::RootFolder> = client.get("/rootfolder").await?;
         let quality: Vec<model::Profile> = client.get("/qualityprofile").await?;
@@ -1035,8 +964,6 @@ impl Inner {
         ))
     }
 
-    /// One pass: finish what requests started, read Lidarr's view of them, react to imports.
-    /// Returns when to look again (`None`: nothing is in flight).
     async fn cycle(self: &Arc<Self>) -> Option<Duration> {
         if !self.configured() {
             lock(&self.seen).clear();
@@ -1147,8 +1074,6 @@ impl Inner {
         Ok(next)
     }
 
-    /// Monitors the album and asks Lidarr to search for it. Waits (without failing) for
-    /// Lidarr to list an album of an artist it has just added.
     async fn set_up(&self, client: &Client, e: Entry) -> Result<(), LidarrError> {
         let album_id = match e.album_id {
             Some(id) => id,
@@ -1175,7 +1100,6 @@ impl Inner {
                 &json!({"albumIds": [album_id], "monitored": true}),
             )
             .await?;
-        // An unmonitored artist is skipped by Lidarr's own searches for new releases.
         let artist: Value = client.get(&format!("/artist/{}", album.artist_id)).await?;
         if artist.get("monitored").and_then(Value::as_bool) == Some(false) {
             self.update_artist(client, album.artist_id, false).await?;
@@ -1195,10 +1119,6 @@ impl Inner {
         Ok(())
     }
 
-    /// Lidarr does not list the album: its metadata profile may skip that kind of release
-    /// (singles, EPs, live). After a short wait for a just-added artist, the album is added
-    /// through `POST /album`, which keeps it whatever the profile. Returns its id when known;
-    /// `None` means look again later (or the request was ended with a reason).
     async fn add_unlisted(&self, client: &Client, e: &Entry) -> Result<Option<i64>, LidarrError> {
         let age = now_ms().saturating_sub(e.at_ms);
         if e.added {
@@ -1260,7 +1180,6 @@ impl Inner {
         }
     }
 
-    /// Ends a request whose album Lidarr will not list, naming the metadata profile.
     async fn give_up(&self, client: &Client, e: &Entry, said: &str) {
         let profiles: Vec<model::Profile> =
             client.get("/metadataprofile").await.unwrap_or_default();
@@ -1297,7 +1216,6 @@ impl Inner {
         }
     }
 
-    /// An import was seen: work out the album's folder and rescan the library once.
     async fn imported(&self, client: &Client, e: &Entry) {
         let Some(album_id) = e.album_id else { return };
         let dir = match self.album_dir(client, album_id).await {
@@ -1324,7 +1242,6 @@ impl Inner {
         self.publish();
     }
 
-    /// The album's folder under the music root, from where Lidarr put its first file.
     async fn album_dir(
         &self,
         client: &Client,
@@ -1345,8 +1262,6 @@ impl Inner {
         }))
     }
 
-    /// The Lidarr root folder that stands for Tonearm's music root: the one chosen in the
-    /// settings while Lidarr still has it, else the first.
     fn chosen_root(&self, roots: &[model::RootFolder]) -> Option<String> {
         let want = self.settings.get(setting::LIDARR_ROOT_FOLDER);
         roots
@@ -1357,7 +1272,6 @@ impl Inner {
     }
 }
 
-/// Lidarr's refusal of something it already holds ("has already been added", "already exists").
 fn already_there(message: &str) -> bool {
     let m = message.to_ascii_lowercase();
     ["already been added", "already exists", "already exist"]
@@ -1365,10 +1279,8 @@ fn already_there(message: &str) -> bool {
         .any(|p| m.contains(p))
 }
 
-/// Setup waits this long before an unmonitored album counts as the user's doing.
 const MONITOR_GRACE_MS: u64 = 30_000;
 
-/// An album Lidarr still does not list, after this long since the request, is given up on.
 fn listing_stalled(age_ms: u64) -> bool {
     age_ms > LIST_GIVE_UP_MS
 }
@@ -1377,7 +1289,6 @@ fn trim_slash(s: &str) -> String {
     s.replace('\\', "/").trim_end_matches('/').to_owned()
 }
 
-/// What one request looks like in Lidarr's current answers.
 fn observe(e: &Entry, albums: &[Album], queue: &model::Queue, now: u64) -> Seen {
     if let Some(err) = &e.error {
         return Seen::new(Stage::Failed, 0, err.clone());

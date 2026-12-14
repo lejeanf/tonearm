@@ -13,21 +13,15 @@ use tonearm::web::admin::{self, AdminToken};
 use tonearm::web::server::{self, WebConfig};
 use tracing_subscriber::EnvFilter;
 
-/// The secret that holds MPD's password (`secrets.json` or the systemd credential of that name).
 const MPD_PASSWORD_SECRET: &str = "mpd_password";
 
 struct Args {
     config: Option<PathBuf>,
     pair_link: bool,
-    /// `tonearm import-mympd <file> [--dry-run]`: the file and the dry-run flag.
     import: Option<(PathBuf, bool)>,
-    /// `tonearm update-apply`: the root installer helper (tonearm-update.service).
     update_apply: bool,
-    /// `tonearm host-apply`: the root helper of Settings (tonearm-host.service).
     host_apply: bool,
-    /// `tonearm mixer`: one connection to tonearm-mixer.socket (tonearm-mixer@.service).
     mixer: bool,
-    /// `tonearm setup …`: the installer's questions; the words after `setup`.
     setup: Option<Vec<String>>,
 }
 
@@ -54,7 +48,6 @@ fn parse_args() -> Result<Args> {
             Some("host-apply") if !importing => host_apply = true,
             Some("mixer") if !importing => mixer = true,
             Some("setup") if !importing => {
-                // Everything after it belongs to the command, paths with spaces included.
                 let rest: Option<Vec<String>> =
                     args.by_ref().map(|a| a.into_string().ok()).collect();
                 setup = Some(rest.context("setup: an argument is not valid text")?);
@@ -112,7 +105,6 @@ fn parse_args() -> Result<Args> {
     })
 }
 
-/// `RUST_LOG` wins over `[log] level`. No timestamps under systemd: the journal adds its own.
 fn init_logging(level: &str) -> Result<()> {
     let filter = match EnvFilter::try_from_default_env() {
         Ok(f) => f,
@@ -218,7 +210,6 @@ async fn update_apply(config: &Config) -> Result<()> {
     }
 }
 
-/// The password MPD asks of a client: the installer's file (root only), else `secrets.json`.
 fn helper_mpd_password(config: &Config) -> Option<tonearm::secrets::Secret> {
     if let Ok(text) = std::fs::read_to_string("/etc/tonearm/mpd_password") {
         return Some(tonearm::secrets::Secret::new(text.trim()));
@@ -262,7 +253,6 @@ async fn host_apply(config: &Config, path: &Path) -> Result<()> {
     };
     if rescan {
         let client = Client::new(mpd_endpoint(config), helper_mpd_password(config));
-        // `rescan`, not `update`: another folder may hold other files under the same names.
         if let Err(e) = client.run("rescan").await {
             tracing::warn!("MPD did not start a rescan: {e}; use Rescan in Tonearm");
         }
@@ -279,8 +269,6 @@ async fn main() -> Result<()> {
     }
     let path = config::config_path(args.config.as_deref(), std::env::var_os("TONEARM_CONFIG"));
     if let Some(command) = &args.setup {
-        // The folder is also checked as the `mpd` user, which cannot read the configuration:
-        // only the commands that touch the state directory load it.
         let config = if tonearm::host::setup::needs_config(command) {
             Config::load(&path, |k| std::env::var(k).ok())?.config
         } else {
@@ -301,7 +289,6 @@ async fn main() -> Result<()> {
     }
 
     if let Some((file, dry_run)) = &args.import {
-        // Safe while the service runs: the list is replaced atomically and re-read on change.
         print!(
             "{}",
             tonearm::radio::cli::run_import(file, &config.storage.state_dir, *dry_run)?
@@ -335,7 +322,6 @@ async fn main() -> Result<()> {
     for w in &loaded.warnings {
         tracing::warn!("{w}");
     }
-    // A missing file was already warned about by `Config::load`.
     if let Some(p) = &loaded.source {
         tracing::info!(path = %p.display(), "configuration loaded");
     }
@@ -348,11 +334,9 @@ async fn main() -> Result<()> {
         tracing::warn!("{w}");
     }
 
-    // Fail before anything starts: a server meant to be locked never runs open.
     let admin_token: Option<AdminToken> = if config.web.admin_token {
         let (token, created) = admin::load_or_create(&mut secrets)?;
         if created {
-            // The token is a credential: it never goes to the journal.
             tracing::warn!(
                 "admin token created: run `tonearm --pair-link` to print the pairing link, then open it once on each device that may use admin actions"
             );
@@ -364,7 +348,6 @@ async fn main() -> Result<()> {
         None
     };
 
-    // Bind first so configuration errors fail fast.
     let listener = tokio::net::TcpListener::bind(config.web.bind)
         .await
         .with_context(|| format!("cannot bind HTTP on {}", config.web.bind))?;
@@ -395,7 +378,6 @@ async fn main() -> Result<()> {
         p.fanart_key = std::sync::Arc::new(move || tonearm::covers::fanart_key(&key_store));
         p
     });
-    // The library reads MPD on connections of its own (the pool is shared, the reads are not).
     let library = tonearm::library::spawn(tonearm::library::LibraryConfig {
         client: client.clone(),
         state_dir: Some(config.storage.state_dir.clone()),

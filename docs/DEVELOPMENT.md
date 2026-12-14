@@ -63,6 +63,32 @@ compilation (album artist "Various Artists"), albums with and without `cover.jpg
 album, a track that exists twice (same title, artist and audio, on two albums) and
 non-Latin and accented names. Delete `music/.generated` to regenerate.
 
+## Fake MPD
+
+For the browser tests and for trying the interface without MPD or a sound card:
+
+```sh
+cargo run -p tonearm --example fake_mpd -- --socket /tmp/fake-mpd.sock
+TONEARM_MPD_SOCKET=/tmp/fake-mpd.sock cargo run -p tonearm
+```
+
+It serves a made-up library and plays by counting time: nothing is decoded or heard.
+
+| Option | Effect |
+| --- | --- |
+| `--library demo` | Three small albums (default). |
+| `--library duplicates` | Adds two copies, for Duplicates. |
+| `--library untagged` | Adds an album of untagged files. |
+| `--library managed` | For renaming with Lidarr. |
+| `--library titles` | Titles that repeat the number and artist, for the tag editor. |
+| `--library garbled` | UTF-16 tags read in the wrong byte order. |
+| `--library contact` | Albums named with contact text. |
+| `--library scale` or `300x4000` | A generated library: the scale budgets' (3,000 albums, 40,000 tracks), or any size. |
+| `--preload N` | Tracks already in the queue (default 8). |
+| `--playlist "NAME=URI\|URI"` | A stored playlist to start with (repeatable). |
+| `--no-mixer` | No volume. |
+| `--password PW` | Ask for a password. |
+
 ## A real library
 
 ```sh
@@ -303,6 +329,11 @@ people and not for every push:
 TONEARM_REAL_SOURCES=1 cargo test -p tonearm --test covers real_sources -- --ignored --nocapture
 cargo test -p tonearm --test radio_directory the_real_directory_answers -- --ignored
 ```
+
+The fuzz targets in `fuzz/` require no panic on any input, and also: `mpd_line`, a
+`key: value` pair reassembles to its line and error messages stay short; `mpd_quote`, an
+argument is refused or reads back as one word, so it cannot start another command; `mpd_views`,
+no view grows beyond its input.
 
 `scripts/test-beta-library.sh` checks what the beta's test library holds, and switching and
 reset against a temporary root; it needs no beta and no `ffmpeg`.
