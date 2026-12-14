@@ -140,7 +140,7 @@ impl Client {
             && (t.host == "api.github.com"
                 || t.host == "github.com"
                 || (t.host.ends_with(".githubusercontent.com")
-                    && crate::radio::ssrf::host_refusal(&t.host).is_none()))
+                    && crate::net::ssrf::host_refusal(&t.host).is_none()))
     }
 
     async fn address(&self, t: &Target) -> Result<SocketAddr, String> {
@@ -153,7 +153,7 @@ impl Client {
             .collect();
         if self.custom_origin().is_none_or(|(_, h, _)| h != t.host) {
             let ips: Vec<_> = addrs.iter().map(SocketAddr::ip).collect();
-            crate::radio::ssrf::all_public(&ips)?;
+            crate::net::ssrf::all_public(&ips)?;
         }
         addrs
             .first()
