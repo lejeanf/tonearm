@@ -1,11 +1,77 @@
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs::{DirEntry, FileType};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+
+use crate::fileerror::FileError;
+
+pub const DEADLINE: Duration = Duration::from_secs(60);
+pub const WHOLE_FILE: Duration = Duration::from_secs(600);
+
+thread_local! {
+    static OFF: Cell<bool> = const { Cell::new(false) };
+}
+
+pub async fn off<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, FileError> + Send + 'static,
+) -> Result<T, FileError> {
+    off_within(DEADLINE, work).await
+}
+
+pub async fn off_within<T, E>(
+    limit: Duration,
+    work: impl FnOnce() -> Result<T, E> + Send + 'static,
+) -> Result<T, E>
+where
+    T: Send + 'static,
+    E: From<FileError> + Send + 'static,
+{
+    off_late(limit, &Arc::default(), work).await
+}
+
+pub async fn off_late<T, E>(
+    limit: Duration,
+    late: &Arc<AtomicUsize>,
+    work: impl FnOnce() -> Result<T, E> + Send + 'static,
+) -> Result<T, E>
+where
+    T: Send + 'static,
+    E: From<FileError> + Send + 'static,
+{
+    let mut task = tokio::task::spawn_blocking(move || {
+        OFF.with(|o| o.set(true));
+        let done = work();
+        OFF.with(|o| o.set(false));
+        done
+    });
+    match tokio::time::timeout(limit, &mut task).await {
+        Ok(Ok(done)) => done,
+        Ok(Err(_)) => Err(FileError::Other("the work was interrupted".to_owned()).into()),
+        Err(_) => {
+            late.fetch_add(1, Ordering::SeqCst);
+            let late = late.clone();
+            tokio::spawn(async move {
+                let _ = task.await;
+                late.fetch_sub(1, Ordering::SeqCst);
+            });
+            Err(FileError::NoAnswer.into())
+        }
+    }
+}
+
+pub fn must_be_off() {
+    debug_assert!(
+        OFF.with(Cell::get) || tokio::runtime::Handle::try_current().is_err(),
+        "file work on an async thread: wrap it in fsutil::off"
+    );
+}
 
 pub(crate) fn read_limited(path: &Path, max: usize) -> std::io::Result<Vec<u8>> {
     use std::io::Read as _;
@@ -108,7 +174,7 @@ pub(crate) struct Locked {
     _file: std::fs::File,
 }
 
-const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+const LOCK_WAIT: Duration = Duration::from_secs(5);
 
 pub(crate) fn locked(path: &Path) -> std::io::Result<Locked> {
     let lock = sibling(path, "", ".lock");
@@ -412,5 +478,53 @@ mod tests {
         write_atomic(&target, b"two", 0o600).unwrap();
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
         assert_eq!(std::fs::read(&target).unwrap(), b"two");
+    }
+
+    #[tokio::test]
+    async fn work_that_does_not_answer_is_given_up_and_work_on_an_async_thread_is_caught() {
+        let slow: Result<(), FileError> = off_within(Duration::from_millis(50), || {
+            std::thread::sleep(Duration::from_millis(400));
+            Ok(())
+        })
+        .await;
+        assert_eq!(slow, Err(FileError::NoAnswer));
+        let root = TempDir::new("fsutil-slow-tags");
+        let song = root.join("a.flac");
+        let slow = off_within(Duration::from_millis(50), move || {
+            std::thread::sleep(Duration::from_millis(400));
+            crate::tidy::tags::write(&song, &Vec::new())
+        })
+        .await;
+        assert_eq!(
+            slow,
+            Err(FileError::NoAnswer),
+            "a tag write is given up too"
+        );
+        let late = Arc::new(AtomicUsize::new(0));
+        let slow: Result<(), String> = off_late(Duration::from_millis(50), &late, || {
+            std::thread::sleep(Duration::from_millis(400));
+            Ok(())
+        })
+        .await;
+        assert_eq!(slow, Err(FileError::NoAnswer.to_string()));
+        assert_eq!(late.load(Ordering::SeqCst), 1, "still under way");
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        assert_eq!(late.load(Ordering::SeqCst), 0, "ended");
+        let quick: Result<(), FileError> = off_late(Duration::from_secs(5), &late, || Ok(())).await;
+        assert_eq!((quick, late.load(Ordering::SeqCst)), (Ok(()), 0));
+        let here: Result<(), FileError> = off(|| {
+            must_be_off();
+            Ok(())
+        })
+        .await;
+        assert_eq!(here, Ok(()));
+        let caught = tokio::spawn(async { must_be_off() }).await;
+        assert!(caught.is_err(), "file work on an async thread panics");
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "file work on an async thread")]
+    async fn a_file_call_on_an_async_worker_is_caught() {
+        let _ = crate::tidy::tags::write(Path::new("nowhere.flac"), &Vec::new());
     }
 }

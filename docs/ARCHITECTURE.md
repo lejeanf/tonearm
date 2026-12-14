@@ -1164,16 +1164,17 @@ finder's walk, the music-folder probe).
   at the disk to confirm it. A rename the share reports as failed after doing it counts as
   done; a stale handle or an interrupted call is tried twice more; across filesystems the
   file is copied, synced, compared byte by byte and only then removed at the source. It
-  answers with a typed reason (`Refused`), whose text is what the page shows: no system
+  answers with a typed reason (`FileError`), whose text is what the page shows: no system
   wording.
 - **Off the request threads.** Everything that touches the music folder runs on a blocking
-  thread with a 60 s limit (`mover::off`), so a share that hangs costs one job item, not the
+  thread with a time limit (`fsutil::off`, 60 s; `fsutil::off_within` with 10 minutes where
+  a whole file is read or rewritten), so a share that hangs costs one job item, not the
   server; the job stops at the first item that gets no answer. Work that got no answer may
-  still finish, and its reason says so; until it ends nothing else starts (`Bin::settled`).
-  A folder copied across filesystems that fails halfway is put back whole (`mover::carry`).
-  In debug builds
-  `mover::must_be_off` panics when file work runs on a thread that serves requests, which
-  the tests rely on. Whether the folder can be written is asked of the disk every 10 s at
+  still finish, and its reason says so; until it ends the trash and Duplicates start nothing
+  else (`Bin::settled`), and a tag write that may still land stays in the journal, so Undo
+  covers it. A folder copied across filesystems that fails halfway is put back whole
+  (`mover::carry`). In debug builds `fsutil::must_be_off` panics when file work runs on a
+  thread that serves requests, which the tests rely on. Whether the folder can be written is asked of the disk every 10 s at
   most (`Bin::writable`).
 - **One owner** (`trash/bin.rs`, `Bin`): the folder, the list and the one job. Album removals
   and restores (`trash/mod.rs`, `Trash`) and Duplicates both use it.
