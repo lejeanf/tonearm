@@ -880,9 +880,9 @@ impl Tidy {
             Job::Tags(list, left_out, mut skipped, seen, mut units) => {
                 let seen = seen.unwrap_or_default();
                 let total: usize = list.iter().map(|(_, c)| per_file(c).len()).sum();
-                self.progress("Writing tags", total);
                 let albums = units.albums.len();
                 self.work.update(|s| s.albums_total = count(albums));
+                self.progress("Writing tags", total);
                 let about = match list.as_slice() {
                     [(one, _)] => one.clone(),
                     [(first, _), ..] => format!("{first} and more"),
@@ -1560,6 +1560,8 @@ mod tests {
     }
 
     mod jobs {
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicU32, Ordering};
         use std::time::Duration;
 
         use super::super::*;
@@ -1926,14 +1928,19 @@ mod tests {
         #[tokio::test]
         async fn a_running_job_keeps_what_it_has_to_write_on_disk() {
             let rig = Rig::new(songs(60));
+            let kept = Arc::new(AtomicU32::new(0));
+            let (to, dir) = (kept.clone(), rig.dir.clone());
+            rig.tidy.work.on_publish(move |s| {
+                if s.running {
+                    let restarted = Tidy::new(Rig::config(&dir));
+                    to.fetch_max(restarted.work().status.retry, Ordering::SeqCst);
+                }
+            });
             rig.tidy.edit(retitle(60)).await.expect("starts");
-            let mut seen = 0;
-            while rig.tidy.work().status.running {
-                seen = seen.max(rig.restarted().work().status.retry);
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
+            rig.ended().await;
             assert_eq!(
-                seen, 60,
+                kept.load(Ordering::SeqCst),
+                60,
                 "a server that died now would offer the whole job again"
             );
             assert_eq!(rig.restarted().work().status.retry, 0);
@@ -1960,24 +1967,20 @@ mod tests {
             format!("Band/2014 - {album}/{i:02} - Song {i}.flac")
         }
 
-        async fn states(tidy: &Tidy) -> Vec<WorkStatus> {
-            let mut seen = tidy.work_status();
-            let mut out = vec![seen.borrow().clone()];
-            while out.last().is_some_and(|s| s.running) {
-                tokio::time::timeout(Duration::from_secs(120), seen.changed())
-                    .await
-                    .expect("the job goes on")
-                    .expect("status");
-                out.push(seen.borrow_and_update().clone());
-            }
-            out
+        fn record(tidy: &Tidy) -> Arc<Mutex<Vec<WorkStatus>>> {
+            let told = Arc::new(Mutex::new(Vec::new()));
+            let to = told.clone();
+            tidy.work.on_publish(move |s| lock(&to).push(s.clone()));
+            told
         }
 
         #[tokio::test]
         async fn a_rename_names_the_file_it_is_on_its_new_path_and_its_album() {
             let rig = Rig::new(filed("Tide", 40));
+            let told = record(&rig.tidy);
             rig.tidy.rename(None).await.expect("starts");
-            let seen = states(&rig.tidy).await;
+            rig.ended().await;
+            let seen = lock(&told).clone();
             let at = seen
                 .iter()
                 .find(|s| s.what == "Renaming" && !s.current_to.is_empty())
@@ -2117,8 +2120,10 @@ mod tests {
                 .map(|s| s.files)
                 .sum();
 
+            let told = record(&rig.tidy);
             rig.tidy.fix_confident(&picks).await.expect("starts");
-            let seen = states(&rig.tidy).await;
+            rig.ended().await;
+            let seen = lock(&told).clone();
             let writing: Vec<&WorkStatus> = seen
                 .iter()
                 .filter(|s| s.what == "Writing tags" && s.total > 0)
@@ -2126,7 +2131,8 @@ mod tests {
             assert!(
                 writing
                     .iter()
-                    .all(|s| s.albums_total == 2 && s.total == total)
+                    .all(|s| s.albums_total == 2 && s.total == total),
+                "a tag write published without both totals"
             );
             let mut albums: Vec<u32> = seen.iter().map(|s| s.albums_done).collect();
             assert!(albums.is_sorted(), "{albums:?}");

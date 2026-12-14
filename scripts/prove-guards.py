@@ -214,6 +214,16 @@ MUTATIONS = [
         "*left = 0;",
     ),
     (
+        "a tag write published before its album total is known",
+        "tidy::work::tests::jobs::a_bulk_fix_counts",
+        "a tag write published without both totals",
+        "tidy/work.rs",
+        "self.work.update(|s| s.albums_total = count(albums));\n"
+        "                self.progress(\"Writing tags\", total);",
+        "self.progress(\"Writing tags\", total);\n"
+        "                self.work.update(|s| s.albums_total = count(albums));",
+    ),
+    (
         "a tag undo that ends without a word",
         "tidy::work::tests::jobs::undoing_a_tag_change",
         "Undid the tag changes",
