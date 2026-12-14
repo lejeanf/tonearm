@@ -1,22 +1,17 @@
-//! Which copy to keep; see docs/ARCHITECTURE.md, "Duplicates".
-
 use std::cmp::Reverse;
 
-/// What the ranking looks at in one copy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Facts {
     pub path: String,
     pub lossless: bool,
     pub rate: u32,
     pub bits: u32,
-    /// 0 when unknown.
     pub kbps: u32,
     pub album_complete: bool,
     pub album_tracks: u16,
     pub primary: bool,
 }
 
-/// Folder names that mark a place files wait in before they are filed.
 const STAGING: [&str; 14] = [
     "downloads",
     "download",
@@ -42,7 +37,6 @@ pub fn is_primary(path: &str) -> bool {
         .any(|p| STAGING.contains(&p.trim().to_ascii_lowercase().as_str()))
 }
 
-/// The file extension, lower case.
 pub fn extension(path: &str) -> String {
     path.rsplit_once('.')
         .map(|(_, e)| e)
@@ -51,8 +45,6 @@ pub fn extension(path: &str) -> String {
         .to_ascii_lowercase()
 }
 
-/// Sample rate and bit depth from MPD's `Format` (`44100:16:2`); a float or unknown depth
-/// is 0.
 pub fn rate_bits(format: &str) -> (u32, u32) {
     let mut f = format.split(':');
     let rate = f.next().and_then(|r| r.parse().ok()).unwrap_or(0);
@@ -60,8 +52,6 @@ pub fn rate_bits(format: &str) -> (u32, u32) {
     (rate, bits)
 }
 
-/// Whether a file is lossless: by container, and for `m4a` by a whole-number bit depth
-/// (ALAC decodes to integers, AAC to floating point).
 pub fn is_lossless(ext: &str, bits: u32) -> bool {
     match ext {
         "flac" | "wav" | "wave" | "aif" | "aiff" | "aifc" | "ape" | "wv" | "tta" | "dsf"
@@ -71,7 +61,6 @@ pub fn is_lossless(ext: &str, bits: u32) -> bool {
     }
 }
 
-/// Whether an album's track numbers run 1..n on each disc with no gap or zero.
 pub fn is_complete(numbers: &[(u16, u16)]) -> bool {
     if numbers.is_empty() {
         return false;
@@ -125,7 +114,6 @@ fn differs(keys: &[Key], stage: usize) -> bool {
     keys.iter().any(|k| pick(k) != pick(&keys[0]))
 }
 
-/// The index of the copy to keep and a short reason. `copies` must not be empty.
 pub fn choose(copies: &[Facts]) -> (usize, String) {
     let keys: Vec<Key> = copies.iter().map(key).collect();
     let best = (0..copies.len())

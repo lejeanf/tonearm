@@ -1,6 +1,3 @@
-//! MusicBrainz reads for Requests and Discover: paced through the shared fetcher, cached in
-//! `musicbrainz-cache.json`, bounded by a [`Budget`]. See docs/ARCHITECTURE.md.
-
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -15,29 +12,19 @@ use crate::net::Request;
 use crate::net::fetch::encode;
 
 const CACHE_FILE: &str = "musicbrainz-cache.json";
-/// How long what was read is trusted.
 const KEEP_MS: u64 = 30 * 24 * 3600 * 1000;
-/// Entries kept of each kind.
 const KEPT: usize = 3000;
 const PACE: Duration = Duration::from_secs(1);
 const MAX_BODY: usize = 2 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(20);
-/// Consecutive failures after which a piece of work gives up.
 const GIVE_UP: usize = 3;
-/// Releases read per browse (MusicBrainz's maximum).
 const BROWSE: usize = 100;
-/// Labels found by name, at most.
 const LABELS_FOUND: usize = 5;
-/// A search for one word this long or shorter is also tried split in two at every place
-/// ("otherpeople" finds "Other People").
 const SPLIT_UP_TO: usize = 24;
 
-/// One link of an artist to another, as MusicBrainz states it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(super) struct Link {
-    /// MusicBrainz's relationship type: "member of band", "is person", "collaboration", ...
     pub kind: String,
-    /// `true`: this artist -> the other ("X is a member of band Y" is forward from X).
     pub forward: bool,
     pub id: String,
     pub name: String,
@@ -45,7 +32,6 @@ pub(super) struct Link {
     pub comment: String,
 }
 
-/// A label an artist released on, and how many of the artist's releases it holds.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(super) struct LabelUse {
     pub id: String,
@@ -53,7 +39,6 @@ pub(super) struct LabelUse {
     pub releases: u32,
 }
 
-/// An artist of a label's releases.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(super) struct LabelArtist {
     pub id: String,
@@ -61,20 +46,16 @@ pub(super) struct LabelArtist {
     pub releases: u32,
 }
 
-/// An album or EP of a label (a MusicBrainz release group) and its main artist.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(super) struct LabelGroup {
     pub id: String,
     pub title: String,
-    /// "Album" or "EP".
     pub kind: String,
-    /// `YYYY`, `YYYY-MM` or `YYYY-MM-DD`; may be empty.
     pub date: String,
     pub artist: String,
     pub artist_id: String,
 }
 
-/// `releases` is MusicBrainz's total; `artists` and `groups` cover only the browses read.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub(super) struct Label {
     pub name: String,
@@ -82,7 +63,6 @@ pub(super) struct Label {
     pub artists: Vec<LabelArtist>,
     #[serde(default)]
     pub groups: Vec<LabelGroup>,
-    /// Browses read; 0 in a cache written before groups were kept.
     #[serde(default)]
     pub pages: u8,
 }
@@ -100,7 +80,6 @@ struct Timed<T> {
     v: T,
 }
 
-/// What was read from MusicBrainz, by lowercase id.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(super) struct Cache {
     #[serde(default)]
@@ -111,13 +90,11 @@ pub(super) struct Cache {
     labels: HashMap<String, Timed<Label>>,
 }
 
-/// How many requests a piece of work may still make.
 #[derive(Debug)]
 pub(super) struct Budget {
     calls: usize,
     max: usize,
     failures: usize,
-    /// Fetched something the cache file does not have yet.
     dirty: bool,
 }
 
@@ -154,14 +131,11 @@ fn prune<T>(m: &mut HashMap<String, Timed<T>>) {
     }
 }
 
-/// MusicBrainz's special-purpose entries ("[unknown]", "[no label]") and Various Artists are
-/// not an artist or a label anyone means.
 fn special(id: &str, name: &str) -> bool {
     const VARIOUS_ARTISTS: &str = "89ad4ac3-39f7-470e-963a-56509c546377";
     name.trim_start().starts_with('[') || id.eq_ignore_ascii_case(VARIOUS_ARTISTS)
 }
 
-/// Lowercase letters and digits only: "Other People" and "otherpeople" are the same.
 pub(super) fn compact(s: &str) -> String {
     fold(s).chars().filter(|c| c.is_alphanumeric()).collect()
 }
@@ -179,7 +153,6 @@ impl Discover {
         f(cache)
     }
 
-    /// Writes the cache file when `budget` fetched something.
     pub(super) fn keep_cache(&self, budget: &mut Budget) {
         if !budget.dirty {
             return;
@@ -197,7 +170,6 @@ impl Discover {
         let _ = crate::fsutil::write_atomic(&dir.join(CACHE_FILE), &bytes, 0o644);
     }
 
-    /// One MusicBrainz web service call (`path` after `/ws/2/`).
     pub(super) async fn ask(&self, path: &str, budget: &mut Budget) -> Option<Value> {
         if budget.spent() {
             return None;
@@ -225,7 +197,6 @@ impl Discover {
         }
     }
 
-    /// The links of an artist to other artists.
     pub(super) async fn links(&self, id: &str, budget: &mut Budget) -> Option<Vec<Link>> {
         let id = id.to_ascii_lowercase();
         if let Some(v) = self.with_cache(|c| fresh(&c.links, &id)) {
@@ -248,7 +219,6 @@ impl Discover {
         Some(links)
     }
 
-    /// A label from at least `pages` browses of its releases (fewer when it has no more).
     pub(super) async fn label(&self, id: &str, pages: u8, budget: &mut Budget) -> Option<Label> {
         let id = id.to_ascii_lowercase();
         if let Some(v) = self.with_cache(|c| fresh(&c.labels, &id))
@@ -289,7 +259,6 @@ impl Discover {
         Some(label)
     }
 
-    /// The labels of an artist's releases, most releases first.
     pub(super) async fn labels_of(&self, id: &str, budget: &mut Budget) -> Option<Vec<LabelUse>> {
         let id = id.to_ascii_lowercase();
         if let Some(v) = self.with_cache(|c| fresh(&c.labels_of, &id)) {
@@ -315,9 +284,6 @@ impl Discover {
         Some(labels)
     }
 
-    /// Labels whose name is `q`, ignoring case, spaces and punctuation, or close to it.
-    /// Kept for [`SEARCH_FRESH_MS`]; when MusicBrainz does not answer, the last answer for
-    /// the same words, however old.
     pub(super) async fn search_labels(
         &self,
         q: &str,
@@ -351,7 +317,6 @@ impl Discover {
         Some(hits)
     }
 
-    /// Gives the hits the artist and release counts of the labels already cached.
     fn counted(&self, hits: &mut [LabelHit]) {
         self.with_cache(|c| {
             for h in hits.iter_mut() {
@@ -364,12 +329,9 @@ impl Discover {
     }
 }
 
-/// How long a label search is answered from memory.
 const SEARCH_FRESH_MS: u64 = 3600 * 1000;
-/// Label searches remembered.
 const SEARCHES_KEPT: usize = 200;
 
-/// Label searches by their compacted words: when, and what was found.
 #[derive(Debug, Default)]
 pub(super) struct LabelSearches(HashMap<String, (u64, Vec<LabelHit>)>);
 
@@ -399,7 +361,6 @@ impl LabelSearches {
     }
 }
 
-/// What MusicBrainz's answer for one artist says about its links to other artists.
 pub(super) fn parse_links(v: &Value) -> Vec<Link> {
     let mut out: Vec<Link> = Vec::new();
     for r in v
@@ -435,7 +396,6 @@ pub(super) fn parse_links(v: &Value) -> Vec<Link> {
                 120,
             ),
         };
-        // A member who left and came back is listed once per period.
         if !out
             .iter()
             .any(|l| l.id == link.id && l.kind == link.kind && l.forward == link.forward)
@@ -453,7 +413,6 @@ fn releases(v: &Value) -> impl Iterator<Item = &Value> {
         .flatten()
 }
 
-/// The labels of a browse of an artist's releases, most releases first.
 fn parse_labels_of(v: &Value) -> Vec<LabelUse> {
     let mut by_id: HashMap<String, LabelUse> = HashMap::new();
     for r in releases(v) {
@@ -494,10 +453,8 @@ fn parse_labels_of(v: &Value) -> Vec<LabelUse> {
     out
 }
 
-/// Albums and EPs kept per label.
 const GROUPS: usize = 300;
 
-/// The album or EP a release belongs to, with its first ordinary credited artist.
 fn group_of(r: &Value) -> Option<LabelGroup> {
     let g = r.get("release-group")?;
     let id = g
@@ -614,8 +571,6 @@ fn parse_label(pages: &[Value], id: &str) -> Label {
     }
 }
 
-/// The search for labels named `q`: the words as typed, and, for one word, every way of
-/// splitting it in two, in one query ("otherpeople" also asks for "other people").
 pub(super) fn label_query(q: &str) -> Option<String> {
     let words: Vec<String> = fold(q)
         .split(|c: char| !c.is_alphanumeric())
@@ -647,8 +602,6 @@ pub(super) fn label_query(q: &str) -> Option<String> {
     )
 }
 
-/// The labels of a search answer worth showing for `q`: a name equal to it (ignoring case,
-/// spaces and punctuation) first, then names that contain it, then MusicBrainz's best scores.
 pub(super) fn rank_labels(v: &Value, q: &str) -> Vec<LabelHit> {
     let want = compact(q);
     let mut found: Vec<(u8, i64, LabelHit)> = Vec::new();
@@ -705,8 +658,6 @@ pub(super) fn rank_labels(v: &Value, q: &str) -> Vec<LabelHit> {
     found.into_iter().map(|f| f.2).take(LABELS_FOUND).collect()
 }
 
-/// The projects of an artist among its links: its aliases, the bands it plays in and the
-/// collaborations it is part of (and, for an alias, the person behind it), with what each is.
 pub(super) fn projects(links: &[Link]) -> Vec<(Link, &'static str)> {
     let mut out: Vec<(Link, &'static str)> = Vec::new();
     for (kind, forward, what) in [
@@ -783,7 +734,6 @@ mod tests {
         assert!(q.contains("label:\"sunday tapes\""));
         assert!(q.contains("label:\"su ndaytapes\""));
         assert!(!q.contains("label:\"s undaytapes\""));
-        // Lucene's own syntax never reaches the query.
         let q = label_query("a\" OR label:* (x)").unwrap();
         assert!(!q.contains('*') && !q.contains('('));
         assert!(label_query(" ! ").is_none());

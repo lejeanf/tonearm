@@ -1,6 +1,3 @@
-//! Stuck requests: why nothing arrived, searching again, picking a release, and the links the
-//! user gives (docs/ARCHITECTURE.md, "Stuck requests").
-
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -23,16 +20,13 @@ use crate::net::Fetcher;
 use crate::secrets::Secret;
 
 pub const SLSKD_KEY_NAME: &str = "slskd_api_key";
-/// What the indexers said is asked again after this long.
 pub(super) const RECHECK_MS: u64 = 6 * 60 * 60 * 1000;
-/// A folder given to Lidarr whose album is still missing after this long was not imported.
 const IMPORT_GIVE_UP_MS: u64 = 10 * 60 * 1000;
 const MAX_CANDIDATES: usize = 100;
 const MAX_DOWNLOAD: u64 = 3 << 30;
 const MAX_DOWNLOADS_AT_ONCE: usize = 3;
 const SLSKD_FOR: Duration = Duration::from_secs(10);
 
-/// What the indexers said about one album.
 #[derive(Debug, Clone, Default)]
 struct Found {
     at_ms: u64,
@@ -44,18 +38,14 @@ struct Found {
 struct Link {
     note: String,
     busy: bool,
-    /// When the folder was handed to Lidarr, and that folder as Lidarr sees it.
     sent: Option<(u64, String)>,
 }
 
 #[derive(Default)]
 struct Memory {
     found: HashMap<String, Found>,
-    /// The indexers are being asked.
     asking: HashSet<String>,
-    /// Searches under way: Lidarr's command id, once the command is sent.
     searches: HashMap<String, Option<i64>>,
-    /// The download in Lidarr's queue: its id and why it does not move.
     queue: HashMap<String, (i64, String)>,
     links: HashMap<String, Link>,
 }
@@ -64,14 +54,12 @@ type Transfers = Result<Vec<slskd::UserTransfers>, slskd::Error>;
 
 pub(super) struct Unstick {
     memory: Mutex<Memory>,
-    /// One interactive search at a time: they are slow and hit every indexer.
     asking: tokio::sync::Mutex<()>,
     rev: AtomicU32,
     transfers: tokio::sync::Mutex<Option<(Instant, Arc<Transfers>)>>,
     memory_key: Mutex<Option<Secret>>,
     activity: Option<crate::engine::Handle>,
     fetcher: Arc<Fetcher>,
-    /// `[lidarr] import_dir`: as Tonearm writes it, and as Lidarr sees it.
     import: Option<(PathBuf, String)>,
 }
 
@@ -97,7 +85,6 @@ impl Unstick {
         self.rev.load(Ordering::Relaxed)
     }
 
-    /// A search is about to be sent for this request.
     pub(super) fn search_wanted(&self, id: &str) {
         let mut m = lock(&self.memory);
         m.searches.insert(id.to_owned(), None);
@@ -105,7 +92,6 @@ impl Unstick {
         m.links.remove(id);
     }
 
-    /// Lidarr took the search command.
     pub(super) fn search_sent(&self, id: &str, answer: &[u8]) {
         let command = serde_json::from_slice::<Value>(answer)
             .ok()
@@ -138,7 +124,6 @@ fn clip(s: &str, n: usize) -> String {
     s.chars().filter(|c| !c.is_control()).take(n).collect()
 }
 
-/// One of Lidarr's releases as the interface lists it; `None` without the ids to grab it.
 pub(super) fn candidate(r: model::Release) -> Option<Candidate> {
     (!r.guid.is_empty() && r.guid.len() <= 2048).then(|| Candidate {
         guid: r.guid,
@@ -157,7 +142,6 @@ pub(super) fn candidate(r: model::Release) -> Option<Candidate> {
     })
 }
 
-/// The kind of a rejection, from Lidarr's wording.
 fn kind_of(rejection: &str) -> String {
     let r = rejection.to_ascii_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| r.contains(w));
@@ -194,7 +178,6 @@ fn kind_of(rejection: &str) -> String {
     label.to_owned()
 }
 
-/// How many releases were refused for each kind of reason, most common first.
 fn reasons(items: &[Candidate]) -> Vec<Reason> {
     let mut out: Vec<Reason> = Vec::new();
     for c in items {
@@ -212,7 +195,6 @@ fn reasons(items: &[Candidate]) -> Vec<Reason> {
     out
 }
 
-/// Why a download in Lidarr's queue is not moving; empty when nothing says so.
 pub(super) fn queue_reason(r: &model::QueueRecord) -> String {
     let said = r
         .error_message
@@ -244,7 +226,6 @@ pub(super) fn queue_reason(r: &model::QueueRecord) -> String {
     .to_owned()
 }
 
-/// The audio format of a file by its first bytes.
 fn audio_kind(head: &[u8]) -> Option<&'static str> {
     if head.starts_with(b"fLaC") {
         Some("flac")
@@ -263,13 +244,11 @@ fn audio_kind(head: &[u8]) -> Option<&'static str> {
     }
 }
 
-/// The name of the file an address points at, without its query.
 fn leaf_of(url: &str) -> String {
     let path = url.split(['?', '#']).next().unwrap_or_default();
     path.rsplit('/').next().unwrap_or_default().to_owned()
 }
 
-/// Lets Lidarr, another user of the same group, move what Tonearm wrote.
 fn share(path: &Path, dir: bool) {
     #[cfg(unix)]
     {
@@ -281,7 +260,6 @@ fn share(path: &Path, dir: bool) {
     let _ = (path, dir);
 }
 
-/// A new folder for one album in the import folder.
 fn new_folder(root: &Path, name: &str) -> Result<(PathBuf, String), String> {
     for n in 1..20 {
         let leaf = if n == 1 {
@@ -302,8 +280,6 @@ fn new_folder(root: &Path, name: &str) -> Result<(PathBuf, String), String> {
     Err("the import folder already holds many folders of that name".to_owned())
 }
 
-/// Turns the downloaded file into the album's folder: a zip is unpacked, an audio file is
-/// moved in.
 fn lay_out(part: &Path, folder: &Path, name: &str) -> Result<(), String> {
     use std::io::Read;
     let mut head = [0u8; 16];
@@ -339,7 +315,6 @@ impl Lidarr {
         self.inner.slskd_key()
     }
 
-    /// Sets slskd's API key; empty clears it.
     pub fn set_slskd_key(&self, key: &str) -> Result<(), LidarrError> {
         let key = key.trim();
         if !crate::secrets::valid_key(key) {
@@ -370,7 +345,6 @@ impl Lidarr {
         Ok(())
     }
 
-    /// Everything known about the requests that have not arrived.
     pub async fn why(&self) -> WhyState {
         let inner = &self.inner;
         let entries: Vec<Entry> = lock(&inner.store)
@@ -435,7 +409,6 @@ impl Lidarr {
             .ok_or_else(|| invalid("that request is not followed"))
     }
 
-    /// The releases the indexers offer, asking them when nothing recent is known or `refresh`.
     pub async fn releases(&self, id: &str, refresh: bool) -> Result<Candidates, LidarrError> {
         let e = self.entry(id)?;
         if e.album_id.is_none() {
@@ -468,7 +441,6 @@ impl Lidarr {
         Ok(())
     }
 
-    /// Hands one of the listed releases to the download client, rejected or not.
     pub async fn grab(&self, req: &GrabRequest) -> Result<(), LidarrError> {
         let e = self.entry(&req.id)?;
         let album_id = e
@@ -495,7 +467,6 @@ impl Lidarr {
             "artistId": album.artist_id,
         });
         if let Err(first) = client.post("/release", &body).await {
-            // Lidarr forgets what it found after half an hour.
             if !matches!(&first, LidarrError::Failed(m) if m.contains("cache")) {
                 return Err(first);
             }
@@ -521,7 +492,6 @@ impl Lidarr {
         Ok(())
     }
 
-    /// Removes the album's download and blocklists its release, so Lidarr tries another.
     pub async fn blocklist(&self, id: &str) -> Result<(), LidarrError> {
         let e = self.entry(id)?;
         let queued = lock(&self.inner.unstick.memory).queue.get(id).cloned();
@@ -552,7 +522,6 @@ impl Lidarr {
         Ok(())
     }
 
-    /// The user provides the album.
     pub async fn link(&self, req: LinkRequest) -> Result<(), LidarrError> {
         let (e, how) = match req {
             LinkRequest::Torrent { id, url, format } => {
@@ -597,7 +566,6 @@ impl Lidarr {
         }
         let year = e.year.map(|y| format!(" ({y})")).unwrap_or_default();
         let mut body = json!({
-            // Lidarr reads the artist, the album and the quality from the title.
             "title": format!("{} - {}{year} [WEB {}]", e.artist, e.title, format.replace('-', " ")),
             "protocol": "TorrentDownloadProtocol",
             "publishDate": jiff::Timestamp::now().to_string(),
@@ -788,7 +756,6 @@ impl Inner {
         slskd::Client::new(&url, &self.slskd_key()?)
     }
 
-    /// slskd's downloads, read at most every [`SLSKD_FOR`].
     async fn transfers(&self, client: &slskd::Client) -> Arc<Transfers> {
         let mut cache = self.unstick.transfers.lock().await;
         match &*cache {
@@ -831,7 +798,6 @@ impl Inner {
         }
     }
 
-    /// What the indexers offer for the album, from memory while it is recent.
     async fn ask_indexers(&self, e: &Entry, refresh: bool) -> Found {
         let recent = |m: &Memory| {
             m.found
@@ -850,7 +816,6 @@ impl Inner {
         lock(&self.unstick.memory).asking.insert(e.id.clone());
         self.bump();
         let _one = self.unstick.asking.lock().await;
-        // Another caller may have asked while this one waited.
         let meanwhile = {
             let mut m = lock(&self.unstick.memory);
             let f = recent(&m).filter(|f| !refresh || f.at_ms > started);
@@ -911,8 +876,6 @@ impl Inner {
         });
     }
 
-    /// Part of every look at Lidarr: note why downloads do not move, see searches end, ask the
-    /// indexers about what nothing was found for, and hand finished Soulseek folders over.
     pub(super) async fn follow_stuck(
         self: &Arc<Self>,
         client: &Client,
@@ -933,7 +896,6 @@ impl Inner {
             lock(&self.unstick.memory).queue = now;
             self.bump();
         }
-        // A request that ended with a reason has no search to wait for.
         lock(&self.unstick.memory).searches.retain(|id, c| {
             c.is_some() || entries.iter().any(|e| &e.id == id && e.error.is_none())
         });
@@ -992,7 +954,6 @@ impl Inner {
             return;
         }
         let link = if slskd::finished(dir) {
-            // slskd keeps the last folder name of the remote path.
             let leaf = job.folder.rsplit(['\\', '/']).next().unwrap_or_default();
             let path = join_remote(&self.settings.get(setting::SLSKD_DOWNLOADS), leaf);
             match import(client, &path).await {
@@ -1014,8 +975,6 @@ impl Inner {
         self.bump();
     }
 
-    /// Downloads, lays the files out and asks Lidarr to import them. Returns the folder as
-    /// Lidarr sees it.
     async fn download(
         &self,
         e: &Entry,

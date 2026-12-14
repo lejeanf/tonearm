@@ -39,6 +39,7 @@ run_case fail a.html '<!-- planted -->'
 run_case pass a.sh '#!/bin/sh\n# shellcheck disable=SC2086\ntrue'
 run_case pass a.sh 'cat <<-"EOF"\n# written into a file\nEOF\ngrep x <<<"abc"'
 run_case pass a.rs '// SAFETY: one thread\n// runs here.\nunsafe {}\n#[test]'
+run_case pass a.rs 'let x = "\n<!-- text -->";\n<!-- in a string -->'
 run_case pass a.html '<!-- Lucide icons (ISC licence) -->'
 
 if "${check}" "${work}" >/dev/null 2>&1; then

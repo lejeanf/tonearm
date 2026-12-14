@@ -1,69 +1,48 @@
-//! The requests Tonearm follows: `lidarr-requests.json` in the state directory (mode 0600,
-//! replaced atomically). Lidarr holds the truth about downloads; this only remembers which
-//! albums the user asked for and what was already done about each.
-
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 pub const FILE_NAME: &str = "lidarr-requests.json";
-/// The list never grows past this: the oldest finished entries go first.
 pub const MAX_ENTRIES: usize = 200;
-/// Finished and removed requests are remembered this long.
 pub const HISTORY_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
-    /// MusicBrainz release group id of the album.
     pub id: String,
     pub artist: String,
     pub artist_id: String,
     pub title: String,
     #[serde(default)]
     pub year: Option<u16>,
-    /// Lidarr's own id, once the album is in Lidarr.
     #[serde(default)]
     pub album_id: Option<i64>,
-    /// Lidarr did not list the album, so Tonearm added it through `POST /album`.
     #[serde(default)]
     pub added: bool,
-    /// The album is monitored and searched for.
     #[serde(default)]
     pub setup: bool,
     #[serde(default)]
     pub at_ms: u64,
-    /// The import was seen and the library rescan asked for.
     #[serde(default)]
     pub rescanned: bool,
-    /// The album's folder in the music root, once known.
     #[serde(default)]
     pub library_dir: Option<String>,
-    /// Why the request could not be carried out (sticky until a retry).
     #[serde(default)]
     pub error: Option<String>,
-    /// When the import was seen (Unix ms).
     #[serde(default)]
     pub finished_ms: Option<u64>,
-    /// When the album was monitored and searched for (Unix ms).
     #[serde(default)]
     pub setup_ms: Option<u64>,
-    /// When the user took it off the list (Unix ms): it is no longer followed, only remembered.
     #[serde(default)]
     pub removed_ms: Option<u64>,
-    /// A Soulseek folder the user gave, being downloaded by slskd.
     #[serde(default)]
     pub soulseek: Option<SoulseekFetch>,
-    /// The library album this request completes ("Find the rest of an album").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completes: Option<Completes>,
 }
 
-/// The files a request completes, set aside once the full album is in the library.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Completes {
-    /// Paths relative to the music root.
     pub files: Vec<String>,
-    /// What was done with them, once done (empty: nothing to say).
     #[serde(default)]
     pub done: Option<String>,
 }
@@ -75,7 +54,6 @@ pub struct SoulseekFetch {
 }
 
 impl Entry {
-    /// When this request ended, for the history: removed, else imported.
     fn ended_ms(&self) -> Option<u64> {
         self.removed_ms
             .or(self.finished_ms)
@@ -89,8 +67,6 @@ pub struct Store {
 }
 
 impl Store {
-    /// Reads `<state_dir>/lidarr-requests.json` (absent or unreadable = empty; without a
-    /// state directory the list lives in memory only).
     pub fn open(state_dir: Option<&Path>) -> Self {
         let path = state_dir.map(|d| d.join(FILE_NAME));
         let entries = path
@@ -107,7 +83,6 @@ impl Store {
         store
     }
 
-    /// Drops the requests that ended more than [`HISTORY_MS`] before `now`. True when any went.
     pub fn prune(&mut self, now: u64) -> bool {
         let before = self.entries.len();
         self.entries.retain(|e| {
@@ -125,8 +100,6 @@ impl Store {
         self.entries.iter_mut().find(|e| e.id == id)
     }
 
-    /// Adds or replaces an entry (newest first), dropping the oldest finished ones when the
-    /// list is full.
     pub fn put(&mut self, entry: Entry) {
         self.entries.retain(|e| e.id != entry.id);
         self.entries.insert(0, entry);

@@ -1,7 +1,3 @@
-//! What the user decided about albums: the Wanted list and "No cover exists". Saved as
-//! `covers.json` in the state directory (replaced atomically, private), so a restart keeps
-//! them. Album ids come from the library and are checked before they get here.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -9,14 +5,11 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 
 pub const FILE_NAME: &str = "covers.json";
-/// Entries kept at most (far more albums than any library here has).
 const MAX_ENTRIES: usize = 100_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Wanted {
-    /// When it went on the list (Unix ms).
     pub since_ms: u64,
-    /// The last automatic re-check (Unix ms), 0 when none yet.
     #[serde(default)]
     pub checked_ms: u64,
 }
@@ -35,7 +28,6 @@ pub struct MarkStore {
 }
 
 impl MarkStore {
-    /// Loads `<dir>/covers.json`; a missing or damaged file is an empty list (logged).
     pub fn open(dir: Option<&Path>) -> Self {
         let path = dir.map(|d| d.join(FILE_NAME));
         let marks = path
@@ -61,9 +53,6 @@ impl MarkStore {
         self.marks.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    /// Changes the marks and saves them; the closure says whether anything changed. The file is
-    /// written under the lock, so two saves never share the temporary file and the last one
-    /// written holds every change.
     pub fn update(&self, f: impl FnOnce(&mut Marks) -> bool) {
         let mut m = self.marks.lock().unwrap_or_else(|e| e.into_inner());
         if !f(&mut m) {
@@ -107,7 +96,6 @@ impl MarkStore {
         });
     }
 
-    /// Off both lists (a cover was written, or the user cleared the mark).
     pub fn clear(&self, id: &str) {
         self.update(|m| m.wanted.remove(id).is_some() | m.no_cover.remove(id));
     }

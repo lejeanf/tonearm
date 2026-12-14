@@ -1,6 +1,3 @@
-//! The cover finder over HTTP (`/api/covers…`). Reads are open; everything that fetches, writes
-//! or changes something is an admin action and refuses cross-site requests.
-
 use std::net::SocketAddr;
 
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State};
@@ -77,7 +74,6 @@ async fn album(State(app): State<AppState>, Path(id): Path<String>) -> Response 
     }
 }
 
-/// `GET /api/covers/album/{id}/search`: the latest results (also pushed on the WebSocket).
 async fn latest(State(app): State<AppState>, Path(id): Path<String>) -> Response {
     if let Err(r) = check_id(&id) {
         return r;
@@ -88,7 +84,6 @@ async fn latest(State(app): State<AppState>, Path(id): Path<String>) -> Response
     }
 }
 
-/// `POST /api/covers/album/{id}/search`: starts a search; `{"search": n}` comes back at once.
 async fn search(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -117,7 +112,6 @@ async fn search(
     }
 }
 
-/// `POST /api/covers/album/{id}/url` with `{"url": …}`: the image becomes a candidate.
 async fn url(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -137,7 +131,6 @@ async fn url(
     }
 }
 
-/// The crop of an upload from `?x=&y=&zoom=` (all optional; none = the whole image).
 fn crop_of(query: Option<&str>) -> Result<Option<image::Crop>, String> {
     let mut x = None;
     let mut y = None;
@@ -166,7 +159,6 @@ fn crop_of(query: Option<&str>) -> Result<Option<image::Crop>, String> {
         .ok_or_else(|| "the crop is not valid".to_owned())
 }
 
-/// `POST /api/covers/album/{id}/upload?x=&y=&zoom=`: the raw image as the body.
 async fn upload(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -223,7 +215,6 @@ fn too_big() -> Response {
     .into_response()
 }
 
-/// `GET /api/covers/candidate/{id}`: a candidate's review thumbnail (a JPEG Tonearm made).
 async fn thumb(State(app): State<AppState>, Path(id): Path<String>) -> Response {
     match app.covers.thumb(&id).await {
         Some(bytes) => (
@@ -238,7 +229,6 @@ async fn thumb(State(app): State<AppState>, Path(id): Path<String>) -> Response 
     }
 }
 
-/// `POST /api/covers/album/{id}/save` with `{"candidate": …, "replace": bool}`.
 async fn save(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -273,7 +263,6 @@ async fn undo(
     }
 }
 
-/// `POST /api/covers/album/{id}/mark` with `{"mark": "wanted" | "no_cover" | "clear"}`.
 async fn mark(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -293,7 +282,6 @@ async fn mark(
     }
 }
 
-/// `POST /api/covers/bulk` with `{"action": …}`.
 async fn bulk(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -318,12 +306,10 @@ async fn bulk(
     }
 }
 
-/// `GET /api/covers/keys`: which optional keys are set (never the keys).
 async fn keys(State(app): State<AppState>) -> Response {
     no_store(Json(app.covers.keys_status()).into_response())
 }
 
-/// `POST /api/covers/keys`: sets or clears keys; answers which are set.
 async fn set_keys(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,

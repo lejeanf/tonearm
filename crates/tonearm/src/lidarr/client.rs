@@ -1,10 +1,3 @@
-//! The one outbound client for Lidarr. Talks only to the configured address, which may be on
-//! the local network (or this machine) but never link-local or multicast, and sends the API
-//! key only as an `X-Api-Key` header.
-//!
-//! Redirects are never followed (the key must not leave for another host), every call has a
-//! time limit and the answer is capped.
-
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
@@ -17,26 +10,20 @@ use super::model;
 use crate::net::http::{CANNOT_CONNECT, Target, Version, request};
 use crate::secrets::Secret;
 
-/// The whole call once connected: send, read. (Connecting has its own, shorter limit.)
 pub const TIMEOUT: Duration = Duration::from_secs(15);
-/// For searches and lookups, where Lidarr asks MusicBrainz.
 pub const LONG_TIMEOUT: Duration = Duration::from_secs(45);
-/// The largest answer read (a big artist's albums with their releases).
 pub const MAX_RESPONSE: usize = 16 * 1024 * 1024;
 
 pub struct Client {
     target: Target,
-    /// The URL base (`/lidarr`) without a trailing slash, or empty.
     base: String,
     key: Secret,
-    /// The saved address as shown to the user.
     address: String,
     timeout: Duration,
     long_timeout: Duration,
 }
 
 impl Client {
-    /// `url` is the saved address (already checked when it was saved, and checked again).
     pub fn new(url: &str, key: &Secret) -> Result<Self, LidarrError> {
         let checked = tonearm_proto::validate::lidarr_url(url)
             .map_err(|e| LidarrError::Invalid(e.to_owned()))?;
@@ -55,7 +42,6 @@ impl Client {
         })
     }
 
-    /// Tests only: both whole-call limits.
     #[doc(hidden)]
     pub fn with_timeout(mut self, limit: Duration) -> Self {
         self.timeout = limit;
@@ -67,7 +53,6 @@ impl Client {
         self.get_max(path, MAX_RESPONSE).await
     }
 
-    /// [`Self::get`] with a larger answer allowed for this one call.
     pub async fn get_max<T: DeserializeOwned>(
         &self,
         path: &str,
@@ -77,7 +62,6 @@ impl Client {
         model::parse(&body).map_err(|_| LidarrError::NotLidarr)
     }
 
-    /// The raw answer (a picture).
     pub async fn get_bytes(&self, path: &str) -> Result<Vec<u8>, LidarrError> {
         self.call("GET", path, None, MAX_RESPONSE).await
     }
@@ -109,7 +93,6 @@ impl Client {
             None => None,
         };
         let limit = if path.starts_with("/release") {
-            // An interactive search asks every indexer.
             self.long_timeout * 2
         } else if path.starts_with("/search")
             || path.starts_with("/album/lookup")
@@ -181,7 +164,6 @@ impl Client {
         }
     }
 
-    /// The address to connect to; every answer of a name must be acceptable.
     async fn resolve(&self) -> Result<SocketAddr, LidarrError> {
         let port = self.target.port();
         let addrs: Vec<SocketAddr> = match self.target.host.parse::<IpAddr>() {

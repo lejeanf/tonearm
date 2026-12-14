@@ -1,6 +1,3 @@
-//! Feeds arbitrary bytes to the MPD reply parser, line by line as the client does, and then to
-//! the typed views. The property: never a panic, whatever MPD (or something pretending to be
-//! it) sends.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;

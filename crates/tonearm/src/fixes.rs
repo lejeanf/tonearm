@@ -1,6 +1,3 @@
-//! What is left to do on each fixing page, counted in one place; see docs/ARCHITECTURE.md,
-//! "Fix counts".
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,10 +12,8 @@ use crate::duplicates::Duplicates;
 use crate::library;
 use crate::tidy::Tidy;
 
-/// Changes that arrive together are counted once.
 const SETTLE: Duration = Duration::from_millis(300);
 
-/// Rung by a fixing module when its lists changed.
 pub struct Bell(watch::Sender<u32>);
 
 impl Default for Bell {
@@ -45,9 +40,6 @@ pub struct Sources {
 }
 
 impl Sources {
-    /// What each fixing page would change in album `id`, by the rules of the counts below
-    /// (the same functions), from their last scans: it never starts one. `None`: no such
-    /// album.
     pub async fn album_check(&self, id: u32) -> Option<AlbumCheck> {
         let lib = self.library.as_ref()?;
         let index = lib.raw_index();
@@ -123,16 +115,13 @@ impl Sources {
     }
 }
 
-/// The counts, for the socket sessions.
 #[derive(Clone)]
 pub struct Fixes {
-    /// Shared, so that a copy of this handle is not one more listener.
     rx: Arc<watch::Receiver<FixCounts>>,
     listening: Arc<Notify>,
 }
 
 impl Fixes {
-    /// The counts as they are and as they change. Counting waits for the first listener.
     pub fn subscribe(&self) -> watch::Receiver<FixCounts> {
         let rx = watch::Receiver::clone(&self.rx);
         self.listening.notify_one();
@@ -140,7 +129,6 @@ impl Fixes {
     }
 }
 
-/// `rev` moves on only when `changed`: the first count after a start is no change.
 async fn recount(src: &Sources, was: FixCounts, changed: bool) -> FixCounts {
     let started = std::time::Instant::now();
     let (tags, names) = src.tidy.to_fix().await.unwrap_or((was.tags, was.names));
@@ -157,9 +145,6 @@ async fn recount(src: &Sources, was: FixCounts, changed: bool) -> FixCounts {
     }
 }
 
-/// Counts when the first socket listens, then again whenever the library is rebuilt or a
-/// fixing module rings; with no socket open the count waits for the next one. A cover count
-/// alone changes without a new `rev`.
 pub fn spawn(src: Sources) -> Fixes {
     let (tx, rx) = watch::channel(FixCounts::default());
     let listening = Arc::new(Notify::new());

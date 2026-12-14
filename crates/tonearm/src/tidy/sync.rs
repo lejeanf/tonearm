@@ -1,5 +1,3 @@
-//! What MPD knows by path (stored playlists, stickers, the queue) follows renamed files.
-
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -8,7 +6,6 @@ use crate::mpd::{Client, Conn};
 
 const SCAN_PATIENCE: Duration = Duration::from_secs(3600);
 
-/// A renamed song: old path, new path, the stickers it had.
 pub type Moved = (String, String, Vec<(String, String)>);
 
 fn arg(s: &str) -> Result<String, String> {
@@ -41,7 +38,6 @@ pub async fn stickers(conn: &mut Conn, uri: &str) -> Vec<(String, String)> {
 
 #[derive(Debug, Default)]
 pub struct Queue {
-    /// (position, song id, path)
     entries: Vec<(u32, u32, String)>,
     current: Option<u32>,
     elapsed: String,
@@ -49,7 +45,6 @@ pub struct Queue {
 }
 
 impl Queue {
-    /// Whether every song of `earlier` is still queued.
     pub fn keeps(&self, earlier: &Queue) -> bool {
         earlier
             .entries
@@ -174,8 +169,6 @@ async fn restore_queue(
     Ok(())
 }
 
-/// After the rescan: playlists, stickers and the queue take the new paths. Returns what
-/// could not be updated.
 pub async fn follow(client: &Client, moves: &[Moved], before: &Queue) -> Vec<String> {
     let mut failed = Vec::new();
     if moves.is_empty() {

@@ -1,5 +1,3 @@
-//! File operations: inside the music root, never overwriting or deleting music.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::Metadata;
 use std::path::{Component, Path, PathBuf};
@@ -25,21 +23,16 @@ pub fn words(e: std::io::Error) -> String {
     }
 }
 
-/// A hidden name next to `path` that MPD does not take for music.
 pub fn temp_beside(path: &Path) -> PathBuf {
     path.with_file_name(format!(".tonearm-{}-{}.tmp", std::process::id(), unique()))
 }
 
 const COPY: &str = ".tonearm-copy-";
 
-/// The name of the copy a tag write works on. Unlike [`temp_beside`], which holds the only
-/// instance of a file while it is renamed, a copy left behind is safe to delete.
 pub fn temp_copy(path: &Path) -> PathBuf {
     path.with_file_name(format!("{COPY}{}-{}.tmp", std::process::id(), unique()))
 }
 
-/// Deletes the copies an interrupted run left behind: those last written before `before`.
-/// Returns how many went, and the other temporary files, which may be someone's music.
 pub fn sweep(root: &Path, before: SystemTime) -> (u32, Vec<PathBuf>) {
     let (mut gone, mut kept) = (0, Vec::new());
     let mut dirs = vec![root.to_path_buf()];
@@ -77,7 +70,6 @@ pub fn sweep(root: &Path, before: SystemTime) -> (u32, Vec<PathBuf>) {
     (gone, kept)
 }
 
-/// Gives `path` the mode and, where the system allows it, the owner and group of `like`.
 pub fn same_owner(like: &Metadata, path: &Path) {
     let _ = std::fs::set_permissions(path, like.permissions());
     #[cfg(unix)]
@@ -109,7 +101,6 @@ pub fn writable(root: &Path) -> Result<(), String> {
     }
 }
 
-/// `rel` under `root`, refused when it could point anywhere else.
 pub fn inside(root: &Path, rel: &str) -> Result<PathBuf, String> {
     let path = Path::new(rel);
     if rel.is_empty() || !path.components().all(|c| matches!(c, Component::Normal(_))) {
@@ -157,7 +148,6 @@ pub fn taken(root: &Path, from: &str, to: &str) -> bool {
     !std::fs::symlink_metadata(root.join(from)).is_ok_and(|here| same_file(&here, &there))
 }
 
-/// Creates the folders of `rel`'s parent, with the mode and group of `like`.
 fn make_parents(root: &Path, rel: &str, like: &Metadata) -> Result<(), String> {
     let mut dir = root.to_path_buf();
     for part in parent(rel).split('/').filter(|p| !p.is_empty()) {
@@ -171,7 +161,6 @@ fn make_parents(root: &Path, rel: &str, like: &Metadata) -> Result<(), String> {
     Ok(())
 }
 
-/// Renames one file or folder inside the library. Never onto something else.
 pub fn rename(root: &Path, from: &str, to: &str) -> Result<(), String> {
     let source = inside(root, from)?;
     let target = inside(root, to)?;
@@ -196,7 +185,6 @@ pub fn rename(root: &Path, from: &str, to: &str) -> Result<(), String> {
     std::fs::rename(&source, &target).map_err(words)
 }
 
-/// Removes the folders `dirs` and their parents when they hold nothing at all.
 pub fn prune(root: &Path, dirs: &BTreeSet<String>) {
     for dir in dirs.iter().rev() {
         let mut rel = dir.as_str();
@@ -210,7 +198,6 @@ pub fn prune(root: &Path, dirs: &BTreeSet<String>) {
     }
 }
 
-/// Every music file under `dir`, relative to `root`. `None` when that cannot be known.
 fn audio_under(root: &Path, dir: &str, depth: u8, out: &mut Vec<String>) -> Option<()> {
     for entry in std::fs::read_dir(root.join(dir)).ok()? {
         let entry = entry.ok()?;
@@ -229,8 +216,6 @@ fn audio_under(root: &Path, dir: &str, depth: u8, out: &mut Vec<String>) -> Opti
     Some(())
 }
 
-/// Covers, booklets and folders of scans that go with an album: those in a folder whose music
-/// is all being moved to one other folder. `moves` are the renames of one album.
 pub fn companions(root: &Path, moves: &[(String, String)]) -> Vec<(String, String)> {
     let targets: BTreeSet<&str> = moves.iter().map(|m| parent(&m.1)).collect();
     let (1, Some(target)) = (targets.len(), targets.first().copied()) else {
@@ -339,7 +324,6 @@ mod tests {
                 ("x/Wall/cover.jpg", "x/1979 - Wall/cover.jpg"),
             ])
         );
-        // Half the album: only the disc that empties gives up its files.
         assert_eq!(
             companions(&root, &all[..1]),
             pairs(&[("x/Wall/CD1/cd.jpg", "x/1979 - Wall/cd.jpg")])

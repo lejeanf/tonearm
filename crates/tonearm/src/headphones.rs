@@ -1,8 +1,3 @@
-//! The second sound card's volume, turned through the mixer service (`crate::mixer`).
-//!
-//! MPD has one volume, and its own `setvol` reaches every output that has a mixer, so the
-//! headphones output has none (`mixer_type "none"`); this module owns that card's control.
-
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -14,12 +9,9 @@ use crate::coalesce::{Coalescer, Outcome};
 use crate::host::{self, Host};
 use crate::mixer::{Card, Socket};
 
-/// Where unmuting goes back to when the card has no mute switch and its level was lost.
 const UNMUTE_PERCENT: u8 = 25;
 const POLL: Duration = Duration::from_secs(5);
-/// Two writes to the card are at least this far apart.
 const MIN_WRITE_INTERVAL: Duration = Duration::from_millis(50);
-/// Commands waiting for the worker; more are refused.
 const QUEUE: usize = 32;
 const NO_CARD: &str = "The headphones card is not available";
 
@@ -35,16 +27,13 @@ enum Slot {
     Mute,
 }
 
-/// A mute never overtakes a level write.
 fn after(slot: Slot) -> Option<Slot> {
     (slot == Slot::Mute).then_some(Slot::Volume)
 }
 
-/// What the card is, as far as commands need to know.
 #[derive(Debug, Clone, Copy, Default)]
 struct Model {
     state: HeadphonesState,
-    /// Muting is the card's own switch; else it sets the level to 0.
     switch: bool,
 }
 
@@ -69,14 +58,12 @@ impl Inner {
         });
     }
 
-    /// The card chosen in Settings, as the mixer service names it.
     fn card_id(&self) -> Option<String> {
         let output = self.host.info().output?;
         let device = host::control_device(&output.headphones)?;
         device.strip_prefix("hw:").map(str::to_owned)
     }
 
-    /// Reads the card: what the interface shows after a start or a change of card.
     fn refresh(&self) {
         let model = self
             .card_id()
@@ -143,8 +130,6 @@ pub struct Headphones {
 }
 
 impl Headphones {
-    /// Starts the worker that writes to the card (a drag becomes a few writes, the last value
-    /// winning) and the poll that follows the card chosen in Settings. Needs a Tokio runtime.
     pub fn start(host: Arc<Host>, socket: std::path::PathBuf) -> Self {
         Self::with(host, Box::new(Socket::new(socket)))
     }
@@ -217,7 +202,6 @@ fn push(coalescer: &mut Coalescer<Slot, Reply>, (cmd, reply): (Cmd, Reply)) {
     }
 }
 
-/// Reads the card again when the one chosen in Settings changes.
 async fn follow(inner: Arc<Inner>) {
     let mut seen: Option<Option<String>> = None;
     loop {
@@ -244,7 +228,6 @@ mod tests {
     use super::*;
     use crate::mixer::Level;
 
-    /// A card kept in memory; `fail` makes every write fail.
     struct Fake {
         level: Lock<(u8, Option<bool>)>,
         writes: Lock<Vec<String>>,

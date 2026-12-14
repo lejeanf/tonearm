@@ -1,6 +1,3 @@
-//! `/api/host`: the music folder and the audio output. Reading is open; every change (and the
-//! folder test, which reads the server's disk) is an admin action.
-
 use std::net::SocketAddr;
 
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Request, State};

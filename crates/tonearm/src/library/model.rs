@@ -1,6 +1,3 @@
-//! The index built from MPD's song list. Pure (no I/O). Grouping, id and sort rules:
-//! docs/ARCHITECTURE.md, "Library".
-
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
@@ -9,24 +6,18 @@ use tonearm_proto::library::{
     letter_rank, sort_key,
 };
 
-/// Bumped when the snapshot's shape or the grouping rules change: an older snapshot is
-/// rebuilt instead of loaded.
 pub const FORMAT: u32 = 5;
 
-/// Top-level folders of the music folder that start with this are Tonearm's own and are not
-/// part of the library.
 pub const OWN_PREFIX: &str = ".tonearm-";
 
 pub fn is_own(rel: &str) -> bool {
     let top = rel.split('/').next().unwrap_or(rel);
     top.starts_with(OWN_PREFIX) || top == crate::trash::TRASH_DIR
 }
-/// The album artist of a compilation without an `AlbumArtist` tag.
 pub const VARIOUS: &str = "Various Artists";
 pub const UNKNOWN_ARTIST: &str = "Unknown artist";
 pub const UNKNOWN_ALBUM: &str = "Unknown album";
 
-/// One file of MPD's database, with the tags the index uses.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DbSong {
     pub uri: String,
@@ -40,15 +31,12 @@ pub struct DbSong {
     pub disc: u16,
     pub year: Option<u16>,
     pub duration_ms: u32,
-    /// MPD's `Format`: `44100:16:2`.
     pub format: String,
     pub mb_album: String,
     pub mb_track: String,
     pub genre: String,
-    /// `MUSICBRAINZ_ALBUMARTISTID` and `MUSICBRAINZ_ARTISTID`.
     pub mb_album_artist: String,
     pub mb_artist: String,
-    /// `Last-Modified` as MPD writes it (ISO 8601).
     pub modified: String,
 }
 
@@ -56,14 +44,12 @@ pub struct DbSong {
 pub struct Track {
     pub uri: String,
     pub title: String,
-    /// The track's artist (may differ from the album artist).
     pub artist: String,
     pub disc: u16,
     pub no: u16,
     pub ms: u32,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mb_track: String,
-    /// MPD's `Format` (`44100:16:2`), for the duplicate finder's quality ranking.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub fmt: String,
 }
@@ -75,21 +61,16 @@ pub struct Album {
     pub artist: u32,
     pub artist_name: String,
     pub year: Option<u16>,
-    /// The album's folder (relative to the music root; the parent of disc folders).
     pub dir: String,
-    /// The folder of its first track (where an embedded or folder picture is looked for first).
     pub first_dir: String,
     pub compilation: bool,
     pub discs: u16,
     pub format: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mb_album: String,
-    /// The most common `Genre` tag of its files.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub genre: String,
-    /// Latest `Last-Modified` of its files (what the cover cache is keyed by).
     pub modified: String,
-    /// In disc and track order.
     pub tracks: Vec<Track>,
 }
 
@@ -104,44 +85,32 @@ impl Album {
 pub struct Artist {
     pub id: u32,
     pub name: String,
-    /// Sort key ([`sort_key`]); the A-Z order.
     pub sort: String,
-    /// Oldest first.
     pub albums: Vec<u32>,
-    /// The artist's MusicBrainz id when the files carry one.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mb: String,
 }
 
-/// The whole library. Serialised as the disk snapshot.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Index {
     pub format: u32,
-    /// MPD's `db_update` (`stats`) when it was built: unchanged means the snapshot is current.
     pub db_update: u64,
-    /// Unix time in ms.
     pub built_ms: u64,
     pub build_ms: u32,
-    /// In A-Z order.
     pub artists: Vec<Artist>,
-    /// In artist order, then oldest first.
     pub albums: Vec<Album>,
     #[serde(skip)]
     lookup: Lookup,
 }
 
-/// Lookups rebuilt after loading (never saved).
 #[derive(Debug, Clone, Default)]
 struct Lookup {
     album: HashMap<u32, usize>,
     artist: HashMap<u32, usize>,
-    /// uri -> (album index, track index)
     track: HashMap<String, (usize, usize)>,
-    /// Folded track titles, in (album, track) order, for search.
     titles: Vec<(usize, usize, String)>,
 }
 
-/// 32-bit FNV-1a: small, stable, and the same on every platform.
 pub fn fnv(s: &str) -> u32 {
     let mut h: u32 = 0x811c_9dc5;
     for b in s.bytes() {
@@ -151,20 +120,15 @@ pub fn fnv(s: &str) -> u32 {
     h
 }
 
-/// The folder of a path (`""` for a file at the root).
 pub fn parent(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(d, _)| d)
 }
 
-/// Files MPD opens as a folder of tracks: a CUE sheet (`Album.cue/track0001`), a cue sheet
-/// embedded in the audio file (`Album.flac/track0001`), game music.
 const CONTAINERS: [&str; 15] = [
     "cue", "flac", "ape", "wv", "wav", "tta", "m4a", "mp3", "ogg", "opus", "iso", "sid", "nsf",
     "gbs", "spc",
 ];
 
-/// The folder a song's file is in. A track of a CUE sheet (or of a cue sheet embedded in the
-/// file) is listed under the sheet as if it were a folder: its folder is the sheet's.
 pub fn song_dir(uri: &str) -> &str {
     let dir = parent(uri);
     let last = dir.rsplit('/').next().unwrap_or(dir);
@@ -174,7 +138,6 @@ pub fn song_dir(uri: &str) -> &str {
     if container { parent(dir) } else { dir }
 }
 
-/// `CD2`, `cd 1`, `Disc 2`, `Disk03`, `disc_1`: a disc folder inside an album folder.
 fn is_disc_folder(name: &str) -> bool {
     let n = name.trim().to_ascii_lowercase();
     let rest = ["cd", "disc", "disk"]
@@ -190,7 +153,6 @@ fn is_disc_folder(name: &str) -> bool {
     }
 }
 
-/// An album's folder: the folder of its files, or the parent of a disc folder.
 pub fn album_dir(file_dir: &str) -> &str {
     let last = file_dir.rsplit('/').next().unwrap_or(file_dir);
     if is_disc_folder(last) {
@@ -207,7 +169,6 @@ fn is_various(name: &str) -> bool {
     )
 }
 
-/// "FLAC · 44.1 kHz · 16-bit" from an extension and MPD's `Format`.
 pub fn describe_format(uri: &str, format: &str) -> String {
     let ext = uri
         .rsplit_once('.')
@@ -236,7 +197,6 @@ pub fn describe_format(uri: &str, format: &str) -> String {
     parts.join(" \u{b7} ")
 }
 
-/// The most common non-empty value (the first seen wins a tie).
 fn most_common<'a>(values: impl Iterator<Item = &'a str>) -> Option<&'a str> {
     let mut counts: Vec<(&str, usize)> = Vec::new();
     for v in values.filter(|v| !v.trim().is_empty()) {
@@ -259,7 +219,6 @@ fn claim(want: u32, taken: &mut HashMap<u32, ()>) -> u32 {
 }
 
 impl Index {
-    /// Build the index from MPD's songs (any order).
     pub fn build(songs: Vec<DbSong>, db_update: u64, built_ms: u64) -> Self {
         let mut groups: Vec<Vec<DbSong>> = Vec::new();
         let mut by_key: HashMap<String, usize> = HashMap::new();
@@ -405,13 +364,11 @@ impl Index {
             })
             .collect();
 
-        // A fixed order, so the same library always gets the same ids.
         drafts.sort_by(|a, b| (&a.base_text, &a.album.dir).cmp(&(&b.base_text, &b.album.dir)));
         let mut taken = HashMap::new();
         let mut prev_text: Option<String> = None;
         for d in &mut drafts {
             let want = if prev_text.as_deref() == Some(d.base_text.as_str()) {
-                // Same artist and title as the album before: the folder tells them apart.
                 fnv(&format!("{}\0{}", d.base_text, d.album.dir))
             } else {
                 d.base
@@ -423,8 +380,6 @@ impl Index {
         let mut artists: Vec<Artist> = Vec::new();
         let mut artist_of: HashMap<String, usize> = HashMap::new();
         let mut taken = HashMap::new();
-        // Spellings of one folded name: the most used wins, then the one with accents
-        // ("Björk" over "Bjork"), then the first in byte order. A fixed order for the ids too.
         let mut spellings: HashMap<String, HashMap<(String, String), usize>> = HashMap::new();
         let mut mbs: HashMap<String, Vec<&str>> = HashMap::new();
         for d in &drafts {
@@ -476,7 +431,6 @@ impl Index {
             })
             .collect();
 
-        // Rail order: names that do not start with a letter go last, under `#`.
         artists.sort_by_cached_key(|a| {
             (
                 letter_rank(bucket(&a.sort)),
@@ -513,7 +467,6 @@ impl Index {
         idx
     }
 
-    /// Rebuild the lookups (after [`Self::build`] or loading a snapshot).
     pub fn relink(&mut self) {
         let mut l = Lookup::default();
         for (i, a) in self.albums.iter().enumerate() {
@@ -543,8 +496,6 @@ impl Index {
         Some((al, &al.tracks[j]))
     }
 
-    /// The index without the tracks at `hidden` paths: albums left empty and artists left
-    /// without albums go too. Ids stay what they were.
     pub fn without(&self, hidden: &std::collections::HashSet<String>) -> Index {
         let albums: Vec<Album> = self
             .albums
@@ -621,8 +572,6 @@ impl Index {
             .collect()
     }
 
-    /// The browser copy (no tracks); `cover` gives each album's cover state and version,
-    /// `photo` each artist's photo version (empty for none).
     pub fn browser_copy(
         &self,
         cover: impl Fn(u32) -> (CoverFlag, String),
@@ -681,9 +630,6 @@ impl Index {
     }
 }
 
-/// The album whose cover stands in for an artist's photo, from `(id, year, tracks)` of the
-/// albums that have a picture: the newest by year (an album without a year is the oldest),
-/// ties by most tracks, then by the lower id so the choice never flips.
 pub fn fallback_album(albums: impl Iterator<Item = (u32, Option<u16>, usize)>) -> Option<u32> {
     albums
         .max_by_key(|&(id, year, tracks)| (year.unwrap_or(0), tracks, std::cmp::Reverse(id)))
@@ -783,8 +729,6 @@ mod tests {
         assert_eq!(al.tracks[1].disc, 2);
     }
 
-    /// MPD lists the tracks of a CUE sheet under the sheet, as if it were a folder (seen on a
-    /// real library: `Album/CD 1/Album (1).cue/track0001`).
     #[test]
     fn cue_sheet_tracks_belong_to_the_sheets_folder() {
         assert_eq!(song_dir("A/Big/CD 1/Big (1).cue/track0001"), "A/Big/CD 1");

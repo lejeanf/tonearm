@@ -1,5 +1,3 @@
-//! The favourites list in `radios.json`. See docs/ARCHITECTURE.md, "Radio favourites file".
-
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::SystemTime;
@@ -12,17 +10,14 @@ use super::validate::{self, stream_key};
 
 pub const FILE_NAME: &str = "radios.json";
 pub const SCHEMA_VERSION: u32 = 1;
-/// Upper bound on the list (keeps the snapshot sent to every client small).
 pub const MAX_STATIONS: usize = 500;
 
-/// Why a change was refused. `Display` is shown to the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RadioError {
     Invalid(String),
     Duplicate(String),
     NotFound,
     Full,
-    /// The file on disk cannot be used; nothing is written until it is fixed.
     Blocked(String),
     Io(String),
 }
@@ -52,7 +47,6 @@ struct FileData {
     stations: Vec<Station>,
 }
 
-/// What the file looked like when it was last read or written.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Stamp {
     modified: Option<SystemTime>,
@@ -69,19 +63,16 @@ struct Inner {
 
 #[derive(Debug)]
 pub struct RadioStore {
-    /// `None`: kept in memory only (tests, and a state directory that does not exist).
     path: Option<PathBuf>,
     inner: Mutex<Inner>,
     tx: watch::Sender<Arc<Vec<Station>>>,
 }
 
 impl RadioStore {
-    /// A store that is never written to disk.
     pub fn memory() -> Arc<Self> {
         Self::build(None)
     }
 
-    /// A missing file is an empty list; an unreadable one blocks changes. `None` is [`Self::memory`].
     pub fn open(dir: Option<&Path>) -> Arc<Self> {
         Self::build(dir.map(|d| d.join(FILE_NAME)))
     }
@@ -118,8 +109,6 @@ impl RadioStore {
         })
     }
 
-    /// Reads the file when it differs from what was last seen. Returns whether the list
-    /// changed. A failure blocks changes and keeps the list in memory.
     fn reload(&self, inner: &mut Inner, force: bool) -> bool {
         let Some(path) = &self.path else { return false };
         let now = Self::stamp(path);
@@ -128,7 +117,6 @@ impl RadioStore {
         }
         inner.seen = now.clone();
         let Some(_) = now else {
-            // The file went away (or never existed): an empty list, ready for the first save.
             let changed = !inner.stations.is_empty();
             inner.stations.clear();
             inner.blocked = None;
@@ -152,16 +140,12 @@ impl RadioStore {
         }
     }
 
-    /// Picks up an edit made on disk, and tells the subscribers about it.
     fn sync(&self, inner: &mut Inner) {
         if self.reload(inner, false) {
             self.tx.send_replace(Arc::new(inner.stations.clone()));
         }
     }
 
-    /// Before a change: locks the file against the other processes that write it
-    /// (`tonearm import-mympd`), then reads it whatever its time stamp says. The lock is
-    /// dropped after the save. Never held across an `.await`.
     fn begin_change(&self, inner: &mut Inner) -> Result<Option<crate::fsutil::Locked>, RadioError> {
         let Some(path) = &self.path else {
             return Ok(None);
@@ -211,8 +195,6 @@ impl RadioStore {
         inner.blocked.clone()
     }
 
-    /// A receiver that sees the list after every change (including edits made on disk, which
-    /// are noticed when something reads or changes the store).
     pub fn subscribe(&self) -> watch::Receiver<Arc<Vec<Station>>> {
         self.tx.subscribe()
     }
@@ -221,7 +203,6 @@ impl RadioStore {
         self.list().into_iter().find(|s| s.id == id)
     }
 
-    /// The name of the station that already has one of these streams.
     fn find_duplicate<'a>(stations: &'a [Station], draft: &StationDraft) -> Option<&'a Station> {
         let keys: Vec<String> = draft.streams.iter().map(|s| stream_key(s)).collect();
         stations.iter().find(|s| {
@@ -232,8 +213,6 @@ impl RadioStore {
         })
     }
 
-    /// For the import preview: which of these (already cleaned) drafts the list has, or an
-    /// earlier draft of the same batch has.
     pub fn mark_duplicates(&self, drafts: &[StationDraft]) -> Vec<bool> {
         let mut inner = self.lock();
         self.sync(&mut inner);
@@ -253,8 +232,6 @@ impl RadioStore {
             .collect()
     }
 
-    /// Adds a station at the end. Refused when invalid, when one of its streams is already a
-    /// favourite, or when the list is full.
     pub fn add(&self, draft: StationDraft) -> Result<Station, RadioError> {
         let draft = validate::clean(draft).map_err(RadioError::Invalid)?;
         let mut inner = self.lock();
@@ -283,8 +260,6 @@ impl RadioStore {
         Ok(station)
     }
 
-    /// Adds many at once (one write): duplicates are skipped and counted, invalid ones are
-    /// reported, and the list stops growing at [`MAX_STATIONS`].
     pub fn add_many(&self, drafts: Vec<StationDraft>) -> Result<ImportResult, RadioError> {
         let mut inner = self.lock();
         let _file = self.begin_change(&mut inner)?;
@@ -322,7 +297,6 @@ impl RadioStore {
         Ok(result)
     }
 
-    /// Moves a station by `delta` places (negative = towards the top), stopping at the ends.
     pub fn move_by(&self, id: u32, delta: i32) -> Result<(), RadioError> {
         let mut inner = self.lock();
         let _file = self.begin_change(&mut inner)?;
@@ -371,7 +345,6 @@ impl RadioStore {
 
 fn read_file(path: &Path) -> Result<FileData, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    // The version first, so a newer layout is named as such instead of "missing field".
     #[derive(Deserialize)]
     struct Head {
         version: u32,
@@ -572,13 +545,11 @@ mod tests {
         s.add(d("Alpha")).unwrap();
         assert!(rx.has_changed().unwrap());
         rx.borrow_and_update();
-        // Another process (the command line import) rewrites the file.
         let other = RadioStore::open(Some(&dir));
         other.add_many(vec![d("Bravo")]).unwrap();
         assert_eq!(names(&s), ["Alpha", "Bravo"]);
         assert!(rx.has_changed().unwrap(), "subscribers hear about it");
         assert_eq!(rx.borrow_and_update().len(), 2);
-        // A later change builds on it instead of overwriting it.
         s.add(d("Charlie")).unwrap();
         assert_eq!(names(&other), ["Alpha", "Bravo", "Charlie"]);
         std::fs::remove_dir_all(dir).unwrap();
@@ -613,7 +584,6 @@ mod tests {
         let dir = tmp();
         let s = RadioStore::open(Some(&dir));
         s.add(d("Alpha")).unwrap();
-        // The state directory disappears: the temp file cannot be created.
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(matches!(s.add(d("Bravo")), Err(RadioError::Io(_))));
         assert!(!names(&s).contains(&"Bravo".to_owned()));

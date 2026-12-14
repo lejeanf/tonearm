@@ -1,6 +1,3 @@
-//! One actor mirrors MPD, fans patches out to WebSocket clients and runs their commands.
-// See docs/ARCHITECTURE.md, "Player engine".
-
 pub mod activity;
 pub mod state;
 
@@ -20,14 +17,10 @@ use crate::mpd::protocol::{Status, Subsystem, parse_songs, quote};
 use crate::mpd::{Client, IdleEvent, MpdError, spawn_idle};
 
 const SNAPSHOT_ACTIVITY: usize = 50;
-/// Patches buffered per client; a client that falls further behind gets a new snapshot.
 const FANOUT_CAPACITY: usize = 128;
 const FLUSH_EVERY: Duration = Duration::from_secs(2);
-/// Wait before trying again after a refresh failed on a live idle connection.
 const REFRESH_RETRY: Duration = Duration::from_secs(1);
-/// Where unmuting goes when nothing says what the level was.
 const UNMUTE_PERCENT: u8 = 25;
-/// Previous restarts the track when it is further along than this.
 const RESTART_AFTER_MS: u32 = 3000;
 const MAX_CROSSFADE_S: u32 = 60;
 
@@ -35,7 +28,6 @@ enum Req {
     Subscribe(oneshot::Sender<(Snapshot, broadcast::Receiver<ServerMsg>)>),
     Player(oneshot::Sender<PlayerView>),
     Log(NewEntry),
-    /// A volume or mute command; the answer is the MPD lines it takes.
     Audio(Command, oneshot::Sender<Vec<String>>),
 }
 
@@ -47,7 +39,6 @@ pub struct PlayerView {
 
 pub struct EngineConfig {
     pub client: Client,
-    /// Where the Activity log is saved; `None` keeps it in memory only.
     pub state_dir: Option<PathBuf>,
 }
 
@@ -99,7 +90,6 @@ impl Handle {
         self.connected.load(Ordering::Relaxed)
     }
 
-    /// The state now, and everything that changes after it. `None` when the engine has stopped.
     pub async fn subscribe(&self) -> Option<(Snapshot, broadcast::Receiver<ServerMsg>)> {
         let (tx, rx) = oneshot::channel();
         self.tx.send(Req::Subscribe(tx)).await.ok()?;
@@ -116,7 +106,6 @@ impl Handle {
         let _ = self.tx.send(Req::Log(entry)).await;
     }
 
-    /// Replaces the queue with one stream address and plays it (a radio station).
     pub async fn play_stream(&self, url: &str) -> Result<(), String> {
         if !self.mpd_connected() {
             return Err("The player is not connected".into());
@@ -133,7 +122,6 @@ impl Handle {
         result.map_err(|e| user_message(&e))
     }
 
-    /// The names of MPD's enabled outputs, empty when it cannot be asked.
     pub async fn outputs(&self) -> Vec<String> {
         if !self.mpd_connected() {
             return Vec::new();
@@ -153,7 +141,6 @@ impl Handle {
         names
     }
 
-    /// Runs already-quoted MPD command lines as one atomic list; an empty list does nothing.
     pub async fn run_list(&self, lines: &[String]) -> Result<(), MpdError> {
         if lines.is_empty() {
             return Ok(());
@@ -170,7 +157,6 @@ impl Handle {
             .map(|_| ())
     }
 
-    /// Run a client's command. The error text is for the user (it goes into the `Ack`).
     pub async fn command(&self, cmd: &Command) -> Result<(), String> {
         if !self.mpd_connected() {
             return Err("The player is not connected".into());
@@ -329,12 +315,10 @@ struct Actor {
     fanout: broadcast::Sender<ServerMsg>,
     state_dir: Option<PathBuf>,
     connected: Arc<AtomicBool>,
-    /// The mirror holds a queue read from MPD (so `plchanges` has a base).
     have_queue: bool,
     needs_refresh: bool,
     ever_connected: bool,
     was_down: bool,
-    /// The last playback error MPD reported, so each is logged once.
     last_error: Option<String>,
 }
 
@@ -369,7 +353,6 @@ impl Actor {
         self.flush().await;
     }
 
-    /// The MPD lines for an audio command. Muting lives here: MPD has no mute.
     fn audio_command(&mut self, cmd: &Command) -> Vec<String> {
         let audio = &mut self.mirror.audio;
         match *cmd {
@@ -481,7 +464,6 @@ impl Actor {
         self.send(patch);
     }
 
-    /// Read MPD and send what changed. `full`: read the whole queue (after a reconnect).
     async fn refresh(&mut self, full: bool) {
         match self.read(full).await {
             Ok(patch) => {
@@ -510,7 +492,6 @@ impl Actor {
     async fn read(&mut self, full: bool) -> Result<Patch, MpdError> {
         let mut lease = self.client.lease().await;
         let mut want_full = full || !self.have_queue;
-        // A delta that does not fit is retried once as a full read.
         for _ in 0..2 {
             let (status, input) = if want_full {
                 let parts = lease.command_list(&["status", "playlistinfo"]).await?;
@@ -579,7 +560,6 @@ impl Actor {
                 ("mpd.connected", "Connected to the player.")
             };
             tracing::info!(%message, "MPD");
-            // Only a return after an outage is worth an entry; the first connection is not news.
             if self.was_down || !self.ever_connected {
                 let e = self.log.record(
                     NewEntry::new(Severity::Info, Source::Mpd, code, message),
@@ -616,7 +596,6 @@ impl Actor {
         if patch.is_empty() {
             return;
         }
-        // No receivers is normal (nobody has the page open).
         let _ = self.fanout.send(ServerMsg::Patch(patch));
     }
 
