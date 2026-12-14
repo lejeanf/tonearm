@@ -179,22 +179,25 @@ fn tag_tables(changes: &[Change]) -> impl IntoView + use<> {
         view! {
             <table class="diff d-tracks d-log">
                 <thead>
-                    <tr><th scope="col">"File \u{b7} Before"</th><th scope="col">"After"</th></tr>
+                    <tr><th scope="col">"Before"</th><th scope="col">"After"</th></tr>
                 </thead>
-                <tbody>
-                    {rows
-                        .into_iter()
-                        .map(|(file, list)| {
-                            let name = file.rsplit('/').next().unwrap_or_default().to_owned();
-                            view! {
+                {rows
+                    .into_iter()
+                    .map(|(file, list)| {
+                        let name = file.rsplit('/').next().unwrap_or_default().to_owned();
+                        view! {
+                            <tbody>
+                                <tr class="d-file">
+                                    <th scope="rowgroup" colspan="2">{name}</th>
+                                </tr>
                                 <tr>
-                                    <td>{side(&list, false)}<small>{name}</small></td>
+                                    <td>{side(&list, false)}</td>
                                     <td>{side(&list, true)}</td>
                                 </tr>
-                            }
-                        })
-                        .collect_view()}
-                </tbody>
+                            </tbody>
+                        }
+                    })
+                    .collect_view()}
             </table>
         }
     });

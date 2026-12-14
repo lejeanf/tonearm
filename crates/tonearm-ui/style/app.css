@@ -788,7 +788,8 @@ table.diff{width:100%;margin:0 0 10px;border-collapse:collapse;table-layout:fixe
 .ctbl.hist .c-main .c-state{color:var(--warn)}
 .diff.d-log td{width:50%;vertical-align:top}
 .diff.d-log .d-part{display:inline-block;margin-right:.75em}
-.diff.d-log small{display:block;color:var(--dim);font-size:.75rem;overflow-wrap:anywhere}
+.diff.d-log .d-file th{color:var(--dim);font-size:.75rem;font-weight:400;text-align:left;padding-bottom:0;border-bottom:0;overflow-wrap:anywhere}
+.diff.d-log tbody tr.d-file{border-bottom:0;height:auto}
 .ctbl.hist .c-act{width:96px;justify-content:flex-end}
 .ctbl.hist .c-main>*{white-space:normal;overflow-wrap:anywhere}
 .ctbl.hist .c-more{padding:0 0 6px 16px;list-style:none}
