@@ -5,6 +5,7 @@ use leptos::task::spawn_local;
 use tonearm_proto::tidy::{BatchInfo, LogLine, LogResult, RunLog, WorkStatus, grouped};
 
 use super::tidy::{Writes, state_of};
+use super::tidy_changes::BatchDetail;
 use crate::auto::{browser_offset, now_ms, when_text};
 use crate::http;
 
@@ -89,11 +90,20 @@ fn entry(l: LogLine) -> impl IntoView {
 fn change(b: BatchInfo) -> impl IntoView {
     let now = now_ms();
     let when = when_text(b.id, now, browser_offset(b.id), browser_offset(now));
+    let id = b.id;
+    let open = RwSignal::new(false);
     view! {
         <li class="earlier">
             <time>{when}</time>
-            <span>{b.label.clone()}</span>
+            <button class="link" type="button" aria-expanded=move || open.get().to_string() on:click=move |_| open.update(|o| *o = !*o)>
+                {b.label.clone()}
+            </button>
             <em class="dim">{state_of(&b)}</em>
+            <Show when=move || open.get()>
+                <div class="earlier-detail">
+                    <BatchDetail id=id/>
+                </div>
+            </Show>
         </li>
     }
 }
@@ -240,7 +250,11 @@ fn Log(w: Writes) -> impl IntoView {
     view! {
         <ul class="run-log" aria-label="Log" tabindex="0">
             {move || lines.get().into_iter().rev().map(entry).collect_view()}
-            {move || recent.get().into_iter().chain(older.get()).map(change).collect_view()}
+            <For
+                each=move || { recent.get().into_iter().chain(older.get()).collect::<Vec<_>>() }
+                key=|b| (b.id, b.undone, b.unfinished)
+                children=change
+            />
             <Show when=move || more.get() && recent.with(|r| !r.is_empty())>
                 <li>
                     <button class="link" type="button" on:click=ask_older>"Older"</button>
