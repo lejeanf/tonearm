@@ -124,13 +124,49 @@ MUTATIONS = [
         "out.splice(at..at, was.into_iter().cloned().chain(added));",
         "out.splice(at..at, added.into_iter().chain(was.into_iter().rev().cloned()));",
     ),
+    (
+        "a rename that names only the album it is on",
+        "tidy::work::tests::jobs::a_rename_names",
+        "a file being renamed",
+        "tidy/work.rs",
+        "self.at(&m.from, &m.to, &album.label);",
+        'self.at(&album.label, "", "");',
+    ),
+    (
+        "a failed move that is only counted",
+        "tidy::work::tests::jobs::a_file_that_cannot_move",
+        "the failed file is already logged",
+        "tidy/work.rs",
+        "self.line(&album.label, &m.from, &m.to, outcome, why);",
+        "if why.is_empty() {\n"
+        "                        self.line(&album.label, &m.from, &m.to, outcome, why);\n"
+        "                    }",
+    ),
+    (
+        "a fix that counts the album's tracks, not the files it writes",
+        "tidy::work::tests::jobs::a_bulk_fix_counts",
+        "one track has nothing to change",
+        "tidy/mod.rs",
+        "sure: Self::certain(g, found.as_ref()).map(|s| s.0),",
+        "sure: Self::certain(g, found.as_ref())\n"
+        "                .map(|s| Sure { files: count(g.songs.len()), ..s.0 }),",
+    ),
+    (
+        "a tag undo that ends without a word",
+        "tidy::work::tests::jobs::undoing_a_tag_change",
+        "Undid the tag changes",
+        "tidy/work.rs",
+        'format!("Undid the tag changes in {of}")',
+        "String::new()",
+    ),
 ]
 
 
 def run(name):
     target, _, name = name.rpartition("|")
+    where = ["--lib"] if name.startswith("tidy::") else ["--test", target or "guards"]
     out = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "tonearm", "--test", target or "guards", name,
+        ["cargo", "test", "--locked", "-p", "tonearm", *where, name,
          "--", "--nocapture", "--test-threads=1"],
         cwd=ROOT,
         capture_output=True,

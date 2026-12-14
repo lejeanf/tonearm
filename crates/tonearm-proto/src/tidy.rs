@@ -94,6 +94,8 @@ pub struct Sure {
     pub version: u32,
     pub adds: Vec<String>,
     pub replaces: Vec<String>,
+    #[serde(default)]
+    pub files: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -310,6 +312,10 @@ pub struct WorkStatus {
     pub done: u32,
     pub total: u32,
     pub current: String,
+    pub current_to: String,
+    pub current_album: String,
+    pub albums_done: u32,
+    pub albums_total: u32,
     pub moved: u32,
     pub skipped: u32,
     pub errors: u32,
@@ -352,6 +358,32 @@ pub struct BatchInfo {
     pub run: u64,
     #[serde(default)]
     pub albums: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LogResult {
+    Moved,
+    Written,
+    Left,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogLine {
+    pub n: u64,
+    pub at_ms: u64,
+    pub album: String,
+    pub file: String,
+    pub to: String,
+    pub result: LogResult,
+    pub why: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunLog {
+    pub run: u64,
+    pub lines: Vec<LogLine>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
