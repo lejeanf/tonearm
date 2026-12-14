@@ -1,10 +1,11 @@
 pub mod activity;
 pub mod state;
 
+use crate::util::now_ms;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tonearm_proto::{
@@ -320,12 +321,6 @@ struct Actor {
     ever_connected: bool,
     was_down: bool,
     last_error: Option<String>,
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 impl Actor {

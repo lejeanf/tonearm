@@ -1,3 +1,4 @@
+use crate::util::lock;
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::Arc;
@@ -34,7 +35,7 @@ impl Covers {
                 Ok(())
             }
             BulkRequest::Cancel => {
-                if let Some(c) = &*self.bulk_cancel.lock().unwrap_or_else(|e| e.into_inner()) {
+                if let Some(c) = &*lock(&self.bulk_cancel) {
                     c.store(true, Ordering::Relaxed);
                 }
                 Ok(())
@@ -132,7 +133,7 @@ impl Covers {
 
     pub(super) fn claim_bulk(&self) -> Result<Arc<AtomicBool>, CoverError> {
         let cancel = Arc::new(AtomicBool::new(false));
-        let mut slot = self.bulk_cancel.lock().unwrap_or_else(|e| e.into_inner());
+        let mut slot = lock(&self.bulk_cancel);
         if slot.is_some() {
             return Err(CoverError::Busy("the bulk job is already running".into()));
         }
@@ -303,7 +304,7 @@ impl Covers {
         }
         let cancelled = cancel.load(Ordering::Relaxed);
         queue.clear();
-        *self.bulk_cancel.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *lock(&self.bulk_cancel) = None;
         let mut summary = (0, 0, 0);
         self.publish(|s| {
             s.bulk.running = false;
@@ -326,12 +327,7 @@ impl Covers {
     }
 
     pub(super) async fn recheck_wanted(&self) {
-        if self
-            .bulk_cancel
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_some()
-        {
+        if lock(&self.bulk_cancel).is_some() {
             return;
         }
         let now = now_ms();

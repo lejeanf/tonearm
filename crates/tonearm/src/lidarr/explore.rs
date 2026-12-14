@@ -8,7 +8,8 @@ use tonearm_proto::lidarr::{
 
 use super::discover::library_artists;
 use super::mb::{self, Budget};
-use super::{Lidarr, LidarrError, clip};
+use super::{Lidarr, LidarrError};
+use crate::util::clip;
 
 const PROJECTS: usize = 12;
 const LABEL_ARTISTS: usize = 60;

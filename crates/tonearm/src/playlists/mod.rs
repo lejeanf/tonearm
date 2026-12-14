@@ -1,5 +1,6 @@
 pub mod plan;
 
+use crate::util::seed;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -227,12 +228,6 @@ fn user(e: MpdError) -> String {
 
 fn no_such_playlist(e: &MpdError) -> bool {
     matches!(e, MpdError::Ack(a) if a.code == 50)
-}
-
-fn seed() -> u64 {
-    let mut b = [0u8; 8];
-    let _ = getrandom::fill(&mut b);
-    u64::from_le_bytes(b)
 }
 
 impl Handle {

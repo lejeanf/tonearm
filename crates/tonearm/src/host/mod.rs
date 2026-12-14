@@ -3,6 +3,7 @@ pub mod files;
 pub mod probe;
 pub mod setup;
 
+use crate::util::lock;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -179,10 +180,6 @@ pub struct Host {
     state_dir: Option<PathBuf>,
     folder: PathBuf,
     state: Arc<Mutex<State>>,
-}
-
-fn lock(state: &Mutex<State>) -> std::sync::MutexGuard<'_, State> {
-    state.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 impl Host {

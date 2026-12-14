@@ -1,3 +1,4 @@
+use crate::util::{hex, lock};
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -81,12 +82,12 @@ impl Logos {
     }
 
     fn recently_failed(&self, url: &str) -> bool {
-        let failed = self.failed.lock().unwrap_or_else(|e| e.into_inner());
+        let failed = lock(&self.failed);
         failed.get(url).is_some_and(|t| t.elapsed() < RETRY_AFTER)
     }
 
     fn remember_failure(&self, url: &str) {
-        let mut failed = self.failed.lock().unwrap_or_else(|e| e.into_inner());
+        let mut failed = lock(&self.failed);
         if failed.len() >= MAX_FAILED {
             failed.retain(|_, t| t.elapsed() < RETRY_AFTER);
             if failed.len() >= MAX_FAILED {
@@ -331,10 +332,7 @@ fn largest_size(sizes: &str) -> u32 {
 }
 
 pub fn cache_key(url: &str) -> String {
-    Sha256::digest(url.trim().as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    hex(&Sha256::digest(url.trim().as_bytes()))
 }
 
 #[cfg(test)]

@@ -9,11 +9,13 @@ pub mod sources;
 pub mod store;
 pub mod write;
 
+use crate::util::{lock, now_ms};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
+use tonearm_proto::lidarr::valid_mbid;
 
 use sha2::{Digest, Sha256};
 use tokio::sync::{Semaphore, broadcast, watch};
@@ -44,7 +46,7 @@ const KEY_DISCOGS: &str = "covers_discogs";
 const KEY_LASTFM: &str = "covers_lastfm";
 
 pub fn fanart_key(secrets: &Mutex<Secrets>) -> Option<String> {
-    let s = secrets.lock().unwrap_or_else(|e| e.into_inner());
+    let s = lock(secrets);
     s.get(KEY_FANART)
         .map(|v| v.expose().to_owned())
         .filter(|v| !v.is_empty())
@@ -102,12 +104,6 @@ pub fn valid_album_id(id: &str) -> bool {
 
 pub fn valid_candidate_id(id: &str) -> bool {
     id.len() == 16 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 fn hex16(parts: &[&[u8]]) -> String {
@@ -336,7 +332,7 @@ impl Covers {
                 CoverFlag::Present { px } => Some(px),
                 CoverFlag::Missing => None,
             },
-            has_mbid: a.mb_release_id.as_deref().is_some_and(sources::is_mbid),
+            has_mbid: a.mb_release_id.as_deref().is_some_and(valid_mbid),
             search: Some(sources::search_names(&a.artist, &a.title))
                 .filter(|(artist, album)| *artist != a.artist || *album != a.title),
             contact: junk_name(a),
@@ -415,7 +411,7 @@ impl Covers {
     fn keys(&self) -> Keys {
         match &self.secrets {
             Some(s) => {
-                let s = s.lock().unwrap_or_else(|e| e.into_inner());
+                let s = lock(s);
                 let get = |n: &str| {
                     s.get(n)
                         .map(|v| v.expose().to_owned())
@@ -427,11 +423,7 @@ impl Covers {
                     lastfm: get(KEY_LASTFM),
                 }
             }
-            None => self
-                .memory_keys
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone(),
+            None => lock(&self.memory_keys).clone(),
         }
     }
 
@@ -461,7 +453,7 @@ impl Covers {
         }
         match &self.secrets {
             Some(s) => {
-                let mut s = s.lock().unwrap_or_else(|e| e.into_inner());
+                let mut s = lock(s);
                 if let Some((name, _)) = fields.iter().find(|(n, _)| s.is_provisioned(n)) {
                     return Err(CoverError::Invalid(format!(
                         "{name} is set as a systemd credential: change it there"
@@ -476,7 +468,7 @@ impl Covers {
                 .map_err(|_| CoverError::Failed("the keys could not be saved".into()))?;
             }
             None => {
-                let mut k = self.memory_keys.lock().unwrap_or_else(|e| e.into_inner());
+                let mut k = lock(&self.memory_keys);
                 for (name, value) in fields {
                     let v = (!value.is_empty()).then_some(value);
                     match name {
@@ -562,7 +554,7 @@ impl Covers {
             self.backup(&album.id, prev);
         }
         let undo = true;
-        self.undo.lock().unwrap_or_else(|e| e.into_inner()).insert(
+        lock(&self.undo).insert(
             album.id.clone(),
             UndoEntry {
                 written: jpeg,
@@ -608,10 +600,7 @@ impl Covers {
             .library
             .album(album_id)
             .ok_or_else(|| CoverError::NotFound("that album is not in the library".into()))?;
-        let entry = self
-            .undo
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+        let entry = lock(&self.undo)
             .remove(&album.id)
             .ok_or_else(|| CoverError::NotFound("there is nothing to undo".into()))?;
         let _one_at_a_time = self.writing.lock().await;

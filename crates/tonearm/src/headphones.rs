@@ -1,3 +1,4 @@
+use crate::util::lock;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -46,11 +47,11 @@ struct Inner {
 
 impl Inner {
     fn model(&self) -> Model {
-        *self.model.lock().unwrap_or_else(|p| p.into_inner())
+        *lock(&self.model)
     }
 
     fn store(&self, model: Model) {
-        *self.model.lock().unwrap_or_else(|p| p.into_inner()) = model;
+        *lock(&self.model) = model;
         self.state.send_if_modified(|s| {
             let changed = *s != model.state;
             *s = model.state;

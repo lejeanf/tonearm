@@ -1,3 +1,4 @@
+use crate::util::lock;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -183,22 +184,18 @@ impl FolderScan {
 
     fn snapshot(self: &Arc<Self>) -> Arc<HashMap<String, AlbumInfo>> {
         let stale = {
-            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let st = lock(&self.state);
             st.at.is_none_or(|t| t.elapsed() > RESCAN_AFTER) && !st.running
         };
         if stale {
             self.refresh_in_background();
         }
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .albums
-            .clone()
+        lock(&self.state).albums.clone()
     }
 
     fn refresh_in_background(self: &Arc<Self>) {
         {
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut st = lock(&self.state);
             if st.running {
                 return;
             }
@@ -207,7 +204,7 @@ impl FolderScan {
         let me = self.clone();
         let work = move || {
             let albums = scan(&me.root);
-            let mut st = me.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut st = lock(&me.state);
             st.albums = Arc::new(albums);
             st.at = Some(Instant::now());
             st.running = false;
@@ -242,7 +239,7 @@ impl AlbumSource for ScanSource {
 
     fn cover_changed(&self, id: &str) {
         let scan = &self.0;
-        let mut st = scan.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = lock(&scan.state);
         let Some(album) = st.albums.get(id).cloned() else {
             return;
         };
@@ -259,12 +256,7 @@ impl AlbumSource for ScanSource {
     }
 
     fn ready(&self) -> bool {
-        self.0
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .at
-            .is_some()
+        lock(&self.0.state).at.is_some()
     }
 }
 

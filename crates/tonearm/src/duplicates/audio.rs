@@ -1,3 +1,4 @@
+use crate::util::hex;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -22,10 +23,6 @@ pub fn stamp(path: &Path) -> Option<Stamp> {
         .ok()
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
     Some(Stamp(ms, m.len()))
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn hash_range(f: &mut File, start: u64, end: u64) -> std::io::Result<String> {

@@ -1,3 +1,4 @@
+use crate::util::{clip, lock};
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -271,7 +272,7 @@ impl Fetcher {
 
     async fn pace(&self, host: &str, gap: Duration) {
         let wait = {
-            let mut slots = self.next_slot.lock().unwrap_or_else(|e| e.into_inner());
+            let mut slots = lock(&self.next_slot);
             let now = Instant::now();
             if slots.len() > 256 {
                 slots.retain(|_, t| *t + PACE_FORGET > now);
@@ -595,10 +596,6 @@ fn judge(url: &str, raw: Raw, req: &Request<'_>) -> Result<Hop, String> {
         headers: header_list(&raw.head),
         body: raw.body,
     }))
-}
-
-fn clip(s: &str, n: usize) -> String {
-    s.chars().filter(|c| !c.is_control()).take(n).collect()
 }
 
 pub fn encode(value: &str) -> String {
