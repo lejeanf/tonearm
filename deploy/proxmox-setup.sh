@@ -118,7 +118,6 @@ parse_args() {
 }
 
 is_ctid() { [[ "$1" =~ ^[1-9][0-9]{2,8}$ ]]; }
-have() { command -v "$1" >/dev/null 2>&1; }
 
 # On a real run a missing Proxmox tool is fatal; under --dry-run it is only noted, so the
 # script can be rehearsed anywhere.
@@ -349,8 +348,8 @@ load_extras() {
   MPD_HTTPD_PORT="${MPD_HTTPD_PORT:-}"
 
   [[ "${MUSIC_READONLY}" == "0" || "${MUSIC_READONLY}" == "1" ]] || die "MUSIC_READONLY must be 0 or 1 (got: ${MUSIC_READONLY})"
+  validate_app_settings
   if [[ -n "${MPD_HTTPD_PORT}" ]]; then
-    [[ "${MPD_HTTPD_PORT}" =~ ^[1-9][0-9]{3,4}$ && "${MPD_HTTPD_PORT}" -le 65535 ]] || die "MPD_HTTPD_PORT must be a port from 1000 to 65535 (got: ${MPD_HTTPD_PORT})"
     [[ "${SOUND:-0}" != "1" ]] || die "MPD_HTTPD_PORT and SOUND=1 exclude each other: MPD plays on one output"
   fi
   is_abs_path "${MUSIC_CT_DIR}" || die "MUSIC_CT_DIR must be an absolute path of plain characters (got: ${MUSIC_CT_DIR})"
@@ -370,8 +369,6 @@ load_extras() {
   fi
   [[ "${SOUND}" == "0" || "${SOUND}" == "1" ]] || die "SOUND must be 0 or 1 (got: ${SOUND})"
   is_id "${HOST_AUDIO_GID}" || die "HOST_AUDIO_GID must be a group id from 1 to 65534 (got: ${HOST_AUDIO_GID})"
-  [[ "${MPD_ALSA_DEVICE}" =~ ^[A-Za-z0-9_:,.=-]{1,64}$ ]] || die "MPD_ALSA_DEVICE is not a plain ALSA device name, e.g. hw:0,0 (got: ${MPD_ALSA_DEVICE})"
-  [[ "${MPD_RELEASE_CARD}" == "0" || "${MPD_RELEASE_CARD}" == "1" ]] || die "MPD_RELEASE_CARD must be 0 or 1 (got: ${MPD_RELEASE_CARD})"
   if [[ "${SOUND}" == "1" && "${ON_PVE}" -eq 1 ]]; then
     [[ -d /dev/snd ]] || die "SOUND=1 but this host has no /dev/snd: no sound card is visible to Proxmox (see: aplay -l)"
     local audio_gid

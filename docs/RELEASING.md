@@ -99,10 +99,7 @@ Locally (needs `minisign`): `make release-dry-run`.
    `-E` matters: since minisign 2.0, `-G` alone makes a post-quantum SLH-DSA key, which the
    updater and the signing job do not accept (`scripts/check-version.sh` refuses it on the PR).
    Choose a strong password. Keep `tonearm-release.key` offline as a backup. Commit the new
-   `deploy/minisign.pub` (it replaces the placeholder). The updater compiles this key into
-   the binary, so **commit it before the first release (0.1.0)**: a binary built with the
-   placeholder can verify updates only through `/etc/tonearm/minisign.pub`, which the
-   installer copies from the checkout.
+   `deploy/minisign.pub`. The updater compiles this key into the binary.
    Then replace the `generic-api-key` allowance in `.gitleaks.toml` if gitleaks flags the
    public key.
 2. **Create the `release` environment** (Settings, Environments): required reviewer = the

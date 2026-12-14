@@ -61,6 +61,28 @@ else
 	echo "ok   semver_cmp refuses 1.2"
 fi
 
+for good in 0.1.0 1.2.3 1.0.0-rc.1; do
+	if ! semver_release "${good}"; then
+		echo "FAIL semver_release refused '${good}'"
+		failures=$((failures + 1))
+	fi
+done
+for bad in "" v1.2.3 1.2 1.2.3+build 1.2.3- 1.2.3-rc_1; do
+	if semver_release "${bad}"; then
+		echo "FAIL semver_release accepted '${bad}'"
+		failures=$((failures + 1))
+	fi
+done
+
+manifest="$(mktemp)"
+trap 'rm -f -- "${manifest}"' EXIT
+printf '[package]\nversion = "9.9.9"\n[workspace.package]\nedition = "2024"\nversion = "1.4.0-rc.2"\n[workspace.dependencies]\nversion = "8.8.8"\n' >"${manifest}"
+got="$(workspace_version "${manifest}")"
+if [[ "${got}" != 1.4.0-rc.2 ]]; then
+	echo "FAIL workspace_version: got '${got}'"
+	failures=$((failures + 1))
+fi
+
 if [[ "${failures}" -ne 0 ]]; then
 	echo "${failures} case(s) failed" >&2
 	exit 1

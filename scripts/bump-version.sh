@@ -18,13 +18,13 @@ die() {
 
 [[ $# -eq 1 ]] || die "usage: scripts/bump-version.sh X.Y.Z[-pre]"
 version="${1#v}"
-[[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || die "'$1' is not X.Y.Z or X.Y.Z-pre"
 
 cd "$(dirname "$0")/.."
 # shellcheck source=scripts/semver.sh
 source scripts/semver.sh
+semver_release "${version}" || die "'$1' is not X.Y.Z or X.Y.Z-pre"
 
-current="$(awk -F'"' '/^\[/ { p = ($0 == "[workspace.package]") } p && /^version = "/ { print $2; exit }' Cargo.toml)"
+current="$(workspace_version Cargo.toml)"
 [[ "${current}" != "${version}" ]] || die "Cargo.toml is already at ${version}"
 if git rev-parse -q --verify "refs/tags/v${version}" >/dev/null ||
 	git ls-remote --exit-code --tags origin "refs/tags/v${version}" >/dev/null 2>&1; then

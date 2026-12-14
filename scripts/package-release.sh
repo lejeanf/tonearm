@@ -13,7 +13,12 @@ set -euo pipefail
 [[ $# -eq 3 ]] || { echo "usage: $0 BINARY OUT_DIR vX.Y.Z" >&2; exit 2; }
 bin="$1" out="$2" tag="$3"
 [[ -f "${bin}" ]] || { echo "package-release: ${bin} not found" >&2; exit 1; }
-[[ "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "package-release: '${tag}' is not vX.Y.Z" >&2; exit 1; }
+# shellcheck source=scripts/semver.sh
+source "$(dirname "$0")/semver.sh"
+if [[ "${tag}" != v* ]] || ! semver_release "${tag#v}"; then
+	echo "package-release: '${tag}' is not vX.Y.Z" >&2
+	exit 1
+fi
 
 if ! file -L -- "${bin}" | grep -Eq 'statically linked|static-pie linked'; then
 	echo "package-release: ${bin} is not a static executable: $(file -L -- "${bin}")" >&2

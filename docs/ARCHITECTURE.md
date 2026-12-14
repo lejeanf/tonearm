@@ -1695,8 +1695,8 @@ inside the service and saving is refused.
   GitHub's hosts, or to the configured `[update] api_url`, which tests use for a fake).
 - `verify.rs` checks a release: minisign signatures (prehashed, trusted comment
   `tonearm <file name>`) of the binary and `SHA256SUMS`, then the binary's sum. The key is
-  `deploy/minisign.pub`, compiled in; `/etc/tonearm/minisign.pub` only stands in for the
-  placeholder.
+  `deploy/minisign.pub`, compiled in; `/etc/tonearm/minisign.pub` only stands in for a
+  compiled-in key that does not parse.
 - `service.rs` (the unprivileged server) checks on the schedule in the settings
   (`update.check`, `update.interval_h`, `update.auto_install`), downloads and verifies, stages
   the files in `<state>/update-staged/` and writes `<state>/update-request`. It publishes an
