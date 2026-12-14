@@ -2373,6 +2373,39 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_merge_asked_while_the_library_rescans_is_written_and_rescanned_once_more() {
+            let rig = Rig::new(spelled(&TWO_ARTISTS));
+            rig.fake.hold_updates(true);
+            rig.tidy.respell("Salt & Cedar").await.expect("starts");
+            rig.ended().await;
+            tokio::time::sleep(SETTLE * 2).await;
+            assert_eq!(
+                rig.rescans(),
+                1,
+                "the rescan of the first merge is under way"
+            );
+            let second = rig.tidy.respell("Nova").await;
+            assert_eq!(
+                second,
+                Ok(()),
+                "a merge does not wait for a rescan under way"
+            );
+            let ended = tokio::time::timeout(SETTLE, rig.ended()).await;
+            assert!(
+                ended.is_ok(),
+                "a merge is written while the library rescans"
+            );
+            assert_eq!(rig.artist("NOVA/Record/003.flac"), "Nova");
+            assert_eq!(rig.rescans(), 1, "the merge ends before any new rescan");
+            tokio::time::sleep(SETTLE * 2).await;
+            rig.fake.hold_updates(false);
+            tokio::time::sleep(SETTLE * 3).await;
+            assert_eq!(rig.rescans(), 2, "exactly one more rescan follows");
+            let unsynced = Journal::new(&rig.dir.join("state"), &rig.tidy.listed).unsynced();
+            assert_eq!(unsynced.len(), 0, "both merges are followed by a rescan");
+        }
+
+        #[tokio::test]
         async fn a_merged_spelling_leaves_the_list_until_the_library_is_rescanned() {
             let rig = Rig::new(spelled(&TWO_ARTISTS));
             assert_eq!(rig.spellings().await, ["NOVA", "Salt & Cedar"]);
