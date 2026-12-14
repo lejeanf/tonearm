@@ -188,6 +188,17 @@ MUTATIONS = [
         "        if before.is_none()\n            && let Some(sh) = shell()",
         "        if before.is_none() && before.is_some()\n            && let Some(sh) = shell()",
     ),
+    (
+        "browser",
+        "an earlier change in the card's log with nothing to open it",
+        "tidy.spec.ts|an earlier change in the card",
+        "getByRole('button', { name: 'Tags: Sample Quartet · Night Trains' })",
+        "src/views/tidy_run.rs",
+        '''<button class="link" type="button" aria-expanded=move || open.get().to_string() on:click=move |_| open.update(|o| *o = !*o)>
+                {b.label.clone()}
+            </button>''',
+        "<span>{b.label.clone()}</span>",
+    ),
 ]
 
 
@@ -212,7 +223,8 @@ def browser(grep):
     target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "debug"
     env = dict(os.environ, TONEARM_BIN=str(target / "tonearm"), TONEARM_FAKE_MPD=str(target / "examples/fake_mpd"))
     e2e = Path(os.environ.get("E2E_DIR", ROOT / "e2e"))
-    args = ["npx", "playwright", "test", SPEC, "--reporter=line", "--retries=0"]
+    spec, _, grep = grep.rpartition("|")
+    args = ["npx", "playwright", "test", spec or SPEC, "--reporter=line", "--retries=0"]
     return sh(args + (["-g", grep] if grep else []), e2e, env)
 
 
@@ -232,12 +244,13 @@ def main():
         print("no mutation matches")
         return 2
     kinds = {m[0] for m in chosen}
-    for kind in sorted(kinds):
-        code, out = check(kind, "")
+    baselines = {(m[0], m[2].rpartition("|")[0]) for m in chosen}
+    for kind, spec in sorted(baselines):
+        code, out = check(kind, f"{spec}|" if spec else "")
         if code != 0:
-            print(f"{kind} baseline is RED:\n" + out[-4000:])
+            print(f"{kind} {spec} baseline is RED:\n" + out[-4000:])
             return 2
-        print(f"{kind} baseline green")
+        print(f"{kind} {spec} baseline green")
     missed = 0
     for kind, what, test, expected, file, old, new in chosen:
         path = UI / file
