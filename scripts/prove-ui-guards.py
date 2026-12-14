@@ -73,6 +73,46 @@ MUTATIONS = [
         "                && pane.at.is_none()\n",
         "",
     ),
+    (
+        "the scroll thrown back to the first rows when the library changes",
+        "keeps the place in the list",
+        "scroll position kept across the redraw",
+        "src/views/music.rs",
+        "                add_rows(st, &c, &el, kept);",
+        "                let _ = kept;",
+    ),
+    (
+        "a part chunk sized as a whole chunk while off screen",
+        "keeps the place in the list",
+        "same first artist on screen",
+        "src/views/music.rs",
+        "    if rows < CHUNK_ROWS {\n        format!",
+        "    if rows < 1 {\n        format!",
+    ),
+    (
+        "the drag state dropped when the library changes",
+        "held while the library changes",
+        "rail kept its box while the library changed",
+        "src/views/music.rs",
+        "                s.built = painted;\n                s.range = None;",
+        "                s.built = painted;\n                s.range = None;\n                s.at = None;",
+    ),
+    (
+        "the rail refitted while a letter is held",
+        "A-Z rail drag at 1280 px",
+        "rail box changed during the drag",
+        "src/views/music.rs",
+        "    if st.get_value().at.is_none() {\n        place_rail(rail, fit, scrolled, extent);",
+        "    if st.get_value().at.is_none() || true {\n        place_rail(rail, fit, scrolled, extent);",
+    ),
+    (
+        "the sticky rail sliding up to the header during a drag",
+        "A-Z rail drag at 390 px",
+        "rail box changed during the drag",
+        "src/views/music.rs",
+        "        if before.is_none()\n            && let Some(sh) = shell()",
+        "        if before.is_none() && before.is_some()\n            && let Some(sh) = shell()",
+    ),
 ]
 
 

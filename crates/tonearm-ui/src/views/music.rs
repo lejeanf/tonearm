@@ -541,7 +541,9 @@ fn fit_rail(rail: &HtmlElement, st: StoredValue<Pane>) {
         tail,
     };
     st.update_value(|s| s.rail = fit);
-    place_rail(rail, fit, scrolled, extent);
+    if st.get_value().at.is_none() {
+        place_rail(rail, fit, scrolled, extent);
+    }
     if let Some(first) = al.query_selector(".list").ok().flatten() {
         let row = first
             .first_element_child()
@@ -594,6 +596,14 @@ struct Pane {
     rail: RailBox,
 }
 
+fn part_chunk(rows: usize) -> String {
+    if rows < CHUNK_ROWS {
+        format!("auto calc(var(--chunk,2080px) * {rows} / {CHUNK_ROWS})")
+    } else {
+        String::new()
+    }
+}
+
 /// Appends the list's rows up to row `upto` as plain HTML, one `ul` per 40-row chunk (the
 /// first chunk is drawn in two parts).
 fn add_rows(st: StoredValue<Pane>, c: &Catalog, list: &web_sys::Element, upto: usize) {
@@ -606,6 +616,11 @@ fn add_rows(st: StoredValue<Pane>, c: &Catalog, list: &web_sys::Element, upto: u
         let end = ((from / CHUNK_ROWS + 1) * CHUNK_ROWS).min(upto);
         if let Ok(ul) = document().create_element("ul") {
             ul.set_class_name("list");
+            if let Some(ul) = ul.dyn_ref::<HtmlElement>() {
+                let _ = ul
+                    .style()
+                    .set_property("contain-intrinsic-size", &part_chunk(end - from));
+            }
             ul.set_inner_html(&artist_rows(c, &c.idx.artists[from..end]));
             let _ = list.append_child(&ul);
         }
@@ -904,6 +919,12 @@ fn Artists() -> impl IntoView {
         let f = ((f64::from(e.client_y()) - r.top()) / r.height()).clamp(0.0, 0.999);
         let idx = (f * RAIL.len() as f64) as usize;
         let before = st.get_value().at;
+        if before.is_none()
+            && let Some(sh) = shell()
+        {
+            let pinned = r.top() - sh.get_bounding_client_rect().top();
+            let _ = el.style().set_property("top", &format!("{pinned}px"));
+        }
         light(Some(idx));
         if let Some(b) = bubble.get_untracked() {
             let _ = b.class_list().remove_1("hide");
@@ -1155,10 +1176,10 @@ fn Artists() -> impl IntoView {
                 .collect();
             let painted = FIRST_PAINT.min(c.idx.artists.len());
             let first = artist_rows(&c, &c.idx.artists[..painted]);
+            let kept = st.try_get_value().map_or(0, |s| s.built);
             st.update_value(|s| {
                 s.built = painted;
                 s.range = None;
-                s.at = None;
             });
             if let Some(el) = list.get_untracked() {
                 while el.child_element_count() > 1 {
@@ -1166,6 +1187,7 @@ fn Artists() -> impl IntoView {
                         extra.remove();
                     }
                 }
+                add_rows(st, &c, &el, kept);
             }
             let total = c.idx.artists.len();
             let end = format!(
@@ -1179,7 +1201,7 @@ fn Artists() -> impl IntoView {
                         class="grow"
                         node_ref=list
                     >
-                        <ul class="list" inner_html=first></ul>
+                        <ul class="list" style:contain-intrinsic-size=part_chunk(painted) inner_html=first></ul>
                     </div>
                     <div
                         class="rail"

@@ -16,6 +16,8 @@ means nothing has been released yet.
   letters spread out, instead of staying short where the list began.
 - **Music**: after a long jump down the list, the A-Z rail lights the letter of the artists on
   screen instead of the one from before the jump.
+- **Music**: dragging a finger down the A-Z rail lights every letter it passes; the rail no
+  longer slides under the finger as the list scrolls.
 - **iPhone Home Screen app**: the player and tab bars sit at the bottom of the screen, above
   the home indicator, instead of where Safari's address bar would be.
 
