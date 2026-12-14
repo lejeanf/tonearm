@@ -316,7 +316,7 @@ pass. Add one for every new guard.
 A pull request runs the heavy jobs only when their inputs changed
 (`scripts/ci-changes.sh`, tested by `scripts/test-ci-changes.sh`):
 
-| Changed | Server clippy, tests, MSRV | Interface, musl binary, browser tests | Release dry run |
+| Changed | Server clippy, tests, MSRV | Interface (clippy, unit tests, build), musl binary, browser tests | Release dry run |
 |---|---|---|---|
 | docs, other `scripts/` and `deploy/` files, `fuzz/` | | | |
 | `crates/tonearm-ui/`, `e2e/`, `THIRD-PARTY-LICENSES.txt` | | yes | |
