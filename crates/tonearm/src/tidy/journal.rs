@@ -237,10 +237,14 @@ impl Journal {
     }
 
     pub fn recent(&self) -> Vec<BatchInfo> {
+        self.older(u64::MAX)
+    }
+
+    pub fn older(&self, before: u64) -> Vec<BatchInfo> {
         let mut listed = self.listed();
         let mut out = Vec::new();
         let (mut changes, mut run) = (0, 0);
-        for id in self.ids().into_iter().rev() {
+        for id in self.ids().into_iter().rev().filter(|i| *i < before) {
             let Some(info) = listed
                 .get(&id)
                 .cloned()

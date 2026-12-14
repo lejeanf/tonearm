@@ -4,13 +4,14 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::Value;
 use tonearm_proto::JobOf;
-use tonearm_proto::tidy::{BatchInfo, Blocked, Work, WorkStatus, grouped};
+use tonearm_proto::tidy::{BatchInfo, Blocked, Work, WorkStatus};
 
 use super::job_card::JobCard;
 use super::tidy_albums::{Albums, Artists};
 use super::tidy_changes::Changes;
 use super::tidy_fix::FixAll;
 use super::tidy_names::Names;
+use super::tidy_run::{self, Run};
 use crate::http;
 use crate::route::Route;
 use crate::ui::{Sheet, store};
@@ -151,7 +152,9 @@ pub fn Tidy(at: Route) -> impl IntoView {
             status=w.status
             stop="/api/tidy/stop"
             retry="/api/tidy/retry"
-            line=running_line
+            head=tidy_run::head
+            line=tidy_run::line
+            body=Callback::new(move |()| view! { <Run w=w/> }.into_any())
             stopping=stopping_words
             held=Callback::new(move |b| held_line(w, b))
         />
@@ -167,22 +170,6 @@ pub fn Tidy(at: Route) -> impl IntoView {
         }}
         <Confirm w=w/>
     }
-}
-
-fn running_line(s: &WorkStatus) -> String {
-    let counts = (s.moved + s.skipped + s.errors > 0 || s.what == "Renaming").then(|| {
-        format!(
-            "{} moved \u{b7} {} skipped \u{b7} {} failed",
-            grouped(s.moved),
-            grouped(s.skipped),
-            grouped(s.errors),
-        )
-    });
-    [Some(s.current.clone()).filter(|c| !c.is_empty()), counts]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" \u{b7} ")
 }
 
 fn stopping_words(s: &WorkStatus) -> &'static str {

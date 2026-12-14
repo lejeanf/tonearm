@@ -28,6 +28,7 @@ mod tidy_changes;
 mod tidy_diff;
 mod tidy_fix;
 mod tidy_names;
+mod tidy_run;
 pub mod trash;
 pub mod unstick;
 pub mod updates;

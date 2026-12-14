@@ -265,6 +265,7 @@ fn plan_view(w: Writes, differs: Memo<bool>, p: NamePlan) -> impl IntoView {
         body: Some(json!({ "album": null })),
     };
     let some = p.renames > 0;
+    let running = Memo::new(move |_| w.status.with(|s| s.running));
     view! {
         <section>
             <div class="sumbar">
@@ -278,8 +279,16 @@ fn plan_view(w: Writes, differs: Memo<bool>, p: NamePlan) -> impl IntoView {
                     )}
                     <small>"Album Artist / Year - Album / 01 - Title"</small>
                 </p>
-                {some.then(|| rename_button(w, differs, "btn", "Rename all", ask))}
+                {some
+                    .then(|| {
+                        view! {
+                            <Show when=move || !running.get()>
+                                {rename_button(w, differs, "btn", "Rename all", ask.clone())}
+                            </Show>
+                        }
+                    })}
             </div>
+            <div hidden=move || running.get()>
             {some
                 .then(|| {
                     view! {
@@ -326,6 +335,7 @@ fn plan_view(w: Writes, differs: Memo<bool>, p: NamePlan) -> impl IntoView {
                     }
                 })}
             {(p.blocked > 0).then(|| left_alone(w, p.blocked_items, p.blocked))}
+            </div>
         </section>
     }
 }

@@ -306,10 +306,11 @@ python3 scripts/prove-guards.py            # every mutation, on a clean tree
 python3 scripts/prove-guards.py hidden     # those whose description contains "hidden"
 ```
 
-Each mutation puts one bug of a class back into the server, runs its guard, requires the
-failure it names and restores the file. A guard is a test of `tests/guards`, or of another
-test file when written `file|test` (the tag writer's: `tag_merge|…`, `tag_paths|…`). A mutation whose anchor is gone is a failure, not a
-pass. Add one for every new guard.
+Each mutation puts one bug of a class back into the server, runs its guard or job test,
+requires the failure it names and restores the file. A guard is a test of `tests/guards`, of
+another test file when written `file|test` (the tag writer's: `tag_merge|…`, `tag_paths|…`),
+or of the library when its name starts with `tidy::`. A mutation whose anchor is gone is a
+failure, not a pass. Add one for every new guard.
 
 ```sh
 python3 scripts/prove-tags-ui.py           # the Tags & names unit tests of the interface

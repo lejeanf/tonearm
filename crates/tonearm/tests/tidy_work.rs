@@ -146,7 +146,7 @@ async fn a_client_that_connects_mid_job_gets_the_running_state_then_the_end() ->
     let secs = started.elapsed().as_secs_f64();
     assert_eq!(
         now["summary"],
-        format!("Wrote tags in {FILES} files: Edit: A · Big"),
+        format!("Wrote tags in {FILES} tracks: Edit: A · Big"),
         "{now}"
     );
     assert!(seen.is_sorted(), "{seen:?}");
@@ -160,5 +160,53 @@ async fn a_client_that_connects_mid_job_gets_the_running_state_then_the_end() ->
     let after = next_work(&mut late).await?;
     assert_eq!(after["running"], false);
     assert_eq!(after["summary"], now["summary"]);
+    Ok(())
+}
+
+async fn read(h: &Harness, path: &str) -> Result<Value, Box<dyn std::error::Error>> {
+    let r = http_request_within(Duration::from_secs(20), h.addr, "GET", path, &[], None).await?;
+    let said = String::from_utf8_lossy(&r.body).into_owned();
+    assert_eq!(r.status, 200, "{path}: {said}");
+    Ok(serde_json::from_slice(&r.body)?)
+}
+
+async fn retitle_one(rig: &Rig, n: usize, title: &str) -> TestResult {
+    let h = &rig.h;
+    let mut ws = connect(h).await?;
+    let change = json!({"file": uri(n), "field": "Title", "old": "Old", "new": title});
+    let r = edit(h, &[change]).await?;
+    assert_eq!(r.status, 204, "{}", String::from_utf8_lossy(&r.body));
+    let mut ran = false;
+    loop {
+        let now = next_work(&mut ws).await?;
+        ran |= now["running"] == true;
+        if ran && now["running"] == false {
+            return Ok(());
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_log_and_the_older_changes_are_read_after_a_number() -> TestResult {
+    let rig = rig(3).await?;
+    let h = &rig.h;
+    retitle_one(&rig, 1, "First").await?;
+    let first = read(h, "/api/tidy/log?after=0").await?;
+    assert_eq!(first["lines"][0]["file"], uri(1), "{first}");
+    assert_eq!(first["lines"][0]["result"], "written", "{first}");
+    let n = first["lines"][0]["n"].as_u64().ok_or("a number")?;
+    let none = read(h, &format!("/api/tidy/log?after={n}")).await?;
+    assert_eq!(none["lines"], json!([]));
+    assert_eq!(none["run"], first["run"]);
+
+    retitle_one(&rig, 2, "Second").await?;
+    let work = read(h, "/api/tidy/work").await?;
+    let newest = work["batches"][0]["id"].as_u64().ok_or("an id")?;
+    let oldest = work["batches"][1]["id"].as_u64().ok_or("an id")?;
+    let older = read(h, &format!("/api/tidy/batches?before={newest}")).await?;
+    assert_eq!(older.as_array().map(Vec::len), Some(1), "{older}");
+    assert_eq!(older[0]["id"], oldest);
+    let older = read(h, &format!("/api/tidy/batches?before={oldest}")).await?;
+    assert_eq!(older, json!([]));
     Ok(())
 }
