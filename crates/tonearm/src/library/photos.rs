@@ -368,20 +368,13 @@ pub async fn run_pass(
         if !cfg.enabled() {
             break;
         }
-        let info = match finder.find(&t.query).await {
+        let (v, source, choices) = match finder.find(&t.query).await {
             Ok(Outcome::Photo(f)) => {
                 if !keep(&store, &f).await {
                     continue;
                 }
                 hits += 1;
-                failures = 0;
-                PhotoInfo {
-                    v: f.v,
-                    source: f.source.to_owned(),
-                    checked_ms: now_ms(),
-                    key: t.key,
-                    ..PhotoInfo::default()
-                }
+                (f.v, f.source.to_owned(), Vec::new())
             }
             Ok(Outcome::Choices(all)) => {
                 let mut choices = Vec::new();
@@ -395,22 +388,11 @@ pub async fn run_pass(
                     }
                 }
                 misses += 1;
-                failures = 0;
-                PhotoInfo {
-                    checked_ms: now_ms(),
-                    key: t.key,
-                    choices,
-                    ..PhotoInfo::default()
-                }
+                (String::new(), String::new(), choices)
             }
             Ok(Outcome::Nothing) => {
                 misses += 1;
-                failures = 0;
-                PhotoInfo {
-                    checked_ms: now_ms(),
-                    key: t.key,
-                    ..PhotoInfo::default()
-                }
+                (String::new(), String::new(), Vec::new())
             }
             Err(why) => {
                 failures += 1;
@@ -421,6 +403,15 @@ pub async fn run_pass(
                 }
                 continue;
             }
+        };
+        failures = 0;
+        let info = PhotoInfo {
+            v,
+            source,
+            choices,
+            checked_ms: now_ms(),
+            key: t.key,
+            ..PhotoInfo::default()
         };
         if tx.send(PhotoMsg::Found(t.id, info)).await.is_err() {
             return;
