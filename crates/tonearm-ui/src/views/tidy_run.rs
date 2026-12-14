@@ -153,7 +153,7 @@ fn Counts(w: Writes) -> impl IntoView {
             )}
             {count("moved", "ok", Signal::derive(move || status.with(|s| grouped(s.moved))))}
             {count("failed", "bad", Signal::derive(move || status.with(|s| grouped(s.errors))))}
-            {count("left", "", Signal::derive(move || left.get().unwrap_or_else(|| "\u{2014}".into())))}
+            {count("time left", "", Signal::derive(move || left.get().unwrap_or_else(|| "\u{2014}".into())))}
         </dl>
         <p class="run-now">
             <span>{move || status.with(|s| s.current_album.clone())}</span>

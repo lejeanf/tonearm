@@ -36,6 +36,7 @@ h2.gh,h3.gh{margin:20px 4px 8px;font-size:.8125rem;font-weight:600;letter-spacin
 a.btn{text-decoration:none}
 .btn.ghost{background:var(--field);color:var(--text)}
 .btn.ghost:hover{background:var(--raised)}
+.btn.ghost:disabled{background:var(--field);color:var(--dim);cursor:default}
 .btn.danger{background:var(--err-bg);color:var(--err);margin-top:12px;width:100%}
 .btn.sm{padding:0 14px}
 .btn .ic,.chip .ic{width:20px;height:20px}
@@ -792,6 +793,7 @@ table.diff{width:100%;margin:0 0 10px;border-collapse:collapse;table-layout:fixe
 .run-card .btn{grid-column:2;grid-row:1;min-height:34px;width:auto;padding:0 14px;font-size:.875rem}
 .run-card progress{grid-column:1/-1;width:100%;height:6px;accent-color:var(--accent)}
 .job-head{font-variant-numeric:tabular-nums}
+.job-sub:has(+.run-body):empty{display:none}
 .run-body{grid-column:1/-1;min-width:0}
 .run-body .link{min-height:34px;padding:0;border:0;background:none;color:var(--accent);font:inherit;font-size:.875rem;cursor:pointer}
 .run-counts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:8px 0;font-variant-numeric:tabular-nums}
@@ -818,6 +820,7 @@ table.diff{width:100%;margin:0 0 10px;border-collapse:collapse;table-layout:fixe
 .c-note .link{min-height:34px;padding:0;border:0;background:none;color:var(--accent);font:inherit;cursor:pointer}
 .sect-h h2{flex:1;min-width:0;margin:0;font-size:1.125rem}
 .sect-h p{flex:1;min-width:0;margin:0}
+@media (max-width:600px){.sect-h .sep{display:none}.sect-h .units{display:block}}
 .sect-h small{display:block;color:var(--dim);font-size:.75rem;font-weight:400}
 .filters{display:flex;gap:8px;margin:0 0 4px}
 .filters select{flex:0 1 46%;min-width:0}
