@@ -20,5 +20,7 @@ paths = [
     '''^\.private-ip-allowlist$''',
     '''^crates/tonearm-proto/src/validate\.rs$''',
     '''^crates/tonearm/src/settings\.rs$''',
+    '''^crates/tonearm/src/lidarr/api\.rs$''',
     '''^crates/tonearm/src/net/ssrf\.rs$''',
+    '''^crates/tonearm/src/radio/ssrf\.rs$''',
 ]
