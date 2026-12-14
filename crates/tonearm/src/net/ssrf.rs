@@ -2,7 +2,12 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use super::http::Target;
 
+pub const MAX_URL_LEN: usize = 2048;
+
 pub fn check_url(url: &str, refuse_local: bool) -> Result<Target, String> {
+    if url.trim().len() > MAX_URL_LEN {
+        return Err("the address is not valid".into());
+    }
     let target = Target::parse(url)?;
     if refuse_local && let Some(why) = host_refusal(&target.host) {
         return Err(why.into());
@@ -125,7 +130,6 @@ pub fn all_public(addrs: &[IpAddr]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::net::http::MAX_URL_LEN;
 
     fn ok(u: &str) -> Target {
         check_url(u, true).unwrap_or_else(|e| panic!("{u}: {e}"))
@@ -179,6 +183,18 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_long_address_parses_but_is_refused_when_pasted() {
+        let url = format!("https://example.com/{}", "a".repeat(3000 - 20));
+        assert!(Target::parse(&url).is_ok());
+        for refuse_local in [true, false] {
+            assert_eq!(
+                check_url(&url, refuse_local).unwrap_err(),
+                "the address is not valid"
+            );
+        }
     }
 
     #[test]
