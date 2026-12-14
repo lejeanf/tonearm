@@ -8,10 +8,12 @@ use tonearm_proto::tidy::{BatchInfo, Blocked, Work, WorkStatus, grouped};
 
 use super::job_card::JobCard;
 use super::tidy_albums::{Albums, Artists};
+use super::tidy_changes::Changes;
+use super::tidy_fix::FixAll;
 use super::tidy_names::Names;
 use crate::http;
 use crate::route::Route;
-use crate::ui::{Ic, Sheet, store};
+use crate::ui::{Sheet, store};
 use crate::ws::Conn;
 
 pub(super) const POLL: Duration = Duration::from_millis(1500);
@@ -34,6 +36,7 @@ pub(super) struct Writes {
     pub rev: RwSignal<u32>,
     pub fix: RwSignal<Option<String>>,
     pub names: RwSignal<Option<String>>,
+    pub walking: RwSignal<bool>,
 }
 
 impl Writes {
@@ -56,7 +59,7 @@ impl Writes {
     }
 }
 
-fn bump(s: RwSignal<u32>) {
+pub(super) fn bump(s: RwSignal<u32>) {
     s.try_update(|t| *t = t.wrapping_add(1));
 }
 
@@ -90,7 +93,13 @@ pub fn Tidy(at: Route) -> impl IntoView {
         rev: RwSignal::new(0),
         fix: RwSignal::new(fix),
         names: RwSignal::new(names),
+        walking: RwSignal::new(false),
     };
+    Effect::new(move |_| {
+        if tab.get() != 2 {
+            w.walking.set(false);
+        }
+    });
     Effect::new(move |_| {
         if w.fix.with(Option::is_some) {
             tab.set(0);
@@ -149,6 +158,7 @@ pub fn Tidy(at: Route) -> impl IntoView {
         {move || match tab.get() {
             0 => view! { <Albums w=w tab=tab/> }.into_any(),
             1 => view! { <Artists w=w/> }.into_any(),
+            2 if w.walking.get() => view! { <FixAll w=w tab=tab/> }.into_any(),
             2 => {
                 w.rev.get();
                 view! { <Names w=w/> }.into_any()
@@ -255,31 +265,7 @@ fn Confirm(w: Writes) -> impl IntoView {
     }
 }
 
-#[component]
-fn Changes(w: Writes) -> impl IntoView {
-    let open = RwSignal::new(Vec::<u64>::new());
-    view! {
-        {move || {
-            let batches = w.work.with(|o| o.as_ref().map(|o| o.batches.clone()).unwrap_or_default());
-            if batches.is_empty() {
-                return view! { <p class="muted">"No change yet."</p> }.into_any();
-            }
-            let runs: Vec<Vec<BatchInfo>> = batches
-                .chunk_by(|a, b| a.run != 0 && a.run == b.run)
-                .map(<[BatchInfo]>::to_vec)
-                .collect();
-            let spacer = runs.iter().any(|r| r.len() > 1);
-            view! {
-                <ul class="ctbl hist" aria-label="Changes">
-                    {runs.into_iter().map(|r| change(w, open, r, spacer)).collect_view()}
-                </ul>
-            }
-                .into_any()
-        }}
-    }
-}
-
-fn state(batches: &[BatchInfo]) -> &'static str {
+pub(super) fn state(batches: &[BatchInfo]) -> &'static str {
     let undone = batches.iter().filter(|b| b.undone).count();
     if undone == batches.len() {
         "undone"
@@ -294,104 +280,6 @@ fn state(batches: &[BatchInfo]) -> &'static str {
 
 pub(super) use tonearm_proto::tidy::plural;
 
-fn change(
-    w: Writes,
-    open: RwSignal<Vec<u64>>,
-    batches: Vec<BatchInfo>,
-    spacer: bool,
-) -> impl IntoView {
-    let run = batches[0].run;
-    let label = if run == 0 {
-        batches[0].label.clone()
-    } else {
-        format!(
-            "Rename of {}",
-            plural(batches.iter().map(|b| b.albums).sum(), "album")
-        )
-    };
-    let files = plural(batches.iter().map(|b| b.files).sum(), "file");
-    let state = state(&batches);
-    let undo = Ask {
-        text: format!("Undo \u{201c}{label}\u{201d}?"),
-        button: "Undo",
-        url: if run == 0 {
-            format!("/api/tidy/batch/{}/undo", batches[0].id)
-        } else {
-            format!("/api/tidy/run/{run}/undo")
-        },
-        body: None,
-    };
-    let unfolds = batches.len() > 1;
-    let unfolded = move || open.with(|o| o.contains(&run));
-    let parts = StoredValue::new(batches);
-    view! {
-        <li class:open=move || unfolds && unfolded()>
-            <div class="ctr">
-                <div class="c-main">
-                    <span>{label.clone()}</span>
-                    <small>{files}</small>
-                </div>
-                <span class="c-meta">{state}</span>
-                <div class="c-act">
-                    {(state != "undone").then(|| w.button("btn ghost", "Undo".into(), undo))}
-                </div>
-                {if unfolds {
-                    view! {
-                        <button
-                            class="c-tog"
-                            type="button"
-                            aria-label=format!("Details: {label}")
-                            aria-expanded=move || unfolded().to_string()
-                            on:click=move |_| {
-                                open.update(|o| match o.iter().position(|r| *r == run) {
-                                    Some(i) => {
-                                        o.remove(i);
-                                    }
-                                    None => o.push(run),
-                                })
-                            }
-                        >
-                            <Ic n="chevron-right"/>
-                        </button>
-                    }
-                        .into_any()
-                } else {
-                    spacer.then(|| view! { <span class="c-tog" aria-hidden="true"></span> }).into_any()
-                }}
-            </div>
-            <Show when=move || unfolds && unfolded()>
-                <ul class="c-more" aria-label="Albums">
-                    {parts
-                        .get_value()
-                        .into_iter()
-                        .map(|b| {
-                            let undo = Ask {
-                                text: format!("Undo \u{201c}{}\u{201d}?", b.label),
-                                button: "Undo",
-                                url: format!("/api/tidy/batch/{}/undo", b.id),
-                                body: None,
-                            };
-                            view! {
-                                <li class="ctr">
-                                    <div class="c-main">
-                                        <span>{b.label.clone()}</span>
-                                        <small>{plural(b.files, "file")}</small>
-                                    </div>
-                                    <span class="c-meta">{state_of(&b)}</span>
-                                    <div class="c-act">
-                                        {(!b.undone).then(|| w.button("btn ghost", "Undo".into(), undo))}
-                                    </div>
-                                    <span class="c-tog" aria-hidden="true"></span>
-                                </li>
-                            }
-                        })
-                        .collect_view()}
-                </ul>
-            </Show>
-        </li>
-    }
-}
-
-fn state_of(b: &BatchInfo) -> &'static str {
+pub(super) fn state_of(b: &BatchInfo) -> &'static str {
     state(std::slice::from_ref(b))
 }

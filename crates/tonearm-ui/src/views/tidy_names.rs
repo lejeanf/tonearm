@@ -1,5 +1,3 @@
-//! The File names tab: the dry run by artist and album, a path part per column.
-
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::json;
@@ -11,15 +9,12 @@ use super::tidy::{Ask, Writes, plural};
 use crate::http;
 use crate::ui::{Ic, store};
 
-/// Rows drawn before "Show all".
 const FIRST: usize = 100;
 
-/// "Artist/Album[/Disc]" as the artist folder and what is under it.
 fn folders(dir: &str) -> (&str, &str) {
     dir.split_once('/').unwrap_or(("", dir))
 }
 
-/// How many characters two names share at their start and, after that, at their end.
 fn common(a: &[char], b: &[char]) -> (usize, usize) {
     let head = a.iter().zip(b).take_while(|(x, y)| x == y).count();
     let tail = a[head..]
@@ -41,8 +36,6 @@ fn marked(name: &[char], (head, tail): (usize, usize)) -> impl IntoView {
     }
 }
 
-/// One path part: the old name over the new one from the same left edge, with what changes
-/// marked; alone and dim when it stays.
 fn part(from: &str, to: &str) -> AnyView {
     if from == to {
         return view! { <span class="name"><span class="line">{to.to_owned()}</span></span> }
@@ -54,7 +47,7 @@ fn part(from: &str, to: &str) -> AnyView {
     view! { <span class="name changes">{marked(&a, same)}{marked(&b, same)}</span> }.into_any()
 }
 
-fn files_table(files: Vec<Rename>) -> impl IntoView {
+pub(super) fn files_table(files: Vec<Rename>) -> impl IntoView {
     view! {
         <table class="files" aria-label="Files">
             <thead>
@@ -88,7 +81,6 @@ fn files_table(files: Vec<Rename>) -> impl IntoView {
     }
 }
 
-/// Waits while Lidarr names files differently, which the server refuses too.
 fn rename_button(
     w: Writes,
     differs: Memo<bool>,
@@ -108,7 +100,6 @@ fn rename_button(
     }
 }
 
-/// An album's row, under its artist's name when it is that artist's first.
 fn album_row(
     w: Writes,
     differs: Memo<bool>,
@@ -182,13 +173,21 @@ fn album_row(
 fn left_alone(w: Writes, blocked: Vec<Blocked>, files: u32) -> impl IntoView {
     let shown = RwSignal::new(false);
     let blocked = StoredValue::new(blocked);
+    let writable = move || w.work.with(|o| o.as_ref().is_some_and(|o| o.writable));
     view! {
-        <button class="more" type="button" aria-expanded=move || shown.get().to_string() on:click=move |_| shown.update(|s| *s = !*s)>
-            {match files {
-                1 => "Left alone: 1 file, fix its tags first".to_owned(),
-                n => format!("Left alone: {}, fix their tags first", plural(n, "file")),
-            }}
-        </button>
+        <div class="left-head">
+            <button class="more" type="button" aria-expanded=move || shown.get().to_string() on:click=move |_| shown.update(|s| *s = !*s)>
+                {match files {
+                    1 => "Left alone: 1 file, fix its tags first".to_owned(),
+                    n => format!("Left alone: {}, fix their tags first", plural(n, "file")),
+                }}
+            </button>
+            {move || writable().then(|| view! {
+                <button class="btn" type="button" disabled=move || !w.open() on:click=move |_| w.walking.set(true)>
+                    "Fix all tags"
+                </button>
+            })}
+        </div>
         <Show when=move || shown.get()>
             <table class="files why left" aria-label="Left alone">
                 <thead>
@@ -331,7 +330,6 @@ fn plan_view(w: Writes, differs: Memo<bool>, p: NamePlan) -> impl IntoView {
     }
 }
 
-/// Shown only while Lidarr's naming differs or cannot be read.
 fn lidarr_view(w: Writes, l: LidarrNaming) -> impl IntoView {
     if let Some(e) = l.error {
         return view! { <p class="err-msg" role="alert">{e}</p> }.into_any();

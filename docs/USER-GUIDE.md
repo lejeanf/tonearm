@@ -447,8 +447,20 @@ Fix the tags first, then rename: files with missing tags are not renamed.
   everything. Covers and booklets move along, and your playlists, ratings, play counts and queue
   follow. Folders it would leave alone are folded at the bottom, with the reason and **Fix tags**,
   which opens that album on the **Albums** tab.
-- **Changes** lists what was done, each with **Undo**. A rename of several albums is one line
-  that undoes all of it; unfold it to undo one group of albums.
+
+  **Fix all tags**, beside that line, writes the certain fixes first, after asking, then shows
+  the folders left alone one at a time. For each one, **Now** is what the files hold and
+  **Write** what will be written: change the album, album artist, year or genre, or leave a
+  field empty to keep what each file has. Titles, artists and track numbers are one line each.
+  **Write and next** writes and moves on, **Skip** passes, **Look up** asks MusicBrainz and
+  **Back** returns. Keys: Enter writes, S or the right arrow skips, the left arrow goes back,
+  L looks up, E goes to the first field, Esc leaves. A CUE sheet or two files that would get
+  one name cannot be solved with tags, and an artist spelled several ways is merged on the
+  **Artists** tab.
+- **Changes** lists what was done, each with a line saying what changed, the number of files,
+  the date and **Undo**. Unfold one for the values before and after, file by file, or the old
+  and new paths of a rename. A rename of several albums is one line that undoes all of it;
+  unfold it to see and undo one group of albums.
 
 A change runs on the server, so you can leave the page or close the app; when you come back
 the bar above the tabs is there again. It shows how far the change is, the album it is on and

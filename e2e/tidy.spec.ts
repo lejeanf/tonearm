@@ -349,3 +349,231 @@ test.describe("a tag job", () => {
     await expect(page.getByRole("status").filter({ hasText: /Wrote tags in [\d,]+ files/ })).toBeVisible({ timeout: 90_000 });
   });
 });
+
+test.describe("the changes list", () => {
+  let server: Awaited<ReturnType<typeof startServer>> | undefined;
+  test.afterEach(async () => {
+    await server?.stop();
+    server = undefined;
+  });
+
+  const files = [1, 2, 3].map((n) => trackFile(1, n));
+
+  async function edited(page: Page) {
+    server = await startServer({
+      audio: titlesAudio(1, 3, 64),
+      env: { TONEARM_COVER_SOURCES: "false" },
+      library: "titles:1x3",
+    });
+    const url = server.url;
+    const tags = await page.request.post(`${url}/api/tidy/tags`, { data: { files } });
+    const { rows } = await tags.json();
+    const changes = rows.flatMap((row: { file: string; title: string; album: string }) => [
+      { file: row.file, field: "Album", old: row.album, new: "Low Tide" },
+      { file: row.file, field: "Title", old: row.title, new: `Lantern ${row.file.slice(-7, -5)}` },
+    ]);
+    expect((await page.request.post(`${url}/api/tidy/edit`, { data: { changes } })).status()).toBe(204);
+    await expect
+      .poll(async () => (await (await page.request.get(`${url}/api/tidy/work`)).json()).status.running)
+      .toBe(false);
+    await page.goto(`${url}/#/music/tags`);
+    await page.getByRole("button", { name: "Changes" }).click();
+    return page.getByRole("list", { name: "Changes" }).getByRole("listitem").first();
+  }
+
+  for (const size of [
+    { name: "desktop", width: 1280, height: 800 },
+    { name: "phone", width: 375, height: 740 },
+  ]) {
+    test(`says what changed and unfolds to before and after, ${size.name}`, async ({ page }) => {
+      await page.setViewportSize(size);
+      const change = await edited(page);
+      await expect(change.getByText(/^Edit: .*Low Tide$/)).toBeVisible();
+      await expect(change.getByText("Album → Low Tide · 3 titles")).toBeVisible();
+      await expect(change.getByText("3 files · Today").filter({ visible: true })).toHaveCount(1);
+      await expect(change.getByText("done", { exact: true })).toHaveCount(0);
+
+      await change.getByRole("button", { name: /^Details: Edit/ }).click();
+      const shared = change.getByRole("table").first();
+      await expect(shared.getByRole("columnheader")).toHaveText(["All 3 files", "Before", "After"]);
+      await expect(shared.getByRole("row").nth(1)).toContainText("Low Tide");
+      const each = change.getByRole("table").nth(1);
+      await expect(each.getByRole("columnheader")).toHaveText(["File · Before", "After"]);
+      await expect(each.getByRole("row")).toHaveCount(4);
+      for (const n of [1, 2, 3]) {
+        const row = each.getByRole("row").nth(n);
+        await expect(row).toContainText(`0${n}.flac`);
+        await expect(row.getByRole("cell").nth(1)).toContainText(`Lantern 0${n}`);
+        await expect(row.getByRole("cell").first()).not.toContainText("Lantern");
+      }
+      const wide = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      expect(wide).toBeLessThanOrEqual(0);
+      await axe(page);
+
+      await change.getByRole("button", { name: "Undo" }).click();
+      const confirm = page.getByRole("dialog", { name: "Please confirm" });
+      await expect(confirm).toContainText("Album → Low Tide · 3 titles");
+      await confirm.getByRole("button", { name: "Undo" }).click();
+      await expect(change).toContainText("undone");
+    });
+  }
+});
+
+test.describe("Fix all tags", () => {
+  const files = ["Nova/Tide/01.flac", "Nova/Tide/02.flac"];
+  const blocked = [
+    { id: "a", folder: "Nova/Tide", files: 2, reason: "no album tag" },
+    { id: "b", folder: "Nova/Sheet", files: 1, reason: "a CUE sheet: left alone" },
+    { id: "c", folder: "Nova/Spelled", files: 2, reason: "artist spelled several ways" },
+  ];
+  const tide = {
+    album: { id: "a", artist: "Nova", title: "", folder: "Nova/Tide", tracks: 2, issues: ["album"], lookup: "not", sure: null },
+    version: "v1",
+    files,
+    candidates: [
+      {
+        source: "File and folder names",
+        label: "Nova/Tide",
+        release: null,
+        confident: true,
+        changes: files.flatMap((file, i) => [
+          { file, field: "Album", old: "", new: "Tide" },
+          { file, field: "Track", old: "", new: `${i + 1}` },
+        ]),
+      },
+    ],
+  };
+  const rows = files.map((file) => ({
+    file,
+    title: "Song",
+    artist: "Nova",
+    album_artist: "Nova",
+    album: "",
+    genre: "Folk",
+    track: 0,
+    disc: 0,
+    year: null,
+  }));
+
+  async function walk(page: Page) {
+    const sent: [string, unknown][] = [];
+    const state = { busy: false, refuse: "" };
+    await page.route("**/api/tidy**", (route) => {
+      const path = new URL(route.request().url()).pathname;
+      if (route.request().method() === "POST" && path !== "/api/tidy/tags") {
+        sent.push([path, route.request().postDataJSON()]);
+        if (state.refuse) return route.fulfill({ status: 409, body: state.refuse });
+        return route.fulfill({ status: 204 });
+      }
+      if (path === "/api/tidy/tags") return route.fulfill({ json: { writable: true, why: "", rows } });
+      if (path === "/api/tidy/album/a") return route.fulfill({ json: tide });
+      if (path === "/api/tidy/work") {
+        const status = { running: state.busy, what: state.busy ? "Writing tags" : "", failed: [] };
+        return route.fulfill({ json: { writable: true, why: "", status, batches: [] } });
+      }
+      if (path === "/api/tidy/names") {
+        return route.fulfill({
+          json: { renames: 0, ok: 0, blocked: 5, others: 0, folders: 0, albums: [], blocked_items: blocked },
+        });
+      }
+      if (path === "/api/tidy") {
+        const sure = { id: "s", title: "Sure", artist: "Nova", folder: "Nova/Sure", tracks: 2, issues: ["year"], lookup: "confident", sure: { version: 7, adds: ["Year"], replaces: [] } };
+        return route.fulfill({
+          json: { tracks: 7, scanned: 4, counts: [], albums: [sure], spellings: [], job: { running: false, done: 0, total: 0, current: "" }, online: true },
+        });
+      }
+      return route.continue();
+    });
+    await open(page);
+    await page.getByRole("button", { name: "File names" }).click();
+    await expect(page.getByRole("button", { name: "Left alone: 5 files, fix their tags first" })).toBeVisible();
+    await page.getByRole("button", { name: "Fix all tags" }).click();
+    const step = page.getByRole("region", { name: "Fix all tags" });
+    await expect(step).toContainText("Write the certain fixes of 1 album first");
+    await step.getByRole("button", { name: "Write tags" }).click();
+    await expect(step.getByRole("heading")).toContainText("Nova/Tide");
+    return { sent, state, step };
+  }
+
+  for (const size of [
+    { name: "desktop", width: 1280, height: 800 },
+    { name: "phone", width: 375, height: 740 },
+  ]) {
+    test(`takes the folders one at a time, ${size.name}`, async ({ page }) => {
+      await page.setViewportSize(size);
+      const { sent, state, step } = await walk(page);
+      expect(sent).toEqual([["/api/tidy/apply-confident", { albums: [{ id: "s", version: 7 }] }]]);
+      await expect(step).toContainText("no album tag · 2 files left alone");
+      await expect(step).toContainText("1 of 3");
+      await expect(step).toContainText("1 certain folder was written first. 3 need you.");
+      await expect(step.getByRole("textbox", { name: "Album", exact: true })).toHaveValue("Tide");
+      await expect(step.getByRole("textbox", { name: "Genre" })).toHaveValue("Folk");
+      await expect(step.getByRole("row", { name: /Track no\./ })).toContainText("1 to 2 · File and folder names");
+      await expect(step.getByText(/ write and next /)).toBeVisible({ visible: size.width >= 600 });
+      const wide = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      expect(wide).toBeLessThanOrEqual(0);
+      await axe(page);
+      const tops = await step.locator(".fx-acts button").evaluateAll((list) => new Set(list.map((b) => b.getBoundingClientRect().top)).size);
+      expect(tops).toBe(size.width >= 600 ? 1 : 2);
+
+      state.busy = true;
+      await step.getByRole("button", { name: "Write and next" }).click();
+      await expect(step.getByRole("button", { name: "Writing…" })).toBeDisabled();
+      await expect(step).toContainText("1 of 3");
+      state.busy = false;
+      await expect(step).toContainText("2 of 3");
+      expect(sent[1]).toEqual(["/api/tidy/album/a/apply", { version: "v1", candidate: 0 }]);
+
+      await expect(step).toContainText("Tags cannot solve this one.");
+      await expect(step.getByRole("button", { name: "Write and next" })).toHaveCount(0);
+      await page.keyboard.press("s");
+      await expect(step).toContainText("3 of 3");
+      await expect(step.getByRole("button", { name: "Merge the spellings on the Artists tab" })).toBeVisible();
+      await page.keyboard.press("ArrowLeft");
+      await expect(step).toContainText("2 of 3");
+      await page.keyboard.press("ArrowRight");
+      await step.getByRole("button", { name: "Skip" }).click();
+      await expect(step).toContainText("1 written · 2 skipped · 0 left");
+      await step.getByRole("button", { name: "Done" }).click();
+      await expect(page.getByRole("button", { name: "Fix all tags" })).toBeVisible();
+      expect(sent).toHaveLength(2);
+    });
+  }
+
+  test("an edited value reaches every file, and typing is not a shortcut", async ({ page }) => {
+    const { sent, step } = await walk(page);
+    const album = step.getByRole("textbox", { name: "Album", exact: true });
+    await expect(album).toHaveValue("Tide");
+    await page.keyboard.press("e");
+    await expect(album).toBeFocused();
+    await album.fill("Low Tide");
+    await page.keyboard.press("s");
+    await page.keyboard.press("ArrowRight");
+    await expect(step).toContainText("1 of 3");
+    await expect(album).toHaveValue("Low Tides");
+    await page.keyboard.press("Backspace");
+    await page.keyboard.press("Enter");
+    await expect(step).toContainText("2 of 3");
+    expect(sent[1]).toEqual([
+      "/api/tidy/edit",
+      {
+        changes: [
+          ...files.map((file) => ({ file, field: "Album", old: "", new: "Low Tide" })),
+          ...files.map((file, i) => ({ file, field: "Track", old: "", new: `${i + 1}` })),
+        ],
+      },
+    ]);
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("button", { name: "Fix all tags" })).toBeVisible();
+  });
+
+  test("a refused write stays on its folder and says why", async ({ page }) => {
+    const { state, step } = await walk(page);
+    await expect(step.getByRole("textbox", { name: "Album", exact: true })).toHaveValue("Tide");
+    state.refuse = "another change is running";
+    await page.keyboard.press("Enter");
+    await expect(step.getByRole("alert")).toHaveText("another change is running");
+    await expect(step).toContainText("1 of 3");
+    await expect(step.getByRole("button", { name: "Write and next" })).toBeEnabled();
+  });
+});

@@ -218,6 +218,8 @@ pub struct FixCandidate {
 pub struct AlbumFix {
     pub album: TidyAlbum,
     pub version: String,
+    #[serde(default)]
+    pub files: Vec<String>,
     pub candidates: Vec<FixCandidate>,
     pub note: Option<String>,
 }

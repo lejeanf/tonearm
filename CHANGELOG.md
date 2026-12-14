@@ -8,7 +8,20 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Added
+
+- **Tags & names: Fix all tags.** Beside the files the rename leaves alone, it writes the
+  certain fixes, then takes you through the rest one folder at a time: what each tag is now,
+  what would be written (editable), **Write and next**, **Skip**, **Look up** and **Back**,
+  also from the keyboard.
+- **Changes says what each change did**, for example "Album → Low Tide · Year → 2014", and
+  unfolds to the values before and after, file by file, or the old and new paths of a rename.
+  Undo asks with the same summary.
+
 ### Fixed
+
+- **A repaired garbled album is listed under its readable name** in Changes and the Activity
+  log (before: under the garbled one).
 
 - **Tags & names writes files it refused with "rewriting it would lose other tag fields".**
   Merging an artist spelled several ways, a fix or an edit now goes through on:

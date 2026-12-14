@@ -380,3 +380,18 @@ async fn a_rename_is_listed_with_its_folders_and_unfolds_to_the_paths() -> TestR
     assert_eq!(detail["changes"], json!([]));
     Ok(())
 }
+
+#[tokio::test]
+async fn an_album_to_fix_lists_every_file_of_its_folder() -> TestResult {
+    let rig = rig(&garbled()).await?;
+    let id = first_album(&rig.h).await?["id"]
+        .as_str()
+        .ok_or("no id")?
+        .to_owned();
+    let fix = get(&rig.h, &format!("/api/tidy/album/{id}")).await?;
+    assert_eq!(
+        fix["files"],
+        json!(["Nova Harbor/Tide/01.flac", "Nova Harbor/Tide/02.flac"])
+    );
+    Ok(())
+}
