@@ -1,3 +1,4 @@
+use crate::util::lock;
 use anyhow::{Context, Result};
 use axum::Json;
 use axum::body::Bytes;
@@ -28,7 +29,7 @@ pub(super) struct FailureLog {
 
 impl FailureLog {
     fn record(&self, now: std::time::Instant) -> Option<u32> {
-        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut state = lock(&self.state);
         let (window_start, skipped) = &mut *state;
         match window_start {
             Some(start) if now.duration_since(*start) < FAILURE_LOG_WINDOW => {

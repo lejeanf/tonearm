@@ -10,6 +10,7 @@ pub mod store;
 mod unstick;
 mod unzip;
 
+use crate::util::{clip, lock, now_ms};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -153,16 +154,6 @@ struct Inner {
 #[derive(Clone)]
 pub struct Lidarr {
     inner: Arc<Inner>,
-}
-
-pub(crate) fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
-
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl Lidarr {
@@ -642,10 +633,6 @@ fn check_mbid(s: &str) -> Result<(), LidarrError> {
     } else {
         Err(LidarrError::Invalid("unexpected id".into()))
     }
-}
-
-fn clip(s: &str, n: usize) -> String {
-    s.chars().filter(|c| !c.is_control()).take(n).collect()
 }
 
 fn entry_for(a: &Album, artist_id: &str, artist: &str, album_id: Option<i64>) -> Entry {

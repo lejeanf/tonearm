@@ -1,3 +1,4 @@
+use crate::util::lock;
 use std::collections::HashMap;
 use std::future::Future;
 use std::net::SocketAddr;
@@ -461,12 +462,12 @@ impl Directory {
     }
 
     fn cached(&self, key: &str) -> Option<RadioSearch> {
-        let cache = self.searches.lock().unwrap_or_else(|e| e.into_inner());
+        let cache = lock(&self.searches);
         cache.get(key, Instant::now())
     }
 
     fn remember(&self, key: String, answer: &RadioSearch) {
-        let mut cache = self.searches.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cache = lock(&self.searches);
         cache.put(key, answer.clone(), Instant::now());
     }
 

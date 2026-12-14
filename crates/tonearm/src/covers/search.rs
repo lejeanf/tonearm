@@ -1,5 +1,7 @@
+use crate::util::lock;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use tonearm_proto::lidarr::valid_mbid;
 
 use futures_util::StreamExt as _;
 use futures_util::stream::FuturesUnordered;
@@ -28,7 +30,7 @@ impl Covers {
             .mbid
             .as_deref()
             .map(|m| m.trim().to_ascii_lowercase())
-            .filter(|m| sources::is_mbid(m));
+            .filter(|m| valid_mbid(m));
         let (artist, album) = sources::search_names(&a.artist, &a.title);
         Query {
             artist: pick(&req.artist, &artist),
@@ -51,9 +53,11 @@ impl Covers {
             .library
             .album(id)
             .ok_or_else(|| CoverError::NotFound("that album is not in the library".into()))?;
-        if req.mbid.as_deref().is_some_and(|m| {
-            !m.trim().is_empty() && !sources::is_mbid(&m.trim().to_ascii_lowercase())
-        }) {
+        if req
+            .mbid
+            .as_deref()
+            .is_some_and(|m| !m.trim().is_empty() && !valid_mbid(&m.trim().to_ascii_lowercase()))
+        {
             return Err(CoverError::Invalid(
                 "a MusicBrainz release id looks like 0f5a2f3c-1b2a-4c3d-9e8f-0123456789ab".into(),
             ));
@@ -98,7 +102,7 @@ impl Covers {
 
     fn remember(&self, s: CoverSearch) {
         {
-            let mut guard = self.latest.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = lock(&self.latest);
             let (map, order) = &mut *guard;
             let newer = map.get(&s.album).is_none_or(|old| old.search <= s.search);
             if !newer {
@@ -117,12 +121,7 @@ impl Covers {
     }
 
     pub fn latest_search(&self, id: &str) -> Option<CoverSearch> {
-        self.latest
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .0
-            .get(id)
-            .cloned()
+        lock(&self.latest).0.get(id).cloned()
     }
 
     pub(super) async fn find(
@@ -372,7 +371,7 @@ impl Covers {
             store.keep_only(&album_id, keep.as_deref(), &slim);
         })
         .await;
-        let mut guard = self.latest.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock(&self.latest);
         let (map, order) = &mut *guard;
         if map.remove(album).is_some() {
             order.retain(|a| a != album);

@@ -1,3 +1,4 @@
+use crate::util::now_ms;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -199,9 +200,7 @@ impl Journal {
     }
 
     pub fn next_id(&self) -> u64 {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(0));
+        let now = now_ms();
         now.max(self.ids().last().map_or(0, |i| i + 1))
     }
 

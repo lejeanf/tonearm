@@ -16,10 +16,11 @@ use tonearm_proto::setting;
 use super::client::Client;
 use super::model::{Album, Artist};
 use super::related::{self, Related};
-use super::{Inner, Lidarr, LidarrError, already_there, clip, lock, now_ms};
+use super::{Inner, Lidarr, LidarrError, already_there};
 use crate::net::fetch::encode;
 use crate::net::{Fetcher, Kind, Request};
 use crate::ratings::Taste;
+use crate::util::{clip, lock, now_ms};
 
 const SNAPSHOT_TTL: Duration = Duration::from_secs(6 * 3600);
 const RECENT_DAYS: i64 = 365;

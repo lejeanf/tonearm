@@ -1,3 +1,4 @@
+use crate::util::lock;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -165,7 +166,7 @@ impl Settings {
 
     pub fn set(&self, key: &str, value: &str) -> Result<(), String> {
         let value = validate(key, value, self.allow_local)?;
-        let mut saved = self.saved.lock().unwrap_or_else(|p| p.into_inner());
+        let mut saved = lock(&self.saved);
         let next = if self.path.as_os_str().is_empty() {
             let mut next = saved.clone();
             next.insert(key.to_owned(), value);

@@ -2,9 +2,10 @@ pub mod logic;
 pub mod shelly;
 pub mod store;
 
+use crate::util::lock;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::sync::{mpsc, watch};
@@ -179,10 +180,6 @@ struct Fire {
 
 #[derive(Clone)]
 pub struct Automations(Arc<Shared>);
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
 
 fn secret_name(device: u32) -> String {
     format!("shelly_{device}")

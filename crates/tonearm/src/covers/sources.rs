@@ -1,6 +1,8 @@
+use crate::util::redact;
 use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Duration;
+use tonearm_proto::lidarr::valid_mbid;
 
 use serde_json::Value;
 
@@ -123,7 +125,7 @@ impl Sources {
 
     pub async fn by_id(&self, q: &Query) -> StepResult {
         let mut out = StepResult::default();
-        let Some(release) = q.mb_release_id.as_deref().filter(|m| is_mbid(m)) else {
+        let Some(release) = q.mb_release_id.as_deref().filter(|m| valid_mbid(m)) else {
             return out;
         };
         out.found.push(Found {
@@ -132,7 +134,7 @@ impl Sources {
             by_id: true,
             label: "MusicBrainz release".into(),
         });
-        let group = match q.mb_release_group_id.as_deref().filter(|m| is_mbid(m)) {
+        let group = match q.mb_release_group_id.as_deref().filter(|m| valid_mbid(m)) {
             Some(g) => Some(g.to_owned()),
             None => {
                 let url = format!(
@@ -143,7 +145,7 @@ impl Sources {
                     Ok(v) => v
                         .pointer("/release-group/id")
                         .and_then(Value::as_str)
-                        .filter(|g| is_mbid(g))
+                        .filter(|g| valid_mbid(g))
                         .map(str::to_owned),
                     Err(e) => {
                         out.notes.push(crate::net::fetch::plain("MusicBrainz", &e));
@@ -200,7 +202,7 @@ impl Sources {
     pub async fn keyed(&self, q: &Query, keys: &Keys, release_group: Option<&str>) -> StepResult {
         let mut out = StepResult::default();
         if let Some(key) = keys.fanart_tv.as_deref() {
-            match release_group.filter(|g| is_mbid(g)) {
+            match release_group.filter(|g| valid_mbid(g)) {
                 Some(g) => {
                     let url = format!(
                         "{}/v3/music/albums/{g}?api_key={}",
@@ -256,23 +258,6 @@ impl Sources {
         }
         out
     }
-}
-
-fn redact(text: &str, key: &str) -> String {
-    if key.is_empty() {
-        text.to_owned()
-    } else {
-        text.replace(key, "…")
-    }
-}
-
-pub fn is_mbid(s: &str) -> bool {
-    let parts: Vec<&str> = s.split('-').collect();
-    parts.len() == 5
-        && parts
-            .iter()
-            .zip([8, 4, 4, 4, 12])
-            .all(|(p, n)| p.len() == n && p.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 pub(crate) fn lucene_escape(s: &str) -> String {
@@ -578,7 +563,7 @@ pub fn parse_mb_groups(v: &Value, q: &Query) -> Vec<(String, String)> {
     good.into_iter()
         .filter_map(|g| {
             let id = s(g, "/id");
-            is_mbid(id).then(|| {
+            valid_mbid(id).then(|| {
                 (
                     id.to_owned(),
                     label(
@@ -673,14 +658,6 @@ mod tests {
     }
 
     const MBID: &str = "0f5a2f3c-1b2a-4c3d-9e8f-0123456789ab";
-
-    #[test]
-    fn mbids_are_checked_before_use() {
-        assert!(is_mbid(MBID));
-        assert!(!is_mbid("0f5a2f3c-1b2a-4c3d-9e8f-0123456789a"));
-        assert!(!is_mbid("../../etc/passwd"));
-        assert!(!is_mbid("0f5a2f3c-1b2a-4c3d-9e8f-0123456789ag"));
-    }
 
     #[test]
     fn names_match_loosely_but_not_too_loosely() {

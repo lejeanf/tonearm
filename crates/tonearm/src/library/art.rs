@@ -1,3 +1,4 @@
+use crate::util::hex;
 use std::collections::{HashMap, VecDeque};
 use std::io::Cursor;
 use std::path::{Component, Path, PathBuf};
@@ -131,10 +132,6 @@ const VERSION_BYTES: usize = 8;
 pub fn version_of(bytes: &[u8]) -> String {
     let d = Sha256::digest(bytes);
     hex(&d[..VERSION_BYTES])
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn parse_version(v: &str) -> Option<[u8; VERSION_BYTES]> {

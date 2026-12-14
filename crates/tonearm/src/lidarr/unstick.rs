@@ -1,3 +1,4 @@
+use crate::util::clip;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -14,10 +15,11 @@ use tonearm_proto::{Severity, Source};
 
 use super::client::Client;
 use super::store::{Entry, SoulseekFetch};
-use super::{Inner, Lidarr, LidarrError, lock, model, now_ms, slskd, unzip};
+use super::{Inner, Lidarr, LidarrError, model, slskd, unzip};
 use crate::engine::activity::NewEntry;
 use crate::net::Fetcher;
 use crate::secrets::Secret;
+use crate::util::{lock, now_ms};
 
 pub const SLSKD_KEY_NAME: &str = "slskd_api_key";
 pub(super) const RECHECK_MS: u64 = 6 * 60 * 60 * 1000;
@@ -118,10 +120,6 @@ impl Unstick {
 
 fn invalid(message: &str) -> LidarrError {
     LidarrError::Invalid(message.to_owned())
-}
-
-fn clip(s: &str, n: usize) -> String {
-    s.chars().filter(|c| !c.is_control()).take(n).collect()
 }
 
 pub(super) fn candidate(r: model::Release) -> Option<Candidate> {

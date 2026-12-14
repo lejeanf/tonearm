@@ -7,9 +7,9 @@ use tonearm_proto::library::fold;
 use tonearm_proto::lidarr::{LabelHit, valid_mbid};
 
 use super::discover::Discover;
-use super::{clip, lock, now_ms};
 use crate::net::Request;
 use crate::net::fetch::encode;
+use crate::util::{clip, lock, now_ms};
 
 const CACHE_FILE: &str = "musicbrainz-cache.json";
 const KEEP_MS: u64 = 30 * 24 * 3600 * 1000;

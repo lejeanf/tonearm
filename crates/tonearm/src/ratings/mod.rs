@@ -3,6 +3,7 @@ mod skip;
 mod store;
 mod taste;
 
+use crate::util::lock;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -72,7 +73,7 @@ impl Ratings {
     }
 
     fn current(&self) -> std::sync::MutexGuard<'_, Inner> {
-        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let mut inner = lock(&self.inner);
         if let Some(index) = self.library.as_ref().map(library::Handle::raw_index)
             && index.built_ms > 0
             && !Arc::ptr_eq(&index, &inner.index)
@@ -138,7 +139,7 @@ impl Ratings {
         let mut inner = self.current();
         let index = inner.index.clone();
         let mut data = inner.data.clone();
-        let at_ms = crate::lidarr::now_ms();
+        let at_ms = crate::util::now_ms();
         match item {
             LibItem::Track { uri } => {
                 let (al, t) = index
@@ -254,18 +255,14 @@ impl Ratings {
     }
 
     pub fn chose_id(&self, id: u32) {
-        *self.chosen.lock().unwrap_or_else(|p| p.into_inner()) = Some(skip::Chosen::Id(id));
+        *lock(&self.chosen) = Some(skip::Chosen::Id(id));
     }
 
     pub fn chose_uri(&self, uri: &str) {
-        *self.chosen.lock().unwrap_or_else(|p| p.into_inner()) =
-            Some(skip::Chosen::Uri(uri.to_owned()));
+        *lock(&self.chosen) = Some(skip::Chosen::Uri(uri.to_owned()));
     }
 
     fn chosen(&self) -> Option<skip::Chosen> {
-        self.chosen
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()
+        lock(&self.chosen).clone()
     }
 }
