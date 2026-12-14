@@ -1,6 +1,5 @@
 use std::collections::BTreeSet;
 
-use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::{Value, json};
@@ -8,12 +7,11 @@ use tonearm_proto::tidy::{
     AlbumFix, ApplyConfident, Blocked, Change, EditTags, FixCandidate, Lookup, MAX_EDITS, NamePlan,
     Overview, Pick, TagRow, Tags, TagsOf, Work,
 };
-use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{Element, HtmlElement, KeyboardEvent};
 
 use super::tidy::{Writes, bump, plural};
 use super::tidy_diff::{mixed, mixed_changes};
+use super::walk::{self, Steps, WalkKey, walk_keys};
 use crate::http;
 
 const FIELDS: [&str; 4] = ["Album", "Album artist", "Year", "Genre"];
@@ -290,12 +288,13 @@ struct Walk {
     tab: RwSignal<usize>,
     stage: RwSignal<Stage>,
     cases: RwSignal<Vec<Blocked>>,
-    done: RwSignal<Vec<Done>>,
-    at: RwSignal<usize>,
+    steps: Steps<Done>,
     certain: RwSignal<usize>,
     online: RwSignal<bool>,
-    writing: RwSignal<bool>,
-    problem: RwSignal<Option<String>>,
+}
+
+fn after(now: Done, how: Done) -> Done {
+    if now == Done::Written { now } else { how }
 }
 
 impl Walk {
@@ -303,34 +302,12 @@ impl Walk {
         self.w.walking.try_set(false);
     }
 
-    fn go(self, to: usize) {
-        self.problem.try_set(None);
-        self.at.try_set(to);
-    }
-
-    fn mark(self, how: Done) {
-        let i = self.at.get_untracked();
-        self.done.try_update(|d| {
-            if let Some(slot) = d.get_mut(i)
-                && *slot != Done::Written
-            {
-                *slot = how;
-            }
-        });
-        self.go(i + 1);
-    }
-
-    fn back(self) {
-        let i = self.at.get_untracked();
-        if i > 0 {
-            self.go(i - 1);
-        }
-    }
-
     async fn plan(self) {
         match http::get::<NamePlan>("/api/tidy/names").await {
             Ok(plan) => {
-                self.done.try_set(vec![Done::No; plan.blocked_items.len()]);
+                self.steps
+                    .done
+                    .try_set(vec![Done::No; plan.blocked_items.len()]);
                 self.cases.try_set(plan.blocked_items);
                 self.stage.try_set(Stage::Walk);
             }
@@ -372,8 +349,8 @@ impl Walk {
 
     fn write_certain(self, picks: ApplyConfident) {
         let n = picks.albums.len();
-        self.writing.set(true);
-        self.problem.set(None);
+        self.steps.writing.set(true);
+        self.steps.problem.set(None);
         spawn_local(async move {
             let body = json!(picks);
             match written(self.w, "/api/tidy/apply-confident", &body).await {
@@ -382,10 +359,10 @@ impl Walk {
                     self.plan().await;
                 }
                 Err(e) => {
-                    self.problem.try_set(Some(e));
+                    self.steps.problem.try_set(Some(e));
                 }
             }
-            self.writing.try_set(false);
+            self.steps.writing.try_set(false);
         });
     }
 }
@@ -401,15 +378,15 @@ fn confirm(walk: Walk, picks: ApplyConfident) -> impl IntoView {
                     plural(n, "album"),
                 )}
             </p>
-            {move || walk.problem.get().map(|e| view! { <p class="err-msg" role="alert">{e}</p> })}
+            {move || walk.steps.problem.get().map(|e| view! { <p class="err-msg" role="alert">{e}</p> })}
             <div class="btns fx-acts">
                 <button
                     class="btn"
                     type="button"
-                    disabled=move || walk.writing.get() || !walk.w.open()
+                    disabled=move || walk.steps.writing.get() || !walk.w.open()
                     on:click=move |_| walk.write_certain(picks.get_value())
                 >
-                    {move || if walk.writing.get() { "Writing\u{2026}" } else { "Write tags" }}
+                    {move || if walk.steps.writing.get() { "Writing\u{2026}" } else { "Write tags" }}
                 </button>
                 <button class="btn ghost" type="button" on:click=move |_| walk.leave()>"Cancel"</button>
             </div>
@@ -418,24 +395,16 @@ fn confirm(walk: Walk, picks: ApplyConfident) -> impl IntoView {
 }
 
 fn end(walk: Walk) -> impl IntoView {
-    let count = move |what: Done| walk.done.with(|d| d.iter().filter(|x| **x == what).count());
-    view! {
-        <div class="fixstep">
-            <p role="status">
-                {move || {
-                    format!(
-                        "{} written \u{b7} {} skipped \u{b7} {} left",
-                        count(Done::Written),
-                        count(Done::Skipped),
-                        count(Done::No),
-                    )
-                }}
-            </p>
-            <div class="btns fx-acts">
-                <button class="btn" type="button" on:click=move |_| walk.leave()>"Done"</button>
-            </div>
-        </div>
-    }
+    let count = move |what: Done| walk.steps.count(what);
+    let tally = move || {
+        format!(
+            "{} written \u{b7} {} skipped \u{b7} {} left",
+            count(Done::Written),
+            count(Done::Skipped),
+            count(Done::No),
+        )
+    };
+    walk::end(tally, None, move || walk.leave())
 }
 
 fn head(walk: Walk, i: usize, b: &Blocked) -> impl IntoView + use<> {
@@ -453,24 +422,11 @@ fn head(walk: Walk, i: usize, b: &Blocked) -> impl IntoView + use<> {
             <h2>{b.folder.clone()}<small class="fx-why">{sub}</small></h2>
             <span class="fx-count">{format!("{} of {total}", i + 1)}</span>
         </div>
-        <div class="fx-bar" aria-hidden="true">
-            {move || {
-                walk.done
-                    .get()
-                    .into_iter()
-                    .enumerate()
-                    .map(|(j, d)| {
-                        let class = match d {
-                            _ if j == i => "now",
-                            Done::Written => "written",
-                            Done::Skipped => "skipped",
-                            Done::No => "",
-                        };
-                        view! { <i class=class></i> }
-                    })
-                    .collect_view()
-            }}
-        </div>
+        {walk.steps.bar(i, |d| match d {
+            Done::Written => "written",
+            Done::Skipped => "skipped",
+            Done::No => "",
+        })}
         {note.map(|n| view! { <p class="c-note">{n}</p> })}
     }
 }
@@ -481,6 +437,7 @@ fn step(walk: Walk, i: usize, blocked: Blocked) -> impl IntoView {
     let artists = spelled(&blocked.reason);
     let tags = !unsolvable && !artists;
     let was_written = walk
+        .steps
         .done
         .with_untracked(|d| d.get(i) == Some(&Done::Written));
     let editable = tags && !was_written;
@@ -506,7 +463,7 @@ fn step(walk: Walk, i: usize, blocked: Blocked) -> impl IntoView {
             _ => Outcome::Nothing,
         }) != Outcome::Nothing
     });
-    let ready = move || pending.get() && !walk.writing.get() && walk.w.open();
+    let ready = move || pending.get() && !walk.steps.writing.get() && walk.w.open();
     let write = move || {
         if !untrack(ready) {
             return;
@@ -523,86 +480,64 @@ fn step(walk: Walk, i: usize, blocked: Blocked) -> impl IntoView {
             ),
             Outcome::Edit(changes) => ("/api/tidy/edit".to_owned(), json!(EditTags { changes })),
         };
-        walk.writing.set(true);
-        walk.problem.set(None);
+        walk.steps.writing.set(true);
+        walk.steps.problem.set(None);
         spawn_local(async move {
             let done = written(walk.w, &url, &body).await;
-            walk.writing.try_set(false);
+            walk.steps.writing.try_set(false);
             match done {
-                Ok(()) => walk.mark(Done::Written),
+                Ok(()) => walk.steps.mark(|now| after(now, Done::Written)),
                 Err(e) => {
-                    walk.problem.try_set(Some(e));
+                    walk.steps.problem.try_set(Some(e));
                 }
             }
         });
     };
     let skip = move || {
-        if !walk.writing.get_untracked() {
-            walk.mark(Done::Skipped);
+        if !walk.steps.writing.get_untracked() {
+            walk.steps.mark(|now| after(now, Done::Skipped));
         }
     };
-    let back = move || {
-        if !walk.writing.get_untracked() {
-            walk.back();
-        }
-    };
+    let back = move || walk.steps.back();
     let can_look_up = move || editable && walk.online.get();
     let look_up = move || {
-        if !untrack(can_look_up) || looking.get_untracked() || walk.writing.get_untracked() {
+        if !untrack(can_look_up) || looking.get_untracked() || walk.steps.writing.get_untracked() {
             return;
         }
         looking.set(true);
-        walk.problem.set(None);
+        walk.steps.problem.set(None);
         spawn_local(async move {
             let id = id.get_value();
             let url = format!("/api/tidy/album/{}/search", http::seg(&id));
             match http::post_empty(&url).await {
                 Ok(_) => show(load(&id).await),
                 Err(e) => {
-                    walk.problem.try_set(Some(e.text));
+                    walk.steps.problem.try_set(Some(e.text));
                 }
             }
             looking.try_set(false);
         });
     };
     let first = NodeRef::<leptos::html::Input>::new();
-    let keys = window_event_listener(ev::keydown, move |e: KeyboardEvent| {
-        if e.ctrl_key() || e.alt_key() || e.meta_key() || e.is_composing() || e.repeat() {
-            return;
-        }
-        let target = e.target().and_then(|t| t.dyn_into::<Element>().ok());
-        let within = |what: &str| {
-            target
-                .as_ref()
-                .is_some_and(|el| el.closest(what).ok().flatten().is_some())
-        };
-        if within("dialog") {
-            return;
-        }
-        let typing = within("input,textarea,select");
-        let key = e.key();
-        match key.as_str() {
-            "Escape" if typing => {
-                if let Some(Ok(el)) = target.map(Element::dyn_into::<HtmlElement>) {
-                    let _ = el.blur();
+    walk_keys(move |key, typing| {
+        match key {
+            WalkKey::Leave => walk.leave(),
+            WalkKey::Write => write(),
+            _ if typing => return false,
+            WalkKey::Skip => skip(),
+            WalkKey::Back => back(),
+            WalkKey::Other(key) => match key.as_str() {
+                "l" | "L" => look_up(),
+                "e" | "E" => {
+                    if let Some(input) = first.get_untracked() {
+                        let _ = input.focus();
+                    }
                 }
-            }
-            "Escape" => walk.leave(),
-            "Enter" if !within("button,a,summary") => write(),
-            _ if typing => return,
-            "ArrowRight" | "s" | "S" => skip(),
-            "ArrowLeft" => back(),
-            "l" | "L" => look_up(),
-            "e" | "E" => {
-                if let Some(input) = first.get_untracked() {
-                    let _ = input.focus();
-                }
-            }
-            _ => return,
+                _ => return false,
+            },
         }
-        e.prevent_default();
+        true
     });
-    on_cleanup(move || keys.remove());
 
     let table = move || match case.get() {
         None => view! { <p class="c-note" role="status">"Loading\u{2026}"</p> }.into_any(),
@@ -625,7 +560,7 @@ fn step(walk: Walk, i: usize, blocked: Blocked) -> impl IntoView {
                                     node_ref=node
                                     aria-label=f.name
                                     prop:value=move || input.get()
-                                    disabled=move || walk.writing.get()
+                                    disabled=move || walk.steps.writing.get()
                                     on:input=move |e| input.set(event_target_value(&e))
                                 />
                             </td>
@@ -685,17 +620,17 @@ fn step(walk: Walk, i: usize, blocked: Blocked) -> impl IntoView {
             } else {
                 table.into_any()
             }}
-            {move || walk.problem.get().map(|e| view! { <p class="err-msg" role="alert">{e}</p> })}
+            {move || walk.steps.problem.get().map(|e| view! { <p class="err-msg" role="alert">{e}</p> })}
             <div class="btns wrap fx-acts">
                 {editable
                     .then(|| {
                         view! {
                             <button class="btn" type="button" disabled=move || !ready() on:click=move |_| write()>
-                                {move || if walk.writing.get() { "Writing\u{2026}" } else { "Write and next" }}
+                                {move || if walk.steps.writing.get() { "Writing\u{2026}" } else { "Write and next" }}
                             </button>
                         }
                     })}
-                <button class="btn ghost" type="button" disabled=move || walk.writing.get() on:click=move |_| skip()>
+                <button class="btn ghost" type="button" disabled=move || walk.steps.writing.get() on:click=move |_| skip()>
                     {if was_written { "Next" } else { "Skip" }}
                 </button>
                 {move || {
@@ -705,7 +640,7 @@ fn step(walk: Walk, i: usize, blocked: Blocked) -> impl IntoView {
                                 <button
                                     class="btn ghost"
                                     type="button"
-                                    disabled=move || looking.get() || walk.writing.get()
+                                    disabled=move || looking.get() || walk.steps.writing.get()
                                     on:click=move |_| look_up()
                                 >
                                     {move || if looking.get() { "Looking up\u{2026}" } else { "Look up" }}
@@ -716,7 +651,7 @@ fn step(walk: Walk, i: usize, blocked: Blocked) -> impl IntoView {
                 <button
                     class="btn ghost fx-back"
                     type="button"
-                    disabled=move || walk.writing.get() || walk.at.get() == 0
+                    disabled=move || walk.steps.writing.get() || walk.steps.at.get() == 0
                     on:click=move |_| back()
                 >
                     "Back"
@@ -738,12 +673,9 @@ pub(super) fn FixAll(w: Writes, tab: RwSignal<usize>) -> impl IntoView {
         tab,
         stage: RwSignal::new(Stage::Loading),
         cases: RwSignal::new(Vec::new()),
-        done: RwSignal::new(Vec::new()),
-        at: RwSignal::new(0),
+        steps: Steps::new(Vec::new()),
         certain: RwSignal::new(0),
         online: RwSignal::new(false),
-        writing: RwSignal::new(false),
-        problem: RwSignal::new(None),
     };
     walk.start();
     view! {
@@ -759,7 +691,7 @@ pub(super) fn FixAll(w: Writes, tab: RwSignal<usize>) -> impl IntoView {
                 }
                 Stage::Confirm(picks) => confirm(walk, picks).into_any(),
                 Stage::Walk => {
-                    let i = walk.at.get();
+                    let i = walk.steps.at.get();
                     match walk.cases.with(|c| c.get(i).cloned()) {
                         Some(b) => step(walk, i, b).into_any(),
                         None => end(walk).into_any(),

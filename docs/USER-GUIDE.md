@@ -440,6 +440,17 @@ Fix the tags first, then rename: files with missing tags are not renamed.
   artists whose titles and artists you want, then **Write**.
 - **Artists** lists each artist spelled several ways. **Merge** writes the most used spelling
   over the others; unfold the row first to keep another one.
+
+  **Fix all spellings** shows them one at a time, with the spellings to choose from. **Merge
+  and next** starts the merge and opens the next artist at once, **Skip** passes and **Back**
+  returns. Keys: Enter merges, 1 to 9 choose a spelling, S or the right arrow skips, the left
+  arrow goes back, Esc leaves. **Merge all (N)** asks once and merges every artist into its
+  most used spelling, or the one you chose in the list. An artist whose two top spellings are
+  on as many tracks is left alone until you choose one.
+
+  Merges do not wait for one another: one started while another is written queues behind it,
+  and the library is read again once, a moment after the last one. Until then a merged artist
+  is off the list. Each merge is its own line in **Changes**.
 - **File names** previews one convention for the whole library:
   `Album Artist/Year - Album/01 - Title`, with `1-01` for several discs and
   `01 - Artist - Title` in compilations. Albums are listed by artist, with what changes in the
@@ -469,8 +480,9 @@ the card above the tabs is there again. A fix of several albums says which album
 how many tracks are written. A rename shows the share done, the files renamed, moved and
 failed, about how long is left, and the file being moved; **Rename all** and the lists of
 files come back when it ends. **Show log** lists each file with its result, newest first, and
-the earlier changes below (**Older** for more); click one to see what it changed. The log of the files is kept until the next
-change or a restart of the server. **Stop** finishes the current file (a rename: the current
+the earlier changes below (**Older** for more); click one to see what it changed. While nothing
+runs, **Show log** at the bottom of **File names** opens the same list. The log of the files is
+kept until the next change or a restart of the server. **Stop** finishes the current file (a rename: the current
 album) and halts; what is done stays in **Changes**.
 
 A change does not stop at the first problem. At the end it says what happened, for tags

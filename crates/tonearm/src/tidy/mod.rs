@@ -67,6 +67,7 @@ pub struct Tidy {
     cancel: AtomicBool,
     work: crate::jobs::Job,
     again: Mutex<work::Again>,
+    merges: Mutex<work::SpellQueue>,
     listed: journal::Listed,
     run_log: Mutex<log::Log>,
     bell: crate::fixes::Bell,
@@ -126,6 +127,7 @@ impl Tidy {
         Arc::new(Self {
             work: crate::jobs::Job::resumed(again.status()),
             again: Mutex::new(again),
+            merges: Mutex::default(),
             cfg,
             scan: tokio::sync::Mutex::new(None),
             last: Mutex::new(None),
@@ -235,6 +237,16 @@ impl Tidy {
         *kept = Some(s.clone());
         *lock(&self.last) = Some(s.clone());
         Ok(s)
+    }
+
+    fn spellings_left(&self, s: &Scan) -> Vec<SpellingGroup> {
+        let merges = lock(&self.merges);
+        let left = s.spellings.iter().filter(|g| {
+            g.names
+                .first()
+                .is_none_or(|n| !merges.hides(&analyze::spelling_key(&n.name)))
+        });
+        left.cloned().collect()
     }
 
     async fn forget_scan(&self) {
@@ -351,7 +363,7 @@ impl Tidy {
                 .map(|(issue, albums)| IssueCount { issue, albums })
                 .collect(),
             albums,
-            spellings: s.spellings.clone(),
+            spellings: self.spellings_left(&s),
             job: lock(&self.job).clone(),
             online: self.cfg.online,
         })
