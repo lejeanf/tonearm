@@ -122,10 +122,7 @@ pub fn Labels(q: String) -> impl IntoView {
     });
     move || {
         if unavailable.get() {
-            return Some(
-                view! { <p class="muted pad" role="status">"Labels unavailable right now, try again."</p> }
-                    .into_any(),
-            );
+            return Some(failed("Labels unavailable right now, try again."));
         }
         let list = found.get();
         let n = list.len();

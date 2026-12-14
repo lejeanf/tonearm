@@ -6,6 +6,7 @@ use tonearm_proto::lidarr::{DiscoverData, NewRelease, Presence, Suggestion};
 
 use super::lidarr::lidarr_words;
 use super::requests::{RequestButton, Section, kind_text};
+use crate::dates::MONTHS;
 use crate::http;
 use crate::route::{Route, intern};
 use crate::ui::{Sheet, failed, store};
@@ -33,21 +34,6 @@ pub fn poll_while_running(data: Data) {
         }
     });
 }
-
-const MONTHS: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-];
 
 fn date_words(iso: &str, upcoming: bool) -> String {
     let mut p = iso.split('-');
