@@ -332,8 +332,7 @@ async fn json(http: &Fetcher, url: &str) -> Result<Value, String> {
         pace: Some(PACE),
         ..Request::json(url, MAX_JSON, TIMEOUT)
     };
-    let fetched = http.get_patiently(&req).await?;
-    serde_json::from_slice(&fetched.body).map_err(|_| "the answer is not valid JSON".to_owned())
+    http.get_json_patiently(&req).await
 }
 
 async fn release(http: &Fetcher, base: &str, id: &str) -> Result<Option<MbRelease>, String> {

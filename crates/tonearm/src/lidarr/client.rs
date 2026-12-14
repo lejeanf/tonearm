@@ -112,6 +112,18 @@ impl Client {
             .map_err(|_| LidarrError::Slow)?
     }
 
+    fn fault(&self, fault: Fault) -> LidarrError {
+        match fault {
+            Fault::Unreachable => self.unreachable(),
+            Fault::NotAllowed => LidarrError::Invalid(
+                "that address is not allowed: \
+                 use your Lidarr server's address on the network"
+                    .into(),
+            ),
+            Fault::Broken(e) => LidarrError::Failed(format!("Lidarr: {e}")),
+        }
+    }
+
     async fn exchange(
         &self,
         method: &str,
@@ -119,16 +131,8 @@ impl Client {
         body: Option<&[u8]>,
         max: usize,
     ) -> Result<Vec<u8>, LidarrError> {
-        let (status, response) = self.api.send(method, path, body).await.map_err(|fault| {
-            match fault {
-                Fault::Unreachable => self.unreachable(),
-                Fault::NotAllowed => LidarrError::Invalid(
-                    "that address is not allowed: use your Lidarr server's address on the network"
-                        .into(),
-                ),
-                Fault::Broken(e) => LidarrError::Failed(format!("Lidarr: {e}")),
-            }
-        })?;
+        let answer = self.api.send(method, path, body).await;
+        let (status, response) = answer.map_err(|fault| self.fault(fault))?;
         let bytes = response
             .read(max, |_| {})
             .await

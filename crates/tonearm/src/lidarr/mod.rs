@@ -1,6 +1,7 @@
 mod api;
 pub mod client;
 mod complete;
+mod daily;
 pub mod discover;
 mod explore;
 mod mb;
