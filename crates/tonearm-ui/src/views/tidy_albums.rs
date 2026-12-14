@@ -1,5 +1,3 @@
-//! The Albums and Artists tabs of Tags & names.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
@@ -17,7 +15,6 @@ use crate::http;
 use crate::ui::{Ic, Store, store};
 
 const PAGE: usize = 100;
-/// Certain albums shown before "Show all".
 const FIRST_SURE: usize = 3;
 
 fn short(i: Issue) -> &'static str {
@@ -94,6 +91,13 @@ fn picks(albums: &[TidyAlbum]) -> ApplyConfident {
     }
 }
 
+fn files_to_write(albums: &[TidyAlbum]) -> u32 {
+    albums
+        .iter()
+        .filter_map(|a| a.sure.as_ref().map(|s| s.files))
+        .sum()
+}
+
 fn apply_ask(text: String, albums: &[TidyAlbum]) -> Ask {
     Ask {
         text,
@@ -110,7 +114,6 @@ struct Scanned {
 }
 
 impl Scanned {
-    /// The overview, read again after a write and while a lookup runs. The page stays up.
     fn new(w: Writes) -> Self {
         let s = Self {
             data: RwSignal::new(None),
@@ -145,7 +148,6 @@ impl Scanned {
         })
     }
 
-    /// 0 loading, 1 failed, 2 read.
     fn state(self) -> Memo<u8> {
         Memo::new(move |_| {
             self.data.with(|d| match d {
@@ -198,7 +200,6 @@ struct Row {
 }
 
 impl Row {
-    /// What a folded row offers.
     fn action(
         self,
         st: Store,
@@ -266,7 +267,6 @@ impl Row {
         }
     }
 
-    /// One album: a row that unfolds into its sources and what the chosen one would change.
     fn album(self, st: Store, a: TidyAlbum) -> impl IntoView {
         let id = StoredValue::new(a.id.clone());
         let open =
@@ -650,12 +650,11 @@ pub fn Albums(w: Writes, tab: RwSignal<usize>) -> impl IntoView {
             1 => " 1 of them also replaces values.".into(),
             r => format!(" {r} of them also replace values."),
         };
+        let albums = plural(n as u32, "album");
+        let tracks = plural(sure.with(|v| files_to_write(v)), "track");
         let ask = sure.with(|v| {
             apply_ask(
-                format!(
-                    "Write tags into the files of {}?{warn} It can be undone.",
-                    plural(n as u32, "album")
-                ),
+                format!("Write tags into {tracks} of {albums}?{warn} It can be undone."),
                 v,
             )
         });
@@ -663,7 +662,7 @@ pub fn Albums(w: Writes, tab: RwSignal<usize>) -> impl IntoView {
             <section>
                 <div class="sect-h">
                     <h2>
-                        {format!("Ready to fix · {n}")}
+                        {format!("{albums} to fix · {tracks}")}
                         <small>"Certain matches: tracks and lengths agree"</small>
                     </h2>
                     {writable
@@ -676,7 +675,7 @@ pub fn Albums(w: Writes, tab: RwSignal<usize>) -> impl IntoView {
                                     disabled=move || !w.open() || running.get()
                                     on:click=move |_| w.ask.set(Some(ask.clone()))
                                 >
-                                    {format!("Fix {n}")}
+                                    {format!("Fix {albums}")}
                                 </button>
                             }
                         })}

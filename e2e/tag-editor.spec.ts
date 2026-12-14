@@ -59,9 +59,10 @@ test("titles are offered as a fix, and an album page edits its tags", async ({ p
   await change.getByRole("button", { name: "Undo" }).click();
   await page.getByRole("dialog", { name: "Please confirm" }).getByRole("button", { name: "Undo" }).click();
   await expect(change).toContainText("undone");
+  await expect(page.getByRole("status").filter({ hasText: "Undid the tag changes in 2 tracks" })).toBeVisible();
 
   await page.goto(`${target.url}/#/settings/activity`);
-  await expect(page.getByRole("list", { name: "Today" })).toContainText("Wrote tags in 2 files: Edit: Adem · Unknown Album");
+  await expect(page.getByRole("list", { name: "Today" })).toContainText("Wrote tags in 2 tracks: Edit: Adem · Unknown Album");
 });
 
 async function openEditor(page: Page, url: string, album: RegExp) {
@@ -99,7 +100,7 @@ test.describe("a tag write that takes a while or partly fails", () => {
     t.setMode(trackFile(1, 2), 0o444);
     const editor = await openEditor(page, t.url, /Set 01/);
     await writeGenre(page, editor);
-    await expect(editor.getByRole("status").filter({ hasText: "2 of 3 files fixed, 1 failed" })).toBeVisible();
+    await expect(editor.getByRole("status").filter({ hasText: "2 of 3 tracks fixed, 1 failed" })).toBeVisible();
     await expect(editor.getByRole("list", { name: "Problems" })).toContainText(`The file is read-only: ${trackFile(1, 2)}`);
     await axe(page);
     t.setMode(trackFile(1, 2), 0o644);
@@ -107,30 +108,30 @@ test.describe("a tag write that takes a while or partly fails", () => {
     await expect(page.getByText("Tags saved.")).toBeVisible();
     await expect(editor).toHaveCount(0, { timeout: 15_000 });
     await page.goto(`${t.url}/#/music/tags`);
-    await expect(page.getByRole("status").filter({ hasText: "Wrote tags in 1 file" })).toBeVisible();
+    await expect(page.getByRole("status").filter({ hasText: "Wrote tags in 1 track" })).toBeVisible();
     await expect(page.getByRole("button", { name: /Retry failed/ })).toHaveCount(0);
   });
 
   test("the editor's write shows its progress, also on another page and after a reload", async ({ page }) => {
-    const t = await start(1500, 64);
+    const t = await start(3000, 64);
     const editor = await openEditor(page, t.url, /Set 01/);
     await writeGenre(page, editor);
     const card = page.getByRole("region", { name: "Progress" });
-    await expect(card).toContainText(/Writing tags [\d,]+ of 1,500/);
+    await expect(card).toContainText(/Writing tags [\d,]+ of 3,000/);
     await expect(card.getByRole("button", { name: "Stop" })).toBeVisible();
     await page.route("**/api/tidy/work", (route) => route.abort());
     const cut = await doneOf(card);
     await expect.poll(() => doneOf(card)).toBeGreaterThan(cut + 20);
     await page.unroute("**/api/tidy/work");
     await page.goto(`${t.url}/#/music/tags`);
-    await expect(card).toContainText(/of 1,500/);
+    await expect(card).toContainText(/of 3,000/);
     const before = await doneOf(card);
     await expect.poll(() => doneOf(card)).toBeGreaterThan(before);
     await page.reload();
-    await expect(card).toContainText(/of 1,500/);
+    await expect(card).toContainText(/of 3,000/);
     const reloaded = await doneOf(card);
     await expect.poll(() => doneOf(card)).toBeGreaterThan(reloaded);
-    await expect(page.getByRole("status").filter({ hasText: "Wrote tags in 1500 files" })).toBeVisible({ timeout: 90_000 });
+    await expect(page.getByRole("status").filter({ hasText: "Wrote tags in 3,000 tracks" })).toBeVisible({ timeout: 90_000 });
     await expect(card).toHaveCount(0);
   });
 });
