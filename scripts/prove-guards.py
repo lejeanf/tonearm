@@ -121,8 +121,105 @@ MUTATIONS = [
         "tag_merge|an_artist_merge_keeps_what_a_tagger_wrote_in_id3",
         "the same user text twice",
         "tidy/id3.rs",
-        "out.splice(at..at, was.into_iter().cloned().chain(added));",
-        "out.splice(at..at, added.into_iter().chain(was.into_iter().rev().cloned()));",
+        "out.splice(at..at, was.into_iter().cloned());",
+        "out.splice(at..at, was.into_iter().rev().cloned());",
+    ),
+    (
+        "a write that leaves a file that no longer parses",
+        "tag_safety|a_file_with_wrong_bytes_never_loses_its_sound",
+        "the written file does not parse",
+        "tidy/tags.rs",
+        "    check(source, &guard.0, &before, edits)?;\n    files::same_owner",
+        "    check(source, &guard.0, &before, edits)?;\n"
+        "    OpenOptions::new().write(true).open(&guard.0)?.set_len(16)?;\n"
+        "    files::same_owner",
+    ),
+    (
+        "a write that cuts a file the inspector cannot read",
+        "tag_safety|a_file_cut_short_anywhere_is_never_made_worse",
+        "the sound changed",
+        "tidy/tags.rs",
+        "    check(source, &guard.0, &before, edits)?;\n    files::same_owner",
+        "    check(source, &guard.0, &before, edits)?;\n"
+        "    if !matches!(source.kind, FileType::Mpeg | FileType::Flac) {\n"
+        "        OpenOptions::new().write(true).open(&guard.0)?.set_len(16)?;\n"
+        "    }\n"
+        "    files::same_owner",
+    ),
+    (
+        "an ID3 frame the edit does not name written in other bytes",
+        "tag_safety|a_file_with_wrong_bytes_is_never_made_worse",
+        "TCON",
+        "tidy/id3.rs",
+        "        if lost == 0 || was.len() < kept {",
+        "        if lost == 0 || was.len() <= kept {",
+    ),
+    (
+        "a damaged AIFF taken for an MP3",
+        "tag_safety|a_file_with_wrong_bytes_never_loses_its_sound",
+        "the written file does not parse",
+        "tidy/tags.rs",
+        "        if !mpeg {\n            return Err(Skip::Unreadable);",
+        "        if !mpeg && false {\n            return Err(Skip::Unreadable);",
+    ),
+    (
+        "a year that is not a year makes the file unreadable",
+        "tag_quirks|an_id3_file_with_an_unknown_year_is_still_read",
+        "Unreadable",
+        "tidy/tags.rs",
+        "        Err(Skip::Unreadable) => {\n            Ok(pass_in(",
+        "        Err(Skip::Unreadable) if false => {\n            Ok(pass_in(",
+    ),
+    (
+        "a restore that drops a copy that differs from the file at home",
+        "lib|trash::mover::tests::a_copy_across_disks_that_fails",
+        "a copy that differs is not dropped",
+        "trash/mover.rs",
+        "        if x[..n] != y[..n] {\n            return Ok(false);",
+        "        if x[..n] != y[..n] {\n            return Ok(true);",
+    ),
+    (
+        "a rename that names only the album it is on",
+        "tidy::work::tests::jobs::a_rename_names",
+        "a file being renamed",
+        "tidy/work.rs",
+        "self.at(&m.from, &m.to, &album.label);",
+        'self.at(&album.label, "", "");',
+    ),
+    (
+        "a failed move that is only counted",
+        "tidy::work::tests::jobs::a_file_that_cannot_move",
+        "the failed file is already logged",
+        "tidy/work.rs",
+        "self.line(&album.label, &m.from, &m.to, outcome, why);",
+        "if why.is_empty() {\n"
+        "                        self.line(&album.label, &m.from, &m.to, outcome, why);\n"
+        "                    }",
+    ),
+    (
+        "a fix that counts the album's tracks, not the files it writes",
+        "tidy::work::tests::jobs::a_bulk_fix_counts",
+        "one track has nothing to change",
+        "tidy/mod.rs",
+        "sure: Self::certain(g, found.as_ref()).map(|s| s.0),",
+        "sure: Self::certain(g, found.as_ref())\n"
+        "                .map(|s| Sure { files: count(g.songs.len()), ..s.0 }),",
+    ),
+    (
+        "a bulk fix that counts an album as done at its first file",
+        "tidy::work::tests::jobs::a_bulk_fix_counts",
+        "left: [0, 1, 2",
+        "tidy/work.rs",
+        "*left = left.saturating_sub(1);",
+        "*left = 0;",
+    ),
+    (
+        "a tag undo that ends without a word",
+        "tidy::work::tests::jobs::undoing_a_tag_change",
+        "Undid the tag changes",
+        "tidy/work.rs",
+        'format!("Undid the tag changes in {of}")',
+        "String::new()",
     ),
     (
         "an edit listed under the name before the write",
@@ -193,8 +290,10 @@ MUTATIONS = [
 
 def run(name):
     target, _, name = name.rpartition("|")
+    lib = target == "lib" or name.startswith("tidy::")
+    where = ["--lib"] if lib else ["--test", target or "guards"]
     out = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "tonearm", "--test", target or "guards", name,
+        ["cargo", "test", "--locked", "-p", "tonearm", *where, name,
          "--", "--nocapture", "--test-threads=1"],
         cwd=ROOT,
         capture_output=True,

@@ -1,7 +1,7 @@
 use std::net::SocketAddr;
 
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State};
-use axum::http::StatusCode;
+use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -29,6 +29,8 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/api/tidy/lidarr", get(lidarr))
         .route("/api/tidy/lidarr/apply", post(apply_lidarr))
         .route("/api/tidy/work", get(work))
+        .route("/api/tidy/log", get(run_log))
+        .route("/api/tidy/batches", get(batches))
         .route("/api/tidy/album/{id}/apply", post(apply))
         .route("/api/tidy/apply-confident", post(apply_confident))
         .route("/api/tidy/spelling", post(spelling))
@@ -132,6 +134,26 @@ async fn work(State(app): State<AppState>) -> Response {
     let tidy = app.tidy.clone();
     match tokio::task::spawn_blocking(move || tidy.work()).await {
         Ok(w) => no_store(Json(w).into_response()),
+        Err(e) => error(TidyError::Unavailable(e.to_string())),
+    }
+}
+
+fn number(uri: &Uri, name: &str) -> Option<u64> {
+    super::library_api::query_param(uri, name)?.parse().ok()
+}
+
+async fn run_log(State(app): State<AppState>, uri: Uri) -> Response {
+    let after = number(&uri, "after").unwrap_or(0);
+    no_store(Json(app.tidy.run_log(after)).into_response())
+}
+
+async fn batches(State(app): State<AppState>, uri: Uri) -> Response {
+    let Some(before) = number(&uri, "before") else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let tidy = app.tidy.clone();
+    match tokio::task::spawn_blocking(move || tidy.older_changes(before)).await {
+        Ok(b) => no_store(Json(b).into_response()),
         Err(e) => error(TidyError::Unavailable(e.to_string())),
     }
 }
