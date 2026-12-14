@@ -24,7 +24,7 @@ lint: ui ## rustfmt, clippy (server and wasm interface), shellcheck
 	cargo fmt --all -- --check
 	TONEARM_UI_DIST=$(UI_DIST) cargo clippy --locked -p tonearm -p tonearm-proto --all-targets -- -D warnings
 	cargo clippy --locked -p tonearm-ui --all-targets --target wasm32-unknown-unknown -- -D warnings
-	shellcheck -x $$(git ls-files '*.sh' ':!:spikes/*')
+	shellcheck -x $$(git ls-files '*.sh')
 
 fmt: ## Format Rust sources
 	cargo fmt --all
@@ -38,14 +38,8 @@ licenses: ## Rewrite THIRD-PARTY-LICENSES.txt (after changing dependencies)
 
 checks: ## Version and private-address checks, and the tests of the scripts
 	scripts/check-version.sh
-	scripts/test-semver.sh
-	scripts/test-proxmox-plan.sh
-	scripts/test-cuemix-url.sh
-	scripts/test-check-private-ips.sh
+	for t in scripts/test-*.sh; do "$$t" || exit 1; done
 	scripts/check-private-ips.sh
-	scripts/test-ci-changes.sh
-	scripts/check-tests-run.sh --prove
-	scripts/check-tests-run.sh
 
 budgets: musl ## Performance budgets against the musl binary (Playwright, needs e2e/)
 	npm --prefix e2e ci --ignore-scripts
