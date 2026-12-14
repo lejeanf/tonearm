@@ -1,25 +1,14 @@
-// Needs TONEARM_BIN; the live tests also need E2E_CUEMIX_URL (a cuemix-web 0.10.x).
 import { expect, test, type Page } from "@playwright/test";
+import { gotoReady, useServer } from "./helpers";
 import { startFakeCuemix } from "./fake-cuemix.mjs";
 import { startFakeMixer } from "./fake-mixer.mjs";
-import { startServer } from "./start-server.mjs";
 
 const live = process.env.E2E_CUEMIX_URL;
 
-let target: Awaited<ReturnType<typeof startServer>>;
-test.beforeAll(async () => {
-  target = await startServer();
-});
-test.afterAll(async () => {
-  await target?.stop();
-});
-test.beforeEach(() => {
-  test.skip(!target.hasServer, "needs the Tonearm server (TONEARM_BIN)");
-});
+const target = useServer({}, { needs: "server" });
 
 async function open(page: Page, hash: string) {
-  await page.goto(`${target.url}/${hash}`);
-  await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
+  await gotoReady(page, `${target.url}/${hash}`);
 }
 
 const summary = async () => (await fetch(`${live}/api/v1/summary`)).json();
@@ -53,7 +42,6 @@ test.describe("without a room", () => {
     await expect(page.getByRole("alert")).toContainText("isn't allowed");
     await expect(field).toHaveValue("");
 
-    // A documentation address: nothing answers there.
     await field.fill("http://192.0.2.1:9");
     await field.press("Enter");
     await expect(page.locator(".saved.show")).toBeVisible();
@@ -64,8 +52,6 @@ test.describe("without a room", () => {
     await expect(page.getByRole("slider", { name: "Volume" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Monitors power" })).toBeDisabled();
 
-    // The boxes sit centred in the column; in each, the meter is right of the dial, then the
-    // level and the On/Off button follow underneath, big enough to touch.
     const box = (sel: string) => page.locator(sel).first().evaluate((e) => {
       const r = e.getBoundingClientRect();
       return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, height: r.height };
@@ -112,8 +98,6 @@ test.describe("with a live cuemix-web", () => {
     const onoff = page.getByRole("button", { name: "Monitors power" });
     await onoff.click();
     await expect(onoff).toHaveAttribute("aria-pressed", "false");
-    // Grey at once, and the value keeps the level the next On returns to (it does not fall
-    // with the fade).
     await expect(dial).toHaveClass(/grey/);
     await expect(dial).toHaveAttribute("aria-valuenow", "-30");
     await expect.poll(async () => (await summary()).main.on, { timeout: 10_000 }).toBe(false);
@@ -138,16 +122,7 @@ test.describe("with a live cuemix-web", () => {
 });
 
 test.describe("the player's own volume", () => {
-  let server: Awaited<ReturnType<typeof startServer>>;
-  test.beforeAll(async () => {
-    server = await startServer({ env: { TONEARM_CUEMIX_URL: "" } });
-  });
-  test.afterAll(async () => {
-    await server?.stop();
-  });
-  test.beforeEach(() => {
-    test.skip(!server.hasPlayer, "needs the fake MPD (TONEARM_FAKE_MPD)");
-  });
+  const server = useServer({ env: { TONEARM_CUEMIX_URL: "" } }, { needs: "player" });
 
   test("one dial turns it, and On mutes and returns to the same level", async ({ page }) => {
     await page.goto(`${server.url}/#/settings`);
@@ -178,22 +153,20 @@ test.describe("the player's own volume", () => {
 });
 
 test.describe("a second sound card", () => {
-  let server: Awaited<ReturnType<typeof startServer>>;
   let mixer: Awaited<ReturnType<typeof startFakeMixer>>;
-  test.beforeAll(async () => {
-    mixer = await startFakeMixer();
-    const status = { job: null, bundled_mpd: true, output: { kind: "alsa", device: "hw:0,0", headphones: "hw:1,0" }, devices: [] };
-    server = await startServer({
-      env: { TONEARM_CUEMIX_URL: "", TONEARM_MIXER_SOCKET: mixer.socket },
-      files: { "host-status.json": JSON.stringify(status) },
-    });
-  });
+  const server = useServer(
+    async () => {
+      mixer = await startFakeMixer();
+      const status = { job: null, bundled_mpd: true, output: { kind: "alsa", device: "hw:0,0", headphones: "hw:1,0" }, devices: [] };
+      return {
+        env: { TONEARM_CUEMIX_URL: "", TONEARM_MIXER_SOCKET: mixer.socket },
+        files: { "host-status.json": JSON.stringify(status) },
+      };
+    },
+    { needs: "player" },
+  );
   test.afterAll(async () => {
-    await server?.stop();
     await mixer?.stop();
-  });
-  test.beforeEach(() => {
-    test.skip(!server.hasPlayer, "needs the fake MPD (TONEARM_FAKE_MPD)");
   });
 
   test("a Headphones dial turns the card itself, and the switch hides it", async ({ page }) => {
@@ -225,18 +198,15 @@ test.describe("a second sound card", () => {
 
 test.describe("with a fake room", () => {
   let fake: Awaited<ReturnType<typeof startFakeCuemix>>;
-  let server: Awaited<ReturnType<typeof startServer>>;
-  test.beforeAll(async () => {
+  const server = useServer(async () => {
     fake = await startFakeCuemix();
     fake.room.meters = "still";
-    server = await startServer({ env: { TONEARM_CUEMIX_URL: fake.url } });
+    return { env: { TONEARM_CUEMIX_URL: fake.url } };
   });
   test.afterAll(async () => {
-    await server?.stop();
     await fake?.stop();
   });
 
-  /** How much of the channel's left bar is filled, 0..1. */
   const fill = (page: Page, name: string) =>
     page.getByRole("slider", { name }).locator("xpath=ancestor::div[contains(@class,'lvl')]").evaluate((box) => {
       return Number((box.querySelector(".mbar") as HTMLElement).style.getPropertyValue("--l") || 0);

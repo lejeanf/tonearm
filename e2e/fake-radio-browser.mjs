@@ -1,8 +1,6 @@
-// The stations are invented and their stream addresses are never opened.
-import { spawn } from "node:child_process";
 import http from "node:http";
-import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { launchFake, listen } from "./fake-server.mjs";
 
 const station = (uuid, name, slug, tags, countrycode, country, language, codec, bitrate, clickcount) => ({
   stationuuid: uuid,
@@ -88,44 +86,10 @@ export function startFakeRadioBrowser(port = 0, host = "127.0.0.1") {
     res.writeHead(200, { "content-type": "application/json", "content-length": Buffer.byteLength(text) });
     res.end(text);
   });
-  return new Promise((resolve) => {
-    server.listen(port, host, () => {
-      const p = server.address().port;
-      resolve({
-        port: p,
-        url: `http://${host}:${p}`,
-        stop: () =>
-          new Promise((r) => {
-            server.closeAllConnections();
-            server.close(() => r());
-          }),
-      });
-    });
-  });
+  return listen(server, port, host);
 }
 
-export async function launchFakeRadioBrowser() {
-  const wsl = process.env.TONEARM_WSL;
-  if (!wsl) return startFakeRadioBrowser();
-  const here = path.dirname(fileURLToPath(import.meta.url));
-  const script = path
-    .join(here, "fake-radio-browser.mjs")
-    .replace(/^([A-Za-z]):/, (_, d) => `/mnt/${d.toLowerCase()}`)
-    .replace(/\\/g, "/");
-  const child = spawn("wsl", ["-d", wsl, "--", "node", script, "0"], { stdio: ["ignore", "pipe", "inherit"] });
-  const stop = async () => {
-    child.kill();
-    await new Promise((r) => spawn("wsl", ["-d", wsl, "--", "pkill", "-f", "fake-radio-browser.mjs"]).on("exit", r));
-  };
-  const port = await new Promise((resolve, reject) => {
-    child.stdout.on("data", (d) => {
-      const m = d.toString().match(/listening (\d+)/);
-      if (m) resolve(Number(m[1]));
-    });
-    child.on("exit", () => reject(new Error("the fake radio-browser did not start")));
-  });
-  return { port, url: `http://127.0.0.1:${port}`, stop };
-}
+export const launchFakeRadioBrowser = () => launchFake(fileURLToPath(import.meta.url), startFakeRadioBrowser);
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const { port } = await startFakeRadioBrowser(Number(process.argv[2] ?? 0));

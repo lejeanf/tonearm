@@ -1,27 +1,16 @@
-// Needs TONEARM_BIN and TONEARM_FAKE_MPD.
 import { expect, test, type Page } from "@playwright/test";
-import { startServer } from "./start-server.mjs";
+import { gotoReady, useServer } from "./helpers";
 
 const GROOVE = "https://ice1.somafm.com/groovesalad-128-mp3";
 const DRONE = "https://ice1.somafm.com/dronezone-128-mp3";
 
-let target: Awaited<ReturnType<typeof startServer>>;
-test.beforeAll(async () => {
-  target = await startServer({
-    library: "demo",
-    playlists: { "SomaFM Groove Salad": [GROOVE], "SomaFM Drone Zone": [DRONE] },
-  });
-});
-test.afterAll(async () => {
-  await target?.stop();
-});
-test.beforeEach(() => {
-  test.skip(!target.hasPlayer, "needs the Tonearm server and the fake MPD (TONEARM_BIN, TONEARM_FAKE_MPD)");
-});
+const target = useServer({
+  library: "demo",
+  playlists: { "SomaFM Groove Salad": [GROOVE], "SomaFM Drone Zone": [DRONE] },
+}, { needs: "player" });
 
 async function open(page: Page, hash: string) {
-  await page.goto(`${target.url}/${hash}`);
-  await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
+  await gotoReady(page, `${target.url}/${hash}`);
 }
 
 async function entries(page: Page, name: string): Promise<string[]> {

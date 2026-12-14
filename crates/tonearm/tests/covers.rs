@@ -1,7 +1,3 @@
-//! The cover finder end to end, against fake sources on the loopback address and a temporary
-//! music root: search, review, save, undo, upload with a crop, pasted addresses, marks, the
-//! bulk job, the keys, and the refusals (traversal, sizes, types, other albums).
-
 mod support;
 
 use std::io::Cursor;
@@ -21,7 +17,6 @@ use tonearm::covers::sources::SourceUrls;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const MBID: &str = "0f5a2f3c-1b2a-4c3d-9e8f-0123456789ab";
-/// A second release group of the same album (a reissue), with its own picture.
 const MBID2: &str = "0f5a2f3c-1b2a-4c3d-9e8f-0123456789ac";
 
 fn picture(w: u32, h: u32, format: image::ImageFormat) -> Vec<u8> {
@@ -41,8 +36,6 @@ fn jpeg_size(bytes: &[u8]) -> (u32, u32) {
         .unwrap()
 }
 
-/// The fake sources: MusicBrainz, the Cover Art Archive (redirecting like the real one),
-/// and plain image hosts. Every request is counted by path.
 async fn fake_sources() -> (SocketAddr, Arc<std::sync::Mutex<Vec<String>>>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -151,39 +144,14 @@ struct Rig {
 
 static RIGS: AtomicUsize = AtomicUsize::new(0);
 
-/// The server's request timeout, and how long these tests wait for an answer. Fetching,
-/// pacing and re-encoding pictures in a debug build takes seconds on a busy runner, so the
-/// short default of the other tests does not fit.
 const PATIENCE: Duration = Duration::from_secs(20);
 
-async fn http_request_bytes(
-    addr: SocketAddr,
-    method: &str,
-    path: &str,
-    headers: &[(&str, &str)],
-    body: Option<&[u8]>,
-) -> Result<HttpResp, Box<dyn std::error::Error>> {
-    http_request_within(PATIENCE, addr, method, path, headers, body).await
-}
-
-async fn http_request(
-    addr: SocketAddr,
-    method: &str,
-    path: &str,
-    headers: &[(&str, &str)],
-    body: Option<&str>,
-) -> Result<HttpResp, Box<dyn std::error::Error>> {
-    http_request_bytes(addr, method, path, headers, body.map(str::as_bytes)).await
-}
-
-/// A server with a music root holding `Artist/Album` (no cover) and `Artist/Second`.
 async fn rig(
     admin: Option<tonearm::web::admin::AdminToken>,
 ) -> Result<Rig, Box<dyn std::error::Error>> {
     rig_with(admin, |_| Vec::new()).await
 }
 
-/// [`rig`] with the custom sources `custom` makes from the fake's port.
 async fn rig_with(
     admin: Option<tonearm::web::admin::AdminToken>,
     custom: impl FnOnce(u16) -> Vec<CustomSource>,
@@ -198,7 +166,6 @@ async fn rig_with(
     std::fs::create_dir_all(&state)?;
     let (fake, seen) = fake_sources().await;
     let port = fake.port();
-    // The fake speaks plain HTTP (the real sources are https).
     let urls = SourceUrls {
         musicbrainz: format!("http://musicbrainz.example.com:{port}"),
         caa: format!("http://caa.example.com:{port}"),
@@ -226,7 +193,6 @@ async fn rig_with(
         port,
         _base: base,
     };
-    // The first scan runs in the background.
     for _ in 0..100 {
         if get_json(&rig, "/api/covers").await?["ready"] == true {
             return Ok(rig);
@@ -237,16 +203,11 @@ async fn rig_with(
 }
 
 async fn get_json(r: &Rig, path: &str) -> Result<Value, Box<dyn std::error::Error>> {
-    let resp = http_get(r.h.addr, path).await?;
-    if resp.status != 200 {
-        return Err(format!(
-            "{path}: {} {}",
-            resp.status,
-            String::from_utf8_lossy(&resp.body)
-        )
-        .into());
+    let (status, v) = http_json(r.h.addr, "GET", path, None).await?;
+    if status != 200 {
+        return Err(format!("{path}: {status} {v}").into());
     }
-    Ok(serde_json::from_slice(&resp.body)?)
+    Ok(v)
 }
 
 async fn post_json(
@@ -254,17 +215,17 @@ async fn post_json(
     path: &str,
     body: Value,
 ) -> Result<HttpResp, Box<dyn std::error::Error>> {
-    http_request(
+    http_request_within(
+        PATIENCE,
         r.h.addr,
         "POST",
         path,
         &[("Content-Type", "application/json")],
-        Some(&body.to_string()),
+        Some(body.to_string().as_bytes()),
     )
     .await
 }
 
-/// Starts a search and waits for its final result.
 async fn search(r: &Rig, body: Value) -> Result<Value, Box<dyn std::error::Error>> {
     let resp = post_json(r, &format!("/api/covers/album/{}/search", r.album), body).await?;
     assert_eq!(resp.status, 202, "{}", String::from_utf8_lossy(&resp.body));
@@ -280,7 +241,6 @@ async fn search(r: &Rig, body: Value) -> Result<Value, Box<dyn std::error::Error
     Err("the search never finished".into())
 }
 
-/// The next JSON frame, waiting up to `limit` (the sources are paced, so gaps are long).
 async fn next_within(ws: &mut Ws, limit: Duration) -> Result<Value, Box<dyn std::error::Error>> {
     use futures_util::StreamExt as _;
     use tokio_tungstenite::tungstenite::Message;
@@ -314,7 +274,6 @@ async fn a_missing_cover_is_found_reviewed_saved_and_undone() -> TestResult {
             )
         })
         .collect();
-    // Best first, each with its real size and source; the unrelated album is skipped.
     assert_eq!(
         summary,
         vec![
@@ -329,7 +288,6 @@ async fn a_missing_cover_is_found_reviewed_saved_and_undone() -> TestResult {
     );
     assert!(!seen.iter().any(|p| p.contains("0123456789ad")), "{seen:?}");
 
-    // The thumbnail is a small JPEG served from here.
     let best = cands[0]["id"].as_str().unwrap().to_owned();
     let thumb = http_get(r.h.addr, &format!("/api/covers/candidate/{best}")).await?;
     assert_eq!(thumb.status, 200);
@@ -351,7 +309,6 @@ async fn a_missing_cover_is_found_reviewed_saved_and_undone() -> TestResult {
     assert_eq!(resp.status, 200, "{}", String::from_utf8_lossy(&resp.body));
     let written = std::fs::read(cover_path(&r))?;
     assert_eq!(jpeg_size(&written), (1200, 1200));
-    // Nothing else appeared in the album folder.
     let names: Vec<String> = std::fs::read_dir(r.root.join("Artist/Album"))?
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
@@ -359,13 +316,13 @@ async fn a_missing_cover_is_found_reviewed_saved_and_undone() -> TestResult {
     let overview = get_json(&r, "/api/covers").await?;
     assert_eq!(overview["counts"]["missing"], 1);
 
-    // A second cover needs confirmation; the replaced one is kept and undo puts it back.
     let other = cands[1]["id"].as_str().unwrap().to_owned();
     assert_eq!(save(false, other.clone()).await?.status, 409);
     assert_eq!(save(true, other).await?.status, 200);
     assert_eq!(jpeg_size(&std::fs::read(cover_path(&r))?), (1000, 1000));
     assert_eq!(std::fs::read_dir(r.state.join("cover-backups"))?.count(), 1);
-    let undo = http_request(
+    let undo = http_request_within(
+        PATIENCE,
         r.h.addr,
         "POST",
         &format!("/api/covers/album/{}/undo", r.album),
@@ -407,16 +364,13 @@ async fn a_source_the_admin_added_is_asked_when_the_others_find_nothing() -> Tes
             .any(|p| p.starts_with("images.example.net") && p.contains("/custom/search?q=Second")),
         "{seen:?}"
     );
-    // The address was rewritten before it was fetched.
     assert!(
         seen.iter()
             .any(|p| p.ends_with("/pasted.jpg") && p.starts_with("img.example.net"))
     );
     assert!(!seen.iter().any(|p| p.contains("/thumb/")), "{seen:?}");
-    // A result pointing inside the network is refused by the guard, never fetched.
     assert!(!seen.iter().any(|p| p.contains("inside")), "{seen:?}");
 
-    // It is asked last: when the built-in sources find a cover, never.
     r.seen.lock().unwrap().clear();
     search(&r, json!({})).await?;
     assert!(
@@ -433,7 +387,6 @@ async fn a_source_the_admin_added_is_asked_when_the_others_find_nothing() -> Tes
 async fn search_results_are_pushed_on_the_websocket() -> TestResult {
     let r = rig(None).await?;
     let mut ws = connect(&r.h).await?;
-    // The counts arrive with the greeting, and again as soon as the first scan is done.
     loop {
         let m = next_json(&mut ws).await?;
         if m["type"] == "cover_status" && m["counts"]["missing"] == 2 {
@@ -463,8 +416,8 @@ async fn uploads_are_capped_typed_by_content_and_cropped() -> TestResult {
     let r = rig(None).await?;
     let path = format!("/api/covers/album/{}/upload", r.album);
     let png = picture(800, 400, image::ImageFormat::Png);
-    // Declared type is required, and it must be an image type.
-    let resp = http_request_bytes(
+    let resp = http_request_within(
+        PATIENCE,
         r.h.addr,
         "POST",
         &path,
@@ -473,15 +426,15 @@ async fn uploads_are_capped_typed_by_content_and_cropped() -> TestResult {
     )
     .await?;
     assert_eq!(resp.status, 415);
-    let resp = http_request_bytes(r.h.addr, "POST", &path, &[], Some(&png)).await?;
+    let resp = http_request_within(PATIENCE, r.h.addr, "POST", &path, &[], Some(&png)).await?;
     assert_eq!(resp.status, 415);
-    // The declared type does not decide: the bytes do.
     for bad in [
         &b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>"[..],
         b"GIF89a\x01\0\x01\0\0\0\0;",
         b"\xff\xd8\xffjunk",
     ] {
-        let resp = http_request_bytes(
+        let resp = http_request_within(
+            PATIENCE,
             r.h.addr,
             "POST",
             &path,
@@ -491,7 +444,6 @@ async fn uploads_are_capped_typed_by_content_and_cropped() -> TestResult {
         .await?;
         assert_eq!(resp.status, 422, "{bad:?}");
     }
-    // Over the cap: refused from the declared length, before the body is read.
     let mut s = tokio::net::TcpStream::connect(r.h.addr).await?;
     s.write_all(
         format!(
@@ -508,7 +460,6 @@ async fn uploads_are_capped_typed_by_content_and_cropped() -> TestResult {
         "{}",
         String::from_utf8_lossy(&raw)
     );
-    // A body without a declared length is cut at the cap while it is read.
     let mut s = tokio::net::TcpStream::connect(r.h.addr).await?;
     s.write_all(
         format!(
@@ -536,8 +487,8 @@ async fn uploads_are_capped_typed_by_content_and_cropped() -> TestResult {
         "{}",
         String::from_utf8_lossy(&raw)
     );
-    // A bad crop is refused.
-    let resp = http_request_bytes(
+    let resp = http_request_within(
+        PATIENCE,
         r.h.addr,
         "POST",
         &format!("{path}?x=left"),
@@ -546,8 +497,8 @@ async fn uploads_are_capped_typed_by_content_and_cropped() -> TestResult {
     )
     .await?;
     assert_eq!(resp.status, 400);
-    // A good upload, cropped to the right half's square.
-    let resp = http_request_bytes(
+    let resp = http_request_within(
+        PATIENCE,
         r.h.addr,
         "POST",
         &format!("{path}?x=1&y=0.5&zoom=1"),
@@ -604,7 +555,6 @@ async fn pasted_addresses_go_through_the_guard() -> TestResult {
     assert_eq!(resp.status, 200, "{}", String::from_utf8_lossy(&resp.body));
     let cand: Value = serde_json::from_slice(&resp.body)?;
     assert_eq!(cand["source"], "Your link");
-    // It is offered first in the album's results.
     let s = get_json(&r, &format!("/api/covers/album/{}/search", r.album)).await?;
     assert_eq!(s["candidates"][0]["id"], cand["id"]);
     Ok(())
@@ -624,7 +574,6 @@ async fn ids_and_candidates_cannot_be_turned_against_the_library() -> TestResult
     }
     let s = search(&r, json!({})).await?;
     let cand = s["candidates"][0]["id"].as_str().unwrap().to_owned();
-    // A candidate of one album cannot be written into another.
     let second = folder_id(Path::new("Artist/Second"));
     let resp = post_json(
         &r,
@@ -646,13 +595,13 @@ async fn ids_and_candidates_cannot_be_turned_against_the_library() -> TestResult
             .status,
         404
     );
-    // Bodies are strict JSON.
-    let resp = http_request(
+    let resp = http_request_within(
+        PATIENCE,
         r.h.addr,
         "POST",
         &format!("/api/covers/album/{}/save", r.album),
         &[("Content-Type", "text/plain")],
-        Some("{}"),
+        Some("{}".as_bytes()),
     )
     .await?;
     assert_eq!(resp.status, 415);
@@ -663,8 +612,8 @@ async fn ids_and_candidates_cannot_be_turned_against_the_library() -> TestResult
     )
     .await?;
     assert_eq!(resp.status, 400);
-    // A cross-site page cannot trigger anything.
-    let resp = http_request(
+    let resp = http_request_within(
+        PATIENCE,
         r.h.addr,
         "POST",
         &format!("/api/covers/album/{}/save", r.album),
@@ -672,7 +621,7 @@ async fn ids_and_candidates_cannot_be_turned_against_the_library() -> TestResult
             ("Content-Type", "application/json"),
             ("Origin", "http://evil.example"),
         ],
-        Some(&json!({"candidate": cand}).to_string()),
+        Some(json!({"candidate": cand}).to_string().as_bytes()),
     )
     .await?;
     assert_eq!(resp.status, 403);
@@ -691,7 +640,6 @@ async fn changing_routes_need_a_paired_device_when_the_token_is_on() -> TestResu
     )
     .await?;
     assert_eq!(resp.status, 403);
-    // Reading stays open.
     assert_eq!(http_get(r.h.addr, "/api/covers").await?.status, 200);
     Ok(())
 }
@@ -728,7 +676,6 @@ async fn marks_move_albums_between_the_lists() -> TestResult {
         ),
         (Some(0), Some(1))
     );
-    // Saved in the state directory.
     let saved = std::fs::read_to_string(r.state.join("covers.json"))?;
     assert!(saved.contains(&r.album));
     assert_eq!(mark("clear").await?.status, 204);
@@ -750,8 +697,6 @@ async fn the_bulk_job_suggests_and_writes_only_what_is_approved() -> TestResult 
         }
     };
     assert_eq!(status["bulk"]["done"], 2);
-    // Both fake albums are called "Album" by the sources only for the first one; the second
-    // matches nothing and goes on the Wanted list.
     let suggestions = status["bulk"]["suggestions"]
         .as_array()
         .ok_or("no suggestions")?;
@@ -769,8 +714,6 @@ async fn the_bulk_job_suggests_and_writes_only_what_is_approved() -> TestResult 
     )
     .await?;
     assert_eq!(resp.status, 204, "{}", String::from_utf8_lossy(&resp.body));
-    // Approving runs in the background (hundreds of covers outlast a request): the status
-    // counts down and then says it is written.
     let done = loop {
         let m = next_within(&mut ws, Duration::from_secs(30)).await?;
         if m["type"] == "cover_status" && m["bulk"]["written"] == 1 && m["bulk"]["writing"] == 0 {
@@ -798,7 +741,6 @@ async fn an_approved_cover_that_cannot_be_written_is_reported_and_kept() -> Test
             break;
         }
     }
-    // Someone put a cover.jpg there since the search: it is not replaced without asking.
     std::fs::write(cover_path(&r), b"theirs")?;
     let resp = post_json(
         &r,
@@ -858,7 +800,6 @@ async fn keys_are_write_only() -> TestResult {
     Ok(())
 }
 
-/// One album known by MusicBrainz id and name, for the real-source check.
 struct OneAlbum(tonearm::covers::AlbumInfo);
 
 impl tonearm::covers::AlbumSource for OneAlbum {
@@ -871,9 +812,6 @@ impl tonearm::covers::AlbumSource for OneAlbum {
     fn cover_changed(&self, _: &str) {}
 }
 
-/// Against the real sources, over the internet: `TONEARM_REAL_SOURCES=1 cargo test -p tonearm
-/// --test covers real_sources -- --ignored --nocapture`. Not run in CI (no network there, and
-/// the sources' rate limits are for people, not for every push).
 #[tokio::test]
 #[ignore = "needs the internet; run by hand"]
 async fn real_sources() -> TestResult {
@@ -882,7 +820,6 @@ async fn real_sources() -> TestResult {
         return Ok(());
     }
     let cases = [
-        // (artist, album, MusicBrainz release id)
         (
             "Radiohead",
             "OK Computer",
@@ -891,7 +828,6 @@ async fn real_sources() -> TestResult {
         ("Daft Punk", "Discovery", None),
         ("Björk", "Homogenic", None),
     ];
-    // One client for all, as in the server: the pacing per host is shared.
     let http = tonearm::net::Fetcher::new(None);
     for (artist, title, mbid) in cases {
         let base = std::env::temp_dir().join(format!(

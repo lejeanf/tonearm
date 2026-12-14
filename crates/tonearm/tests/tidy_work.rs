@@ -13,17 +13,6 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 const FILES: usize = 800;
 const AUDIO: usize = 16 * 1024;
 
-fn flac() -> Vec<u8> {
-    let mut v = b"fLaC".to_vec();
-    v.extend([0x80, 0, 0, 34]);
-    v.extend([0x10, 0, 0x10, 0, 0, 0, 0, 0, 0, 0]);
-    v.extend([0x01, 0xF4, 0x00, 0xF0, 0, 0, 0, 0]);
-    v.extend([0; 16]);
-    v.extend([0xFF, 0xF8, 0xC4, 0x08]);
-    v.resize(AUDIO, 0x55);
-    v
-}
-
 fn uri(n: usize) -> String {
     format!("A/Big/{n:04}.flac")
 }
@@ -50,7 +39,7 @@ async fn rig(files: usize) -> Result<Rig, Box<dyn std::error::Error>> {
     let music = dir.join("music");
     std::fs::create_dir_all(&state)?;
     std::fs::create_dir_all(music.join("A/Big"))?;
-    let bytes = flac();
+    let bytes = flac_of(AUDIO);
     let mut songs = Vec::new();
     for n in 1..=files {
         std::fs::write(music.join(uri(n)), &bytes)?;

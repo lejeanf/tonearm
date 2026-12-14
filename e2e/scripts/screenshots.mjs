@@ -1,12 +1,4 @@
-﻿// Captures the screenshots used by README.md and docs/USER-GUIDE.md, from a real server on
-// the fake MPD's demo library and fake outside services. Needs TONEARM_BIN and
-// TONEARM_FAKE_MPD (see docs/DEVELOPMENT.md):
-//
-//   cd e2e && TONEARM_BIN=... TONEARM_FAKE_MPD=... node scripts/screenshots.mjs
-//
-// Output goes to docs/images/ (or OUT_DIR). Phone shots are 390x844 at 2x; the desktop shot
-// is 1280x800 at 1x.
-import { chromium } from "@playwright/test";
+﻿import { chromium } from "@playwright/test";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,7 +13,6 @@ mkdirSync(OUT, { recursive: true });
 
 const BAND = "The Example Band/First Light";
 
-/** A WAV whose loudness varies, so the waveform has a shape. */
 function wav(seconds = 60, rate = 8000) {
   const n = seconds * rate;
   const b = Buffer.alloc(44 + n * 2);
@@ -136,7 +127,6 @@ async function open(ctx, hash) {
 
 const failed = [];
 
-/** One screenshot on a fresh page, so one state never leaks into the next. */
 async function shot(name, hash, prepare, ctx = phone) {
   let page;
   try {
@@ -154,7 +144,6 @@ async function shot(name, hash, prepare, ctx = phone) {
 }
 
 try {
-  // Connect the fake Lidarr once, the way a user would.
   {
     const p = await open(phone, "/settings/requests");
     const field = p.getByLabel("Address");
@@ -166,7 +155,6 @@ try {
     await p.waitForTimeout(2000);
     await p.close();
   }
-  // Something playing, a little way in.
   {
     const p = await open(phone, "/radios");
     await p.locator(".np-open").click();

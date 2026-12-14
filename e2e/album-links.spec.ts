@@ -1,13 +1,7 @@
 import { type Locator, type Page, expect, test } from "@playwright/test";
-import { startServer } from "./start-server.mjs";
+import { useServer } from "./helpers";
 
-let target: Awaited<ReturnType<typeof startServer>>;
-test.beforeAll(async () => {
-  target = await startServer({ library: "untagged" });
-});
-test.afterAll(async () => {
-  await target?.stop();
-});
+const target = useServer({ library: "untagged" });
 
 for (const [kind, album, track, artist] of [
   ["a tagged", "First Light", "Harbour", "The Example Band"],

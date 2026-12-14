@@ -1,39 +1,21 @@
-/**
- * The counts on the Music page's chips are the counts of the fixing pages, and a page that
- * is open follows a change made elsewhere. A real server and the fake MPD's `duplicates`
- * library.
- *
- * Needs TONEARM_BIN and TONEARM_FAKE_MPD.
- */
 import { expect, test, type Page } from "@playwright/test";
-import { startServer } from "./start-server.mjs";
+import { gotoReady, useServer } from "./helpers";
 
-let target: Awaited<ReturnType<typeof startServer>>;
-test.beforeAll(async () => {
-  target = await startServer({
-    library: "duplicates",
-    env: { TONEARM_COVER_SOURCES: "false" },
-    audio: {
-      "The Example Band/First Light/01 Opening.flac": Buffer.from("same audio"),
-      "Downloads/The Example Band/First Light/01 Opening.flac": Buffer.from("same audio"),
-      "The Example Band/First Light/03 Paper Moon.flac": Buffer.from("the original"),
-      "The Example Band/Best Of/03 Paper Moon.mp3": Buffer.from("a remaster"),
-    },
-  });
-});
-test.afterAll(async () => {
-  await target?.stop();
-});
-test.beforeEach(() => {
-  test.skip(!target.hasPlayer, "needs the Tonearm server and the fake MPD (TONEARM_BIN, TONEARM_FAKE_MPD)");
-});
+const target = useServer({
+  library: "duplicates",
+  env: { TONEARM_COVER_SOURCES: "false" },
+  audio: {
+    "The Example Band/First Light/01 Opening.flac": Buffer.from("same audio"),
+    "Downloads/The Example Band/First Light/01 Opening.flac": Buffer.from("same audio"),
+    "The Example Band/First Light/03 Paper Moon.flac": Buffer.from("the original"),
+    "The Example Band/Best Of/03 Paper Moon.mp3": Buffer.from("a remaster"),
+  },
+}, { needs: "player" });
 
 async function open(page: Page, hash: string) {
-  await page.goto(`${target.url}/#/music/${hash}`);
-  await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
+  await gotoReady(page, `${target.url}/#/music/${hash}`);
 }
 
-/** The number before `unit` in `text`, or 0 when the chip leaves it out. */
 function before(text: string, unit: string): number {
   const m = text.match(new RegExp(`(\\d+) ${unit}`));
   return m ? Number(m[1]) : 0;

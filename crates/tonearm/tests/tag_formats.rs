@@ -5,7 +5,7 @@ mod inspect;
 
 use std::path::Path;
 
-use audio::{EVERY, Folder, Kind, Rng};
+use audio::{EVERY, Folder, Kind, Rng, all_pass};
 use inspect::{Parts, key, parts};
 use tonearm::tidy::tags::{self, Field, Values};
 
@@ -120,10 +120,6 @@ fn folder_of(kind: Kind, bytes: &[u8]) -> (Folder, std::path::PathBuf) {
     let folder = Folder::new("formats");
     let path = folder.put(kind.file(), bytes);
     (folder, path)
-}
-
-fn all_pass(failures: &[String]) {
-    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 
 #[test]
