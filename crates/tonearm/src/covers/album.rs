@@ -1,6 +1,4 @@
-//! What the cover finder needs from the library: albums, their folders and cover state
-//! (docs/ARCHITECTURE.md, "Cover finder").
-
+use crate::util::lock;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -11,9 +9,7 @@ use tonearm_proto::covers::LOW_RES_PX;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CoverFlag {
-    /// No embedded art and no folder image.
     Missing,
-    /// The best image's short side, in pixels (low-res under [`LOW_RES_PX`]).
     Present { px: u32 },
 }
 
@@ -31,42 +27,27 @@ pub struct AlbumInfo {
     pub id: String,
     pub artist: String,
     pub title: String,
-    /// The album's folder: relative to the music root (or absolute, under it). `cover.jpg` is
-    /// written here, after the checks in [`super::write`].
     pub dir: PathBuf,
-    /// MusicBrainz release id from the tags (Lidarr writes it).
     pub mb_release_id: Option<String>,
-    /// MusicBrainz release-group id from the tags.
     pub mb_release_group_id: Option<String>,
     pub cover: CoverFlag,
 }
 
-/// The library, seen from the cover finder. Implementations must be cheap to call: they are
-/// asked on every overview request.
 pub trait AlbumSource: Send + Sync {
     fn album(&self, id: &str) -> Option<AlbumInfo>;
-    /// Every album that is missing a cover or whose cover is low-res.
     fn albums_missing_covers(&self) -> Vec<AlbumInfo>;
-    /// `cover.jpg` of this album was written or put back: drop its thumbnails and read its
-    /// cover again.
     fn cover_changed(&self, id: &str);
-    /// A library still reading its covers reports unchecked albums as having one.
     fn cover_known(&self, _id: &str) -> bool {
         true
     }
-    /// False while the library has not been read yet (the overview says "still reading").
     fn ready(&self) -> bool {
         true
     }
-    /// Changes whenever the albums or their covers may have changed: the finder recounts when it
-    /// does (it looks every second). Sources that cannot tell keep the default; they are
-    /// recounted every minute.
     fn version(&self) -> u64 {
         0
     }
 }
 
-/// Album ids are the library's (`u32`, as text).
 pub struct LibrarySource(pub crate::library::Handle);
 
 impl LibrarySource {
@@ -77,7 +58,6 @@ impl LibrarySource {
                 px: c.width.min(c.height),
             },
             Some(c) if c.flag == Lib::Missing => CoverFlag::Missing,
-            // Not looked at yet: not listed as missing, but the finder still works on it.
             _ => CoverFlag::Present { px: LOW_RES_PX },
         };
         AlbumInfo {
@@ -115,8 +95,6 @@ impl AlbumSource for LibrarySource {
             .collect()
     }
 
-    /// Every album that reads its folder image from this album's folder is looked at again:
-    /// the discs or albums that share a folder all get the new `cover.jpg`.
     fn cover_changed(&self, id: &str) {
         let Ok(n) = id.parse::<u32>() else { return };
         let index = self.0.index();
@@ -166,15 +144,10 @@ impl std::fmt::Debug for Library {
     }
 }
 
-/// How deep a scan goes below the root (Artist/Album/CD1 is 3).
 const MAX_DEPTH: usize = 4;
-/// Folders visited at most in one scan.
 const MAX_FOLDERS: usize = 50_000;
-/// A scan older than this is redone on the next request.
 const RESCAN_AFTER: Duration = Duration::from_secs(10 * 60);
 
-/// Stand-in without a library: a folder with audio files is an album (`Artist/Album`).
-/// Embedded art is not read, so albums that only have it are listed as missing.
 pub struct FolderScan {
     root: PathBuf,
     state: Mutex<ScanState>,
@@ -197,7 +170,6 @@ impl FolderScan {
         scan
     }
 
-    /// A scan done right now (tests and the first request without a runtime).
     pub fn scan_now(root: PathBuf) -> Arc<Self> {
         let albums = scan(&root);
         Arc::new(Self {
@@ -212,22 +184,18 @@ impl FolderScan {
 
     fn snapshot(self: &Arc<Self>) -> Arc<HashMap<String, AlbumInfo>> {
         let stale = {
-            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let st = lock(&self.state);
             st.at.is_none_or(|t| t.elapsed() > RESCAN_AFTER) && !st.running
         };
         if stale {
             self.refresh_in_background();
         }
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .albums
-            .clone()
+        lock(&self.state).albums.clone()
     }
 
     fn refresh_in_background(self: &Arc<Self>) {
         {
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut st = lock(&self.state);
             if st.running {
                 return;
             }
@@ -236,7 +204,7 @@ impl FolderScan {
         let me = self.clone();
         let work = move || {
             let albums = scan(&me.root);
-            let mut st = me.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut st = lock(&me.state);
             st.albums = Arc::new(albums);
             st.at = Some(Instant::now());
             st.running = false;
@@ -250,7 +218,6 @@ impl FolderScan {
     }
 }
 
-/// Wraps a [`FolderScan`] as an [`AlbumSource`] (the scan needs `Arc<Self>` for its refresh).
 pub struct ScanSource(pub Arc<FolderScan>);
 
 impl AlbumSource for ScanSource {
@@ -272,7 +239,7 @@ impl AlbumSource for ScanSource {
 
     fn cover_changed(&self, id: &str) {
         let scan = &self.0;
-        let mut st = scan.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = lock(&scan.state);
         let Some(album) = st.albums.get(id).cloned() else {
             return;
         };
@@ -289,16 +256,10 @@ impl AlbumSource for ScanSource {
     }
 
     fn ready(&self) -> bool {
-        self.0
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .at
-            .is_some()
+        lock(&self.0.state).at.is_some()
     }
 }
 
-/// The id of a folder: a hash of its path relative to the root.
 pub fn folder_id(rel: &Path) -> String {
     let digest = Sha256::digest(rel.to_string_lossy().as_bytes());
     digest[..8].iter().map(|b| format!("{b:02x}")).collect()
@@ -319,7 +280,6 @@ fn scan(root: &Path) -> HashMap<String, AlbumInfo> {
         };
         let mut has_audio = false;
         for entry in entries.flatten() {
-            // `file_type` does not follow links: linked folders are not walked into.
             let Ok(ft) = entry.file_type() else { continue };
             let path = entry.path();
             if ft.is_dir() {
@@ -374,7 +334,6 @@ fn has_ext(path: &Path, exts: &[&str]) -> bool {
         .is_some_and(|e| exts.iter().any(|x| e.eq_ignore_ascii_case(x)))
 }
 
-/// The best folder image of `dir`, by its header only.
 fn folder_cover(dir: &Path) -> CoverFlag {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return CoverFlag::Missing;
@@ -395,7 +354,6 @@ fn folder_cover(dir: &Path) -> CoverFlag {
         if !entry.file_type().is_ok_and(|t| t.is_file()) {
             continue;
         }
-        // The header is in the first few kilobytes (JPEG: up to the SOF marker).
         let px = read_head(&path, 256 * 1024)
             .and_then(|b| super::image::dimensions(&b))
             .map_or(1, |(w, h)| w.min(h));
@@ -467,7 +425,6 @@ mod tests {
         assert_eq!(ogg.cover, CoverFlag::Present { px: 500 });
         let dsd = src.album(&folder_id(Path::new("Artist C/Dsd"))).unwrap();
         assert_eq!(dsd.cover, CoverFlag::Missing);
-        // A cover written later is seen after `cover_changed`.
         let first = missing[0].clone();
         std::fs::write(
             root.join(&first.dir).join("cover.jpg"),

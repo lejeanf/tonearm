@@ -1,6 +1,3 @@
-//! The Liked and Disliked lists and the trash over HTTP. Changes to the trash are gated like
-//! the cover finder's writes; reading is not.
-
 use std::net::SocketAddr;
 
 use axum::extract::{ConnectInfo, Path, Request, State};
@@ -35,7 +32,6 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/api/trash/ghost/delete", post(ghost_delete))
 }
 
-/// A job that was started: 202 and its status. `GET /api/trash` follows it.
 fn started(r: Result<WorkStatus, String>) -> Response {
     match r {
         Ok(job) => no_store((StatusCode::ACCEPTED, Json(job)).into_response()),
@@ -124,7 +120,6 @@ async fn restore_many(
     started(app.trash.restore_many(body.ids).await)
 }
 
-/// Starts emptying as the job: 202. Old pages read any 2xx as done.
 async fn empty(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -139,7 +134,6 @@ async fn empty(
     started(app.trash.start_empty().await)
 }
 
-/// Asks the running job to stop after the item it is on.
 async fn stop(
     State(app): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,

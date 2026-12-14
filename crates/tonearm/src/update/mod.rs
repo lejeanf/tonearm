@@ -1,6 +1,3 @@
-//! The updater: signed releases from GitHub, installed by a small root helper.
-//! See docs/ARCHITECTURE.md, "Updater".
-
 pub mod apply;
 pub mod github;
 pub mod service;
@@ -15,20 +12,16 @@ pub use service::{Updater, UpdaterConfig};
 
 pub const DEFAULT_API_URL: &str = "https://api.github.com/repos/lejeanf/tonearm/releases";
 pub const SUMS: &str = "SHA256SUMS";
-/// The request file (in the state directory) the helper's path unit watches.
 pub const REQUEST_FILE: &str = "update-request";
 pub const STATUS_FILE: &str = "update-status.json";
-/// Where the server leaves a verified release for the helper (in the state directory).
 pub const STAGED_DIR: &str = "update-staged";
 pub const MAX_BINARY_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_SUMS_BYTES: usize = 4096;
 
-/// The release file name of the server binary for `version` (`0.1.0`, no `v`).
 pub fn asset_name(version: &str) -> String {
     format!("tonearm-v{version}-x86_64-unknown-linux-musl")
 }
 
-/// The staged files of a release, by role: binary, its signature, checksums, their signature.
 pub fn staged_names(version: &str) -> [String; 4] {
     let bin = asset_name(version);
     [
@@ -39,18 +32,13 @@ pub fn staged_names(version: &str) -> [String; 4] {
     ]
 }
 
-/// What the helper writes to [`STATUS_FILE`] after every step.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct HelperStatus {
-    /// Format of this file; 1 so far. Its presence says the helper is set up.
     pub helper: u32,
-    /// The version kept for a rollback.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous: Option<String>,
-    /// The running or last install or rollback.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job: Option<Job>,
-    /// Unix time (seconds) of the last write.
     #[serde(default)]
     pub at: u64,
 }
@@ -62,7 +50,6 @@ impl HelperStatus {
     }
 }
 
-/// The request the server writes for the helper.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
     Install(String),
@@ -77,7 +64,6 @@ impl Request {
         }
     }
 
-    /// Strict: `install <version>` or `rollback`, nothing else (the file is untrusted).
     pub fn parse(text: &[u8]) -> Option<Self> {
         if text.len() > 96 {
             return None;

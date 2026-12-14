@@ -1,6 +1,4 @@
-//! The radio-browser.info station directory. Only the search text and filters go out.
-//! See docs/ARCHITECTURE.md, "Station directory".
-
+use crate::util::lock;
 use std::collections::HashMap;
 use std::future::Future;
 use std::net::SocketAddr;
@@ -17,25 +15,19 @@ use crate::net::fetch::encode;
 use crate::net::{Fetcher, Request};
 
 const SERVERS_URL: &str = "https://all.api.radio-browser.info/json/servers";
-/// Used when that list cannot be fetched.
 const FALLBACK_SERVERS: [&str; 3] = [
     "https://de1.api.radio-browser.info",
     "https://de2.api.radio-browser.info",
     "https://fi1.api.radio-browser.info",
 ];
-/// A discovered server must be one of radio-browser's.
 const SERVER_SUFFIX: &str = "radio-browser.info";
 
 pub const SEARCH_TTL: Duration = Duration::from_secs(10 * 60);
-/// How long the server list and the filter lists are reused.
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
-/// How long the fallback servers stand in for a list that could not be fetched.
 const FALLBACK_TTL: Duration = Duration::from_secs(10 * 60);
 const MAX_CACHED: usize = 256;
 pub const ATTEMPTS: usize = 3;
-/// Each attempt: connecting, the request and the whole body.
 const TIMEOUT: Duration = Duration::from_secs(8);
-/// Largest answer read (50 stations are about 50 KB; the lists are cut by `limit`).
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 const PARALLEL: usize = 4;
 const PROBES: usize = 2;
@@ -51,12 +43,10 @@ const MAX_NAME: usize = 100;
 const MAX_TAGS: usize = 10;
 const MAX_BITRATE: u64 = 10_000;
 
-/// What a search asks for. Every field is optional; with none, the most listened stations.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SearchQuery {
     pub q: String,
     pub tag: String,
-    /// A country's ISO code, or its name.
     pub country: String,
     pub language: String,
     pub limit: usize,
@@ -182,7 +172,6 @@ fn text_of(v: &Value, key: &str, max: usize) -> String {
     clean(&one_line.join(" "), max)
 }
 
-/// An address that passes the outbound guard, else empty.
 fn address_of(v: &Value, key: &str) -> String {
     let s = v
         .get(key)
@@ -196,8 +185,6 @@ fn address_of(v: &Value, key: &str) -> String {
     }
 }
 
-/// One radio-browser station as a [`RadioHit`]; `None` when it has no name or no stream
-/// address that passes the outbound guard.
 pub fn map_station(v: &Value) -> Option<RadioHit> {
     let name = text_of(v, "name", MAX_NAME);
     let url = match address_of(v, "url_resolved") {
@@ -257,8 +244,6 @@ pub fn map_station(v: &Value) -> Option<RadioHit> {
     })
 }
 
-/// The stations of a `/json/stations/...` answer: unusable entries are left out, so are
-/// repeats of one stream address, and at most `limit` are kept.
 pub fn parse_stations(body: &[u8], limit: usize) -> Result<Vec<RadioHit>, String> {
     let Value::Array(items) = serde_json::from_slice::<Value>(body)
         .map_err(|_| "the directory's answer is not valid JSON".to_owned())?
@@ -281,8 +266,6 @@ pub fn parse_stations(body: &[u8], limit: usize) -> Result<Vec<RadioHit>, String
     Ok(out)
 }
 
-/// A `/json/tags`, `/json/countries` or `/json/languages` answer. A country is searched by
-/// its ISO code (`iso_3166_1`) and shown by name.
 pub fn parse_filter_list(
     body: &[u8],
     countries: bool,
@@ -323,8 +306,6 @@ pub fn parse_filter_list(
     Ok(out)
 }
 
-/// The server addresses (`https://host`) of a `/json/servers` answer; anything that is not a
-/// radio-browser host name is dropped.
 pub fn parse_servers(body: &[u8]) -> Vec<String> {
     let Ok(Value::Array(items)) = serde_json::from_slice::<Value>(body) else {
         return Vec::new();
@@ -379,13 +360,8 @@ fn random_index() -> usize {
 
 #[derive(Debug, Clone, Default)]
 pub struct DirectoryConfig {
-    /// Fixed server addresses (`https://host`): a private mirror from `[radio] directory_url`
-    /// or a test's. Empty: radio-browser's own published servers.
     pub servers: Vec<String>,
-    /// The servers were chosen by the administrator, so the local-network rule is skipped for
-    /// them (and for them alone).
     pub trusted: bool,
-    /// Tests only: connect here whatever a name resolves to (see [`Fetcher::new`]).
     pub connect_to: Option<SocketAddr>,
 }
 
@@ -419,7 +395,6 @@ impl Directory {
         })
     }
 
-    /// The guarded client, shared with the address resolver ([`super::resolve`]).
     pub fn fetcher(&self) -> &Arc<Fetcher> {
         &self.http
     }
@@ -487,12 +462,12 @@ impl Directory {
     }
 
     fn cached(&self, key: &str) -> Option<RadioSearch> {
-        let cache = self.searches.lock().unwrap_or_else(|e| e.into_inner());
+        let cache = lock(&self.searches);
         cache.get(key, Instant::now())
     }
 
     fn remember(&self, key: String, answer: &RadioSearch) {
-        let mut cache = self.searches.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cache = lock(&self.searches);
         cache.put(key, answer.clone(), Instant::now());
     }
 
@@ -514,7 +489,6 @@ impl Directory {
         Ok(answer)
     }
 
-    /// The stations the directory lists under exactly this stream address.
     pub async fn by_url(&self, url: &str) -> Result<Vec<RadioHit>, String> {
         let key = format!("u\u{1}{}", tonearm_proto::radio::stream_key(url));
         if let Some(hit) = self.cached(&key) {
@@ -569,8 +543,6 @@ impl Directory {
 mod tests {
     use super::*;
 
-    /// radio-browser's JSON shape, hand-written. `PRIVATE_HOST` stands for a home-network
-    /// address, filled in by [`stations`].
     const STATIONS: &str = r#"[
       {"stationuuid":"9617a958-0601-11e8-ae97-52543be04c81","name":"  BBC Radio 1  ",
        "url":"http://stream.example.com/r1.pls","url_resolved":"https://stream.example.com/r1/live.aac",

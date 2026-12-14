@@ -1,12 +1,9 @@
-//! The music folder and the audio output, changed from the interface. The files are root's, so
-//! the service writes a request into its state directory and `tonearm host-apply` (root, see
-//! [`apply`]) carries it out. See docs/ARCHITECTURE.md, "Host helper".
-
 pub mod apply;
 pub mod files;
 pub mod probe;
 pub mod setup;
 
+use crate::util::lock;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -18,7 +15,6 @@ use tonearm_proto::host::{
 
 pub const REQUEST_FILE: &str = "host-request";
 pub const STATUS_FILE: &str = "host-status.json";
-/// A helper that said nothing for this long is not coming.
 const HELPER_TIMEOUT: Duration = Duration::from_secs(90);
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -40,7 +36,6 @@ impl Action {
         }
     }
 
-    /// Refused here as well as by the helper, so the user hears at once.
     fn checked(self) -> Result<Self, String> {
         Ok(match self {
             Self::Refresh => Self::Refresh,
@@ -64,7 +59,6 @@ pub struct Request {
     pub action: Action,
 }
 
-/// Written by the helper, read by the server.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Status {
     pub job: Option<Job>,
@@ -78,7 +72,6 @@ pub fn read_status(state_dir: &Path) -> Option<Status> {
     serde_json::from_slice(&raw).ok()
 }
 
-/// The control device of an ALSA device: `hw:1,0` gives `hw:1`, `hw:CARD=x,DEV=0` gives `hw:x`.
 pub(crate) fn control_device(device: &str) -> Option<String> {
     let rest = device.strip_prefix("plug").unwrap_or(device);
     let card = rest.strip_prefix("hw:")?.split(',').next()?;
@@ -86,7 +79,6 @@ pub(crate) fn control_device(device: &str) -> Option<String> {
     (!card.is_empty()).then(|| format!("hw:{card}"))
 }
 
-/// The playback volume to turn, from `amixer scontents`.
 pub(crate) fn playback_control(contents: &str) -> Option<String> {
     const PREFERRED: [&str; 5] = ["Master", "PCM", "Digital", "Speaker", "Headphone"];
     let mut name = None;
@@ -109,9 +101,6 @@ pub(crate) fn playback_control(contents: &str) -> Option<String> {
         .map(|n| (*n).to_owned())
 }
 
-/// The mixer of an output. `volume`: Tonearm's own, wanted when no cuemix-web has it; the
-/// card's control when it has one (`control` names it, given the control device), else MPD's
-/// software volume.
 pub fn mixer(
     output: &Output,
     volume: bool,
@@ -130,7 +119,6 @@ pub fn mixer(
         .unwrap_or(files::Mixer::Software)
 }
 
-/// `None` without `amixer` (alsa-utils) or a card it can open.
 pub fn amixer(device: &str) -> Option<String> {
     let out = std::process::Command::new("amixer")
         .args(["-D", device, "scontents"])
@@ -141,7 +129,6 @@ pub fn amixer(device: &str) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// The playback devices from ALSA's `pcm` and `cards` lists.
 fn parse_devices(pcm: &str, cards: &str) -> Vec<Device> {
     let card_name = |n: u32| {
         cards.lines().find_map(|l| {
@@ -174,7 +161,6 @@ pub fn devices() -> Vec<Device> {
     parse_devices(&read("/proc/asound/pcm"), &read("/proc/asound/cards"))
 }
 
-/// The user the server runs as, for messages.
 pub fn user_name() -> String {
     std::env::var("USER")
         .ok()
@@ -185,22 +171,15 @@ pub fn user_name() -> String {
 #[derive(Debug, Default)]
 struct State {
     last_id: u64,
-    /// Asked of the helper and not answered yet.
     pending: Option<(u64, JobKind, Instant)>,
-    /// A test run by the server itself, without a helper.
     local: Option<Job>,
 }
 
-/// The server's side.
 #[derive(Debug)]
 pub struct Host {
     state_dir: Option<PathBuf>,
     folder: PathBuf,
     state: Arc<Mutex<State>>,
-}
-
-fn lock(state: &Mutex<State>) -> std::sync::MutexGuard<'_, State> {
-    state.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 impl Host {
@@ -263,7 +242,6 @@ impl Host {
         }
     }
 
-    /// Starts an action; the result appears in [`Host::info`] under the returned id.
     pub fn submit(&self, action: Action) -> Result<u64, String> {
         let action = action.checked()?;
         let status = self.status();
@@ -271,7 +249,6 @@ impl Host {
         let since_epoch = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default();
-        // Its id is the time it was asked: a restart of the server does not forget it.
         if status.and_then(|s| s.job).is_some_and(|j| {
             j.state == JobState::Running
                 && since_epoch.saturating_sub(Duration::from_millis(j.id)) < HELPER_TIMEOUT
@@ -287,7 +264,6 @@ impl Host {
             || state.local.as_ref().is_some_and(busy)
         {
             drop(state);
-            // An answered request is no longer pending.
             let info = self.info();
             if info.job.as_ref().is_some_and(busy) {
                 return Err("Tonearm is still working on the last change".into());

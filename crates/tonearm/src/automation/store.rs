@@ -1,6 +1,3 @@
-//! `automations.json` in the state directory. An unreadable file is never overwritten:
-//! the store comes up empty and refuses changes.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -21,7 +18,6 @@ struct FileData {
     devices: Vec<Device>,
     rules: Vec<Rule>,
     last_runs: Vec<LastRun>,
-    /// Rule id → time of its last complete run (once-a-day).
     last_ok: BTreeMap<u32, u64>,
 }
 
@@ -107,7 +103,6 @@ impl Store {
         })
     }
 
-    /// `id` 0 adds. Model and password flag are the server's to set.
     pub fn put_device(&mut self, mut d: Device, has_password: bool) -> Result<u32, String> {
         self.writable()?;
         let name = d.name.trim().to_owned();

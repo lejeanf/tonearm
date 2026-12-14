@@ -285,6 +285,14 @@ MUTATIONS = [
         "files: g.songs.iter().map(|s| s.uri.clone()).collect(),",
         "files: Vec::new(),",
     ),
+    (
+        "a count that wraps past the page's range",
+        "lib|util::tests::a_count_too_big",
+        "a count past the range must not wrap",
+        "util.rs",
+        "u32::try_from(n).unwrap_or(u32::MAX)",
+        "n as u32",
+    ),
 ]
 
 

@@ -1,6 +1,3 @@
-//! What the HTTP routes share: the same-origin check, the pairing gate of changing routes with
-//! their JSON bodies, and `Cache-Control: no-store` (docs/ARCHITECTURE.md, "Security model").
-
 use std::net::SocketAddr;
 
 use axum::extract::Request;
@@ -12,7 +9,6 @@ use super::admin::is_admin;
 use super::body::{check_json_content_type, parse_json, refuse};
 use super::server::{AppState, origin_allowed};
 
-/// The largest JSON body of a gated route, unless the route asks for more.
 pub(super) const MAX_JSON: usize = 16 * 1024;
 
 pub(super) fn no_store(mut resp: Response) -> Response {
@@ -34,13 +30,11 @@ pub(super) fn check_origin(
     }
 }
 
-/// The checks of one area's changing routes: same origin, then a paired device.
 pub(super) struct Gate {
     needs: &'static str,
 }
 
 impl Gate {
-    /// `needs` starts the refusal of an unpaired device, up to the verb: `"covers need"`.
     pub(super) const fn new(needs: &'static str) -> Self {
         Self { needs }
     }
@@ -65,8 +59,6 @@ impl Gate {
             .into_response())
     }
 
-    /// The checks, then a typed JSON body of at most [`MAX_JSON`] bytes. An empty body is
-    /// `empty` when there is one.
     pub(super) async fn json<T: DeserializeOwned>(
         &self,
         app: &AppState,
@@ -77,7 +69,6 @@ impl Gate {
         self.body(app, peer, req, MAX_JSON, empty).await
     }
 
-    /// [`Gate::json`] with another limit and no default.
     pub(super) async fn json_up_to<T: DeserializeOwned>(
         &self,
         app: &AppState,

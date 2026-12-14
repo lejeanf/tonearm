@@ -1,11 +1,5 @@
-//! Reading and replacing the server's own files (docs/ARCHITECTURE.md, "Configuration and
-//! state"). Files in the music folder are written by `covers/write.rs` and `tidy/`, which keep
-//! the owner's permissions.
-
 use std::path::{Path, PathBuf};
 
-/// Reads a regular file of at most `max` bytes without following a link at its last
-/// component and without blocking on a FIFO (the helper reads files the server wrote).
 pub(crate) fn read_limited(path: &Path, max: usize) -> std::io::Result<Vec<u8>> {
     use std::io::Read as _;
     let mut options = std::fs::OpenOptions::new();
@@ -31,11 +25,6 @@ pub(crate) fn read_limited(path: &Path, max: usize) -> std::io::Result<Vec<u8>> 
     Ok(out)
 }
 
-/// Replaces `path` with `data` through a new temporary file next to it (never through an
-/// existing file or link) and a rename. A leftover temporary file (a crash, or a planted link)
-/// is removed first, which never follows it, and the temporary file is removed when the write
-/// fails. `mode` applies on Unix. Two writes of one path at once would share the temporary
-/// file: callers serialise them.
 pub(crate) fn write_atomic(path: &Path, data: &[u8], mode: u32) -> std::io::Result<()> {
     use std::io::Write as _;
     let tmp = tmp_path(path);
@@ -61,15 +50,11 @@ pub(crate) fn write_atomic(path: &Path, data: &[u8], mode: u32) -> std::io::Resu
         })
 }
 
-/// Held while a state file that another process also writes is read, changed and replaced:
-/// an exclusive `flock` on `<file>.lock`, released when this is dropped (or the process ends).
-/// Never held across an `.await`.
 #[derive(Debug)]
 pub(crate) struct Locked {
     _file: std::fs::File,
 }
 
-/// How long [`locked`] waits for another process to let go.
 const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 fn lock_path(path: &Path) -> PathBuf {
@@ -80,11 +65,6 @@ fn lock_path(path: &Path) -> PathBuf {
     path.with_file_name(format!("{name}.lock"))
 }
 
-/// Locks `path` against the other processes that write it (the server, the setup helper,
-/// `tonearm import-mympd`). The lock file is opened read-only when it exists (a lock does not
-/// need more), else created with mode 0600 and the owner of `path` (or of its folder), so the
-/// server and a helper run as root can both open it later. Links are not followed. `Err`: the
-/// caller must not write.
 pub(crate) fn locked(path: &Path) -> std::io::Result<Locked> {
     let lock = lock_path(path);
     let file = match open_lock(&lock, false) {
@@ -166,8 +146,6 @@ fn tmp_path(path: &Path) -> PathBuf {
     path.with_file_name(format!(".{name}.tmp"))
 }
 
-/// Reads the request file a path unit fired for and removes it, so the unit does not fire again
-/// whatever happens next. `None`: there was none. An unreadable one is an empty request.
 pub(crate) fn take_request(path: &Path, max: usize) -> Option<Vec<u8>> {
     let raw = match read_limited(path, max) {
         Ok(r) => Some(r),

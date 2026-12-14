@@ -1,5 +1,3 @@
-//! `cover-suggestions.json`: the suggestions of the last bulk search, kept over a restart.
-
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -9,12 +7,8 @@ use tonearm_proto::covers::{Candidate, Suggestion};
 use super::{Covers, SUGGESTIONS_FILE, custom, valid_album_id, valid_candidate_id};
 
 const MAX_SUGGESTIONS_FILE: u64 = 16 * 1024 * 1024;
-/// Their terms do not allow keeping copies (dropped in 0.1.6).
 const DROPPED_SOURCES: [&str; 2] = ["Deezer", "iTunes"];
 
-/// A suggestion as `cover-suggestions.json` keeps it: with the source addresses of its
-/// pictures, so a choice kept as a thumbnail can be fetched again after a restart. (A file
-/// from before the choices reads as suggestions without addresses.)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct Saved {
     #[serde(flatten)]
@@ -23,7 +17,6 @@ pub(super) struct Saved {
     pub(super) urls: BTreeMap<String, String>,
 }
 
-/// A custom source may reuse a dropped name: it is the admin's, so it is kept.
 pub(super) fn without_dropped_sources(
     mut s: Suggestion,
     custom: &[custom::CustomSource],
@@ -87,7 +80,6 @@ pub(super) async fn save_suggestions(file: &Path, suggestions: &[Saved]) {
 }
 
 impl Covers {
-    /// The suggestions as they are saved: with the addresses to fetch the other choices from.
     pub(super) fn to_save(&self, suggestions: &[Suggestion]) -> Vec<Saved> {
         suggestions
             .iter()

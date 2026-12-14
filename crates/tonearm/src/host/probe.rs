@@ -1,12 +1,9 @@
-//! A look at a music folder as the current user: can it be read, and how much music is in it.
-
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use tonearm_proto::host::FolderReport;
 
-/// A count stops here: enough to say the folder holds a library.
 const MAX_ENTRIES: u32 = 200_000;
 const MAX_TIME: Duration = Duration::from_secs(20);
 
@@ -25,7 +22,6 @@ fn cannot_read(e: &std::io::Error, path: &Path, user: &str) -> String {
     }
 }
 
-/// `None` when the answer cannot be known.
 #[cfg(unix)]
 fn writable(path: &Path) -> Option<bool> {
     use std::os::unix::ffi::OsStrExt as _;
@@ -39,7 +35,6 @@ fn writable(_: &Path) -> Option<bool> {
     None
 }
 
-/// Directories are followed through links once each.
 #[cfg(unix)]
 fn identity(path: &Path) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt as _;
@@ -51,7 +46,6 @@ fn identity(_: &Path) -> Option<(u64, u64)> {
     None
 }
 
-/// Blocking: run it off the async threads.
 pub fn probe(path: &Path, user: &str) -> FolderReport {
     match std::fs::metadata(path) {
         Ok(m) if !m.is_dir() => return refused("That is a file, not a folder".into()),

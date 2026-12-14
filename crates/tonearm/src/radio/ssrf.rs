@@ -1,6 +1,3 @@
-//! Outbound-address rules, in two layers because a name can point anywhere: [`check_url`] checks
-//! the text, [`all_public`] what it resolved to. A fetcher must connect only to checked addresses.
-
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 pub const MAX_URL_LEN: usize = 2048;
@@ -8,20 +5,14 @@ pub const MAX_URL_LEN: usize = 2048;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedUrl {
     pub https: bool,
-    /// Lowercase host; IPv6 literals without brackets.
     pub host: String,
     pub port: Option<u16>,
 }
 
-/// Parses and checks an address: scheme, host, port, local-network rules. The `Err` text is
-/// shown to the user.
 pub fn check_url(raw: &str) -> Result<ParsedUrl, String> {
     parse_url(raw, true)
 }
 
-/// [`check_url`] without the local-network rule when `refuse_local` is false. Only for an
-/// address the administrator chose in the configuration (a private radio-browser mirror),
-/// never for one a user typed.
 pub fn parse_url(raw: &str, refuse_local: bool) -> Result<ParsedUrl, String> {
     let url = raw.trim();
     if url.is_empty() {
@@ -90,8 +81,6 @@ fn split_host_port(authority: &str) -> Result<(String, Option<u16>), String> {
     Ok((host.trim_end_matches('.').to_owned(), port))
 }
 
-/// Why a host may not be contacted, or `None` when it may. `host` is lowercase, IPv6 without
-/// brackets.
 pub fn host_refusal(host: &str) -> Option<&'static str> {
     const LOCAL: &str = "local network addresses are refused";
     if host.is_empty() {
@@ -108,16 +97,12 @@ pub fn host_refusal(host: &str) -> Option<&'static str> {
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.' || b == b'_')
     {
-        // Non-ASCII (internationalised) names must arrive as punycode.
         return Some("the host name is not valid");
     }
     if host.starts_with('.') || host.contains("..") {
         return Some("the host name is not valid");
     }
     let last = host.rsplit('.').next().unwrap_or(host);
-    // `inet_aton` and friends read `2130706433`, `0x7f.1` or `0177.0.0.1` as IPv4 addresses.
-    // Std refuses those spellings, so a name that merely *looks* numeric is refused outright
-    // instead of being passed to a resolver that would accept it.
     if last.bytes().all(|b| b.is_ascii_digit()) || last.starts_with("0x") {
         return match host.parse::<Ipv4Addr>() {
             Ok(ip) if ip_is_public(IpAddr::V4(ip)) => None,
@@ -145,9 +130,6 @@ pub fn host_refusal(host: &str) -> Option<&'static str> {
     is_local_name.then_some(LOCAL)
 }
 
-/// Whether `ip` is a normal internet address: not loopback, private, link-local, shared
-/// (CGNAT), multicast, reserved or documentation space; IPv4 inside IPv6 (mapped, NAT64, 6to4)
-/// is judged by the IPv4 address it carries.
 pub fn ip_is_public(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => v4_is_public(v4),
@@ -161,25 +143,23 @@ pub fn ip_is_public(ip: IpAddr) -> bool {
                 let [c, d] = lo.to_be_bytes();
                 v4_is_public(Ipv4Addr::new(a, b, c, d))
             };
-            // ::/96 (IPv4-compatible, includes :: and ::1), 64:ff9b::/96 (NAT64).
             if s[..6] == [0; 6] {
                 return false;
             }
             if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
                 return embedded(s[6], s[7]);
             }
-            // 2002::/16 (6to4) carries an IPv4 address in bits 16..48.
             if s[0] == 0x2002 {
                 return embedded(s[1], s[2]);
             }
             !(v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
-                || (s[0] & 0xfe00) == 0xfc00 // fc00::/7 unique local
-                || (s[0] & 0xffc0) == 0xfe80 // fe80::/10 link-local
-                || (s[0] & 0xffc0) == 0xfec0 // fec0::/10 site-local (deprecated)
-                || (s[0] == 0x2001 && s[1] == 0x0db8) // documentation
-                || (s[0] & 0xe000) != 0x2000) // outside 2000::/3: not global unicast
+                || (s[0] & 0xfe00) == 0xfc00
+                || (s[0] & 0xffc0) == 0xfe80
+                || (s[0] & 0xffc0) == 0xfec0
+                || (s[0] == 0x2001 && s[1] == 0x0db8)
+                || (s[0] & 0xe000) != 0x2000)
         }
     }
 }
@@ -193,17 +173,15 @@ fn v4_is_public(ip: Ipv4Addr) -> bool {
         || ip.is_broadcast()
         || ip.is_multicast()
         || a == 0
-        || (a == 100 && (64..=127).contains(&b)) // 100.64/10 shared (CGNAT, Tailscale)
-        || (a == 192 && b == 0 && c == 0) // 192.0.0.0/24 protocol assignments
-        || (a == 192 && b == 0 && c == 2) // documentation
+        || (a == 100 && (64..=127).contains(&b))
+        || (a == 192 && b == 0 && c == 0)
+        || (a == 192 && b == 0 && c == 2)
         || (a == 198 && b == 51 && c == 100)
         || (a == 203 && b == 0 && c == 113)
-        || (a == 198 && (b == 18 || b == 19)) // benchmarking
-        || a >= 240) // reserved
+        || (a == 198 && (b == 18 || b == 19))
+        || a >= 240)
 }
 
-/// For a fetcher: every address a name resolved to must be public (one private answer among
-/// public ones is how DNS rebinding hides). An empty list is refused too.
 pub fn all_public(addrs: &[IpAddr]) -> Result<(), String> {
     if addrs.is_empty() {
         return Err("the host name does not resolve".into());
@@ -269,7 +247,6 @@ mod tests {
 
     #[test]
     fn local_network_addresses_are_refused_in_every_spelling() {
-        // Built from parts so the repository's private-address check does not flag the file.
         let lan = format!("{}.{}.1.5", 192, 168);
         let ten = format!("{}.0.0.1", 10);
         let b172 = format!("{}.{}.0.1", 172, 16);
@@ -295,7 +272,6 @@ mod tests {
             "http://box.home.arpa/s".into(),
             "http://svc.internal/s".into(),
             "http://1.0.0.127.in-addr.arpa/s".into(),
-            // Spellings a resolver would turn into 127.0.0.1.
             "http://2130706433/s".into(),
             "http://0x7f000001/s".into(),
             "http://0x7f.0.0.1/s".into(),

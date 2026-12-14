@@ -1,5 +1,4 @@
-// See docs/ARCHITECTURE.md, "MPD connections".
-
+use crate::util::lock;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -11,7 +10,6 @@ use crate::secrets::Secret;
 
 pub const POOL_SIZE: usize = 3;
 pub const BACKOFF_FIRST: Duration = Duration::from_millis(200);
-/// Capped low: after an MPD restart the interface must be back within seconds.
 pub const BACKOFF_MAX: Duration = Duration::from_secs(2);
 
 #[derive(Clone)]
@@ -55,14 +53,8 @@ impl Client {
     }
 
     pub async fn lease(&self) -> Lease {
-        // The semaphore is never closed, so this cannot fail.
         let permit = self.inner.slots.clone().acquire_owned().await.ok();
-        let conn = self
-            .inner
-            .idle
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .pop();
+        let conn = lock(&self.inner.idle).pop();
         Lease {
             client: self.clone(),
             conn,
@@ -76,18 +68,13 @@ impl Client {
     }
 
     pub fn forget_connections(&self) {
-        self.inner
-            .idle
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clear();
+        lock(&self.inner.idle).clear();
     }
 }
 
 pub struct Lease {
     client: Client,
     conn: Option<Conn>,
-    /// From the pool, so a failure may only mean it had gone stale.
     reused: bool,
     _permit: Option<OwnedSemaphorePermit>,
 }
@@ -110,7 +97,6 @@ impl Lease {
             Err(e) if !e.is_command_failure() => {
                 self.conn = None;
                 if self.reused {
-                    // A stale pooled connection: retry once on a new one.
                     self.reused = false;
                     return self.ensure().await?.command(line).await.inspect_err(|e| {
                         if !e.is_command_failure() {
@@ -152,23 +138,16 @@ impl Lease {
 impl Drop for Lease {
     fn drop(&mut self) {
         if let Some(conn) = self.conn.take() {
-            self.client
-                .inner
-                .idle
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .push(conn);
+            lock(&self.client.inner.idle).push(conn);
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IdleEvent {
-    /// Also sent after a reconnect: the engine must read everything again.
     Connected,
     Changed(Vec<Subsystem>),
     Disconnected(String),
-    /// Sent for the first failure of a streak, and for a refused password.
     Unreachable(String),
 }
 
@@ -179,7 +158,6 @@ pub fn next_backoff(previous: Option<Duration>) -> Duration {
     }
 }
 
-/// Reconnects forever; ends when the receiver is dropped.
 pub fn spawn_idle(client: Client) -> mpsc::Receiver<IdleEvent> {
     let (tx, rx) = mpsc::channel(32);
     tokio::spawn(async move {
@@ -190,7 +168,6 @@ pub fn spawn_idle(client: Client) -> mpsc::Receiver<IdleEvent> {
                 Ok(mut conn) => {
                     backoff = None;
                     reported_unreachable = false;
-                    // Pooled connections may belong to the daemon that just went away.
                     client.forget_connections();
                     if tx.send(IdleEvent::Connected).await.is_err() {
                         return;
@@ -222,7 +199,6 @@ pub fn spawn_idle(client: Client) -> mpsc::Receiver<IdleEvent> {
                         }
                     }
                     if matches!(e, MpdError::Auth(_)) {
-                        // Retrying a wrong password every 2 s helps nobody: wait longer.
                         tokio::time::sleep(Duration::from_secs(30)).await;
                     }
                 }

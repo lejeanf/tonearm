@@ -1,7 +1,4 @@
-//! Station-logo proxy: fetched by the server once, so the browser never contacts the logo's host
-//! and the CSP stays `img-src 'self' data:`. SVG is refused because it can carry script.
-//! Redirects, limits and the home page fallback: docs/ARCHITECTURE.md.
-
+use crate::util::{hex, lock};
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -16,24 +13,14 @@ use crate::net::fetch::{join_url, origin};
 use crate::net::{Fetcher, Request};
 
 pub const MAX_BYTES: usize = 512 * 1024;
-/// One fetch: connecting, the TLS handshake, the request and the whole body together.
 pub const TIMEOUT: Duration = Duration::from_secs(10);
-/// The whole search for one logo, the home page and its icons included.
 const BUDGET: Duration = Duration::from_secs(25);
-/// Redirects followed for one address.
 pub const REDIRECTS: u8 = 3;
-/// The part of a home page read for its icon links (they are in the `<head>`).
 const PAGE_BYTES: usize = 256 * 1024;
-/// Icons from the home page tried, best first.
 const PAGE_ICONS: usize = 3;
-/// A logo smaller than this (a 16 to 48 pixel favicon) is replaced by a home page icon when
-/// there is one.
 const SMALL_SIDE: u32 = 96;
-/// Largest side of an ICO picture decoded (the format stops at 256).
 const ICO_SIDE: u32 = 512;
-/// Fetches running at once (a list of stations asks for all its logos together).
 const PARALLEL: usize = 4;
-/// How long a failed address is not tried again.
 const RETRY_AFTER: Duration = Duration::from_secs(15 * 60);
 const MAX_FAILED: usize = 1024;
 pub const DIR_NAME: &str = "radio-logos";
@@ -47,7 +34,6 @@ pub struct Logo {
 }
 
 pub struct Logos {
-    /// `<state>/radio-logos`; `None` fetches every time and keeps nothing (tests).
     dir: Option<PathBuf>,
     http: Arc<Fetcher>,
     slots: Semaphore,
@@ -64,9 +50,6 @@ impl Logos {
         })
     }
 
-    /// The logo at `url`: from the cache, else fetched and cached; when `url` gives nothing
-    /// usable, an icon listed by `homepage` (or by the site of `url` when there is no home
-    /// page). `None` on any failure (the reason goes to the log at debug level only).
     pub async fn get(&self, url: &str, homepage: &str) -> Option<Logo> {
         let key = cache_key(url);
         if let Some(logo) = self.read_cached(&key).await {
@@ -76,7 +59,6 @@ impl Logos {
             return None;
         }
         let _slot = self.slots.acquire().await.ok()?;
-        // Another request may have fetched it while this one waited.
         if let Some(logo) = self.read_cached(&key).await {
             return Some(logo);
         }
@@ -100,12 +82,12 @@ impl Logos {
     }
 
     fn recently_failed(&self, url: &str) -> bool {
-        let failed = self.failed.lock().unwrap_or_else(|e| e.into_inner());
+        let failed = lock(&self.failed);
         failed.get(url).is_some_and(|t| t.elapsed() < RETRY_AFTER)
     }
 
     fn remember_failure(&self, url: &str) {
-        let mut failed = self.failed.lock().unwrap_or_else(|e| e.into_inner());
+        let mut failed = lock(&self.failed);
         if failed.len() >= MAX_FAILED {
             failed.retain(|_, t| t.elapsed() < RETRY_AFTER);
             if failed.len() >= MAX_FAILED {
@@ -121,14 +103,12 @@ impl Logos {
         if bytes.len() > MAX_BYTES {
             return None;
         }
-        // A damaged file is a miss: it is fetched again and replaced.
         Some(Logo {
             kind: Kind::sniff(&bytes)?,
             bytes,
         })
     }
 
-    /// Temp file, then rename: a crash leaves the old file or the new one.
     async fn write_cached(&self, key: &str, bytes: &[u8]) {
         let Some(dir) = &self.dir else { return };
         let result = async {
@@ -143,7 +123,6 @@ impl Logos {
         }
     }
 
-    /// The logo address, then the icons of the home page.
     async fn find(&self, url: &str, homepage: &str) -> Result<Logo, String> {
         let (small, first) = match self.fetch(url).await {
             Ok(logo) if !is_small(&logo.bytes) => return Ok(logo),
@@ -156,7 +135,6 @@ impl Logos {
         }
     }
 
-    /// The first usable icon the home page lists.
     async fn page_logo(&self, url: &str, homepage: &str, first: &str) -> Result<Logo, String> {
         let page = if homepage.trim().is_empty() {
             format!("{}/", origin(url.trim()))
@@ -197,7 +175,6 @@ impl Logos {
         }
     }
 
-    /// The icon addresses a page lists, best first.
     async fn page_icons(&self, page: &str) -> Result<Vec<String>, String> {
         let req = Request {
             url: page,
@@ -221,7 +198,6 @@ impl Logos {
     }
 }
 
-/// Whether a logo is smaller than [`SMALL_SIDE`] (unknown sizes are not).
 fn is_small(bytes: &[u8]) -> bool {
     image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
@@ -230,7 +206,6 @@ fn is_small(bytes: &[u8]) -> bool {
         .is_some_and(|(w, h)| w.max(h) < SMALL_SIDE)
 }
 
-/// An ICO's largest picture as a PNG.
 fn ico_to_png(bytes: &[u8]) -> Result<Vec<u8>, String> {
     use image::{ImageFormat, ImageReader, Limits};
     let mut reader = ImageReader::with_format(std::io::Cursor::new(bytes), ImageFormat::Ico);
@@ -252,10 +227,6 @@ fn ico_to_png(bytes: &[u8]) -> Result<Vec<u8>, String> {
     Ok(png)
 }
 
-/// The icons an HTML page lists, as absolute addresses, best first: `apple-touch-icon`, then
-/// `icon` links (largest `sizes` first), then `og:image`. SVG and `mask-icon` are left out;
-/// what is not `http`/`https` is dropped. Only a scan for tags, not an HTML parser: what it
-/// returns is fetched through the same checks as any logo address.
 pub fn icon_links(html: &str, base: &str) -> Vec<String> {
     let mut found: Vec<(u32, String)> = Vec::new();
     let lower = html.to_ascii_lowercase();
@@ -326,7 +297,6 @@ pub fn icon_links(html: &str, base: &str) -> Vec<String> {
     found.into_iter().map(|(_, a)| a).collect()
 }
 
-/// An attribute's value in a tag's text (quoted with `"` or `'`, or bare).
 fn attribute(tag: &str, name: &str) -> Option<String> {
     let lower = tag.to_ascii_lowercase();
     let mut from = 0;
@@ -353,7 +323,6 @@ fn attribute(tag: &str, name: &str) -> Option<String> {
     None
 }
 
-/// The largest side in a `sizes` value (`"180x180"`, `"16x16 32x32"`, `"any"`).
 fn largest_size(sizes: &str) -> u32 {
     sizes
         .split_ascii_whitespace()
@@ -362,12 +331,8 @@ fn largest_size(sizes: &str) -> u32 {
         .unwrap_or(0)
 }
 
-/// The file name of a logo address in the cache: SHA-256 of the address, in hex.
 pub fn cache_key(url: &str) -> String {
-    Sha256::digest(url.trim().as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    hex(&Sha256::digest(url.trim().as_bytes()))
 }
 
 #[cfg(test)]
@@ -428,7 +393,6 @@ mod tests {
         assert!(ico_to_png(b"\0\0\x01\0\x01\0garbage").is_err());
     }
 
-    /// A two-picture ICO (16 and 32 pixels), built with the `image` crate.
     fn test_ico() -> Vec<u8> {
         use image::codecs::ico::{IcoEncoder, IcoFrame};
         let frame = |side: u32| {
