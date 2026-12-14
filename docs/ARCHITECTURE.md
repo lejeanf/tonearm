@@ -803,7 +803,8 @@ face (`/api/tidy…`). Nothing is written without a confirmed request, and no fi
   one another without waiting for MPD. A merge asked while a merge job runs joins that job:
   `add` appends its batch, its file stamps and the restart record (`tidy-retry.json`, written
   by `keep_for_retry` as for any tag job), and the job's loop takes waiting batches with `next`
-  until there are none. `next` finding none ends the job's part in the queue under the same
+  until there are none. The job's first step writes the queue's record under the queue's lock,
+  so a merge that joined before it is kept. `next` finding none ends the job's part in the queue under the same
   lock as `add`, so a batch either joins the running job or starts a new one. `place` decides
   under that lock: join the job that writes, start one, or wait. Between `next` finding none
   and the job's end a new merge waits on the queue's `ending` watch channel, which `ended`

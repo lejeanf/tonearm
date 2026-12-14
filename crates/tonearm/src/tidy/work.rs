@@ -101,6 +101,14 @@ impl SpellQueue {
         self.record.is_some()
     }
 
+    fn record(&self) -> Option<Again> {
+        self.record.as_ref().map(|r| Again {
+            interrupted: true,
+            batches: r.batches.clone(),
+            seen: r.seen.clone(),
+        })
+    }
+
     fn open(&mut self, batches: &Batches, seen: &Seen) {
         self.record = Some(Again {
             interrupted: true,
@@ -874,11 +882,13 @@ impl Tidy {
                             })
                             .collect()
                     });
-                    it.keep_for_retry(Again {
+                    let merges = lock(&it.merges);
+                    it.keep_for_retry(merges.record().unwrap_or_else(|| Again {
                         interrupted: true,
                         batches: planned,
                         seen: known.clone(),
-                    });
+                    }));
+                    drop(merges);
                     known
                 })
                 .await
@@ -2461,6 +2471,41 @@ mod tests {
             assert_eq!(asked, Ok(()), "a merge waits for the job that is ending");
             rig.ended().await;
             assert_eq!(rig.artist("NOVA/Record/003.flac"), "Nova");
+        }
+
+        #[tokio::test]
+        async fn a_merge_that_joins_a_job_before_its_first_step_stays_in_the_restart_record() {
+            let rig = Rig::new(spelled(&TWO_ARTISTS));
+            let scan = rig.tidy.scan().await.expect("scan");
+            let joining = vec![rig.tidy.spelling_of(&scan, "Nova").expect("a spelling")];
+            let kept = Arc::new(Mutex::new(Vec::new()));
+            let (to, dir) = (kept.clone(), rig.dir.clone());
+            rig.tidy.work.on_publish(move |s| {
+                if s.running && s.what == "Writing tags" && s.total > 0 {
+                    let restarted = Tidy::new(Rig::config(&dir));
+                    lock(&to).push(restarted.work().status.retry);
+                }
+            });
+            rig.tidy.respell("Salt & Cedar").await.expect("starts");
+            let files = joining.iter().flat_map(|(_, c)| c).map(|c| &c.file);
+            let seen: Seen = files
+                .filter_map(|f| Some((f.clone(), tags::stamp(&rig.path(f))?)))
+                .collect();
+            let placed = lock(&rig.tidy.merges).place(&joining, &seen);
+            let Place::Joined(record) = placed else {
+                panic!("the merge joins the job that started");
+            };
+            rig.tidy.keep_for_retry(record);
+            let ended = rig.ended().await;
+            assert_eq!(ended.failed, Vec::<String>::new());
+            assert_eq!(rig.artist("NOVA/Record/003.flac"), "Nova");
+            let kept = lock(&kept).clone();
+            assert!(!kept.is_empty(), "the job published its progress");
+            assert_eq!(
+                kept.iter().min(),
+                Some(&6),
+                "a server that died now would forget the merge that joined: {kept:?}"
+            );
         }
 
         #[test]

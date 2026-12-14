@@ -392,6 +392,14 @@ MUTATIONS = [
         "if *self.ending.borrow() {\n            return Place::Wait",
         "if false {\n            return Place::Wait",
     ),
+    (
+        "a job's first step that forgets the merges that joined it",
+        "tidy::work::tests::jobs::a_merge_that_joins_a_job_before",
+        "would forget the merge that joined",
+        "tidy/work.rs",
+        "it.keep_for_retry(merges.record().unwrap_or_else(|| Again {",
+        "it.keep_for_retry(None::<Again>.unwrap_or_else(|| Again {",
+    ),
 ]
 
 
