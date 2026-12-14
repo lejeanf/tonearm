@@ -1,7 +1,7 @@
 use std::cell::Cell;
 use std::time::Duration;
 
-use crate::ui::{LOADING, loading};
+use crate::ui::{LOADING, failed, loading};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use tonearm_proto::covers::CoverAlbum;
@@ -395,7 +395,7 @@ pub fn on_demand(screen: Screen) -> AnyView {
         None => screen.loading(),
         Some(Some(render)) => untrack(|| render(screen)),
         Some(None) => view! {
-            <p class="muted pad" role="alert">"This page could not be loaded."</p>
+            {failed("This page could not be loaded.")}
             <button class="btn" type="button" on:click=move |_| {
                 let _ = window().location().reload();
             }>
