@@ -47,14 +47,7 @@ pub(super) fn routes() -> Router<AppState> {
 }
 
 fn error(e: LidarrError) -> Response {
-    if matches!(
-        e,
-        LidarrError::Unreachable(_)
-            | LidarrError::Slow
-            | LidarrError::Unauthorized
-            | LidarrError::Refused(_)
-            | LidarrError::NotLidarr
-    ) {
+    if e.is_connection() {
         return no_store((StatusCode::BAD_GATEWAY, Json(e.problem())).into_response());
     }
     let status = match &e {

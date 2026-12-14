@@ -590,13 +590,7 @@ impl Inner {
             Ok(Added::New) => j.added += 1,
             Ok(Added::Already) => j.already += 1,
             Ok(Added::NoMatch) => j.not_matched.push(clip(name, 120)),
-            Err(
-                e @ (LidarrError::Unreachable(_)
-                | LidarrError::Slow
-                | LidarrError::Unauthorized
-                | LidarrError::Refused(_)
-                | LidarrError::NotLidarr),
-            ) => return Some(e.to_string()),
+            Err(e) if e.is_connection() => return Some(e.to_string()),
             Err(e) => {
                 tracing::debug!(error = %e, "Lidarr: an artist was not added");
                 j.not_matched.push(clip(name, 120));

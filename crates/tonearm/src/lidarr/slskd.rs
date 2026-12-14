@@ -1,12 +1,10 @@
-use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tonearm_proto::validate::is_forbidden_lidarr_ip;
 
+use super::api::ApiClient;
 use crate::net::fetch::encode;
-use crate::net::http::{Target, Version, request};
 use crate::secrets::Secret;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -71,20 +69,14 @@ struct Listing {
 }
 
 pub struct Client {
-    target: Target,
-    base: String,
-    key: Secret,
+    api: ApiClient,
 }
 
 impl Client {
     pub fn new(url: &str, key: &Secret) -> Option<Self> {
         let checked = tonearm_proto::validate::lidarr_url(url).ok()?;
-        let target = Target::parse(&checked).ok()?;
-        Some(Self {
-            base: target.path.trim_end_matches('/').to_owned(),
-            target,
-            key: key.clone(),
-        })
+        let api = ApiClient::new(&checked, key, "X-API-Key", "/api/v0").ok()?;
+        Some(Self { api })
     }
 
     pub async fn downloads(&self) -> Result<Vec<UserTransfers>, Error> {
@@ -140,39 +132,13 @@ impl Client {
         path: &str,
         body: Option<&Value>,
     ) -> Result<Vec<u8>, Error> {
-        let mut target = self.target.clone();
-        target.path = format!("{}/api/v0{path}", self.base);
-        let port = target.port();
-        let addrs: Vec<SocketAddr> = match target.host.parse::<IpAddr>() {
-            Ok(ip) => vec![SocketAddr::new(ip, port)],
-            Err(_) => tokio::net::lookup_host((target.host.as_str(), port))
-                .await
-                .map_err(|_| Error::Unreachable)?
-                .collect(),
-        };
-        if addrs.iter().any(|a| is_forbidden_lidarr_ip(a.ip())) {
-            return Err(Error::Unreachable);
-        }
-        let addr = addrs.first().copied().ok_or(Error::Unreachable)?;
         let bytes = body.map(|v| v.to_string().into_bytes());
-        let mut headers = vec![
-            ("X-API-Key", self.key.expose()),
-            ("Accept", "application/json"),
-        ];
-        if bytes.is_some() {
-            headers.push(("Content-Type", "application/json"));
-        }
-        let (head, response) = request(
-            addr,
-            &target,
-            method,
-            Version::Http11,
-            &headers,
-            bytes.as_deref(),
-        )
-        .await
-        .map_err(|_| Error::Unreachable)?;
-        match head.status {
+        let (status, response) = self
+            .api
+            .send(method, path, bytes.as_deref())
+            .await
+            .map_err(|_| Error::Unreachable)?;
+        match status {
             200..=299 => response
                 .read(MAX_RESPONSE, |_| {})
                 .await

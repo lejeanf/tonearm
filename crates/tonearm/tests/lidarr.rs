@@ -443,9 +443,7 @@ async fn a_slskd_key_given_as_a_credential_is_not_replaced_from_the_page() -> Te
     let kept = secrets.clone();
     let r = rig_tuned(None, move |cfg| cfg.secrets = Some(secrets)).await?;
     for key in ["from-the-page", ""] {
-        let (status, said) = r
-            .post("/api/lidarr/slskd-key", json!({"key": key}))
-            .await?;
+        let (status, said) = r.post("/api/lidarr/slskd-key", json!({"key": key})).await?;
         assert_eq!(status, 422, "{said}");
         assert!(
             said.as_str()
@@ -454,7 +452,10 @@ async fn a_slskd_key_given_as_a_credential_is_not_replaced_from_the_page() -> Te
         );
     }
     assert_eq!(
-        kept.lock().unwrap().get(name).map(|k| k.expose().to_owned()),
+        kept.lock()
+            .unwrap()
+            .get(name)
+            .map(|k| k.expose().to_owned()),
         Some("from-systemd".to_owned())
     );
     assert!(!state.join("secrets.json").exists());

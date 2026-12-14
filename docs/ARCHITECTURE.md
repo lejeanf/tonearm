@@ -77,7 +77,7 @@ Planned work is in [ROADMAP.md](ROADMAP.md).
 | `playlists/` | Stored playlists: the watched list (`mod`) and the MPD command planning (`plan`). |
 | `covers/` | Cover finder. `mod` holds `Covers` (overview, keys, saving, undo, marks); its other methods are in `search` (one album: ask the sources, keep, pick the best), `bulk` (many albums, approval, the weekly re-check, the job file) and `saved` (`cover-suggestions.json`). `candidates` keeps the pictures, `sources` asks the online sources, `image` decodes, `write` writes `cover.jpg` safely, `store` keeps the marks, `album` is the library trait, `custom` the admin's sources. |
 | `radio/` | `store` of favourites, `validate`, `import` and `cli`, `directory` (radio-browser), `resolve` (pasted address), `logo` proxy. |
-| `lidarr/` | HTTP `client`, JSON `model`, request `store`, the request follower (`mod`); `unstick` ([Stuck requests](#stuck-requests)), its `slskd` client and `unzip`; `discover` and `related` (suggestions), `explore` (projects and labels), `mb` (the cached MusicBrainz reads). |
+| `lidarr/` | `api` (the keyed request on `net::http`), HTTP `client`, JSON `model`, request `store`, the request follower (`mod`); `unstick` ([Stuck requests](#stuck-requests)), its `slskd` client and `unzip`; `discover` and `related` (suggestions), `explore` (projects and labels), `mb` (the cached MusicBrainz reads). |
 | `tidy/` | [Tags and names](#tags-and-names): `analyze` and `naming` (pure), `suggest`, `tags` and `files` (writing), `sound` (what a tag write must not change), `work` (fixes, renames, undo, retry), `journal`, `sync` (MPD follows renamed files). |
 | `duplicates/` | [Duplicates](#duplicates): `detect` and `norm` (grouping), `audio` (exact copies), `rank` (the copy to keep), `store`, the work (`mod`). |
 | `ratings/` | [Ratings](#ratings): `store` (`ratings.json`), `resolve` (finds rated music after renames), `taste` (the weights, pure), `skip` (random mode). |
@@ -1375,7 +1375,8 @@ version can extend.
   returns it, only `key_set` is public. An empty root folder or profile means the first one
   Lidarr lists (`GET /api/lidarr/options`); a chosen one that Lidarr no longer has also falls
   back to the first.
-- **Outbound client** (`lidarr/client.rs`, on `net::http`). Only the saved address is
+- **Outbound client** (`lidarr/client.rs`; `lidarr/api.rs` is the keyed request it shares with
+  the slskd client, on `net::http`). Only the saved address is
   contacted: `http` or `https`, an optional URL base, no credentials, query or fragment. The
   host may be on the local network or this machine (Lidarr usually is), but a link-local,
   multicast or unspecified address is refused, and a name is refused when any of its
