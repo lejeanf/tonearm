@@ -1,6 +1,3 @@
-//! Numbers, years and names read out of file names, folder names and titles.
-
-/// `1-01 - Title`, `01. Title`, `01 Title`: the numbers and the rest.
 pub fn parse_file_name(stem: &str) -> (Option<u16>, Option<u16>, String) {
     let digits = |s: &str| s.chars().take_while(char::is_ascii_digit).count();
     let stem = stem.trim();
@@ -24,7 +21,6 @@ pub fn parse_file_name(stem: &str) -> (Option<u16>, Option<u16>, String) {
     (disc, track, title.replace('_', " ").trim().to_owned())
 }
 
-/// `1999 - Album`, `Album (1999)`, `Album [1999]`: the year and the album.
 pub fn parse_folder_name(name: &str) -> (Option<u16>, String) {
     let year = |s: &str| {
         (s.len() == 4 && (s.starts_with("19") || s.starts_with("20")))
@@ -48,7 +44,6 @@ pub fn parse_folder_name(name: &str) -> (Option<u16>, String) {
     (None, name.to_owned())
 }
 
-/// The number, artist and title that a title such as `01 - ADEM - Warning Call` repeats.
 pub fn embedded(title: &str) -> Option<(u16, String, String)> {
     let separated = title
         .trim()
@@ -65,9 +60,6 @@ pub fn embedded(title: &str) -> Option<(u16, String, String)> {
     (!artist.is_empty() && !title.is_empty()).then(|| (number, artist.to_owned(), title.to_owned()))
 }
 
-/// Text that is UTF-16 read in the wrong byte order: every letter became a character whose
-/// low byte is zero (`匀琀攀瘀攀渀猀` for `Stevens`). `None` when the text is not like that,
-/// `Some(None)` when it is but cannot be read back, `Some(Some(text))` when it can.
 pub fn unscrambled(text: &str) -> Option<Option<String>> {
     let marks = text
         .encode_utf16()

@@ -1,12 +1,11 @@
-//! Automations: polls Shelly devices and runs fired rules one at a time, logging runs and skips.
-
 pub mod logic;
 pub mod shelly;
 pub mod store;
 
+use crate::util::lock;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::sync::{mpsc, watch};
@@ -24,17 +23,14 @@ use logic::{Ctx, Local, PowerWatch, SwitchWatch, TimeWatch};
 use store::Store;
 
 const OFFLINE_AFTER: u32 = 3;
-/// How long after a run a playback change is still put down to the run itself.
 const OWN_CHANGE_GRACE: Duration = Duration::from_secs(3);
 
-/// Wall-clock time, local calendar and time zone; replaced in tests.
 pub trait Clock: Send + Sync {
     fn now_ms(&self) -> u64;
     fn local(&self, ts_ms: u64) -> Local;
     fn zone(&self) -> String;
 }
 
-/// The system clock in the system time zone (`/etc/localtime`, or `TZ`).
 pub struct SystemClock {
     tz: jiff::tz::TimeZone,
 }
@@ -79,7 +75,6 @@ impl Clock for SystemClock {
     }
 }
 
-/// A clock fixed at a set time, in UTC (tests).
 #[derive(Debug, Default)]
 pub struct FixedClock(std::sync::atomic::AtomicU64);
 
@@ -102,7 +97,6 @@ impl Clock for FixedClock {
         let day = i32::try_from(ts_ms / 86_400_000).unwrap_or(0);
         Local {
             day,
-            // 1970-01-01 was a Thursday.
             weekday: u8::try_from((day + 3).rem_euclid(7) + 1).unwrap_or(1),
             minute: u16::try_from(ts_ms % 86_400_000 / 60_000).unwrap_or(0),
         }
@@ -113,7 +107,6 @@ impl Clock for FixedClock {
     }
 }
 
-/// A clock handed in by the configuration (tests).
 #[derive(Clone)]
 pub struct ClockRef(pub Arc<dyn Clock>);
 
@@ -125,9 +118,7 @@ impl std::fmt::Debug for ClockRef {
 
 #[derive(Debug, Clone, Copy)]
 pub struct Timing {
-    /// Between two reads of every device.
     pub poll: Duration,
-    /// How long a power reading must stay clearly back before the trigger can fire again.
     pub rearm: Duration,
 }
 
@@ -144,7 +135,6 @@ pub struct Config {
     pub state_dir: Option<PathBuf>,
     pub room: Room,
     pub player: Option<engine::Handle>,
-    /// `None` when there is no player.
     pub playlists: Option<crate::playlists::Handle>,
     pub radios: Arc<RadioStore>,
     pub secrets: Option<Arc<Mutex<Secrets>>>,
@@ -177,11 +167,9 @@ struct Shared {
     store: Mutex<Store>,
     state: watch::Sender<AutomationState>,
     live: watch::Sender<Arc<Live>>,
-    /// Rule changes, so the runner rebuilds its triggers.
     rules: watch::Sender<u64>,
     fire: mpsc::Sender<Fire>,
     playing: watch::Sender<bool>,
-    /// Until when playback changes are the runner's own doing.
     quiet_until: Mutex<Option<Instant>>,
 }
 
@@ -190,13 +178,8 @@ struct Fire {
     cause: String,
 }
 
-/// The way in to automations, shared by every WebSocket session.
 #[derive(Clone)]
 pub struct Automations(Arc<Shared>);
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
 
 fn secret_name(device: u32) -> String {
     format!("shelly_{device}")
@@ -260,7 +243,6 @@ impl Automations {
             .map(|s| s.expose().to_owned())
     }
 
-    /// Adds (`id` 0) or changes a device. `password`: `None` keeps, `Some("")` removes.
     pub fn save_device(&self, device: Device, password: Option<String>) -> Result<u32, String> {
         let had = device.id != 0 && self.password(device.id).is_some();
         let has = match &password {
@@ -299,7 +281,6 @@ impl Automations {
         Ok(())
     }
 
-    /// Reads a device once: its model and power.
     pub async fn test_device(
         &self,
         addr: &str,
@@ -381,7 +362,6 @@ impl Automations {
             .cloned()
     }
 
-    /// What `rule` would do if its trigger fired now. Changes nothing.
     pub async fn dry_run(&self, rule: &Rule) -> Result<DryRun, String> {
         let (devices, stations) = self.names();
         let ids: Vec<u32> = devices.iter().map(|d| d.id).collect();
@@ -634,7 +614,6 @@ impl Automations {
 }
 
 fn watts(w: f64) -> u32 {
-    // Saturating float-to-int conversion; readings are finite and non-negative.
     w.round().clamp(0.0, f64::from(u32::MAX)) as u32
 }
 
@@ -677,7 +656,6 @@ async fn follow_player(me: Automations) {
             tokio::time::sleep(Duration::from_secs(2)).await;
             continue;
         };
-        // The first state is where we are, not a change.
         me.0.playing
             .send_replace(snapshot.player.state == PlayState::Play);
         loop {
@@ -745,7 +723,6 @@ async fn poll(me: Automations) {
             let s = lock(&me.0.store);
             (s.devices().to_vec(), s.rules().to_vec())
         };
-        // Keep the state of unchanged rules (a hold in progress survives an unrelated edit).
         let mut next = HashMap::new();
         for r in rules.iter().filter(|r| r.enabled) {
             let w = match watches.remove(&r.id) {

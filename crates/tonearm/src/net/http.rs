@@ -1,5 +1,3 @@
-//! The small HTTP(S) client of the updater and Lidarr. See docs/ARCHITECTURE.md, "Updater HTTP client".
-
 use std::net::SocketAddr;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -7,21 +5,15 @@ use tokio::net::TcpStream;
 
 const MAX_HEAD: usize = 16 * 1024;
 
-/// A checked `http`/`https` address, split for the request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
     pub https: bool,
-    /// Lowercase; IPv6 literals without brackets.
     pub host: String,
-    /// The port given in the address, if any.
     pub explicit_port: Option<u16>,
-    /// Everything after the authority, without the fragment; `/` when there is nothing.
     pub path: String,
 }
 
 impl Target {
-    /// Splits an `http(s)://host[:port]/path?query` address. Refuses user names, spaces and
-    /// control characters; says nothing about *where* the host is (the caller's job).
     pub fn parse(url: &str) -> Result<Self, String> {
         let url = url.trim();
         if url.len() > 4096 || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
@@ -101,7 +93,6 @@ fn split_host_port(authority: &str) -> Result<(String, Option<u16>), String> {
     }
 }
 
-/// The request line's protocol. HTTP/1.0 makes servers send a plain body (no chunks).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Version {
     Http10,
@@ -110,7 +101,6 @@ pub enum Version {
 
 #[derive(Debug, Clone)]
 pub struct Head {
-    /// The whole head as received (status line and headers), without the blank line.
     pub raw: String,
     pub status: u16,
     pub headers: Vec<(String, String)>,
@@ -135,7 +125,6 @@ impl Head {
         }
     }
 
-    /// The first value of a header (`name` in lowercase).
     pub fn get(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
@@ -155,17 +144,13 @@ impl Head {
 
 type Stream = Box<dyn AsyncRead + Unpin + Send>;
 
-/// The rest of a response after its head.
 pub struct Body {
     stream: Stream,
-    /// Bytes read past the head.
     buffered: Vec<u8>,
     chunked: bool,
     length: Option<u64>,
 }
 
-/// Connects to `addr`, sends `GET target.path` with `headers` (besides `Host`, `User-Agent`,
-/// `Accept-Encoding: identity` and `Connection: close`) and reads the response head.
 pub async fn get(
     addr: SocketAddr,
     target: &Target,
@@ -175,13 +160,10 @@ pub async fn get(
     request(addr, target, "GET", version, headers, None).await
 }
 
-/// How long [`request`] waits for the TCP connection.
 const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Start of the error [`request`] returns when the TCP connection cannot be made.
 pub const CANNOT_CONNECT: &str = "cannot connect";
 
-/// [`get`] with another method and an optional body (`Content-Length` is added for it).
 pub async fn request(
     addr: SocketAddr,
     target: &Target,
@@ -277,8 +259,6 @@ async fn read_head(mut stream: Stream) -> Result<(Head, Body), String> {
 }
 
 impl Body {
-    /// Reads the whole body, refusing more than `max` bytes. `progress` gets the bytes read
-    /// so far after every read.
     pub async fn read(
         mut self,
         max: usize,
@@ -303,7 +283,6 @@ impl Body {
             let n = match self.stream.read(&mut buf).await {
                 Ok(0) => break,
                 Ok(n) => n,
-                // TLS peers that close without close_notify: the length check below decides.
                 Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
                 Err(e) => return Err(format!("cannot read the body: {e}")),
             };
@@ -318,9 +297,6 @@ impl Body {
         Ok(body)
     }
 
-    /// Writes the body to `out` as it arrives, refusing more than `max` bytes. A read that
-    /// gets nothing for `idle` ends it. `progress` gets the bytes written and the length the
-    /// server announced.
     pub async fn copy_to<W: AsyncWrite + Unpin>(
         mut self,
         out: &mut W,
@@ -334,7 +310,6 @@ impl Body {
             return Err(too_big());
         }
         let mut written = 0u64;
-        // Chunked bodies: bytes left of the current chunk.
         let mut left = 0u64;
         loop {
             if self.chunked && left == 0 {
@@ -398,7 +373,6 @@ impl Body {
             .map_err(|_| "the server stopped sending".to_owned())?
     }
 
-    /// More bytes into `self.buffered`; `false` at the end of the stream.
     async fn fill(&mut self) -> Result<bool, String> {
         let mut buf = [0u8; 16 * 1024];
         match self.stream.read(&mut buf).await {
@@ -437,7 +411,6 @@ impl Body {
                 .map_err(|_| "invalid chunk size".to_owned())?;
             self.buffered.drain(..line_end + 2);
             if size == 0 {
-                // Trailers are not used; whatever follows is ignored.
                 return Ok(body);
             }
             if body.len().saturating_add(size) > max {

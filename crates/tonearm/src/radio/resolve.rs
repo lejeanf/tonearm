@@ -1,6 +1,3 @@
-//! A pasted address in the Discover search box: what is it, and which station is it?
-//! See docs/ARCHITECTURE.md, "Station directory".
-
 use std::time::Duration;
 
 use tonearm_proto::{RadioHit, RadioSearch};
@@ -10,22 +7,18 @@ use super::import;
 use super::ssrf;
 use crate::net::{Fetched, Fetcher, Request};
 
-/// How much of an address is read to tell what it is.
 const PROBE_BYTES: usize = 16 * 1024;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
-/// Streams of a playlist tried before giving up.
 const MAX_CANDIDATES: usize = 3;
 const REDIRECTS: u8 = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Content {
-    /// A live stream (or an HLS playlist, which MPD plays as one).
     Stream,
     Playlist,
     Other,
 }
 
-/// The text the user sees, first letter capitalised, with a full stop.
 fn sentence(why: &str) -> String {
     let mut c = why.trim().chars();
     match c.next() {
@@ -34,7 +27,6 @@ fn sentence(why: &str) -> String {
     }
 }
 
-/// Resolves `input` (see [`tonearm_proto::looks_like_url`]). The `Err` text is for the user.
 pub async fn resolve(dir: &Directory, input: &str) -> Result<RadioSearch, String> {
     let input = input.trim();
     let _slot = dir.probe_slot().await;
@@ -92,7 +84,6 @@ async fn known(dir: &Directory, url: &str) -> Option<RadioHit> {
     dir.by_url(url).await.ok()?.into_iter().next()
 }
 
-/// One stream named by a playlist: the directory's station for it, or what it announces.
 async fn resolve_stream(
     dir: &Directory,
     stream: &str,
@@ -153,7 +144,6 @@ fn classify(f: &Fetched) -> Content {
     let ct = content_type(f);
     let start = body_start(f);
     let head = start.to_ascii_lowercase();
-    // An HLS playlist is a stream: MPD plays it, so it is kept as it is.
     if head.starts_with("#extm3u") && head.contains("#ext-x-") {
         return Content::Stream;
     }
@@ -180,7 +170,6 @@ fn classify(f: &Fetched) -> Content {
     Content::Other
 }
 
-/// The codec a content type names; empty for one that names none.
 fn codec_of(content_type: &str, hls: bool) -> &'static str {
     if hls {
         return "HLS";
@@ -239,7 +228,6 @@ fn describe_stream(url: &str, f: &Fetched, host: &str, playlist: &str) -> RadioH
     }
 }
 
-/// (stream address, title) of each entry, in order.
 fn playlist_entries(body: &[u8]) -> Vec<(String, String)> {
     let text = String::from_utf8_lossy(body);
     if text.to_ascii_lowercase().contains("<playlist") && text.contains('<') {
@@ -258,7 +246,6 @@ fn playlist_entries(body: &[u8]) -> Vec<(String, String)> {
     }
 }
 
-/// `<location>` and `<title>` of each `<track>` of an XSPF file.
 fn xspf_entries(text: &str) -> Vec<(String, String)> {
     let lower = text.to_ascii_lowercase();
     let mut out = Vec::new();
@@ -266,7 +253,6 @@ fn xspf_entries(text: &str) -> Vec<(String, String)> {
     while let Some(start) = lower[at..].find("<track") {
         let from = at + start;
         at = from + 6;
-        // `<tracklist>` also starts with `<track`.
         let after = lower.as_bytes().get(from + 6).copied();
         if !matches!(after, Some(b'>' | b' ' | b'\t' | b'\r' | b'\n')) {
             continue;
@@ -283,7 +269,6 @@ fn xspf_entries(text: &str) -> Vec<(String, String)> {
     out
 }
 
-/// The text inside the first `<name>…</name>`, with XML entities decoded.
 fn tag_text(block: &str, name: &str) -> Option<String> {
     let lower = block.to_ascii_lowercase();
     let open = lower.find(&format!("<{name}>"))? + name.len() + 2;

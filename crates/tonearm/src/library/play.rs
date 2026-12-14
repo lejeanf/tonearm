@@ -1,17 +1,11 @@
-//! Library commands as MPD command lines: play an artist, an album or a track (optionally
-//! shuffled or from a given track), add them to the queue, or play them next. Only paths that
-//! are in the index are ever sent to MPD, so a client cannot queue an arbitrary file or URL.
-
 use tonearm_proto::library::LibItem;
 
 use super::model::Index;
 use crate::mpd::protocol::quote;
 use crate::ratings::Taste;
 
-/// Most tracks one command adds (MPD's queue holds 16,384 by default).
 pub const MAX_TRACKS: usize = 5000;
 
-/// The paths an item stands for, in play order.
 pub fn uris(index: &Index, item: &LibItem) -> Result<Vec<String>, String> {
     let out: Vec<String> = match item {
         LibItem::Track { uri } => match index.track(uri) {
@@ -49,7 +43,6 @@ fn add_line(uri: &str, pos: Option<&str>) -> Result<String, String> {
     })
 }
 
-/// One step of a xorshift generator.
 pub fn xorshift(mut x: u64) -> u64 {
     x ^= x << 13;
     x ^= x >> 7;
@@ -57,7 +50,6 @@ pub fn xorshift(mut x: u64) -> u64 {
     x
 }
 
-/// A small, seeded shuffle (Fisher-Yates with xorshift): no extra dependency, and testable.
 pub fn shuffle<T>(v: &mut [T], mut seed: u64) {
     if seed == 0 {
         seed = 0x9E37_79B9_7F4A_7C15;
@@ -69,8 +61,6 @@ pub fn shuffle<T>(v: &mut [T], mut seed: u64) {
     }
 }
 
-/// Replace the queue and play. `from`: a track of the item to start at (ignored when
-/// shuffling, and when it is not part of the item). Shuffling follows the ratings.
 pub fn plan_play(
     index: &Index,
     item: &LibItem,
@@ -102,8 +92,6 @@ pub fn plan_append(index: &Index, item: &LibItem) -> Result<Vec<String>, String>
         .collect()
 }
 
-/// Add right after the current track (`+0`, MPD 0.23.3 or later): added last to first, each
-/// right after the current one, so they end up in order.
 pub fn plan_next(index: &Index, item: &LibItem) -> Result<Vec<String>, String> {
     uris(index, item)?
         .iter()

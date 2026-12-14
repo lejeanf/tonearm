@@ -1,7 +1,3 @@
-//! Every cover picture (candidate, pasted address, upload) is decoded here and re-encoded:
-//! nothing a remote server or a browser sent is written as it came (docs/ARCHITECTURE.md,
-//! "Cover finder").
-
 use std::io::Cursor;
 
 use image::codecs::jpeg::JpegEncoder;
@@ -14,14 +10,11 @@ pub const MAX_INPUT_BYTES: usize = 15 * 1024 * 1024;
 pub const MAX_PIXELS: u64 = 50_000_000;
 pub const MAX_SIDE_IN: u32 = 20_000;
 const MAX_ALLOC: u64 = 320 * 1024 * 1024;
-/// Longest side of a written cover; bigger images are scaled down.
 pub const MAX_SIDE_OUT: u32 = 1500;
 pub const MAX_COVER_BYTES: usize = 4 * 1024 * 1024;
 pub const THUMB_SIDE: u32 = 300;
 pub const KINDS: &[Kind] = &[Kind::Jpeg, Kind::Png, Kind::Webp];
 
-/// A square crop: `zoom` 1 keeps the whole short side; `x` and `y` (0 to 1) place the square
-/// like CSS `object-position` (0 = left/top, 1 = right/bottom).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Crop {
     pub x: f32,
@@ -30,7 +23,6 @@ pub struct Crop {
 }
 
 impl Crop {
-    /// Clamped to sane values; `None` for anything that is not a number.
     pub fn new(x: f32, y: f32, zoom: f32) -> Option<Self> {
         if !(x.is_finite() && y.is_finite() && zoom.is_finite()) {
             return None;
@@ -42,7 +34,6 @@ impl Crop {
         })
     }
 
-    /// `(left, top, side)` in the pixels of a `w` × `h` image.
     pub fn rect(self, w: u32, h: u32) -> (u32, u32, u32) {
         let short = w.min(h) as f32;
         let side = (short / self.zoom).round().max(1.0) as u32;
@@ -58,16 +49,12 @@ pub struct Made {
     pub cover: Vec<u8>,
     pub width: u32,
     pub height: u32,
-    /// The image as it came, oriented, before the crop and the scaling.
     pub source_width: u32,
     pub source_height: u32,
-    /// A small JPEG for the review screen.
     pub thumb: Vec<u8>,
-    /// What the picture looks like, in 64 bits ([`look`]).
     pub look: u64,
 }
 
-/// Checks, decodes and re-encodes `bytes`. Blocking (CPU): run it off the async workers.
 pub fn make(bytes: &[u8], crop: Option<Crop>) -> Result<Made, String> {
     let img = decode(bytes)?;
     let (source_width, source_height) = (img.width(), img.height());
@@ -100,9 +87,6 @@ pub fn make(bytes: &[u8], crop: Option<Crop>) -> Result<Made, String> {
     })
 }
 
-/// A difference hash: the picture shrunk to 9 × 8 grey pixels, one bit per pair of
-/// neighbours. The same artwork from two sources (other sizes, other JPEG settings) differs
-/// in a few bits at most; other artwork in about half of them.
 pub fn look(img: &DynamicImage) -> u64 {
     let small =
         image::imageops::resize(&img.to_luma8(), 9, 8, image::imageops::FilterType::Triangle);
@@ -118,15 +102,12 @@ pub fn look(img: &DynamicImage) -> u64 {
     bits
 }
 
-/// Two [`look`]s of the same artwork.
 pub fn same_look(a: u64, b: u64) -> bool {
     (a ^ b).count_ones() <= SAME_LOOK_BITS
 }
 
-/// The most bits two copies of one artwork differ in.
 const SAME_LOOK_BITS: u32 = 10;
 
-/// The size of an image file from its header, without decoding it (folder images in a scan).
 pub fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     let format = format_of(bytes).ok()?;
     ImageReader::with_format(Cursor::new(bytes), format)
@@ -143,8 +124,6 @@ fn format_of(bytes: &[u8]) -> Result<ImageFormat, String> {
     }
 }
 
-/// Size, format and header dimensions are checked before decoding (decompression bombs);
-/// the picture is then turned as its EXIF orientation says.
 pub fn decode(bytes: &[u8]) -> Result<DynamicImage, String> {
     if bytes.len() > MAX_INPUT_BYTES {
         return Err(format!(
@@ -183,7 +162,6 @@ pub fn decode(bytes: &[u8]) -> Result<DynamicImage, String> {
     Ok(img)
 }
 
-/// Scaled down to fit `side` × `side` (never up).
 fn fit(img: &DynamicImage, side: u32) -> DynamicImage {
     if img.width() <= side && img.height() <= side {
         img.clone()
@@ -206,7 +184,6 @@ fn encode(img: &DynamicImage, quality: u8) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// A test picture: `w` × `h`, in `format`.
 #[cfg(test)]
 pub fn sample(w: u32, h: u32, format: ImageFormat) -> Vec<u8> {
     let img = image::RgbImage::from_fn(w, h, |x, y| {
@@ -287,14 +264,12 @@ mod tests {
 
     #[test]
     fn a_decompression_bomb_is_refused_from_its_header() {
-        // A valid PNG header claiming 20000 × 20000 (400 megapixels), with no pixel data.
         let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
         png.extend_from_slice(&20_000u32.to_be_bytes());
         png.extend_from_slice(&20_000u32.to_be_bytes());
         png.extend_from_slice(&[8, 2, 0, 0, 0]);
         let crc = crc32(&png[12..]);
         png.extend_from_slice(&crc.to_be_bytes());
-        // An empty IDAT and the end: the reader gets past the header without pixel data.
         png.extend_from_slice(b"\0\0\0\0IDAT");
         png.extend_from_slice(&crc32(b"IDAT").to_be_bytes());
         png.extend_from_slice(b"\0\0\0\0IEND");

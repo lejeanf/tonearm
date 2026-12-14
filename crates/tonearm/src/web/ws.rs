@@ -1,3 +1,4 @@
+use crate::util::{lock, seed};
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
@@ -44,7 +45,7 @@ struct WsSlot {
 
 impl WsSlots {
     fn take(self: &Arc<Self>, ip: IpAddr) -> Option<WsSlot> {
-        let mut open = self.open.lock().unwrap_or_else(|p| p.into_inner());
+        let mut open = lock(&self.open);
         let total: usize = open.values().sum();
         let mine = open.get(&ip).copied().unwrap_or(0);
         if total >= MAX_WS_TOTAL || mine >= MAX_WS_PER_IP {
@@ -60,7 +61,7 @@ impl WsSlots {
 
 impl Drop for WsSlot {
     fn drop(&mut self) {
-        let mut open = self.slots.open.lock().unwrap_or_else(|p| p.into_inner());
+        let mut open = lock(&self.slots.open);
         if let Some(n) = open.get_mut(&self.ip) {
             *n = n.saturating_sub(1);
             if *n == 0 {
@@ -169,12 +170,6 @@ fn is_playlist_command(cmd: &Command) -> bool {
             | Command::PlaylistPlay { .. }
             | Command::PlaylistQueue { .. }
     )
-}
-
-fn seed() -> u64 {
-    let mut b = [0u8; 8];
-    let _ = getrandom::fill(&mut b);
-    u64::from_le_bytes(b)
 }
 
 async fn library_command(

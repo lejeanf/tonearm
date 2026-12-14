@@ -1,6 +1,3 @@
-//! `secrets.json` in the state directory, plus systemd credentials.
-// See docs/ARCHITECTURE.md, "Secrets file and credentials".
-
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -12,8 +9,6 @@ pub const FILE_NAME: &str = "secrets.json";
 const REDACTED: &str = "<redacted>";
 const MAX_CREDENTIAL_BYTES: u64 = 4096;
 
-/// A secret value. Deserialises from a plain string, but serialises (and prints) as
-/// `<redacted>`, so a stray `{:?}`, `tracing` field or JSON export cannot leak it.
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(transparent)]
 pub struct Secret(String);
@@ -23,12 +18,10 @@ impl Secret {
         Self(value.into())
     }
 
-    /// The value itself. Use only where it is needed (authentication, the secrets file).
     pub fn expose(&self) -> &str {
         &self.0
     }
 
-    /// Constant-time comparison with a value a client sent.
     pub fn matches(&self, given: &str) -> bool {
         let (a, b) = (self.0.as_bytes(), given.as_bytes());
         if a.len() != b.len() {
@@ -56,11 +49,8 @@ impl Serialize for Secret {
     }
 }
 
-/// The longest API key the settings accept, in bytes.
 pub const MAX_KEY_LEN: usize = 256;
 
-/// An API key typed in the settings, trimmed: printable ASCII without spaces, at most
-/// [`MAX_KEY_LEN`] bytes. Empty means "clear it".
 pub fn valid_key(key: &str) -> bool {
     key.len() <= MAX_KEY_LEN && key.bytes().all(|b| b.is_ascii_graphic())
 }
@@ -80,7 +70,6 @@ pub struct Secrets {
 }
 
 impl Secrets {
-    /// The returned strings are warnings for the log.
     pub fn load(state_dir: &Path, credentials_dir: Option<&Path>) -> Result<(Self, Vec<String>)> {
         let path = state_dir.join(FILE_NAME);
         let mut warnings = Vec::new();
@@ -102,26 +91,18 @@ impl Secrets {
         ))
     }
 
-    /// The secret `name`; a systemd credential wins over the file.
     pub fn get(&self, name: &str) -> Option<&Secret> {
         self.provisioned.get(name).or_else(|| self.stored.get(name))
     }
 
-    /// Store `value` under `name` in `secrets.json` (provisioned credentials are untouched, and
-    /// still win on the next start).
     pub fn set(&mut self, name: &str, value: Secret) -> Result<()> {
         self.apply(vec![(name, Some(value))])
     }
 
-    /// Remove `name` from `secrets.json` (a provisioned credential of that name stays).
     pub fn remove(&mut self, name: &str) -> Result<()> {
         self.apply(vec![(name, None)])
     }
 
-    /// Sets (`Some`) or removes (`None`) several secrets with one write of `secrets.json`. The
-    /// file is read again under its lock and only these names change, so what another process
-    /// (the setup helper) wrote meanwhile stays. When the lock or the write fails nothing
-    /// changes, in memory either.
     pub fn apply(&mut self, changes: Vec<(&str, Option<Secret>)>) -> Result<()> {
         if let Some((name, _)) = changes.iter().find(|(n, _)| !valid_name(n)) {
             bail!("invalid secret name {name:?}");
@@ -145,13 +126,11 @@ impl Secrets {
         Ok(())
     }
 
-    /// Whether `name` comes from a systemd credential (it cannot be changed from here).
     pub fn is_provisioned(&self, name: &str) -> bool {
         self.provisioned.contains_key(name)
     }
 }
 
-/// What `secrets.json` holds; a missing file holds nothing.
 fn read_stored(path: &Path) -> Result<BTreeMap<String, Secret>> {
     match std::fs::read_to_string(path) {
         Ok(text) => {
@@ -173,8 +152,6 @@ fn save(path: &Path, stored: &BTreeMap<String, Secret>) -> Result<()> {
     write_private(path, &json)
 }
 
-/// Reads a JSON state file. A missing file is the default; a damaged one is renamed to
-/// `<name>.damaged` (so the next save does not overwrite it) and the default is used.
 pub(crate) fn load_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -> T {
     let Ok(text) = std::fs::read_to_string(path) else {
         return T::default();
@@ -190,7 +167,6 @@ pub(crate) fn load_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -
     }
 }
 
-/// Atomically replace `path` with `data`, readable by the owner only.
 pub(crate) fn write_private(path: &Path, data: &[u8]) -> Result<()> {
     crate::fsutil::write_atomic(path, data, 0o600)
         .with_context(|| format!("cannot write {}", path.display()))
@@ -234,7 +210,6 @@ fn read_credentials(dir: &Path, warnings: &mut Vec<String>) -> Result<BTreeMap<S
         }
         let text = std::fs::read_to_string(&path)
             .with_context(|| format!("cannot read credential {name}"))?;
-        // `echo secret > file` leaves a newline that is not part of the value.
         out.insert(name, Secret(text.trim_end_matches(['\n', '\r']).to_owned()));
     }
     Ok(out)

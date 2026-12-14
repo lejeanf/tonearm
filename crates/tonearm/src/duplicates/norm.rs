@@ -1,18 +1,13 @@
-//! Artists and titles with the noise taken out, version marks kept apart; see
-//! docs/ARCHITECTURE.md, "Duplicates".
-
 use std::collections::BTreeSet;
 
 use tonearm_proto::library::fold;
 
-/// A title split into what identifies the song and what marks a version of it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct NormTitle {
     pub core: String,
     pub versions: BTreeSet<String>,
 }
 
-/// Letters and digits of the folded text, single-spaced; "&" reads as "and".
 fn squash(folded: &str) -> String {
     let mut out = String::with_capacity(folded.len());
     let mut gap = false;
@@ -30,7 +25,6 @@ fn squash(folded: &str) -> String {
             out.push(c);
             gap = false;
         } else if c == '\'' || c == '\u{2019}' {
-            // "don't" and "dont" are one word.
         } else {
             gap = true;
         }
@@ -55,7 +49,6 @@ enum Mark {
     Keep,
 }
 
-/// What a bracketed or dash-separated part means (`seg` is folded).
 fn classify(seg: &str) -> Mark {
     let s = seg.trim();
     let words: Vec<&str> = s
@@ -103,7 +96,6 @@ fn classify(seg: &str) -> Mark {
     Mark::Keep
 }
 
-/// Splits `title` into its main part and the bracketed / dash-separated parts.
 fn parts(title: &str) -> (String, Vec<String>) {
     let mut main = String::new();
     let mut extra: Vec<String> = Vec::new();
@@ -133,11 +125,9 @@ fn parts(title: &str) -> (String, Vec<String>) {
         }
     }
     if depth > 0 {
-        // An unclosed bracket: read it as text.
         main.push(' ');
         main.push_str(&cur);
     }
-    // " - Live at X", " - 2011 Remaster": a spaced dash starts a qualifier.
     let first = match main.split_once(" - ") {
         Some((head, rest)) => {
             extra.push(rest.to_owned());
@@ -148,7 +138,6 @@ fn parts(title: &str) -> (String, Vec<String>) {
     (first, extra)
 }
 
-/// The identity of a title and its version marks.
 pub fn title(raw: &str) -> NormTitle {
     let folded = fold(raw.trim());
     let (main, extra) = parts(&folded);
@@ -180,7 +169,6 @@ pub fn title(raw: &str) -> NormTitle {
     }
 }
 
-/// An artist without "feat." parts, a leading "the", case, accents and punctuation.
 pub fn artist(raw: &str) -> String {
     let folded = fold(raw.trim());
     let mut cut = folded.len();
@@ -203,7 +191,6 @@ pub fn artist(raw: &str) -> String {
         .map_or(squashed.clone(), str::to_owned)
 }
 
-/// A title no one would match on: "Track 01", "Untitled", "Unknown".
 pub fn is_generic(core: &str) -> bool {
     let words: Vec<&str> = core.split(' ').collect();
     matches!(

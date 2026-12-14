@@ -1,6 +1,4 @@
-//! Reads a Shelly Gen2+ device over HTTP RPC, local network only.
-//! See docs/ARCHITECTURE.md, "Shelly outbound rules and login".
-
+use crate::util::hex;
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
@@ -10,7 +8,6 @@ use tokio::net::TcpStream;
 
 const EXCHANGE_TIMEOUT: Duration = Duration::from_millis(2500);
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(2);
-/// A status answer is a few hundred bytes.
 const MAX_ANSWER: usize = 16 * 1024;
 const USER: &str = "admin";
 pub const UNREACHABLE: &str = "Can't reach the device";
@@ -22,7 +19,6 @@ pub struct Addr {
 }
 
 impl Addr {
-    /// `host`, `host:port`, `[v6]` or `[v6]:port`. No scheme, path or user name.
     pub fn parse(raw: &str) -> Result<Self, String> {
         let bad = || "Enter the device's address, as the Shelly app shows it".to_owned();
         let s = raw.trim();
@@ -82,7 +78,6 @@ fn valid_host_name(h: &str) -> bool {
         })
 }
 
-/// Whether a device may live at `ip`: the local network only. `loopback` is for tests.
 pub fn lan_ip(ip: IpAddr, loopback: bool) -> bool {
     match ip {
         IpAddr::V4(v4) => v4.is_private() || (loopback && v4.is_loopback()),
@@ -97,18 +92,15 @@ pub fn lan_ip(ip: IpAddr, loopback: bool) -> bool {
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Policy {
-    /// Accept loopback addresses (tests run a fake device on 127.0.0.1).
     pub allow_loopback: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Status {
     pub watts: f64,
-    /// `None` on a meter without a relay.
     pub output: Option<bool>,
 }
 
-/// A failed read: `user` is safe to show, `detail` is for the log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadError {
     pub user: String,
@@ -135,7 +127,6 @@ pub async fn status(
     let (code, body) = get(&target, addr, &path, password).await?;
     let v = json(code, &body)?;
     if v.get("code").is_some() || code == 404 {
-        // No switch component: a power meter (PM Mini) reports through PM1.
         let path = format!("/rpc/PM1.GetStatus?id={channel}");
         let (code, body) = get(&target, addr, &path, password).await?;
         let v = json(code, &body)?;
@@ -226,14 +217,12 @@ async fn resolve(addr: &Addr, policy: Policy) -> Result<SocketAddr, ReadError> {
     .map_err(|_| ReadError::hidden("name lookup timed out"))?
     .map_err(|e| ReadError::hidden(format!("name lookup failed: {e}")))?
     .collect();
-    // Every answer must be local: one public address among them is how rebinding hides.
     if found.is_empty() || !found.iter().all(|a| lan_ip(a.ip(), policy.allow_loopback)) {
         return Err(refused());
     }
     Ok(found[0])
 }
 
-/// A GET, answering one Digest challenge when a password is set.
 async fn get(
     target: &SocketAddr,
     addr: &Addr,
@@ -375,8 +364,6 @@ pub struct Challenge {
     opaque: Option<String>,
 }
 
-/// A `Digest` challenge with `algorithm=SHA-256` and `qop` offering `auth`; anything else
-/// (MD5, no qop, Basic) is refused so a fake device cannot downgrade the answer.
 pub fn parse_digest(header: &str) -> Option<Challenge> {
     let rest = header.trim();
     let rest = rest
@@ -437,10 +424,6 @@ pub fn parse_digest(header: &str) -> Option<Challenge> {
         nonce: clean(get("nonce")?)?,
         opaque: get("opaque").and_then(clean),
     })
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn sha(s: &str) -> String {
@@ -520,7 +503,6 @@ mod tests {
     #[test]
     fn only_the_local_network_is_reachable() {
         use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-        // Built, not written out: the repository's leak checks refuse private-range literals.
         let v4 = |a, b, c, d| IpAddr::V4(Ipv4Addr::new(a, b, c, d));
         let v6 = |a, z| IpAddr::V6(Ipv6Addr::new(a, 0, 0, 0, 0, 0, 0, z));
         let mapped = |a, b, c, d| IpAddr::V6(Ipv4Addr::new(a, b, c, d).to_ipv6_mapped());
@@ -573,7 +555,6 @@ mod tests {
 
     #[test]
     fn the_digest_response_matches_rfc_7616() {
-        // RFC 7616 §3.9.1 inputs with this module's fixed user, expected value rebuilt from the definition.
         let c = Challenge {
             realm: "http-auth@example.org".into(),
             nonce: "7ypf/xlj9XXwfDPEoM4URrv/xwf94BcCAzFZH4GiTo0v".into(),
@@ -588,7 +569,6 @@ mod tests {
         ));
         assert!(h.contains(&format!("response=\"{want}\"")), "{h}");
         assert!(h.contains("opaque=\"FQhe"));
-        // The RFC's own SHA-256 answer for user "Mufasa" checks the hashing itself.
         let mufasa = sha(&format!(
             "{}:7ypf/xlj9XXwfDPEoM4URrv/xwf94BcCAzFZH4GiTo0v:00000001:{cn}:auth:{}",
             sha("Mufasa:http-auth@example.org:Circle of Life"),

@@ -1,6 +1,3 @@
-//! `config.toml` plus `TONEARM_*` environment overrides.
-// See docs/ARCHITECTURE.md, "Configuration loading".
-
 use std::ffi::OsString;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -30,23 +27,11 @@ pub struct Config {
 #[serde(default)]
 pub struct Web {
     pub bind: SocketAddr,
-    /// Host name this machine announces (`<name>.local`); accepted as a `Host` and used in the
-    /// admin pairing link.
     pub hostname: String,
-    /// Extra host names the interface is reached by (behind a proxy, a router's DNS name).
-    /// IP addresses, `localhost`, `*.local` and `hostname` are always accepted; any other
-    /// `Host` gets 421 (DNS-rebinding guard).
     pub allowed_hosts: Vec<String>,
-    /// Extra origins (`scheme://host[:port]`) allowed to open `/ws`; same-origin always is.
     pub allowed_origins: Vec<String>,
-    /// Trust `X-Forwarded-For` / `-Host` / `-Proto` (only behind a reverse proxy), and only
-    /// when the TCP peer is one of `trusted_proxies`: a direct client could forge them.
     pub trust_forwarded_headers: bool,
-    /// Addresses or networks (`192.0.2.1`, `192.0.2.0/24`, `::1`) of the reverse proxies whose
-    /// forwarded headers are believed. Empty (default): forwarded headers are ignored, even
-    /// when `trust_forwarded_headers` is on.
     pub trusted_proxies: Vec<String>,
-    /// Require a paired device for admin actions (a token is generated on first start).
     pub admin_token: bool,
 }
 
@@ -65,7 +50,6 @@ impl Default for Web {
 }
 
 impl Web {
-    /// `trusted_proxies` parsed; an invalid entry is a startup error.
     pub fn parse_trusted_proxies(&self) -> Result<Vec<Cidr>> {
         self.trusted_proxies
             .iter()
@@ -80,7 +64,6 @@ impl Web {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Storage {
-    /// Settings, secrets and caches.
     pub state_dir: PathBuf,
 }
 
@@ -95,7 +78,6 @@ impl Default for Storage {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Log {
-    /// A `tracing` filter (`info`, `debug`, `tonearm=debug,warn`); `RUST_LOG` wins.
     pub level: String,
 }
 
@@ -110,12 +92,8 @@ impl Default for Log {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Mpd {
-    /// Unix socket of the private MPD daemon.
     pub socket: PathBuf,
-    /// Unix socket of `tonearm-mixer.socket`, which turns a second sound card's volume.
     pub mixer_socket: PathBuf,
-    /// `host:port` of an MPD of your own, reached over TCP instead of the socket. The installer
-    /// never makes its own MPD listen on TCP.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tcp: Option<String>,
 }
@@ -130,17 +108,11 @@ impl Default for Mpd {
     }
 }
 
-/// The music library. The cover finder writes `cover.jpg` under this root (and nowhere else).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Library {
-    /// Root of the music files, as the server sees it.
     pub music_root: PathBuf,
-    /// Whether the cover finder may ask online sources (MusicBrainz, the Cover Art Archive, ...).
     pub cover_sources: bool,
-    /// A MusicBrainz mirror of your own (`http://host[:port]`) for Requests (related artists,
-    /// projects, labels); may be on the local network. Empty: musicbrainz.org. Covers keep
-    /// asking musicbrainz.org.
     pub musicbrainz_url: String,
 }
 
@@ -154,22 +126,15 @@ impl Default for Library {
     }
 }
 
-/// The room (Monitors and Headphones), through the user's cuemix-web server.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Room {
-    /// Where cuemix-web answers: `http://host[:port]`. Empty: the room is not connected. An
-    /// address saved from the interface (Settings, Advanced) wins over this one.
     pub cuemix_url: String,
 }
 
-/// The updater (Settings, Updates). How often to check and whether to install by itself are
-/// settings saved from the interface; this is only where releases come from.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Update {
-    /// The GitHub API address of the release list. Another address (a mirror) must serve the
-    /// same JSON and files; releases are signature-checked whatever their source.
     pub api_url: String,
 }
 
@@ -184,19 +149,13 @@ impl Default for Update {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Radio {
-    /// A radio-browser mirror of your own (`http://host[:port]`), used instead of the public
-    /// servers. Empty: the public servers. The only address that may be on the local network.
     pub directory_url: String,
 }
 
-/// What only the file can say about Requests: a folder Tonearm may write into.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Lidarr {
-    /// Where direct file and zip links are downloaded, as Tonearm sees it. Empty: such links
-    /// are refused.
     pub import_dir: PathBuf,
-    /// The same folder as Lidarr sees it. Empty: the same path.
     pub import_dir_in_lidarr: String,
 }
 
@@ -216,9 +175,7 @@ impl Lidarr {
 #[derive(Debug)]
 pub struct Loaded {
     pub config: Config,
-    /// The file that was read; `None` when it does not exist (defaults).
     pub source: Option<PathBuf>,
-    /// What to log once logging is up.
     pub warnings: Vec<String>,
 }
 

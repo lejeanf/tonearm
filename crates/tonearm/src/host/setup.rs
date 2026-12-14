@@ -1,6 +1,3 @@
-//! `tonearm setup …`: what the installer asks of the binary, so that the checks and the file
-//! contents are the same as the ones Settings uses. Secrets come in on stdin only.
-
 use std::io::Read as _;
 use std::path::Path;
 
@@ -25,7 +22,6 @@ tonearm setup set <key> <value>           save a setting (lidarr.url, room.cuemi
 tonearm setup has-secret <name>           exit 0 when the secret is set
 tonearm setup set-secret <name>           save a secret read from stdin";
 
-/// The settings and secrets the installer may write.
 const SETTINGS: [&str; 2] = [setting::LIDARR_URL, setting::ROOM_CUEMIX_URL];
 const SECRETS: [&str; 5] = [
     crate::lidarr::KEY_NAME,
@@ -78,7 +74,6 @@ fn known<'a>(list: &[&str], name: &'a str) -> Result<&'a str> {
     }
 }
 
-/// Whether the command reads or writes the state directory the configuration names.
 pub fn needs_config(args: &[String]) -> bool {
     matches!(
         args.first().map(String::as_str),
@@ -86,7 +81,6 @@ pub fn needs_config(args: &[String]) -> bool {
     )
 }
 
-/// Runs one `setup` command: what to print and the exit code.
 pub fn run(args: &[String], config: &Config) -> Result<(String, i32)> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let state_dir = &config.storage.state_dir;

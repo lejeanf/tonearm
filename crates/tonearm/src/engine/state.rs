@@ -1,5 +1,3 @@
-//! Mirror of MPD's state. Pure: no I/O and no clock (callers pass `Instant`s).
-
 use std::time::Instant;
 
 use tonearm_proto::{
@@ -9,18 +7,14 @@ use tonearm_proto::{
 
 use crate::mpd::protocol::Status;
 
-/// A running track's elapsed time is not re-sent while it matches the extrapolation this closely.
 const ELAPSED_TOLERANCE_MS: i64 = 800;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QueueInput {
-    /// `plchanges <our version>`: entries that are new or moved.
     Delta(Vec<(u32, Track)>),
-    /// `playlistinfo`: the whole queue.
     Full(Vec<Track>),
 }
 
-/// The delta did not fit; read the whole queue.
 #[derive(Debug, PartialEq, Eq)]
 pub struct NeedFull;
 
@@ -30,7 +24,6 @@ pub struct Mirror {
     pub queue: Queue,
     pub mpd: MpdState,
     pub audio: Audio,
-    /// When `player.elapsed_ms` was read.
     elapsed_at: Instant,
 }
 
@@ -55,8 +48,6 @@ impl Mirror {
         }
     }
 
-    /// What MPD says about its volume. A volume above zero ends a mute, whoever
-    /// raised it. `None` when nothing changed.
     pub fn apply_audio(&mut self, volume: Option<u8>) -> Option<Audio> {
         let next = Audio {
             volume,
@@ -77,7 +68,6 @@ impl Mirror {
         Some(base.saturating_add(u32::try_from(dt.as_millis()).unwrap_or(u32::MAX)))
     }
 
-    /// Fold the queue reading into the mirror. `Ok(None)` when nothing changed.
     pub fn apply_queue(
         &mut self,
         status: &Status,
@@ -122,7 +112,6 @@ impl Mirror {
         }
     }
 
-    /// `None` when the status names a song the queue does not have (ask `currentsong`).
     pub fn current_track(&self, status: &Status) -> Result<Option<Track>, NeedFull> {
         let (Some(pos), Some(id)) = (status.song, status.song_id) else {
             return Ok(None);
@@ -166,7 +155,6 @@ impl Mirror {
         Some(new)
     }
 
-    /// Equal, once a running track's elapsed time is allowed to have moved on by itself.
     fn player_unchanged(&self, new: &Player, now: Instant) -> bool {
         let mut old = self.player.clone();
         if old.state == PlayState::Play

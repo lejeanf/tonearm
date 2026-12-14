@@ -29,7 +29,6 @@ fn labels_name_the_exact_album_or_not() {
     assert!(!label_names("", "Discovery"));
 }
 
-/// A library that only answers from a list.
 struct Listed(Vec<AlbumInfo>);
 
 impl AlbumSource for Listed {
@@ -60,8 +59,6 @@ fn listed(id: &str, cover: CoverFlag) -> AlbumInfo {
 
 #[tokio::test]
 async fn the_weekly_recheck_drops_albums_that_got_a_cover_and_reaches_the_others() {
-    // More Wanted albums that got a cover some other way than one batch holds, one that
-    // left the library, and one still missing: all due.
     let mut albums: Vec<AlbumInfo> = (0..RECHECK_BATCH + 10)
         .map(|i| listed(&format!("c{i}"), CoverFlag::Present { px: 600 }))
         .collect();
@@ -242,7 +239,6 @@ async fn a_bulk_search_takes_the_albums_asked_for_and_resumes_after_a_restart() 
     assert_eq!(c.job_albums(true, &[], &[]), ["a", "b", "c"]);
     drop(c);
 
-    // Stopped by a restart after "a": "b" and "c" are left.
     std::fs::write(
         dir.join(JOB_FILE),
         r#"{"queue":["b","c"],"total":3,"done":1,"found":0,"not_found":1,"nothing":["a"]}"#,
@@ -374,7 +370,6 @@ async fn the_same_artwork_from_two_sources_is_one_choice() {
         }
     };
     let art = |side: u32| {
-        // One artwork at any size: a soft diagonal, darker towards the bottom right.
         let img = ::image::RgbImage::from_fn(side, side, |x, y| {
             let (fx, fy) = (x as f32 / side as f32, y as f32 / side as f32);
             let v = (255.0 * (1.0 - (fx * fx + fy) / 2.0)) as u8;
