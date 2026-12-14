@@ -1,22 +1,4 @@
 #!/usr/bin/env bash
-# Fails if a tracked (or not yet ignored) file contains a private network detail:
-#   - an IPv4 address in 10/8, 172.16/12, 192.168/16, 100.64/10 (CGNAT, Tailscale) or
-#     169.254/16 (link-local), or an IPv6 link-local / unique-local address;
-#   - a real-looking internal hostname (*.lan, *.internal, *.home.arpa, ...).
-#   - a user's home directory (/home/<name>, C:\Users\<name>, C:/Users/<name>); generic names
-#     (runner, user, username, name, you, me, example, tonearm, ubuntu, nobody, Public,
-#     Default) and placeholders (<name>, $USER, %USERNAME%) are fine;
-#   - a Proxmox container or VM reference: CT or LXC followed by a 3-digit id, pct or qm
-#     with a sub-command and an id, or "vmid" followed by an id.
-# Real-looking *.local names are not checked: they cannot be told from code.
-# Documentation addresses (192.0.2.x, 198.51.100.x, 203.0.113.x), loopback and 0.0.0.0 are
-# fine, and so is any name with an "example" label (tonearm.example.lan).
-#
-#   scripts/check-private-ips.sh [ROOT]
-#
-# False positives (a version string that looks like an address, a field access
-# written like a hostname) go in .private-ip-allowlist: one "<path-glob>|<exact match>" per line, "*" for
-# any path. Needs bash, git and GNU grep (-P). scripts/test-check-private-ips.sh tests it.
 set -euo pipefail
 
 root="${1:-$(dirname "$0")/..}"
@@ -33,21 +15,19 @@ winhome="(?<!\\w)[A-Za-z]:[\\\\/]+(?i:Users)[\\\\/]+(?!(?i:${generic})(?![\\w.-]
 proxmox='(?<!\w)(?:CT|LXC)[ #:_-]?\d{3}(?!\d)|(?<![\w-])(?:pct|qm)\s+(?:[a-z]+\s+)?\d{3,}(?!\d)|(?i:vmid)\W{0,3}\d{3,}(?!\d)'
 pattern="${ip4}|${ip6}|${host}|${home}|${winhome}|${proxmox}"
 
-is_allowed() { # file match
+is_allowed() {
 	local f="$1" m="$2" line
 	[[ -f "${allowlist}" ]] || return 1
 	while IFS= read -r line; do
 		[[ -z "${line}" || "${line}" == \#* ]] && continue
-		# shellcheck disable=SC2053 # the path part is a glob on purpose
+		# shellcheck disable=SC2053
 		[[ "${f}" == ${line%%|*} && "${m}" == "${line#*|}" ]] && return 0
 	done <"${allowlist}"
 	return 1
 }
 
-# grep -P needs a UTF-8 or single-byte locale; under any other it errors on every file.
 export LC_ALL=C.UTF-8
 
-# Collected first: a failure of git inside a process substitution would go unnoticed.
 files=$(git ls-files --cached --others --exclude-standard)
 
 found=0
@@ -57,10 +37,8 @@ while IFS= read -r file; do
 	Cargo.lock | */Cargo.lock | */package-lock.json | package-lock.json | "${allowlist}") continue ;;
 	esac
 	[[ -f "${file}" ]] || continue
-	# Exit 1 is "no match"; anything above is an error, which must fail the check, not pass it.
 	hits=$(grep -noIP "${pattern}" -- "${file}") || { rc=$?; [[ ${rc} -eq 1 ]] && continue; echo "::error file=${file}::grep failed (exit ${rc})" >&2; exit 2; }
 	while IFS=: read -r line match; do
-		# A hostname is fine when one of its labels starts with "example".
 		if [[ "${match}" =~ (^|\.)example[a-z0-9-]*(\.|$) ]]; then continue; fi
 		if is_allowed "${file}" "${match}"; then continue; fi
 		echo "::error file=${file},line=${line}::private network detail '${match}' (use 192.0.2.x / tonearm.example.lan, or add it to ${allowlist})" >&2

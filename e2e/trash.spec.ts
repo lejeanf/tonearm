@@ -1,53 +1,27 @@
-/**
- * Music › Trash on a real server: the hidden trash of an older version becomes the visible
- * folder at start, the copies an older version set aside move into it, items the list does
- * not know are shown apart and can be deleted, entries are restored, and Empty trash deletes
- * the rest. The job card is checked on mocked answers: it follows the job by itself and shows
- * it on a page opened while it runs.
- *
- * Needs TONEARM_BIN and TONEARM_FAKE_MPD.
- */
-import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
-import { startServer } from "./start-server.mjs";
+import { expectNoSeriousAxe, gotoReady, useServer } from "./helpers";
 
 const OLD = "Old Band/Old Album/01 Old Song.flac";
 const OTHER = "Old Band/Old Album/02 Other Song.flac";
 const GHOST = "Ghost Band/Ghost Album/01 Ghost.flac";
 const entry = (title: string) => ({ since_ms: 1_700_000_000_000, title, artist: "Old Band", album: "Old Album", bytes: 9 });
 
-let target: Awaited<ReturnType<typeof startServer>>;
-test.beforeAll(async () => {
-  target = await startServer({
-    library: "duplicates",
-    env: { TONEARM_COVER_SOURCES: "false" },
-    files: {
-      "duplicates.json": JSON.stringify({ aside: { [OLD]: entry("Old Song"), [OTHER]: entry("Other Song") } }),
-    },
-    audio: {
-      [`.tonearm-removed/${OLD}`]: Buffer.from("old audio"),
-      [`.tonearm-removed/${OTHER}`]: Buffer.from("other audi"),
-      [`.tonearm-trash/900/${GHOST}`]: Buffer.from("ghost"),
-      ".tonearm-trash/notes/readme.txt": Buffer.from("by hand"),
-    },
-  });
-});
-test.afterAll(async () => {
-  await target?.stop();
-});
-test.beforeEach(() => {
-  test.skip(!target.hasPlayer, "needs the Tonearm server and the fake MPD (TONEARM_BIN, TONEARM_FAKE_MPD)");
-});
+const target = useServer({
+  library: "duplicates",
+  env: { TONEARM_COVER_SOURCES: "false" },
+  files: {
+    "duplicates.json": JSON.stringify({ aside: { [OLD]: entry("Old Song"), [OTHER]: entry("Other Song") } }),
+  },
+  audio: {
+    [`.tonearm-removed/${OLD}`]: Buffer.from("old audio"),
+    [`.tonearm-removed/${OTHER}`]: Buffer.from("other audi"),
+    [`.tonearm-trash/900/${GHOST}`]: Buffer.from("ghost"),
+    ".tonearm-trash/notes/readme.txt": Buffer.from("by hand"),
+  },
+}, { needs: "player" });
 
 async function open(page: Page) {
-  await page.goto(`${target.url}/#/music/trash`);
-  await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
-}
-
-async function axe(page: Page) {
-  const results = await new AxeBuilder({ page }).analyze();
-  const bad = results.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
-  expect(bad, JSON.stringify(bad.map((v) => [v.id, v.nodes.map((n) => n.target)]), null, 1)).toEqual([]);
+  await gotoReady(page, `${target.url}/#/music/trash`);
 }
 
 test("the trash is a visible folder that holds the old trash and the old set-aside copies, and it empties", async ({ page }) => {
@@ -67,7 +41,7 @@ test("the trash is a visible folder that holds the old trash and the old set-asi
   const unlisted = page.getByRole("list", { name: "Not in the list" });
   await expect(unlisted.getByRole("listitem")).toHaveCount(2);
   await expect(unlisted.getByRole("button", { name: /^Restore/ })).toHaveCount(0);
-  await axe(page);
+  await expectNoSeriousAxe(page);
 
   await unlisted.getByRole("button", { name: "Delete notes" }).click();
   const confirm = page.getByRole("dialog", { name: "Please confirm" });
@@ -119,7 +93,7 @@ test("a running job shows how far it is, with Stop, and locks the buttons", asyn
   await expect(page.getByRole("link", { name: "Settings › Activity" })).toHaveAttribute("href", "#/settings/activity");
   await expect(page.getByRole("button", { name: "Empty trash" })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Restore Song" })).toBeDisabled();
-  await axe(page);
+  await expectNoSeriousAxe(page);
   await card.getByRole("button", { name: "Stop" }).click();
   await expect(card).toContainText("Stopping after this file…");
   expect(stopped).toBe(true);
@@ -171,7 +145,7 @@ test("the card follows a running job by itself, and the list is read again only 
   const problems = page.getByRole("list", { name: "Problems" });
   await expect(problems.getByRole("listitem")).toHaveCount(2);
   await expect(problems).toContainText("Song 3: the music folder is read-only");
-  await axe(page);
+  await expectNoSeriousAxe(page);
   await page.getByRole("button", { name: "Retry failed" }).click();
   await expect.poll(() => retried).toBe(1);
 });

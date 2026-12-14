@@ -1,6 +1,6 @@
-// Files are not signed by the release key, so an install always stops at the signature check.
 import http from "node:http";
 import { fileURLToPath } from "node:url";
+import { listen } from "./fake-server.mjs";
 
 export const RELEASES = [
   { version: "9.1.0-rc.1", prerelease: true, date: "2026-12-05", body: "A beta for the brave" },
@@ -53,21 +53,7 @@ export function startFakeGitHub(port = 0, host = "127.0.0.1") {
     res.writeHead(404, { "content-length": 0 });
     res.end();
   });
-  return new Promise((resolve) => {
-    server.listen(port, host, () => {
-      const p = server.address().port;
-      resolve({
-        port: p,
-        url: `http://${host}:${p}`,
-        listRequests: () => listRequests,
-        stop: () =>
-          new Promise((r) => {
-            server.closeAllConnections();
-            server.close(() => r());
-          }),
-      });
-    });
-  });
+  return listen(server, port, host).then((bound) => ({ ...bound, listRequests: () => listRequests }));
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

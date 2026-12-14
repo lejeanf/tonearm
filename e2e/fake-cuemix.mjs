@@ -1,22 +1,12 @@
-/**
- * A stand-in for cuemix-web, enough for the room card: levels, On/Off and moving meters.
- *
- *   node fake-cuemix.mjs [port]     # then start Tonearm with TONEARM_CUEMIX_URL=http://127.0.0.1:<port>
- *
- * `startFakeCuemix()` is the same server for tests and screenshots; `room.meters` picks
- * "music" (default), "still" (fixed levels) or "silent".
- */
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { pathToFileURL } from "node:url";
 
 const SILENCE = 255;
-/** Frame points of Main L/R and Phones L/R on an UltraLite-mk5 with the Phones on their own mix. */
 const POINTS = [46, 47, 64, 65];
 const PATCH = Array.from({ length: 46 }, () => SILENCE);
 [PATCH[38], PATCH[39], PATCH[42], PATCH[43]] = POINTS;
 
-/** One text frame, server to client (unmasked). */
 function frame(text) {
   const body = Buffer.from(text);
   const n = body.length;
@@ -24,7 +14,6 @@ function frame(text) {
   return Buffer.concat([head, body]);
 }
 
-/** The opcode and payload of each whole client frame in `buf`, and what is left over. */
 function parse(buf) {
   const frames = [];
   for (;;) {
@@ -135,7 +124,6 @@ export async function startFakeCuemix(port = 0) {
     for (const event of hello) socket.write(frame(JSON.stringify(event)));
   });
 
-  // Levels in dBFS for Main L/R and Phones L/R, sent as the interface does: -byte / 2.
   let tick = 0;
   const timer = setInterval(() => {
     tick += 1;

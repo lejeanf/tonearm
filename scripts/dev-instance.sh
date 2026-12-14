@@ -1,15 +1,4 @@
 #!/usr/bin/env bash
-# Throwaway local Tonearm instances: one server + one MPD + a sample library per name.
-# See docs/DEVELOPMENT.md.
-#
-#   scripts/dev-instance.sh up [NAME] [--port N] [--no-build] [--music DIR] [--cuemix URL]
-#                                     [--httpd] [--host ADDR] [--online-covers] [--messy]
-#   scripts/dev-instance.sh down [NAME] [--purge]
-#   scripts/dev-instance.sh status [NAME]
-#   scripts/dev-instance.sh logs [NAME] [-f]
-#   scripts/dev-instance.sh port [NAME]      (prints the port NAME maps to)
-#
-# NAME defaults to the current git branch, else the worktree folder name.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -20,7 +9,19 @@ cache="${XDG_CACHE_HOME:-${HOME}/.cache}/tonearm-dev"
 die() { echo "dev-instance: $*" >&2; exit 1; }
 
 usage() {
-  sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//'
+  cat <<'EOF'
+Throwaway local Tonearm instances: one server + one MPD + a sample library per name.
+See docs/DEVELOPMENT.md.
+
+  scripts/dev-instance.sh up [NAME] [--port N] [--no-build] [--music DIR] [--cuemix URL]
+                                    [--httpd] [--host ADDR] [--online-covers] [--messy]
+  scripts/dev-instance.sh down [NAME] [--purge]
+  scripts/dev-instance.sh status [NAME]
+  scripts/dev-instance.sh logs [NAME] [-f]
+  scripts/dev-instance.sh port [NAME]      (prints the port NAME maps to)
+
+NAME defaults to the current git branch, else the worktree folder name.
+EOF
 }
 
 sanitize() {

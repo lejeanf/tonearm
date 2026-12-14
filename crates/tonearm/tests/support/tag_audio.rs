@@ -658,3 +658,13 @@ pub fn aiff(id3: Option<&[u8]>, sound: usize) -> Vec<u8> {
     }
     chunk(b"FORM", &body, true)
 }
+
+pub fn all_pass(failures: &[String]) {
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+pub fn folder_with(name: &str, kind: Kind, bytes: &[u8]) -> (Folder, PathBuf) {
+    let folder = Folder::new(name);
+    let path = folder.put(kind.file(), bytes);
+    (folder, path)
+}

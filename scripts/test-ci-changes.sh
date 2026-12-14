@@ -1,11 +1,9 @@
 #!/usr/bin/env bash
-# Tests scripts/ci-changes.sh: which CI areas a set of changed paths selects.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 failures=0
 
-# expect "AREAS" PATH...   (AREAS: the ones that must be true, in output order)
 expect() {
 	local want="$1" got
 	shift
@@ -41,6 +39,7 @@ expect "${everything}" scripts/ci-changes.sh
 expect "${everything}" scripts/install-wasm-split.sh
 expect "${everything}" .cargo/config.toml
 expect "${everything}" something-new.toml
+expect "${everything}" spikes/x
 expect "${everything}" ""
 
 if [[ "$("${here}/ci-changes.sh" --all | grep -c '=true$')" != 4 ]]; then

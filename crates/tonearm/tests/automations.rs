@@ -1,7 +1,3 @@
-//! Automations end to end: a fake Shelly (with Digest login), the scripted MPD and a fake
-//! cuemix-web. The coffee rule turns the monitors on and plays "Morning" once; a second brew
-//! the same day is skipped, and the Activity log says why.
-
 mod support;
 
 use std::net::SocketAddr;
@@ -18,7 +14,6 @@ use tokio_tungstenite::tungstenite::Message;
 use tonearm::automation::{FixedClock, Timing};
 use tonearm::engine::{self, EngineConfig};
 use tonearm::mpd::fake::{FakeMpd, Server, demo_library};
-use tonearm::mpd::{Client, Endpoint};
 use tonearm::secrets::Secrets;
 use tonearm::settings::{Settings, Values};
 use tonearm_proto::automation::{
@@ -29,9 +24,8 @@ use tonearm_proto::{ClientMsg, Command, ServerMsg, Source};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-/// 2026-12-07 (a Monday) at `h:m` UTC, in milliseconds.
 fn at(h: u64, m: u64) -> u64 {
-    let day = 20_429; // days from 1970-01-01 to 2026-12-07
+    let day = 20_429;
     (day * 86_400 + h * 3600 + m * 60) * 1000
 }
 
@@ -150,8 +144,6 @@ async fn shelly_answer(mut s: TcpStream, plug: Arc<Mutex<Plug>>) {
         .await;
 }
 
-/// Just enough of cuemix-web 0.10 for the room link: monitors start off; a power command is
-/// recorded, accepted and broadcast.
 struct FakeRoom {
     addr: SocketAddr,
     posts: Arc<Mutex<Vec<Value>>>,
@@ -275,13 +267,11 @@ struct Rig {
 impl Rig {
     async fn start(room_url: Option<String>) -> Result<Self, Box<dyn std::error::Error>> {
         let dir = TempDir::new("auto")?;
-        let socket = dir.join("mpd.sock");
         let lib = demo_library();
         let songs: Vec<&str> = lib.iter().take(3).map(|s| s.uri.as_str()).collect();
         let mpd = FakeMpd::new(demo_library());
         mpd.add_stored_playlist("Morning", &songs);
-        let server = mpd.serve_unix(&socket)?;
-        let client = Client::new(Endpoint::Unix(socket), None);
+        let (server, client) = serve_fake(&mpd, &dir)?;
         let player = engine::spawn(EngineConfig {
             client: client.clone(),
             state_dir: Some(dir.to_path_buf()),
@@ -332,7 +322,6 @@ impl Rig {
 struct Client2 {
     ws: Ws,
     next: u32,
-    /// What arrived while the latest command waited for its `Ack`.
     early: std::collections::VecDeque<ServerMsg>,
 }
 
@@ -345,7 +334,6 @@ impl Client2 {
         })
     }
 
-    /// The next message; a power trigger's hold time can pass with nothing on the socket.
     async fn msg(&mut self) -> Result<ServerMsg, Box<dyn std::error::Error>> {
         loop {
             let frame = tokio::time::timeout(Duration::from_secs(10), self.ws.next())
@@ -357,7 +345,6 @@ impl Client2 {
         }
     }
 
-    /// Sends a command; returns its reply (if any) and the `Ack` error.
     async fn send(
         &mut self,
         cmd: Command,
@@ -454,7 +441,6 @@ async fn coffee_turns_the_monitors_on_and_plays_morning_once_a_day() -> TestResu
         reply,
         Some(AutomationReply::Saved { saved: 1, .. })
     ));
-    // Idle long enough to arm, then a brew.
     tokio::time::sleep(Duration::from_millis(400)).await;
     shelly.set_watts(1342.0);
     let ran = c.log_entry("automation.ran").await?;
@@ -475,13 +461,11 @@ async fn coffee_turns_the_monitors_on_and_plays_morning_once_a_day() -> TestResu
     );
     assert!(played.iter().any(|l| l.starts_with("play")), "{log:?}");
 
-    // The machine pauses, then a second brew the same day (after the music stopped).
     shelly.set_watts(2.0);
     c.send(Command::Pause).await?;
     tokio::time::sleep(Duration::from_millis(400)).await;
     rig.clock.set(at(9, 10));
     shelly.set_watts(1400.0);
-    // The log entry and the new last run arrive in either order.
     let (mut skipped, mut reason) = (None, None);
     while skipped.is_none() || reason.is_none() {
         match c.msg().await? {
@@ -538,7 +522,6 @@ async fn a_dry_run_reports_without_acting() -> TestResult {
     let shelly = FakeShelly::start(None).await;
     let mut c = Client2::open(&rig).await?;
     let dev = c.add_device(shelly.addr, None).await?;
-    // Wait for a first reading so the trigger line can quote it.
     c.until(|m| match m {
         ServerMsg::Readings(r) if r.readings.iter().any(|x| x.watts == Some(2)) => Some(()),
         _ => None,
@@ -601,7 +584,6 @@ async fn devices_are_tested_and_passwords_never_leave_the_server() -> TestResult
         .await?;
     assert!(state.devices[0].has_password);
     assert!(!serde_json::to_string(&state)?.contains("s3cret"));
-    // The saved password is used by the poller.
     c.until(|m| match m {
         ServerMsg::Readings(r)
             if r.readings
@@ -622,8 +604,6 @@ async fn devices_are_tested_and_passwords_never_leave_the_server() -> TestResult
 async fn public_and_metadata_addresses_are_refused() -> TestResult {
     let rig = Rig::start(None).await?;
     let mut c = Client2::open(&rig).await?;
-    // The cloud metadata address and a LAN address with a scheme, built rather than written
-    // out (the repository's leak checks refuse private-range literals).
     let metadata = std::net::Ipv4Addr::new(169, 254, 169, 254).to_string();
     let with_scheme = format!("http://{}/rpc", std::net::Ipv4Addr::new(192, 168, 1, 5));
     for addr in [metadata.as_str(), "8.8.8.8:80", with_scheme.as_str()] {

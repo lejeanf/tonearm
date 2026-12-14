@@ -1,4 +1,3 @@
-/** A stand-in for tonearm-mixer.socket: card 1 has a volume and a mute switch (TONEARM_MIXER_SOCKET). */
 import { mkdtempSync, rmSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -35,7 +34,6 @@ export async function startFakeMixer() {
   await new Promise((resolve) => server.listen(socket, resolve));
   return {
     socket,
-    /** "60 on": the level and the mute switch of the card. */
     card: () => `${card.level} ${card.on ? "on" : "off"}`,
     stop: async () => {
       for (const conn of open) conn.destroy();
