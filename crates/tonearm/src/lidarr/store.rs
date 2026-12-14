@@ -134,6 +134,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TempDir;
 
     fn entry(id: &str) -> Entry {
         Entry {
@@ -213,9 +214,7 @@ mod tests {
 
     #[test]
     fn saved_and_read_back() {
-        let dir = std::env::temp_dir().join(format!("tonearm-lidarr-store-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("lidarr-store");
         let mut s = Store::open(Some(&dir));
         s.put(entry("a"));
         s.save();
@@ -223,6 +222,5 @@ mod tests {
         assert_eq!(again.entries, s.entries);
         std::fs::write(dir.join(FILE_NAME), "not json").unwrap();
         assert!(Store::open(Some(&dir)).entries.is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1805,6 +1805,7 @@ mod tests {
         use super::super::*;
         use crate::mpd::fake::{FakeMpd, FakeSong, Server, titles_library};
         use crate::mpd::{Client, Endpoint};
+        use crate::testing::TempDir;
         use crate::tidy::{Config, Tidy};
         use tonearm_proto::tidy::LogResult;
 
@@ -1821,7 +1822,7 @@ mod tests {
 
         struct Rig {
             tidy: Arc<Tidy>,
-            dir: PathBuf,
+            dir: TempDir,
             fake: FakeMpd,
             _mpd: Server,
         }
@@ -1841,11 +1842,7 @@ mod tests {
             }
 
             fn new(songs: Vec<FakeSong>) -> Self {
-                let dir = std::env::temp_dir().join(format!(
-                    "tidy-jobs-{}-{}",
-                    std::process::id(),
-                    files::unique()
-                ));
+                let dir = TempDir::new("jobs");
                 for song in &songs {
                     let path = dir.join("music").join(&song.uri);
                     std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
@@ -1900,12 +1897,6 @@ mod tests {
                     Ok(Ok(status)) => status.clone(),
                     _ => panic!("the job never ended: {:?}", self.tidy.work().status),
                 }
-            }
-        }
-
-        impl Drop for Rig {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.dir);
             }
         }
 
@@ -2186,7 +2177,7 @@ mod tests {
         async fn a_running_job_keeps_what_it_has_to_write_on_disk() {
             let rig = Rig::new(songs(60));
             let kept = Arc::new(AtomicU32::new(0));
-            let (to, dir) = (kept.clone(), rig.dir.clone());
+            let (to, dir) = (kept.clone(), rig.dir.to_path_buf());
             rig.tidy.work.on_publish(move |s| {
                 if s.running {
                     let restarted = Tidy::new(Rig::config(&dir));

@@ -372,13 +372,7 @@ pub fn spawn_prefetch(wf: Arc<Waveforms>, player: crate::engine::Handle) {
 mod tests {
     use super::decode::tests::{temp, wav};
     use super::*;
-
-    fn music() -> PathBuf {
-        let p = temp("x.wav", b"");
-        let root = p.parent().unwrap().to_path_buf();
-        std::fs::remove_file(p).unwrap();
-        root
-    }
+    use crate::testing::TempDir;
 
     fn wait(wf: &Arc<Waveforms>, uri: &str) -> Lookup {
         for _ in 0..200 {
@@ -392,7 +386,7 @@ mod tests {
 
     #[test]
     fn paths_that_leave_the_root_are_refused() {
-        let root = music();
+        let root = TempDir::new("wf-music");
         std::fs::write(root.join("a.wav"), wav(8000, 800, |_| 1)).unwrap();
         assert!(resolve(&root, "a.wav").is_some());
         for bad in [
@@ -415,18 +409,18 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_link_out_of_the_root_is_refused() {
-        let root = music();
-        let outside = temp("secret.wav", &wav(8000, 800, |_| 1));
+        let root = TempDir::new("wf-music");
+        let (_outside, outside) = temp("secret.wav", &wav(8000, 800, |_| 1));
         std::os::unix::fs::symlink(&outside, root.join("link.wav")).unwrap();
         assert!(resolve(&root, "link.wav").is_none());
     }
 
     #[test]
     fn computes_then_serves_from_memory_and_disk() {
-        let root = music();
-        let state = temp("state", b"").parent().unwrap().to_path_buf();
+        let root = TempDir::new("wf-music");
+        let state = TempDir::new("wf-state");
         std::fs::write(root.join("t.wav"), wav(8000, 16_000, |i| (i % 1000) as i16)).unwrap();
-        let wf = Waveforms::new(root.clone(), Some(&state));
+        let wf = Waveforms::new(root.to_path_buf(), Some(&state));
         assert_eq!(wf.lookup("t.wav"), Lookup::Computing);
         let Lookup::Ready { key, bytes } = wait(&wf, "t.wav") else {
             panic!("not ready");
@@ -435,7 +429,7 @@ mod tests {
         assert!(matches!(wf.lookup("t.wav"), Lookup::Ready { key: k, .. } if k == key));
         assert!(state.join(DIR).join(format!("{key}.wf")).exists());
 
-        let again = Waveforms::new(root.clone(), Some(&state));
+        let again = Waveforms::new(root.to_path_buf(), Some(&state));
         assert!(matches!(again.lookup("t.wav"), Lookup::Ready { key: k, .. } if k == key));
 
         std::fs::write(root.join("t.wav"), wav(8000, 24_000, |i| (i % 500) as i16)).unwrap();
@@ -448,17 +442,18 @@ mod tests {
 
     #[test]
     fn an_undecodable_file_is_unavailable_and_remembered() {
-        let root = music();
-        let state = temp("state", b"").parent().unwrap().to_path_buf();
+        let root = TempDir::new("wf-music");
+        let state = TempDir::new("wf-state");
         std::fs::write(root.join("c.ogg"), b"OggS but really not audio at all").unwrap();
-        let wf = Waveforms::new(root, Some(&state));
+        let wf = Waveforms::new(root.to_path_buf(), Some(&state));
         assert_eq!(wait(&wf, "c.ogg"), Lookup::Unavailable);
         assert_eq!(wf.lookup("c.ogg"), Lookup::Unavailable);
     }
 
     #[test]
     fn the_cache_folder_is_bounded_and_drops_the_oldest() {
-        let dir = temp("d", b"").parent().unwrap().join("cache");
+        let tmp = TempDir::new("wf-prune");
+        let dir = tmp.join("cache");
         std::fs::create_dir_all(&dir).unwrap();
         for i in 0..30u32 {
             let p = dir.join(format!("{i:02}.wf"));
@@ -485,12 +480,12 @@ mod tests {
 
     #[test]
     fn the_queue_of_work_is_bounded() {
-        let root = music();
+        let root = TempDir::new("wf-music");
         let tight = Limits {
             max_time: Duration::from_millis(1),
             ..Limits::default()
         };
-        let wf = Waveforms::with_limits(root.clone(), None, tight, 10);
+        let wf = Waveforms::with_limits(root.to_path_buf(), None, tight, 10);
         let mut busy = false;
         for i in 0..(MAX_PENDING * 4) {
             let name = format!("n{i}.wav");

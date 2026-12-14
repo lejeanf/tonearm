@@ -940,12 +940,11 @@ pub fn days_ago_iso(n: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TempDir;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn covers_kept_at_the_same_time_each_keep_their_own_picture() {
-        let dir =
-            std::env::temp_dir().join(format!("tonearm-lidarr-covers-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TempDir::new("lidarr-covers");
         let albums: Vec<(PathBuf, Vec<u8>)> = (0..64u8)
             .map(|i| (dir.join(format!("album-{i}")), vec![i; 64 * 1024]))
             .collect();
@@ -961,7 +960,6 @@ mod tests {
             let got = std::fs::read(p).unwrap_or_default();
             assert!(got == *b, "{} holds another album's picture", p.display());
         }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

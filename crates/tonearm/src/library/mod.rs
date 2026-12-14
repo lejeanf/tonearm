@@ -1033,12 +1033,11 @@ impl Actor {
 mod tests {
     use super::model::DbSong;
     use super::*;
+    use crate::testing::TempDir;
 
     #[test]
     fn concurrent_writes_of_one_file_all_succeed() {
-        let dir = std::env::temp_dir().join(format!("tonearm-atomic-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("atomic");
         let path = dir.join("thumb.jpg");
         let writers: Vec<_> = (0..8)
             .map(|_| {
@@ -1055,7 +1054,6 @@ mod tests {
             1,
             "no temporary file is left"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

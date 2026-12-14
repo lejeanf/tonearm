@@ -171,6 +171,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TempDir;
 
     fn entry(title: &str) -> Entry {
         Entry {
@@ -184,9 +185,7 @@ mod tests {
 
     #[test]
     fn lists_survive_a_restart_and_entries_come_off() {
-        let dir = std::env::temp_dir().join(format!("tonearm-dupstore-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("dupstore");
         let s = Store::open(Some(&dir));
         let two = vec![
             ("a/1.mp3".to_owned(), entry("one")),
@@ -214,14 +213,11 @@ mod tests {
         assert_eq!(third.all(List::Flagged).len(), 1);
         std::fs::write(dir.join(FILE_NAME), "{broken").unwrap();
         assert!(Store::open(Some(&dir)).all(List::Flagged).is_empty());
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn unsaved_changes_show_at_once_and_reach_the_file_with_a_flush() {
-        let dir = std::env::temp_dir().join(format!("tonearm-dupflush-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("dupflush");
         let s = Store::open(Some(&dir));
         s.add(List::Aside, vec![("a/1.mp3".into(), entry("one"))])
             .unwrap();
@@ -250,7 +246,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["a/2.mp3"]
         );
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

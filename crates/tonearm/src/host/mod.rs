@@ -316,6 +316,7 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TempDir;
 
     #[test]
     fn playback_devices_are_read_from_alsa() {
@@ -328,22 +329,15 @@ mod tests {
         assert_eq!(devices[1].id, "hw:1,3");
     }
 
-    fn state_dir(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("tonearm-hostsrv-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
-    }
-
     #[test]
     fn with_a_helper_a_request_is_written_and_stays_running_until_it_answers() {
-        let d = state_dir("helper");
+        let d = TempDir::new("hostsrv-helper");
         std::fs::write(
             d.join(STATUS_FILE),
             serde_json::to_vec(&Status::default()).unwrap(),
         )
         .unwrap();
-        let host = Host::new(Some(d.clone()), "/mnt/music".into());
+        let host = Host::new(Some(d.to_path_buf()), "/mnt/music".into());
         assert!(host.info().helper);
         let id = host
             .submit(Action::Folder {
@@ -374,13 +368,12 @@ mod tests {
         std::fs::write(d.join(STATUS_FILE), serde_json::to_vec(&answer).unwrap()).unwrap();
         assert_eq!(host.info().job.unwrap().state, JobState::Done);
         assert!(host.submit(Action::Refresh).is_ok());
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[tokio::test]
     async fn without_a_helper_a_folder_can_be_tested_but_not_saved() {
-        let d = state_dir("none");
-        let host = Host::new(Some(d.clone()), "/mnt/music".into());
+        let d = TempDir::new("hostsrv-none");
+        let host = Host::new(Some(d.to_path_buf()), "/mnt/music".into());
         assert!(!host.info().helper);
         assert!(
             host.submit(Action::Folder {
@@ -408,7 +401,6 @@ mod tests {
         let job = host.info().job.unwrap();
         assert_eq!(job.id, id);
         assert!(!job.report.unwrap().readable);
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
