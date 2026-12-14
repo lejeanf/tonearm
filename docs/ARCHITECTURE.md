@@ -822,11 +822,12 @@ server"), which leaves every preview working.
   bare `RATING`) is written back as it was, and every key `lofty` reads as the edited field
   (`ALBUM ARTIST` beside `ALBUMARTIST`) is replaced with it; the other formats go through the
   generic tag. After `lofty` has written an ID3v2 tag (MP3, WAV, AIFF), `id3::put_back` walks
-  the tag before and after and puts back, byte for byte and in their order, the frames `lofty`
-  left out or renamed: the sort names `TSOP`, `TSOA` and `TSOT` in ID3v2.3, a second `TXXX`
-  with the same name, and a `TXXX` whose name it wrote in upper case. It does so only when
-  what is missing is exactly what it can put back and it fits the padding; otherwise the check
-  below refuses the file.
+  the tag before and after and puts back, byte for byte and in their order, every frame
+  the edit does not name that `lofty` left out or wrote in other bytes: the sort names `TSOP`,
+  `TSOA` and `TSOT` in ID3v2.3, a second `TXXX` with the same name, a `TXXX` whose name it
+  wrote in upper case, a genre of two values it wrote as `(A)B`. It does so when the tag after
+  holds no more frames of that id than the tag before and the result fits the padding;
+  otherwise the check below decides.
   An item with an empty value is not counted as lost. The check refuses a copy
   that does not hold the new values (`NotBack`), that lost any other tag item, picture
   included (`OthersLost`, which names the item, as in "rewriting it would lose a tag it holds
@@ -846,6 +847,10 @@ server"), which leaves every preview working.
   left alone (`Changed`, which wins over any other failure of that write). A real I/O error
   while `lofty` saves is passed on as such, so the file is offered for retry. MP3 and FLAC are spliced in 64 KiB pieces and allowed up to 4 GiB; the other
   types are held once in memory by `lofty` and allowed up to 64 MiB (`TooLarge`). Before
+  anything is read, a file whose content `lofty` takes for MPEG only by finding a frame after
+  other bytes, under a name of another type (a damaged AIFF or WAV), is `Unreadable`. A tag
+  `lofty` refuses to read (a year that is not a year) is read a second time in its relaxed
+  mode, so the file is listed with its other tags; a write still parses as before. Before
   `lofty` reads an MP3, `tidy/id3.rs` mends the tag at its head (never the sound) of what it
   would refuse: UTF-16 text without a byte order mark (the order is judged by where the zero
   bytes fall; with nothing to judge by, the file is skipped), a comment language that is not

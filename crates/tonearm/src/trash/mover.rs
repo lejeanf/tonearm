@@ -447,6 +447,16 @@ mod tests {
             b"three"
         );
         assert!(!root.join("T/Album").exists(), "nothing stays in the copy");
+        write(&root, "D/Album/1.flac", b"at home");
+        write(&root, "T/D/Album/1.flac", b"another");
+        let back = bring_back(&root.join("T/D/Album"), &root.join("D/Album"), 0);
+        assert!(
+            back.is_err(),
+            "a copy that differs is not dropped: {back:?}"
+        );
+        let (home, copy) = (root.join("D/Album/1.flac"), root.join("T/D/Album/1.flac"));
+        assert_eq!(std::fs::read(home).unwrap(), b"at home");
+        assert_eq!(std::fs::read(copy).unwrap(), b"another");
         #[cfg(unix)]
         {
             for n in 0..6 {

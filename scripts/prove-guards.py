@@ -121,8 +121,62 @@ MUTATIONS = [
         "tag_merge|an_artist_merge_keeps_what_a_tagger_wrote_in_id3",
         "the same user text twice",
         "tidy/id3.rs",
-        "out.splice(at..at, was.into_iter().cloned().chain(added));",
-        "out.splice(at..at, added.into_iter().chain(was.into_iter().rev().cloned()));",
+        "out.splice(at..at, was.into_iter().cloned());",
+        "out.splice(at..at, was.into_iter().rev().cloned());",
+    ),
+    (
+        "a write that leaves a file that no longer parses",
+        "tag_safety|a_file_with_wrong_bytes_never_loses_its_sound",
+        "the written file does not parse",
+        "tidy/tags.rs",
+        "    check(source, &guard.0, &before, edits)?;\n    files::same_owner",
+        "    check(source, &guard.0, &before, edits)?;\n"
+        "    OpenOptions::new().write(true).open(&guard.0)?.set_len(16)?;\n"
+        "    files::same_owner",
+    ),
+    (
+        "a write that cuts a file the inspector cannot read",
+        "tag_safety|a_file_cut_short_anywhere_is_never_made_worse",
+        "the sound changed",
+        "tidy/tags.rs",
+        "    check(source, &guard.0, &before, edits)?;\n    files::same_owner",
+        "    check(source, &guard.0, &before, edits)?;\n"
+        "    if !matches!(source.kind, FileType::Mpeg | FileType::Flac) {\n"
+        "        OpenOptions::new().write(true).open(&guard.0)?.set_len(16)?;\n"
+        "    }\n"
+        "    files::same_owner",
+    ),
+    (
+        "an ID3 frame the edit does not name written in other bytes",
+        "tag_safety|a_file_with_wrong_bytes_is_never_made_worse",
+        "TCON",
+        "tidy/id3.rs",
+        "        if lost == 0 || was.len() < kept {",
+        "        if lost == 0 || was.len() <= kept {",
+    ),
+    (
+        "a damaged AIFF taken for an MP3",
+        "tag_safety|a_file_with_wrong_bytes_never_loses_its_sound",
+        "the written file does not parse",
+        "tidy/tags.rs",
+        "        if !mpeg {\n            return Err(Skip::Unreadable);",
+        "        if !mpeg && false {\n            return Err(Skip::Unreadable);",
+    ),
+    (
+        "a year that is not a year makes the file unreadable",
+        "tag_quirks|an_id3_file_with_an_unknown_year_is_still_read",
+        "Unreadable",
+        "tidy/tags.rs",
+        "        Err(Skip::Unreadable) => {\n            Ok(pass_in(",
+        "        Err(Skip::Unreadable) if false => {\n            Ok(pass_in(",
+    ),
+    (
+        "a restore that drops a copy that differs from the file at home",
+        "lib|trash::mover::tests::a_copy_across_disks_that_fails",
+        "a copy that differs is not dropped",
+        "trash/mover.rs",
+        "        if x[..n] != y[..n] {\n            return Ok(false);",
+        "        if x[..n] != y[..n] {\n            return Ok(true);",
     ),
     (
         "a rename that names only the album it is on",
@@ -172,7 +226,8 @@ MUTATIONS = [
 
 def run(name):
     target, _, name = name.rpartition("|")
-    where = ["--lib"] if name.startswith("tidy::") else ["--test", target or "guards"]
+    lib = target == "lib" or name.startswith("tidy::")
+    where = ["--lib"] if lib else ["--test", target or "guards"]
     out = subprocess.run(
         ["cargo", "test", "--locked", "-p", "tonearm", *where, name,
          "--", "--nocapture", "--test-threads=1"],

@@ -17,6 +17,8 @@ use inspect::{Parts, key, parts};
 use tonearm::tidy::tags::{self, Field, Skip, Values};
 
 const TITLE: [Field; 1] = [Field::Title];
+const MARK: usize = 24;
+const SOUND: usize = 200;
 
 fn title(value: &str) -> Values {
     vec![(Field::Title, vec![value.to_owned()])]
@@ -65,7 +67,7 @@ fn legal(kind: Kind, name: &str) -> bool {
 
 fn kept_but_the_title(kind: Kind, before: &[u8], after: &[u8]) -> Result<(), String> {
     let Some(old) = parts(kind, before) else {
-        return Ok(());
+        return sound_marks_kept(kind, before, after);
     };
     let new = parts(kind, after).ok_or("the written file does not parse")?;
     let named = [key(kind, Field::Title), "/moov/udta/meta/hdlr"];
@@ -90,6 +92,40 @@ fn kept_but_the_title(kind: Kind, before: &[u8], after: &[u8]) -> Result<(), Str
         return Err("the sound changed".to_owned());
     }
     Ok(())
+}
+
+fn has(bytes: &[u8], mark: &[u8]) -> bool {
+    bytes.windows(mark.len()).any(|w| w == mark)
+}
+
+fn marks(kind: Kind) -> [Vec<u8>; 2] {
+    let sound = parts(kind, &kind.build(SOUND)).expect("parses").sound;
+    assert!(sound.len() >= 2 * MARK, "{kind:?}: too little sound");
+    [sound[..MARK].to_vec(), sound[sound.len() - MARK..].to_vec()]
+}
+
+fn sound_marks_kept(kind: Kind, before: &[u8], after: &[u8]) -> Result<(), String> {
+    match marks(kind).iter().any(|m| has(before, m) && !has(after, m)) {
+        true => Err("written, and sound it had is gone".to_owned()),
+        false => Ok(()),
+    }
+}
+
+#[derive(Default)]
+struct Tally {
+    written: u32,
+    unread: u32,
+    marked: u32,
+}
+
+impl Tally {
+    fn shown(&self, what: &str) {
+        println!(
+            "{what}: {} writes done and examined, {} of them on a file the inspector cannot read (held to the first and last {MARK} bytes of sound, where the file had them: {})",
+            self.written, self.unread, self.marked
+        );
+        assert!(self.written > 0, "{what}: no write was examined");
+    }
 }
 
 fn whole(kind: Kind, path: &Path) -> Parts {
@@ -208,11 +244,20 @@ type Verdict = fn(Kind, &[u8], &[u8]) -> Result<(), String>;
 fn sound_is_kept(kind: Kind, before: &[u8], after: &[u8]) -> Result<(), String> {
     match (parts(kind, before), parts(kind, after)) {
         (Some(old), Some(new)) if old.sound != new.sound => Err("the sound changed".to_owned()),
+        (Some(_), None) => Err("the written file does not parse".to_owned()),
+        (None, _) => sound_marks_kept(kind, before, after),
         _ => Ok(()),
     }
 }
 
-fn damaged(kind: Kind, bytes: &[u8], what: &str, holds: Verdict, failures: &mut Vec<String>) {
+fn damaged(
+    kind: Kind,
+    bytes: &[u8],
+    what: &str,
+    holds: Verdict,
+    tally: &mut Tally,
+    failures: &mut Vec<String>,
+) {
     let (folder, path) = folder_with("damaged", kind, bytes);
     let done = catch_unwind(AssertUnwindSafe(|| {
         let _ = tags::read(&path, &TITLE);
@@ -224,7 +269,14 @@ fn damaged(kind: Kind, bytes: &[u8], what: &str, holds: Verdict, failures: &mut 
         Err(_) => Err("panic".to_owned()),
         Ok(Err(_)) if after != bytes => Err("refused, but the file changed".to_owned()),
         Ok(Err(_)) => Ok(()),
-        Ok(Ok(())) => holds(kind, bytes, &after),
+        Ok(Ok(())) => {
+            tally.written += 1;
+            if parts(kind, bytes).is_none() {
+                tally.unread += 1;
+                tally.marked += u32::from(marks(kind).iter().any(|m| has(bytes, m)));
+            }
+            holds(kind, bytes, &after)
+        }
     };
     if let Err(why) = verdict {
         failures.push(format!("{kind:?} {what}: {why}"));
@@ -233,9 +285,9 @@ fn damaged(kind: Kind, bytes: &[u8], what: &str, holds: Verdict, failures: &mut 
 
 #[test]
 fn a_file_cut_short_anywhere_is_never_made_worse() {
-    let mut failures = Vec::new();
+    let (mut failures, mut tally) = (Vec::new(), Tally::default());
     for kind in EVERY {
-        let bytes = kind.build(200);
+        let bytes = kind.build(SOUND);
         for cut in (0..bytes.len()).step_by(3) {
             let what = format!("cut at {cut}");
             damaged(
@@ -243,6 +295,7 @@ fn a_file_cut_short_anywhere_is_never_made_worse() {
                 &bytes[..cut],
                 &what,
                 kept_but_the_title,
+                &mut tally,
                 &mut failures,
             );
             if failures.len() > 40 {
@@ -250,13 +303,14 @@ fn a_file_cut_short_anywhere_is_never_made_worse() {
             }
         }
     }
+    tally.shown("cut short");
     all_pass(&failures);
 }
 
-fn wrong_bytes(holds: Verdict) {
-    let mut failures = Vec::new();
-    for kind in EVERY {
-        let bytes = kind.build(200);
+fn wrong_bytes(kinds: &[Kind], holds: Verdict) {
+    let (mut failures, mut tally) = (Vec::new(), Tally::default());
+    for &kind in kinds {
+        let bytes = kind.build(SOUND);
         let mut rng = Rng(kind as u64 * 977 + 5);
         for case in 0..600 {
             let mut broken = bytes.clone();
@@ -269,12 +323,14 @@ fn wrong_bytes(holds: Verdict) {
                     _ => (rng.next() & 0xFF) as u8,
                 };
             }
-            damaged(kind, &broken, &format!("case {case}"), holds, &mut failures);
+            let what = format!("case {case}");
+            damaged(kind, &broken, &what, holds, &mut tally, &mut failures);
             if failures.len() > 40 {
                 all_pass(&failures);
             }
         }
     }
+    tally.shown("wrong bytes");
     all_pass(&failures);
 }
 
@@ -336,13 +392,27 @@ fn a_field_with_an_odd_name_is_kept_or_the_write_refused() {
 
 #[test]
 fn a_file_with_wrong_bytes_never_loses_its_sound() {
-    wrong_bytes(sound_is_kept);
+    wrong_bytes(&EVERY, sound_is_kept);
+}
+
+fn holds_odd_items(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Kind::M4a | Kind::M4aSoundFirst | Kind::Ape | Kind::WavPack
+    )
 }
 
 #[test]
-#[ignore = "defect: a flipped bit inside one tag item (an ID3 frame in WAV or AIFF, TCON, an MP4 atom name, an APE item) can change that item in a write reported as done: 16 of 6600 seeded cases"]
 fn a_file_with_wrong_bytes_is_never_made_worse() {
-    wrong_bytes(kept_but_the_title);
+    let kinds: Vec<Kind> = EVERY.into_iter().filter(|k| !holds_odd_items(*k)).collect();
+    wrong_bytes(&kinds, kept_but_the_title);
+}
+
+#[test]
+#[ignore = "defect: an M4A atom with an unknown name or a flag that is not 0 or 1 is written back in another width or as 1, and an APE item loses flag bits that mean nothing, in a write reported as done: 5 of 2400 seeded cases"]
+fn an_m4a_or_ape_file_with_wrong_bytes_is_never_made_worse() {
+    let kinds: Vec<Kind> = EVERY.into_iter().filter(|k| holds_odd_items(*k)).collect();
+    wrong_bytes(&kinds, kept_but_the_title);
 }
 
 #[test]

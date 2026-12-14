@@ -505,18 +505,13 @@ fn restored(old: &Raw, new: &Raw, fields: &[Field]) -> Option<Vec<Frame>> {
             .iter()
             .filter(|f| !out.iter().any(|o| same(o, f)))
             .count();
-        if was.len() <= kept || lost != was.len() - kept {
+        if lost == 0 || was.len() < kept {
             continue;
         }
-        let added: Vec<Frame> = out
-            .iter()
-            .filter(|f| ours(f) && !was.iter().any(|o| same(o, f)))
-            .cloned()
-            .collect();
         let at = out.iter().position(|f| f.id == id).unwrap_or(out.len());
         out.retain(|f| !ours(&f));
         let at = at.min(out.len());
-        out.splice(at..at, was.into_iter().cloned().chain(added));
+        out.splice(at..at, was.into_iter().cloned());
         touched = true;
     }
     touched.then_some(out)
