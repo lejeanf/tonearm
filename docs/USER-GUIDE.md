@@ -706,9 +706,8 @@ turns the second card's own volume, the first one turns the player's. Only cards
 volume control are offered. **Show headphones** hides the box.
 
 **Advanced settings** opens a list of pages for everything else: Playback, Library,
-cuemix-web, Requests (Lidarr), Cover sources, Radios, Devices, Automations, Activity log, Updates,
-Security and About. An orange **Preview** pill marks a page that still shows sample data in
-all or part. A few worth knowing:
+cuemix-web, Requests (Lidarr), Cover sources, Radios, Devices, Automations, Activity log, Updates
+and About. A few worth knowing:
 
 - **Playback**: **Crossfade** (Off, 2, 4 or 8 s; **2 s** unless you choose otherwise),
   **ReplayGain** (Off, Track or Album; Off by default), **Gapless albums** and
@@ -778,7 +777,6 @@ all or part. A few worth knowing:
   headings, newest first, with a filter by source. Warnings and errors are coloured. It lists
   player errors, automation runs, cover searches and writes, what was done about requests, and
   renames.
-- **Security** is still a **preview**.
 
 ![Updates](images/settings-updates.png)
 

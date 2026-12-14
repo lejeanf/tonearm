@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use crate::ui::{failed, loading};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use tonearm_proto::JobOf;
@@ -128,8 +129,8 @@ pub fn TagEditor(album: u32, editing: RwSignal<Option<Vec<String>>>) -> impl Int
     view! {
         <section class="tagedit" aria-label="Edit tags">
             {move || match read.get() {
-                None => view! { <p class="muted pad" role="status">"Reading the tags\u{2026}"</p> }.into_any(),
-                Some(Err(e)) => view! { <p class="err-msg" role="alert">{e}</p> }.into_any(),
+                None => loading("Reading the tags\u{2026}"),
+                Some(Err(e)) => failed(e),
                 Some(Ok(t)) if !t.writable => view! {
                     <p class="muted">{t.why}</p>
                     <button class="btn ghost" type="button" on:click=move |_| close()>"Close"</button>

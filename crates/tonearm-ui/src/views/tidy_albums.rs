@@ -1,8 +1,7 @@
-//! The Albums and Artists tabs of Tags & names.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use crate::ui::{LOADING, failed, loading};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::json;
@@ -17,7 +16,6 @@ use crate::http;
 use crate::ui::{Ic, Store, store};
 
 const PAGE: usize = 100;
-/// Certain albums shown before "Show all".
 const FIRST_SURE: usize = 3;
 
 fn short(i: Issue) -> &'static str {
@@ -110,7 +108,6 @@ struct Scanned {
 }
 
 impl Scanned {
-    /// The overview, read again after a write and while a lookup runs. The page stays up.
     fn new(w: Writes) -> Self {
         let s = Self {
             data: RwSignal::new(None),
@@ -145,7 +142,6 @@ impl Scanned {
         })
     }
 
-    /// 0 loading, 1 failed, 2 read.
     fn state(self) -> Memo<u8> {
         Memo::new(move |_| {
             self.data.with(|d| match d {
@@ -158,13 +154,13 @@ impl Scanned {
 
     fn waiting(self, state: u8) -> AnyView {
         if state == 0 {
-            view! { <p class="muted" role="status">"Reading the tags…"</p> }.into_any()
+            loading("Reading the tags\u{2026}")
         } else {
             let e = self.data.with_untracked(|d| match d {
                 Some(Err(e)) => e.clone(),
                 _ => String::new(),
             });
-            view! { <p class="err-msg" role="alert">{e}</p> }.into_any()
+            failed(e)
         }
     }
 
@@ -198,7 +194,6 @@ struct Row {
 }
 
 impl Row {
-    /// What a folded row offers.
     fn action(
         self,
         st: Store,
@@ -266,7 +261,6 @@ impl Row {
         }
     }
 
-    /// One album: a row that unfolds into its sources and what the chosen one would change.
     fn album(self, st: Store, a: TidyAlbum) -> impl IntoView {
         let id = StoredValue::new(a.id.clone());
         let open =
@@ -463,8 +457,8 @@ impl Row {
                 <Show when=move || open.get()>
                     <div class="c-more">
                         {move || match fix.get() {
-                            None => view! { <p role="status">"Loading…"</p> }.into_any(),
-                            Some(Err(e)) => view! { <p class="err-msg" role="alert">{e}</p> }.into_any(),
+                            None => loading(LOADING),
+                            Some(Err(e)) => failed(e),
                             Some(Ok(f)) => detail(f, tags, chosen, unticked, self.online.get(), search),
                         }}
                     </div>

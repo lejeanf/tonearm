@@ -8,6 +8,17 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Changed
+
+- Large counts have a thousands separator on Music, Covers, Requests, Explore and the
+  radios import.
+- Loading and error messages look and read the same on every page, and a screen reader
+  announces an error when it appears.
+
+### Removed
+
+- Settings > Security, which showed sample devices, and the **Preview** pill.
+
 ## [0.1.11] - 2026-12-13
 
 ### Changed

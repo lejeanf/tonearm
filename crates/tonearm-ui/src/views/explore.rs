@@ -1,14 +1,13 @@
-//! Requests search beyond Lidarr's results: an artist hit's projects, labels, a label's
-//! artists and releases.
-
+use crate::ui::Seg;
+use crate::ui::{LOADING, failed, loading};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use tonearm_proto::lidarr::{LabelDetail, LabelHit, LabelReleases, LinkedArtist, Projects};
+use tonearm_proto::tidy::plural;
 
 use super::lidarr::lidarr_words;
 use super::requests::{AlbumRow, Section};
 use crate::http;
-use crate::live::plural;
 use crate::route::{Route, intern};
 use crate::ui::{Ic, store};
 
@@ -69,8 +68,8 @@ fn summary(l: &LabelHit) -> String {
     match (l.artists, l.releases) {
         (Some(a), Some(r)) => format!(
             "Label \u{b7} {} \u{b7} {}",
-            plural(a as usize, "artist"),
-            plural(r as usize, "release")
+            plural(a, "artist"),
+            plural(r, "release")
         ),
         _ if l.note.is_empty() => "Label".to_owned(),
         _ => format!("Label \u{b7} {}", l.note),
@@ -154,13 +153,12 @@ pub fn Labels(q: String) -> impl IntoView {
     }
 }
 
-/// Lidarr adds artists and albums, not labels.
 #[component]
 pub fn RequestLabel(id: &'static str) -> impl IntoView {
     let st = store();
     st.artist_title.set(String::new());
     let detail = RwSignal::new(None::<Result<LabelDetail, String>>);
-    let releases = RwSignal::new(false);
+    let releases = RwSignal::new(0usize);
     spawn_local(async move {
         let r = http::get::<LabelDetail>(&format!("/api/lidarr/label/{id}"))
             .await
@@ -171,18 +169,11 @@ pub fn RequestLabel(id: &'static str) -> impl IntoView {
         detail.try_set(Some(r));
     });
     let tabs = view! {
-        <nav class="seg" aria-label="Label" style:--n="2" style:--i=move || usize::from(releases.get()).to_string()>
-            <button type="button" aria-pressed=move || if releases.get() { "false" } else { "true" } on:click=move |_| releases.set(false)>
-                "Artists"
-            </button>
-            <button type="button" aria-pressed=move || if releases.get() { "true" } else { "false" } on:click=move |_| releases.set(true)>
-                "Releases"
-            </button>
-        </nav>
+        <Seg label="Label" options=&["Artists", "Releases"] value=releases/>
     };
     let artists = move || match detail.get() {
-        None => view! { <p class="muted pad" role="status">"Loading\u{2026}"</p> }.into_any(),
-        Some(Err(e)) => view! { <p class="err-msg pad" role="alert">{e}</p> }.into_any(),
+        None => loading(LOADING),
+        Some(Err(e)) => failed(e),
         Some(Ok(d)) => {
             let n = d.artists.len();
             view! {
@@ -204,7 +195,7 @@ pub fn RequestLabel(id: &'static str) -> impl IntoView {
     };
     view! {
         {tabs}
-        {move || if releases.get() { view! { <Releases id=id/> }.into_any() } else { artists().into_any() }}
+        {move || if releases.get() == 1 { view! { <Releases id=id/> }.into_any() } else { artists().into_any() }}
     }
 }
 
@@ -223,8 +214,8 @@ fn Releases(id: &'static str) -> impl IntoView {
         });
     });
     move || match shown.get() {
-        None => view! { <p class="muted pad" role="status">"Loading\u{2026}"</p> }.into_any(),
-        Some(Err(e)) => view! { <p class="err-msg pad" role="alert">{e}</p> }.into_any(),
+        None => loading(LOADING),
+        Some(Err(e)) => failed(e),
         Some(Ok(r)) if r.releases.is_empty() => {
             view! { <p class="muted pad">"MusicBrainz lists no albums or EPs for this label."</p> }
                 .into_any()

@@ -1,5 +1,4 @@
-//! The File names tab: the dry run by artist and album, a path part per column.
-
+use crate::ui::{LOADING, failed, loading};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::json;
@@ -11,15 +10,12 @@ use super::tidy::{Ask, Writes, plural};
 use crate::http;
 use crate::ui::{Ic, store};
 
-/// Rows drawn before "Show all".
 const FIRST: usize = 100;
 
-/// "Artist/Album[/Disc]" as the artist folder and what is under it.
 fn folders(dir: &str) -> (&str, &str) {
     dir.split_once('/').unwrap_or(("", dir))
 }
 
-/// How many characters two names share at their start and, after that, at their end.
 fn common(a: &[char], b: &[char]) -> (usize, usize) {
     let head = a.iter().zip(b).take_while(|(x, y)| x == y).count();
     let tail = a[head..]
@@ -41,8 +37,6 @@ fn marked(name: &[char], (head, tail): (usize, usize)) -> impl IntoView {
     }
 }
 
-/// One path part: the old name over the new one from the same left edge, with what changes
-/// marked; alone and dim when it stays.
 fn part(from: &str, to: &str) -> AnyView {
     if from == to {
         return view! { <span class="name"><span class="line">{to.to_owned()}</span></span> }
@@ -88,7 +82,6 @@ fn files_table(files: Vec<Rename>) -> impl IntoView {
     }
 }
 
-/// Waits while Lidarr names files differently, which the server refuses too.
 fn rename_button(
     w: Writes,
     differs: Memo<bool>,
@@ -108,7 +101,6 @@ fn rename_button(
     }
 }
 
-/// An album's row, under its artist's name when it is that artist's first.
 fn album_row(
     w: Writes,
     differs: Memo<bool>,
@@ -169,8 +161,8 @@ fn album_row(
             <Show when=move || unfolded.get()>
                 <div class="c-more">
                     {move || match files.get() {
-                        None => view! { <p role="status">"Loading…"</p> }.into_any(),
-                        Some(Err(e)) => view! { <p class="err-msg" role="alert">{e}</p> }.into_any(),
+                        None => loading(LOADING),
+                        Some(Err(e)) => failed(e),
                         Some(Ok(f)) => files_table(f).into_any(),
                     }}
                 </div>
@@ -331,10 +323,9 @@ fn plan_view(w: Writes, differs: Memo<bool>, p: NamePlan) -> impl IntoView {
     }
 }
 
-/// Shown only while Lidarr's naming differs or cannot be read.
 fn lidarr_view(w: Writes, l: LidarrNaming) -> impl IntoView {
     if let Some(e) = l.error {
-        return view! { <p class="err-msg" role="alert">{e}</p> }.into_any();
+        return failed(e);
     }
     let shown = RwSignal::new(false);
     let settings = StoredValue::new(l.settings);
@@ -426,8 +417,8 @@ pub fn Names(w: Writes) -> impl IntoView {
     view! {
         {move || lidarr.get().filter(|l| l.set_up && !l.matches).map(|l| lidarr_view(w, l))}
         {move || match plan.get() {
-            None => view! { <p class="muted" role="status">"Working out the new names…"</p> }.into_any(),
-            Some(Err(e)) => view! { <p class="err-msg" role="alert">{e}</p> }.into_any(),
+            None => loading("Working out the new names\u{2026}"),
+            Some(Err(e)) => failed(e),
             Some(Ok(p)) => plan_view(w, differs, p).into_any(),
         }}
     }

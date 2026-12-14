@@ -1,14 +1,11 @@
-//! An album unfolded in Tags & names: the sources to choose from, then Before | After.
-
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::ui::{LOADING, failed, loading};
 use leptos::prelude::*;
 use tonearm_proto::tidy::{AlbumFix, Change, FixCandidate, Issue, TagRow, plural};
 
-/// Tracks shown before "Show all".
 const FIRST: usize = 20;
 
-/// Fields that are one line for the whole album when every file agrees, in this order.
 const SHARED: [&str; 6] = ["Album", "Album artist", "Year", "Genre", "Disc", "Artist"];
 const ALL: [&str; 8] = [
     "Title",
@@ -46,7 +43,6 @@ impl Line {
     }
 }
 
-/// One line per file, in the order the album plays after the write.
 fn lines(rows: &[TagRow], changes: &[Change]) -> Vec<Line> {
     let mut out: Vec<Line> = rows
         .iter()
@@ -78,7 +74,6 @@ fn lines(rows: &[TagRow], changes: &[Change]) -> Vec<Line> {
     out
 }
 
-/// The fields every line agrees on, before and after.
 fn shared(lines: &[Line]) -> Vec<(&'static str, Value)> {
     let Some(first) = lines.first() else {
         return Vec::new();
@@ -91,7 +86,6 @@ fn shared(lines: &[Line]) -> Vec<(&'static str, Value)> {
         .collect()
 }
 
-/// Names of the folders above a mixed pile, and what stands before " - " in one.
 fn folder_names(folder: &str) -> Vec<String> {
     folder
         .split('/')
@@ -101,7 +95,6 @@ fn folder_names(folder: &str) -> Vec<String> {
         .collect()
 }
 
-/// The lines of a source as a mixed folder shows them: the folder's name is not an artist.
 fn proposed(f: &AlbumFix, c: &FixCandidate, rows: &[TagRow]) -> Vec<Line> {
     let folders = folder_names(&f.album.folder);
     let kept: Vec<Change> = c
@@ -117,16 +110,12 @@ fn proposed(f: &AlbumFix, c: &FixCandidate, rows: &[TagRow]) -> Vec<Line> {
     lines(rows, &kept)
 }
 
-/// Why a folder is not one album.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mixed {
     artists: usize,
-    /// The most repeated track number, and how many files have it.
     number: (u32, usize),
 }
 
-/// Judged on the file names (the current values without them), so that changing the source
-/// does not change the answer.
 pub fn mixed(f: &AlbumFix, rows: &[TagRow]) -> Option<Mixed> {
     let issues = &f.album.issues;
     if !issues.contains(&Issue::Album) && !issues.contains(&Issue::Placeholder) {
@@ -155,7 +144,6 @@ pub fn mixed(f: &AlbumFix, rows: &[TagRow]) -> Option<Mixed> {
     })
 }
 
-/// The files of each proposed artist, the largest group first and the nameless one last.
 fn groups(f: &AlbumFix, c: &FixCandidate, rows: &[TagRow]) -> Vec<(String, Vec<Line>)> {
     let mut by: BTreeMap<String, Vec<Line>> = BTreeMap::new();
     for l in proposed(f, c, rows) {
@@ -169,7 +157,6 @@ fn groups(f: &AlbumFix, c: &FixCandidate, rows: &[TagRow]) -> Vec<(String, Vec<L
     out
 }
 
-/// What may be written in a mixed folder: titles and artists of the ticked groups.
 pub fn mixed_changes(
     f: &AlbumFix,
     c: &FixCandidate,
@@ -198,7 +185,6 @@ pub fn mixed_changes(
     out
 }
 
-/// Artists shown, and files of each, before "Show all".
 const FIRST_GROUPS: usize = 3;
 
 fn mixed_view(
@@ -321,7 +307,6 @@ fn mixed_view(
     }
 }
 
-/// A release or the file names, in one line.
 fn source(c: &FixCandidate) -> String {
     let Some(r) = &c.release else {
         return "From file and folder names".to_owned();
@@ -348,7 +333,6 @@ fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
-/// A value; `none` is read and shown in italics when there is none.
 fn value(text: &str, changed: bool, none: &'static str) -> impl IntoView + use<> {
     view! {
         <span class:changed=changed>
@@ -366,7 +350,6 @@ fn value(text: &str, changed: bool, none: &'static str) -> impl IntoView + use<>
     }
 }
 
-/// One side of a track's row: number, title and what is not the same on every file.
 fn track(l: &Line, side: bool, common: &[&str], discs: bool) -> impl IntoView + use<> {
     let pick = |field: &str| {
         let v = l.get(field);
@@ -509,7 +492,6 @@ fn comparison(
     }
 }
 
-/// What a folded row unfolds to. `tags` are the current tags of every file a source changes.
 pub fn detail(
     f: AlbumFix,
     tags: RwSignal<Option<Result<Vec<TagRow>, String>>>,
@@ -561,14 +543,14 @@ pub fn detail(
                     }
                 })}
         </div>
-        {note.map(|n| view! { <p class="err-msg" role="alert">{n}</p> })}
+        {note.map(failed)}
         {(none && !searching).then(|| view! { <p class="c-note">"No suggestion yet."</p> })}
         {nothing.then(|| view! { <p class="c-note">"Nothing to add from these."</p> })}
         {(!none && !nothing)
             .then_some({
                 move || match tags.get() {
-                    None => view! { <p class="c-note" role="status">"Loading…"</p> }.into_any(),
-                    Some(Err(e)) => view! { <p class="err-msg" role="alert">{e}</p> }.into_any(),
+                    None => loading(LOADING),
+                    Some(Err(e)) => failed(e),
                     Some(Ok(rows)) => fix
                         .with_value(|f| {
                             let c = f.candidates.get(chosen.get())?;

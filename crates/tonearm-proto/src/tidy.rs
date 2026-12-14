@@ -321,7 +321,8 @@ pub struct WorkStatus {
     pub held: Vec<Blocked>,
 }
 
-pub fn plural(n: u32, one: &str) -> String {
+pub fn plural<N: TryInto<u32>>(n: N, one: &str) -> String {
+    let n = n.try_into().unwrap_or(u32::MAX);
     format!("{} {one}{}", grouped(n), if n == 1 { "" } else { "s" })
 }
 
@@ -365,6 +366,14 @@ pub struct Work {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts_take_an_s_and_a_separator() {
+        assert_eq!(plural(1, "track"), "1 track");
+        assert_eq!(plural(0, "release"), "0 releases");
+        assert_eq!(plural(1_500usize, "station"), "1,500 stations");
+        assert_eq!(plural(u64::MAX, "file"), "4,294,967,295 files");
+    }
 
     #[test]
     fn a_row_answers_for_the_editable_tags_only() {

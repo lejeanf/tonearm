@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
+use crate::ui::Seg;
+use crate::ui::{LOADING, failed, fetch_into, loading};
 use leptos::ev::MouseEvent;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -183,18 +185,8 @@ pub fn Duplicates(of: Option<u32>) -> impl IntoView {
         })
     });
     let retry = Signal::derive(move || data.with(|d| matches!(d, Some(Ok(o)) if o.retry)));
-    let seg = move |i: usize, text: &'static str| {
-        view! {
-            <button type="button" aria-pressed=move || (tab.get() == i).to_string() on:click=move |_| tab.set(i)>
-                {text}
-            </button>
-        }
-    };
     view! {
-        <div class="seg" role="group" aria-label="Show" style:--n="2" style:--i=move || tab.get().to_string()>
-            {seg(0, "To review")}
-            {seg(1, "Flagged")}
-        </div>
+        <Seg label="Show" options=&["To review", "Flagged"] value=tab/>
         {move || {
             data.with(|d| match d {
                 Some(Ok(o)) if !o.writable => Some(view! { <p class="muted">{o.why.clone()}</p> }.into_any()),
@@ -315,14 +307,14 @@ fn Review(
         ask.set(Some(Ask {
             text: format!(
                 "Fix {}? {}. {} Nothing is deleted: Flagged and the trash let you undo it.",
-                plural(u32::try_from(songs).unwrap_or(u32::MAX), "song"),
+                plural(songs, "song"),
                 does.join("; "),
                 match suggested {
                     0 => "The copy chosen in each row is kept.".to_owned(),
                     n if n == songs => "The suggested copy is kept.".to_owned(),
                     n => format!(
                         "The copy chosen in each row is kept; for {} that is the suggested one.",
-                        plural(u32::try_from(n).unwrap_or(u32::MAX), "song"),
+                        plural(n, "song"),
                     ),
                 },
             ),
@@ -395,13 +387,9 @@ fn Review(
         })
     });
     let head = move || match top.get() {
-        Top::Loading => {
-            view! { <p class="muted" role="status">"Looking for duplicates\u{2026}"</p> }.into_any()
-        }
-        Top::Failed(e) => view! { <p class="err-msg" role="alert">{e}</p> }.into_any(),
-        Top::Reading => {
-            view! { <p class="muted" role="status">"Reading the library\u{2026}"</p> }.into_any()
-        }
+        Top::Loading => loading("Looking for duplicates\u{2026}"),
+        Top::Failed(e) => failed(e),
+        Top::Reading => loading("Reading the library\u{2026}"),
         Top::Ready {
             songs,
             checking,
@@ -881,12 +869,7 @@ fn Flagged(rev: RwSignal<u32>, writable: Signal<bool>) -> impl IntoView {
     let picked = RwSignal::new(Picked::default());
     Effect::new(move |_| {
         rev.get();
-        spawn_local(async move {
-            let r = http::get::<DupList>("/api/duplicates/flagged")
-                .await
-                .map_err(|e| e.text);
-            list.try_set(Some(r));
-        });
+        fetch_into(list, "/api/duplicates/flagged");
     });
     let state = Memo::new(move |_| {
         list.with(|d| {
@@ -939,8 +922,8 @@ fn Flagged(rev: RwSignal<u32>, writable: Signal<bool>) -> impl IntoView {
         verb: "Unflag",
     };
     move || match state.get() {
-        None => view! { <p class="muted" role="status">"Loading\u{2026}"</p> }.into_any(),
-        Some(Err(e)) => view! { <p class="err-msg" role="alert">{e}</p> }.into_any(),
+        None => loading(LOADING),
+        Some(Err(e)) => failed(e),
         Some(Ok(true)) => view! { <p class="muted">"No copy is flagged."</p> }.into_any(),
         Some(Ok(false)) => view! {
             <h2 class="big-h">{move || head.get()}</h2>

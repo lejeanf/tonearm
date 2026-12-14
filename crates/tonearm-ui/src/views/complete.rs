@@ -1,15 +1,13 @@
-//! "Find the rest of an album": what the release of a library album holds next to what the
-//! library has, and one button to request the whole album (`GET /api/lidarr/complete/{id}`).
-//! Part of the Requests chunk; the album page opens it.
-
+use crate::ui::{failed, loading};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use tonearm_proto::lidarr::{AlbumHit, Completion, MatchedBy, Presence, ReleaseTrack, RequestBody};
+use tonearm_proto::tidy::plural;
 
 use super::lidarr::lidarr_words;
-use super::requests::{effective, kind_text, send_request};
+use super::requests::{effective, kind_text, requesting};
 use crate::http;
-use crate::live::{fmt_ms, plural};
+use crate::live::fmt_ms;
 use crate::route::Route;
 use crate::ui::{Ic, go, store};
 use crate::ws::Conn;
@@ -36,13 +34,8 @@ pub fn CompleteAlbum(id: u32) -> impl IntoView {
             return view! { <super::requests::NotConnected/> }.into_any();
         }
         match found.get() {
-            None => view! {
-                <p class="muted pad" role="status">
-                    "Looking the album up on MusicBrainz and Lidarr\u{2026}"
-                </p>
-            }
-            .into_any(),
-            Some(Err(e)) => view! { <p class="err-msg pad" role="alert">{e}</p> }.into_any(),
+            None => loading("Looking the album up on MusicBrainz and Lidarr\u{2026}"),
+            Some(Err(e)) => failed(e),
             Some(Ok(Completion::Unsure { why, query })) => unsure(why, query).into_any(),
             Some(Ok(Completion::Whole { album })) => view! {
                 {head(&album)}
@@ -150,9 +143,7 @@ fn Found(
     tracks: Vec<ReleaseTrack>,
     have: u16,
 ) -> impl IntoView {
-    let st = store();
     let conn = expect_context::<Conn>();
-    let busy = RwSignal::new(false);
     let rg = album.id.clone();
     let listed = album.presence;
     let presence = Memo::new(move |_| conn.lidarr.with(|s| effective(s, &rg, listed)));
@@ -161,14 +152,7 @@ fn Found(
         album: album.id.clone(),
         completes: Some(id),
     };
-    let request = move |_| {
-        busy.set(true);
-        let body = body.clone();
-        spawn_local(async move {
-            send_request(st, &body).await;
-            busy.try_set(false);
-        });
-    };
+    let (busy, request) = requesting(move || body.clone(), || {});
     let total = tracks.len();
     let missing = tracks.iter().filter(|t| !t.have).count();
     let how = match by {

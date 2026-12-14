@@ -1,5 +1,4 @@
-//! The pages behind the routes. Parts of Music and Settings still show sample data (see `preview`).
-
+pub mod add_to_playlist;
 pub mod album_check;
 pub mod artist_pictures;
 pub mod automations;

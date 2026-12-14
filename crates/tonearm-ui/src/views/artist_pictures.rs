@@ -1,12 +1,9 @@
-//! Music › Covers › Artists: the artists without a photo. Namesakes the server could not tell
-//! apart are offered side by side (**Needs you**); the others show an album cover and can be
-//! looked for again. Every picture is served by this server (`/api/artist/…`).
-
+use crate::ui::{LOADING, failed, fetch_into, loading};
 use leptos::prelude::*;
-use leptos::task::spawn_local;
 use tonearm_proto::library::{
     ArtistImage, ArtistPicture, ArtistPictures as Pictures, PictureState, THUMB_LARGE, THUMB_SMALL,
 };
+use tonearm_proto::tidy::plural;
 use tonearm_proto::{Command, setting};
 
 use crate::http;
@@ -32,10 +29,7 @@ pub fn ArtistPictures() -> impl IntoView {
     Effect::new(move |_| {
         changed.get();
         again.get();
-        spawn_local(async move {
-            let r = http::get::<Pictures>("/api/artists/pictures").await;
-            list.try_set(Some(r.map_err(String::from)));
-        });
+        fetch_into(list, "/api/artists/pictures");
     });
     let set = move |id: u32, image: ArtistImage, done: &'static str| {
         conn.send(
@@ -59,8 +53,8 @@ pub fn ArtistPictures() -> impl IntoView {
     let all_found = RwSignal::new(false);
     view! {
         {move || match list.get() {
-            None => view! { <p class="muted" role="status">"Loading…"</p> }.into_any(),
-            Some(Err(e)) => view! { <p class="err-msg" role="alert">{e}</p> }.into_any(),
+            None => loading(LOADING),
+            Some(Err(e)) => failed(e),
             Some(Ok(p)) => {
                 let choose: Vec<ArtistPicture> = p.artists.iter().filter(|a| a.state == PictureState::Choose).cloned().collect();
                 let rest: Vec<ArtistPicture> = p.artists.iter().filter(|a| a.state != PictureState::Choose).cloned().collect();
@@ -95,7 +89,7 @@ pub fn ArtistPictures() -> impl IntoView {
                         {if p.pending > 0 {
                             format!(
                                 "{} {} still being looked up. {SENT}",
-                                crate::live::plural(p.pending as usize, "artist"),
+                                plural(p.pending, "artist"),
                                 if p.pending == 1 { "is" } else { "are" },
                             )
                         } else {
@@ -121,7 +115,7 @@ pub fn ArtistPictures() -> impl IntoView {
                                                     <Avatar name=name.clone() src=fallback(a.id)/>
                                                     <span class="rt">
                                                         {name.clone()}
-                                                        <small>{format!("{} of this name", crate::live::plural(k, "artist"))}</small>
+                                                        <small>{format!("{} of this name", plural(k, "artist"))}</small>
                                                     </span>
                                                     <span class="thumbs round" aria-hidden="true">
                                                         {thumbs.into_iter().map(|t| view! { <Avatar name=name.clone() src=t/> }).collect_view()}
