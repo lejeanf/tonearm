@@ -772,6 +772,7 @@ fn Artists() -> impl IntoView {
         request_animation_frame(move || {
             if let (Some(el), Some(sh), Some(pane)) =
                 (rail.get_untracked(), shell(), st.try_get_value())
+                && pane.at.is_none()
             {
                 place_rail(
                     &el.into(),
@@ -936,6 +937,16 @@ fn Artists() -> impl IntoView {
     };
     let release = move || {
         light(None);
+        if let (Some(el), Some(sh), Some(pane)) =
+            (rail.get_untracked(), shell(), st.try_get_value())
+        {
+            place_rail(
+                &el.into(),
+                pane.rail,
+                f64::from(sh.scroll_top()),
+                f64::from(sh.scroll_height()),
+            );
+        }
         if let Some(b) = bubble.get_untracked() {
             let _ = b.class_list().add_1("hide");
         }
