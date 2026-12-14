@@ -278,7 +278,7 @@ impl Bin {
         let path = state_dir.map(|d| d.join(FILE_NAME));
         let store: Store = path
             .as_deref()
-            .map(crate::secrets::load_json)
+            .map(crate::fsutil::load_json)
             .unwrap_or_default();
         Arc::new(Self {
             root: music_root,
@@ -762,7 +762,7 @@ impl Bin {
         };
         let saved = json
             .map_err(|e| e.to_string())
-            .and_then(|json| crate::secrets::write_private(path, &json).map_err(|e| e.to_string()));
+            .and_then(|json| crate::fsutil::write_private(path, &json).map_err(|e| e.to_string()));
         if let Err(e) = saved {
             tracing::warn!(error = %e, "cannot save the trash list");
         }

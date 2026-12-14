@@ -43,14 +43,7 @@ impl Store {
         let path = dir.map(|d| d.join(FILE_NAME));
         let data = path
             .as_deref()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|text| match serde_json::from_str(&text) {
-                Ok(d) => Some(d),
-                Err(e) => {
-                    tracing::warn!(error = %e, "duplicates.json is damaged: starting empty");
-                    None
-                }
-            })
+            .map(crate::fsutil::load_json)
             .unwrap_or_default();
         Self {
             path,
@@ -159,7 +152,7 @@ impl Store {
         crate::trash::mover::must_be_off();
         match serde_json::to_vec_pretty(d) {
             Ok(json) => {
-                if let Err(e) = crate::secrets::write_private(path, &json) {
+                if let Err(e) = crate::fsutil::write_private(path, &json) {
                     tracing::warn!(error = %e, "cannot save duplicates.json");
                 }
             }
@@ -213,6 +206,10 @@ mod tests {
         assert_eq!(third.all(List::Flagged).len(), 1);
         std::fs::write(dir.join(FILE_NAME), "{broken").unwrap();
         assert!(Store::open(Some(&dir)).all(List::Flagged).is_empty());
+        assert_eq!(
+            std::fs::read(dir.join("duplicates.json.damaged")).unwrap(),
+            b"{broken"
+        );
     }
 
     #[test]

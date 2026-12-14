@@ -69,15 +69,11 @@ pub struct Store {
 impl Store {
     pub fn open(state_dir: Option<&Path>) -> Self {
         let path = state_dir.map(|d| d.join(FILE_NAME));
-        let entries = path
-            .as_ref()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|text| serde_json::from_str::<Vec<Entry>>(&text).ok())
-            .map(|mut v| {
-                v.truncate(MAX_ENTRIES);
-                v
-            })
+        let mut entries: Vec<Entry> = path
+            .as_deref()
+            .map(crate::fsutil::load_json)
             .unwrap_or_default();
+        entries.truncate(MAX_ENTRIES);
         let mut store = Self { path, entries };
         store.prune(crate::lidarr::now_ms());
         store
@@ -124,7 +120,7 @@ impl Store {
         let Some(path) = &self.path else { return };
         let result = serde_json::to_vec_pretty(&self.entries)
             .map_err(anyhow::Error::from)
-            .and_then(|json| crate::secrets::write_private(path, &json));
+            .and_then(|json| crate::fsutil::write_private(path, &json));
         if let Err(e) = result {
             tracing::warn!(error = %format!("{e:#}"), "cannot save the Lidarr requests");
         }
@@ -222,5 +218,9 @@ mod tests {
         assert_eq!(again.entries, s.entries);
         std::fs::write(dir.join(FILE_NAME), "not json").unwrap();
         assert!(Store::open(Some(&dir)).entries.is_empty());
+        assert_eq!(
+            std::fs::read(dir.join("lidarr-requests.json.damaged")).unwrap(),
+            b"not json"
+        );
     }
 }

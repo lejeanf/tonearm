@@ -1,4 +1,10 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use anyhow::{Context as _, Result};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 pub(crate) fn read_limited(path: &Path, max: usize) -> std::io::Result<Vec<u8>> {
     use std::io::Read as _;
@@ -26,9 +32,20 @@ pub(crate) fn read_limited(path: &Path, max: usize) -> std::io::Result<Vec<u8>> 
 }
 
 pub(crate) fn write_atomic(path: &Path, data: &[u8], mode: u32) -> std::io::Result<()> {
-    use std::io::Write as _;
-    let tmp = tmp_path(path);
+    let tmp = sibling(path, ".", ".tmp");
     let _ = std::fs::remove_file(&tmp);
+    write_via(&tmp, path, data, mode)
+}
+
+pub(crate) fn write_atomic_concurrent(path: &Path, data: &[u8], mode: u32) -> std::io::Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let tmp = sibling(path, "", &format!(".{}-{n}.tmp", std::process::id()));
+    write_via(&tmp, path, data, mode)
+}
+
+fn write_via(tmp: &Path, path: &Path, data: &[u8], mode: u32) -> std::io::Result<()> {
+    use std::io::Write as _;
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -38,16 +55,61 @@ pub(crate) fn write_atomic(path: &Path, data: &[u8], mode: u32) -> std::io::Resu
     }
     #[cfg(not(unix))]
     let _ = mode;
-    let mut file = options.open(&tmp)?;
+    let mut file = options.open(tmp)?;
     file.write_all(data)
         .and_then(|()| file.sync_all())
         .and_then(|()| {
             drop(file);
-            std::fs::rename(&tmp, path)
+            std::fs::rename(tmp, path)
         })
         .inspect_err(|_| {
-            let _ = std::fs::remove_file(&tmp);
+            let _ = std::fs::remove_file(tmp);
         })
+}
+
+pub(crate) fn write_private(path: &Path, data: &[u8]) -> Result<()> {
+    write_atomic(path, data, 0o600).with_context(|| format!("cannot write {}", path.display()))
+}
+
+pub(crate) fn save_json<T: Serialize + ?Sized>(
+    path: &Path,
+    value: &T,
+    mode: u32,
+) -> std::io::Result<()> {
+    let json = serde_json::to_vec(value).map_err(std::io::Error::other)?;
+    write_atomic(path, &json, mode)
+}
+
+pub(crate) fn load_json<T: DeserializeOwned + Default>(path: &Path) -> T {
+    let Ok(text) = std::fs::read(path) else {
+        return T::default();
+    };
+    match serde_json::from_slice(&text) {
+        Ok(v) => v,
+        Err(e) => {
+            let aside = sibling(path, "", ".damaged");
+            tracing::warn!(error = %e, file = %path.display(), kept = %aside.display(), "state file is damaged");
+            let _ = std::fs::rename(path, aside);
+            T::default()
+        }
+    }
+}
+
+pub(crate) fn read_json_map(path: &Path) -> Result<BTreeMap<String, String>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text)
+            .with_context(|| format!("{} is not a JSON object of strings", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
+    }
+}
+
+fn sibling(path: &Path, prefix: &str, suffix: &str) -> PathBuf {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    path.with_file_name(format!("{prefix}{name}{suffix}"))
 }
 
 #[derive(Debug)]
@@ -57,16 +119,8 @@ pub(crate) struct Locked {
 
 const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
-fn lock_path(path: &Path) -> PathBuf {
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    path.with_file_name(format!("{name}.lock"))
-}
-
 pub(crate) fn locked(path: &Path) -> std::io::Result<Locked> {
-    let lock = lock_path(path);
+    let lock = sibling(path, "", ".lock");
     let file = match open_lock(&lock, false) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => match open_lock(&lock, true) {
             Ok(f) => {
@@ -136,14 +190,6 @@ fn wait_for(file: &std::fs::File) -> std::io::Result<()> {
 #[cfg(not(unix))]
 fn wait_for(_: &std::fs::File) -> std::io::Result<()> {
     Ok(())
-}
-
-fn tmp_path(path: &Path) -> PathBuf {
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    path.with_file_name(format!(".{name}.tmp"))
 }
 
 pub(crate) fn take_request(path: &Path, max: usize) -> Option<Vec<u8>> {
@@ -219,13 +265,65 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_writes_of_one_file_all_succeed() {
+        let d = TempDir::new("fsutil-concurrent");
+        let path = d.join("thumb.jpg");
+        let writers: Vec<_> = (0..8u8)
+            .map(|n| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    (0..50).all(|_| write_atomic_concurrent(&path, &[n % 2; 4096], 0o640).is_ok())
+                })
+            })
+            .collect();
+        assert!(writers.into_iter().all(|w| w.join().unwrap()));
+        let left = std::fs::read(&path).unwrap();
+        assert!(left == vec![0u8; 4096] || left == vec![1u8; 4096]);
+        assert_eq!(
+            std::fs::read_dir(&d).unwrap().count(),
+            1,
+            "no temporary file is left"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o640);
+        }
+    }
+
+    #[test]
+    fn saved_json_reads_back_and_a_damaged_file_is_kept_aside() {
+        let d = TempDir::new("fsutil-json");
+        let f = d.join("x.json");
+        assert_eq!(load_json::<Vec<u8>>(&f), Vec::<u8>::new());
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0);
+        save_json(&f, &[1u8, 2], 0o600).unwrap();
+        assert_eq!(load_json::<Vec<u8>>(&f), [1, 2]);
+        std::fs::write(&f, b"\xff").unwrap();
+        assert_eq!(load_json::<Vec<u8>>(&f), Vec::<u8>::new());
+        assert_eq!(std::fs::read(d.join("x.json.damaged")).unwrap(), b"\xff");
+        assert!(!f.exists());
+    }
+
+    #[test]
+    fn only_a_missing_file_reads_as_an_empty_map() {
+        let d = TempDir::new("fsutil-map");
+        let f = d.join("x.json");
+        assert!(read_json_map(&f).unwrap().is_empty());
+        std::fs::write(&f, r#"{"a":"b"}"#).unwrap();
+        assert_eq!(read_json_map(&f).unwrap()["a"], "b");
+        assert!(read_json_map(&d).is_err());
+    }
+
+    #[test]
     fn a_failed_write_leaves_no_temporary_file() {
         let d = TempDir::new("fsutil-fail");
         let target = d.join("x.json");
         std::fs::create_dir_all(target.join("in-the-way")).unwrap();
         assert!(write_atomic(&target, b"one", 0o600).is_err());
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
-        std::fs::write(tmp_path(&target), b"left by a crash").unwrap();
+        std::fs::write(sibling(&target, ".", ".tmp"), b"left by a crash").unwrap();
         std::fs::remove_dir_all(&target).unwrap();
         write_atomic(&target, b"two", 0o600).unwrap();
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);

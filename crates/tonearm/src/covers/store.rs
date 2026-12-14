@@ -33,16 +33,7 @@ impl MarkStore {
         let path = dir.map(|d| d.join(FILE_NAME));
         let marks = path
             .as_deref()
-            .and_then(|p| match std::fs::read_to_string(p) {
-                Ok(text) => match serde_json::from_str(&text) {
-                    Ok(m) => Some(m),
-                    Err(e) => {
-                        tracing::warn!(error = %e, "covers.json is damaged: starting with empty cover marks");
-                        None
-                    }
-                },
-                Err(_) => None,
-            })
+            .map(crate::fsutil::load_json)
             .unwrap_or_default();
         Self {
             path,
@@ -68,7 +59,7 @@ impl MarkStore {
         let (Some(path), Ok(json)) = (&self.path, serde_json::to_vec_pretty(&*m)) else {
             return;
         };
-        if let Err(e) = crate::secrets::write_private(path, &json) {
+        if let Err(e) = crate::fsutil::write_private(path, &json) {
             tracing::warn!(error = %e, "cannot save covers.json");
         }
     }
@@ -139,5 +130,6 @@ mod tests {
         assert!(MarkStore::open(Some(&dir)).get().no_cover.is_empty());
         std::fs::write(dir.join(FILE_NAME), "{broken").unwrap();
         assert_eq!(MarkStore::open(Some(&dir)).get(), Marks::default());
+        assert!(dir.join("covers.json.damaged").exists());
     }
 }
