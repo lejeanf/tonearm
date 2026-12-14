@@ -8,6 +8,8 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+## [0.1.12] - 2026-12-14
+
 ### Added
 
 - **Tags & names: Fix all tags.** Beside the files the rename leaves alone, it writes the
