@@ -2085,6 +2085,8 @@ earlier, it shows *Loading…* and appears when the chunk does.
   Without one (plain HTTP) they come over the network as in the table, and the content hash
   in each name lets the browser keep them. A chunk that cannot be fetched, for instance on a
   page older than the server, shows a **Reload** button; opening the page again retries.
+  The loader is in the first module and writes that failure line itself instead of calling
+  `ui::failed`: the call adds 8.4 KB to the first load of the player.
 - The content security policy is unchanged: chunks are same-origin files.
 
 #### How to add a lazy screen
