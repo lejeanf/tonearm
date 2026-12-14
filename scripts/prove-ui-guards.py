@@ -57,6 +57,14 @@ MUTATIONS = [
         "@media (display-mode:standalone){",
         "@media (display-mode:fullscreen){",
     ),
+    (
+        "the highlight left stale after a jump into undrawn chunks",
+        "A-Z highlight after a long jump",
+        "highlight follows the first visible artist after jumping to",
+        "src/views/music.rs",
+        "settle(measure, queued, UNDRAWN_TRIES);",
+        "let _ = UNDRAWN_TRIES;",
+    ),
 ]
 
 
