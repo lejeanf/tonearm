@@ -7,6 +7,7 @@ use tonearm_proto::tidy::{Change, EditTags, TagRow, Tags, TagsOf, WorkStatus};
 
 use super::job_card::JobCard;
 use super::tidy::plural;
+use super::tidy_run;
 use crate::http;
 use crate::library::lib;
 use crate::route::Route;
@@ -306,7 +307,7 @@ fn form(album: u32, editing: RwSignal<Option<Vec<String>>>, rows: Vec<TagRow>) -
             </Show>
         </div>
         <Show when=move || saving.get() || report.get()>
-            <JobCard status=status stop="/api/tidy/stop" retry="/api/tidy/retry" on_retry=retried/>
+            <JobCard status=status stop="/api/tidy/stop" retry="/api/tidy/retry" on_retry=retried head=tidy_run::head/>
         </Show>
         <div class="te-album">{fields}</div>
         <ol class="te-tracks">{rows}</ol>

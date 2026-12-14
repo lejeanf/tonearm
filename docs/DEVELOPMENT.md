@@ -306,7 +306,7 @@ python3 scripts/prove-guards.py            # every mutation, on a clean tree
 python3 scripts/prove-guards.py hidden     # those whose description contains "hidden"
 ```
 
-Each mutation puts one bug of a class back into the server, runs its guard, requires the
+Each mutation puts one bug back into the server, runs its guard or job test, requires the
 failure it names and restores the file. A mutation whose anchor is gone is a failure, not a
 pass. Add one for every new guard.
 

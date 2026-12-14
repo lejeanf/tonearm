@@ -413,14 +413,14 @@ read-only the page says so and only previews.
 Fix the tags first, then rename: files with missing tags are not renamed.
 
 - **Albums** lists what is missing or inconsistent, in two groups.
-  - **Ready to fix** holds the certain matches: the track count and every track length agree,
+  - **N albums to fix · M tracks** holds the certain matches: the track count and every track length agree,
     or titles such as `01 - Artist - Title` that every track has and that agree with its tags or
     folders, to be taken apart into number, artist and title, or **garbled text** (names such as
     `匀琀攀瘀攀渀猀`, text stored in the wrong byte order) that can be read back letter for letter.
     A name that is contact or promo text (an email address, a telephone number, a web address,
     "download from") is flagged **contact info**: the suggestion comes from the folder and file
     names, so you check it under **Needs you** unless MusicBrainz agrees.
-    Each row says what it adds or replaces. **Fix** writes one album, **Fix N** all of them
+    Each row says what it adds or replaces. **Fix** writes one album, **Fix N albums** all of them
     (exactly the ones counted, also those folded under **Show all**).
   - **Needs you** is everything else, one row each: **Choose** between several releases,
     **Look up** an album not asked about yet, or **Review** what there is. Filter it by problem
@@ -451,12 +451,16 @@ Fix the tags first, then rename: files with missing tags are not renamed.
   that undoes all of it; unfold it to undo one group of albums.
 
 A change runs on the server, so you can leave the page or close the app; when you come back
-the bar above the tabs is there again. It shows how far the change is, the album it is on and
-how many files were moved, skipped and failed. **Stop** finishes the current file (a rename:
-the current album) and halts; what is done stays in **Changes**.
+the card above the tabs is there again. A fix of several albums says which album it is on and
+how many tracks are written. A rename shows the share done, the files renamed, moved and
+failed, about how long is left, and the file being moved; **Rename all** and the lists of
+files come back when it ends. **Show log** lists each file with its result, newest first, and
+the earlier changes below (**Older** for more). The log of the files is kept until the next
+change or a restart of the server. **Stop** finishes the current file (a rename: the current
+album) and halts; what is done stays in **Changes**.
 
 A change does not stop at the first problem. At the end it says what happened, for tags
-"12 of 14 files fixed, 2 failed", and lists each problem with its reason (the file is
+"12 of 14 tracks fixed, 2 failed", and lists each problem with its reason (the file is
 read-only, it changed while it was being fixed, a name already taken) naming the first files.
 **Retry failed** tries again the files that can succeed once you have dealt with the reason,
 and the ones a Stop or a restart of the server left. A file that was changed in the meantime,

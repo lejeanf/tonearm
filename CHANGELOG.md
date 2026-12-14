@@ -8,6 +8,17 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Changed
+
+- **A rename has one card.** It shows the share done, the files renamed, moved and failed,
+  the time left and the file being moved, with a log you can fold open: one line per file
+  with its result, and the earlier changes below. **Rename all** and the lists of files are
+  hidden until it ends.
+- **Tag fixes count albums and tracks.** The page says "12 albums to fix · 143 tracks", the
+  card "Fixing album 5 of 12 · 56 of 143 tracks", and the end "Fixed 12 albums · 143 tracks".
+  Tag changes are counted in tracks.
+- **Undoing a tag change says what it did**, as in "Undid the tag changes in 12 tracks".
+
 ## [0.1.11] - 2026-12-13
 
 ### Changed

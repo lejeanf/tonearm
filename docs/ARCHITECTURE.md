@@ -771,18 +771,29 @@ server"), which leaves every preview working.
 
 - **The job** answers the request at once and runs on the server; every blocking file call
   runs off the async runtime, so the server keeps answering. Its state (`jobs::Job`, a watch
-  channel of `tidy::WorkStatus`: phase, counts, current album, then the summary and up to 500
+  channel of `tidy::WorkStatus`: phase, counts, the current file with its new path and album
+  (`current`, `current_to`, `current_album`), for a bulk fix the albums done and in all
+  (`albums_done`, `albums_total`, an album counting once its last file is done), then the
+  summary and up to 500
   failures) is pushed to every client as `ServerMsg::Job { of: JobOf::Tidy, status }`, after
   `Welcome` and on every change (at most every 250 ms, the last state always), so a page
   opened or reloaded in the middle of a job shows it
-  at once; no page polls. `views/job_card.rs` draws it for any `JobOf`: progress and current
+  at once; no page polls. `views/job_card.rs` draws it for any `JobOf` (a page can give its
+  own heading and add to the card): progress and current
   file, **Stop**, then the summary, the failures and **Retry failed (N)** when
   `WorkStatus::retry` is above zero. `GET /api/tidy/work` carries the same status with the
   Changes list. `POST /api/tidy/stop` halts any job: a tag
   write between files, a rename between albums, an undo between batches. A rename logs its
   start, its end and up to 20 failures in the Activity log; a tag write logs how many files it
   wrote.
-- **A tag job goes on past a file that fails.** It ends "N of M files fixed, K failed" (and
+- **The run log** (`tidy/log.rs`) holds one line per file of the current job, in memory, the
+  newest 5,000: time, album, file, new path, result (`moved`, `written`, `left`, `failed`) and
+  why. It is not part of the pushed status. `GET /api/tidy/log?after=N` returns the lines after
+  line N and the run they belong to; the card (`views/tidy_run.rs`) asks while its log is open,
+  when `done` changes, at most once a second. `GET /api/tidy/batches?before=ID` returns the
+  changes older than those `GET /api/tidy/work` lists. The card counts the time left from the
+  rate since the page first saw the rename, after five seconds and ten files.
+- **A tag job goes on past a file that fails.** It ends "N of M tracks fixed, K failed" (and
   ", stopped before the other X" after Stop), the failures grouped by reason. The files worth
   another try (read-only file or folder, no permission, no room, an I/O error, and those a
   Stop left) are kept with their changes in `<state>/tidy-retry.json`; `WorkStatus::retry`
