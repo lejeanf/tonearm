@@ -1,4 +1,3 @@
-// See docs/ARCHITECTURE.md, "Service worker".
 const BUILD = "__BUILD__";
 const CACHE = "tonearm-shell-" + BUILD;
 const ASSETS = "__ASSETS__";
@@ -7,7 +6,6 @@ self.addEventListener("install", (event) => {
   event.waitUntil(
     caches
       .open(CACHE)
-      // "reload" skips the HTTP cache so a half-updated proxy cannot poison the precache.
       .then((cache) => cache.addAll(ASSETS.map((url) => new Request(url, { cache: "reload" }))))
       .then(() => self.skipWaiting()),
   );
@@ -37,7 +35,6 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(navigate(req));
     return;
   }
-  // ignoreSearch: icon links carry a ?v=<hash> that is not part of the cached name.
   event.respondWith(
     caches.match(req, { cacheName: CACHE, ignoreSearch: true }).then((hit) => hit || fetch(req)),
   );
@@ -51,7 +48,6 @@ async function navigate(req) {
   try {
     const res = await fetch(req, { signal: ctl.signal });
     clearTimeout(timer);
-    // Any answer is shown (a 421 from the host guard must not be masked); only errors fall back.
     return res;
   } catch (_) {
     clearTimeout(timer);

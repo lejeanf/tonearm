@@ -1,18 +1,7 @@
 #!/usr/bin/env bash
-# Tonearm installer for a Linux machine with systemd: Debian or Ubuntu (tested), Fedora or
-# Arch (best effort), a VM, a small board, or a Proxmox container (deploy/proxmox-setup.sh
-# runs it inside). Guide: docs/INSTALL.md.
-#
-# On a machine with nothing but this file, it downloads the signed release, checks the minisign
-# signature and runs the installer inside it. It asks its questions on the terminal, keeps
-# what is already configured, and is safe to run again.
-#
-#   sudo bash install.sh                  # guided install, or change an install
-#   sudo tonearm-install --upgrade        # the latest release, nothing else changes
 set -euo pipefail
 
 REPOSITORY="https://github.com/lejeanf/tonearm"
-# The release key (deploy/minisign.pub): the one thing a downloaded installer must carry.
 RELEASE_KEY="RWSR+fqD+64ZmpAjIYJYMONY/5OlxtCdL6uAU9JF4d+96H9R1QERvJIK"
 ARCH_TARGET="x86_64-unknown-linux-musl"
 
@@ -37,10 +26,9 @@ UNIT_DROPIN_DIR="/etc/systemd/system/tonearm.service.d"
 MPD_CONF="/etc/mpd.conf"
 MPD_DROPIN_DIR="/etc/systemd/system/mpd.service.d"
 MPD_PASSWORD_FILE="${CONF_DIR}/mpd_password"
-# Directory of MPD's control socket; systemd creates it (RuntimeDirectory=tonearm-mpd).
 MPD_OWN_SOCKET="/run/tonearm-mpd/socket"
 MPD_STATE_DIR="/var/lib/mpd"
-MPD_RUNDIR="${MPD_OWN_SOCKET%/*}"; MPD_RUNDIR="${MPD_RUNDIR#/run/}"   # the name RuntimeDirectory= wants
+MPD_RUNDIR="${MPD_OWN_SOCKET%/*}"; MPD_RUNDIR="${MPD_RUNDIR#/run/}"
 
 DRY_RUN=0
 WORKDIR=""
@@ -52,8 +40,8 @@ ASSUME_YES=0
 RECONFIGURE=0
 ENV_FILE=""
 INTERACTIVE=0
-MPD_CHANGED=0     # a file MPD reads changed in this run: restart it (a restart stops playback)
-GRANT_ACL=0       # the user agreed to give the service users access to the music folder
+MPD_CHANGED=0
+GRANT_ACL=0
 declare -a ORIG_ARGS=()
 
 usage() {
@@ -133,13 +121,10 @@ parse_args() {
   [[ -z "${BINARY_SRC}" || -z "${RELEASE_VERSION}" ]] || { echo "give either --binary or --version" >&2; exit 2; }
 }
 
-# These run before lib/common.sh exists, when this file is all there is.
-
 say()  { printf '%s\n' "$*"; }
 fail() { printf '[error] %s\n' "$*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
-# install_packages NAME... : with the distribution's package manager.
 install_packages() {
   if have apt-get; then
     DEBIAN_FRONTEND=noninteractive apt-get update -qq
@@ -153,7 +138,6 @@ install_packages() {
   fi
 }
 
-# verify_download DIR NAME : NAME in DIR is signed by the release key, for that very name.
 verify_download() {
   local comment
   comment="$(minisign -V -P "${RELEASE_KEY}" -m "$1/$2" -x "$1/$2.minisig" -Q)" \
@@ -162,7 +146,6 @@ verify_download() {
   say "signature ok: $2"
 }
 
-# download_release TAG DIR NAME... : each file with its signature, verified.
 download_release() {
   local tag="$1" dir="$2" name
   shift 2
@@ -182,11 +165,8 @@ latest_tag() {
   printf '%s' "${url##*/}"
 }
 
-# Whether the files this installer needs lie next to it (a checkout, or the installed copy).
 have_files() { [[ -n "${SCRIPT_PATH}" && -f "${SCRIPT_DIR}/lib/common.sh" && -f "${CONFIG_EXAMPLE}" ]]; }
 
-# Downloads the release's installer files and binary, then runs that installer in this one's
-# place: the units and the binary always match.
 fetch_and_run() {
   [[ "$(id -u)" -eq 0 ]] || fail "run the installer as root: sudo bash $(basename -- "${SCRIPT_PATH:-install.sh}")"
   [[ "$(uname -m)" == "x86_64" ]] || fail "releases are built for x86_64 only; build tonearm for $(uname -m) and use --binary from a checkout"
@@ -220,8 +200,6 @@ fetch_and_run() {
   exit "${rc}"
 }
 
-# On the terminal itself (fd 3), so that `curl ... | sudo bash` can still ask.
-
 open_terminal() {
   INTERACTIVE=0
   [[ "${ASSUME_YES}" -eq 0 && "${BINARY_ONLY}" -eq 0 ]] || return 0
@@ -230,7 +208,6 @@ open_terminal() {
 
 tell() { printf '%s\n' "$*" >&3; }
 
-# ask QUESTION DEFAULT : prints the answer; Enter keeps DEFAULT.
 ask() {
   local answer=""
   if [[ -n "$2" ]]; then printf '%s [%s]: ' "$1" "$2" >&3; else printf '%s: ' "$1" >&3; fi
@@ -238,11 +215,8 @@ ask() {
   printf '%s' "${answer:-$2}"
 }
 
-# ask_secret QUESTION : typed without echo; empty keeps what there is.
 ask_secret() {
   local answer=""
-  # Echo goes off before the question shows, so that nothing typed or pasted early appears.
-  # (This runs in a command substitution: the trap is its own.)
   trap 'stty echo <&3 2>/dev/null || true' EXIT
   stty -echo <&3 2>/dev/null || true
   printf '%s: ' "$1" >&3
@@ -251,14 +225,12 @@ ask_secret() {
   printf '%s' "${answer}"
 }
 
-# yes_no QUESTION y|n
 yes_no() {
   local answer
   answer="$(ask "$1 (y/n)" "$2")"
   [[ "${answer}" =~ ^[Yy] ]]
 }
 
-# Remember what was given before the defaults hide it.
 declare -A GIVEN=()
 SETTING_NAMES=(MUSIC_DIR MPD MPD_SOCKET MPD_TCP MPD_OUTPUT MPD_ALSA_DEVICE MPD_HTTPD_PORT MPD_RELEASE_CARD
   HTTP_BIND HTTP_PORT PUBLIC_URL SERVER_HOSTNAME EXTRA_ALLOWED_HOSTS TRUSTED_PROXIES ADMIN_TOKEN
@@ -274,7 +246,6 @@ load_given() {
   elif [[ -n "${ENV_FILE}" ]]; then
     die "no such file: ${ENV_FILE}"
   fi
-  # The Proxmox name of the same setting.
   MUSIC_DIR="${MUSIC_DIR:-${MUSIC_CT_DIR:-}}"
   local name
   for name in "${SETTING_NAMES[@]}"; do
@@ -283,14 +254,12 @@ load_given() {
   if [[ -n "${GIVEN[HTTP_PORT]:-}" && -z "${GIVEN[HTTP_BIND]:-}" ]]; then
     GIVEN[HTTP_BIND]="0.0.0.0:${GIVEN[HTTP_PORT]}"
   fi
-  # Children (apt, systemctl) have no business with the secrets.
   for name in "${SECRET_VARS[@]}"; do export -n "${name?}" 2>/dev/null || true; done
   MUSIC_GID="${MUSIC_GID:-}"
   GRANT_ACCESS="${GRANT_ACCESS:-0}"
   [[ -z "${MUSIC_GID}" ]] || is_id "${MUSIC_GID}" || die "MUSIC_GID must be a group id from 1 to 65534 (got: ${MUSIC_GID})"
 }
 
-# toml_get FILE SECTION KEY : the raw value after "=", empty when the key is not set.
 toml_get() {
   [[ -r "$1" ]] || return 0
   SECTION="$2" KEY="$3" awk '
@@ -300,7 +269,6 @@ toml_get() {
     }' "$1"
 }
 
-# toml_put FILE SECTION KEY RAW_VALUE : replace the key in its section, or add it there.
 toml_put() {
   local file="$1" tmp
   tmp="$(mktemp "${TMPDIR:-/tmp}/tonearm-toml.XXXXXX")"
@@ -321,15 +289,12 @@ toml_put() {
 }
 
 unquote() { local v="$1"; v="${v#\"}"; printf '%s' "${v%\"}"; }
-# ["a", "b"] -> a,b
 untoml_list() { printf '%s' "$1" | tr -d '[]" '; }
 
-# The binary that answers `setup` questions: the installed one, or under --dry-run the new one.
 tool() {
   if [[ "${DRY_RUN}" -eq 1 ]]; then printf '%s' "${BINARY_SRC}"; else printf '%s' "${BIN}"; fi
 }
 
-# What the machine is set up with now; empty on a fresh install.
 declare -A CURRENT=()
 CURRENT_RELEASE=1
 load_current() {
@@ -357,7 +322,6 @@ load_current() {
     esac
     [[ "${read_back}" != *$'\n'keep ]] || CURRENT_RELEASE=0
   fi
-  # Settings saved from the interface win over the file.
   if [[ -d "${STATE_DIR}" && "${DRY_RUN}" -eq 0 ]]; then
     CURRENT[LIDARR_URL]="$(as_service get lidarr.url 2>/dev/null || true)"
     local saved
@@ -368,7 +332,6 @@ load_current() {
 
 as_service() { runuser -u "${SERVICE_USER}" -- "${BIN}" --config "${CONF_FILE}" setup "$@"; }
 
-# The value to start from: what is installed, unless --reconfigure says otherwise.
 setting() {
   local name="$1" fallback="$2"
   if [[ -n "${GIVEN[${name}]:-}" && ( "${RECONFIGURE}" -eq 1 || -z "${CURRENT[${name}]:-}" ) ]]; then
@@ -410,7 +373,6 @@ resolve_settings() {
   fi
 }
 
-# host_of URL_OR_NAME : the Host name in it.
 host_of() {
   local v="$1"
   v="${v#*://}"; v="${v%%/*}"
@@ -456,7 +418,6 @@ check_settings() {
   MUSIC_DIR="${tidy}"
 }
 
-# probe USER : what USER finds in the music folder; fails when it cannot read it.
 probe() {
   if [[ "${DRY_RUN}" -eq 1 ]]; then
     "${BINARY_SRC}" setup probe "${MUSIC_DIR}"
@@ -465,8 +426,6 @@ probe() {
   fi
 }
 
-# Lets USER into the folder with ACLs: search on the folders above it, read inside (and write
-# for the service, which saves covers). The owner and the groups of the files stay as they are.
 grant_access() {
   local user="$1" perms="rX" dir
   [[ "${user}" != "${SERVICE_USER}" ]] || perms="rwX"
@@ -521,7 +480,6 @@ ask_music_dir() {
   done
 }
 
-# Playback devices as "hw:0,0<TAB>name".
 sound_devices() {
   [[ -r /proc/asound/pcm && -e /dev/snd ]] || return 0
   sed -n 's/^\([0-9]\{2\}\)-\([0-9]\{2\}\): \([^:]*\) :.*playback.*/\1 \2 \3/p' /proc/asound/pcm \
@@ -622,7 +580,6 @@ ask_web() {
   done < <(split_list "${answer}")
 }
 
-# ask_optional VAR LABEL CHECK : "-" clears, Enter keeps.
 ask_optional() {
   local -n ref="$1"
   local answer
@@ -637,10 +594,8 @@ ask_optional() {
 is_proxy_list() { local i; while IFS= read -r i; do is_proxy_entry "${i}" || return 1; done < <(split_list "$1"); }
 is_http_url() { [[ "$1" =~ ^https?://[^[:space:]]+$ ]]; }
 
-# has_secret NAME : saved already.
 has_secret() { [[ "${DRY_RUN}" -eq 0 && -d "${STATE_DIR}" && -x "${BIN}" ]] && as_service has-secret "$1" >/dev/null 2>&1; }
 
-# ask_key VAR SECRET LABEL
 ask_key() {
   local -n ref="$1"
   local hint="Enter: skip" answer
@@ -695,7 +650,6 @@ preflight() {
 
 ensure_packages() {
   log_step "Packages"
-  # curl is used by the health check below.
   if have curl; then
     log_info "packages present: curl"
     return 0
@@ -707,7 +661,6 @@ ensure_mpd_package() {
   [[ "${MPD}" -eq 1 ]] || return 0
   local -a wanted=()
   have mpd || wanted+=(mpd)
-  # amixer finds the card's volume control; without it MPD scales the sound itself.
   [[ "${MPD_OUTPUT}" != "alsa" || -n "${CUEMIX_URL}" ]] || have amixer || wanted+=(alsa-utils)
   if [[ ${#wanted[@]} -eq 0 ]]; then
     log_info "mpd is installed"
@@ -727,8 +680,6 @@ ensure_user() {
   did "created system user ${SERVICE_USER}" "create the system user ${SERVICE_USER}"
 }
 
-# Replaces the running binary atomically (a plain copy over a running executable fails with
-# "text file busy").
 install_binary() {
   log_step "Binary"
   if [[ -f "${BIN}" ]] && cmp -s -- "${BINARY_SRC}" "${BIN}"; then
@@ -739,7 +690,6 @@ install_binary() {
   run mv -f -- "${BIN}.new" "${BIN}"
   did "installed: ${BIN}" "install ${BIN}"
   if [[ "${DRY_RUN}" -eq 0 ]]; then
-    # Fails here, not later in the journal, when the file is not a runnable Linux binary.
     log_info "version: $("${BIN}" --version)"
   fi
 }
@@ -751,7 +701,6 @@ install_unit() {
   fi
 }
 
-# toml_list "a, b" : ["a", "b"]. The items were validated: no quote can reach this point.
 toml_list() {
   local out="" item
   while IFS= read -r item; do
@@ -760,9 +709,6 @@ toml_list() {
   printf '[%s]' "${out}"
 }
 
-# Allowed Host names: the hostname, this machine's addresses, then the extra names. IP
-# addresses and *.local are accepted by the server anyway; listing them makes the config
-# say what the installer saw.
 build_allowed_hosts() {
   local ips="" ip
   ips="$(hostname -I 2>/dev/null || true)"
@@ -775,17 +721,13 @@ build_allowed_hosts() {
   } | awk '!seen[$0]++'
 }
 
-# enable_room FILE URL : uncomment the example's [room] section and set the address.
 enable_room() {
   local file="$1" url="$2"
   [[ "$(grep -c '^# \[room\]$' "${file}")" -eq 1 && "$(grep -c '^# cuemix_url = ' "${file}")" -eq 1 ]] \
     || die "config.example.toml has no single commented [room] section: the installer needs updating"
-  # The address contains no | & or backslash (validated), so sed needs no escaping.
   sed -i -e 's|^# \[room\]$|[room]|' -e "s|^# cuemix_url = .*|cuemix_url = \"${url}\"|" "${file}"
 }
 
-# set_config FILE SECTION KEY RAW : on a fresh config always; on a kept one only when the value
-# differs from what is installed, so an untouched answer leaves the file byte for byte.
 set_config() {
   local file="$1" section="$2" key="$3" value="$4" old
   old="$(toml_get "${file}" "${section}" "${key}")"
@@ -844,15 +786,12 @@ install_config() {
     grep -E '^(bind|hostname|allowed_hosts|trust_forwarded_headers|trusted_proxies|admin_token|music_root|cuemix_url|socket|tcp) = ' "${tmp}" | sed 's/^/    /'
   else
     [[ ! -e "${CONF_FILE}" ]] || cp -p -- "${CONF_FILE}" "${CONF_FILE}.bak-$(date +%Y%m%d%H%M%S)"
-    # root owns it, the service group reads it: the service cannot rewrite its own config.
     install -m 0640 -o root -g "${SERVICE_USER}" -- "${tmp}" "${CONF_FILE}"
     log_info "wrote ${CONF_FILE}"
   fi
   rm -f -- "${tmp}"
 }
 
-# save_secret NAME VALUE : through stdin, never on a command line. A saved one is replaced
-# only when it was typed at the prompt or with --reconfigure.
 save_secret() {
   local name="$1" value="$2"
   [[ -n "${value}" ]] || return 0
@@ -865,18 +804,15 @@ save_secret() {
   log_info "saved ${name}"
 }
 
-# save_setting KEY VALUE : a setting the interface can change later.
 save_setting() {
   if [[ "${DRY_RUN}" -eq 1 ]]; then log_info "would save ${1}"; return 0; fi
   as_service set "$1" "$2" || log_warn "${1} was not saved: set it in Settings"
 }
 
-# Integrations: stored where Settings stores them, so they stay editable there.
 seed_settings() {
   log_step "Integrations"
   run install -d -m 0700 -o "${SERVICE_USER}" -g "${SERVICE_USER}" "${STATE_DIR}"
   [[ "${LIDARR_URL}" == "${CURRENT[LIDARR_URL]:-}" ]] || save_setting lidarr.url "${LIDARR_URL}"
-  # A fresh install has the room address in config.toml; a later change is saved over it.
   [[ -z "${CURRENT[MUSIC_DIR]:-}" || "${CUEMIX_URL}" == "${CURRENT[CUEMIX_URL]:-}" ]] \
     || save_setting room.cuemix_url "${CUEMIX_URL}"
   save_secret lidarr_api_key "${LIDARR_API_KEY:-}"
@@ -886,8 +822,6 @@ seed_settings() {
   [[ "${MPD}" -eq 1 ]] || save_secret mpd_password "${MPD_PASSWORD:-}"
 }
 
-# put_file SRC DST MODE OWNER:GROUP : install, or keep when the content is the same (the
-# owner and mode are enforced either way). Returns 1 when nothing changed.
 put_file() {
   local src="$1" dst="$2" mode="$3" owner="$4" changed=0
   if [[ -f "${dst}" ]] && cmp -s -- "${src}" "${dst}"; then
@@ -902,17 +836,12 @@ put_file() {
   [[ "${changed}" -eq 1 ]]
 }
 
-# The group of the music files: MUSIC_GID, else the group of the folder, else a new one.
-# `tonearm` joins it to write (covers, downloads), `mpd` joins it to read; MPD's unit makes
-# the folder read-only for MPD on top of that. A person's own group (a folder in /home) is
-# never joined: it would open far more than the music (ACLs do that job there).
 MUSIC_GROUP=""
 ensure_music_group() {
   log_step "Music group"
   local gid="${MUSIC_GID}" name=""
   if [[ -z "${gid}" && -d "${MUSIC_DIR}" && "${MUSIC_DIR}" != /home/* ]]; then
     gid="$(stat -c %g -- "${MUSIC_DIR}" 2>/dev/null || true)"
-    # 0 is root and 65534 is the unmapped "nobody": neither is a group to join.
     [[ "${gid}" =~ ^[0-9]+$ && "${gid}" -ne 0 && "${gid}" -ne 65534 ]] || gid=""
   fi
   if [[ -n "${gid}" ]]; then
@@ -937,14 +866,12 @@ ensure_music_group() {
   [[ "${MUSIC_GROUP}" == "${SERVICE_USER}" ]] || run usermod -aG "${MUSIC_GROUP}" "${SERVICE_USER}"
 }
 
-# Once MPD is there: it joins the music group, and gets the same ACLs when those were needed.
 mpd_access() {
   [[ "${MPD}" -eq 1 ]] || return 0
   run usermod -aG "${MUSIC_GROUP},audio" mpd
   [[ "${GRANT_ACL}" -eq 0 ]] || grant_access mpd
 }
 
-# Says what each service user finds, and what to do when one cannot read the folder.
 check_music() {
   log_step "Music folder"
   if [[ ! -d "${MUSIC_DIR}" ]]; then
@@ -962,7 +889,6 @@ check_music() {
       grant_access "${user}"
       report="$(probe "${user}" 2>&1)" || true
     fi
-    # MPD only reads, by design.
     [[ "${user}" == "${SERVICE_USER}" ]] || report="${report%$'\n'Read only*}"
     log_info "${user}: ${report//$'\n'/; }"
     [[ "${report}" != *"Can't read"* ]] \
@@ -976,15 +902,12 @@ mpd_password() {
   elif [[ "${DRY_RUN}" -eq 1 ]]; then
     printf '<generated>'
   else
-    # Random letters and digits only: nothing to quote in mpd.conf. No pipe that closes early:
-    # under pipefail a SIGPIPE would abort the script.
     local raw
     raw="$(head -c 48 /dev/urandom | base64 -w0 | tr -d '/+=')"
     printf '%s' "${raw:0:32}"
   fi
 }
 
-# Prints the MPD configuration. The password is taken from the argument.
 render_mpd_conf() {
   local password="$1" spec="null"
   local -a flags=()
@@ -1007,7 +930,6 @@ render_mpd_conf() {
   printf 'restore_paused        "yes"\n\n'
   printf 'decoder {\n  plugin "ffmpeg"\n  enabled "yes"\n}\n\n'
   [[ "${MPD_RELEASE_CARD}" -eq 1 ]] || flags+=(--keep-card)
-  # Without cuemix-web the player turns the volume itself.
   [[ -n "${CUEMIX_URL}" ]] || flags+=(--volume)
   case "${MPD_OUTPUT}" in
     alsa) spec="alsa:${MPD_ALSA_DEVICE}" ;;
@@ -1016,7 +938,6 @@ render_mpd_conf() {
   "$(tool)" setup render-output "${spec}" "${flags[@]}"
 }
 
-# The systemd drop-in for Debian's mpd.service.
 render_mpd_dropin() {
   cat <<EOF
 # Written by Tonearm's installer. Hardens MPD and puts its socket where Tonearm can reach it.
@@ -1054,7 +975,6 @@ UMask=0027
 EOF
 }
 
-# The drop-in that gives the Tonearm service the MPD password.
 render_tonearm_dropin() {
   cat <<EOF
 # Written by Tonearm's installer.
@@ -1069,7 +989,6 @@ LoadCredential=mpd_password:${MPD_PASSWORD_FILE}
 EOF
 }
 
-# The music folder in the units' sandboxes; Settings rewrites the same files.
 install_folder_dropins() {
   local tmp
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/tonearm-dropin.XXXXXX")"
@@ -1084,8 +1003,6 @@ install_folder_dropins() {
   rm -rf -- "${tmp}"
 }
 
-# Switching to an MPD of one's own: Tonearm's configuration of this one goes, Debian's comes
-# back, and Settings no longer treats it as Tonearm's to change.
 release_mpd() {
   [[ -r "${MPD_CONF}" ]] && grep -q '^# Written by Tonearm' "${MPD_CONF}" || return 0
   if [[ -e "${MPD_CONF}.dpkg-orig-tonearm" ]]; then
@@ -1114,7 +1031,6 @@ install_mpd() {
   local tmp password
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/tonearm-mpd.XXXXXX")"
 
-  # The password: kept when it exists, so a re-run never logs Tonearm out of MPD.
   password="$(mpd_password)"
   if [[ ! -s "${MPD_PASSWORD_FILE}" ]]; then
     if [[ "${DRY_RUN}" -eq 1 ]]; then
@@ -1128,7 +1044,6 @@ install_mpd() {
   fi
   password="${password%$'\n'}"
 
-  # Keep Debian's own file the first time, in case you want it back.
   if [[ -f "${MPD_CONF}" && ! -e "${MPD_CONF}.dpkg-orig-tonearm" ]] && ! grep -q 'Written by Tonearm' "${MPD_CONF}"; then
     run cp -p -- "${MPD_CONF}" "${MPD_CONF}.dpkg-orig-tonearm"
   fi
@@ -1149,11 +1064,9 @@ install_mpd() {
   rm -rf -- "${tmp}"
   install_folder_dropins
 
-  # The database, playlists and state: MPD's own, never inside the music share.
   run install -d -m 0750 -o mpd -g audio "${MPD_STATE_DIR}" "${MPD_STATE_DIR}/playlists"
-  # Debian's socket activation would open /run/mpd/socket (and a TCP port in some setups).
   if [[ "$(systemctl is-enabled mpd.socket 2>/dev/null || true)" != "masked" ]]; then
-    run systemctl disable --now mpd.socket || true   # the unit may not exist
+    run systemctl disable --now mpd.socket || true
     run systemctl mask mpd.socket
   fi
   run systemctl daemon-reload
@@ -1180,10 +1093,6 @@ start_mpd() {
   fi
 }
 
-# The root helpers: the service writes a request file in its state directory, a path unit
-# starts the matching oneshot service (`tonearm update-apply`, `tonearm host-apply`). The
-# release key goes to /etc/tonearm, where the binary looks for it while its own compiled-in
-# key is the placeholder.
 install_helpers() {
   log_step "Helpers (updates, and Settings changes)"
   local unit changed=0
@@ -1199,8 +1108,6 @@ install_helpers() {
   run systemctl enable --now tonearm-update.path tonearm-host.path tonearm-mixer.socket
 }
 
-# Runs the helpers once without a request: they write their status files, so the interface
-# knows they are there. The state directory exists once the service has started.
 init_helpers() {
   run systemctl start tonearm-update.service \
     || log_warn "the updater helper did not run (journalctl -u tonearm-update); installing from the interface will say so"
@@ -1208,7 +1115,6 @@ init_helpers() {
     || log_warn "the settings helper did not run (journalctl -u tonearm-host); the folder and output cannot be changed from the interface"
 }
 
-# A copy of this installer on the machine, so it can be run again: sudo tonearm-install
 install_installer() {
   log_step "Installer"
   local f
@@ -1232,7 +1138,6 @@ start_service() {
   run systemctl restart tonearm.service
 }
 
-# Port and a connectable host from HTTP_BIND (a wildcard bind is probed through loopback).
 health_url() {
   local host="${HTTP_BIND%:*}" port="${HTTP_BIND##*:}"
   case "${host}" in 0.0.0.0|"[::]") host="127.0.0.1" ;; esac
@@ -1313,8 +1218,6 @@ upgrade() {
 main() {
   parse_args "$@"
   if [[ -z "${BINARY_SRC}" ]]; then
-    # The installed copy changes settings with the installed binary; an upgrade, a version
-    # or a first install downloads a release.
     if [[ -z "${RELEASE_VERSION}" && "${BINARY_ONLY}" -eq 0 && -x "${BIN}" ]] && have_files; then
       BINARY_SRC="${BIN}"
     else

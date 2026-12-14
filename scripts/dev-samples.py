@@ -107,8 +107,6 @@ def cover_jpeg(level):
     )
 
 
-# (album artist, album, year, genre, cover level or None, discs, compilation, tracks)
-# A track is (title, artist or None for the album artist, frequency in Hz).
 LIBRARY = [
     ("Aurora Vale", "Glass Harbor", 2019, "Ambient", 90, [[
         ("Low Tide", None, 220), ("Salt Air", None, 247), ("Lighthouse", None, 262),
@@ -134,21 +132,16 @@ LIBRARY = [
 ]
 
 
-# (path, tags) for --messy: what the Tags & names page is there to find.
 def messy():
     out = []
-    # Nothing but a placeholder album.
     for n in (1, 2, 3):
         out.append((f"unsorted/rip 2003/track{n:02d}.flac", {"ALBUM": "Unknown Album"}))
-    # No tags at all; the names say it.
     for n, name in enumerate(("first_light", "slack_water"), 1):
         out.append((f"Aurora Vale/Tides (2016)/{n:02d}_{name}.flac", {}))
-    # Two spellings of one artist, and a mixed album artist; no genre.
     for n, aa in enumerate(("Marlowe and the Quiet Hours", "Marlowe & the Quiet Hours"), 1):
         out.append((f"marlowe/short road/{n} short.flac", {
             "TITLE": f"Short Road, Part {n}", "ARTIST": aa, "ALBUMARTIST": aa,
             "ALBUM": "Short Road", "TRACKNUMBER": str(n), "DATE": "2017"}))
-    # Good tags, bad names, characters a share refuses.
     for n, title in enumerate(("Signal/Noise?", "Who: Are You*", "Quiet <Again>"), 1):
         out.append((f"downloads/kk-pulse/kk_pulse_{n}.flac", {
             "TITLE": title, "ARTIST": "Kilo Kite", "ALBUMARTIST": "Kilo Kite",

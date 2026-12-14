@@ -1,26 +1,17 @@
 name: Release
 
-# Normally started by the release-tag job of ci.yml (workflow_dispatch on the tag it just created, after a
-# version bump is merged into main); a tag pushed by hand still works. A manual run on a
-# branch builds and checks, but signs and publishes nothing. See docs/RELEASING.md.
 on:
   push:
     tags: ["v*.*.*"]
   workflow_dispatch:
 
-# No token rights by default: each job gets only what it needs. The jobs that run third-party
-# build code (crate build scripts) can only read; writing the release happens in a job that
-# runs no such code.
 permissions: {}
 
-# One run per tag: a second run waits instead of racing the first to publish.
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  # Runs no third-party code: version checks with the repository's own script, and a refusal
-  # to publish a tag that already has a release.
   preflight:
     name: Check version
     runs-on: ubuntu-latest
@@ -60,11 +51,6 @@ jobs:
     with:
       version: ${{ needs.preflight.outputs.version }}
 
-  # Signs every published file with the release key (minisign). The key and its password
-  # are secrets of the protected "release" environment (required reviewer): only this job,
-  # which runs no third-party build code and has a read-only token, can read them. Each
-  # signature's trusted comment names its file, and the result is checked against
-  # deploy/minisign.pub, the key the updater pins.
   sign:
     name: Sign release files
     needs: build
@@ -111,7 +97,6 @@ jobs:
   publish:
     name: GitHub Release
     needs: [build, sign]
-    # A manual run (workflow_dispatch) builds and checks, but publishes nothing.
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
@@ -127,7 +112,6 @@ jobs:
           path: release
       - name: List files
         run: ls -l release
-      # Checked again here: the approval can come hours after the preflight.
       - name: Refuse to overwrite an existing release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -138,8 +122,6 @@ jobs:
           fi
       - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
         with:
-          # Explicit and non-overlapping (a glob like tonearm-v* would also match the .minisig);
-          # fail_on_unmatched_files makes a missing one an error. Names: scripts/package-release.sh.
           files: |
             release/tonearm-${{ github.ref_name }}-x86_64-unknown-linux-musl
             release/tonearm-${{ github.ref_name }}-x86_64-unknown-linux-musl.minisig

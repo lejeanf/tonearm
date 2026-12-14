@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Tests scripts/semver.sh: the precedence examples of SemVer 2.0.0 section 11, and the cases
-# that `sort -V` and a "compare without the -pre part" check get wrong.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -9,7 +7,6 @@ source "${here}/semver.sh"
 
 failures=0
 
-# expect A B RESULT
 expect() {
 	local got
 	got="$(semver_cmp "$1" "$2")"
@@ -21,7 +18,6 @@ expect() {
 	fi
 }
 
-# The chain of SemVer 2.0.0 section 11: each is older than the next.
 chain=(1.0.0-alpha 1.0.0-alpha.1 1.0.0-alpha.beta 1.0.0-beta 1.0.0-beta.2 1.0.0-beta.11 1.0.0-rc.1 1.0.0
 	1.0.1 1.1.0 2.0.0 10.0.0)
 for ((i = 0; i + 1 < ${#chain[@]}; i++)); do
@@ -29,25 +25,20 @@ for ((i = 0; i + 1 < ${#chain[@]}; i++)); do
 	expect "${chain[i + 1]}" "${chain[i]}" 1
 	expect "${chain[i]}" "${chain[i]}" 0
 done
-# Not just neighbours.
 expect 1.0.0-alpha 1.0.0 -1
 expect 2.0.0 1.0.0-rc.1 1
 
-# The reported bugs: a pre-release of the current version is older, not allowed as a "bump".
 expect 1.0.0-rc.2 1.0.0 -1
 expect 1.0.0 1.0.0-rc.2 1
-# Numeric parts compare as numbers, numeric identifiers as numbers, others as ASCII.
 expect 0.9.0 0.10.0 -1
 expect 1.0.0-rc.9 1.0.0-rc.10 -1
 expect 1.0.0-rc.1 1.0.0-rc.1.1 -1
 expect 1.0.0-1 1.0.0-a -1
 expect 1.0.0-B 1.0.0-a -1
-# A leading "v" and build metadata are ignored.
 expect v1.2.3 1.2.3 0
 expect 1.2.3+build.5 1.2.3+other 0
 expect 1.2.3-rc.1+x 1.2.3 -1
 
-# Not versions.
 for bad in "" 1 1.2 1.2.3.4 a.b.c 1.2.3- 1.2.3-rc_1; do
 	if semver_valid "${bad}"; then
 		echo "FAIL '${bad}' accepted"

@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Tests scripts/check-private-ips.sh on fixture trees. The fixtures are assembled from
-# pieces so that this file itself holds no address the check would flag.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -12,7 +10,6 @@ failures=0
 dot=.
 colon=:
 
-# case NAME EXPECT(pass|fail) CONTENT [ALLOWLIST]
 run_case() {
 	local name="$1" expect="$2" content="$3" allow="${4:-}" dir status
 	dir="${work}/${name}"
@@ -55,7 +52,6 @@ run_case allowlist_star pass "version $(ip 10 2 3 4) released" "*|$(ip 10 2 3 4)
 run_case five_part_not_ip pass "build 1.$(ip 10 2 3 4) done"
 run_case field_access_internal_flagged fail "let a = self${dot}internal;"
 
-# Home directories and Proxmox references (assembled from pieces, like the addresses).
 home=/home/
 bs=$'\\'
 drive=C:

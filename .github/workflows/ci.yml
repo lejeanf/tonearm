@@ -5,30 +5,21 @@ on:
     branches: [main]
   pull_request:
   schedule:
-    - cron: "17 6 * * 1" # Mondays 06:17 UTC: every job, and advisories published since the merge
-  # Runs every job on any branch: gh workflow run ci.yml --ref <branch>
+    - cron: "17 6 * * 1"
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# One run per PR update or merge: the security scans, the release rehearsal and the release
-# tag are jobs of this workflow rather than workflows of their own.
 concurrency:
-  # A newer push to a PR cancels its older run. On main every commit gets its own group, so a
-  # merge's run (and its release tag) is never cancelled or replaced by the next merge.
   group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
-  # The server embeds the built interface from this directory when it exists, and a
-  # placeholder page otherwise (crates/tonearm/build.rs): only the musl build downloads it.
   TONEARM_UI_DIST: ${{ github.workspace }}/ui-dist
 
 jobs:
-  # A pull request runs the heavy jobs its changed paths need (scripts/ci-changes.sh); every
-  # other event runs them all. Never filter with `on.paths`: "CI passed" must always report.
   changes:
     name: Changed areas
     runs-on: ubuntu-latest
@@ -62,7 +53,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: stable
           components: rustfmt
@@ -77,14 +68,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: stable
           targets: wasm32-unknown-unknown
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      # A prebuilt trunk whose checksum install-action verifies; trunk then downloads the
-      # wasm-bindgen it needs, matched to Cargo.lock.
       - uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2
         with:
           tool: trunk
@@ -118,7 +107,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: stable
           components: clippy
@@ -134,7 +123,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -150,9 +139,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Toolchain passed as an input, not as the action ref: Dependabot treats a
-      # ref like @1.89.0 as a version and "bumps" it to a nonexistent Rust.
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: "1.89"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -170,7 +157,7 @@ jobs:
         with:
           name: ui-dist
           path: ui-dist
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: stable
           targets: x86_64-unknown-linux-musl
@@ -185,9 +172,7 @@ jobs:
           name: tonearm-musl
           path: target/x86_64-unknown-linux-musl/release/tonearm
           if-no-files-found: error
-          # main's build is the budgets' point of comparison for later PRs.
           retention-days: ${{ github.ref == 'refs/heads/main' && 30 || 7 }}
-      # A stand-in MPD for the browser tests of the player and the queue.
       - run: cargo build --release --locked --target x86_64-unknown-linux-musl -p tonearm --example fake_mpd
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -276,6 +261,8 @@ jobs:
           for f in "${files[@]}"; do bash -n "$f"; done
           shellcheck --version
           shellcheck -x "${files[@]}"
+      - name: No code comments
+        run: scripts/check-no-comments.sh
       - name: Script tests
         run: for t in scripts/test-*.sh; do "$t"; done
 
@@ -289,7 +276,6 @@ jobs:
       - name: actionlint (pinned release)
         env:
           ACTIONLINT_VERSION: 1.7.12
-          # From the release's asset digest; change both together.
           ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
         run: |
           set -euo pipefail
@@ -306,8 +292,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # A merge that changes the version tags and releases it (the release-tag job below): an
-      # incomplete bump must fail here, before the merge.
       - run: scripts/check-version.sh
 
   private-ip-check:
@@ -320,8 +304,6 @@ jobs:
       - name: Tracked files
         run: scripts/check-private-ips.sh
 
-  # Required on main under this exact name (docs/DEVELOPMENT.md). A job may be skipped only
-  # when `changes` said so.
   ci-ok:
     name: CI passed
     if: always()
@@ -351,8 +333,8 @@ jobs:
       skip_javascript: ${{ needs.changes.outputs.javascript == 'false' }}
     permissions:
       contents: read
-      pull-requests: write # dependency review comment
-      security-events: write # CodeQL results
+      pull-requests: write
+      security-events: write
 
   release-dry-run:
     name: Release dry run
@@ -362,20 +344,14 @@ jobs:
     permissions:
       contents: read
 
-  # A merge into main that changes the version tags that commit vX.Y.Z and starts release.yml
-  # on the tag, only once every CI job passed (needs: ci-ok). The release then waits for the
-  # "release" environment approval before anything is signed or published (docs/RELEASING.md).
-  # A tag pushed with GITHUB_TOKEN does not start other workflows, but a workflow_dispatch
-  # does, so release.yml is started explicitly on the tag.
   release-tag:
     name: Tag and start the release
     needs: ci-ok
     if: ${{ !cancelled() && needs.ci-ok.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
-    # Runs no third-party code (no npm, no cargo): only git, awk and the gh CLI.
     permissions:
-      contents: write # create the tag
-      actions: write # start release.yml on it
+      contents: write
+      actions: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -392,15 +368,11 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          # Every green push asks whether this version still lacks its tag, so a release
-          # held up by a failed run goes out with the fix. 0.0.0 is never released.
           if [[ "${VERSION}" == "0.0.0" ]]; then
             echo "::notice::version 0.0.0: nothing to release."
             exit 0
           fi
           tag="v${VERSION}"
-          # Any tag or release of that name means this version was already released (or a
-          # release is under way): never move a tag or publish twice.
           if gh api "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/${tag}" --jq '.[].ref' | grep -qx "refs/tags/${tag}"; then
             echo "::notice::${tag} already exists: nothing to release."
             exit 0
@@ -409,8 +381,6 @@ jobs:
             echo "::error::a release named ${tag} exists without its tag: fix it by hand."
             exit 1
           fi
-          # Never release a version older than the newest one (SemVer precedence, so a
-          # 1.0.0-rc.2 after 1.0.0 is refused too).
           # shellcheck source=scripts/semver.sh
           source scripts/semver.sh
           newest=""

@@ -209,6 +209,9 @@ meter to the right, the level, the output's name, the On/Off button.
   with the boxes disabled and their meters empty while it lasts; it is gone when connected.
 - **Colour.** Meter segments use the status tokens: green up to −18 dBFS, accent to −6, orange
   to −0.9, red at the top (clip).
+- **Scale.** −60 to 0 dBFS, with marks at −40, −18 and −6.
+- **Off** shows what is not heard: the incoming signal still moves on the meter, in grey, and
+  the arc and needle turn grey rather than fainter, with the value kept. Unreachable is faint.
 
 ## The player's own volume
 
@@ -1612,7 +1615,8 @@ knob. While the thumb is down a bubble above it and the player show the target t
 release (`seekcur` in MPD, a path that already existed end to end: protocol, engine, MPD
 client, fake MPD, tests), the position moves at once and the next server event corrects it. A
 radio stream or a track without a duration is not seekable: no bar is shown.
-A seek never lands closer than 1 s to the end, which would start the next track.
+A seek never lands closer than 1 s to the end, which would start the next track. The slider of the full
+player has a fixed box at least 44 px tall, so a waveform arriving later moves nothing.
 
 `Scrub` (same file) is the pointer gesture, used by the slider and by the whole now-playing
 bar. On the slider a press is a scrub at once. On the bar it becomes one only after 8 px of
@@ -1709,6 +1713,30 @@ for Proxmox VE. Day-to-day testing uses local instances ([DEVELOPMENT.md](DEVELO
   person's own group.
 - A copy stays on the machine as `sudo tonearm-install`; `--upgrade` swaps only the program
   and the units.
+- **Before `lib/common.sh` exists** the downloaded file is all there is, so the download,
+  signature and package functions live in `linux-setup.sh` itself. `deploy/lib/common.sh`,
+  shared with `proxmox-setup.sh`, is adapted from cuemix-web (same author).
+- **Values** that end up in a config file or a command line are validated first, so none can
+  carry quotes, spaces or shell syntax. The room address check accepts exactly what the server
+  accepts (`tonearm_proto::validate::cuemix_url_syntax`, `scripts/test-cuemix-url.sh`), or the
+  service would refuse the config the installer wrote.
+- **Secret prompts** turn echo off before the question shows, so nothing typed or pasted early
+  appears. The secrets are not exported to `apt` or `systemctl`. A saved one is replaced only
+  when typed at the prompt or with `--reconfigure`.
+- **The binary** is replaced atomically (copying over a running executable fails with "text
+  file busy") and asked for its version at once, so an unrunnable file fails there.
+- **Allowed hosts** list the host name, the machine's addresses and the extra names. The server
+  accepts IP addresses and `*.local` anyway; listing them records what the installer saw.
+- **Settings:** a fresh install has the room address in `config.toml`; a later change is saved
+  in the settings store, where the interface also writes it.
+- **The music group** is `MUSIC_GID`, else the folder's group, else a new one. Never root (0),
+  the unmapped `nobody` (65534) or the group of a folder under `/home`.
+- **MPD:** Debian's `mpd.socket` is masked, because socket activation would open
+  `/run/mpd/socket` (and a TCP port in some setups). The password is random letters and digits,
+  so `mpd.conf` needs no quoting, is made without a pipe that closes early (a SIGPIPE would
+  abort under `pipefail`) and is kept on a re-run.
+- **The root helpers** are run once without a request after the service starts: they write their
+  status files, so the interface knows they are there.
 
 ### Host helper
 
@@ -1771,10 +1799,30 @@ the TLS configuration and `User-Agent` of `net::Fetcher`, which accepts only a `
 | Release | One static x86_64 musl binary | No runtime dependencies on the target. |
 | Style | Dark only, system fonts, 44 px touch targets | Light, accessible, consistent with cuemix-web. |
 
+### Server dependencies
+
+Versions and features are in `crates/tonearm/Cargo.toml`. Everything builds for musl with no
+more than the C compiler that `musl-tools` provides.
+
+| Crate | Used for | Why this one |
+|---|---|---|
+| `hyper`, `hyper-util` | The accept loop | `axum::serve` has no header-read timeout; axum already depends on both. |
+| `tokio-tungstenite` | The WebSocket client to the room controller | Plain `ws` only, no TLS. |
+| `sha2`, `base64` | The CSP hashes of the inline scripts and styles | Shared with `build.rs`. |
+| `rustls`, `tokio-rustls`, `webpki-roots` | Outbound HTTPS (`net/`) | The `ring` provider (C and assembly), and the Mozilla root list compiled in: the container has no CA bundle to rely on. |
+| `minisign-verify` | The updater's signature checks | Pure Rust, no dependencies of its own. |
+| `flate2` | The library snapshot and its browser copy (gzip) | Pure Rust (`miniz_oxide`). |
+| `image` | Thumbnails, cover candidates and uploads, station logos (JPEG, PNG, WebP, ICO) | Pure Rust decoders, without rayon. |
+| `jiff` | Automations: local time in the system time zone | Reads `/etc/localtime` and `/usr/share/zoneinfo`. |
+| `symphonia` | The seek bar's waveform | MPL-2.0, see [Licences](#licences). |
+| `libc` | `O_NOFOLLOW`, `O_DIRECTORY`, `O_NONBLOCK` | The cover writer never follows a last-component symlink and checks where the open folder really is; the updater's root helper opens its request and staged files the same way. Already in the tree through tokio. |
+| `brotli` (build) | Precompressing the embedded interface | Pure Rust, like `flate2`. |
+
 ## Performance rules
 
 1. Show something before any code runs: `index.html` has inline critical CSS and a static
-   skeleton; the WASM app mounts over it with no layout shift.
+   skeleton; the WASM app mounts over it with no layout shift. The app relies on the
+   classes and fixed boxes of that skeleton; the rest of the styles are in `style/app.css`.
 2. Cache what never changes: assets have content-hashed names (the favicon too; the PNG
    icons carry `?v=<hash>`) and are served immutable and cache-first by the service worker.
    Page loads are network-first with a 1.5 s timeout, falling back to the cached shell,
@@ -1843,7 +1891,7 @@ last chunk the list ends with "End of list (N artists)" and **Back to top**.
 Budgets: the rail's letter latency is compared with main's build in CI
 ([Budget harness](#budget-harness)); the longest frame of a wheel fling, which moves in whole
 frames, is held to its target and hard cap only. Landing, rail fit and the mouse drag are
-checked in the same file.
+checked in `e2e/library.spec.ts`.
 
 The budgets are enforced in CI (`make budgets`): headless Chromium with a 4x CPU slowdown
 and a 20 Mbit/s, 20 ms network, on a generated library of 3,000 albums and 40,000 tracks.
@@ -1879,7 +1927,22 @@ earlier, it shows *Loading…* and appears when the chunk does.
   first load lower (at 0.1.9: Radios 259.4, Music 283.7, Settings 240.0, Player 261.7 KB). Every file of
   one build carries the same hash in its name. It needs `-Clink-args=--emit-relocs` and
   `strip = false`; `.cargo/config.toml` also sets Leptos's `erase_components`, which makes the
-  whole interface about a quarter smaller.
+  whole interface about a quarter smaller. A `RUSTFLAGS` variable replaces that list and breaks
+  the build.
+- **Profiles:** trunk builds with `--release`; `wasm-release` optimises for size and keeps the
+  symbols, which the splitter needs and `wasm-opt` drops. Build scripts are optimised in
+  development builds too, because `build.rs` brotli-compresses the embedded interface.
+- **The hooks:** run `trunk build` from `crates/tonearm-ui`. `Trunk.toml` has one post-build
+  hook that runs `split-wasm.sh`, then `gen-sw.sh`: trunk runs the hooks of a stage in parallel,
+  and the service worker must list the split files (`gen-sw.sh` needs only POSIX sh and
+  coreutils). The `wasm_split_helpers` version and the
+  `wasm-split-cli` that CI installs go together, and `wasm-bindgen` is exactly the version of the
+  crate in `Cargo.lock`.
+- **Names:** one hash covers the whole set, because the files only work together and the two JS
+  modules import each other, so neither name can come from its own content. `split-wasm.sh` is
+  part of the hash: it rewrites the files. Only what is fetched is renamed (the two import
+  statements and the file URLs); `"./__wasm_split.js"` as a key of the import object stays, as
+  the WASM expects it.
 - **Offline and updates:** the service worker precaches the chunks with the rest of the shell.
   Without one (plain HTTP) they come over the network as in the table, and the content hash
   in each name lets the browser keep them. A chunk that cannot be fetched, for instance on a
@@ -1900,7 +1963,7 @@ the state and the decoding of server messages, and the *Add to playlist* sheet.
 4. In `app.rs`, render the route with `on_demand(Screen::..)`. For a sheet inside a page, call
    `on_demand` only once it is wanted (the cover finder in `views/music.rs`).
 5. Add the chunk to `TABS` or `TOOLS` only if a first tap on it must not wait.
-6. Add the screen to the `chunks` tests in `e2e/budgets.spec.ts`.
+6. Add the screen to the `chunks` tests in `e2e/shell.spec.ts`.
 
 Two things pull code back into the first load:
 
@@ -2187,6 +2250,8 @@ Play maps to the player's Play; pause and stop both map to Pause. Next and previ
 
 The Media Session API has a fixed list of actions, none for volume or a custom button, so room volume and power cannot be on the lock screen (see USER-GUIDE, "Lock screen"). The code uses `Reflect` calls because the web-sys Media Session types are behind its unstable-API flag.
 
+The picture shown when no station logo applies is the one named by `<meta name="ta-artwork">` in `index.html`; the build adds its `?v=<hash>`.
+
 ### Commands from a woken phone
 
 A phone that was locked may hand the page back with its socket closed, or open but dead. Lock screen and headset commands go through `Conn::deliver`: if the send fails, or no `Ack` arrives within 2.5 s, the command is queued, the socket is replaced at once (skipping the backoff) and the command is sent again after the next `Welcome`. Queued commands older than 20 s are dropped.
@@ -2198,6 +2263,11 @@ The volume curve of cuemix-web's Monitor and Phones knobs, ported from its `fron
 ### Service worker
 
 `scripts/gen-sw.sh` writes `dist/sw.js` from the template, filling in a build hash over every shipped file and the asset list, so the bytes of `sw.js` change whenever any asset does and the browser installs the new worker. The worker precaches the whole shell in a cache named after the build and answers assets cache-first. Navigations are network-first with a 1.5 s timeout, falling back to the precached `index.html`, so a rebuild shows on the very next reload. A new worker skips waiting, claims open pages and deletes the old cache. `/api`, `/api/*` and `/ws` are never intercepted.
+
+- The precache is fetched with `cache: "reload"`, past the HTTP cache, so a half-updated proxy cannot poison it.
+- Cached assets are matched ignoring the query: icon links carry a `?v=<hash>` that is not part of the cached name.
+- Any answer to a navigation is shown, so a `421` from the host guard is not masked; only errors fall back.
+- What the browser keeps for a long time under a fixed URL (the apple touch icon, the lock screen artwork, the manifest's icons) gets `?v=<content hash>` from `gen-sw.sh`, and the manifest points at the hashed SVG that trunk produced (the favicon link is hashed by trunk).
 
 ### Budget harness
 
@@ -2226,7 +2296,49 @@ agree to within a few milliseconds:
   `hardCap` (2) times the budget fails even when main is as slow, so 15% steps cannot add up
   unnoticed.
 
-"Skeleton painted" is First Contentful Paint (or the `ta:skeleton` mark). The app also sets `ta:swap-start`, `ta:mounted`, the `ta:swap` measure, `ta:interactive` and `ta:library`. axe-core checks run in the same file.
+"Skeleton painted" is First Contentful Paint (or the `ta:skeleton` mark). The app also sets `ta:swap-start`, `ta:mounted`, the `ta:swap` measure, `ta:interactive` and `ta:library`. axe-core checks of every page run in `e2e/a11y.spec.ts`; `e2e/budgets.spec.ts` holds only the timing and size budgets.
+
+The search budget counts the whole Artists list, not only its first rows, because clearing it is part of the cost. It types only once the list has been drawn, so the list's first layout is not counted, and it stops the clock in a task queued from the frame callback, which runs after that frame's layout and paint.
+
+#### Test server
+
+Every spec starts its own server through `startServer` (`e2e/start-server.mjs`), usually by way of `useServer` (`e2e/helpers.ts`). The environment chooses what runs:
+
+| Variable | Meaning |
+|---|---|
+| `TONEARM_BIN` | A Tonearm binary, such as `target/release/tonearm`. It is configured through `TONEARM_*` variables with a temporary state directory. |
+| `TONEARM_WSL` | A distribution name: the Linux binaries and the Node fakes run through `wsl -d <distro>`, for a Windows host that built them in WSL. |
+| `TONEARM_FAKE_MPD` | The `fake_mpd` example (`cargo build --example fake_mpd -p tonearm`), started next to the server, which is pointed at its socket. Without it the server has no MPD, the *Reconnecting to player* banner shows and the tests that need a player skip themselves. |
+| `TONEARM_LIBRARY` | The fake MPD's library: `scale` (default, 3,000 albums and 40,000 tracks, the size the budgets are set for), `demo` or `ALBUMSxTRACKS`. |
+| `E2E_CUEMIX_URL` | A running cuemix-web (0.10.x) the server connects to. The live tests of `room.spec.ts` run only with it. |
+| `TONEARM_DIST` | Used without `TONEARM_BIN`: the built interface (`crates/tonearm-ui/dist`) is served by `static-server.mjs`, which has no `/ws`, so the app shows *Offline*. |
+
+The options of `startServer`:
+
+| Option | Effect |
+|---|---|
+| `music` | Paths of empty files in a temporary music root (`TONEARM_MUSIC_ROOT`). |
+| `audio` | `{ path: bytes }`: files with that content under the music root. |
+| `env` | Further `TONEARM_*` settings. |
+| `library` | The fake MPD's library, overriding `TONEARM_LIBRARY`. |
+| `playlists` | `{ name: [uri, ...] }`: stored playlists the fake MPD starts with. |
+| `files` | `{ name: text }`: files written into the state directory before the start. |
+| `bin` | Another server binary than `TONEARM_BIN`; the budgets run main's build this way. |
+
+With a binary, the result has `musicFile(path)` (the file exists under the music root), `trashed(path)` (it is in `_Tonearm_Trash/<id>/`), `moveMusic(from, to)`, `setMode(path, mode)`, `stopMpd`, `startMpd`, `restart` and `stop`.
+
+No test reaches a real outside service: the update check and the station directory point at a closed local port unless a test points them at a fake, and tests of the cover finder set `TONEARM_COVER_SOURCES=false`, so every search ends as not found and nothing is fetched.
+
+#### Fakes
+
+| File | Stands in for |
+|---|---|
+| `fake-lidarr.mjs` | Lidarr (the API v1 calls Tonearm makes) and MusicBrainz (`/ws/2/`, `TONEARM_MUSICBRAINZ_URL`). Lidarr holds *Example Artist* (eight albums, two singles) and *The Example Band* (a fresh and an upcoming release for Discover; *Best Of* has one official release of five tracks and is found only when searched by name). *Sample Quartet* is in the demo library but not in Lidarr, whose lookup knows it; artists added are kept in `posted`. Nothing is downloaded: a requested album stays requested. The three releases offered for *Studio Album 2* are all rejected, and a grabbed one sits stalled in the queue until it is removed. `slowSearch(ms)` delays searches and lookups, `holdSearch(true)` keeps search commands running. In MusicBrainz, *Example Artist* has a duo and an alias, the label *Sunday Tapes* releases the duo, *Sample Quartet* and *Example Artist*, and a label search containing `outage` fails. `folders` gives artists a folder under the root; `naming` is Lidarr's naming settings. |
+| `fake-radio-browser.mjs` | The station directory, with invented stations whose stream addresses are never opened. |
+| `fake-github.mjs` | The release list. Its files are not signed by the release key, so an install always stops at the signature check. |
+| `fake-cuemix.mjs` | cuemix-web for the room card: levels, On/Off and meters. `room.meters` is `music` (default), `still` (fixed levels) or `silent`. It also runs by hand, `node fake-cuemix.mjs [port]` (default 8137), with `TONEARM_CUEMIX_URL` pointed at it. It meters the UltraLite-mk5 points of an interface whose Phones have their own mix. |
+| `fake-mixer.mjs` | `tonearm-mixer.socket` (`TONEARM_MIXER_SOCKET`): card 1 has a volume and a mute switch. |
+| `static-server.mjs` | The server's file serving, without `/ws`: `node static-server.mjs <dir> [port]`. |
 
 ## Licences
 
@@ -2234,7 +2346,12 @@ Tonearm is MIT licensed. MPD (GPL) is a separate program reached over a socket.
 Dependencies must be compatible with that; `deny.toml` enforces an allowlist of licences. The
 one exception is `symphonia` (waveform decoding, MPL-2.0, file-level copyleft), allowed per
 crate: Tonearm uses those crates unmodified, so MPL asks for their licence and for saying
-where their source is. Any other MPL-2.0 crate still fails `cargo deny check`.
+where their source is. Any other MPL-2.0 crate still fails `cargo deny check`; a new exception
+is added in `deny.toml` by the PR that brings the dependency, which names the crate and the
+reason and flags it in its text. `BSL-1.0` (Boost) is allowed for `xxhash-rust`, through Leptos
+`server_fn`; `CDLA-Permissive-2.0` is the licence of the Mozilla root list (`webpki-roots`).
+`cargo deny` checks the targets that ship (and `x86_64-unknown-linux-gnu` for development);
+vulnerabilities, yanked crates and unmaintained direct dependencies fail it.
 
 **Notices.** `THIRD-PARTY-LICENSES.txt` is generated by `scripts/third-party-licenses.py` from
 `cargo tree` (the musl server and the WASM interface; procedural macros left out) and the

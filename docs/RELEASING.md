@@ -53,7 +53,16 @@ commit you meant and that CI is green on it (the build in the same run is not a 
 the tests). A version is also refused when it is older than the newest tag by SemVer
 precedence (`scripts/semver.sh`: `1.0.0-rc.2` is older than `1.0.0`).
 
-A version containing `-` (for example `1.0.0-rc.1`) is published as a pre-release.
+A version containing `-` (for example `1.0.0-rc.1`) is published as a pre-release. `sort -V`
+and "compare without the `-pre` part" both order pre-releases wrongly, which is why
+`scripts/semver.sh` exists.
+
+`scripts/check-version.sh` wants the same version in `Cargo.toml`, in the three workspace crates
+of `Cargo.lock` and in the first dated entry of `CHANGELOG.md`, and an Ed25519 key in
+`deploy/minisign.pub` (a placeholder or an SLH-DSA key fails it before the merge tags anything).
+Version `0.0.0` means nothing is released: it needs only `## [Unreleased]` and is never tagged.
+The release-tag job runs no third-party code (git, awk and `gh` only) and never moves a tag or
+publishes a version twice.
 
 ## What a release contains
 
@@ -65,7 +74,14 @@ A version containing `-` (for example `1.0.0-rc.1`) is published as a pre-releas
 - a `.minisig` signature for each of them (trusted comment `tonearm <file name>`)
 
 The installer carries the public key itself; packaging fails if it differs from
-`deploy/minisign.pub`.
+`deploy/minisign.pub`. `scripts/package-release.sh` refuses a binary that is not statically
+linked, since the target devices have no matching libc, and builds a reproducible installer
+archive (fixed order, owner, mode and times). `release.yml` names each published file, because a
+glob such as `tonearm-v*` would also match the signatures, and a missing one is an error.
+
+The trusted comment names the file, so a signature cannot be moved to another one.
+`scripts/sign-release.sh` takes the key's password from `MINISIGN_PASSWORD`; without it the key
+must have none, like the dry run's.
 
 Verify by hand:
 
@@ -85,6 +101,9 @@ push to `main`, weekly, and on demand (**Actions, Release dry run, Run workflow*
    with the ephemeral public key, and checks that a modified binary and a signature moved
    to another file name are rejected;
 4. uploads the files and the ephemeral public key as the `release-dry-run` artifact.
+
+The files are packaged again by the same script, and their checksums must agree with the build
+job's.
 
 Locally (needs `minisign`): `make release-dry-run`.
 
@@ -118,12 +137,14 @@ Locally (needs `minisign`): `make release-dry-run`.
   token. Merging a PR is not enough to sign anything.
 - **Tag, then dispatch.** A tag created with `GITHUB_TOKEN` does not start other workflows,
   but `workflow_dispatch` does, so CI's release-tag job starts `release.yml` on the new tag.
-- **Least privilege.** Build jobs have a read-only token and no cache; only `publish` can
+- **Least privilege.** Build jobs have a read-only token and no cache (a cache written by
+  another run must never end up in a published binary); only `publish` can
   write the release. Every action is pinned by commit SHA; no workflow uses
   `pull_request_target`.
 - **Pinned build tools.** The interface build splits the WASM with `wasm-split-cli`.
   `scripts/install-wasm-split.sh` pins its version and the SHA-256 of the crate, for CI, the
-  release build and development machines alike; update both values together.
+  release build and development machines alike; update both values together (the checksum is
+  the `cksum` of that version in the crates.io index).
 - **One build path.** The dry run and the release share `build-release.yml` and the
   packaging and signing scripts, so a change that breaks the release breaks the dry run.
 
@@ -131,4 +152,7 @@ Locally (needs `minisign`): `make release-dry-run`.
 
 If a run failed before publishing (the tag exists, no release): **Actions, Release, Run
 workflow** with "Use workflow from" set to the tag, or `gh workflow run release.yml --ref vX.Y.Z`.
-A tag that already has a release is refused.
+A tag that already has a release is refused, and checked again when publishing, since the
+approval can come hours later. A second run for one tag waits for the first. A tag pushed by
+hand also starts the release; a manual run on a branch builds and checks but signs and
+publishes nothing.

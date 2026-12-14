@@ -3,8 +3,6 @@ Description=Tonearm: turn a sound card's volume (connection %i)
 Documentation=https://github.com/lejeanf/tonearm/blob/main/docs/ARCHITECTURE.md
 
 [Service]
-# `tonearm mixer` answers one request a line on the socket (get, set, switch) and runs amixer
-# for it. It checks every word of a request and reads no file of Tonearm's.
 ExecStart=/usr/local/bin/tonearm mixer
 StandardInput=socket
 StandardOutput=socket
@@ -12,7 +10,6 @@ StandardError=journal
 
 DynamicUser=yes
 SupplementaryGroups=audio
-# Only the sound cards' devices, and no network, no capabilities, a read-only system.
 DevicePolicy=closed
 DeviceAllow=char-alsa rw
 PrivateNetwork=yes
