@@ -459,14 +459,24 @@ fn pass_any<F: FileLike>(
     fields: &[Field],
     edits: Option<&Values>,
 ) -> Result<Seen, Skip> {
-    let strict = edits.is_some() && kind != FileType::Mpeg;
+    let mode = match edits.is_some() && kind != FileType::Mpeg {
+        true => ParsingMode::Strict,
+        false => ParsingMode::BestAttempt,
+    };
+    pass_in(kind, file, junk, fields, edits, mode)
+}
+
+fn pass_in<F: FileLike>(
+    kind: FileType,
+    file: &mut F,
+    junk: bool,
+    fields: &[Field],
+    edits: Option<&Values>,
+    mode: ParsingMode,
+) -> Result<Seen, Skip> {
     let parse = ParseOptions::new()
         .read_properties(false)
-        .parsing_mode(if strict {
-            ParsingMode::Strict
-        } else {
-            ParsingMode::BestAttempt
-        })
+        .parsing_mode(mode)
         .max_junk_bytes(if junk {
             id3::JUNK_WINDOW
         } else {
@@ -514,11 +524,20 @@ fn open(path: &Path) -> Result<Source, Skip> {
         _ => e.into(),
     })?;
     let like = file.metadata()?;
+    let named = FileType::from_path(path);
     let kind = Probe::new(std::io::BufReader::new(&mut file))
         .guess_file_type()?
         .file_type()
-        .or_else(|| FileType::from_path(path))
+        .or(named)
         .ok_or(Skip::Unsupported)?;
+    if kind == FileType::Mpeg && named.is_some_and(|n| n != kind) {
+        let mut start = [0; 3];
+        let got = sound::read_at(&mut file, 0, &mut start)?;
+        let mpeg = matches!(start[..got], [b'I', b'D', b'3'] | [0xFF, 0xE0..=0xFF, ..]);
+        if !mpeg {
+            return Err(Skip::Unreadable);
+        }
+    }
     let streamed = matches!(kind, FileType::Mpeg | FileType::Flac);
     if like.len() > if streamed { STREAMED } else { BUFFERED } {
         return Err(Skip::TooLarge);
@@ -544,7 +563,7 @@ pub fn read(path: &Path, fields: &[Field]) -> Result<Values, Skip> {
     let mut source = open(path)?;
     let junk = source.head.is_some();
     let Some(mended) = source.head.as_ref().and_then(id3::repaired) else {
-        return Ok(pass_any(source.kind, &mut source.file, junk, fields, None)?.values);
+        return shown(source.kind, &mut source.file, junk, fields);
     };
     let from = source.head.map_or(0, |h| h.bytes.len());
     let mut bytes = mended;
@@ -552,7 +571,21 @@ pub fn read(path: &Path, fields: &[Field]) -> Result<Values, Skip> {
     bytes.resize(tag + READ_AHEAD, 0);
     let got = sound::read_at(&mut source.file, from as u64, &mut bytes[tag..])?;
     bytes.truncate(tag + got);
-    Ok(pass_any(source.kind, &mut Cursor::new(bytes), junk, fields, None)?.values)
+    shown(source.kind, &mut Cursor::new(bytes), junk, fields)
+}
+
+fn shown<F: FileLike>(
+    kind: FileType,
+    file: &mut F,
+    junk: bool,
+    fields: &[Field],
+) -> Result<Values, Skip> {
+    match pass_any(kind, file, junk, fields, None) {
+        Err(Skip::Unreadable) => {
+            Ok(pass_in(kind, file, junk, fields, None, ParsingMode::Relaxed)?.values)
+        }
+        seen => Ok(seen?.values),
+    }
 }
 
 struct Copy(PathBuf);
@@ -720,7 +753,7 @@ fn rewritten(
     let fields: Vec<Field> = edits.iter().map(|e| e.0).collect();
     let (guard, mut copy) = copy_beside(path, source)?;
     step("save")?;
-    let held = id3::held(&mut copy, source.kind).map_err(|_| Skip::TooLarge)?;
+    let held = id3::held(&mut copy, source.kind)?;
     let before = pass_any(
         source.kind,
         &mut copy,
