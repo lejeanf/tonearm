@@ -52,6 +52,16 @@ means nothing has been released yet.
 - A file whose tags still cannot all be kept is left as it is and the reason names the field,
   as in "rewriting it would lose a tag it holds (TSOP)"; the rest of the batch is written.
 - **A switched-off secondary button looks switched off** on every page; it looked clickable.
+- **Music**: the artist list no longer starts over at the top when you scroll past its end
+  after the library changed. It ends with *End of list (1,000 artists)* and **Back to top**.
+- **Music**: the A-Z rail runs from the first artist on screen down to the player bar,
+  letters spread out, instead of staying short where the list began.
+- **Music**: after a long jump down the list, the A-Z rail lights the letter of the artists on
+  screen instead of the one from before the jump.
+- **Music**: dragging a finger down the A-Z rail lights every letter it passes; the rail no
+  longer slides under the finger as the list scrolls.
+- **iPhone Home Screen app**: the player and tab bars sit at the bottom of the screen, above
+  the home indicator, instead of where Safari's address bar would be.
 
 ## [0.1.11] - 2026-12-13
 
