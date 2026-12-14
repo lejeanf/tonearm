@@ -19,6 +19,10 @@ means nothing has been released yet.
   Tag changes are counted in tracks.
 - **Undoing a tag change says what it did**, as in "Undid the tag changes in 12 tracks".
 
+### Fixed
+
+- **A switched-off secondary button looks switched off** on every page; it looked clickable.
+
 ## [0.1.11] - 2026-12-13
 
 ### Changed
