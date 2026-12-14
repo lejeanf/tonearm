@@ -68,11 +68,13 @@ non-Latin and accented names. Delete `music/.generated` to regenerate.
 For the browser tests and for trying the interface without MPD or a sound card:
 
 ```sh
-cargo run -p tonearm --example fake_mpd -- --socket /tmp/fake-mpd.sock
+cargo run -p tonearm --features fake-mpd --example fake_mpd -- --socket /tmp/fake-mpd.sock
 TONEARM_MPD_SOCKET=/tmp/fake-mpd.sock cargo run -p tonearm
 ```
 
-It serves a made-up library and plays by counting time: nothing is decoded or heard.
+It serves a made-up library and plays by counting time: nothing is decoded or heard. The server's
+`mpd::fake` module is behind the `fake-mpd` feature, which the server's own tests and the fuzz
+targets enable and a release build does not.
 
 | Option | Effect |
 | --- | --- |
@@ -296,7 +298,7 @@ interface, the server and the fake MPD, then on Linux:
 
 ```sh
 (cd crates/tonearm-ui && trunk build --release)
-cargo build --release -p tonearm --bin tonearm --example fake_mpd
+cargo build --release -p tonearm --bin tonearm --features fake-mpd --example fake_mpd
 cd e2e && TONEARM_BIN=../target/release/tonearm \
   TONEARM_FAKE_MPD=../target/release/examples/fake_mpd node scripts/screenshots.mjs
 ```

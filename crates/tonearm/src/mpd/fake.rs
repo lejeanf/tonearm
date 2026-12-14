@@ -174,78 +174,6 @@ pub fn demo_library() -> Vec<FakeSong> {
     out
 }
 
-pub fn duplicate_library() -> Vec<FakeSong> {
-    let mut out = demo_library();
-    out.push(
-        FakeSong::new(
-            "Downloads/The Example Band/First Light/01 Opening.flac",
-            "Opening",
-            "The Example Band",
-            "First Light",
-            200,
-        )
-        .track(1)
-        .date("2001"),
-    );
-    out.push(
-        FakeSong::new(
-            "The Example Band/Best Of/03 Paper Moon.mp3",
-            "Paper Moon (Remastered 2011)",
-            "The Example Band",
-            "Best Of",
-            235,
-        )
-        .track(3)
-        .date("2011"),
-    );
-    out
-}
-
-pub fn untagged_library() -> Vec<FakeSong> {
-    let mut out = demo_library();
-    for (no, title) in [(1, "Statued"), (2, "Launch Yourself")] {
-        out.push(
-            FakeSong::new(
-                &format!("Loose/Home Recordings/{no:02} {title}.flac"),
-                title,
-                "Ada Mono",
-                "",
-                216,
-            )
-            .track(no),
-        );
-    }
-    out
-}
-
-pub fn managed_library() -> Vec<FakeSong> {
-    let song = |uri: &str, title: &str, artist: &str, album: &str| {
-        FakeSong::new(uri, title, artist, album, 200).date("2001")
-    };
-    vec![
-        song(
-            "Old Name/Winter Songs/01 Frost.flac",
-            "Frost",
-            "Renamed Artist",
-            "Winter Songs",
-        )
-        .track(1),
-        song(
-            "Old Name/Loose Tracks/Thaw.flac",
-            "Thaw",
-            "Renamed Artist",
-            "Loose Tracks",
-        ),
-        song(
-            "Sample Quartet/Night Trains/01 Platform.flac",
-            "Platform",
-            "Sample Quartet",
-            "Night Trains",
-        )
-        .track(1),
-    ]
-}
-
 pub fn titles_library() -> Vec<FakeSong> {
     ["Warning Call", "Statued"]
         .iter()
@@ -263,74 +191,10 @@ pub fn titles_library() -> Vec<FakeSong> {
         .collect()
 }
 
-pub fn numbered_titles_library(albums: usize, tracks: usize) -> Vec<FakeSong> {
-    (1..=albums)
-        .flat_map(|a| {
-            (1..=tracks / albums).map(move |n| {
-                FakeSong::new(
-                    &format!("Adem/Set {a:02}/{n:02}.flac"),
-                    &format!("{n:02} - ADEM - Song {n}"),
-                    "Adem",
-                    &format!("Set {a:02}"),
-                    200,
-                )
-            })
-        })
-        .collect()
-}
-
 pub fn wrong_byte_order(s: &str) -> String {
     s.encode_utf16()
         .map(|u| char::from_u32(u32::from(u.swap_bytes())).unwrap_or('\u{fffd}'))
         .collect()
-}
-
-pub fn garbled_library() -> Vec<FakeSong> {
-    let (artist, album) = (
-        wrong_byte_order("Piet Stevens"),
-        wrong_byte_order("Warm Rooms"),
-    );
-    let lost =
-        "\u{7dcb}\u{6978}\u{7400}\u{2000}\u{5300}\u{7400}\u{6500}\u{7600}\u{6500}\u{6e00}\u{7300}";
-    let mut out = Vec::new();
-    for (dir, artist, album) in [
-        ("Piet Stevens/Warm Rooms", artist.as_str(), album.as_str()),
-        ("Unknown/Half Gone", lost, "Half Gone"),
-    ] {
-        for (i, title) in ["First", "Second"].iter().enumerate() {
-            let n = i + 1;
-            out.push(
-                FakeSong::new(&format!("{dir}/{n:02}.flac"), title, artist, album, 200)
-                    .album_artist(artist),
-            );
-        }
-    }
-    out
-}
-
-pub fn contact_library() -> Vec<FakeSong> {
-    let mut out = Vec::new();
-    for (dir, artist, album) in [
-        (
-            "Sample Quartet/Night Train",
-            "Sample Quartet",
-            "booking@example.com",
-        ),
-        (
-            "Sample Band/Station Mix",
-            "Sample Band",
-            "Booking: +1 555 0100",
-        ),
-    ] {
-        for (i, title) in ["First", "Second"].iter().enumerate() {
-            let n = i + 1;
-            out.push(
-                FakeSong::new(&format!("{dir}/{n:02}.flac"), title, artist, album, 200)
-                    .album_artist(artist),
-            );
-        }
-    }
-    out
 }
 
 pub fn generated_library(albums: usize, tracks: usize) -> Vec<FakeSong> {
@@ -830,14 +694,6 @@ impl FakeMpd {
             m.pictures.clear();
         }
         self.emit(&["database"]);
-    }
-
-    pub fn library_len(&self) -> usize {
-        self.lock()
-            .library
-            .iter()
-            .filter(|s| !s.uri.contains("://"))
-            .count()
     }
 
     fn picture(&self, uri: &str, embedded: bool) -> Option<std::sync::Arc<Vec<u8>>> {
