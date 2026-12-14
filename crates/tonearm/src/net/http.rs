@@ -6,7 +6,7 @@ use tokio::net::TcpStream;
 const MAX_HEAD: usize = 16 * 1024;
 const MAX_CHUNK_LINE: usize = 1024;
 const READ_IDLE: std::time::Duration = std::time::Duration::from_secs(300);
-pub const MAX_URL_LEN: usize = 2048;
+const MAX_TARGET_LEN: usize = 4096;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
@@ -22,7 +22,7 @@ impl Target {
         if url.is_empty() {
             return Err("the address is empty".into());
         }
-        if url.len() > MAX_URL_LEN || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        if url.len() > MAX_TARGET_LEN || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
             return Err("the address is not valid".into());
         }
         let (https, rest) = if let Some(r) = strip_prefix_ci(url, "https://") {
@@ -447,8 +447,8 @@ mod tests {
             assert!(Target::parse(odd).is_err(), "{odd}");
         }
         let url = |n: usize| format!("https://example.com/{}", "a".repeat(n - 20));
-        assert!(Target::parse(&url(2048)).is_ok());
-        assert!(Target::parse(&url(2049)).is_err());
+        assert!(Target::parse(&url(MAX_TARGET_LEN)).is_ok());
+        assert!(Target::parse(&url(MAX_TARGET_LEN + 1)).is_err());
         assert_eq!(Target::parse("  ").unwrap_err(), "the address is empty");
     }
 

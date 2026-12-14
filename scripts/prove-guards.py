@@ -408,6 +408,14 @@ MUTATIONS = [
         'let tmp = sibling(path, "", &format!(".{}-{n}.tmp", std::process::id()));',
         'let _ = n;\n    let tmp = sibling(path, ".", ".tmp");\n    let _ = std::fs::remove_file(&tmp);',
     ),
+    (
+        "the pasted-address cap applied to redirects",
+        "lib|a_long_signed_redirect_is_followed",
+        "the address is not valid",
+        "net/http.rs",
+        "const MAX_TARGET_LEN: usize = 4096;",
+        "const MAX_TARGET_LEN: usize = 2048;",
+    ),
 ]
 
 

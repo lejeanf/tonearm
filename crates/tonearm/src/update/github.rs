@@ -307,6 +307,49 @@ mod tests {
         assert!(parse_list(b"{\"message\":\"Not Found\"}").is_err());
     }
 
+    #[tokio::test]
+    async fn a_long_signed_redirect_is_followed() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            for answer in [
+                format!(
+                    "HTTP/1.1 302 Found\r\nLocation: /asset?sig={}\r\nContent-Length: 0\r\n\r\n",
+                    "a".repeat(3000)
+                ),
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_owned(),
+            ] {
+                let (mut s, _) = listener.accept().await.unwrap();
+                let mut seen = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = s.read(&mut buf).await.unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    seen.extend_from_slice(&buf[..n]);
+                }
+                let _ = s.write_all(answer.as_bytes()).await;
+            }
+        });
+        let c = Client {
+            api_url: format!("http://{addr}/releases"),
+            connect_to: None,
+        };
+        let got = c
+            .get(
+                &format!("http://{addr}/download"),
+                &[],
+                100,
+                Duration::from_secs(5),
+                |_, _| {},
+            )
+            .await
+            .map(|f| f.body);
+        assert_eq!(got, Ok(b"ok".to_vec()));
+    }
+
     #[test]
     fn only_github_or_the_configured_origin_may_be_contacted() {
         let c = Client {
