@@ -56,7 +56,7 @@ checks:
 budgets: musl
 	npm --prefix e2e ci --ignore-scripts
 	npx --prefix e2e playwright install chromium
-	cargo build --release --locked --target $(MUSL) -p tonearm --example fake_mpd
+	cargo build --release --locked --target $(MUSL) -p tonearm --features fake-mpd --example fake_mpd
 	TONEARM_BIN=$(CURDIR)/target/$(MUSL)/release/tonearm TONEARM_FAKE_MPD=$(CURDIR)/target/$(MUSL)/release/examples/fake_mpd npm --prefix e2e run budgets
 
 release-dry-run: musl
