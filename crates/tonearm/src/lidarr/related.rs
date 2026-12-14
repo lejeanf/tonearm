@@ -1,7 +1,3 @@
-//! "You might like", the MusicBrainz half: artists linked to the library's artists (members,
-//! aliases, side projects, collaborations, label-mates), ranked across all of them. See
-//! "Related artists" in docs/ARCHITECTURE.md.
-
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
@@ -9,30 +5,17 @@ use serde::{Deserialize, Serialize};
 use super::discover::Discover;
 use super::mb::{Budget, Link};
 
-/// MusicBrainz requests in one walk at most (about four and a half minutes at one a second;
-/// what is cached costs nothing).
 const MAX_CALLS: usize = 260;
-/// Members of a band whose other bands are looked up.
 const MEMBERS_PER_SEED: usize = 8;
-/// Labels of a seed whose artists are looked up: those it has the most releases on.
 const LABELS_PER_SEED: usize = 2;
-/// A label counts for a seed with at least this many of its releases.
 const LABEL_MIN_RELEASES: u32 = 2;
-/// A label with more releases than this says little about taste (a major, a distributor).
 const LABEL_MAX_RELEASES: u32 = 1000;
-/// Label-mates taken from one label, most releases first.
 const MATES_PER_LABEL: usize = 12;
-/// Added for each further kind of path to the same artist.
 const PATHS_BONUS: f64 = 0.5;
-/// Reasons kept per candidate.
 const REASONS: usize = 2;
-/// Top candidates whose own links are read to leave out outsized groups.
 const CHECKED: usize = 40;
-/// A group with more members and collaborators than this ("1,000 UK Artists", a charity
-/// single) says nothing about taste.
 const MAX_MEMBERS: usize = 25;
 
-/// A related artist and why.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub(super) struct Related {
     pub id: String,
@@ -42,17 +25,12 @@ pub(super) struct Related {
     pub reasons: Vec<String>,
 }
 
-/// How a candidate was reached.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Path {
-    /// A relationship between artists (member, alias, side project...).
     Link,
-    /// The same label.
     Label,
 }
 
-/// What a seed's own link makes of the other artist: the reason, its weight, and whether
-/// the other artist is a member whose other bands are worth a look.
 fn judge(link: &Link, seed: &str) -> Option<(String, f64, bool)> {
     Some(match (link.kind.as_str(), link.forward) {
         ("member of band", false) => (format!("Member of {seed}"), 0.5, true),
@@ -72,15 +50,12 @@ fn judge(link: &Link, seed: &str) -> Option<(String, f64, bool)> {
     })
 }
 
-/// One candidate being tallied: the strongest path from each seed, the kinds of path, and
-/// the candidate.
 struct Entry {
     seeds: HashMap<String, f64>,
     paths: HashSet<Path>,
     r: Related,
 }
 
-/// Adds up the paths walked, by candidate id.
 #[derive(Default)]
 pub(super) struct Tally {
     found: HashMap<String, Entry>,
@@ -106,13 +81,11 @@ impl Tally {
             if e.r.reasons.len() < REASONS {
                 e.r.reasons.push(reason);
             } else if new_kind {
-                // Each kind of path says itself before a second reason of the same kind.
                 e.r.reasons[REASONS - 1] = reason;
             }
         }
     }
 
-    /// The candidates, best first, the seeds themselves left out.
     pub fn ranked(self, seeds: &HashSet<String>) -> Vec<Related> {
         let mut out: Vec<Related> = self
             .found
@@ -134,8 +107,6 @@ impl Tally {
     }
 }
 
-/// Walks the links and labels of `seeds` (id, name); `None` when MusicBrainz answered
-/// nothing at all.
 pub(super) async fn walk(d: &Discover, seeds: &[(String, String)]) -> Option<Vec<Related>> {
     let mut budget = Budget::new(MAX_CALLS);
     let mut answered = false;
@@ -187,7 +158,6 @@ pub(super) async fn walk(d: &Discover, seeds: &[(String, String)]) -> Option<Vec
     ranked
 }
 
-/// Whether an artist's links make it a group of more than [`MAX_MEMBERS`] people.
 pub(super) fn outsized(links: &[Link]) -> bool {
     links
         .iter()
@@ -196,8 +166,6 @@ pub(super) fn outsized(links: &[Link]) -> bool {
         > MAX_MEMBERS
 }
 
-/// Leaves out the outsized groups among the first [`CHECKED`] candidates (read through the
-/// cache; one not read for lack of budget stays).
 async fn drop_outsized(d: &Discover, budget: &mut Budget, ranked: Vec<Related>) -> Vec<Related> {
     let mut out = Vec::with_capacity(ranked.len());
     for (i, r) in ranked.into_iter().enumerate() {
@@ -212,7 +180,6 @@ async fn drop_outsized(d: &Discover, budget: &mut Budget, ranked: Vec<Related>) 
     out
 }
 
-/// Adds the label-mates of one seed; false once the budget is spent.
 async fn label_mates(
     d: &Discover,
     budget: &mut Budget,
@@ -299,7 +266,6 @@ mod tests {
         assert!(!outsized(&links), "25 is still a group");
         links.push(member(99));
         assert!(outsized(&links));
-        // The bands a person plays in are not members.
         let bands: Vec<Link> = (0..30).map(|n| to(&format!("{n}"), "Band")).collect();
         assert!(!outsized(&bands));
     }

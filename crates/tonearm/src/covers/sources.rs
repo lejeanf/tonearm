@@ -1,7 +1,3 @@
-//! The online sources, each an isolated adapter: it builds its request and a pure function
-//! turns the answer into image addresses. A failing source is skipped with a note; keys never
-//! appear in errors or logs. The search steps: docs/ARCHITECTURE.md, "Cover finder".
-
 use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,10 +11,8 @@ pub const PACE: Duration = Duration::from_secs(1);
 const MAX_JSON: usize = 2 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(15);
 const PER_SOURCE: usize = 3;
-/// MusicBrainz search score below which a match is ignored.
 const MIN_SCORE: u64 = 90;
 
-/// Where each source answers (the real addresses; tests point them at a fake server).
 #[derive(Debug, Clone)]
 pub struct SourceUrls {
     pub musicbrainz: String,
@@ -74,12 +68,10 @@ pub struct Sources {
     pub custom: Vec<super::custom::CustomSource>,
 }
 
-/// What a step found, and what went wrong on the way (for the user).
 #[derive(Debug, Default)]
 pub struct StepResult {
     pub found: Vec<Found>,
     pub notes: Vec<String>,
-    /// A release group learnt on the way (for fanart.tv in step 3).
     pub release_group: Option<String>,
 }
 
@@ -96,8 +88,6 @@ impl Sources {
         Self { custom, ..self }
     }
 
-    /// The image fetch used for every candidate: paced, redirects followed (the Cover Art
-    /// Archive redirects to the Internet Archive), JPEG, PNG and WebP only.
     pub fn image_request(url: &str) -> Request<'_> {
         Request {
             redirects: 5,
@@ -131,8 +121,6 @@ impl Sources {
         serde_json::from_slice(&fetched.body).map_err(|_| "the answer is not valid JSON".to_owned())
     }
 
-    /// Step 1: the Cover Art Archive by MusicBrainz id. The front of the release comes first,
-    /// its release group second; both are only addresses until the images are fetched.
     pub async fn by_id(&self, q: &Query) -> StepResult {
         let mut out = StepResult::default();
         let Some(release) = q.mb_release_id.as_deref().filter(|m| is_mbid(m)) else {
@@ -176,7 +164,6 @@ impl Sources {
         out
     }
 
-    /// Step 2: MusicBrainz by artist and album name.
     pub async fn by_name(&self, q: &Query) -> StepResult {
         let mut out = StepResult::default();
         if is_placeholder_title(&q.album) {
@@ -210,7 +197,6 @@ impl Sources {
         out
     }
 
-    /// Step 3: the sources that need a key, each only when its key is set.
     pub async fn keyed(&self, q: &Query, keys: &Keys, release_group: Option<&str>) -> StepResult {
         let mut out = StepResult::default();
         if let Some(key) = keys.fanart_tv.as_deref() {
@@ -238,7 +224,6 @@ impl Sources {
                 encode(&searchable(&q.artist)),
                 encode(&searchable(&q.album))
             );
-            // The token goes in a header, not in the address.
             let auth = format!("Discogs token={key}");
             match self.json(&url, PACE, &[("Authorization", &auth)]).await {
                 Ok(v) => out.found.extend(parse_discogs(&v, q)),
@@ -273,7 +258,6 @@ impl Sources {
     }
 }
 
-/// An error text never carries a key, even if a server echoed it.
 fn redact(text: &str, key: &str) -> String {
     if key.is_empty() {
         text.to_owned()
@@ -282,7 +266,6 @@ fn redact(text: &str, key: &str) -> String {
     }
 }
 
-/// A MusicBrainz id: 36 characters, lowercase hex and dashes in the 8-4-4-4-12 pattern.
 pub fn is_mbid(s: &str) -> bool {
     let parts: Vec<&str> = s.split('-').collect();
     parts.len() == 5
@@ -292,7 +275,6 @@ pub fn is_mbid(s: &str) -> bool {
             .all(|(p, n)| p.len() == n && p.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-/// `s` with MusicBrainz's query syntax escaped, for use inside a quoted phrase.
 pub(crate) fn lucene_escape(s: &str) -> String {
     s.trim()
         .chars()
@@ -306,7 +288,6 @@ pub(crate) fn lucene_escape(s: &str) -> String {
         .collect()
 }
 
-/// A Lucene query for MusicBrainz: quoted phrases, with the query syntax escaped.
 fn lucene(q: &Query) -> String {
     let esc = lucene_escape;
     let (album, artist) = (searchable(&q.album), searchable(&q.artist));
@@ -321,27 +302,19 @@ fn lucene(q: &Query) -> String {
     }
 }
 
-/// Album titles that say there is no title.
 const NO_TITLE: [&str; 4] = ["unknownalbum", "unknown", "untitled", "notitle"];
 
-/// Whether a title is a placeholder a tagger wrote ("Unknown Album"): nothing to search for.
 pub fn is_placeholder_title(title: &str) -> bool {
     let f = fold(title);
     f.is_empty() || NO_TITLE.contains(&f.as_str())
 }
 
-/// The words of a folder-style title that no source has in its album names: the disc of a
-/// set, the format, the year, an edition. "Live (Special Edition) CD1" → "Live",
-/// "Who's Next (Deluxe Edition)  Disc 1" → "Who's Next", "Bang Gang - (2003) Something Wrong"
-/// → "Something Wrong" (with artist "Bang Gang"). The title is kept whole when cleaning would
-/// leave nothing.
 pub fn search_title(artist: &str, title: &str) -> String {
     let mut t = title
         .replace('_', " ")
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    // "Artist - Album": the artist is not part of the album's name.
     for sep in [" - ", " – "] {
         if let Some((head, rest)) = t.split_once(sep)
             && !fold(artist).is_empty()
@@ -351,7 +324,6 @@ pub fn search_title(artist: &str, title: &str) -> String {
             t = rest.trim().to_owned();
         }
     }
-    // "CD7 - Name": a disc number in front.
     if let Some((head, rest)) = t.split_once(" - ")
         && is_disc_marker(head)
         && !rest.trim().is_empty()
@@ -397,10 +369,6 @@ pub fn search_title(artist: &str, title: &str) -> String {
     }
 }
 
-/// The artist and album to search for, from the library's names. An album without an artist
-/// tag ("Unknown artist") is usually named after its folder, "Artist - Album": both halves are
-/// used. A soundtrack tagged with the artist "Soundtrack" is searched by its name alone. The
-/// album is cleaned with [`search_title`].
 pub fn search_names(artist: &str, title: &str) -> (String, String) {
     let (artist, title) = (&unswapped(artist), &unswapped(title));
     if matches!(
@@ -427,8 +395,6 @@ pub fn search_names(artist: &str, title: &str) -> (String, String) {
     (artist.trim().to_owned(), search_title(artist, title))
 }
 
-/// A name read as UTF-16 with its bytes swapped: every character is a Latin-1 byte shifted up
-/// by eight bits ("䐀甀昀昀礀" is "Duffy"). Other names are kept as they are.
 fn unswapped(s: &str) -> String {
     let swapped = |c: char| {
         let c = c as u32;
@@ -450,7 +416,6 @@ fn is_year(s: &str) -> bool {
         && (s.starts_with("19") || s.starts_with("20"))
 }
 
-/// "CD1", "CD 2", "Disc 1", "disk3", "CD".
 fn is_disc_marker(s: &str) -> bool {
     let f = fold(s);
     ["cd", "disc", "disk"].iter().any(|p| {
@@ -459,7 +424,6 @@ fn is_disc_marker(s: &str) -> bool {
     })
 }
 
-/// Words that name a format or a kind of release, never part of an album's name.
 const NOISE_WORDS: [&str; 18] = [
     "web",
     "cds",
@@ -481,10 +445,6 @@ const NOISE_WORDS: [&str; 18] = [
     "lossless",
 ];
 
-/// A trailing bare word that is not part of an album's name: "CD1", "Disc 2", "WEB", "EP",
-/// "OST".
-/// Other words are kept ("Hullabaloo Soundtrack"), and so are numbers and years ("Vol. 3",
-/// "Blade Runner 2049").
 fn is_noise_word(s: &str) -> bool {
     const FORMATS: [&str; 10] = [
         "web", "flac", "mp3", "320", "v0", "cdq", "hires", "lossless", "ep", "ost",
@@ -492,9 +452,6 @@ fn is_noise_word(s: &str) -> bool {
     is_disc_marker(s) || FORMATS.contains(&fold(s).as_str())
 }
 
-/// A bracket's content that is not part of an album's name: a disc, a year, a format, an
-/// edition, a catalog number ("(CD1)", "(1997)", "[FLAC 16-44]", "(Deluxe Edition)",
-/// "[GPM258]").
 fn is_noise(s: &str) -> bool {
     const PARTS: [&str; 9] = [
         "edition", "remaster", "bonus", "kbps", "promo", "deluxe", "version", "release", "limited",
@@ -510,13 +467,11 @@ fn is_noise(s: &str) -> bool {
     {
         return true;
     }
-    // "1997, 320", "FLAC 16-44", "2012, mp3, 320": only formats and numbers.
     let format_words = s
         .split(|c: char| c.is_whitespace() || c == ',' || c == '-' || c == '/')
         .map(fold)
         .filter(|w| !w.is_empty())
         .all(|w| NOISE_WORDS.contains(&w.as_str()) || w.bytes().all(|b| b.is_ascii_digit()));
-    // A catalog number: "GPM258", "PCCY-00885".
     let t = s.trim().replace('-', "");
     let letters = t.bytes().take_while(u8::is_ascii_uppercase).count();
     let catalog =
@@ -524,7 +479,6 @@ fn is_noise(s: &str) -> bool {
     format_words || catalog
 }
 
-/// Lowercase letters and digits only, common accents folded: for loose matching.
 pub fn fold(s: &str) -> String {
     s.chars()
         .flat_map(char::to_lowercase)
@@ -543,10 +497,6 @@ pub fn fold(s: &str) -> String {
         .collect()
 }
 
-/// Whether two names are the same album or artist, loosely ("OK Computer" and "OK Computer
-/// (Remastered)" are; "OK" and "OK Computer" are not, unless the short one is long enough).
-///
-/// A character a tagger could not decode (U+FFFD, "Apr\u{FFFD}s") matches any one character.
 pub fn same_name(a: &str, b: &str) -> bool {
     let (a, b) = (fold_keeping_unknown(a), fold_keeping_unknown(b));
     if a.is_empty() || b.is_empty() {
@@ -562,10 +512,8 @@ pub fn same_name(a: &str, b: &str) -> bool {
     prefix && (short.len() == long.len() || short.len() >= 4)
 }
 
-/// The replacement character a decoder writes for bytes it could not read.
 const UNKNOWN: char = '\u{FFFD}';
 
-/// [`fold`], keeping the replacement character.
 fn fold_keeping_unknown(s: &str) -> Vec<char> {
     s.split(UNKNOWN)
         .map(|part| fold(part).chars().collect::<Vec<_>>())
@@ -573,8 +521,6 @@ fn fold_keeping_unknown(s: &str) -> Vec<char> {
         .join(&UNKNOWN)
 }
 
-/// The words to send to a search engine: a word with an undecodable character would match
-/// nothing, so it is left out (unless nothing else is left).
 pub fn searchable(s: &str) -> String {
     let words: Vec<&str> = s
         .split_whitespace()
@@ -594,8 +540,6 @@ pub(crate) fn matches(q: &Query, artist: &str, album: &str) -> bool {
     same_name(&q.album, album) && (q.artist.trim().is_empty() || same_name(&q.artist, artist))
 }
 
-/// An image address a source answered with: `https` in practice; `http` is accepted too
-/// (the fetch goes through the same guard either way).
 pub(crate) fn web_url(u: &str) -> bool {
     u.starts_with("https://") || u.starts_with("http://")
 }
@@ -617,13 +561,10 @@ pub(crate) fn label(artist: &str, album: &str, year: &str) -> String {
     l.chars().take(120).collect()
 }
 
-/// The result's album title is the one asked for, not a deluxe or live variant.
 pub fn exact(q: &Query, album: &str) -> bool {
     fold(&q.album) == fold(album)
 }
 
-/// `(release group id, label)` of the good matches, best first. MusicBrainz scores are
-/// generous ("Re-Discovery" scores 100 for "Discovery"), so the names are checked too.
 pub fn parse_mb_groups(v: &Value, q: &Query) -> Vec<(String, String)> {
     let Some(groups) = v.get("release-groups").and_then(Value::as_array) else {
         return Vec::new();
@@ -680,14 +621,12 @@ pub fn parse_discogs(v: &Value, q: &Query) -> Vec<Found> {
     results
         .iter()
         .filter(|r| {
-            // Discogs titles read "Artist - Album".
             let title = s(r, "/title");
             let (artist, album) = title.split_once(" - ").unwrap_or(("", title));
             matches(q, artist, album)
         })
         .filter_map(|r| {
             let url = s(r, "/cover_image");
-            // A placeholder ("spacer.gif") is not a cover.
             (web_url(url) && !url.ends_with(".gif")).then(|| Found {
                 url: url.to_owned(),
                 source: DISCOGS.into(),
@@ -753,7 +692,6 @@ mod tests {
         assert!(!same_name("Kid A", "Amnesiac"));
     }
 
-    /// Titles from a real library (tags written by rippers and taggers over the years).
     #[test]
     fn folder_style_titles_are_cleaned_for_searching() {
         let t = |title: &str| search_title("Artist", title);
@@ -818,7 +756,6 @@ mod tests {
                 "Eternal Sunshine Of The Spotless Mind".to_owned()
             )
         );
-        // Tags read as byte-swapped UTF-16.
         assert_eq!(
             search_names(
                 "䐀甀昀昀礀",
@@ -866,7 +803,6 @@ mod tests {
             vec![(MBID.to_owned(), "Artist – Album (1997)".to_owned())]
         );
         assert!(parse_mb_groups(&json!({"error": "x"}), &q("A", "B")).is_empty());
-        // A good score with another title (MusicBrainz is generous) is dropped.
         let loose = json!({"release-groups": [
             {"id": MBID, "score": 100, "title": "Re-Album", "artist-credit": [{"name": "Artist"}]}
         ]});

@@ -1,15 +1,7 @@
-//! Lidarr's JSON (API v1, Lidarr 3.x) as far as Tonearm reads it, and the rules that turn it
-//! into what the interface shows.
-//!
-//! Parsing is strict about the shape of what is used and ignores everything else: a field
-//! Lidarr adds later does not matter, a field it sends as `null` counts as absent, and a
-//! document of the wrong shape is an error rather than a guess.
-
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use tonearm_proto::lidarr::{ReleaseKind, Stage};
 
-/// `null` and a missing field both give the default.
 fn nz<'de, D, T>(d: D) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,
@@ -18,7 +10,6 @@ where
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
 
-/// Parses `bytes` as `T`; the error says what is wrong in a few words.
 pub fn parse<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
     serde_json::from_slice(bytes).map_err(|e| {
         let kind = if e.is_syntax() || e.is_eof() {
@@ -85,7 +76,6 @@ pub struct Stats {
 }
 
 impl Stats {
-    /// Every track has a file (`trackFileCount == totalTrackCount`).
     pub fn complete(&self) -> bool {
         let total = if self.total_track_count > 0 {
             self.total_track_count
@@ -129,7 +119,6 @@ pub struct Album {
     pub images: Vec<Image>,
 }
 
-/// A picture Lidarr keeps for an artist or an album (`coverType`: poster, fanart, cover…).
 #[derive(Debug, Default, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Image {
@@ -161,7 +150,6 @@ impl Album {
         self.statistics.is_some_and(|s| s.complete())
     }
 
-    /// The address of the album's cover picture, as Lidarr knows it.
     pub fn cover_url(&self) -> Option<&str> {
         self.images
             .iter()
@@ -170,7 +158,6 @@ impl Album {
     }
 }
 
-/// One entry of `/api/v1/search`: an artist or an album.
 #[derive(Debug, Default, Deserialize)]
 pub struct SearchItem {
     #[serde(default)]
@@ -216,7 +203,6 @@ pub struct StatusMessage {
     pub messages: Vec<String>,
 }
 
-/// One entry of `/api/v1/release`: something an indexer offers.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Release {
@@ -264,7 +250,6 @@ pub struct TrackFile {
     pub path: String,
 }
 
-/// Every document the server reads, for the fuzz target: it must never panic.
 pub fn parse_everything(bytes: &[u8]) {
     let _ = parse::<SystemStatus>(bytes);
     let _ = parse::<Vec<RootFolder>>(bytes);
@@ -283,8 +268,6 @@ pub fn parse_everything(bytes: &[u8]) {
     let _ = error_message(bytes);
 }
 
-/// What Lidarr says is wrong, from an error body: `{"message": …}` or a list of validation
-/// failures (`[{"errorMessage": …}]`). Cut to a length that fits a toast.
 pub fn error_message(bytes: &[u8]) -> Option<String> {
     let v: serde_json::Value = serde_json::from_slice(bytes).ok()?;
     let text = match &v {
@@ -301,7 +284,6 @@ pub fn error_message(bytes: &[u8]) -> Option<String> {
     (!clean.is_empty()).then_some(clean)
 }
 
-/// Where a download in the queue stands: the stage, the progress and a note for the user.
 pub fn queue_stage(r: &QueueRecord) -> (Stage, u8, String) {
     let state = r.tracked_download_state.to_ascii_lowercase();
     let problem = r.status_messages.iter().find_map(|m| {
@@ -326,7 +308,6 @@ pub fn queue_stage(r: &QueueRecord) -> (Stage, u8, String) {
     {
         return (Stage::Failed, 0, say("The download failed"));
     }
-    // A warning while still downloading (stalled) is not an import problem.
     if state == "importblocked"
         || (state != "downloading" && r.tracked_download_status.eq_ignore_ascii_case("warning"))
     {
@@ -354,9 +335,6 @@ pub fn queue_stage(r: &QueueRecord) -> (Stage, u8, String) {
     (Stage::Downloading, pct as u8, note.to_owned())
 }
 
-/// The folder of a file Lidarr names, as Tonearm's music root sees it: Lidarr's root folder
-/// is cut off the front. `None` when the file is not inside that root folder. Both sides may
-/// use `\` (Lidarr on Windows).
 pub fn map_to_library(lidarr_root: &str, path: &str) -> Option<String> {
     let norm = |s: &str| s.replace('\\', "/");
     let root = norm(lidarr_root);
@@ -379,8 +357,6 @@ pub fn map_to_library(lidarr_root: &str, path: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    // Hand-written in the shape of Lidarr 3.x answers (fields not used by Tonearm are kept on
-    // purpose: they must be ignored).
     const STATUS: &str = r#"{
         "appName": "Lidarr", "instanceName": "Lidarr", "version": "3.0.1.4866",
         "buildTime": "2025-06-01T10:00:00Z", "isDebug": false, "isProduction": true,

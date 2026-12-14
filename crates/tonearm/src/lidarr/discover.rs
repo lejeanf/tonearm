@@ -1,7 +1,3 @@
-//! Discover, on the Requests page: new releases by your artists, adding the library's other
-//! artists to Lidarr (unmonitored), "you might like", and the album cover proxy. See "Discover"
-//! in docs/ARCHITECTURE.md.
-
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -25,14 +21,10 @@ use crate::net::fetch::encode;
 use crate::net::{Fetcher, Kind, Request};
 use crate::ratings::Taste;
 
-/// How long what was read from Lidarr is used before it is read again.
 const SNAPSHOT_TTL: Duration = Duration::from_secs(6 * 3600);
-/// Releases from this long ago are listed.
 const RECENT_DAYS: i64 = 365;
 const MAX_RELEASES: usize = 60;
-/// The answer allowed for the two big reads (every artist; a year each way of releases).
 pub(super) const BIG_ANSWER: usize = 48 * 1024 * 1024;
-/// The pause between two artists added.
 const ADD_PAUSE: Duration = Duration::from_millis(300);
 
 pub const LISTENBRAINZ_HOST: &str = "labs.api.listenbrainz.org";
@@ -48,13 +40,9 @@ const LB_MAX_BODY: usize = 512 * 1024;
 const LB_TIMEOUT: Duration = Duration::from_secs(20);
 const SIMILAR_FILE: &str = "listenbrainz-similar.json";
 const RELATED_FILE: &str = "musicbrainz-related.json";
-/// Related artists kept from a walk (before what the user has is left out).
 const RELATED_KEPT: usize = 200;
-/// A suggestion reached from a liked artist counts this much more.
 const FROM_LIKED: f64 = 1.5;
 
-/// Where covers are fetched from: the Cover Art Archive and the Internet Archive it
-/// redirects to, fanart.tv and Lidarr's own image cache.
 pub const COVER_HOSTS: &[&str] = &[
     "coverartarchive.org",
     "archive.org",
@@ -90,13 +78,10 @@ struct SimilarCache {
     candidates: Vec<Candidate>,
 }
 
-/// What the related walk finds changes with this number: a ranking kept by an older walk is
-/// redone at once, not served for the rest of its day.
 const RELATED_VERSION: u32 = 3;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct RelatedCache {
-    /// [`RELATED_VERSION`] of the walk that made it; absent (0) before versions.
     #[serde(default)]
     version: u32,
     at_ms: u64,
@@ -113,17 +98,12 @@ pub struct Discover {
     covers: Arc<Fetcher>,
     lb: Arc<Fetcher>,
     lb_url: String,
-    /// Tests only: plain http is fetched (the fetchers connect to a fake server).
     plain_ok: bool,
-    /// The fetcher shared with the cover finder: every MusicBrainz request goes through it.
     pub(super) mb: Arc<Fetcher>,
     pub(super) mb_url: String,
-    /// `mb_url` is the administrator's own mirror, which may be on the local network.
     pub(super) mb_mirror: bool,
     pub(super) state_dir: Option<PathBuf>,
-    /// What was read from MusicBrainz (see [`super::mb`]), loaded from disk on first use.
     pub(super) mb_cache: Mutex<Option<super::mb::Cache>>,
-    /// Held while the MusicBrainz cache file is written.
     pub(super) cache_file: Mutex<()>,
     pub(super) label_searches: Mutex<super::mb::LabelSearches>,
     related: Mutex<Option<RelatedCache>>,
@@ -172,7 +152,6 @@ pub(super) struct LibArtist {
     albums: usize,
 }
 
-/// The library's album artists (compilations' "Various Artists" left out), by folded name.
 pub(super) fn library_artists(index: &crate::library::model::Index) -> HashMap<String, LibArtist> {
     let mut out = HashMap::new();
     for a in &index.artists {
@@ -343,7 +322,6 @@ impl Lidarr {
         })
     }
 
-    /// Starts adding the library's other artists to Lidarr, unmonitored.
     pub async fn add_library_artists(&self) -> Result<AddJob, LidarrError> {
         let client = self.inner.client()?;
         if lock(&self.inner.discover.job).running {
@@ -397,8 +375,6 @@ impl Lidarr {
         Ok(job)
     }
 
-    /// The cover of an album: from the disk cache, else fetched from the address Lidarr
-    /// gives for it. `None` when there is none, or it cannot be had.
     pub async fn cover(&self, id: &str) -> Option<(Kind, Vec<u8>)> {
         if !valid_mbid(id) {
             return None;
@@ -492,7 +468,6 @@ impl Lidarr {
     }
 }
 
-/// The host of an address, for the log (never the path or the query).
 fn host_of(url: &str) -> String {
     url.split("://")
         .nth(1)
@@ -503,7 +478,6 @@ fn host_of(url: &str) -> String {
         .collect()
 }
 
-/// `http://` becomes `https://` (the hosts covers come from all serve https).
 fn upgrade_https(url: &str) -> String {
     match url.get(..7) {
         Some(p) if p.eq_ignore_ascii_case("http://") => format!("https://{}", &url[7..]),
@@ -511,12 +485,10 @@ fn upgrade_https(url: &str) -> String {
     }
 }
 
-/// Keeps a cover on disk, and the folder under [`COVER_DISK_CAP`] by dropping the oldest.
 async fn keep_cover(path: &Path, bytes: &[u8]) {
     let Some(dir) = path.parent() else { return };
     let result = async {
         tokio::fs::create_dir_all(dir).await?;
-        // Several covers are fetched at once: each write has its own temporary file.
         let (to, data) = (path.to_path_buf(), bytes.to_vec());
         tokio::task::spawn_blocking(move || crate::library::write_atomic(&to, &data))
             .await
@@ -549,7 +521,6 @@ async fn keep_cover(path: &Path, bytes: &[u8]) {
 }
 
 impl Inner {
-    /// Lidarr's artists and albums, read at most every [`SNAPSHOT_TTL`] unless `refresh`.
     pub(super) async fn snapshot(
         &self,
         client: &Client,
@@ -583,7 +554,6 @@ impl Inner {
         Ok(snap)
     }
 
-    /// Adds each name found by Lidarr's lookup, one at a time.
     async fn add_all(
         &self,
         client: &Client,
@@ -612,7 +582,6 @@ impl Inner {
         *lock(&self.discover.snapshot) = None;
     }
 
-    /// Counts one step of the job; `Some` (the reason) when the job must stop.
     fn record(&self, name: &str, step: Result<Added, LidarrError>) -> Option<String> {
         let mut j = lock(&self.discover.job);
         j.done += 1;
@@ -687,7 +656,6 @@ impl Inner {
         }
     }
 
-    /// The ListenBrainz suggestions kept; starts a refresh when they are older than a day.
     fn similar(self: &Arc<Self>, seeds: Vec<(String, String)>) -> Vec<Candidate> {
         let d = &self.discover;
         let now = now_ms();
@@ -728,7 +696,6 @@ impl Inner {
             .unwrap_or_default()
     }
 
-    /// The MusicBrainz related artists kept; starts a walk when they are older than a day.
     fn related(self: &Arc<Self>, seeds: Vec<(String, String)>) -> Vec<Related> {
         let d = &self.discover;
         let now = now_ms();
@@ -772,8 +739,6 @@ impl Inner {
             .unwrap_or_default()
     }
 
-    /// Asks ListenBrainz about each seed (one request a second) and adds the scores up.
-    /// `None` when nothing could be read: nothing is shown and nothing is kept.
     async fn fetch_similar(&self, seeds: &[(String, String)]) -> Option<SimilarCache> {
         let mut total: HashMap<String, Candidate> = HashMap::new();
         let mut failures = 0;
@@ -856,7 +821,6 @@ impl Inner {
     }
 }
 
-/// Added to an artist that both MusicBrainz and ListenBrainz suggest.
 const BOTH_SOURCES: f64 = 0.5;
 
 fn merge(
@@ -890,7 +854,6 @@ fn merge(
                 comment: c.comment.clone(),
                 ..Related::default()
             });
-        // Found on MusicBrainz too: one more kind of path.
         if e.score > 0.0 {
             e.score += BOTH_SOURCES;
         }
@@ -942,7 +905,6 @@ enum Added {
     NoMatch,
 }
 
-/// Days since 1970-01-01 to (year, month, day), proleptic Gregorian.
 fn civil(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -969,7 +931,6 @@ fn today_iso() -> String {
     iso_of_days(today_days())
 }
 
-/// Tests only.
 #[doc(hidden)]
 pub fn days_ago_iso(n: i64) -> String {
     iso_of_days(today_days() - n)

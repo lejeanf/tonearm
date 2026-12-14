@@ -1,16 +1,3 @@
-//! Cover coverage dry run: which online source would find a cover for each album
-//! that needs one. Read-only: it asks the public sources (steps 1 and 2 of the finder, the same
-//! code) and fetches the best image of each source to check its size; it writes nothing into
-//! any library.
-//!
-//! ```sh
-//! curl -s https://tonearm.example.lan/api/covers > covers.json
-//! cargo run --release --example cover_dry_run -- covers.json [--limit N] [--every K] > report.csv
-//! ```
-//!
-//! `covers.json` is the answer of `GET /api/covers`. `--every K` takes one album in K (a sample
-//! spread over the alphabet). The CSV goes to stdout, the summary to stderr.
-
 use std::collections::BTreeMap;
 
 use serde_json::Value;
@@ -109,7 +96,6 @@ async fn main() {
     }
 }
 
-/// The short side of the image a source offers, 0 when it cannot be fetched or read.
 async fn size_of(src: &Sources, f: &Found) -> u32 {
     match src.fetch_image(&f.url).await {
         Ok(got) => image::dimensions(&got.body).map_or(0, |(w, h)| w.min(h)),

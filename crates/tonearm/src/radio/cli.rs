@@ -1,6 +1,3 @@
-//! `tonearm import-mympd`: the web interface's import for a headless install. A running server
-//! notices the rewritten file.
-
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -9,8 +6,6 @@ use anyhow::{Context, Result, bail};
 use super::import;
 use super::store::{FILE_NAME, RadioStore};
 
-/// Reads `file`, prints what it holds, and (unless `dry_run`) adds the new stations.
-/// Returns the text to print.
 pub fn run_import(file: &Path, state_dir: &Path, dry_run: bool) -> Result<String> {
     let bytes = std::fs::read(file).with_context(|| format!("cannot read {}", file.display()))?;
     let name = file

@@ -1,19 +1,10 @@
-//! Reading station lists from files: myMPD's `webradio_favorites.mpack` (MessagePack), and
-//! `.m3u` / `.m3u8` / `.pls` playlists (what MPD keeps in its playlist folder, e.g. SomaFM).
-//!
-//! The parsers only *read*: they build [`Raw`] entries and never fetch anything. [`preview`]
-//! then runs every entry through the same strict check as a hand-added station, so a bad entry
-//! becomes a listed problem and never a stored station.
-
 use rmpv::Value;
 use tonearm_proto::{ImportItem, ImportPreview, ImportProblem, StationDraft};
 
 use super::store::RadioStore;
 use super::validate;
 
-/// Largest upload accepted (the real favourites file is a few KB).
 pub const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
-/// Most entries read from one file; the rest are reported as one problem.
 pub const MAX_ENTRIES: usize = 1000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,12 +33,9 @@ impl Format {
 pub struct Parsed {
     pub format: Format,
     pub entries: Vec<Raw>,
-    /// Entries that could not even be read (no address, wrong type).
     pub problems: Vec<ImportProblem>,
 }
 
-/// Reads `bytes`. `file_name` (as the user's file is called) picks the format when it ends
-/// in a known extension, and names stations of a playlist that has no titles.
 pub fn parse(bytes: &[u8], file_name: &str) -> Result<Parsed, String> {
     if bytes.len() > MAX_FILE_BYTES {
         return Err(format!(
@@ -96,20 +84,14 @@ fn sniff(bytes: &[u8]) -> Option<Format> {
         {
             Some(Format::Pls)
         }
-        // A MessagePack array or map (fixarray/fixmap, array16/32, map16/32).
         _ if matches!(bytes[0], 0x80..=0x9f | 0xdc..=0xdf) => Some(Format::Mympd),
         Some(t) if t.starts_with("http://") || t.starts_with("https://") => Some(Format::M3u),
         _ => None,
     }
 }
 
-/// Deepest nesting accepted (a favourites file is array → map → array → map, i.e. 4).
 const MAX_DEPTH: usize = 8;
 
-/// Walks the MessagePack structure without building it: fails on a truncated file, on a
-/// reserved type byte, and when containers nest deeper than `max`. The decoder recurses per
-/// level (and so does dropping its result), so a file of thousands of nested arrays must be
-/// refused before it is decoded.
 fn check_depth(bytes: &[u8], max: usize) -> Result<(), String> {
     let bad = || "the file is not valid MessagePack".to_owned();
     let mut pos = 0usize;
@@ -126,7 +108,6 @@ fn check_depth(bytes: &[u8], max: usize) -> Result<(), String> {
     let be = |b: &[u8]| b.iter().fold(0u64, |a, x| (a << 8) | u64::from(*x));
     while pos < bytes.len() {
         let t = take(&mut pos, 1)?[0];
-        // `skip`: payload bytes of a leaf; `children`: items of a container.
         let (skip, children): (u64, u64) = match t {
             0x00..=0x7f | 0xe0..=0xff | 0xc0 | 0xc2 | 0xc3 => (0, 0),
             0xcc | 0xd0 => (1, 0),
@@ -160,7 +141,6 @@ fn check_depth(bytes: &[u8], max: usize) -> Result<(), String> {
             }
             open.push(children);
         } else {
-            // A leaf, or an empty container, completes one item of its parent.
             while let Some(left) = open.last_mut() {
                 *left -= 1;
                 if *left > 0 {
@@ -173,17 +153,12 @@ fn check_depth(bytes: &[u8], max: usize) -> Result<(), String> {
     if open.is_empty() { Ok(()) } else { Err(bad()) }
 }
 
-/// "SomaFM - Groove Salad.m3u" → "SomaFM - Groove Salad"; directories and `_` are tidied.
 fn station_name_from_file(file_name: &str) -> String {
     let base = file_name.rsplit(['/', '\\']).next().unwrap_or(file_name);
     let stem = base.rsplit_once('.').map_or(base, |(s, _)| s);
     stem.replace('_', " ").trim().to_owned()
 }
 
-/// myMPD 26 keeps the favourites as one MessagePack array of maps: `Name`, `Image`,
-/// `Homepage`, `Country`, `Region`, `Description`, `Genres[]`, `Languages[]` and `Streams[]`
-/// of `{Uri, Codec, Bitrate}`. Older or hand-made files may use the singular `Genre` /
-/// `Language`, a bare string for a stream, or a single map; all are accepted.
 fn parse_mpack(bytes: &[u8]) -> Result<Parsed, String> {
     check_depth(bytes, MAX_DEPTH)?;
     let mut cursor = std::io::Cursor::new(bytes);
@@ -244,7 +219,6 @@ fn string(map: &[(Value, Value)], key: &str) -> String {
         .to_owned()
 }
 
-/// A list of strings, or one string (`Genres` / `Genre`).
 fn strings(map: &[(Value, Value)], keys: &[&str]) -> Vec<String> {
     for key in keys {
         match field(map, key) {
@@ -270,7 +244,6 @@ fn strings(map: &[(Value, Value)], keys: &[&str]) -> Vec<String> {
     Vec::new()
 }
 
-/// `Err((name, reason))`: the name is used as the problem's label when there is one.
 fn mympd_entry(v: &Value) -> Result<StationDraft, (Option<String>, String)> {
     let Value::Map(map) = v else {
         return Err((None, "not a station entry".into()));
@@ -289,7 +262,6 @@ fn mympd_entry(v: &Value) -> Result<StationDraft, (Option<String>, String)> {
                     Value::Map(m) => {
                         let uri = string(m, "Uri");
                         if streams.is_empty() {
-                            // The first stream describes the station.
                             codec = string(m, "Codec");
                             bitrate = field(m, "Bitrate")
                                 .and_then(Value::as_u64)
@@ -313,7 +285,6 @@ fn mympd_entry(v: &Value) -> Result<StationDraft, (Option<String>, String)> {
     if streams.is_empty() {
         return Err((label, "no stream address".into()));
     }
-    // `Region` refines the country ("UK" + "London"): kept in the country text.
     let country = {
         let (c, r) = (string(map, "Country"), string(map, "Region"));
         if c.is_empty() || r.is_empty() {
@@ -359,9 +330,6 @@ fn parse_text(bytes: &[u8], format: Format, fallback: &str) -> Result<Parsed, St
     } else {
         &playlist_title
     };
-    // Entries with the same title are the mirrors of one station (SomaFM lists five); entries
-    // with different titles are different stations; untitled ones are one station named after
-    // the playlist.
     let mut out = Parsed {
         format,
         entries: Vec::new(),
@@ -404,9 +372,6 @@ fn parse_text(bytes: &[u8], format: Format, fallback: &str) -> Result<Parsed, St
     Ok(out)
 }
 
-/// The addresses of an `.m3u`/`.m3u8` with the `#EXTINF` title and logo that precede each, and
-/// the playlist's own `#PLAYLIST:` title. Lines that are not http(s) addresses are kept as
-/// they are: the check later names the reason (a file path, a relative name).
 fn m3u_items(text: &str) -> (Vec<Item>, String) {
     let mut items = Vec::new();
     let mut pending = Item::default();
@@ -417,8 +382,6 @@ fn m3u_items(text: &str) -> (Vec<Item>, String) {
             let value = value.trim();
             match key.to_ascii_uppercase().as_str() {
                 "EXTINF" => {
-                    // `-1 tvg-logo="…" group-title="…",Title`: the title follows the first
-                    // comma that is outside quotes (it may contain commas itself).
                     let title_at = first_unquoted_comma(value);
                     let (attrs, title) = match title_at {
                         Some(i) => (&value[..i], value[i + 1..].trim()),
@@ -459,7 +422,6 @@ fn first_unquoted_comma(s: &str) -> Option<usize> {
     None
 }
 
-/// `key="value"` inside an `#EXTINF` attribute list.
 fn attribute(attrs: &str, key: &str) -> Option<String> {
     let lower = attrs.to_ascii_lowercase();
     let start = lower.find(&format!("{key}=\""))? + key.len() + 2;
@@ -467,7 +429,6 @@ fn attribute(attrs: &str, key: &str) -> Option<String> {
     Some(attrs[start..end].trim().to_owned())
 }
 
-/// `File1=` / `Title1=` pairs of a `.pls` (keys are case-insensitive, numbers may skip).
 fn pls_items(text: &str) -> Vec<Item> {
     let mut files: Vec<(u32, String)> = Vec::new();
     let mut titles: Vec<(u32, String)> = Vec::new();
@@ -499,8 +460,6 @@ fn pls_items(text: &str) -> Vec<Item> {
         .collect()
 }
 
-/// Checks every entry and marks the ones the favourites (or an earlier entry) already have.
-/// Nothing is saved.
 pub fn preview(parsed: Parsed, store: &RadioStore) -> ImportPreview {
     let mut problems = parsed.problems;
     let mut drafts = Vec::new();
@@ -531,7 +490,6 @@ pub fn preview(parsed: Parsed, store: &RadioStore) -> ImportPreview {
 pub(crate) mod fixtures {
     use rmpv::Value;
 
-    /// A synthetic favourites file with the structure of a real myMPD 26 export.
     pub fn mympd_file() -> Vec<u8> {
         let s = |v: &str| Value::String(v.into());
         let strs = |v: &[&str]| Value::Array(v.iter().map(|x| s(x)).collect());
@@ -639,7 +597,6 @@ mod tests {
         );
         assert_eq!(harbour.country, "UK, London");
         assert!(p.items.iter().all(|i| !i.duplicate));
-        // The entry on the local network is a listed problem, not a station.
         assert_eq!(p.problems.len(), 1);
         assert_eq!(p.problems[0].label, "Broken Local");
         assert!(p.problems[0].reason.contains("local"), "{:?}", p.problems);

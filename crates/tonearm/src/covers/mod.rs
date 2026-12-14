@@ -1,6 +1,3 @@
-//! The cover finder: find, review and save album covers (docs/ARCHITECTURE.md, "Cover
-//! finder"). Candidates are kept already re-encoded, so saving one writes bytes Tonearm made.
-
 pub mod album;
 mod bulk;
 mod candidates;
@@ -38,19 +35,14 @@ use crate::engine::activity::NewEntry;
 use crate::net::Fetcher;
 use crate::secrets::{Secret, Secrets};
 
-/// Searches running at once (each is paced per host anyway).
 const MAX_RUNNING_SEARCHES: usize = 4;
-/// A pasted address gets this long, so the answer fits in the request time limit.
 pub(super) const URL_TIMEOUT: Duration = Duration::from_secs(12);
-/// How often the counts are compared with the library once it is read (new albums, rescans).
 const COUNTS_EVERY: Duration = Duration::from_secs(60);
-/// How often the re-check looks for due albums, and how many it takes each time.
 const RECHECK_EVERY: Duration = Duration::from_secs(6 * 3600);
 const KEY_FANART: &str = "covers_fanart_tv";
 const KEY_DISCOGS: &str = "covers_discogs";
 const KEY_LASTFM: &str = "covers_lastfm";
 
-/// The fanart.tv key the user set for covers, if any (artist photos use it too).
 pub fn fanart_key(secrets: &Mutex<Secrets>) -> Option<String> {
     let s = secrets.lock().unwrap_or_else(|e| e.into_inner());
     s.get(KEY_FANART)
@@ -59,10 +51,7 @@ pub fn fanart_key(secrets: &Mutex<Secrets>) -> Option<String> {
 }
 pub const CANDIDATE_DIR: &str = "cover-candidates";
 pub const SUGGESTIONS_FILE: &str = "cover-suggestions.json";
-/// Suggestions are saved this long after they last changed (an approval of hundreds changes
-/// them hundreds of times).
 const SAVE_SUGGESTIONS_AFTER: Duration = Duration::from_secs(2);
-/// The running bulk search: what is left and what it found, so a restart resumes it.
 pub const JOB_FILE: &str = "cover-search-job.json";
 pub const BACKUP_DIR: &str = "cover-backups";
 
@@ -70,11 +59,9 @@ pub const BACKUP_DIR: &str = "cover-backups";
 pub enum CoverError {
     NotFound(String),
     Invalid(String),
-    /// A `cover.jpg` exists and replacing it was not confirmed.
     Exists,
     Busy(String),
     Failed(String),
-    /// The music folder cannot be written: no album will take a cover.
     ReadOnly,
 }
 
@@ -113,7 +100,6 @@ pub fn valid_album_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
 }
 
-/// A candidate id (16 hex characters).
 pub fn valid_candidate_id(id: &str) -> bool {
     id.len() == 16 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
@@ -138,21 +124,16 @@ fn hex16(parts: &[&[u8]]) -> String {
 
 pub struct CoversConfig {
     pub music_root: PathBuf,
-    /// Candidates, backups and `covers.json`; `None` keeps everything in memory (tests).
     pub state_dir: Option<PathBuf>,
     pub library: Arc<dyn AlbumSource>,
     pub http: Arc<Fetcher>,
     pub urls: SourceUrls,
     pub custom: Vec<custom::CustomSource>,
-    /// False: no source is asked (`[library] cover_sources = false`); uploads and pasted
-    /// addresses still work.
     pub online: bool,
-    /// Where the optional keys are kept; `None` keeps them in memory.
     pub secrets: Option<Arc<Mutex<Secrets>>>,
     pub activity: Option<crate::engine::Handle>,
 }
 
-/// The last write of an album, for undo.
 struct UndoEntry {
     written: Vec<u8>,
     previous: Option<Vec<u8>>,
@@ -175,22 +156,17 @@ pub struct Covers {
     latest: Mutex<(HashMap<String, CoverSearch>, VecDeque<String>)>,
     search_seq: AtomicU32,
     running_searches: Arc<Semaphore>,
-    /// Decoding is CPU and memory heavy: one picture at a time.
     decoding: Semaphore,
     bulk_cancel: Mutex<Option<Arc<AtomicBool>>>,
     approving: AtomicBool,
-    /// Serialises writes into the library.
     writing: tokio::sync::Mutex<()>,
 }
 
-/// Whether the album's name is contact or promo text, which no source would know.
 fn junk_name(a: &AlbumInfo) -> bool {
     crate::library::names::without_contact(&a.title).is_some()
 }
 
 impl Covers {
-    /// Builds the finder and starts the weekly re-check of the Wanted list, and a watch on
-    /// the library that publishes the counts once it is read and whenever they change.
     pub fn start(cfg: CoversConfig) -> Arc<Self> {
         let me = Self::new(cfg);
         let weak = Arc::downgrade(&me);
@@ -228,8 +204,6 @@ impl Covers {
                 }
             }
         });
-        // The suggestions to review are kept across restarts (a bulk job over a large library
-        // takes hours; the review may take days). Saved a moment after they change.
         if let Some(file) = me.state_dir.as_ref().map(|d| d.join(SUGGESTIONS_FILE)) {
             let mut rx = me.status.subscribe();
             let weak_saver = Arc::downgrade(&me);
@@ -252,7 +226,6 @@ impl Covers {
         if !queue.is_empty() {
             let weak = Arc::downgrade(&me);
             tokio::spawn(async move {
-                // The queue names albums by id: they are known once the library is read.
                 loop {
                     let Some(me) = weak.upgrade() else { return };
                     if me.library.ready() {
@@ -279,7 +252,6 @@ impl Covers {
         me
     }
 
-    /// Builds the finder without background work (tests).
     pub fn new(cfg: CoversConfig) -> Arc<Self> {
         let saved = load_suggestions(cfg.state_dir.as_deref());
         let candidates = Candidates::new(cfg.state_dir.as_deref(), &saved);
@@ -371,7 +343,6 @@ impl Covers {
         }
     }
 
-    /// A saved suggestion for an album that has a cover by now would make Fix fail on it.
     async fn stale_suggestions(self: &Arc<Self>) -> Vec<String> {
         let me = self.clone();
         tokio::task::spawn_blocking(move || {
@@ -397,7 +368,6 @@ impl Covers {
         .unwrap_or_default()
     }
 
-    /// Every album that needs attention, and the counts.
     pub fn overview(&self) -> CoverOverview {
         let marks = self.marks.get();
         let albums: Vec<CoverAlbum> = self
@@ -414,7 +384,6 @@ impl Covers {
         }
     }
 
-    /// [`Self::overview`] off the async workers (the library may read files).
     pub async fn overview_blocking(self: &Arc<Self>) -> CoverOverview {
         let me = self.clone();
         tokio::task::spawn_blocking(move || me.overview())
@@ -427,7 +396,6 @@ impl Covers {
         Some(self.view(&a, &self.marks.get()))
     }
 
-    /// Recomputes the counts, applies `f` to the status, and tells the subscribers.
     fn publish(&self, f: impl FnOnce(&mut CoverStatus)) {
         let counts = self.overview().counts;
         self.status.send_modify(|s| {
@@ -467,7 +435,6 @@ impl Covers {
         }
     }
 
-    /// Which keys are set; the keys themselves never leave the server.
     pub fn keys_status(&self) -> KeysStatus {
         let k = self.keys();
         KeysStatus {
@@ -624,7 +591,6 @@ impl Covers {
         })
     }
 
-    /// A replaced cover is kept outside the library, whatever happens to the undo.
     fn backup(&self, album: &str, previous: &[u8]) {
         let Some(dir) = self.state_dir.as_ref().map(|d| d.join(BACKUP_DIR)) else {
             return;
@@ -637,7 +603,6 @@ impl Covers {
         }
     }
 
-    /// Puts back what was there before the last write of this album.
     pub async fn undo(&self, album_id: &str) -> Result<(), CoverError> {
         let album = self
             .library

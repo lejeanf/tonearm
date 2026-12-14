@@ -1,6 +1,3 @@
-//! The search of many albums at once, the approval of its suggestions and the weekly
-//! re-check of the Wanted list.
-
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::Arc;
@@ -15,10 +12,8 @@ use super::{AlbumInfo, CoverError, CoverFlag, Covers, JOB_FILE, now_ms, valid_al
 
 const RECHECK_AFTER: Duration = Duration::from_secs(7 * 24 * 3600);
 pub(super) const RECHECK_BATCH: usize = 50;
-/// Reasons kept for approved covers that could not be written.
 const MAX_FAILED_SHOWN: usize = 5;
 const MAX_JOB_FILE: u64 = 8 * 1024 * 1024;
-/// Albums one request may name (far more than any library here has).
 const MAX_JOB_ALBUMS: usize = 100_000;
 
 impl Covers {
@@ -53,8 +48,6 @@ impl Covers {
         }
     }
 
-    /// Writes the chosen suggestions in the background, one after the other; the status
-    /// counts them down (`bulk.writing`) and keeps the reasons of those that fail.
     async fn approve(
         self: &Arc<Self>,
         pick: impl Fn(&Suggestion) -> bool,
@@ -86,7 +79,6 @@ impl Covers {
         tokio::spawn(async move {
             let (mut written, mut failed) = (0u32, 0u32);
             for s in chosen {
-                // Approving a low-res album's suggestion is the confirmation to replace it.
                 let replace = s.album.state == CoverState::LowRes;
                 let result = me.save(&s.album.id, &s.candidate.id, replace).await;
                 if matches!(result, Err(CoverError::ReadOnly)) {
@@ -148,7 +140,6 @@ impl Covers {
         Ok(cancel)
     }
 
-    /// The albums a bulk search covers, in the order given (or the library's).
     pub(super) fn job_albums(
         &self,
         low_res: bool,
@@ -209,8 +200,6 @@ impl Covers {
         }
     }
 
-    /// Searches the albums of `queue` one after the other; `resumed` carries on a job a restart
-    /// interrupted, keeping its counts.
     pub(super) async fn run_bulk(
         self: Arc<Self>,
         queue: Vec<String>,
@@ -298,7 +287,6 @@ impl Covers {
                 None => {
                     if a.cover == CoverFlag::Missing {
                         self.marks.set_wanted(&a.id, now_ms());
-                        // Searched just now: the weekly re-check counts from here.
                         self.marks.checked(&a.id, now_ms());
                     }
                     self.publish(|s| {
@@ -337,8 +325,6 @@ impl Covers {
         .await;
     }
 
-    /// The weekly re-check: Wanted albums not searched for a week are searched again; what is
-    /// found becomes a suggestion (nothing is written).
     pub(super) async fn recheck_wanted(&self) {
         if self
             .bulk_cancel
@@ -366,7 +352,6 @@ impl Covers {
                 break;
             }
             let Some(a) = self.library.album(id) else {
-                // Gone from the library (once it is read): nothing to look for any more.
                 if ready {
                     self.marks.clear(id);
                 }
@@ -377,8 +362,6 @@ impl Covers {
                 continue;
             }
             if !a.cover.needs_cover() {
-                // It got a cover some other way: off the Wanted list. (Left there, it would
-                // stay due and take a place in every batch.)
                 self.marks.clear(id);
                 continue;
             }
@@ -436,7 +419,6 @@ pub(super) struct JobFile {
     pub(super) nothing: Vec<String>,
 }
 
-/// A missing or damaged file is no job (logged).
 pub(super) fn load_job(state_dir: Option<&Path>) -> JobFile {
     let Some(file) = state_dir.map(|d| d.join(JOB_FILE)) else {
         return JobFile::default();

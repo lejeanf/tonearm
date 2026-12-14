@@ -1,9 +1,6 @@
-//! IP/CIDR matcher for `[web] trusted_proxies`.
-
 use std::net::IpAddr;
 use std::str::FromStr;
 
-/// An address or a network (`192.0.2.1`, `192.0.2.0/24`, `2001:db8::/32`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cidr {
     addr: IpAddr,
@@ -22,7 +19,6 @@ impl FromStr for Cidr {
         let addr: IpAddr = addr
             .parse()
             .map_err(|_| format!("{s:?} is not an IP address or CIDR network"))?;
-        // An IPv4-mapped IPv6 network (`::ffff:192.0.2.0/120`) is not accepted: write it as IPv4.
         let max = if addr.is_ipv4() { 32 } else { 128 };
         let prefix = match prefix {
             None => max,
@@ -37,7 +33,6 @@ impl FromStr for Cidr {
 }
 
 impl Cidr {
-    /// An IPv4-mapped IPv6 address (a v4 peer on a dual-stack socket) counts as IPv4.
     pub fn contains(&self, ip: IpAddr) -> bool {
         let bits = |ip: IpAddr| match ip {
             IpAddr::V4(v) => u128::from(u32::from(v)),
@@ -49,7 +44,6 @@ impl Cidr {
         }
         let width: u32 = if ip.is_ipv4() { 32 } else { 128 };
         let host_bits = width - u32::from(self.prefix);
-        // `checked_shr` because a /0 shifts by the full width.
         let strip = |v: u128| v.checked_shr(host_bits).unwrap_or(0);
         strip(bits(ip)) == strip(bits(self.addr))
     }

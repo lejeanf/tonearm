@@ -1,5 +1,3 @@
-//! MPD's stored playlists, end to end. See docs/ARCHITECTURE.md, "Playlists".
-
 pub mod plan;
 
 use std::sync::{Arc, Mutex};
@@ -22,13 +20,10 @@ use crate::mpd::protocol::{
 };
 use crate::mpd::{Client, IdleEvent, Lease, MpdError, spawn_idle};
 
-/// Most playlists listed (each costs one MPD command).
 const MAX_PLAYLISTS: usize = 1000;
 const CHUNK: usize = 50;
-/// Reads of the list tried before it waits for the next event.
 const READ_TRIES: u32 = 3;
 const READ_RETRY: Duration = Duration::from_millis(500);
-/// How long a removed entry can be put back.
 const UNDO_FOR: Duration = Duration::from_secs(60);
 
 #[derive(Debug, PartialEq, Eq)]
@@ -37,7 +32,6 @@ pub enum TracksError {
     Unavailable(String),
 }
 
-/// The last entry taken out of a playlist, for Undo.
 struct Removed {
     name: String,
     pos: u32,
@@ -47,17 +41,14 @@ struct Removed {
 
 struct Shared {
     list: watch::Sender<PlaylistList>,
-    /// One read of the list at a time, so an older read cannot overwrite a newer one.
     reading: tokio::sync::Mutex<()>,
     removed: Mutex<Option<Removed>>,
-    /// Plugged in once the ratings are loaded.
     ratings: std::sync::OnceLock<Arc<crate::ratings::Ratings>>,
 }
 
 pub struct PlaylistsConfig {
     pub client: Client,
     pub player: engine::Handle,
-    /// Paths are checked against its index; `None` in tests that need no library.
     pub library: Option<library::Handle>,
 }
 
@@ -115,7 +106,6 @@ pub fn spawn(cfg: PlaylistsConfig) -> Handle {
     handle
 }
 
-/// Names in the order they are listed: case-insensitive, then exact.
 fn sorted(mut v: Vec<StoredPlaylist>) -> Vec<StoredPlaylist> {
     v.sort_by(|a, b| (fold(&a.name), &a.name).cmp(&(fold(&b.name), &b.name)));
     v
@@ -133,7 +123,6 @@ fn summary(songs: &[Song]) -> (u32, u32) {
     )
 }
 
-/// Ids by name, bumped past a clash so each is unique.
 fn assign_ids(names: &[&str]) -> Vec<u32> {
     let mut used = std::collections::HashSet::new();
     names
@@ -164,7 +153,6 @@ async fn read_list(client: &Client) -> Result<Vec<PlaylistInfo>, MpdError> {
         let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
         let replies: Vec<Option<Response>> = match lease.command_list(&refs).await {
             Ok(r) => r.into_iter().map(Some).collect(),
-            // One playlist vanished between the two reads: ask one by one and skip it.
             Err(MpdError::Ack(_)) => single_replies(&mut lease, &refs).await?,
             Err(e) => return Err(e),
         };
@@ -183,7 +171,6 @@ async fn read_list(client: &Client) -> Result<Vec<PlaylistInfo>, MpdError> {
     Ok(out)
 }
 
-/// The commands one at a time; a refused one gives `None`.
 async fn single_replies(
     lease: &mut Lease,
     lines: &[&str],
@@ -199,8 +186,6 @@ async fn single_replies(
     Ok(out)
 }
 
-/// One entry as the interface shows it: from the index when it knows the file, else from
-/// what MPD said. A file with no tags and no length that the index lacks is gone.
 fn to_track(song: &Song, index: &Index) -> PlaylistTrack {
     if let Some((al, t)) = index.track(&song.uri) {
         return PlaylistTrack {
@@ -251,7 +236,6 @@ fn seed() -> u64 {
 }
 
 impl Handle {
-    /// Ratings, for shuffled plays from now on.
     pub fn use_ratings(&self, ratings: Arc<crate::ratings::Ratings>) {
         let _ = self.shared.ratings.set(ratings);
     }
@@ -264,7 +248,6 @@ impl Handle {
         self.shared.list.borrow().clone()
     }
 
-    /// Read the list from MPD and publish it (the revision moves even when nothing differs).
     pub async fn refresh(&self) -> Result<(), MpdError> {
         let _one_at_a_time = self.shared.reading.lock().await;
         let playlists = read_list(&self.client).await?;
@@ -302,7 +285,6 @@ impl Handle {
             .collect())
     }
 
-    /// The library index paths are checked against (empty without a library).
     pub fn index(&self) -> Arc<Index> {
         self.library
             .as_ref()
@@ -310,9 +292,6 @@ impl Handle {
             .unwrap_or_default()
     }
 
-    /// Replace the queue with the playlist `name` and play it, shuffled or from the entry at
-    /// `from`. Refused, with the queue untouched, when the playlist is missing or has nothing
-    /// playable. The error text is for the user.
     pub async fn play(&self, name: &str, shuffle: bool, from: Option<u32>) -> Result<(), String> {
         let tracks = self.tracks_of(name, &self.index()).await?;
         let taste = self
@@ -325,8 +304,6 @@ impl Handle {
         self.player.run_list(&lines).await.map_err(user)
     }
 
-    /// Run a playlist command; `Ok` may carry a note for the user. The error text is for the
-    /// user.
     pub async fn run(&self, cmd: &Command) -> Result<Option<String>, String> {
         let (edited, note) = self.run_inner(cmd, &self.index()).await?;
         if edited && let Err(e) = self.refresh().await {
@@ -464,7 +441,6 @@ impl Handle {
                 let lines = plan::queue_lines(&tracks, *next)?;
                 match self.player.run_list(&lines).await {
                     Ok(()) => {}
-                    // Nothing is playing (or MPD is older than 0.23.3): "next" is the end.
                     Err(MpdError::Ack(_)) if *next => self
                         .player
                         .run_list(&plan::queue_lines(&tracks, false)?)
@@ -533,7 +509,6 @@ impl Handle {
             })
     }
 
-    /// The entry at `pos` must still be `uri` (the client may be looking at an old copy).
     async fn check_entry(lease: &mut Lease, name: &str, pos: u32, uri: &str) -> Result<(), String> {
         let files = Self::entries(lease, name).await?;
         if files.get(pos as usize).map(String::as_str) == Some(uri) {

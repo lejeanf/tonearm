@@ -1,6 +1,3 @@
-//! Peak envelopes for the seek bar (docs/ARCHITECTURE.md, "Seek bar and waveform"). Music
-//! files are only ever opened for reading.
-
 pub mod decode;
 
 use std::collections::HashMap;
@@ -14,7 +11,6 @@ use tonearm_proto::{Player, Queue, ServerMsg};
 
 pub use decode::{BUCKETS, DecodeError, Limits};
 
-/// Part of the cache key: bump it when the envelope changes.
 pub const VERSION: u8 = 1;
 const MAX_FILE_BYTES: u64 = 4 << 30;
 const MAX_URI_BYTES: usize = 1024;
@@ -22,20 +18,14 @@ pub const MAX_PENDING: usize = 16;
 pub const MAX_CACHE_FILES: usize = 20_000;
 const MAX_MEMORY: usize = 512;
 const DIR: &str = "waveform";
-/// What a decoder is tried on (symphonia sniffs the content as well).
 const EXTENSIONS: &[&str] = &[
     "flac", "mp3", "m4a", "mp4", "aac", "ogg", "oga", "wav", "wave",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Lookup {
-    /// [`BUCKETS`] values; `key` changes when the file does.
-    Ready {
-        key: String,
-        bytes: Arc<[u8]>,
-    },
+    Ready { key: String, bytes: Arc<[u8]> },
     Computing,
-    /// No waveform for this path (not audio, not under the root, or it cannot be decoded).
     Unavailable,
     Busy,
 }
@@ -66,7 +56,6 @@ struct Job {
     path: PathBuf,
 }
 
-/// The worker stops when this is dropped.
 pub struct Waveforms {
     root: PathBuf,
     shared: Arc<Shared>,
@@ -97,7 +86,6 @@ fn lock(m: &Mutex<State>) -> MutexGuard<'_, State> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// The only place a requested path becomes a file: strictly under the canonical music root.
 fn resolve(root: &Path, uri: &str) -> Option<Source> {
     if uri.is_empty() || uri.len() > MAX_URI_BYTES || uri.contains("://") || uri.contains('\0') {
         return None;
@@ -129,7 +117,6 @@ fn resolve(root: &Path, uri: &str) -> Option<Source> {
 }
 
 impl Waveforms {
-    /// The service for `root`, caching under `state_dir` (memory only without one).
     pub fn new(root: PathBuf, state_dir: Option<&Path>) -> Arc<Self> {
         Self::with_limits(root, state_dir, Limits::default(), MAX_CACHE_FILES)
     }
@@ -163,8 +150,6 @@ impl Waveforms {
         })
     }
 
-    /// The envelope of `uri`, started in the background when it is not cached. Blocks on
-    /// the file system briefly: call it from a blocking context.
     pub fn lookup(&self, uri: &str) -> Lookup {
         let Some(src) = resolve(&self.root, uri) else {
             return Lookup::Unavailable;
@@ -251,11 +236,9 @@ impl Shared {
         Some(self.dir.as_ref()?.join(format!("{key}.wf")))
     }
 
-    /// A cached envelope; an empty file records "no decoder for this file".
     fn read_disk(&self, key: &str) -> Option<Slot> {
         let path = self.file(key)?;
         let bytes = std::fs::read(&path).ok()?;
-        // Mark it as used (the clean-up drops the least recently used first).
         if let Ok(f) = std::fs::File::open(&path) {
             let _ = f.set_modified(SystemTime::now());
         }
@@ -277,7 +260,6 @@ impl Shared {
                 self.write_disk(&job.key, &[]);
                 Slot::Missing
             }
-            // A limit or a damaged file: remembered until restart only.
             Err(_) => Slot::Missing,
         };
         let mut st = lock(&self.state);
@@ -306,7 +288,6 @@ impl Shared {
     }
 }
 
-/// Keeps the newest 90 % of `max_files` when the folder holds more than `max_files`.
 pub fn prune_dir(dir: &Path, max_files: usize) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -326,8 +307,6 @@ pub fn prune_dir(dir: &Path, max_files: usize) {
     }
 }
 
-/// Decoding must not compete with playback and the interface: the worker thread asks the
-/// kernel for the lowest priority (on Linux a priority belongs to the calling thread).
 fn lower_priority() {
     #[cfg(target_os = "linux")]
     {
@@ -338,7 +317,6 @@ fn lower_priority() {
     }
 }
 
-/// The track after the current one, when it has a path (not a stream).
 fn upcoming(player: &Player, queue: &Queue) -> (Option<String>, Option<String>) {
     let cur = player.current.as_ref().map(|t| t.uri.clone());
     let next = player
@@ -348,7 +326,6 @@ fn upcoming(player: &Player, queue: &Queue) -> (Option<String>, Option<String>) 
     (cur, next)
 }
 
-/// Warms the envelopes of the current and the next track as the player moves.
 pub fn spawn_prefetch(wf: Arc<Waveforms>, player: crate::engine::Handle) {
     let weak = Arc::downgrade(&wf);
     drop(wf);
@@ -523,7 +500,6 @@ mod tests {
             std::fs::write(root.join(&name), wav(8000, 400_000 + i, |_| 7)).unwrap();
             busy |= wf.lookup(&name) == Lookup::Busy;
         }
-        // The worker is fast on short files; either way nothing queues without bound.
         assert!(lock(&wf.shared.state).pending <= MAX_PENDING);
         let _ = busy;
     }

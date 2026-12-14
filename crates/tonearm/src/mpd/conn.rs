@@ -11,9 +11,7 @@ use super::protocol::{
 };
 use crate::secrets::Secret;
 
-/// Connecting, the greeting and each line of a reply must arrive within this.
 pub const IO_TIMEOUT: Duration = Duration::from_secs(5);
-/// While idle, a silent connection is probed this often (`noidle`), so a wedged MPD is noticed.
 pub const IDLE_PROBE: Duration = Duration::from_secs(30);
 
 #[derive(Debug)]
@@ -22,11 +20,8 @@ pub enum MpdError {
     Timeout,
     Closed,
     Proto(ProtoError),
-    /// MPD answered `ACK`: the command failed, the connection is fine.
     Ack(AckError),
-    /// The password was refused, or the connection lacks a permission.
     Auth(String),
-    /// This build has no such transport (a unix socket on a non-unix system).
     Unsupported(&'static str),
 }
 
@@ -64,12 +59,10 @@ impl From<ProtoError> for MpdError {
     }
 }
 
-/// MPD's `binarylimit` defaults to 8 KiB; clients may raise it to at most a few MiB.
 pub const MAX_BINARY_CHUNK: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BinaryChunk {
-    /// Size of the whole file.
     pub size: u64,
     pub data: Vec<u8>,
 }
@@ -77,7 +70,6 @@ pub struct BinaryChunk {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Endpoint {
     Unix(PathBuf),
-    /// `host:port`. A test and development option; the installer never enables MPD's TCP.
     Tcp(String),
 }
 
@@ -115,7 +107,6 @@ impl Conn {
                 let tcp = timeout(IO_TIMEOUT, tokio::net::TcpStream::connect(addr))
                     .await
                     .map_err(|_| MpdError::Timeout)??;
-                // Small commands and replies: do not wait to coalesce them.
                 let _ = tcp.set_nodelay(true);
                 let (r, w) = tcp.into_split();
                 (Box::new(r), Box::new(w))
@@ -144,7 +135,6 @@ impl Conn {
         let greeting = conn.read_line(IO_TIMEOUT).await?;
         conn.version = parse_greeting(&greeting)?;
         if let Some(pw) = password {
-            // The password is never part of an error message.
             let line = format!("password {}", quote(pw.expose())?);
             match conn.command(&line).await {
                 Ok(_) => {}
@@ -221,7 +211,6 @@ impl Conn {
         }
     }
 
-    /// `command` must already be quoted.
     pub async fn command(&mut self, line: &str) -> Result<Response, MpdError> {
         debug_assert!(!line.contains('\n'));
         self.send(&format!("{line}\n")).await?;
@@ -234,7 +223,6 @@ impl Conn {
         }
     }
 
-    /// `None` when MPD answers `OK` without data (`readpicture` of a file without a picture).
     pub async fn binary_command(&mut self, line: &str) -> Result<Option<BinaryChunk>, MpdError> {
         debug_assert!(!line.contains('\n'));
         self.send(&format!("{line}\n")).await?;
@@ -256,7 +244,6 @@ impl Conn {
                 timeout(IO_TIMEOUT, self.reader.read_exact(&mut data))
                     .await
                     .map_err(|_| MpdError::Timeout)??;
-                // The data ends with a newline of its own, then `OK`.
                 let end = self.read_line(IO_TIMEOUT).await?;
                 if !end.is_empty() {
                     return Err(ProtoError::Unexpected("binary data too long".into()).into());
@@ -290,7 +277,6 @@ impl Conn {
         }
     }
 
-    /// Atomic: MPD serves no one else during a list. The first failing command fails it.
     pub async fn command_list(&mut self, lines: &[&str]) -> Result<Vec<Response>, MpdError> {
         let mut text = String::from("command_list_ok_begin\n");
         for l in lines {
@@ -302,18 +288,15 @@ impl Conn {
         self.send(&text).await?;
         let mut parts = Vec::new();
         let last = self.read_reply(IO_TIMEOUT, &mut parts).await?;
-        // Each command ends in `list_OK`; the final `OK` carries nothing.
         if !last.pairs.is_empty() || parts.len() != lines.len() {
             return Err(ProtoError::Unexpected("command list reply does not match".into()).into());
         }
         Ok(parts)
     }
 
-    /// An empty list means the periodic probe found nothing; errors mean the connection is lost.
     pub async fn idle(&mut self) -> Result<Vec<Subsystem>, MpdError> {
         self.send("idle\n").await?;
         let mut parts = Vec::new();
-        // Cancel-safe (consumes nothing), so the probe timer can interrupt it.
         let ready = match timeout(IDLE_PROBE, self.reader.fill_buf()).await {
             Ok(Ok([])) => return Err(MpdError::Closed),
             Ok(Ok(_)) => true,
@@ -321,7 +304,6 @@ impl Conn {
             Err(_) => false,
         };
         if !ready {
-            // Quiet for a while: `noidle` also shows whether MPD is still there.
             self.send("noidle\n").await?;
         }
         let r = self.read_reply(IO_TIMEOUT, &mut parts).await?;

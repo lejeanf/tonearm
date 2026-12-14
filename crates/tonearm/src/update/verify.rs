@@ -1,6 +1,3 @@
-//! Release verification, run by the server and again by the root helper (whose run counts).
-//! See docs/ARCHITECTURE.md, "Updater".
-
 use std::path::Path;
 
 use minisign_verify::{PublicKey, Signature};
@@ -8,9 +5,7 @@ use sha2::{Digest, Sha256};
 
 use super::{SUMS, asset_name};
 
-/// The public key compiled into this binary (may be the placeholder).
 const EMBEDDED_KEY: &str = include_str!("../../../../deploy/minisign.pub");
-/// Where the installer puts `deploy/minisign.pub` (root-owned).
 pub const INSTALLED_KEY: &str = "/etc/tonearm/minisign.pub";
 pub const MAX_SIG_BYTES: usize = 4096;
 
@@ -24,8 +19,6 @@ impl std::fmt::Debug for TrustedKey {
 }
 
 impl TrustedKey {
-    /// A minisign public key file (`untrusted comment:` line, then the key) or the bare
-    /// base64 key.
     pub fn parse(text: &str) -> Option<Self> {
         let text = text.trim();
         PublicKey::decode(text)
@@ -34,8 +27,6 @@ impl TrustedKey {
             .map(Self)
     }
 
-    /// The key releases are checked against: the compiled-in one, else the installed file
-    /// at `installed` (when it holds a key). `None`: no real key on this machine.
     pub fn trusted(installed: &Path) -> Option<Self> {
         Self::parse(EMBEDDED_KEY).or_else(|| {
             let text = std::fs::read_to_string(installed).ok()?;
@@ -52,7 +43,6 @@ pub struct ReleaseFiles {
     pub sums_sig: Vec<u8>,
 }
 
-/// Checks `files` as release `version` against `key`. The error is meant for the user.
 pub fn verify_release(key: &TrustedKey, version: &str, files: &ReleaseFiles) -> Result<(), String> {
     let name = asset_name(version);
     check_signature(key, &name, &files.binary, &files.binary_sig)?;
@@ -66,8 +56,6 @@ pub fn verify_release(key: &TrustedKey, version: &str, files: &ReleaseFiles) -> 
     Ok(())
 }
 
-/// One file's signature: made by `key`, and its trusted comment names this file (so a
-/// signature cannot be moved to another file, or another version's file).
 fn check_signature(key: &TrustedKey, name: &str, data: &[u8], sig: &[u8]) -> Result<(), String> {
     if sig.is_empty() {
         return Err(format!("the signature of {name} is missing"));
@@ -79,8 +67,6 @@ fn check_signature(key: &TrustedKey, name: &str, data: &[u8], sig: &[u8]) -> Res
         std::str::from_utf8(sig).map_err(|_| format!("the signature of {name} is not valid"))?;
     let sig =
         Signature::decode(text).map_err(|_| format!("the signature of {name} is not valid"))?;
-    // Legacy (non-prehashed) signatures are refused: minisign has not made them by default
-    // for years, and the release script never does.
     key.0
         .verify(data, &sig, false)
         .map_err(|_| format!("the signature of {name} does not match the Tonearm release key"))?;
@@ -90,7 +76,6 @@ fn check_signature(key: &TrustedKey, name: &str, data: &[u8], sig: &[u8]) -> Res
     Ok(())
 }
 
-/// The hex SHA-256 that `sums` (`sha256sum` output) lists for `name`.
 fn sum_for(sums: &[u8], name: &str) -> Option<String> {
     let text = std::str::from_utf8(sums).ok()?;
     text.lines().find_map(|line| {
@@ -175,7 +160,6 @@ pub(crate) mod tests {
 
     #[test]
     fn a_signature_for_another_version_is_refused() {
-        // The 0.3.0-rc.1 files, presented as 0.2.0: the binary's signature names another file.
         let mut f = files("v0.3.0-rc.1", "0.3.0-rc.1");
         let good = files("v0.2.0", "0.2.0");
         f.sums = good.sums.clone();
@@ -185,7 +169,6 @@ pub(crate) mod tests {
             e.contains("another file") || e.contains("release key"),
             "{e}"
         );
-        // Right signatures, wrong checksum list: SHA256SUMS of another release.
         let mut f = files("v0.2.0", "0.2.0");
         let other = files("v0.3.0-rc.1", "0.3.0-rc.1");
         f.sums = other.sums;
@@ -198,7 +181,6 @@ pub(crate) mod tests {
     fn the_placeholder_key_is_no_key() {
         assert!(TrustedKey::parse("untrusted comment: PLACEHOLDER\nPLACEHOLDER-REPLACE").is_none());
         assert!(TrustedKey::parse("").is_none());
-        // With the placeholder compiled in, the installed file decides.
         if TrustedKey::parse(EMBEDDED_KEY).is_none() {
             assert!(TrustedKey::trusted(&fixtures().join("test.pub")).is_some());
             assert!(TrustedKey::trusted(&fixtures().join("absent.pub")).is_none());

@@ -1,7 +1,3 @@
-//! "Find the rest of an album": one lookup, when the user asks, of the release a library album
-//! comes from; and, once the requested album is imported, the lesser of each pair of copies of its
-//! tracks set aside. See docs/ARCHITECTURE.md, "Find the rest of an album".
-
 use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
@@ -16,16 +12,11 @@ use crate::duplicates::rank;
 use crate::library::model::{Album as LibAlbum, Index, album_dir, parent};
 use crate::net::fetch::encode;
 
-/// MusicBrainz calls one lookup may make.
 const LOOKUP_CALLS: usize = 2;
-/// Releases of a release group read at most.
 const BROWSED: usize = 25;
-/// How long after the import the new album may take to show in the library.
 pub(super) const ARRIVAL_WAIT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
-/// Files of one library album remembered for a request.
 const MAX_FILES: usize = 200;
 
-/// One release as MusicBrainz lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Release {
     pub group: String,
@@ -46,7 +37,6 @@ fn small(v: &Value) -> u16 {
     v.as_u64().and_then(|n| u16::try_from(n).ok()).unwrap_or(0)
 }
 
-/// A release object of MusicBrainz's web service (`release/{id}` or one of a browse).
 pub(super) fn parse_release(v: &Value, group: Option<&str>) -> Option<Release> {
     let group = group
         .map(str::to_owned)
@@ -89,7 +79,6 @@ pub(super) fn parse_release(v: &Value, group: Option<&str>) -> Option<Release> {
     })
 }
 
-/// The titles of the library album's tracks, letters and digits only.
 fn titles(album: &LibAlbum) -> HashSet<String> {
     album
         .tracks
@@ -99,8 +88,6 @@ fn titles(album: &LibAlbum) -> HashSet<String> {
         .collect()
 }
 
-/// The release of a group that holds every track of `album`: official first, then the track
-/// count most of them share, then the shortest.
 pub(super) fn pick_release<'a>(releases: &'a [Release], album: &LibAlbum) -> Option<&'a Release> {
     let mine = titles(album);
     if mine.len() < album.tracks.len() {
@@ -120,8 +107,6 @@ pub(super) fn pick_release<'a>(releases: &'a [Release], album: &LibAlbum) -> Opt
     })
 }
 
-/// The release's tracks, each marked when the library album has it (same recording id, or
-/// same title).
 pub(super) fn rows(release: &Release, album: &LibAlbum) -> Vec<ReleaseTrack> {
     let mine = titles(album);
     let recordings: HashSet<String> = album
@@ -143,8 +128,6 @@ pub(super) fn rows(release: &Release, album: &LibAlbum) -> Vec<ReleaseTrack> {
         .collect()
 }
 
-/// A Lidarr album with the library album's artist and title (case, accents and punctuation
-/// aside).
 pub(super) fn same_names(album: &LibAlbum, a: &Album) -> bool {
     let artist = a.artist.as_ref().map_or("", |x| x.artist_name.as_str());
     !compact(&album.title).is_empty()
@@ -152,17 +135,12 @@ pub(super) fn same_names(album: &LibAlbum, a: &Album) -> bool {
         && compact(artist) == compact(&album.artist_name)
 }
 
-/// What to do with the earlier copies once the album is in the library.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Earlier {
-    /// To set aside: each earlier copy the new one is as good as, and each new copy an earlier
-    /// one is better than.
     pub aside: Vec<String>,
-    /// The titles whose earlier copy is kept over the new one.
     pub kept: Vec<String>,
 }
 
-/// What [`rank::choose`] compares: quality only, and on a tie the new copy wins.
 fn facts(t: &crate::library::model::Track, bytes: u64, new: bool) -> rank::Facts {
     let (rate, bits) = rank::rate_bits(&t.fmt);
     let kbps = if t.ms > 0 {
@@ -182,10 +160,6 @@ fn facts(t: &crate::library::model::Track, bytes: u64, new: bool) -> rank::Facts
     }
 }
 
-/// Once the album in `new_dir` is in the index: for each of `files` outside that folder with the
-/// title of one of its tracks, the better of the two copies stays (lossless, then sample rate,
-/// bit depth and bit rate) and the other is set aside. `bytes` gives a file's size.
-/// `None` while the album has not shown up yet.
 pub(super) fn earlier_copies(
     index: &Index,
     new_dir: &str,
@@ -234,8 +208,6 @@ pub(super) fn earlier_copies(
     Some(out)
 }
 
-/// The words for the request once done: what was set aside, which earlier copies were kept,
-/// and that Lidarr no longer monitors the album then.
 pub(super) fn aside_note(moved: u32, kept: &[String]) -> String {
     let mut parts = Vec::new();
     match moved {
@@ -276,7 +248,6 @@ fn verdict(
     }
 }
 
-/// What the request remembers of the library album it completes.
 pub(super) fn completes(index: &Index, album: u32) -> Option<Completes> {
     let a = index.album(album)?;
     Some(Completes {
@@ -291,7 +262,6 @@ pub(super) fn completes(index: &Index, album: u32) -> Option<Completes> {
 }
 
 impl Lidarr {
-    /// Looks up, once, the release library album `album` comes from.
     pub async fn complete(&self, album: u32) -> Result<Completion, LidarrError> {
         let index = self
             .inner
@@ -311,7 +281,6 @@ impl Lidarr {
         }
     }
 
-    /// The release named by the MusicBrainz release id in the files.
     async fn by_release_id(
         &self,
         client: &Client,
@@ -360,8 +329,6 @@ impl Lidarr {
         ))
     }
 
-    /// The one release group with the album's artist and title, and its edition that holds
-    /// every track title of the album.
     async fn by_names(
         &self,
         client: &Client,
@@ -435,7 +402,6 @@ impl Lidarr {
 }
 
 impl Inner {
-    /// Remembers which library album a request completes.
     pub(super) fn remember_completes(&self, id: &str, album: u32) {
         let Some(c) = self
             .library
@@ -451,13 +417,10 @@ impl Inner {
         });
     }
 
-    /// A request still to set aside the earlier copies of its tracks.
     pub(super) fn pending_aside(e: &Entry) -> bool {
         e.rescanned && e.completes.as_ref().is_some_and(|c| c.done.is_none())
     }
 
-    /// Sets aside the earlier copies once the imported album is in the library, and stops
-    /// Lidarr from monitoring an album it followed for Tonearm in the old copies' folder.
     pub(super) async fn set_aside_earlier(&self, client: &Client, e: &Entry) {
         let Some(c) = &e.completes else { return };
         let waited = now_ms().saturating_sub(e.finished_ms.unwrap_or(0));
@@ -515,8 +478,6 @@ impl Inner {
         self.publish();
     }
 
-    /// Albums Tonearm requested earlier whose folder holds `paths`: Lidarr stops monitoring
-    /// them, so it does not download again what was just set aside.
     async fn unmonitor_old(&self, client: &Client, id: &str, paths: &[String]) {
         let dirs: HashSet<&str> = paths.iter().map(|p| album_dir(parent(p))).collect();
         let ids: Vec<i64> = lock(&self.store)
