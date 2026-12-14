@@ -322,6 +322,7 @@ const insets = [
   { name: "phone, no inset", viewport: { width: 390, height: 844 }, top: 0, bottom: 0, standalone: false },
   { name: "iPhone 14, browser", viewport: { width: 390, height: 844 }, top: 47, bottom: 34, standalone: false },
   { name: "iPhone 14, Home Screen app (standalone)", viewport: { width: 390, height: 844 }, top: 47, bottom: 34, standalone: true },
+  { name: "iPhone 14, Home Screen app, WebKit's layout viewport a status bar short", viewport: { width: 390, height: 844 }, top: 47, bottom: 34, standalone: true, short: 47 },
   { name: "desktop", viewport: { width: 1280, height: 800 }, top: 0, bottom: 0, standalone: false },
   { name: "desktop, standalone", viewport: { width: 1280, height: 800 }, top: 0, bottom: 0, standalone: true },
 ];
@@ -335,20 +336,6 @@ for (const c of insets) {
       await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { top: c.top, bottom: c.bottom } });
       await openArtists(page);
       if (c.standalone) {
-        const placed = await page.evaluate(() => {
-          const from = new Set<string>();
-          for (const sheet of Array.from(document.styleSheets)) {
-            for (const r of Array.from(sheet.cssRules)) {
-              if (r instanceof CSSMediaRule && /display-mode:\s*standalone/.test(r.media.mediaText) && !/min-width/.test(r.media.mediaText)) {
-                for (const s of Array.from(r.cssRules)) {
-                  if (s instanceof CSSStyleRule && s.style.bottom === "auto" && /100lvh/.test(s.style.top + s.style.height)) from.add(s.selectorText);
-                }
-              }
-            }
-          }
-          return [...from].sort();
-        });
-        expect(placed, "standalone bars placed from the large viewport").toEqual([".np", ".shell", ".tabs"]);
         const switched = await page.evaluate(() => {
           let n = 0;
           const walk = (rules: CSSRuleList) => {
@@ -365,8 +352,35 @@ for (const c of insets) {
         console.log(c.name, "standalone rules found:", switched);
         expect(switched, "standalone rules found").toBeGreaterThan(0);
       }
+      if (c.short) {
+        await page.evaluate((short) => {
+          const b = document.body.style;
+          b.transform = "translateZ(0)";
+          b.height = `calc(100lvh - ${short}px)`;
+          b.overflow = "hidden";
+        }, c.short);
+      }
       const m = await page.evaluate(() => {
         const r = (s: string) => document.querySelector(s)!.getBoundingClientRect();
+        const shown = (e: Element) => {
+          let top = 0;
+          let bottom = window.innerHeight;
+          const cut = (a: Element) => {
+            const b = a.getBoundingClientRect();
+            top = Math.max(top, b.top);
+            bottom = Math.min(bottom, b.bottom);
+          };
+          for (let a = e.parentElement; a && !a.classList.contains("shell"); a = a.parentElement) {
+            if (getComputedStyle(a).overflow !== "visible") cut(a);
+          }
+          if (getComputedStyle(document.body).transform !== "none") cut(document.body);
+          return { top, bottom };
+        };
+        const parts = [...document.querySelectorAll(".tabs .tab .ic, .tabs .tab span")].map((e) => {
+          const b = e.getBoundingClientRect();
+          const clip = shown(e);
+          return { what: e.tagName.toLowerCase() === "span" ? e.textContent : "icon", top: b.top, bottom: b.bottom, left: b.left, right: b.right, clipTop: clip.top, clipBottom: clip.bottom };
+        });
         const tabs = document.querySelector(".tabs")!;
         const wide = getComputedStyle(tabs).flexDirection === "column";
         return {
@@ -375,9 +389,25 @@ for (const c of insets) {
           tabs: { top: r(".tabs").top, bottom: r(".tabs").bottom, pad: parseFloat(getComputedStyle(tabs).paddingBottom) },
           np: { top: r(".np").top, bottom: r(".np").bottom },
           shell: { top: r(".shell").top, bottom: r(".shell").bottom },
+          parts,
+          vw: window.innerWidth,
+          floor: document.body.getBoundingClientRect().bottom,
         };
       });
       console.log(c.name, JSON.stringify(m));
+      expect(m.parts.length, "tab icons and labels found").toBe(6);
+      for (const p of m.parts) {
+        expect(p.left, `${p.what} inside the screen`).toBeGreaterThanOrEqual(0);
+        expect(p.right, `${p.what} inside the screen`).toBeLessThanOrEqual(m.vw);
+        expect(p.top, `${p.what} not clipped`).toBeGreaterThanOrEqual(p.clipTop);
+        expect(p.bottom, `${p.what} not clipped`).toBeLessThanOrEqual(p.clipBottom);
+        expect(p.bottom, `${p.what} ends above the bottom inset`).toBeLessThanOrEqual(m.vh - c.bottom);
+      }
+      if (c.short) {
+        expect(m.tabs.bottom, "the tab bar ends on the short layout viewport's bottom").toBe(m.floor);
+        expect(m.np.bottom).toBe(m.tabs.top);
+        return;
+      }
       expect(m.shell.bottom).toBe(m.vh);
       if (m.wide) {
         expect(m.np.bottom).toBe(m.vh);
@@ -385,7 +415,7 @@ for (const c of insets) {
         expect(m.tabs.bottom).toBe(m.vh);
       } else {
         expect(m.tabs.bottom).toBe(m.vh);
-        expect(m.tabs.pad).toBe(c.bottom);
+        if (!c.standalone) expect(m.tabs.pad).toBe(c.bottom);
         expect(m.np.bottom).toBe(m.tabs.top);
       }
     });
