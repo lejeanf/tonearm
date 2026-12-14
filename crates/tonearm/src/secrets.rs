@@ -271,28 +271,6 @@ mod tests {
     }
 
     #[test]
-    fn several_secrets_change_in_one_write_or_not_at_all() {
-        let dir = TempDir::new("secrets-apply");
-        let (mut s, _) = Secrets::load(&dir, None).unwrap();
-        s.set("old", Secret::new("o")).unwrap();
-        s.apply(vec![("a", Some(Secret::new("1"))), ("old", None)])
-            .unwrap();
-        let (again, _) = Secrets::load(&dir, None).unwrap();
-        assert_eq!(again.get("a").map(Secret::expose), Some("1"));
-        assert!(again.get("old").is_none());
-        assert!(
-            s.apply(vec![("b", Some(Secret::new("2"))), ("Bad Name", None)])
-                .is_err()
-        );
-        assert!(s.get("b").is_none());
-        std::fs::remove_dir_all(&dir).unwrap();
-        std::fs::create_dir_all(dir.join("secrets.json")).unwrap();
-        assert!(s.apply(vec![("c", Some(Secret::new("3")))]).is_err());
-        assert!(s.get("c").is_none());
-        assert_eq!(s.get("a").map(Secret::expose), Some("1"));
-    }
-
-    #[test]
     fn a_name_another_process_set_survives_the_next_save() {
         let dir = TempDir::new("secrets-merge");
         let (mut server, _) = Secrets::load(&dir, None).unwrap();
@@ -350,7 +328,7 @@ mod tests {
     }
 
     #[test]
-    fn the_file_is_created_private_replaced_atomically_and_reloaded() {
+    fn the_file_is_private_and_changes_whole_or_not_at_all() {
         let dir = TempDir::new("secrets-file");
         let (mut secrets, warnings) = Secrets::load(&dir, None).unwrap();
         assert!(warnings.is_empty());
@@ -378,6 +356,26 @@ mod tests {
             Secrets::load(&dir, None).is_err(),
             "a bad file is never replaced silently"
         );
+
+        std::fs::remove_file(&path).unwrap();
+        secrets.set("old", Secret::new("o")).unwrap();
+        secrets
+            .apply(vec![("a", Some(Secret::new("1"))), ("old", None)])
+            .unwrap();
+        let (again, _) = Secrets::load(&dir, None).unwrap();
+        assert_eq!(again.get("a").map(Secret::expose), Some("1"));
+        assert!(again.get("old").is_none());
+        assert!(
+            secrets
+                .apply(vec![("b", Some(Secret::new("2"))), ("Bad Name", None)])
+                .is_err()
+        );
+        assert!(secrets.get("b").is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&path).unwrap();
+        assert!(secrets.apply(vec![("c", Some(Secret::new("3")))]).is_err());
+        assert!(secrets.get("c").is_none());
+        assert_eq!(secrets.get("a").map(Secret::expose), Some("1"));
     }
 
     #[cfg(unix)]
