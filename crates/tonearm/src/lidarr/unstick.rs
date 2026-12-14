@@ -1037,6 +1037,7 @@ async fn import(client: &Client, path: &str) -> Result<(), LidarrError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TempDir;
 
     fn rejected(why: &str) -> Candidate {
         Candidate {
@@ -1091,8 +1092,7 @@ mod tests {
 
     #[test]
     fn a_download_becomes_an_album_folder() {
-        let root = std::env::temp_dir().join(format!("ta-layout-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = TempDir::new("layout");
         let (folder, leaf) = new_folder(&root, "A - B").unwrap();
         assert_eq!(leaf, "A - B");
         assert_eq!(new_folder(&root, "A - B").unwrap().1, "A - B (2)");
@@ -1105,6 +1105,5 @@ mod tests {
         assert_eq!(leaf_of("https://x.example/a/b.flac?t=1"), "b.flac");
         assert_eq!(join_remote("/data/downloads/", "A"), "/data/downloads/A");
         assert_eq!(join_remote("D:\\dl", "A"), "D:\\dl\\A");
-        std::fs::remove_dir_all(&root).unwrap();
     }
 }

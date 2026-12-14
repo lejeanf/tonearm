@@ -183,14 +183,13 @@ pub fn run(args: &[String], config: &Config) -> Result<(String, i32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TempDir;
 
-    fn config(tag: &str) -> Config {
-        let d = std::env::temp_dir().join(format!("tonearm-setup-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
+    fn config(tag: &str) -> (TempDir, Config) {
+        let d = TempDir::new(&format!("setup-{tag}"));
         let mut c = Config::default();
-        c.storage.state_dir = d;
-        c
+        c.storage.state_dir = d.to_path_buf();
+        (d, c)
     }
 
     fn call(c: &Config, args: &[&str]) -> Result<(String, i32)> {
@@ -200,7 +199,7 @@ mod tests {
 
     #[test]
     fn settings_are_saved_where_the_server_reads_them() {
-        let c = config("settings");
+        let (_dir, c) = config("settings");
         call(&c, &["set", "lidarr.url", "http://192.0.2.4:8686"]).unwrap();
         assert_eq!(
             call(&c, &["get", "lidarr.url"]).unwrap().0,
@@ -210,12 +209,11 @@ mod tests {
         assert!(call(&c, &["set", "update.auto_install", "on"]).is_err());
         assert_eq!(call(&c, &["has-secret", "lidarr_api_key"]).unwrap().1, 3);
         assert!(call(&c, &["has-secret", "admin_token"]).is_err());
-        let _ = std::fs::remove_dir_all(&c.storage.state_dir);
     }
 
     #[test]
     fn outputs_go_round_through_mpd_conf() {
-        let c = config("output");
+        let (_dir, c) = config("output");
         let block = call(&c, &["render-output", "alsa:hw:1,0", "--keep-card"])
             .unwrap()
             .0;
@@ -226,6 +224,5 @@ mod tests {
         for bad in ["alsa:", "httpd:80", "pulse"] {
             assert!(call(&c, &["render-output", bad]).is_err(), "{bad}");
         }
-        let _ = std::fs::remove_dir_all(&c.storage.state_dir);
     }
 }

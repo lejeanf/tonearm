@@ -1096,8 +1096,8 @@ and the comparison working.
 ## Ratings
 
 `ratings/` keeps likes and dislikes of tracks and albums in `<state>/ratings.json` (private,
-replaced atomically). A file that cannot be read is renamed to `ratings.json.damaged` (the same
-rule as `trash.json`, one loader, `secrets::load_json`).
+replaced atomically). A file that cannot be read is renamed to `ratings.json.damaged` (see
+[Configuration and state](#configuration-and-state)).
 
 - **Protocol:** the command `Rate { item, rating }` (a `rating` of `null` clears it) and the
   message `Ratings`, sent after `Welcome` when there are any and on every change: one string
@@ -2211,13 +2211,20 @@ when a feature makes a new outbound request.
 ## Configuration and state
 
 - **Writing state:** `fsutil::write_atomic(path, data, mode)` replaces a file of the state and
-  cache directories: a new temporary file next to it (`.<name>.tmp`, created exclusively,
-  so never through an existing file or link), `fsync`, then a rename. A leftover temporary file
-  (a crash) is removed first, and the temporary file is removed when the write fails, so none
-  stays behind. Two writes of one path at the same time would share the temporary file: each
-  caller must serialise its writes (a lock or a single writing task). The library
-  caches, which several tasks may write at once, still use `library::write_atomic` (a
-  temporary file per call).
+  cache directories: a new temporary file next to it with a name of its own for every call
+  (`<name>.<pid>-<n>.tmp`, created exclusively, so never through an existing file or link),
+  `fsync`, then a rename. Several tasks may write one path at once; each rename puts a whole
+  file there. A failed write removes its temporary file; one cut short by a crash leaves it
+  behind. `save_json` is JSON over `write_atomic`, and `write_private` is `write_atomic` with
+  mode 0600.
+- **Damaged state files:** two policies.
+  - `fsutil::load_json` renames a file that does not parse to `<name>.damaged`, logs a warning
+    and starts empty. It reads the state Tonearm writes and can rebuild or do without: the
+    duplicate lists, ratings, the trash list, the Lidarr requests, the cover marks and
+    suggestions, the tag retry list and suggestions, and the library, photo, audio-key and
+    lookup caches.
+  - `radios.json` and `automations.json` carry a version that a newer Tonearm may have written:
+    an unreadable or newer file is left as it is and saving is refused.
 - **Files two processes write:** `secrets.json` and `settings.json` (the server, and
   `tonearm setup set-secret` and `set`) and `radios.json` (the server, and
   `tonearm import-mympd`). Each change takes an exclusive

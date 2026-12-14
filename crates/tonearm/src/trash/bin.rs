@@ -16,6 +16,7 @@ use tonearm_proto::tidy::{WorkStatus, grouped};
 use super::mover::{self, Refused, must_be_off};
 use crate::duplicates::audio::Stamp;
 use crate::engine::activity::MAX_ITEMS;
+use crate::fsutil::{real_dir, remove_empty, there, walk};
 use crate::library::model::parent;
 use crate::tidy::files;
 
@@ -149,10 +150,6 @@ impl Drop for Running {
     }
 }
 
-fn there(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok()
-}
-
 #[cfg(unix)]
 fn share(file: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt as _;
@@ -168,10 +165,6 @@ fn share(file: &Path) -> bool {
 #[cfg(not(unix))]
 fn share(_file: &Path) -> bool {
     false
-}
-
-fn real_dir(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
 }
 
 #[derive(Serialize)]
@@ -200,32 +193,17 @@ fn move_all(
     Ok(())
 }
 
-fn files_in(dir: &Path, rel: &str, depth: usize, max: usize, out: &mut Vec<(String, u64)>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for e in entries.flatten() {
-        if out.len() >= max {
-            return;
-        }
-        let Ok(kind) = e.file_type() else { continue };
-        let Some(name) = e.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
-        let path = if rel.is_empty() {
-            name
-        } else {
-            format!("{rel}/{name}")
-        };
-        if kind.is_dir() {
-            if depth < GHOST_DEPTH {
-                files_in(&e.path(), &path, depth + 1, max, out);
-            }
-        } else {
-            let bytes = e.metadata().map_or(0, |m| m.len());
-            out.push((path, bytes));
-        }
-    }
+fn files_in(dir: &Path, max: usize) -> Vec<(String, u64)> {
+    walk(dir, GHOST_DEPTH)
+        .flatten()
+        .filter(|(_, kind)| !kind.is_dir())
+        .filter_map(|(entry, _)| {
+            let path = entry.path();
+            let rel = path.strip_prefix(dir).ok()?.to_str()?.to_owned();
+            Some((rel, entry.metadata().map_or(0, |m| m.len())))
+        })
+        .take(max)
+        .collect()
 }
 
 fn plain_name(name: &str) -> bool {
@@ -237,22 +215,8 @@ fn plain_name(name: &str) -> bool {
         && !name.contains('\0')
 }
 
-fn remove_empty(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for e in entries.flatten() {
-        if e.file_type().is_ok_and(|t| t.is_dir()) {
-            remove_empty(&e.path());
-        }
-    }
-    let _ = std::fs::remove_dir(dir);
-}
-
 fn holds_more_than_info(dir: &Path) -> bool {
-    let mut found = Vec::new();
-    files_in(dir, "", 0, 2, &mut found);
-    found.iter().any(|f| f.0 != INFO)
+    files_in(dir, 2).iter().any(|f| f.0 != INFO)
 }
 
 fn read_info(dir: &Path, id: u64) -> Option<Entry> {
@@ -278,7 +242,7 @@ impl Bin {
         let path = state_dir.map(|d| d.join(FILE_NAME));
         let store: Store = path
             .as_deref()
-            .map(crate::secrets::load_json)
+            .map(crate::fsutil::load_json)
             .unwrap_or_default();
         Arc::new(Self {
             root: music_root,
@@ -762,7 +726,7 @@ impl Bin {
         };
         let saved = json
             .map_err(|e| e.to_string())
-            .and_then(|json| crate::secrets::write_private(path, &json).map_err(|e| e.to_string()));
+            .and_then(|json| crate::fsutil::write_private(path, &json).map_err(|e| e.to_string()));
         if let Err(e) = saved {
             tracing::warn!(error = %e, "cannot save the trash list");
         }
@@ -845,8 +809,7 @@ impl Bin {
                 }
                 let kind = e.file_type().ok()?;
                 let (files, bytes) = if kind.is_dir() {
-                    let mut found = Vec::new();
-                    files_in(&e.path(), "", 0, GHOST_FILES, &mut found);
+                    let found = files_in(&e.path(), GHOST_FILES);
                     (found.len(), found.iter().map(|f| f.1).sum())
                 } else {
                     (1, e.metadata().map_or(0, |m| m.len()))
@@ -994,10 +957,10 @@ impl Bin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TempDir;
 
-    fn music(tag: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!("tonearm-bin-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+    fn music(tag: &str) -> TempDir {
+        let root = TempDir::new(&format!("bin-{tag}"));
         std::fs::create_dir_all(root.join("state")).unwrap();
         root
     }
@@ -1065,7 +1028,6 @@ mod tests {
             bin.move_song("../out.flac", "../out.flac", song("Out"), None)
                 .is_err()
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
@@ -1085,7 +1047,6 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(700)).await;
         assert!(bin.idle().is_ok() && bin.single().await.is_ok());
         assert!(bin.begin("Restoring", 1).is_ok());
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
@@ -1130,7 +1091,6 @@ mod tests {
         let run = bin.begin("Restoring", 3).expect("starts");
         drop(run);
         assert_eq!(bin.job().summary, "Interrupted");
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[cfg(unix)]
@@ -1167,7 +1127,6 @@ mod tests {
         assert!(!bin.startup().shared, "a link is left alone");
         let after = std::fs::metadata(&secret).unwrap().permissions().mode() & 0o777;
         assert_eq!(after, 0o600, "what a link points to keeps its mode");
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -1224,7 +1183,6 @@ mod tests {
         bin.set_left_behind(2);
         assert_eq!(bin.left_behind(), 2);
         assert_eq!(bin.list().left_behind, 2);
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -1251,8 +1209,7 @@ mod tests {
             std::fs::write(deep.join(format!("at{level}")), b"x").unwrap();
             deep.push("d");
         }
-        let mut found = Vec::new();
-        files_in(&root.join("deep"), "", 0, 1000, &mut found);
+        let found = files_in(&root.join("deep"), 1000);
         let mut names: Vec<&str> = found
             .iter()
             .map(|(p, _)| p.rsplit('/').next().unwrap())
@@ -1261,7 +1218,6 @@ mod tests {
         let mut want: Vec<String> = (0..=GHOST_DEPTH).map(|l| format!("at{l}")).collect();
         want.sort_unstable();
         assert_eq!(names, want, "{GHOST_DEPTH} folders deep and no further");
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -1273,7 +1229,6 @@ mod tests {
         assert_eq!(moved, Err(Refused::Missing));
         assert!(root.join("d/a.flac").exists(), "the first file is back");
         assert!(!root.join("t/d/a.flac").exists());
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1296,7 +1251,6 @@ mod tests {
         bin.restore(e.id).unwrap();
         assert!(root.join("A/T/01.flac").exists());
         assert!(bin.list().items.is_empty() && !inside.exists());
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1315,7 +1269,6 @@ mod tests {
         let text = std::fs::read_to_string(root.join("state").join(FILE_NAME)).unwrap();
         assert!(text.contains("\"version\": 2"), "{text}");
         assert_eq!(open(&root).list().items.len(), 2);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1345,7 +1298,6 @@ mod tests {
         );
         assert!(root.join("S/1.flac").exists(), "nothing moved");
         assert_eq!(bin.list().items.len(), MAX_ENTRIES, "nothing dropped");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1366,7 +1318,6 @@ mod tests {
         assert!(bin.list().items.is_empty());
         assert!(bin.ghosts().is_empty(), "no entry folder stays");
         assert!(root.join("S/1.flac").exists());
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1386,7 +1337,6 @@ mod tests {
         std::fs::remove_file(root.join("S/1.flac")).unwrap();
         bin.restore(one).unwrap();
         assert_eq!(std::fs::read(root.join("S/1.flac")).unwrap(), b"One");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1413,7 +1363,6 @@ mod tests {
         bin.delete(one).unwrap();
         assert!(bin.list().items.is_empty());
         assert!(!root.join(TRASH_DIR).join(one.to_string()).exists());
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1433,7 +1382,6 @@ mod tests {
         assert_eq!(titles(&open(&root)), ["One"], "and saved");
         again.restore(1).unwrap();
         assert_eq!(std::fs::read(root.join("S/1.flac")).unwrap(), b"1");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1454,7 +1402,6 @@ mod tests {
         assert!(!root.join(TRASH_DIR).join(early.to_string()).exists());
         assert!(!root.join(TRASH_DIR).join(back.to_string()).exists());
         assert!(root.join("S/2.flac").exists());
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1473,7 +1420,6 @@ mod tests {
         let again = open(&root);
         assert_eq!(again.startup().dropped, 1);
         assert_eq!(titles(&again), ["Two"]);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1511,7 +1457,6 @@ mod tests {
         );
         assert!(root.join("_Tonearm_Trash/7/B/2.flac").exists());
         assert!(root.join(".tonearm-trash/8/B/other.flac").exists());
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[cfg(unix)]
@@ -1538,7 +1483,6 @@ mod tests {
         assert_eq!(titles(&bin), ["Old"]);
         assert_eq!(bin.dir(), OLD_DIR);
         assert!(lib.join(".tonearm-trash/3/A/T/1.flac").exists());
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1553,7 +1497,7 @@ mod tests {
             r#"{"id":99,"kind":"song","since_ms":1,"title":"Evil","artist":"","files":1,"bytes":1,"units":["../escape.flac"]}"#,
         )
         .unwrap();
-        let bin = Bin::open(root.clone(), None);
+        let bin = Bin::open(root.to_path_buf(), None);
         assert_eq!(bin.startup().found, 1);
         assert_eq!(
             bin.list().items[0].id,
@@ -1562,7 +1506,6 @@ mod tests {
         );
         assert!(bin.restore(4).is_err());
         assert!(!base.join("escape.flac").exists());
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[cfg(unix)]
@@ -1573,11 +1516,9 @@ mod tests {
         write(&outside, "keep.flac", b"k");
         write(&root, &format!("{TRASH_DIR}/.mpdignore"), b"*\n");
         std::os::unix::fs::symlink(&outside, root.join(TRASH_DIR).join("5")).unwrap();
-        let bin = Bin::open(root.clone(), None);
+        let bin = Bin::open(root.to_path_buf(), None);
         assert!(bin.delete_ghost("5").is_err());
         assert!(outside.join("keep.flac").exists());
-        let _ = std::fs::remove_dir_all(&root);
-        let _ = std::fs::remove_dir_all(&outside);
     }
 
     #[cfg(unix)]
@@ -1591,7 +1532,7 @@ mod tests {
         std::fs::write(root.join("Real/Album/01.flac"), b"y").unwrap();
         std::os::unix::fs::symlink(base.join("outside"), root.join("Linked")).unwrap();
         std::os::unix::fs::symlink(root.join("Real"), root.join("Alias")).unwrap();
-        let bin = Bin::open(root.clone(), None);
+        let bin = Bin::open(root.to_path_buf(), None);
         let why = bin
             .move_album(album(&["Linked/Album/01.flac"]))
             .unwrap_err();
@@ -1608,7 +1549,6 @@ mod tests {
         );
         assert!(root.join(bin.at(e.id, "Alias/Album/01.flac")).exists());
         assert_eq!(bin.list().items.len(), 1);
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[cfg(unix)]
@@ -1620,9 +1560,8 @@ mod tests {
         std::fs::create_dir_all(base.join("elsewhere")).unwrap();
         std::fs::write(root.join("A/T/01.flac"), b"1").unwrap();
         std::os::unix::fs::symlink(base.join("elsewhere"), root.join(TRASH_DIR)).unwrap();
-        let bin = Bin::open(root.clone(), None);
+        let bin = Bin::open(root.to_path_buf(), None);
         assert!(bin.move_album(album(&["A/T"])).is_err());
         assert!(root.join("A/T/01.flac").exists());
-        let _ = std::fs::remove_dir_all(&base);
     }
 }

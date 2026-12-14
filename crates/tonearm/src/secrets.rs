@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize, Serializer};
 
+use crate::fsutil::{read_json_map, write_private};
+
 pub const FILE_NAME: &str = "secrets.json";
 const REDACTED: &str = "<redacted>";
 const MAX_CREDENTIAL_BYTES: u64 = 4096;
@@ -132,15 +134,8 @@ impl Secrets {
 }
 
 fn read_stored(path: &Path) -> Result<BTreeMap<String, Secret>> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => {
-            let raw: BTreeMap<String, String> = serde_json::from_str(&text)
-                .with_context(|| format!("{} is not a JSON object of strings", path.display()))?;
-            Ok(raw.into_iter().map(|(k, v)| (k, Secret(v))).collect())
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
-        Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
-    }
+    let raw = read_json_map(path)?;
+    Ok(raw.into_iter().map(|(k, v)| (k, Secret(v))).collect())
 }
 
 fn save(path: &Path, stored: &BTreeMap<String, Secret>) -> Result<()> {
@@ -150,26 +145,6 @@ fn save(path: &Path, stored: &BTreeMap<String, Secret>) -> Result<()> {
         .collect();
     let json = serde_json::to_vec_pretty(&plain)?;
     write_private(path, &json)
-}
-
-pub(crate) fn load_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -> T {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return T::default();
-    };
-    match serde_json::from_str(&text) {
-        Ok(v) => v,
-        Err(e) => {
-            let aside = path.with_extension("json.damaged");
-            tracing::warn!(error = %e, file = %path.display(), kept = %aside.display(), "state file is damaged");
-            let _ = std::fs::rename(path, aside);
-            T::default()
-        }
-    }
-}
-
-pub(crate) fn write_private(path: &Path, data: &[u8]) -> Result<()> {
-    crate::fsutil::write_atomic(path, data, 0o600)
-        .with_context(|| format!("cannot write {}", path.display()))
 }
 
 #[cfg(unix)]
@@ -218,23 +193,11 @@ fn read_credentials(dir: &Path, warnings: &mut Vec<String>) -> Result<BTreeMap<S
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn temp_dir(tag: &str) -> PathBuf {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "tonearm-secrets-{tag}-{}-{nanos}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
+    use crate::testing::TempDir;
 
     #[test]
     fn several_secrets_change_in_one_write_or_not_at_all() {
-        let dir = temp_dir("apply");
+        let dir = TempDir::new("secrets-apply");
         let (mut s, _) = Secrets::load(&dir, None).unwrap();
         s.set("old", Secret::new("o")).unwrap();
         s.apply(vec![("a", Some(Secret::new("1"))), ("old", None)])
@@ -252,12 +215,11 @@ mod tests {
         assert!(s.apply(vec![("c", Some(Secret::new("3")))]).is_err());
         assert!(s.get("c").is_none());
         assert_eq!(s.get("a").map(Secret::expose), Some("1"));
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn a_name_another_process_set_survives_the_next_save() {
-        let dir = temp_dir("merge");
+        let dir = TempDir::new("secrets-merge");
         let (mut server, _) = Secrets::load(&dir, None).unwrap();
         server.set("lidarr_key", Secret::new("l")).unwrap();
         let (mut helper, _) = Secrets::load(&dir, None).unwrap();
@@ -272,19 +234,17 @@ mod tests {
             Some("c"),
             "and the server sees it"
         );
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
     fn nothing_is_saved_without_the_lock() {
-        let dir = temp_dir("nolock");
+        let dir = TempDir::new("secrets-nolock");
         let (mut s, _) = Secrets::load(&dir, None).unwrap();
         std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("secrets.json.lock")).unwrap();
         assert!(s.set("a", Secret::new("1")).is_err());
         assert!(s.get("a").is_none());
         assert!(!dir.join(FILE_NAME).exists());
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -316,7 +276,7 @@ mod tests {
 
     #[test]
     fn the_file_is_created_private_replaced_atomically_and_reloaded() {
-        let dir = temp_dir("file");
+        let dir = TempDir::new("secrets-file");
         let (mut secrets, warnings) = Secrets::load(&dir, None).unwrap();
         assert!(warnings.is_empty());
         assert!(secrets.get("lidarr_key").is_none());
@@ -343,27 +303,25 @@ mod tests {
             Secrets::load(&dir, None).is_err(),
             "a bad file is never replaced silently"
         );
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[cfg(unix)]
     #[test]
     fn a_world_readable_file_is_reported() {
         use std::os::unix::fs::PermissionsExt as _;
-        let dir = temp_dir("loose");
+        let dir = TempDir::new("secrets-loose");
         let path = dir.join(FILE_NAME);
         std::fs::write(&path, "{}").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
         let (_, warnings) = Secrets::load(&dir, None).unwrap();
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(warnings[0].contains("chmod 600"));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn systemd_credentials_win_and_are_not_written_back() {
-        let dir = temp_dir("creds-state");
-        let creds = temp_dir("creds");
+        let dir = TempDir::new("secrets-creds-state");
+        let creds = TempDir::new("secrets-creds");
         std::fs::write(creds.join("admin_token"), "from-credential\n").unwrap();
         std::fs::write(creds.join("Not-Valid"), "x").unwrap();
         std::fs::create_dir(creds.join("a_dir")).unwrap();
@@ -384,7 +342,5 @@ mod tests {
         let text = std::fs::read_to_string(dir.join(FILE_NAME)).unwrap();
         assert!(!text.contains("from-credential"), "{text}");
         assert!(Secrets::load(&dir, Some(&dir.join("absent"))).is_ok());
-        let _ = std::fs::remove_dir_all(dir);
-        let _ = std::fs::remove_dir_all(creds);
     }
 }

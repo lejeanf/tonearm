@@ -93,11 +93,11 @@ pub struct Data {
 }
 
 pub fn load(path: &Path) -> Data {
-    crate::secrets::load_json(path)
+    crate::fsutil::load_json(path)
 }
 
 pub fn save(path: Option<&PathBuf>, data: &Data) -> Result<(), String> {
     let Some(path) = path else { return Ok(()) };
     let json = serde_json::to_vec_pretty(data).map_err(|e| e.to_string())?;
-    crate::secrets::write_private(path, &json).map_err(|e| e.to_string())
+    crate::fsutil::write_private(path, &json).map_err(|e| e.to_string())
 }

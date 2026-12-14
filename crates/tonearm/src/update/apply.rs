@@ -323,21 +323,21 @@ pub fn ensure_keep_dir(dir: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TempDir;
     use crate::update::verify::tests::test_key;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     struct Env {
-        dir: PathBuf,
+        _dir: TempDir,
         helper: Helper,
         restarts: Arc<AtomicUsize>,
         _server: tokio::task::JoinHandle<()>,
     }
 
     async fn env(tag: &str) -> Env {
-        let dir = std::env::temp_dir().join(format!("tonearm-apply-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TempDir::new(&format!("apply-{tag}"));
         for d in ["bin", "keep", "state"] {
             std::fs::create_dir_all(dir.join(d)).unwrap();
         }
@@ -388,7 +388,7 @@ mod tests {
             }),
         };
         Env {
-            dir,
+            _dir: dir,
             helper,
             restarts,
             _server: server,
@@ -429,7 +429,6 @@ mod tests {
         let s = status(&e);
         assert_eq!((s.helper, s.previous, s.job), (1, None, None));
         assert_eq!(e.restarts.load(Ordering::SeqCst), 0);
-        let _ = std::fs::remove_dir_all(&e.dir);
     }
 
     #[tokio::test]
@@ -454,7 +453,6 @@ mod tests {
                 .mode();
             assert_eq!(mode & 0o777, 0o755);
         }
-        let _ = std::fs::remove_dir_all(&e.dir);
     }
 
     #[tokio::test]
@@ -486,7 +484,6 @@ mod tests {
         assert!(e.helper.run().await.is_err());
         assert!(installed(&e).contains("tonearm 0.1.0"));
         assert_eq!(status(&e).previous, None);
-        let _ = std::fs::remove_dir_all(&e.dir);
     }
 
     #[tokio::test]
@@ -496,7 +493,6 @@ mod tests {
         stage(&e, "v0.2.0", "0.2.0");
         assert!(e.helper.run().await.unwrap_err().contains("release key"));
         assert!(installed(&e).contains("tonearm 0.1.0"));
-        let _ = std::fs::remove_dir_all(&e.dir);
     }
 
     #[tokio::test]
@@ -527,7 +523,6 @@ mod tests {
             "a failed install keeps no previous version"
         );
         assert_eq!(e.restarts.load(Ordering::SeqCst), 2);
-        let _ = std::fs::remove_dir_all(&e.dir);
     }
 
     #[tokio::test]
@@ -552,7 +547,6 @@ mod tests {
             (job.action, job.stage, job.version.as_str()),
             (JobAction::Rollback, Stage::Done, "0.1.0")
         );
-        let _ = std::fs::remove_dir_all(&e.dir);
     }
 
     #[tokio::test]
@@ -567,7 +561,6 @@ mod tests {
         assert!(!e.helper.state_dir.join(REQUEST_FILE).exists());
         assert_eq!(status(&e).job.unwrap().stage, Stage::Failed);
         assert!(installed(&e).contains("tonearm 0.1.0"));
-        let _ = std::fs::remove_dir_all(&e.dir);
     }
 
     #[test]

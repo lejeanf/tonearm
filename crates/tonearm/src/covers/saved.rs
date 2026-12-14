@@ -46,34 +46,18 @@ pub(super) fn load_suggestions(state_dir: Option<&Path>) -> Vec<Saved> {
         tracing::warn!("cover-suggestions.json is too large: ignored");
         return Vec::new();
     }
-    let parsed = std::fs::read(&file)
-        .map_err(|e| e.to_string())
-        .and_then(|b| serde_json::from_slice::<Vec<Saved>>(&b).map_err(|e| e.to_string()));
-    match parsed {
-        Ok(v) => v
-            .into_iter()
-            .filter(|s| {
-                valid_album_id(&s.suggestion.album.id)
-                    && valid_candidate_id(&s.suggestion.candidate.id)
-            })
-            .collect(),
-        Err(e) => {
-            tracing::warn!(error = %e, "cannot read cover-suggestions.json");
-            Vec::new()
-        }
-    }
+    crate::fsutil::load_json::<Vec<Saved>>(&file)
+        .into_iter()
+        .filter(|s| {
+            valid_album_id(&s.suggestion.album.id) && valid_candidate_id(&s.suggestion.candidate.id)
+        })
+        .collect()
 }
 
 pub(super) async fn save_suggestions(file: &Path, suggestions: &[Saved]) {
-    let json = match serde_json::to_vec(suggestions) {
-        Ok(j) => j,
-        Err(_) => return,
-    };
-    let file = file.to_path_buf();
-    let result = tokio::task::spawn_blocking(move || {
-        crate::secrets::write_private(&file, &json).map_err(|e| e.to_string())
-    })
-    .await;
+    let (file, saved) = (file.to_path_buf(), suggestions.to_vec());
+    let result =
+        tokio::task::spawn_blocking(move || crate::fsutil::save_json(&file, &saved, 0o600)).await;
     if !matches!(result, Ok(Ok(()))) {
         tracing::warn!("cannot save cover-suggestions.json");
     }

@@ -331,6 +331,7 @@ fn env_bool(name: &str, value: &str) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TempDir;
 
     fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
         move |k| {
@@ -341,12 +342,11 @@ mod tests {
         }
     }
 
-    fn temp_file(tag: &str, text: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("tonearm-config-{tag}-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+    fn temp_file(tag: &str, text: &str) -> (TempDir, PathBuf) {
+        let dir = TempDir::new(&format!("config-{tag}"));
         let path = dir.join("config.toml");
         std::fs::write(&path, text).unwrap();
-        path
+        (dir, path)
     }
 
     #[test]
@@ -394,7 +394,7 @@ mod tests {
 
     #[test]
     fn the_environment_beats_the_file_which_beats_the_defaults() {
-        let path = temp_file(
+        let (_dir, path) = temp_file(
             "precedence",
             "[web]\nbind = \"127.0.0.1:9000\"\nallowed_hosts = [\"a.example\"]\n[storage]\nstate_dir = \"/tmp/from-file\"\n[log]\nlevel = \"debug\"\n",
         );
@@ -425,12 +425,11 @@ mod tests {
         assert_eq!(overridden.storage.state_dir, PathBuf::from("/tmp/from-env"));
         assert_eq!(overridden.log.level, "warn");
         assert!(overridden.web.admin_token);
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]
     fn trusted_proxies_are_validated_and_an_empty_list_with_the_flag_warns() {
-        let path = temp_file(
+        let (_dir, path) = temp_file(
             "proxies",
             "[web]\ntrust_forwarded_headers = true\ntrusted_proxies = [\"192.0.2.0/24\", \"::1\"]\n",
         );
@@ -444,12 +443,11 @@ mod tests {
         assert_eq!(empty.warnings.len(), 1);
         assert!(empty.warnings[0].contains("trusted_proxies is empty"));
         assert!(Config::load(&path, env(&[("TONEARM_TRUSTED_PROXIES", "proxy.example")])).is_err());
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]
     fn the_room_address_comes_from_the_file_or_the_environment_and_is_validated() {
-        let path = temp_file(
+        let (_dir, path) = temp_file(
             "room",
             "[room]
 cuemix_url = \"HTTP://192.0.2.9:8080/\"
@@ -464,7 +462,6 @@ cuemix_url = \"HTTP://192.0.2.9:8080/\"
         assert_eq!(cleared.config.room.cuemix_url, "");
         assert!(Config::load(&path, env(&[("TONEARM_CUEMIX_URL", "http://h/path")])).is_err());
         assert!(Config::load(&path, env(&[("TONEARM_CUEMIX_URL", "https://h")])).is_err());
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]

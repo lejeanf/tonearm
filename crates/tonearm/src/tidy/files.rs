@@ -4,6 +4,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
+use crate::fsutil::walk;
 use crate::library::files::is_audio;
 use crate::library::model::{album_dir, parent};
 
@@ -35,36 +36,23 @@ pub fn temp_copy(path: &Path) -> PathBuf {
 
 pub fn sweep(root: &Path, before: SystemTime) -> (u32, Vec<PathBuf>) {
     let (mut gone, mut kept) = (0, Vec::new());
-    let mut dirs = vec![root.to_path_buf()];
-    while let Some(dir) = dirs.pop() {
-        let Ok(entries) = std::fs::read_dir(dir) else {
+    for (entry, kind) in walk(root, usize::MAX).flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
             continue;
         };
-        for entry in entries.flatten() {
-            let Ok(kind) = entry.file_type() else {
-                continue;
-            };
-            if kind.is_dir() {
-                dirs.push(entry.path());
-                continue;
-            }
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else {
-                continue;
-            };
-            if !kind.is_file() || !name.starts_with(".tonearm-") || !name.ends_with(".tmp") {
-                continue;
-            }
-            if !name.starts_with(COPY) {
-                kept.push(entry.path());
-            } else if entry
-                .metadata()
-                .and_then(|m| m.modified())
-                .is_ok_and(|t| t < before)
-                && std::fs::remove_file(entry.path()).is_ok()
-            {
-                gone += 1;
-            }
+        if !kind.is_file() || !name.starts_with(".tonearm-") || !name.ends_with(".tmp") {
+            continue;
+        }
+        if !name.starts_with(COPY) {
+            kept.push(entry.path());
+        } else if entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t < before)
+            && std::fs::remove_file(entry.path()).is_ok()
+        {
+            gone += 1;
         }
     }
     (gone, kept)
@@ -198,22 +186,17 @@ pub fn prune(root: &Path, dirs: &BTreeSet<String>) {
     }
 }
 
-fn audio_under(root: &Path, dir: &str, depth: u8, out: &mut Vec<String>) -> Option<()> {
-    for entry in std::fs::read_dir(root.join(dir)).ok()? {
-        let entry = entry.ok()?;
-        let name = entry.file_name().into_string().ok()?;
-        let rel = format!("{dir}/{name}");
-        let kind = entry.file_type().ok()?;
-        if kind.is_dir() {
-            if depth == 0 {
-                return None;
-            }
-            audio_under(root, &rel, depth - 1, out)?;
-        } else if is_audio(Path::new(&name)) {
-            out.push(rel);
+fn audio_under(root: &Path, dir: &str) -> Option<Vec<String>> {
+    let mut out = Vec::new();
+    for met in walk(&root.join(dir), 4) {
+        let (entry, kind) = met?;
+        let path = entry.path();
+        let rel = path.strip_prefix(root).ok()?.to_str()?;
+        if !kind.is_dir() && is_audio(&path) {
+            out.push(rel.to_owned());
         }
     }
-    Some(())
+    Some(out)
 }
 
 pub fn companions(root: &Path, moves: &[(String, String)]) -> Vec<(String, String)> {
@@ -229,9 +212,8 @@ pub fn companions(root: &Path, moves: &[(String, String)]) -> Vec<(String, Strin
         .collect();
     let mut out = BTreeMap::new();
     for dir in dirs {
-        let mut music = Vec::new();
-        if audio_under(root, dir, 4, &mut music).is_none()
-            || !music.iter().all(|m| sources.contains(m.as_str()))
+        if !audio_under(root, dir)
+            .is_some_and(|music| music.iter().all(|m| sources.contains(m.as_str())))
         {
             continue;
         }
@@ -251,8 +233,7 @@ pub fn companions(root: &Path, moves: &[(String, String)]) -> Vec<(String, Strin
                 continue;
             };
             let travels = if kind.is_dir() {
-                let mut inner = Vec::new();
-                audio_under(root, &rel, 4, &mut inner).is_some() && inner.is_empty()
+                audio_under(root, &rel).is_some_and(|inner| inner.is_empty())
             } else {
                 kind.is_file() && !is_audio(Path::new(&name)) && !name.starts_with(".tonearm-")
             };
@@ -267,10 +248,10 @@ pub fn companions(root: &Path, moves: &[(String, String)]) -> Vec<(String, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TempDir;
 
-    fn library(files: &[&str]) -> PathBuf {
-        let root =
-            std::env::temp_dir().join(format!("tidy-files-{}-{}", std::process::id(), unique()));
+    fn library(files: &[&str]) -> TempDir {
+        let root = TempDir::new("files");
         for f in files {
             let p = root.join(f);
             std::fs::create_dir_all(p.parent().expect("parent")).expect("dirs");
@@ -299,7 +280,6 @@ mod tests {
             Some("a/1.flac".into())
         );
         rename(&root, "c/d/1.flac", "c/d/1.FLAC").expect("case only");
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -328,7 +308,6 @@ mod tests {
             companions(&root, &all[..1]),
             pairs(&[("x/Wall/CD1/cd.jpg", "x/1979 - Wall/cd.jpg")])
         );
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -348,7 +327,6 @@ mod tests {
         );
         assert!(!root.join("a/.tonearm-copy-1-1.tmp").exists());
         assert!(root.join("a/song.mp3").exists());
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -356,6 +334,5 @@ mod tests {
         let root = library(&["a"]);
         assert!(writable(&root).is_ok());
         assert!(writable(&root.join("nowhere")).is_err());
-        let _ = std::fs::remove_dir_all(root);
     }
 }

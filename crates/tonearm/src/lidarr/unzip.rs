@@ -199,6 +199,7 @@ pub fn extract(zip: &Path, into: &Path) -> Result<usize, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TempDir;
 
     pub fn stored(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut out = Vec::new();
@@ -238,7 +239,7 @@ mod tests {
 
     #[test]
     fn audio_and_pictures_land_flat_and_nothing_escapes() {
-        let dir = std::env::temp_dir().join(format!("ta-unzip-{}", std::process::id()));
+        let dir = TempDir::new("unzip");
         let into = dir.join("out");
         std::fs::create_dir_all(&into).unwrap();
         let zip = dir.join("a.zip");
@@ -267,7 +268,6 @@ mod tests {
         assert!(!dir.join("evil.flac").exists());
         std::fs::write(&zip, b"PK\x03\x04 not really").unwrap();
         assert!(extract(&zip, &into).is_err());
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

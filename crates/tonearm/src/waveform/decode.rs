@@ -190,6 +190,7 @@ pub fn envelope(path: &Path, limits: &Limits) -> Result<Vec<u8>, DecodeError> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::testing::TempDir;
 
     pub(crate) fn wav(rate: u32, n: usize, f: impl Fn(usize) -> i16) -> Vec<u8> {
         let data = (n * 2) as u32;
@@ -212,20 +213,17 @@ pub(crate) mod tests {
         v
     }
 
-    pub(crate) fn temp(name: &str, bytes: &[u8]) -> std::path::PathBuf {
-        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("tonearm-wf-{}-{n}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+    pub(crate) fn temp(name: &str, bytes: &[u8]) -> (TempDir, std::path::PathBuf) {
+        let dir = TempDir::new("wf");
         let p = dir.join(name);
         std::fs::write(&p, bytes).unwrap();
-        p
+        (dir, p)
     }
 
     #[test]
     fn a_ramp_gives_a_rising_envelope() {
         let n = 80_000;
-        let p = temp(
+        let (_dir, p) = temp(
             "ramp.wav",
             &wav(8000, n, |i| (i as f64 / n as f64 * 30_000.0) as i16),
         );
@@ -244,7 +242,7 @@ pub(crate) mod tests {
 
     #[test]
     fn silence_then_a_burst_is_located() {
-        let p = temp(
+        let (_dir, p) = temp(
             "burst.wav",
             &wav(8000, 32_000, |i| {
                 if (16_000..24_000).contains(&i) {
@@ -267,7 +265,7 @@ pub(crate) mod tests {
     #[test]
     fn a_long_file_is_merged_into_the_same_buckets() {
         let n = 2000 * 1200;
-        let p = temp(
+        let (_dir, p) = temp(
             "long.wav",
             &wav(2000, n, |i| if i > n / 2 { 10_000 } else { 100 }),
         );
@@ -348,7 +346,7 @@ pub(crate) mod tests {
     fn a_flac_file_gives_the_same_shape() {
         let n = 160_000;
         let loud = |i: usize| (n / 3..2 * n / 3).contains(&i);
-        let p = temp(
+        let (_dir, p) = temp(
             "shape.flac",
             &flac(8000, n, |i| if loud(i) { 12_000 } else { 300 }),
         );
@@ -381,17 +379,17 @@ pub(crate) mod tests {
 
     #[test]
     fn silence_is_flat_and_garbage_is_refused() {
-        let p = temp("quiet.wav", &wav(8000, 8000, |_| 0));
+        let (_dir, p) = temp("quiet.wav", &wav(8000, 8000, |_| 0));
         assert_eq!(envelope(&p, &Limits::default()).unwrap(), vec![0; BUCKETS]);
-        let p = temp("junk.flac", b"this is not audio at all, just words");
+        let (_dir, p) = temp("junk.flac", b"this is not audio at all, just words");
         assert!(envelope(&p, &Limits::default()).is_err());
-        let p = temp("empty.mp3", b"");
+        let (_dir, p) = temp("empty.mp3", b"");
         assert!(envelope(&p, &Limits::default()).is_err());
     }
 
     #[test]
     fn the_frame_and_time_caps_stop_a_decode_bomb() {
-        let p = temp("bomb.wav", &wav(8000, 80_000, |_| 1000));
+        let (_dir, p) = temp("bomb.wav", &wav(8000, 80_000, |_| 1000));
         let tight = Limits {
             max_frames: 4000,
             ..Limits::default()

@@ -400,6 +400,14 @@ MUTATIONS = [
         "it.keep_for_retry(merges.record().unwrap_or_else(|| Again {",
         "it.keep_for_retry(None::<Again>.unwrap_or_else(|| Again {",
     ),
+    (
+        "two writers of one file sharing a temporary name",
+        "lib|fsutil::tests::concurrent_writes",
+        "two writers of one file got in each other's way",
+        "fsutil.rs",
+        'let tmp = sibling(path, "", &format!(".{}-{n}.tmp", std::process::id()));',
+        'let _ = n;\n    let tmp = sibling(path, ".", ".tmp");\n    let _ = std::fs::remove_file(&tmp);',
+    ),
 ]
 
 

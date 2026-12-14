@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use tokio::sync::watch;
 use tonearm_proto::setting;
 
@@ -117,7 +117,7 @@ impl Settings {
         let defaults = with_known(defaults);
         let path = state_dir.join(FILE_NAME);
         let mut warnings = Vec::new();
-        let saved = valid(read_raw(&path)?, &path, &mut warnings);
+        let saved = valid(crate::fsutil::read_json_map(&path)?, &path, &mut warnings);
         let effective = overlay(&defaults, &saved);
         let (tx, _) = watch::channel(effective);
         Ok((
@@ -177,10 +177,11 @@ impl Settings {
                 "Could not save the setting on the server".to_owned()
             };
             let _lock = crate::fsutil::locked(&self.path).map_err(|e| failed(e.to_string()))?;
-            let mut on_disk = read_raw(&self.path).map_err(|e| failed(format!("{e:#}")))?;
+            let mut on_disk =
+                crate::fsutil::read_json_map(&self.path).map_err(|e| failed(format!("{e:#}")))?;
             on_disk.insert(key.to_owned(), value);
             let json = serde_json::to_vec_pretty(&on_disk).map_err(|e| e.to_string())?;
-            crate::secrets::write_private(&self.path, &json)
+            crate::fsutil::write_private(&self.path, &json)
                 .map_err(|e| failed(format!("{e:#}")))?;
             valid(on_disk, &self.path, &mut Vec::new())
         };
@@ -195,15 +196,6 @@ impl Settings {
             }
         });
         Ok(())
-    }
-}
-
-fn read_raw(path: &Path) -> Result<Values> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => serde_json::from_str(&text)
-            .with_context(|| format!("{} is not a JSON object of strings", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Values::new()),
-        Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
     }
 }
 
@@ -229,17 +221,11 @@ fn overlay(defaults: &Values, saved: &Values) -> Values {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn dir(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("tonearm-settings-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
-    }
+    use crate::testing::TempDir;
 
     #[test]
     fn a_setting_another_process_saved_survives_the_next_save() {
-        let d = dir("merge");
+        let d = TempDir::new("settings-merge");
         let (server, _) = Settings::load(&d, Values::new()).unwrap();
         server.set(setting::DISCOVER_SIMILAR, "off").unwrap();
         let (helper, _) = Settings::load(&d, Values::new()).unwrap();
@@ -257,7 +243,6 @@ mod tests {
             "off",
             "and the server sees it"
         );
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -272,7 +257,7 @@ mod tests {
 
     #[test]
     fn a_saved_setting_is_persisted_privately_and_wins_over_the_default() {
-        let d = dir("persist");
+        let d = TempDir::new("settings-persist");
         let defaults = Values::from([(
             setting::ROOM_CUEMIX_URL.to_owned(),
             "http://192.0.2.1".to_owned(),
@@ -301,12 +286,11 @@ mod tests {
         s.set(setting::ROOM_CUEMIX_URL, "").unwrap();
         let (cleared, _) = Settings::load(&d, defaults).unwrap();
         assert_eq!(cleared.get(setting::ROOM_CUEMIX_URL), "");
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
     fn a_saved_address_may_not_name_this_machine_but_the_operator_default_may() {
-        let d = dir("local");
+        let d = TempDir::new("settings-local");
         let own = "http://127.0.0.1:8080";
         let (s, _) = Settings::load(
             &d,
@@ -325,7 +309,6 @@ mod tests {
             assert!(s.set(setting::ROOM_CUEMIX_URL, bad).is_err(), "{bad}");
         }
         assert!(s.set(setting::ROOM_CUEMIX_URL, "http://192.0.2.9").is_ok());
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -358,7 +341,7 @@ mod tests {
 
     #[test]
     fn a_bad_file_value_is_ignored_and_a_bad_file_is_an_error() {
-        let d = dir("bad");
+        let d = TempDir::new("settings-bad");
         std::fs::write(
             d.join(FILE_NAME),
             r#"{"room.cuemix_url":"https://x","other":"y"}"#,
@@ -369,6 +352,5 @@ mod tests {
         assert_eq!(s.get(setting::ROOM_CUEMIX_URL), "");
         std::fs::write(d.join(FILE_NAME), "not json").unwrap();
         assert!(Settings::load(&d, Values::new()).is_err());
-        let _ = std::fs::remove_dir_all(&d);
     }
 }
