@@ -182,12 +182,14 @@ Details: [Updater](#updater) and [RELEASING.md](RELEASING.md).
 - **Look:** Apple-friendly: system fonts, large titles, inset grouped lists, switches,
   bottom sheets, safe areas. Compact rows (44 px, 56 px with a subtitle).
 - **Bottom bars:** the page scrolls inside `.shell` (fixed, `inset:0`); the tab bar and the
-  now-playing bar are fixed to its bottom, above `env(safe-area-inset-bottom)`. In a Home Screen
-  app (`display-mode: standalone`) the shell and both bars are placed from `100lvh` instead of
-  `bottom:0`: there are no browser bars there, so the large viewport is the screen, whatever
-  height WebKit gives the layout viewport. `e2e/artists-list.spec.ts` checks the bars against the
-  viewport's bottom edge with and without an iPhone safe area, and that the standalone rules
-  place them from `100lvh`; Chromium cannot show WebKit's standalone viewport itself.
+  now-playing bar are fixed to its bottom, above `env(safe-area-inset-bottom)`. In a narrow Home
+  Screen app (`display-mode: standalone`) the bars' content ends at
+  `min(100%, 100lvh - safe area)`: WebKit can end the layout viewport, and with it the fixed
+  elements' containing block and their painted area, a status bar's height above the screen's
+  bottom, while `100lvh` is the screen. The tab bar's background still runs to the containing
+  block's bottom. `e2e/artists-list.spec.ts` checks the bars with and without an iPhone safe area,
+  and emulates the short layout viewport with a transformed, shorter `<body>`: every tab icon and
+  label must lie inside the viewport and every ancestor's clip rect, above the bottom inset.
 - **Settings apply at once.** There are no Save buttons: a switch or choice sends one
   `SetSetting` command and shows a "Saved" check when the server acknowledges it; a text
   field applies on Enter or blur when valid. Only secrets, destructive confirmations and
