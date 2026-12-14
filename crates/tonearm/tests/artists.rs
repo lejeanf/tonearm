@@ -1,30 +1,20 @@
-//! Artist pictures end to end: a fake Lidarr (its artist posters) and the fake MPD. The
-//! index carries a photo version (or an album as the fallback), the endpoint serves the
-//! thumbnails, decisions (hits and misses) are remembered, the setting switches the online part
-//! off with no outbound call, and the user can choose the album cover or ask again.
-
 mod support;
 
 use std::io::{Cursor, Read as _};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use futures_util::SinkExt;
-use serde_json::Value;
 use support::*;
-use tokio_tungstenite::tungstenite::Message;
-use tonearm::engine::{self, EngineConfig};
 use tonearm::library::photos::{ArtistImages, Poster, norm_name};
-use tonearm::library::{self, LibraryConfig, PhotosConfig};
+use tonearm::library::{self, PhotosConfig};
 use tonearm::mpd::fake::{FakeMpd, FakeSong, Server, demo_library};
-use tonearm::mpd::{Client, Endpoint};
 use tonearm::net::Fetcher;
 use tonearm::settings::{Settings, Values};
 use tonearm_proto::library::{
     ArtistImage, ArtistPictures, CoverFlag, IndexArtist, LibraryIndex, PictureState, THUMB_LARGE,
     THUMB_SMALL,
 };
-use tonearm_proto::{ClientMsg, Command, ServerMsg, setting};
+use tonearm_proto::{Command, setting};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -39,8 +29,6 @@ fn photo_png(side: u32) -> Vec<u8> {
     out.into_inner()
 }
 
-/// A fake Lidarr: "Sample Quartet" has a poster, "Twin" two namesakes, each with its own
-/// poster; nobody else is held. Every artist asked about is logged.
 struct FakeLidarr {
     asked: Mutex<Vec<String>>,
 }
@@ -83,14 +71,6 @@ impl Rig {
         photos: bool,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let dir = TempDir::new("artists")?;
-        std::fs::create_dir_all(dir.join("state"))?;
-        let socket = dir.join("mpd.sock");
-        let server = mpd.serve_unix(&socket)?;
-        let client = Client::new(Endpoint::Unix(socket), None);
-        let player = engine::spawn(EngineConfig {
-            client: client.clone(),
-            state_dir: None,
-        });
         let settings = Settings::in_memory(Values::new());
         settings.set(setting::ARTIST_PHOTOS, "on")?;
         let mut cfg = PhotosConfig::new(
@@ -101,13 +81,14 @@ impl Rig {
         let _ = cfg.lidarr.set(fake);
         cfg.pace = Duration::ZERO;
         cfg.start_delay = Duration::ZERO;
-        let library = library::spawn(LibraryConfig {
-            client,
-            state_dir: Some(dir.join("state")),
-            music_root: None,
-            photos: photos.then_some(cfg),
-        });
-        let (p, l, s) = (player.clone(), library.clone(), settings.clone());
+        let MpdRig {
+            mpd,
+            server,
+            player,
+            library,
+            ..
+        } = mpd_rig(mpd, &dir, photos.then_some(cfg))?;
+        let (p, l, s) = (player, library.clone(), settings.clone());
         let web = harness_tuned(None, fixture_assets(), move |c| {
             c.player = Some(p);
             c.library = Some(l);
@@ -142,7 +123,6 @@ impl Rig {
         Ok(serde_json::from_str(&json)?)
     }
 
-    /// The index once `ok` holds for it.
     async fn index_where(
         &self,
         what: &str,
@@ -176,27 +156,6 @@ fn searches(fake: &FakeLidarr) -> Vec<String> {
     fake.asked.lock().unwrap().clone()
 }
 
-async fn send(
-    ws: &mut Ws,
-    id: u32,
-    cmd: Command,
-) -> Result<Option<String>, Box<dyn std::error::Error>> {
-    ws.send(Message::text(serde_json::to_string(&ClientMsg::Command {
-        id,
-        cmd,
-    })?))
-    .await?;
-    for _ in 0..500 {
-        let v: Value = next_json(ws).await?;
-        if let Ok(ServerMsg::Ack(a)) = serde_json::from_value(v)
-            && a.id == id
-        {
-            return Ok(a.error);
-        }
-    }
-    Err("no ack".into())
-}
-
 #[tokio::test]
 async fn photos_are_found_served_remembered_and_switched_off() -> TestResult {
     let fake = fake_lidarr();
@@ -208,7 +167,6 @@ async fn photos_are_found_served_remembered_and_switched_off() -> TestResult {
             photo_of(i) && i.albums.iter().all(|a| a.cover != CoverFlag::Unchecked)
         })
         .await?;
-    // Wait for the whole pass: the miss is decided too.
     let state = rig.dir.join("state/thumbs/artist-photos.json");
     let t0 = Instant::now();
     while !state.exists() {

@@ -1,10 +1,8 @@
 import { expect, test } from "@playwright/test";
-import { startServer } from "./start-server.mjs";
+import { gotoReady, useServer } from "./helpers";
 
-// The first track of the fake MPD's demo library: 200 s as far as MPD says.
 const TRACK = "The Example Band/First Light/01 Opening.flac";
 
-/** A WAV (the decoder goes by content, not by name): quiet, then loud. */
 function wav(seconds = 4, rate = 8000) {
   const n = seconds * rate;
   const b = Buffer.alloc(44 + n * 2);
@@ -24,23 +22,15 @@ function wav(seconds = 4, rate = 8000) {
   return b;
 }
 
-let target: Awaited<ReturnType<typeof startServer>>;
-test.beforeAll(async () => {
-  target = await startServer({ library: "demo", audio: { [TRACK]: wav() } });
-});
-test.afterAll(async () => {
-  await target?.stop();
-});
+const target = useServer({ library: "demo", audio: { [TRACK]: wav() } });
 
 test("the waveform seeks by tap, drag and arrow keys", async ({ page }) => {
   test.skip(!target.hasPlayer, "needs the Tonearm server and the fake MPD");
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto(`${target.url}/`);
-  await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
+  await gotoReady(page, `${target.url}/`);
   await page.locator(".np-open").click();
   const dialog = page.getByRole("dialog", { name: "Player" });
   const seek = dialog.getByRole("slider", { name: "Seek" });
-  // Preloaded and stopped: start it, then hold still so the positions are exact.
   await dialog.getByRole("button", { name: "Play", exact: true }).click();
   await dialog.getByRole("button", { name: "Pause", exact: true }).click();
   await expect(seek).toHaveClass(/\bwf\b/, { timeout: 30_000 });
@@ -56,12 +46,10 @@ test("the waveform seeks by tap, drag and arrow keys", async ({ page }) => {
 
   await page.mouse.click(at(0.75).x, at(0.75).y);
   await near(150);
-  // A fresh page asks the server, so the seek really was sent.
   await page.reload();
   await near(150);
 
   await expect(seek).toHaveClass(/wf/);
-  // The sheet slides in: measure once it stands still.
   await seek.hover();
   box = (await seek.boundingBox())!;
   await page.mouse.move(at(0.75).x, at(0.75).y);
@@ -81,7 +69,6 @@ test("the waveform seeks by tap, drag and arrow keys", async ({ page }) => {
   await expect(bars).toBeHidden();
 
   await dialog.getByRole("button", { name: "Close player" }).click();
-  // The sheet covers the bar until the route has changed: only then is it under the pointer.
   await expect(dialog).toBeHidden();
   const bar = page.getByRole("region", { name: "Now playing" });
   const mini = bar.getByRole("slider", { name: "Seek" });
@@ -137,14 +124,11 @@ test("the waveform seeks by tap, drag and arrow keys", async ({ page }) => {
 test("sliding sideways anywhere on the now-playing bar scrubs; taps stay taps", async ({ page }) => {
   test.skip(!target.hasPlayer, "needs the Tonearm server and the fake MPD");
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto(`${target.url}/`);
-  await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
+  await gotoReady(page, `${target.url}/`);
   const bar = page.getByRole("region", { name: "Now playing" });
   const mini = bar.getByRole("slider", { name: "Seek" });
   const play = bar.getByRole("button", { name: "Play", exact: true });
   const pause = bar.getByRole("button", { name: "Pause", exact: true });
-  // Playing for a moment, then held still: only a started track can be sought, and a fresh
-  // server has none.
   await expect(play.or(pause)).toBeVisible();
   if (await play.isVisible()) await play.click();
   await pause.click();
@@ -169,7 +153,6 @@ test("sliding sideways anywhere on the now-playing bar scrubs; taps stay taps", 
   await near(150);
   await expect(page).not.toHaveURL(/#\/player/);
 
-  // Starting on the play button: it scrubs, and does not press play.
   const button = (await play.boundingBox())!;
   const from = (button.x + button.width / 2 - box.x) / box.width;
   await slide(from, 0.5, button.y + button.height / 2);
@@ -191,7 +174,6 @@ test("sliding sideways anywhere on the now-playing bar scrubs; taps stay taps", 
   await near(100);
   await expect(page).not.toHaveURL(/#\/player/);
 
-  // A finger: the browser must hand the sideways slide to the page.
   const touch = await page.context().newCDPSession(page);
   const point = (type: string, f?: number) =>
     touch.send("Input.dispatchTouchEvent", {

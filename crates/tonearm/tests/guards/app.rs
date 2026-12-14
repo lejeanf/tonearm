@@ -7,7 +7,7 @@ use tonearm::mpd::fake::{FakeMpd, FakeSong, Server};
 use tonearm::mpd::{Client, Endpoint};
 use tonearm::web::admin::AdminToken;
 
-use crate::support::{Harness, fixture_assets, harness_tuned, http_request_within};
+use crate::support::{Harness, fixture_assets, flac_tagged, harness_tuned, http_request_within};
 
 pub type Error = Box<dyn std::error::Error>;
 
@@ -25,26 +25,17 @@ pub fn spare(n: usize) -> String {
 pub const LOSSLESS: &str = "Y/Original/01 Heroes.flac";
 pub const LOSSY: &str = "Y/Best Of/05 Heroes.mp3";
 
-fn flac(sum: u8, tag: &str) -> Vec<u8> {
-    let mut v = b"fLaC".to_vec();
-    v.extend([0x00, 0, 0, 34]);
-    let mut info = [0u8; 34];
-    info[18..34].fill(sum);
-    v.extend(info);
-    v.extend([0x84, 0, 0, u8::try_from(tag.len()).unwrap_or(0)]);
-    v.extend(tag.as_bytes());
-    v.extend(b"frames");
-    v
-}
-
 pub fn files() -> Vec<(String, Vec<u8>)> {
     let mut all = Vec::new();
     for n in 1..=SONGS {
         let sum = u8::try_from(n).unwrap_or(0);
-        all.push((original(n), flac(sum, &format!("TITLE=Song{n}"))));
-        all.push((spare(n), flac(sum, &format!("TITLE=Song{n}, other tags"))));
+        all.push((original(n), flac_tagged(sum, &format!("TITLE=Song{n}"))));
+        all.push((
+            spare(n),
+            flac_tagged(sum, &format!("TITLE=Song{n}, other tags")),
+        ));
     }
-    all.push((LOSSLESS.to_owned(), flac(100, "TITLE=Heroes")));
+    all.push((LOSSLESS.to_owned(), flac_tagged(100, "TITLE=Heroes")));
     all.push((LOSSY.to_owned(), b"ID3 not really, other audio".to_vec()));
     all
 }

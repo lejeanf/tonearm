@@ -1,4 +1,3 @@
-//! Ratings and the album trash, over a real folder and the fake MPD.
 #![cfg(unix)]
 
 mod support;
@@ -30,7 +29,6 @@ struct Rig {
     dir: TempDir,
 }
 
-/// An album in its own folder (with a cover), and two albums sharing one folder.
 const SONGS: [(&str, &str, &str, &str); 4] = [
     ("A/Own/01.flac", "A", "Own", "First"),
     ("A/Own/02.flac", "A", "Own", "Second"),
@@ -142,7 +140,6 @@ impl Rig {
             .map_or(0, |a| a.id)
     }
 
-    /// What MPD lists after a rescan of what is left.
     async fn rescanned(&self, list: &[(&str, &str, &str, &str)]) -> TestResult {
         self.mpd.set_library(songs(list));
         eventually("the rescan", Duration::from_secs(10), || {

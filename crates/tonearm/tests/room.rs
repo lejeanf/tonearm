@@ -1,7 +1,3 @@
-//! The room link against a fake cuemix-web server speaking the real 0.10.0 wire formats:
-//! connect, mirror, forward commands (with their real outcome), coalesce a knob drag,
-//! reconnect, and follow the address saved in the settings.
-
 mod support;
 
 use std::collections::HashMap;
@@ -24,15 +20,11 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[derive(Default)]
 struct Fake {
-    /// Bodies of `POST /api/v1/command`.
     posts: Vec<Value>,
-    /// Text frames the WebSocket client sent.
     ws_in: Vec<Value>,
     ws_connections: usize,
     summary_requests: usize,
-    /// Answer every command with this 400 error text instead of accepting it.
     refuse: Option<String>,
-    /// Answer every WebSocket command with an `error` event carrying this text.
     ws_error: Option<String>,
     main_db: i32,
     phones_db: i32,
@@ -113,7 +105,6 @@ async fn handle(
     };
     let first = String::from_utf8_lossy(&head[..n]);
     if first.starts_with("GET /ws ") {
-        // The real server's checks, in short: a browser Origin would be refused.
         let mut rx = events.subscribe();
         let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
             return;
@@ -123,7 +114,6 @@ async fn handle(
             s.ws_connections += 1;
             (s.main_db, s.phones_db)
         };
-        // What a new client receives first: snapshot, labels, presets, power.
         for text in [
             snapshot(main, phones),
             r#"{"event":"labels"}"#.to_owned(),
@@ -166,7 +156,6 @@ async fn handle(
             }
         }
     }
-    // Plain HTTP: read the request, answer, close.
     let mut raw = Vec::new();
     let mut buf = [0u8; 4096];
     let body_start = loop {
@@ -200,7 +189,6 @@ async fn handle(
         raw.extend_from_slice(&buf[..n]);
     }
     let body = &raw[body_start..];
-    // The real server refuses a browser Origin and unknown host names; we are neither.
     assert!(!head.to_ascii_lowercase().contains("\r\norigin:"), "{head}");
     let (status, json) = if head.starts_with("GET /api/v1/summary ") {
         state.lock().unwrap().summary_requests += 1;
@@ -223,7 +211,6 @@ async fn handle(
         match refuse {
             Some(e) => (400, json!({"ok":false,"error":e})),
             None => {
-                // Like the real engine: apply, then broadcast to every client.
                 let mut s = state.lock().unwrap();
                 match (cmd["cmd"].as_str(), cmd["param"].as_str()) {
                     (Some("set"), Some("main_vol")) => {
@@ -254,7 +241,6 @@ async fn handle(
         .await;
 }
 
-/// A Tonearm WebSocket client that keeps the latest room, settings and acks it saw.
 struct Client {
     ws: Ws,
     room: Value,
@@ -281,7 +267,6 @@ impl Client {
         Ok(c)
     }
 
-    /// Reads messages until `cond` holds (5 s at most).
     async fn until(&mut self, cond: impl Fn(&Client) -> bool) -> TestResult {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         while !cond(self) {
@@ -366,7 +351,6 @@ async fn the_room_mirrors_cuemix_and_follows_its_changes_both_ways() -> TestResu
     assert_eq!(c.room["main"]["on"], true);
     assert_eq!(c.settings["values"][ROOM_CUEMIX_URL], fake.url());
 
-    // A change made on cuemix-web's own screen reaches the Tonearm client.
     fake.send(power(false, true, Some("out")));
     c.until(|c| c.room["main"]["on"] == false).await?;
     assert_eq!(c.room["main"]["fading"], "out");
@@ -374,7 +358,6 @@ async fn the_room_mirrors_cuemix_and_follows_its_changes_both_ways() -> TestResu
     fake.send(json!({"event":"changed","params":[{"param":"phones_vol","db":-8.0}]}).to_string());
     c.until(|c| c.room["phones"]["db"] == -8).await?;
 
-    // A second client gets the current state in its greeting.
     let mut d = Client::connect(&h).await?;
     d.until(Client::connected).await?;
     assert_eq!(d.room["phones"]["db"], -8);
@@ -408,7 +391,6 @@ async fn commands_are_forwarded_with_their_real_outcome() -> TestResult {
     );
     c.until(|c| c.room["main"]["on"] == false).await?;
 
-    // The return level only exists on the WebSocket.
     let ack = c
         .call(json!({"cmd":"room_return_level","channel":"main","db":-33}))
         .await?;
@@ -424,7 +406,6 @@ async fn commands_are_forwarded_with_their_real_outcome() -> TestResult {
         vec![json!({"cmd":"set_return_level","channel":"main","db":-33})]
     );
 
-    // A refusal by cuemix-web is the answer to the command, in its own words.
     fake.with(|f| f.refuse = Some("speaker plug unreachable".into()));
     let ack = c
         .call(json!({"cmd":"room_power","channel":"main","on":true}))
@@ -434,7 +415,6 @@ async fn commands_are_forwarded_with_their_real_outcome() -> TestResult {
     Ok(())
 }
 
-// Several worker threads: commands must reach the room in the order they were sent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_knob_drag_becomes_a_few_writes_ending_on_the_last_value() -> TestResult {
     let fake = FakeCuemix::start().await;
@@ -465,7 +445,6 @@ async fn a_knob_drag_becomes_a_few_writes_ending_on_the_last_value() -> TestResu
         posts.last(),
         Some(&json!({"cmd":"set","param":"phones_vol","db":-21}))
     );
-    // Values only ever go forward: an old value never lands after a newer one.
     let dbs: Vec<i64> = posts.iter().filter_map(|p| p["db"].as_i64()).collect();
     assert!(dbs.windows(2).all(|w| w[0] < w[1]), "{dbs:?}");
     Ok(())
@@ -482,18 +461,15 @@ async fn the_link_comes_back_after_cuemix_drops_it() -> TestResult {
     fake.kick.notify_waiters();
     c.until(|c| !c.connected()).await?;
     assert_eq!(c.room["configured"], true);
-    // Commands are refused while the link is down, with a reason the user can read.
     let ack = c
         .call(json!({"cmd":"room_set","channel":"main","db":-5}))
         .await;
     if let Ok(ack) = ack {
-        // (The link may already be back on a fast machine; then the command simply works.)
         assert!(ack.get("error").is_some() || fake.with(|f| !f.posts.is_empty()));
     }
     c.until(Client::connected).await?;
     assert_eq!(fake.with(|f| f.ws_connections), 2);
 
-    // And state changes made while it was down are picked up from the new snapshot.
     fake.with(|f| f.main_db = -44);
     fake.kick.notify_waiters();
     c.until(|c| !c.connected()).await?;
@@ -521,7 +497,6 @@ async fn without_an_address_the_room_is_not_configured_and_commands_say_so() -> 
 
 #[tokio::test]
 async fn an_unreachable_address_is_reported_and_retried() -> TestResult {
-    // A port nothing listens on.
     let closed = {
         let l = TcpListener::bind("127.0.0.1:0").await?;
         l.local_addr()?
@@ -553,7 +528,6 @@ async fn the_address_saved_in_the_settings_is_applied_live() -> TestResult {
     assert_eq!(c.settings["values"][ROOM_CUEMIX_URL], second.url());
     assert_eq!(second.with(|f| f.ws_connections), 1);
 
-    // Bad addresses are refused with a message and change nothing.
     for bad in [
         "nonsense",
         "https://example.com",
@@ -571,7 +545,6 @@ async fn the_address_saved_in_the_settings_is_applied_live() -> TestResult {
     assert!(ack["error"].is_string(), "{ack}");
     assert!(c.connected());
 
-    // An empty address switches the room off; the card goes back to "not configured".
     let ack = c
         .call(json!({"cmd":"set_setting","key":"room.cuemix_url","value":""}))
         .await?;
@@ -680,7 +653,6 @@ async fn power_toggles_are_coalesced_and_follow_the_level_writes() -> TestResult
     let posts = fake.with(|f| f.posts.clone());
     let powers: Vec<&Value> = posts.iter().filter(|p| p["cmd"] == "power").collect();
     assert!(powers.len() <= 4, "{} power writes", powers.len());
-    // The level went out first, the last toggle (on = true) went out last.
     assert_eq!(posts.first().map(|p| p["cmd"].clone()), Some(json!("set")));
     assert_eq!(
         posts.last(),
@@ -705,7 +677,6 @@ async fn meters_go_only_to_clients_that_asked_and_stop_with_them() -> TestResult
     let mut c = Client::connect(&h).await?;
     c.until(Client::connected).await?;
 
-    // Meters stream in from the room, but nobody asked: nothing is sent.
     for i in 0..10u8 {
         fake.send(meter_frame(&[(46, 20 + i)]));
         tokio::time::sleep(Duration::from_millis(15)).await;
@@ -714,8 +685,6 @@ async fn meters_go_only_to_clients_that_asked_and_stop_with_them() -> TestResult
     idle.listen(Duration::from_millis(50)).await;
     assert!(c.meters.is_empty() && idle.meters.is_empty());
 
-    // Asking gets the current reading (silence), then the changes, Phones following Main
-    // until the patch says otherwise.
     let ack = c.call(json!({"cmd":"room_meters","on":true})).await?;
     assert!(ack.get("error").is_none(), "{ack}");
     c.until(|c| !c.meters.is_empty()).await?;
@@ -737,7 +706,6 @@ async fn meters_go_only_to_clients_that_asked_and_stop_with_them() -> TestResult
         Some(json!([24, 30]))
     );
 
-    // Never faster than about 16 a second, whatever the room sends (30 frames a second).
     let before = c.meters.len();
     for i in 0..45u8 {
         fake.send(meter_frame(&[(46, 40 + i % 5), (47, 90)]));
@@ -747,7 +715,6 @@ async fn meters_go_only_to_clients_that_asked_and_stop_with_them() -> TestResult
     let during = c.meters.len() - before;
     assert!((5..=26).contains(&during), "{during} updates in 1.5 s");
 
-    // The client that did not ask still got nothing; stopping stops the stream.
     idle.listen(Duration::from_millis(50)).await;
     assert!(idle.meters.is_empty());
     let ack = c.call(json!({"cmd":"room_meters","on":false})).await?;
@@ -761,7 +728,6 @@ async fn meters_go_only_to_clients_that_asked_and_stop_with_them() -> TestResult
     c.listen(Duration::from_millis(100)).await;
     assert_eq!(c.meters.len(), stopped);
 
-    // A connection that ends takes its interest with it: the next asker starts from silence.
     let mut d = Client::connect(&h).await?;
     d.call(json!({"cmd":"room_meters","on":true})).await?;
     fake.send(meter_frame(&[(46, 10)]));

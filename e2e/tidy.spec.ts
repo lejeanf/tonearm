@@ -1,34 +1,18 @@
-import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import { startServer } from "./start-server.mjs";
 import { doneOf, titlesAudio, trackFile } from "./tag-jobs.mjs";
+import { expectNoSeriousAxe, gotoReady, useServer } from "./helpers";
 
 const FILE = "Sample Quartet/Night Trains/01 Platform.flac";
 
-let target: Awaited<ReturnType<typeof startServer>>;
-test.beforeAll(async () => {
-  target = await startServer({
-    music: [FILE],
-    env: { TONEARM_COVER_SOURCES: "false" },
-    library: "demo",
-  });
-});
-test.afterAll(async () => {
-  await target?.stop();
-});
-test.beforeEach(() => {
-  test.skip(!target.hasPlayer, "needs the Tonearm server and the fake MPD (TONEARM_BIN, TONEARM_FAKE_MPD)");
-});
+const target = useServer({
+  music: [FILE],
+  env: { TONEARM_COVER_SOURCES: "false" },
+  library: "demo",
+}, { needs: "player" });
 
 async function open(page: Page) {
-  await page.goto(`${target.url}/#/music/tags`);
-  await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
-}
-
-async function axe(page: Page) {
-  const results = await new AxeBuilder({ page }).analyze();
-  const bad = results.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
-  expect(bad, JSON.stringify(bad.map((v) => [v.id, v.nodes.map((n) => n.target)]), null, 1)).toEqual([]);
+  await gotoReady(page, `${target.url}/#/music/tags`);
 }
 
 test("an album with missing tags is listed and unfolds in place", async ({ page }) => {
@@ -36,12 +20,12 @@ test("an album with missing tags is listed and unfolds in place", async ({ page 
   const row = page.getByRole("list", { name: "Needs you" }).getByRole("listitem").filter({ hasText: "Night Trains" });
   await expect(row).toContainText("album artist, genre");
   await expect(row.getByRole("button", { name: "Review: Night Trains" })).toBeVisible();
-  await axe(page);
+  await expectNoSeriousAxe(page);
   await row.getByRole("button", { name: /^Night Trains/ }).click();
   await expect(row.getByText(/^Sample Quartet\/Night Trains · \d+ changes?/)).toBeVisible();
   await expect(row.getByRole("button", { name: /Look up/ })).toHaveCount(0);
   await expect(page.getByRole("dialog")).toHaveCount(0);
-  await axe(page);
+  await expectNoSeriousAxe(page);
 });
 
 test("certain albums are apart, and the bulk fix sends exactly them", async ({ page }) => {
@@ -108,7 +92,7 @@ test("certain albums are apart, and the bulk fix sends exactly them", async ({ p
   await expect(page.getByText("Unlinked")).toHaveCount(0);
   await page.getByRole("button", { name: "Only not linked to MusicBrainz · 1" }).click();
   await expect(page.getByRole("button", { name: "Look up: Unlinked" })).toBeVisible();
-  await axe(page);
+  await expectNoSeriousAxe(page);
   await page.getByRole("button", { name: "Fix 2", exact: true }).click();
   const confirm = page.getByRole("dialog", { name: "Please confirm" });
   await expect(confirm).toContainText("1 of them also replaces values");
@@ -127,7 +111,7 @@ test("certain albums are apart, and the bulk fix sends exactly them", async ({ p
   await expect(page.getByRole("row").filter({ hasText: /Tenth|Second/ })).toContainText(["Second", "Tenth"]);
   await expect(page.getByText("2 changes")).toBeVisible();
   await expect(page.getByText("7 files with nothing to change")).toBeVisible();
-  await axe(page);
+  await expectNoSeriousAxe(page);
   const size = page.viewportSize()!;
   await page.setViewportSize({ width: 375, height: 760 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
@@ -140,7 +124,7 @@ test("certain albums are apart, and the bulk fix sends exactly them", async ({ p
   const artists = page.getByRole("list", { name: "Artists spelled several ways" });
   await artists.getByRole("button", { name: "Choose the spelling of Salt & Cedar" }).click();
   await artists.getByRole("radio", { name: /Salt and Cedar/ }).check();
-  await axe(page);
+  await expectNoSeriousAxe(page);
   await artists.getByRole("button", { name: "Merge into Salt and Cedar" }).click();
   await expect(confirm).toContainText("Change 46 tracks");
 });
@@ -154,7 +138,7 @@ test("the dry run shows every rename and changes nothing", async ({ page }) => {
   const files = row.getByRole("table", { name: "Files" });
   await expect(files.getByRole("row").filter({ hasText: "01 - Platform.flac" })).toBeVisible();
   await expect(files.getByRole("row").filter({ hasText: "01 - Platform.flac" })).toContainText("Sample Quartet");
-  await axe(page);
+  await expectNoSeriousAxe(page);
   expect(target.musicFile(FILE)).toBe(true);
 });
 
@@ -165,7 +149,7 @@ test("an album is renamed after a confirmation, and the change is undone", async
   await album.getByRole("button", { name: "Rename", exact: true }).click();
   const confirm = page.getByRole("dialog", { name: "Please confirm" });
   await expect(confirm).toContainText("Night Trains");
-  await axe(page);
+  await expectNoSeriousAxe(page);
   await confirm.getByRole("button", { name: "Cancel" }).click();
   expect(target.musicFile(FILE)).toBe(true);
 
@@ -179,7 +163,7 @@ test("an album is renamed after a confirmation, and the change is undone", async
   await confirm.getByRole("button", { name: "Undo" }).click();
   await expect.poll(() => target.musicFile(FILE)).toBe(true);
   await expect(change).toContainText("undone");
-  await axe(page);
+  await expectNoSeriousAxe(page);
 
   await page.goto(`${target.url}/#/settings/activity`);
   const today = page.getByRole("list", { name: "Today" });
@@ -187,7 +171,7 @@ test("an album is renamed after a confirmation, and the change is undone", async
   await expect(today).toContainText("Renamed 1 of 5 files: Sample Quartet");
   await expect(today).toContainText("02 Signal.flac: the file is not there");
   await expect(today).toContainText("Rename undone: Sample Quartet");
-  await axe(page);
+  await expectNoSeriousAxe(page);
 });
 
 test("Rename all shows its progress, can be stopped, and is one change", async ({ page }) => {
@@ -241,7 +225,7 @@ test("Rename all shows its progress, can be stopped, and is one change", async (
   await expect(job).toContainText("3,400 moved · 8 skipped · 2 failed");
   await expect(job.getByRole("progressbar")).toHaveAttribute("value", "3410");
   await expect(page.getByRole("button", { name: "Rename all" })).toBeDisabled();
-  await axe(page);
+  await expectNoSeriousAxe(page);
 
   await page.reload();
   await expect(job).toContainText("Renaming 3,410 of 12,305");
@@ -260,7 +244,7 @@ test("Rename all shows its progress, can be stopped, and is one change", async (
   await expect(run).toContainText("800 files");
   await run.getByRole("button", { name: "Details: Rename of 78 albums" }).click();
   await expect(run.getByRole("list", { name: "Albums" }).getByRole("listitem")).toHaveCount(2);
-  await axe(page);
+  await expectNoSeriousAxe(page);
   await run.getByRole("button", { name: "Undo" }).first().click();
   await confirm.getByRole("button", { name: "Undo" }).click();
   await expect.poll(() => (sent[2] as unknown[] | undefined)?.[0]).toBe("/api/tidy/run/10/undo");
@@ -308,7 +292,7 @@ test.describe("a tag job", () => {
     await expect(card).toContainText(/Adem\/Set \d\d\/\d\d\.flac/);
     const reloaded = await doneOf(card);
     await expect.poll(() => doneOf(card)).toBeGreaterThan(reloaded);
-    await axe(page);
+    await expectNoSeriousAxe(page);
     await card.getByRole("button", { name: "Stop" }).click();
     const end = page.getByRole("status").filter({ hasText: /stopped before the other [\d,]+/ });
     await expect(end).toContainText(/[\d,]+ of 3,000 files fixed, 0 failed/);
@@ -327,7 +311,7 @@ test.describe("a tag job", () => {
     await page.reload();
     await expect(end).toBeVisible();
     await expect(problems).toContainText("The file is read-only");
-    await axe(page);
+    await expectNoSeriousAxe(page);
     t.setMode(trackFile(1, 1), 0o644);
     await page.getByRole("button", { name: "Retry failed (1)" }).click();
     await expect(page.getByRole("status").filter({ hasText: "Wrote tags in 1 file" })).toBeVisible();
@@ -343,7 +327,7 @@ test.describe("a tag job", () => {
     const end = page.getByRole("status").filter({ hasText: "The server restarted while tags were being written" });
     await expect(end).toBeVisible({ timeout: 30_000 });
     await expect(card).toHaveCount(0);
-    await axe(page);
+    await expectNoSeriousAxe(page);
     await page.getByRole("button", { name: /^Retry failed \([\d,]+\)$/ }).click();
     await expect(card).toContainText("Writing tags");
     await expect(page.getByRole("status").filter({ hasText: /Wrote tags in [\d,]+ files/ })).toBeVisible({ timeout: 90_000 });

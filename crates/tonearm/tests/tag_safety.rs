@@ -4,16 +4,18 @@
 mod audio;
 #[path = "support/tag_inspect.rs"]
 mod inspect;
+mod support;
 
-use std::fs::{File, OpenOptions, Permissions};
-use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
+use std::fs::{File, OpenOptions};
+use std::os::unix::fs::{MetadataExt as _, symlink};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use audio::{EVERY, Folder, Kind, Rng};
+use audio::{EVERY, Folder, Kind, Rng, all_pass, folder_with};
 use inspect::{Parts, key, parts};
+use support::set_mode;
 use tonearm::tidy::tags::{self, Field, Skip, Values};
 
 const TITLE: [Field; 1] = [Field::Title];
@@ -22,22 +24,8 @@ fn title(value: &str) -> Values {
     vec![(Field::Title, vec![value.to_owned()])]
 }
 
-fn all_pass(failures: &[String]) {
-    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
-}
-
-fn folder_with(name: &str, kind: Kind, bytes: &[u8]) -> (Folder, PathBuf) {
-    let folder = Folder::new(name);
-    let path = folder.put(kind.file(), bytes);
-    (folder, path)
-}
-
 fn mode(path: &Path) -> u32 {
     std::fs::metadata(path).expect("metadata").mode() & 0o7777
-}
-
-fn set_mode(path: &Path, mode: u32) {
-    std::fs::set_permissions(path, Permissions::from_mode(mode)).expect("mode");
 }
 
 fn is_root() -> bool {

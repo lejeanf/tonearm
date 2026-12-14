@@ -1,28 +1,12 @@
-// Settings > Library: the music folder and its Test button, against the real server. Without
-// the root helper (as here) the server tests the folder itself and nothing can be saved.
-import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
-import { startServer } from "./start-server.mjs";
-
-let target: Awaited<ReturnType<typeof startServer>>;
-
-test.beforeAll(async () => {
-  target = await startServer({ library: "demo", music: ["Artist/Album/01.flac", "Artist/Album/02.mp3", "empty/notes.txt"] });
-});
-
-test.afterAll(async () => {
-  await target?.stop();
-});
-
-async function open(page: Page) {
-  await page.goto(`${target.url}/#/settings/library`);
-  await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
-}
+import { SAMPLE, expectNoSeriousAxe, gotoReady, libraryIn, ready, useServer } from "./helpers";
 
 test.describe("music folder", () => {
-  test.beforeEach(() => {
-    test.skip(!target.hasServer, "needs the server (TONEARM_BIN)");
-  });
+  const target = useServer({ library: "demo", music: ["Artist/Album/01.flac", "Artist/Album/02.mp3", "empty/notes.txt"] }, { needs: "server" });
+
+  async function open(page: Page) {
+    await gotoReady(page, `${target.url}/#/settings/library`);
+  }
 
   test("the folder in use is shown, and cannot be saved without the helper", async ({ page }) => {
     await open(page);
@@ -58,8 +42,122 @@ test.describe("music folder", () => {
     await path.fill(`${music}/empty`);
     await run.click();
     await expect(page.getByText("0 audio files found")).toBeVisible();
-    const results = await new AxeBuilder({ page }).analyze();
-    const bad = results.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
-    expect(bad, JSON.stringify(bad.map((v) => [v.id, v.nodes.map((n) => n.target)]))).toEqual([]);
+    await expectNoSeriousAxe(page);
+  });
+});
+
+test.describe("library (fake MPD, scale library)", () => {
+  const target = useServer(SAMPLE);
+
+  test("A-Z rail: fits above the player bar, and a tap lands on the letter's first artist", async ({ page }) => {
+    test.skip(!target.hasPlayer, "needs the fake MPD (TONEARM_FAKE_MPD)");
+    await page.setViewportSize({ width: 1100, height: 560 });
+    await page.addInitScript(() =>
+      document.addEventListener("DOMContentLoaded", () => {
+        const s = document.createElement("style");
+        s.textContent = ".al a.row{padding-bottom:4px}";
+        document.head.append(s);
+      }),
+    );
+    await page.goto(`${target.url}/#/music/artists`);
+    await libraryIn(page);
+    await page.locator(".al a.row").nth(20).waitFor();
+    const fit = await page.evaluate(() => [
+      document.querySelector(".rail")!.getBoundingClientRect().bottom,
+      document.querySelector(".np")!.getBoundingClientRect().top,
+    ]);
+    expect(fit[0]).toBeLessThanOrEqual(fit[1]);
+    await expect(page.locator(".rail")).toHaveClass(/short/);
+    for (const [letter, name] of [["M", "Marlowe"], ["F", "Fable"]]) {
+      const i = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".indexOf(letter);
+      const r = (await page.locator(".rail").boundingBox())!;
+      await page.mouse.click(r.x + r.width / 2, r.y + (r.height * (i + 0.5)) / 27);
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const under = document.querySelector(".msticky")!.getBoundingClientRect().bottom + 12;
+            return document.elementFromPoint(600, under)?.closest("li")?.querySelector(".rt")?.firstChild?.textContent ?? "";
+          }),
+        )
+        .toBe(`${name} Atlas 1`);
+    }
+  });
+
+  test("the artist list scrolls with a mouse drag and glides on release; a click still opens", async ({ page }) => {
+    test.skip(!target.hasPlayer, "needs the fake MPD (TONEARM_FAKE_MPD)");
+    await page.setViewportSize({ width: 1100, height: 700 });
+    await page.goto(`${target.url}/#/music/artists`);
+    await libraryIn(page);
+    await page.locator(".al a.row").nth(20).waitFor();
+    const top = () => page.evaluate(() => document.querySelector(".shell")!.scrollTop);
+    await page.mouse.move(500, 600);
+    await page.mouse.down();
+    for (let i = 1; i <= 12; i++) {
+      await page.mouse.move(500, 600 - i * 30);
+      await page.waitForTimeout(10);
+    }
+    await page.mouse.up();
+    const released = await top();
+    expect(released).toBeGreaterThan(300);
+    await expect.poll(top).toBeGreaterThan(released + 50);
+    await expect(page).toHaveURL(/#\/music\/artists$/);
+    await page.waitForTimeout(1500);
+    await page.mouse.click(500, 400);
+    await expect(page).toHaveURL(/#\/music\/artist\/\d+$/);
+  });
+
+  test("A-Z rail, artist page, album page, play and queue", async ({ page }) => {
+    test.skip(!target.hasPlayer, "needs the fake MPD (TONEARM_FAKE_MPD)");
+    await page.goto(`${target.url}/#/music/artists`);
+    await ready(page);
+    await libraryIn(page);
+    await expect(page.locator(".pill")).toHaveCount(0);
+    const rail = page.locator(".rail span");
+    await expect(rail).toHaveCount(27);
+    await rail.filter({ hasText: /^M$/ }).click();
+    const marlowe = page.locator(".al a.row").filter({ hasText: "Marlowe" }).first();
+    await expect(marlowe).toBeInViewport();
+    await expect(page.locator(".rail .on").filter({ hasText: /^M$/ })).toHaveCount(1);
+    await marlowe.click();
+    await expect(page.locator("#h-art")).toContainText("Marlowe");
+    await expect(page.getByText(/\d+ albums · \d+ tracks/)).toBeVisible();
+    await page.locator("a.tile").first().click();
+    await expect(page).toHaveURL(/#\/music\/album\/\d+$/);
+    const first = page.locator("ol.tracks li").first();
+    await expect(first).toBeVisible();
+    const title = (await first.locator(".rt").innerText()).split("\n")[0].trim();
+    await page.locator(".hbtns").getByRole("button", { name: "Play", exact: true }).click();
+    await page.getByRole("button", { name: "Add album to queue" }).click();
+    await expect(page.getByText("Added to queue")).toBeVisible();
+    await page.goto(`${target.url}/#/queue`);
+    await expect(page.locator("li.split").filter({ hasText: title }).first()).toBeVisible();
+  });
+
+  test("search finds artists, albums and tracks; a track hit plays", async ({ page }) => {
+    test.skip(!target.hasPlayer, "needs the fake MPD (TONEARM_FAKE_MPD)");
+    await page.goto(`${target.url}/#/music`);
+    await ready(page);
+    await libraryIn(page);
+    await page.getByLabel("Search your library").fill("harbour");
+    await expect(page.locator("#h-sa")).toBeVisible();
+    await expect(page.locator("#h-sb")).toBeVisible();
+    await expect(page.locator("#h-st")).toBeVisible();
+    await page.locator("#h-st").locator("..").getByRole("button", { name: /^Add .* to queue$/ }).first().click();
+    await expect(page.getByText("Added to queue")).toBeVisible();
+    await page.getByLabel("Search your library").fill("zzzz qqqq");
+    await expect(page.getByText("Nothing in your library matches.")).toBeVisible();
+  });
+
+  test("Settings > Library shows the real counts and rescans", async ({ page }) => {
+    test.skip(!target.hasPlayer, "needs the fake MPD (TONEARM_FAKE_MPD)");
+    await page.goto(`${target.url}/#/settings/library`);
+    await ready(page);
+    const value = (label: string) => page.locator(".setrow").filter({ hasText: label }).locator(".val");
+    await expect(value("Albums")).toHaveText("3000", { timeout: 30_000 });
+    await expect(value("Tracks")).toHaveText("40000");
+    await expect(value("Artists")).toHaveText("1000");
+    await page.getByRole("button", { name: "Rescan" }).click();
+    await expect(page.getByText("Rescan started")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Rescan" })).toBeEnabled({ timeout: 30_000 });
   });
 });

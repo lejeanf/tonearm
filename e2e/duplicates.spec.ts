@@ -1,48 +1,23 @@
-/**
- * Duplicates on a real server and the fake MPD's `duplicates` library: the songs with copies
- * are listed, two copies are compared in their row and one is flagged, and an exact copy is set aside
- * into the trash, restored from it, and deleted for good by emptying it. The files are a few bytes: the two copies of "Opening" are
- * the same bytes (exact copies), the two of "Paper Moon" are not.
- *
- * Needs TONEARM_BIN and TONEARM_FAKE_MPD.
- */
-import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
-import { startServer } from "./start-server.mjs";
+import { expectNoSeriousAxe, gotoReady, useServer } from "./helpers";
 
 const MAIN = "The Example Band/First Light/01 Opening.flac";
 const DOWNLOAD = "Downloads/The Example Band/First Light/01 Opening.flac";
 
-let target: Awaited<ReturnType<typeof startServer>>;
-test.beforeAll(async () => {
-  target = await startServer({
-    library: "duplicates",
-    env: { TONEARM_COVER_SOURCES: "false" },
-    audio: {
-      [MAIN]: Buffer.from("same audio"),
-      [DOWNLOAD]: Buffer.from("same audio"),
-      "The Example Band/First Light/03 Paper Moon.flac": Buffer.from("the original"),
-      "The Example Band/Best Of/03 Paper Moon.mp3": Buffer.from("a remaster"),
-    },
-  });
-});
-test.afterAll(async () => {
-  await target?.stop();
-});
-test.beforeEach(() => {
-  test.skip(!target.hasPlayer, "needs the Tonearm server and the fake MPD (TONEARM_BIN, TONEARM_FAKE_MPD)");
-});
+const target = useServer({
+  library: "duplicates",
+  env: { TONEARM_COVER_SOURCES: "false" },
+  audio: {
+    [MAIN]: Buffer.from("same audio"),
+    [DOWNLOAD]: Buffer.from("same audio"),
+    "The Example Band/First Light/03 Paper Moon.flac": Buffer.from("the original"),
+    "The Example Band/Best Of/03 Paper Moon.mp3": Buffer.from("a remaster"),
+  },
+}, { needs: "player" });
 
 async function open(page: Page) {
-  await page.goto(`${target.url}/#/music/duplicates`);
-  await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
+  await gotoReady(page, `${target.url}/#/music/duplicates`);
   await expect(page.getByText("2 songs with copies")).toBeVisible();
-}
-
-async function axe(page: Page) {
-  const results = await new AxeBuilder({ page }).analyze();
-  const bad = results.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
-  expect(bad, JSON.stringify(bad.map((v) => [v.id, v.nodes.map((n) => n.target)]), null, 1)).toEqual([]);
 }
 
 test("songs with copies are listed, exact copies apart from those to compare", async ({ page }) => {
@@ -56,7 +31,7 @@ test("songs with copies are listed, exact copies apart from those to compare", a
   await page.getByRole("button", { name: "Copies of Opening" }).click();
   await expect(opening.locator("li.keep")).toContainText(MAIN);
   await expect(opening.locator("li.goes")).toContainText(DOWNLOAD);
-  await axe(page);
+  await expectNoSeriousAxe(page);
 });
 
 test("on a phone the row says under the title what is kept and what goes", async ({ page }) => {
@@ -93,7 +68,7 @@ test("two copies are compared inside the row, and the one not kept is flagged, t
   await expect(kept).not.toHaveText(suggested);
   await cmp.getByRole("radio").nth(1).check();
   await expect(kept).toHaveText(suggested);
-  await axe(page);
+  await expectNoSeriousAxe(page);
   await cmp.getByRole("button", { name: "Keep this one, flag the others" }).click();
   await expect(page.getByText("1 song with copies")).toBeVisible();
   await page.getByRole("button", { name: "Flagged", exact: true }).click();
@@ -132,7 +107,7 @@ test("the list sorts by artist or album, and Fix decides the ticked songs after 
   await expect(bar).toContainText("1 selected");
   await page.getByRole("checkbox", { name: "Select every song listed" }).check();
   await expect(bar).toContainText("2 selected");
-  await axe(page);
+  await expectNoSeriousAxe(page);
   await bar.getByRole("button", { name: "Fix 2" }).click();
   const confirm = page.getByRole("dialog", { name: "Please confirm" });
   await expect(confirm).toContainText("Fix 2 songs?");
@@ -192,7 +167,7 @@ test("a running set-aside shows how far it is, with Stop, and locks the other bu
   await expect(card).toContainText("Setting aside 34 of 1,200…");
   await expect(card).toContainText(`${DOWNLOAD} · 1 failed`);
   await expect(page.getByRole("button", { name: /^Set aside 1 exact copy/ })).toBeDisabled();
-  await axe(page);
+  await expectNoSeriousAxe(page);
   await card.getByRole("button", { name: "Stop" }).click();
   await expect(card).toContainText("Stopping after this file…");
   await expect(card.getByRole("button", { name: "Stop" })).toBeDisabled();
@@ -250,7 +225,7 @@ test("a copy that cannot be set aside is named with its reason, and Retry failed
     await expect(page.getByRole("status").filter({ hasText: "0 of 1 fixed, 1 failed" })).toBeVisible({ timeout: 30_000 });
     await expect(page.getByRole("list", { name: "Problems" })).toContainText(`${DOWNLOAD}: not an exact copy of one that is kept`);
     expect(target.musicFile(DOWNLOAD), "the last copy stays").toBe(true);
-    await axe(page);
+    await expectNoSeriousAxe(page);
   } finally {
     target.moveMusic("held.flac", MAIN);
   }
@@ -283,7 +258,7 @@ test("Check this album leads to the songs of that album only, with a way back to
   await expect(rows).toHaveCount(1);
   await expect(rows).toContainText("Paper Moon");
   await expect(page.getByRole("button", { name: /^Set aside 1 exact copy/ })).toHaveCount(0);
-  await axe(page);
+  await expectNoSeriousAxe(page);
 
   await page.getByRole("link", { name: "Show all" }).click();
   await expect(page.getByText("2 songs with copies")).toBeVisible();
@@ -315,7 +290,7 @@ test("an exact copy is set aside into the trash after a confirmation, restored, 
   await expect(page.getByRole("region", { name: "Selection" })).toHaveCount(0);
   await page.getByRole("checkbox", { name: `Select ${DOWNLOAD}` }).check();
   await expect(page.getByRole("checkbox", { name: "Select everything in the trash" })).toBeChecked();
-  await axe(page);
+  await expectNoSeriousAxe(page);
   await page.getByRole("region", { name: "Selection" }).getByRole("button", { name: "Restore 1" }).click();
   await expect.poll(() => target.musicFile(DOWNLOAD)).toBe(true);
   await expect(page.getByText("The trash is empty.")).toBeVisible();
@@ -327,7 +302,7 @@ test("an exact copy is set aside into the trash after a confirmation, restored, 
   await page.getByRole("link", { name: "Open the trash" }).click();
   await page.getByRole("button", { name: "Empty trash" }).click();
   await expect(confirm).toContainText("Delete 1 song (");
-  await axe(page);
+  await expectNoSeriousAxe(page);
   await confirm.getByRole("button", { name: "Delete for good" }).click();
   await expect.poll(() => target.trashed(DOWNLOAD)).toBe(false);
   expect(target.musicFile(DOWNLOAD)).toBe(false);
