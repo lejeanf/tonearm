@@ -1,7 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -14,6 +13,7 @@ use tonearm_proto::lidarr::{
 use tonearm_proto::setting;
 
 use super::client::Client;
+use super::daily::Daily;
 use super::model::{Album, Artist};
 use super::related::{self, Related};
 use super::{Inner, Lidarr, LidarrError, already_there};
@@ -73,7 +73,7 @@ struct Candidate {
     similar_to: Vec<String>,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 struct SimilarCache {
     at_ms: u64,
     candidates: Vec<Candidate>,
@@ -81,7 +81,7 @@ struct SimilarCache {
 
 const RELATED_VERSION: u32 = 3;
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 struct RelatedCache {
     #[serde(default)]
     version: u32,
@@ -104,15 +104,13 @@ pub struct Discover {
     pub(super) mb_url: String,
     pub(super) mb_mirror: bool,
     pub(super) state_dir: Option<PathBuf>,
-    pub(super) mb_cache: Mutex<Option<super::mb::Cache>>,
+    pub(super) mb_cache: Daily<super::mb::Cache>,
     pub(super) cache_file: Mutex<()>,
     pub(super) label_searches: Mutex<super::mb::LabelSearches>,
-    related: Mutex<Option<RelatedCache>>,
-    related_busy: AtomicBool,
+    related: Arc<Daily<Option<RelatedCache>>>,
     snapshot: Mutex<Option<Arc<Snapshot>>>,
     job: Mutex<AddJob>,
-    similar: Mutex<Option<SimilarCache>>,
-    similar_busy: AtomicBool,
+    similar: Arc<Daily<Option<SimilarCache>>>,
     cover_failed: Mutex<HashMap<String, Instant>>,
 }
 
@@ -134,15 +132,13 @@ impl Discover {
             mb_url: mb_url.trim_end_matches('/').to_owned(),
             mb_mirror,
             state_dir: state_dir.map(Path::to_path_buf),
-            mb_cache: Mutex::new(None),
+            mb_cache: Daily::new(state_dir.map(|d| d.join(super::mb::CACHE_FILE))),
             cache_file: Mutex::new(()),
             label_searches: Mutex::new(super::mb::LabelSearches::default()),
-            related: Mutex::new(None),
-            related_busy: AtomicBool::new(false),
+            related: Arc::new(Daily::new(state_dir.map(|d| d.join(RELATED_FILE)))),
             snapshot: Mutex::new(None),
             job: Mutex::new(AddJob::default()),
-            similar: Mutex::new(None),
-            similar_busy: AtomicBool::new(false),
+            similar: Arc::new(Daily::new(state_dir.map(|d| d.join(SIMILAR_FILE)))),
             cover_failed: Mutex::new(HashMap::new()),
         }
     }
@@ -652,79 +648,42 @@ impl Inner {
     }
 
     fn similar(self: &Arc<Self>, seeds: Vec<(String, String)>) -> Vec<Candidate> {
-        let d = &self.discover;
         let now = now_ms();
-        let mut cache = lock(&d.similar);
-        if cache.is_none() {
-            *cache = d
-                .state_dir
-                .as_ref()
-                .and_then(|s| crate::fsutil::load_json(&s.join(SIMILAR_FILE)));
-        }
-        let stale = cache
-            .as_ref()
-            .is_none_or(|c| now.saturating_sub(c.at_ms) > SUGGESTIONS_TTL_MS);
-        if stale
-            && !seeds.is_empty()
-            && d.similar_busy
-                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-                .is_ok()
-        {
-            let inner = self.clone();
-            tokio::spawn(async move {
-                let found = inner.fetch_similar(&seeds).await;
-                if let Some(c) = found {
-                    if let Some(dir) = &inner.discover.state_dir {
-                        let _ = crate::fsutil::save_json(&dir.join(SIMILAR_FILE), &c, 0o644);
-                    }
-                    *lock(&inner.discover.similar) = Some(c);
-                }
-                inner.discover.similar_busy.store(false, Ordering::SeqCst);
-            });
-        }
-        cache
-            .as_ref()
-            .map(|c| c.candidates.clone())
+        let inner = self.clone();
+        let wanted = !seeds.is_empty();
+        self.discover
+            .similar
+            .get_or_refresh(
+                |c| {
+                    wanted
+                        && c.as_ref()
+                            .is_none_or(|c| now.saturating_sub(c.at_ms) > SUGGESTIONS_TTL_MS)
+                },
+                || async move { inner.fetch_similar(&seeds).await.map(Some) },
+            )
+            .map(|c| c.candidates)
             .unwrap_or_default()
     }
 
     fn related(self: &Arc<Self>, seeds: Vec<(String, String)>) -> Vec<Related> {
-        let d = &self.discover;
         let now = now_ms();
-        let mut cache = lock(&d.related);
-        if cache.is_none() {
-            *cache = d
-                .state_dir
-                .as_ref()
-                .and_then(|s| crate::fsutil::load_json(&s.join(RELATED_FILE)));
-        }
-        let stale = cache.as_ref().is_none_or(|c| c.stale(now));
-        if stale
-            && !seeds.is_empty()
-            && d.related_busy
-                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-                .is_ok()
-        {
-            let inner = self.clone();
-            tokio::spawn(async move {
-                if let Some(mut candidates) = related::walk(&inner.discover, &seeds).await {
+        let inner = self.clone();
+        let wanted = !seeds.is_empty();
+        self.discover
+            .related
+            .get_or_refresh(
+                |c| wanted && c.as_ref().is_none_or(|c| c.stale(now)),
+                || async move {
+                    let mut candidates = related::walk(&inner.discover, &seeds).await?;
                     candidates.truncate(RELATED_KEPT);
-                    let c = RelatedCache {
+                    Some(Some(RelatedCache {
                         version: RELATED_VERSION,
                         at_ms: now_ms(),
                         candidates,
-                    };
-                    if let Some(dir) = &inner.discover.state_dir {
-                        let _ = crate::fsutil::save_json(&dir.join(RELATED_FILE), &c, 0o644);
-                    }
-                    *lock(&inner.discover.related) = Some(c);
-                }
-                inner.discover.related_busy.store(false, Ordering::SeqCst);
-            });
-        }
-        cache
-            .as_ref()
-            .map(|c| c.candidates.clone())
+                    }))
+                },
+            )
+            .map(|c| c.candidates)
             .unwrap_or_default()
     }
 
@@ -741,18 +700,9 @@ impl Inner {
                 pace: Some(Duration::from_secs(1)),
                 ..Request::json(&url, LB_MAX_BODY, LB_TIMEOUT)
             };
-            let list: Vec<Value> = match self.discover.lb.get(&req).await {
-                Ok(f) => match serde_json::from_slice(&f.body) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        tracing::warn!(error = %e, "ListenBrainz: unexpected answer");
-                        failures += 1;
-                        if failures >= 2 {
-                            break;
-                        }
-                        continue;
-                    }
-                },
+            let answer = self.discover.lb.get(&req).await;
+            let list: Vec<Value> = match answer.and_then(|f| f.json()) {
+                Ok(v) => v,
                 Err(why) => {
                     tracing::warn!(%why, "ListenBrainz: no suggestions");
                     failures += 1;

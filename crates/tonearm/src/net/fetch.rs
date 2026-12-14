@@ -122,6 +122,10 @@ pub struct Fetched {
 }
 
 impl Fetched {
+    pub fn json<T: serde::de::DeserializeOwned>(&self) -> Result<T, String> {
+        serde_json::from_slice(&self.body).map_err(|_| "the answer is not valid JSON".to_owned())
+    }
+
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
@@ -189,6 +193,10 @@ impl Fetcher {
             }
         }
         self.get(req).await
+    }
+
+    pub async fn get_json_patiently(&self, req: &Request<'_>) -> Result<serde_json::Value, String> {
+        self.get_patiently(req).await?.json()
     }
 
     pub async fn get(&self, req: &Request<'_>) -> Result<Fetched, String> {
@@ -808,6 +816,33 @@ mod tests {
                 _ => panic!("truncate={truncate}"),
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_json_answer_is_waited_for_and_must_be_json() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            for answer in [
+                "HTTP/1.0 503 Busy\r\n\r\n",
+                "HTTP/1.0 200 OK\r\n\r\n{\"n\":1}",
+                "HTTP/1.0 200 OK\r\n\r\n<html>",
+            ] {
+                let (mut s, _) = listener.accept().await.unwrap();
+                let _ = s.read(&mut [0u8; 1024]).await;
+                let _ = s.write_all(answer.as_bytes()).await;
+            }
+        });
+        let f = Fetcher::new(Some(addr));
+        let req = Request::json("http://api.example.com/x", 100, Duration::from_secs(5));
+        assert_eq!(
+            f.get_json_patiently(&req).await,
+            Ok(serde_json::json!({"n": 1}))
+        );
+        assert_eq!(
+            f.get_json_patiently(&req).await,
+            Err("the answer is not valid JSON".to_owned())
+        );
     }
 
     #[tokio::test(start_paused = true)]
