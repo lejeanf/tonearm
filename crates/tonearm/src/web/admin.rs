@@ -220,6 +220,7 @@ pub(super) async fn unpair(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TempDir;
 
     fn token() -> AdminToken {
         AdminToken::parse(&"ab".repeat(32)).unwrap()
@@ -310,8 +311,7 @@ mod tests {
 
     #[test]
     fn the_token_is_created_once_stored_in_the_secrets_and_kept() {
-        let dir = std::env::temp_dir().join(format!("tonearm-admin-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("admin");
         let (mut secrets, _) = Secrets::load(&dir, None).unwrap();
         assert!(read_token(&secrets).unwrap().is_none());
         let (first, created) = load_or_create(&mut secrets).unwrap();
@@ -322,6 +322,5 @@ mod tests {
         assert_eq!(first, again);
         secrets.set(SECRET_NAME, Secret::new("garbage")).unwrap();
         assert!(load_or_create(&mut secrets).is_err());
-        let _ = std::fs::remove_dir_all(dir);
     }
 }

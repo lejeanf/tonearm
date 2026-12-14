@@ -364,6 +364,7 @@ fn read_file(path: &Path) -> Result<FileData, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TempDir;
 
     fn d(name: &str) -> StationDraft {
         StationDraft {
@@ -378,18 +379,6 @@ mod tests {
 
     fn names(s: &RadioStore) -> Vec<String> {
         s.list().into_iter().map(|x| x.station.name).collect()
-    }
-
-    fn tmp() -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "tonearm-radio-test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .map_or(0, |t| t.as_nanos())
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
     }
 
     #[test]
@@ -452,7 +441,7 @@ mod tests {
 
     #[test]
     fn add_many_counts_added_skipped_and_problems_with_one_write() {
-        let dir = tmp();
+        let dir = TempDir::new("radio");
         let s = RadioStore::open(Some(&dir));
         s.add(d("Alpha")).unwrap();
         let mut bad = d("Broken");
@@ -464,7 +453,6 @@ mod tests {
         assert_eq!(r.problems.len(), 1);
         assert_eq!(r.problems[0].label, "Broken");
         assert_eq!(names(&s), ["Alpha", "Bravo", "Charlie"]);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -477,7 +465,7 @@ mod tests {
 
     #[test]
     fn the_list_survives_a_restart_with_ids_order_and_every_field() {
-        let dir = tmp();
+        let dir = TempDir::new("radio");
         {
             let s = RadioStore::open(Some(&dir));
             let mut full = d("Alpha");
@@ -508,7 +496,6 @@ mod tests {
         );
         let text = std::fs::read_to_string(dir.join(FILE_NAME)).unwrap();
         assert!(text.contains("\"version\": 1"), "{text}");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -521,7 +508,7 @@ mod tests {
             ),
             (r#"{"version":1,"stations":"nope"}"#, "damaged"),
         ] {
-            let dir = tmp();
+            let dir = TempDir::new("radio");
             std::fs::write(dir.join(FILE_NAME), content).unwrap();
             let s = RadioStore::open(Some(&dir));
             assert!(s.list().is_empty());
@@ -534,13 +521,12 @@ mod tests {
                 std::fs::read_to_string(dir.join(FILE_NAME)).unwrap(),
                 content
             );
-            std::fs::remove_dir_all(dir).unwrap();
         }
     }
 
     #[test]
     fn an_edit_on_disk_is_picked_up_and_published() {
-        let dir = tmp();
+        let dir = TempDir::new("radio");
         let s = RadioStore::open(Some(&dir));
         let mut rx = s.subscribe();
         s.add(d("Alpha")).unwrap();
@@ -553,15 +539,14 @@ mod tests {
         assert_eq!(rx.borrow_and_update().len(), 2);
         s.add(d("Charlie")).unwrap();
         assert_eq!(names(&other), ["Alpha", "Bravo", "Charlie"]);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn two_processes_adding_at_once_lose_nothing() {
-        let dir = tmp();
+        let dir = TempDir::new("radio");
         let threads: Vec<_> = (0..2)
             .map(|t| {
-                let dir = dir.clone();
+                let dir = dir.to_path_buf();
                 std::thread::spawn(move || {
                     let s = RadioStore::open(Some(&dir));
                     for i in 0..20 {
@@ -577,12 +562,11 @@ mod tests {
         assert_eq!(all.len(), 40);
         let ids: std::collections::BTreeSet<u32> = all.iter().map(|s| s.id).collect();
         assert_eq!(ids.len(), 40, "no id given twice");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_write_that_fails_is_reported_and_adds_nothing() {
-        let dir = tmp();
+        let dir = TempDir::new("radio");
         let s = RadioStore::open(Some(&dir));
         s.add(d("Alpha")).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();

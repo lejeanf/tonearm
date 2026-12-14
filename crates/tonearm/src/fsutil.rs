@@ -159,12 +159,11 @@ pub(crate) fn take_request(path: &Path, max: usize) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TempDir;
 
     #[test]
     fn atomic_writes_replace_and_limited_reads_refuse_big_files() {
-        let d = std::env::temp_dir().join(format!("tonearm-fsutil-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
+        let d = TempDir::new("fsutil");
         let f = d.join("x.json");
         write_atomic(&f, b"one", 0o644).unwrap();
         write_atomic(&f, b"two", 0o644).unwrap();
@@ -182,16 +181,13 @@ mod tests {
             std::os::unix::fs::symlink(&f, &link).unwrap();
             assert!(read_limited(&link, 10).is_err(), "links are not followed");
         }
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[cfg(unix)]
     #[test]
     fn a_lock_is_exclusive_between_opens_and_works_on_a_read_only_lock_file() {
         use std::os::unix::fs::PermissionsExt as _;
-        let d = std::env::temp_dir().join(format!("tonearm-lock-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
+        let d = TempDir::new("lock");
         let f = d.join("x.json");
         let held = locked(&f).unwrap();
         let lock = d.join("x.json.lock");
@@ -220,13 +216,11 @@ mod tests {
         std::os::unix::fs::symlink(d.join("elsewhere"), &lock).unwrap();
         assert!(locked(&f).is_err(), "a link is not followed");
         assert!(!d.join("elsewhere").exists());
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
     fn a_failed_write_leaves_no_temporary_file() {
-        let d = std::env::temp_dir().join(format!("tonearm-fsutil-fail-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
+        let d = TempDir::new("fsutil-fail");
         let target = d.join("x.json");
         std::fs::create_dir_all(target.join("in-the-way")).unwrap();
         assert!(write_atomic(&target, b"one", 0o600).is_err());
@@ -236,6 +230,5 @@ mod tests {
         write_atomic(&target, b"two", 0o600).unwrap();
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
         assert_eq!(std::fs::read(&target).unwrap(), b"two");
-        let _ = std::fs::remove_dir_all(&d);
     }
 }

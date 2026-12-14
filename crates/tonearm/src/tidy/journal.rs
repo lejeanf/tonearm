@@ -297,11 +297,11 @@ impl Journal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TempDir;
 
     #[test]
     fn a_run_is_listed_as_one_change_and_undone_as_one() {
-        let dir =
-            std::env::temp_dir().join(format!("tidy-journal-{}", super::super::files::unique()));
+        let dir = TempDir::new("journal");
         let journal = Journal::new(&dir, &Listed::default());
         let batch = |id, run, undone| Batch {
             id,
@@ -321,6 +321,5 @@ mod tests {
         let standing = journal.run_batches(41);
         assert_eq!(standing.len(), 59);
         assert_eq!(standing[0].id, 100);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }

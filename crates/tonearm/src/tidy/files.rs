@@ -267,10 +267,10 @@ pub fn companions(root: &Path, moves: &[(String, String)]) -> Vec<(String, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TempDir;
 
-    fn library(files: &[&str]) -> PathBuf {
-        let root =
-            std::env::temp_dir().join(format!("tidy-files-{}-{}", std::process::id(), unique()));
+    fn library(files: &[&str]) -> TempDir {
+        let root = TempDir::new("files");
         for f in files {
             let p = root.join(f);
             std::fs::create_dir_all(p.parent().expect("parent")).expect("dirs");
@@ -299,7 +299,6 @@ mod tests {
             Some("a/1.flac".into())
         );
         rename(&root, "c/d/1.flac", "c/d/1.FLAC").expect("case only");
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -328,7 +327,6 @@ mod tests {
             companions(&root, &all[..1]),
             pairs(&[("x/Wall/CD1/cd.jpg", "x/1979 - Wall/cd.jpg")])
         );
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -348,7 +346,6 @@ mod tests {
         );
         assert!(!root.join("a/.tonearm-copy-1-1.tmp").exists());
         assert!(root.join("a/song.mp3").exists());
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -356,6 +353,5 @@ mod tests {
         let root = library(&["a"]);
         assert!(writable(&root).is_ok());
         assert!(writable(&root.join("nowhere")).is_err());
-        let _ = std::fs::remove_dir_all(root);
     }
 }
