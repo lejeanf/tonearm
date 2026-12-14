@@ -34,7 +34,7 @@ pub enum Skip {
     Unsupported,
     Unreadable,
     Unsaved,
-    OthersLost,
+    OthersLost(String),
     SoundChanged,
     NotBack,
     Other(String),
@@ -42,6 +42,9 @@ pub enum Skip {
 
 impl Skip {
     pub fn words(&self) -> String {
+        if let Self::OthersLost(what) = self {
+            return format!("rewriting it would lose a tag it holds ({what})");
+        }
         match self {
             Self::Gone => "the file is not there any more",
             Self::Link => "it is a link to a file, not a file",
@@ -55,7 +58,7 @@ impl Skip {
             Self::Unsupported => "this file type cannot be tagged",
             Self::Unreadable => "its tags have a field that cannot be read",
             Self::Unsaved => "its layout cannot be rewritten",
-            Self::OthersLost => "rewriting it would lose other tag fields",
+            Self::OthersLost(what) => what,
             Self::SoundChanged => "rewriting it would change the sound",
             Self::NotBack => "the new value did not read back",
             Self::Other(why) => why,
@@ -166,8 +169,12 @@ fn print(item: &impl std::fmt::Debug) -> u64 {
     feed.0.finish()
 }
 
+type Print = (u64, String);
+
 trait Format: SplitTag + Default + Clone {
-    fn prints(&self) -> Vec<u64>;
+    const TYPE: TagType;
+
+    fn prints(&self) -> Vec<Print>;
 
     fn finish(self, _edits: &Values) -> Self {
         self
@@ -183,8 +190,12 @@ trait Format: SplitTag + Default + Clone {
 }
 
 impl Format for Id3v2Tag {
-    fn prints(&self) -> Vec<u64> {
-        self.into_iter().map(print).collect()
+    const TYPE: TagType = TagType::Id3v2;
+
+    fn prints(&self) -> Vec<Print> {
+        self.into_iter()
+            .map(|f| (print(f), f.id_str().to_owned()))
+            .collect()
     }
 
     fn finish(mut self, edits: &Values) -> Self {
@@ -208,11 +219,16 @@ impl Format for Id3v2Tag {
 }
 
 impl Format for VorbisComments {
-    fn prints(&self) -> Vec<u64> {
-        let pictures = self.pictures().iter().map(|p| print(&p.0));
+    const TYPE: TagType = TagType::VorbisComments;
+
+    fn prints(&self) -> Vec<Print> {
+        let pictures = self
+            .pictures()
+            .iter()
+            .map(|p| (print(&p.0), "a picture".to_owned()));
         self.items()
             .filter(|i| !i.1.is_empty())
-            .map(|i| print(&i))
+            .map(|i| (print(&i), i.0.to_owned()))
             .chain(pictures)
             .collect()
     }
@@ -221,9 +237,13 @@ impl Format for VorbisComments {
         let mut tag = self.clone();
         for (field, new) in edits {
             let key = field.key().map_key(TagType::VorbisComments)?;
+            let named = |k: &str| {
+                ItemKey::from_key(TagType::VorbisComments, &k.to_ascii_uppercase())
+                    == Some(field.key())
+            };
             let spelled: Vec<String> = tag
                 .items()
-                .filter(|(k, _)| k.eq_ignore_ascii_case(key))
+                .filter(|(k, _)| k.eq_ignore_ascii_case(key) || named(k))
                 .map(|(k, _)| k.to_owned())
                 .collect();
             for old in spelled {
@@ -238,14 +258,30 @@ impl Format for VorbisComments {
 }
 
 impl Format for lofty::mp4::Ilst {
-    fn prints(&self) -> Vec<u64> {
-        self.into_iter().map(print).collect()
+    const TYPE: TagType = TagType::Mp4Ilst;
+
+    fn prints(&self) -> Vec<Print> {
+        self.into_iter()
+            .map(|a| {
+                let name = match a.ident() {
+                    lofty::mp4::AtomIdent::Fourcc(code) => {
+                        code.iter().map(|&c| char::from(c)).collect()
+                    }
+                    lofty::mp4::AtomIdent::Freeform { name, .. } => name.to_string(),
+                };
+                (print(a), name)
+            })
+            .collect()
     }
 }
 
 impl Format for lofty::ape::ApeTag {
-    fn prints(&self) -> Vec<u64> {
-        self.into_iter().map(print).collect()
+    const TYPE: TagType = TagType::Ape;
+
+    fn prints(&self) -> Vec<Print> {
+        self.into_iter()
+            .map(|i| (print(i), i.key().to_owned()))
+            .collect()
     }
 }
 
@@ -307,18 +343,22 @@ kind!(lofty::ogg::OpusFile);
 #[derive(Debug)]
 struct Seen {
     values: Values,
-    others: Vec<u64>,
+    others: Vec<Print>,
 }
 
 impl Seen {
-    fn keeps(&self, before: &Seen) -> bool {
-        let mut left = self.others.clone();
-        before.others.iter().all(|o| {
-            left.iter()
-                .position(|l| l == o)
-                .map(|at| left.swap_remove(at))
-                .is_some()
-        })
+    fn lost(&self, before: &Seen) -> Option<String> {
+        let mut left: Vec<u64> = self.others.iter().map(|o| o.0).collect();
+        before
+            .others
+            .iter()
+            .find(|o| {
+                left.iter()
+                    .position(|l| *l == o.0)
+                    .map(|at| left.swap_remove(at))
+                    .is_none()
+            })
+            .map(|o| o.1.clone())
     }
 }
 
@@ -365,9 +405,20 @@ where
             .items()
             .filter(|i| !keys.contains(&i.key()))
             .filter(|i| i.value().text().is_none_or(|t| !t.is_empty()))
-            .map(print),
+            .map(|i| {
+                let name = i.key().map_key(A::Tag::TYPE);
+                (
+                    print(i),
+                    name.map_or_else(|| format!("{:?}", i.key()), str::to_owned),
+                )
+            }),
     );
-    others.extend(generic.pictures().iter().map(print));
+    others.extend(
+        generic
+            .pictures()
+            .iter()
+            .map(|p| (print(p), "a picture".to_owned())),
+    );
     let seen = Seen {
         values: fields
             .iter()
@@ -408,14 +459,24 @@ fn pass_any<F: FileLike>(
     fields: &[Field],
     edits: Option<&Values>,
 ) -> Result<Seen, Skip> {
-    let strict = edits.is_some() && kind != FileType::Mpeg;
+    let mode = match edits.is_some() && kind != FileType::Mpeg {
+        true => ParsingMode::Strict,
+        false => ParsingMode::BestAttempt,
+    };
+    pass_in(kind, file, junk, fields, edits, mode)
+}
+
+fn pass_in<F: FileLike>(
+    kind: FileType,
+    file: &mut F,
+    junk: bool,
+    fields: &[Field],
+    edits: Option<&Values>,
+    mode: ParsingMode,
+) -> Result<Seen, Skip> {
     let parse = ParseOptions::new()
         .read_properties(false)
-        .parsing_mode(if strict {
-            ParsingMode::Strict
-        } else {
-            ParsingMode::BestAttempt
-        })
+        .parsing_mode(mode)
         .max_junk_bytes(if junk {
             id3::JUNK_WINDOW
         } else {
@@ -463,11 +524,20 @@ fn open(path: &Path) -> Result<Source, Skip> {
         _ => e.into(),
     })?;
     let like = file.metadata()?;
+    let named = FileType::from_path(path);
     let kind = Probe::new(std::io::BufReader::new(&mut file))
         .guess_file_type()?
         .file_type()
-        .or_else(|| FileType::from_path(path))
+        .or(named)
         .ok_or(Skip::Unsupported)?;
+    if kind == FileType::Mpeg && named.is_some_and(|n| n != kind) {
+        let mut start = [0; 3];
+        let got = sound::read_at(&mut file, 0, &mut start)?;
+        let mpeg = matches!(start[..got], [b'I', b'D', b'3'] | [0xFF, 0xE0..=0xFF, ..]);
+        if !mpeg {
+            return Err(Skip::Unreadable);
+        }
+    }
     let streamed = matches!(kind, FileType::Mpeg | FileType::Flac);
     if like.len() > if streamed { STREAMED } else { BUFFERED } {
         return Err(Skip::TooLarge);
@@ -493,7 +563,7 @@ pub fn read(path: &Path, fields: &[Field]) -> Result<Values, Skip> {
     let mut source = open(path)?;
     let junk = source.head.is_some();
     let Some(mended) = source.head.as_ref().and_then(id3::repaired) else {
-        return Ok(pass_any(source.kind, &mut source.file, junk, fields, None)?.values);
+        return shown(source.kind, &mut source.file, junk, fields);
     };
     let from = source.head.map_or(0, |h| h.bytes.len());
     let mut bytes = mended;
@@ -501,7 +571,21 @@ pub fn read(path: &Path, fields: &[Field]) -> Result<Values, Skip> {
     bytes.resize(tag + READ_AHEAD, 0);
     let got = sound::read_at(&mut source.file, from as u64, &mut bytes[tag..])?;
     bytes.truncate(tag + got);
-    Ok(pass_any(source.kind, &mut Cursor::new(bytes), junk, fields, None)?.values)
+    shown(source.kind, &mut Cursor::new(bytes), junk, fields)
+}
+
+fn shown<F: FileLike>(
+    kind: FileType,
+    file: &mut F,
+    junk: bool,
+    fields: &[Field],
+) -> Result<Values, Skip> {
+    match pass_any(kind, file, junk, fields, None) {
+        Err(Skip::Unreadable) => {
+            Ok(pass_in(kind, file, junk, fields, None, ParsingMode::Relaxed)?.values)
+        }
+        seen => Ok(seen?.values),
+    }
 }
 
 struct Copy(PathBuf);
@@ -562,19 +646,27 @@ fn check(source: &mut Source, copy: &Path, before: &Seen, edits: &Values) -> Res
     if !same_values(&now.values, edits) {
         return Err(Skip::NotBack);
     }
-    if !now.keeps(before) {
-        return Err(Skip::OthersLost);
+    if let Some(what) = now.lost(before) {
+        return Err(Skip::OthersLost(what));
     }
     if source.kind == FileType::Mpeg {
         let after = id3::head(&mut again).map_err(|_| Skip::NotBack)?;
-        if !id3::keeps_frames(source.head.as_ref(), after.as_ref(), &fields) {
-            return Err(Skip::OthersLost);
+        if let Some(what) = id3::lost_frame(source.head.as_ref(), after.as_ref(), &fields) {
+            return Err(Skip::OthersLost(what));
+        }
+    }
+    if matches!(source.kind, FileType::Wav | FileType::Aiff) {
+        let was = id3::held(&mut source.file, source.kind).map_err(|_| Skip::NotBack)?;
+        let now = id3::held(&mut again, source.kind).map_err(|_| Skip::NotBack)?;
+        let (was, now) = (was.as_ref().map(|h| &h.1), now.as_ref().map(|h| &h.1));
+        if let Some(what) = id3::lost_frame(was, now, &fields) {
+            return Err(Skip::OthersLost(what));
         }
     }
     if source.kind == FileType::Mp4 {
         let edited: Vec<&[u8]> = fields.iter().flat_map(|f| f.atoms()).copied().collect();
         if !sound::keeps_atoms(&mut source.file, &mut again, &edited)? {
-            return Err(Skip::OthersLost);
+            return Err(Skip::OthersLost("an item of the tag list".to_owned()));
         }
     }
     if !sound::same(source.kind, &mut source.file, &mut again)? {
@@ -661,6 +753,7 @@ fn rewritten(
     let fields: Vec<Field> = edits.iter().map(|e| e.0).collect();
     let (guard, mut copy) = copy_beside(path, source)?;
     step("save")?;
+    let held = id3::held(&mut copy, source.kind)?;
     let before = pass_any(
         source.kind,
         &mut copy,
@@ -668,6 +761,7 @@ fn rewritten(
         &fields,
         Some(edits),
     )?;
+    id3::put_back(&mut copy, source.kind, held.as_ref(), &fields)?;
     mark_changed(&copy, &source.like);
     copy.sync_all()?;
     let stamp = copy.metadata()?;
@@ -863,7 +957,7 @@ mod tests {
             id3::head(&mut b).expect("head"),
         );
         let kept = now.as_ref().is_some_and(|h| id3::repaired(h).is_none())
-            && id3::keeps_frames(was.as_ref(), now.as_ref(), &[edited])
+            && id3::lost_frame(was.as_ref(), now.as_ref(), &[edited]).is_none()
             && sound::same(FileType::Mpeg, &mut a, &mut b).expect("sound");
         std::fs::remove_file(old).expect("tidy");
         kept
@@ -932,10 +1026,8 @@ mod tests {
         let edits = vec![one(Field::Album, "Record")];
         let mut no_private = tag(&[("TALB", latin("Record"))]);
         no_private.extend(mp3());
-        assert_eq!(
-            checked("a.mp3", &old, &no_private, &edits),
-            Err(Skip::OthersLost)
-        );
+        let lost = checked("a.mp3", &old, &no_private, &edits);
+        assert!(matches!(lost, Err(Skip::OthersLost(_))), "{lost:?}");
         let mut kept = tag(&[
             ("TIT2", latin("First")),
             ("TPE1", latin("Band")),

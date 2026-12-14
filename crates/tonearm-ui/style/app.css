@@ -36,6 +36,7 @@ h2.gh,h3.gh{margin:20px 4px 8px;font-size:.8125rem;font-weight:600;letter-spacin
 a.btn{text-decoration:none}
 .btn.ghost{background:var(--field);color:var(--text)}
 .btn.ghost:hover{background:var(--raised)}
+.btn.ghost:disabled{background:var(--field);color:var(--dim);cursor:default}
 .btn.danger{background:var(--err-bg);color:var(--err);margin-top:12px;width:100%}
 .btn.sm{padding:0 14px}
 .btn .ic,.chip .ic{width:20px;height:20px}
@@ -787,7 +788,14 @@ table.diff{width:100%;margin:0 0 10px;border-collapse:collapse;table-layout:fixe
 }
 .ctbl.hist .ctr{min-height:40px;padding:2px 0}
 .ctbl.hist .c-main{cursor:default;font-size:.9375rem;line-height:1.2}
-.ctbl.hist .c-meta{display:block;flex:0 0 88px;text-align:left}
+.ctbl.hist .c-meta{display:block;flex:0 0 auto;max-width:none;text-align:right;font-variant-numeric:tabular-nums}
+.ctbl.hist .c-main small{display:block;font-size:.8125rem;color:var(--dim)}
+.ctbl.hist .c-main .c-narrow{display:none}
+.ctbl.hist .c-main .c-state{color:var(--warn)}
+.diff.d-log td{width:50%;vertical-align:top}
+.diff.d-log .d-part{display:inline-block;margin-right:.75em}
+.diff.d-log .d-file th{color:var(--dim);font-size:.75rem;font-weight:400;text-align:left;padding-bottom:0;border-bottom:0;overflow-wrap:anywhere}
+.diff.d-log tbody tr.d-file{border-bottom:0;height:auto}
 .ctbl.hist .c-act{width:96px;justify-content:flex-end}
 .ctbl.hist .c-main>*{white-space:normal;overflow-wrap:anywhere}
 .ctbl.hist .c-more{padding:0 0 6px 16px;list-style:none}
@@ -797,16 +805,35 @@ table.diff{width:100%;margin:0 0 10px;border-collapse:collapse;table-layout:fixe
 .run-card .btn{grid-column:2;grid-row:1;min-height:34px;width:auto;padding:0 14px;font-size:.875rem}
 .run-card progress{grid-column:1/-1;width:100%;height:6px;accent-color:var(--accent)}
 .job-head{font-variant-numeric:tabular-nums}
+.job-sub:has(+.run-body):empty{display:none}
+.run-body{grid-column:1/-1;min-width:0}
+.run-body .link{min-height:34px;padding:0;border:0;background:none;color:var(--accent);font:inherit;font-size:.875rem;cursor:pointer}
+.run-counts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:8px 0;font-variant-numeric:tabular-nums}
+.run-counts .count{display:flex;flex-direction:column}
+.run-counts dd{margin:0;font-size:1.0625rem}
+.run-counts dt{color:var(--dim);font-size:.75rem}
+.run-counts .ok,.run-log .ok{color:var(--ok)}
+.run-counts .bad,.run-log .bad{color:var(--err)}
+.run-now{display:flex;flex-direction:column;min-height:2.4em;color:var(--dim);font-size:.75rem;overflow-wrap:anywhere}
+.run-log{max-height:40vh;overflow:auto;margin:4px 0 0;padding:0;list-style:none;font-size:.8125rem}
+.run-log li{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px 12px;margin:0;padding:6px 0;border-top:.5px solid var(--line);overflow-wrap:anywhere}
+.run-log li:has(>button){display:block}
+.run-log time{color:var(--dim);font-variant-numeric:tabular-nums;white-space:nowrap}
+.run-log em{font-style:normal;text-align:right;max-width:22ch}
+.run-log .dim{color:var(--dim)}
+@media (max-width:600px){.run-counts{grid-template-columns:repeat(2,minmax(0,1fr))}.run-log li{grid-template-columns:auto minmax(0,1fr)}.run-log em{grid-column:2;text-align:left;max-width:none}}
 .job-sub{grid-column:1/-1;min-height:1.2em;color:var(--dim);font-size:.75rem;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .job-end{margin:8px 0;font-size:.875rem}
 .job-retry{margin:0 0 8px}
 .job-errs{max-height:30vh;overflow:auto;margin:0 0 8px;padding:0;list-style:none;font-size:.8125rem}
 .job-errs li{margin:0;padding:6px 0;border-top:.5px solid var(--line)}
-@media (max-width:699px){.ctbl.hist .c-meta{flex-basis:56px}.ctbl.hist .c-act{width:68px}}
+@media (max-width:699px){.ctbl.hist .c-act{width:68px}}
+@media (max-width:600px){.ctbl.hist .c-meta{display:none}.ctbl.hist .c-main .c-narrow{display:block}.ctbl.hist .c-more{padding-left:0}}
 .c-note{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0 12px;margin:0 0 6px;color:var(--dim);font-size:.8125rem;overflow-wrap:anywhere}
 .c-note .link{min-height:34px;padding:0;border:0;background:none;color:var(--accent);font:inherit;cursor:pointer}
 .sect-h h2{flex:1;min-width:0;margin:0;font-size:1.125rem}
 .sect-h p{flex:1;min-width:0;margin:0}
+@media (max-width:600px){.sect-h .sep{display:none}.sect-h .units{display:block}}
 .sect-h small{display:block;color:var(--dim);font-size:.75rem;font-weight:400}
 .filters{display:flex;gap:8px;margin:0 0 4px}
 .filters select{flex:0 1 46%;min-width:0}
@@ -864,3 +891,23 @@ button.more{display:block;width:100%;min-height:44px;padding:0;border:0;border-b
 .alb-check .btn{min-height:34px;width:auto;white-space:nowrap;text-decoration:none;display:inline-flex;align-items:center}
 .alb-check .ok{display:flex;align-items:center;gap:8px;padding:6px 0 4px}
 .alb-check .unchecked{padding:6px 0 2px}
+.left-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.left-head .more{flex:1;min-width:0;text-align:left;color:var(--warn)}
+.fixstep .sect-h{display:flex;align-items:baseline;gap:12px}
+.fixstep .sect-h h2{flex:1;min-width:0;overflow-wrap:anywhere}
+.fixstep .fx-why{display:block;color:var(--warn)}
+.fx-count{color:var(--dim);font-variant-numeric:tabular-nums}
+.fx-bar{display:flex;gap:2px;margin:8px 0}
+.fx-bar i{flex:1;height:6px;border-radius:3px;background:var(--line)}
+.fx-bar i.written{background:var(--ok)}
+.fx-bar i.skipped{background:var(--warn)}
+.fx-bar i.now{background:var(--accent)}
+.fx-tags{width:100%;table-layout:fixed;border-collapse:collapse;margin:12px 0}
+.fx-tags th,.fx-tags td{padding:6px 8px 6px 0;text-align:left;vertical-align:middle;overflow-wrap:anywhere;border-bottom:1px solid var(--line)}
+.fx-tags tr>:first-child{width:8.5em}
+.fx-tags td .inp{width:100%;min-width:0;box-sizing:border-box}
+.btns.fx-acts .btn{flex:0 1 auto;padding:0 20px}
+.btns.fx-acts .fx-back{margin-left:auto}
+.fx-keys{color:var(--dim);font-size:.8125rem}
+.fx-keys kbd{padding:0 5px;border:1px solid var(--line);border-radius:4px;font:inherit}
+@media (max-width:600px){.fx-keys{display:none}.fx-tags tr>:first-child{width:5.5em}.btns.fx-acts .btn{flex:1 1 40%}.btns.fx-acts .fx-back{margin-left:0}}

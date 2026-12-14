@@ -1,13 +1,12 @@
-//! The undo log, one file per batch.
-
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
-use tonearm_proto::tidy::BatchInfo;
+use tonearm_proto::tidy::{BatchDetail, BatchInfo, Change, FieldSummary, Rename};
 
-use super::tags::Values;
+use super::tags::{Field, Values};
+use crate::library::model::parent;
 use crate::library::write_atomic;
 
 const SHOWN: usize = 30;
@@ -23,9 +22,7 @@ pub struct TagEdit {
 pub struct Move {
     pub from: String,
     pub to: String,
-    /// A music file (the others are covers and the like).
     pub track: bool,
-    /// MPD's stickers of `from` (ratings, play counts).
     #[serde(default)]
     pub stickers: Vec<(String, String)>,
 }
@@ -33,7 +30,6 @@ pub struct Move {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ArtistMove {
     pub id: i64,
-    /// Lidarr's own paths.
     pub from: String,
     pub to: String,
 }
@@ -48,12 +44,10 @@ pub struct Batch {
     pub moves: Vec<Move>,
     #[serde(default)]
     pub lidarr: Vec<ArtistMove>,
-    /// MPD has rescanned and the playlists follow.
     #[serde(default)]
     pub synced: bool,
     #[serde(default)]
     pub undone: bool,
-    /// See [`BatchInfo::run`].
     #[serde(default)]
     pub run: u64,
     #[serde(default)]
@@ -82,7 +76,92 @@ impl Batch {
             unfinished: !self.synced,
             run: self.run,
             albums: self.albums,
+            summary: self.summary(),
         }
+    }
+
+    fn changes(&self) -> impl Iterator<Item = Change> + '_ {
+        self.tags.iter().flat_map(|edit| {
+            edit.after.iter().filter_map(|(field, after)| {
+                let before = edit.before.iter().find(|(f, _)| f == field);
+                let old = before.map(|(_, v)| v.join("; ")).unwrap_or_default();
+                let new = after.join("; ");
+                (old != new).then(|| Change {
+                    file: edit.uri.clone(),
+                    field: words(*field).to_owned(),
+                    old,
+                    new,
+                })
+            })
+        })
+    }
+
+    fn summary(&self) -> Vec<FieldSummary> {
+        let mut out: Vec<FieldSummary> = Vec::new();
+        for change in self.changes() {
+            count_in(&mut out, &change.field, &change.old, &change.new);
+        }
+        for m in self.moves.iter().filter(|m| m.track) {
+            count_in(&mut out, "Folder", parent(&m.from), parent(&m.to));
+        }
+        out
+    }
+
+    pub fn detail(&self) -> BatchDetail {
+        BatchDetail {
+            changes: self.changes().collect(),
+            moves: self
+                .moves
+                .iter()
+                .map(|m| Rename {
+                    album: parent(&m.from).to_owned(),
+                    from: m.from.clone(),
+                    to: m.to.clone(),
+                })
+                .collect(),
+        }
+    }
+}
+
+fn count_in(summary: &mut Vec<FieldSummary>, field: &str, old: &str, new: &str) {
+    let Some(held) = summary.iter_mut().find(|s| s.field == field) else {
+        summary.push(FieldSummary {
+            field: field.to_owned(),
+            old: old.to_owned(),
+            new: new.to_owned(),
+            files: 1,
+        });
+        return;
+    };
+    held.files = held.files.saturating_add(1);
+    if held.old != old {
+        held.old.clear();
+    }
+    if held.new != new {
+        held.new.clear();
+    }
+}
+
+fn words(field: Field) -> &'static str {
+    match field {
+        Field::Title => "Title",
+        Field::Artist => "Artist",
+        Field::AlbumArtist => "Album artist",
+        Field::Album => "Album",
+        Field::Track => "Track",
+        Field::Disc => "Disc",
+        Field::Year => "Year",
+        Field::Genre => "Genre",
+        Field::MbTrack => "MusicBrainz track id",
+        Field::MbAlbum => "MusicBrainz album id",
+        Field::MbArtist => "MusicBrainz artist id",
+    }
+}
+
+impl super::Tidy {
+    pub fn batch(&self, id: u64) -> Option<BatchDetail> {
+        let state = self.cfg.state_dir.as_ref()?;
+        Some(Journal::new(state, &self.listed).load(id)?.detail())
     }
 }
 
@@ -90,7 +169,6 @@ fn read(file: &Path) -> Option<Batch> {
     serde_json::from_slice(&std::fs::read(file).ok()?).ok()
 }
 
-/// What [`Journal::recent`] read, so a long run is not read again at every look.
 pub type Listed = Arc<Mutex<HashMap<u64, BatchInfo>>>;
 
 #[derive(Debug, Clone)]
@@ -120,7 +198,6 @@ impl Journal {
         out
     }
 
-    /// A new id, in time order and above every earlier one.
     pub fn next_id(&self) -> u64 {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -139,7 +216,6 @@ impl Journal {
         Ok(())
     }
 
-    /// The listed file of a batch: `id` can come from a request, so it never builds a path.
     fn file(&self, id: u64) -> Option<PathBuf> {
         let name = format!("{id}.json");
         std::fs::read_dir(&self.0)
@@ -160,12 +236,15 @@ impl Journal {
         read(&self.file(id)?)
     }
 
-    /// The batches of the last changes, newest first; a run of several batches is one change.
     pub fn recent(&self) -> Vec<BatchInfo> {
+        self.older(u64::MAX)
+    }
+
+    pub fn older(&self, before: u64) -> Vec<BatchInfo> {
         let mut listed = self.listed();
         let mut out = Vec::new();
         let (mut changes, mut run) = (0, 0);
-        for id in self.ids().into_iter().rev() {
+        for id in self.ids().into_iter().rev().filter(|i| *i < before) {
             let Some(info) = listed
                 .get(&id)
                 .cloned()
@@ -186,7 +265,6 @@ impl Journal {
         out
     }
 
-    /// The batches of one run that still stand, newest first.
     pub fn run_batches(&self, run: u64) -> Vec<Batch> {
         self.ids()
             .into_iter()
@@ -197,7 +275,6 @@ impl Journal {
             .collect()
     }
 
-    /// Batches whose playlists have not followed yet (an interrupted run).
     pub fn unsynced(&self) -> Vec<Batch> {
         self.ids()
             .into_iter()
@@ -206,7 +283,6 @@ impl Journal {
             .collect()
     }
 
-    /// A later change that touches the same files and still stands.
     pub fn blocker(&self, batch: &Batch) -> Option<BatchInfo> {
         let paths = batch.paths();
         self.ids()

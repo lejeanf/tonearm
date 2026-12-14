@@ -744,6 +744,14 @@ face (`/api/tidy…`). Nothing is written without a confirmed request, and no fi
 - **The dry run** (`GET /api/tidy/names`) answers one summary per album to rename plus the
   folders left alone; an album's old and new file names (`/api/tidy/names/{id}`) are read when
   its row is unfolded.
+- **Fix all tags** (`views/tidy_fix.rs`) is a walk through those folders inside the File names
+  tab. It first writes the certain fixes (`/api/tidy/apply-confident`), then reads the plan
+  again. A case is `GET /api/tidy/album/{id}`, whose `files` names every file of the folder,
+  with current values from `/api/tidy/tags`. An untouched suggestion goes through
+  `/api/tidy/album/{id}/apply`; typed values go through `/api/tidy/edit` for every file of the
+  folder that differs, without MusicBrainz ids. A mixed folder never gets a suggested album
+  name and is never applied whole. The step waits on `GET /api/tidy/work` until the job ends;
+  a refusal or a failure keeps the case. Skips last until the tab is left.
 
 ### The naming convention
 
@@ -778,18 +786,29 @@ server"), which leaves every preview working.
 
 - **The job** answers the request at once and runs on the server; every blocking file call
   runs off the async runtime, so the server keeps answering. Its state (`jobs::Job`, a watch
-  channel of `tidy::WorkStatus`: phase, counts, current album, then the summary and up to 500
+  channel of `tidy::WorkStatus`: phase, counts, the current file with its new path and album
+  (`current`, `current_to`, `current_album`), for a bulk fix the albums done and in all
+  (`albums_done`, `albums_total`, an album counting once its last file is done), then the
+  summary and up to 500
   failures) is pushed to every client as `ServerMsg::Job { of: JobOf::Tidy, status }`, after
   `Welcome` and on every change (at most every 250 ms, the last state always), so a page
   opened or reloaded in the middle of a job shows it
-  at once; no page polls. `views/job_card.rs` draws it for any `JobOf`: progress and current
+  at once; no page polls. `views/job_card.rs` draws it for any `JobOf` (a page can give its
+  own heading and add to the card): progress and current
   file, **Stop**, then the summary, the failures and **Retry failed (N)** when
   `WorkStatus::retry` is above zero. `GET /api/tidy/work` carries the same status with the
   Changes list. `POST /api/tidy/stop` halts any job: a tag
   write between files, a rename between albums, an undo between batches. A rename logs its
   start, its end and up to 20 failures in the Activity log; a tag write logs how many files it
   wrote.
-- **A tag job goes on past a file that fails.** It ends "N of M files fixed, K failed" (and
+- **The run log** (`tidy/log.rs`) holds one line per file of the current job, in memory, the
+  newest 5,000: time, album, file, new path, result (`moved`, `written`, `left`, `failed`) and
+  why. It is not part of the pushed status. `GET /api/tidy/log?after=N` returns the lines after
+  line N and the run they belong to; the card (`views/tidy_run.rs`) asks while its log is open,
+  when `done` changes, at most once a second. `GET /api/tidy/batches?before=ID` returns the
+  changes older than those `GET /api/tidy/work` lists. The card counts the time left from the
+  rate since the page first saw the rename, after five seconds and ten files.
+- **A tag job goes on past a file that fails.** It ends "N of M tracks fixed, K failed" (and
   ", stopped before the other X" after Stop), the failures grouped by reason. The files worth
   another try (read-only file or folder, no permission, no room, an I/O error, and those a
   Stop left) are kept with their changes in `<state>/tidy-retry.json`; `WorkStatus::retry`
@@ -804,6 +823,12 @@ server"), which leaves every preview working.
   offers the same retry. The next job replaces the list.
 - **Runs**: the batches of a rename of several albums share a `run` id. Changes shows them as
   one row, and `POST /api/tidy/run/{id}/undo` undoes those still standing, newest first.
+- **The Changes list**: each batch in `GET /api/tidy/work` carries `summary`, one entry per
+  field with the number of files and the old and new value (empty when the files differ; a
+  rename has one `Folder` entry). `GET /api/tidy/batch/{id}` answers `changes` (file, field,
+  old, new) and `moves` (from, to) for an unfolded row, 404 for an unknown id. A tag batch is
+  labelled with the artist and album as they will read after its changes. The row's date is
+  the batch id, in milliseconds.
 - **Undo log** (`tidy/journal.rs`): `<state>/tidy-journal/<id>.json`, written before the first
   file of a batch is touched, with the old tag values or old paths and MPD's stickers. A batch
   can be undone unless a later one still standing touched the same files. An undo that fails
@@ -815,17 +840,27 @@ server"), which leaves every preview working.
   type (`Kind`: MP3, FLAC, MP4, Ogg Vorbis, Opus, WAV, AIFF, APE, WavPack) and
   every tag format (`Format`: ID3v2, Vorbis comments, MP4 atoms, APE). Vorbis comments are
   edited by their own key names, so a comment `lofty`'s generic tag would convert badly (a
-  bare `RATING`) is written back as it was; the other formats go through the generic tag.
+  bare `RATING`) is written back as it was, and every key `lofty` reads as the edited field
+  (`ALBUM ARTIST` beside `ALBUMARTIST`) is replaced with it; the other formats go through the
+  generic tag. After `lofty` has written an ID3v2 tag (MP3, WAV, AIFF), `id3::put_back` walks
+  the tag before and after and puts back, byte for byte and in their order, every frame
+  the edit does not name that `lofty` left out or wrote in other bytes: the sort names `TSOP`,
+  `TSOA` and `TSOT` in ID3v2.3, a second `TXXX` with the same name, a `TXXX` whose name it
+  wrote in upper case, a genre of two values it wrote as `(A)B`. It does so when the tag after
+  holds no more frames of that id than the tag before and the result fits the padding;
+  otherwise the check below decides.
   An item with an empty value is not counted as lost. The check refuses a copy
   that does not hold the new values (`NotBack`), that lost any other tag item, picture
-  included (`OthersLost`: the items before must all be among the items after), or whose sound
+  included (`OthersLost`, which names the item, as in "rewriting it would lose a tag it holds
+  (TSOP)": the items before must all be among the items after), or whose sound
   differs (`SoundChanged`): `tidy/sound.rs` compares, per container, the bytes that are not
   tags (MPEG, APE and WavPack streams without ID3 and APE tags; FLAC blocks other than
   comments and padding plus the frames; the MP4 `mdat`; the RIFF `data` or AIFF `SSND` chunk;
   Ogg packets other than the comment header). What `lofty` would drop without a word is
   refused instead: for a write every type but MP3 is parsed strictly (a comment that is not
   UTF-8, a field name outside the specification, a damaged atom or chunk make the file
-  `Unreadable`); an MP3 whose frames cannot be walked to the end of the tag, and an MP4 whose
+  `Unreadable`); an MP3, WAV or AIFF whose ID3 frames cannot be walked to the end of the tag
+  or are fewer after the write (`id3::lost_frame`), and an MP4 whose
   list of atoms (walked by `sound::keeps_atoms`, not by `lofty`) is not all there after the
   write, or that holds a `meta` directly under `moov` beside a `udta` (`lofty` would add a
   second tag list there), are `OthersLost`. A read-only file and a symbolic link (`Link`) are refused before
@@ -833,6 +868,10 @@ server"), which leaves every preview working.
   left alone (`Changed`, which wins over any other failure of that write). A real I/O error
   while `lofty` saves is passed on as such, so the file is offered for retry. MP3 and FLAC are spliced in 64 KiB pieces and allowed up to 4 GiB; the other
   types are held once in memory by `lofty` and allowed up to 64 MiB (`TooLarge`). Before
+  anything is read, a file whose content `lofty` takes for MPEG only by finding a frame after
+  other bytes, under a name of another type (a damaged AIFF or WAV), is `Unreadable`. A tag
+  `lofty` refuses to read (a year that is not a year) is read a second time in its relaxed
+  mode, so the file is listed with its other tags; a write still parses as before. Before
   `lofty` reads an MP3, `tidy/id3.rs` mends the tag at its head (never the sound) of what it
   would refuse: UTF-16 text without a byte order mark (the order is judged by where the zero
   bytes fall; with nothing to judge by, the file is skipped), a comment language that is not

@@ -49,7 +49,7 @@ test("garbled text is read back when all of it can be, and listed when it cannot
   await expect(page.getByRole("list", { name: "Needs you" })).toContainText("garbled text");
   await axe(page);
 
-  await page.getByRole("button", { name: "Fix 1", exact: true }).click();
+  await page.getByRole("button", { name: "Fix 1 album", exact: true }).click();
   const confirm = page.getByRole("dialog", { name: "Please confirm" });
   await confirm.getByRole("button", { name: "Write tags" }).click();
 
@@ -61,5 +61,5 @@ test("garbled text is read back when all of it can be, and listed when it cannot
   await expect(change).toContainText("undone");
 
   await page.goto(`${target.url}/#/settings/activity`);
-  await expect(page.getByRole("list", { name: "Today" })).toContainText("Wrote tags in 2 files");
+  await expect(page.getByRole("list", { name: "Today" })).toContainText("Wrote tags in 2 tracks");
 });
