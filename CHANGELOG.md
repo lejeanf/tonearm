@@ -8,6 +8,11 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Fixed
+
+- **iPhone Home Screen app: the tab labels are no longer cut in half** at the bottom of the
+  screen.
+
 ## [0.1.12] - 2026-12-14
 
 ### Added
