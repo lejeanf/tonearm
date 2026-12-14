@@ -315,66 +315,12 @@ impl Handle {
         let done = |edited: bool| Ok((edited, None));
         match cmd {
             Command::PlaylistCreate { name } => {
-                let name = plan::new_name(name)?;
-                let seed_uri = index
-                    .albums
-                    .iter()
-                    .find_map(|a| a.tracks.first())
-                    .map(|t| t.uri.clone())
-                    .ok_or("Add music to the library before making a playlist")?;
-                let lines = plan::create_lines(&name, &seed_uri)?;
-                let mut lease = self.client.lease().await;
-                if Self::names(&mut lease).await.map_err(user)?.contains(&name) {
-                    return Err("A playlist with that name already exists".into());
-                }
-                self.send(&mut lease, &lines).await?;
+                self.create(name, index).await?;
                 done(true)
             }
-            Command::PlaylistAdd { name, create, add } => {
-                let name = if *create {
-                    plan::new_name(name)?
-                } else {
-                    plan::existing_name(name)?.to_owned()
-                };
-                let wanted = match add {
-                    AddSource::Library { item } => plan::library_uris(index, item)?,
-                    AddSource::Queue | AddSource::QueueEntry { .. } => Vec::new(),
-                };
-                let mut lease = self.client.lease().await;
-                let wanted = match add {
-                    AddSource::Library { .. } => wanted,
-                    AddSource::Queue => Self::queue_uris(&mut lease, "playlistinfo").await?,
-                    AddSource::QueueEntry { id } => {
-                        Self::queue_uris(&mut lease, &format!("playlistid {id}")).await?
-                    }
-                };
-                let exists = Self::names(&mut lease).await.map_err(user)?.contains(&name);
-                let existing = match (*create, exists) {
-                    (true, true) => return Err("A playlist with that name already exists".into()),
-                    (false, false) => return Err("That playlist does not exist any more".into()),
-                    (true, false) => Vec::new(),
-                    (false, true) => Self::entries(&mut lease, &name).await?,
-                };
-                let (new, skipped) = plan::fresh(&existing, wanted)?;
-                if !new.is_empty() {
-                    self.send(&mut lease, &plan::add_lines(&name, &new)?)
-                        .await?;
-                }
-                Ok((!new.is_empty(), Some(plan::add_note(new.len(), skipped))))
-            }
+            Command::PlaylistAdd { name, create, add } => self.add(name, *create, add, index).await,
             Command::PlaylistRename { name, to } => {
-                let name = plan::existing_name(name)?;
-                let to = plan::new_name(to)?;
-                let line = plan::rename_line(name, &to)?;
-                let mut lease = self.client.lease().await;
-                let names = Self::names(&mut lease).await.map_err(user)?;
-                if !names.iter().any(|n| n == name) {
-                    return Err("That playlist does not exist any more".into());
-                }
-                if names.contains(&to) {
-                    return Err("A playlist with that name already exists".into());
-                }
-                self.send(&mut lease, &[line]).await?;
+                self.rename(name, to).await?;
                 done(true)
             }
             Command::PlaylistDelete { name } => {
@@ -398,16 +344,7 @@ impl Handle {
                 done(true)
             }
             Command::PlaylistRestore { name } => {
-                let name = plan::existing_name(name)?;
-                let r = self
-                    .removed()
-                    .take_if(|r| r.name == name && r.at.elapsed() < UNDO_FOR)
-                    .ok_or("There is nothing to put back")?;
-                let mut lease = self.client.lease().await;
-                let len = Self::entries(&mut lease, name).await?.len();
-                let pos = (usize::try_from(r.pos).unwrap_or(usize::MAX) < len).then_some(r.pos);
-                self.send(&mut lease, &[plan::restore_line(name, &r.uri, pos)?])
-                    .await?;
+                self.restore(name).await?;
                 done(true)
             }
             Command::PlaylistMove {
@@ -432,21 +369,112 @@ impl Handle {
                 done(false)
             }
             Command::PlaylistQueue { name, next } => {
-                let tracks = self.tracks_of(name, index).await?;
-                let lines = plan::queue_lines(&tracks, *next)?;
-                match self.player.run_list(&lines).await {
-                    Ok(()) => {}
-                    Err(MpdError::Ack(_)) if *next => self
-                        .player
-                        .run_list(&plan::queue_lines(&tracks, false)?)
-                        .await
-                        .map_err(user)?,
-                    Err(e) => return Err(user(e)),
-                }
+                self.queue(name, *next, index).await?;
                 done(false)
             }
             _ => Err("Not a playlist command".to_owned()),
         }
+    }
+
+    async fn create(&self, name: &str, index: &Index) -> Result<(), String> {
+        let name = plan::new_name(name)?;
+        let seed_uri = index
+            .albums
+            .iter()
+            .find_map(|a| a.tracks.first())
+            .map(|t| t.uri.clone())
+            .ok_or("Add music to the library before making a playlist")?;
+        let lines = plan::create_lines(&name, &seed_uri)?;
+        let mut lease = self.client.lease().await;
+        if Self::names(&mut lease).await.map_err(user)?.contains(&name) {
+            return Err("A playlist with that name already exists".into());
+        }
+        self.send(&mut lease, &lines).await?;
+        Ok(())
+    }
+
+    async fn add(
+        &self,
+        name: &str,
+        create: bool,
+        add: &AddSource,
+        index: &Index,
+    ) -> Result<(bool, Option<String>), String> {
+        let name = if create {
+            plan::new_name(name)?
+        } else {
+            plan::existing_name(name)?.to_owned()
+        };
+        let wanted = match add {
+            AddSource::Library { item } => plan::library_uris(index, item)?,
+            AddSource::Queue | AddSource::QueueEntry { .. } => Vec::new(),
+        };
+        let mut lease = self.client.lease().await;
+        let wanted = match add {
+            AddSource::Library { .. } => wanted,
+            AddSource::Queue => Self::queue_uris(&mut lease, "playlistinfo").await?,
+            AddSource::QueueEntry { id } => {
+                Self::queue_uris(&mut lease, &format!("playlistid {id}")).await?
+            }
+        };
+        let exists = Self::names(&mut lease).await.map_err(user)?.contains(&name);
+        let existing = match (create, exists) {
+            (true, true) => return Err("A playlist with that name already exists".into()),
+            (false, false) => return Err("That playlist does not exist any more".into()),
+            (true, false) => Vec::new(),
+            (false, true) => Self::entries(&mut lease, &name).await?,
+        };
+        let (new, skipped) = plan::fresh(&existing, wanted)?;
+        if !new.is_empty() {
+            self.send(&mut lease, &plan::add_lines(&name, &new)?)
+                .await?;
+        }
+        Ok((!new.is_empty(), Some(plan::add_note(new.len(), skipped))))
+    }
+
+    async fn rename(&self, name: &str, to: &str) -> Result<(), String> {
+        let name = plan::existing_name(name)?;
+        let to = plan::new_name(to)?;
+        let line = plan::rename_line(name, &to)?;
+        let mut lease = self.client.lease().await;
+        let names = Self::names(&mut lease).await.map_err(user)?;
+        if !names.iter().any(|n| n == name) {
+            return Err("That playlist does not exist any more".into());
+        }
+        if names.contains(&to) {
+            return Err("A playlist with that name already exists".into());
+        }
+        self.send(&mut lease, &[line]).await?;
+        Ok(())
+    }
+
+    async fn restore(&self, name: &str) -> Result<(), String> {
+        let name = plan::existing_name(name)?;
+        let r = self
+            .removed()
+            .take_if(|r| r.name == name && r.at.elapsed() < UNDO_FOR)
+            .ok_or("There is nothing to put back")?;
+        let mut lease = self.client.lease().await;
+        let len = Self::entries(&mut lease, name).await?.len();
+        let pos = (usize::try_from(r.pos).unwrap_or(usize::MAX) < len).then_some(r.pos);
+        self.send(&mut lease, &[plan::restore_line(name, &r.uri, pos)?])
+            .await?;
+        Ok(())
+    }
+
+    async fn queue(&self, name: &str, next: bool, index: &Index) -> Result<(), String> {
+        let tracks = self.tracks_of(name, index).await?;
+        let lines = plan::queue_lines(&tracks, next)?;
+        match self.player.run_list(&lines).await {
+            Ok(()) => {}
+            Err(MpdError::Ack(_)) if next => self
+                .player
+                .run_list(&plan::queue_lines(&tracks, false)?)
+                .await
+                .map_err(user)?,
+            Err(e) => return Err(user(e)),
+        }
+        Ok(())
     }
 
     fn removed(&self) -> std::sync::MutexGuard<'_, Option<Removed>> {

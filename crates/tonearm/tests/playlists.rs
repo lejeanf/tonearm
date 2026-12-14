@@ -378,6 +378,21 @@ async fn a_playlist_goes_from_creation_to_deletion_and_every_client_is_told() ->
     all.sort();
     assert_eq!(queued, all);
 
+    Conn::connect(&Endpoint::Unix(rig.dir.join("mpd.sock")), None)
+        .await?
+        .command("clear")
+        .await?;
+    let next = Command::PlaylistQueue {
+        name: "Road trip".into(),
+        next: true,
+    };
+    assert_eq!(
+        send(&mut a, 18, next).await?,
+        None,
+        "with nothing playing, next means at the end"
+    );
+    assert_eq!(rig.mpd.queue_uris().len(), 7);
+
     assert_eq!(
         send(
             &mut a,
@@ -420,6 +435,22 @@ async fn a_playlist_goes_from_creation_to_deletion_and_every_client_is_told() ->
     assert_eq!(t.tracks[6].uri, STREAM);
     let again = send(&mut a, 14, undo()).await?;
     assert!(again.is_some_and(|e| e.contains("nothing to put back")));
+
+    let first = Command::PlaylistRemove {
+        name: "Drive".into(),
+        pos: 0,
+        uri: night.clone(),
+    };
+    assert_eq!(send(&mut a, 15, first).await?, None);
+    let elsewhere = Command::PlaylistRestore {
+        name: "Elsewhere".into(),
+    };
+    let refused = send(&mut a, 16, elsewhere).await?;
+    assert!(refused.is_some_and(|e| e.contains("nothing to put back")));
+    assert_eq!(noted(&mut a, 17, undo()).await?, "");
+    let (_, t) = rig.tracks("Drive").await?;
+    assert_eq!(t.tracks[0].uri, night, "it goes back where it was");
+    assert_eq!(t.tracks.len(), 7);
 
     assert_eq!(
         send(
