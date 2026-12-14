@@ -18,8 +18,8 @@ use crate::fileerror::FileError;
 use crate::library;
 use crate::ratings::Ratings;
 
+pub use crate::fsutil::off;
 pub use bin::{Bin, FILE_NAME, MAX_ENTRIES, OLD_DIR, Retry, Running, Song, Startup, TRASH_DIR};
-pub use mover::off;
 
 const RESTORING: &str = "Restoring";
 const EMPTYING: &str = "Emptying the trash";

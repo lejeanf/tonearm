@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
 use crate::fileerror::FileError;
-use crate::fsutil::walk;
+use crate::fsutil::{must_be_off, walk};
 use crate::library::files::is_audio;
 use crate::library::model::{album_dir, parent};
 
@@ -72,6 +72,7 @@ fn of_folder(e: std::io::Error) -> FileError {
 }
 
 pub fn writable(root: &Path) -> Result<(), FileError> {
+    must_be_off();
     let probe = root.join(format!(".tonearm-write-test-{}", std::process::id()));
     match std::fs::OpenOptions::new()
         .write(true)
@@ -148,6 +149,7 @@ pub fn taken(root: &Path, from: &str, to: &str) -> bool {
 }
 
 pub fn prune(root: &Path, dirs: &BTreeSet<String>) {
+    must_be_off();
     for dir in dirs.iter().rev() {
         let mut rel = dir.as_str();
         while !rel.is_empty() {
@@ -174,6 +176,7 @@ fn audio_under(root: &Path, dir: &str) -> Option<Vec<String>> {
 }
 
 pub fn companions(root: &Path, moves: &[(String, String)]) -> Vec<(String, String)> {
+    must_be_off();
     let targets: BTreeSet<&str> = moves.iter().map(|m| parent(&m.1)).collect();
     let (1, Some(target)) = (targets.len(), targets.first().copied()) else {
         return Vec::new();

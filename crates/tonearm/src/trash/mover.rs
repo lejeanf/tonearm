@@ -1,70 +1,18 @@
+#[cfg(test)]
 use std::cell::Cell;
 use std::fs::Metadata;
 use std::io::ErrorKind;
 use std::path::Path;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use crate::duplicates::audio::{Stamp, stamp};
 use crate::fileerror::FileError;
-use crate::fsutil::there;
+use crate::fsutil::{must_be_off, there};
 use crate::tidy::files;
 
-pub const DEADLINE: Duration = Duration::from_secs(60);
 const RETRIES: u32 = 2;
 const RETRY_PAUSE: Duration = Duration::from_millis(200);
 const MAX_DEPTH: usize = 32;
-
-thread_local! {
-    static OFF: Cell<bool> = const { Cell::new(false) };
-}
-
-pub async fn off<T: Send + 'static>(
-    work: impl FnOnce() -> Result<T, FileError> + Send + 'static,
-) -> Result<T, FileError> {
-    off_within(DEADLINE, work).await
-}
-
-pub async fn off_within<T: Send + 'static>(
-    limit: Duration,
-    work: impl FnOnce() -> Result<T, FileError> + Send + 'static,
-) -> Result<T, FileError> {
-    off_late(limit, &Arc::default(), work).await
-}
-
-pub async fn off_late<T: Send + 'static>(
-    limit: Duration,
-    late: &Arc<AtomicUsize>,
-    work: impl FnOnce() -> Result<T, FileError> + Send + 'static,
-) -> Result<T, FileError> {
-    let mut task = tokio::task::spawn_blocking(move || {
-        OFF.with(|o| o.set(true));
-        let done = work();
-        OFF.with(|o| o.set(false));
-        done
-    });
-    match tokio::time::timeout(limit, &mut task).await {
-        Ok(Ok(done)) => done,
-        Ok(Err(_)) => Err(FileError::Other("the work was interrupted".to_owned())),
-        Err(_) => {
-            late.fetch_add(1, Ordering::SeqCst);
-            let late = late.clone();
-            tokio::spawn(async move {
-                let _ = task.await;
-                late.fetch_sub(1, Ordering::SeqCst);
-            });
-            Err(FileError::NoAnswer)
-        }
-    }
-}
-
-pub fn must_be_off() {
-    debug_assert!(
-        OFF.with(Cell::get) || tokio::runtime::Handle::try_current().is_err(),
-        "file work on an async thread: wrap it in mover::off"
-    );
-}
 
 fn retried<T>(mut call: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
     let mut left = RETRIES;
@@ -534,37 +482,5 @@ mod tests {
         });
         assert_eq!(FileError::from(r.unwrap_err()), FileError::Full);
         assert_eq!(calls, 1);
-    }
-
-    #[tokio::test]
-    async fn work_that_does_not_answer_is_given_up_and_work_on_an_async_thread_is_caught() {
-        let slow = off_within(Duration::from_millis(50), || {
-            std::thread::sleep(Duration::from_millis(400));
-            Ok(())
-        })
-        .await;
-        assert_eq!(slow, Err(FileError::NoAnswer));
-        let late = Arc::new(AtomicUsize::new(0));
-        let slow = off_late(Duration::from_millis(50), &late, || {
-            std::thread::sleep(Duration::from_millis(400));
-            Ok(())
-        })
-        .await;
-        assert_eq!(slow, Err(FileError::NoAnswer));
-        assert_eq!(late.load(Ordering::SeqCst), 1, "still under way");
-        tokio::time::sleep(Duration::from_millis(700)).await;
-        assert_eq!(late.load(Ordering::SeqCst), 0, "ended");
-        let quick = off_late(Duration::from_secs(5), &late, || Ok(())).await;
-        assert_eq!((quick, late.load(Ordering::SeqCst)), (Ok(()), 0));
-        assert_eq!(
-            off(|| {
-                must_be_off();
-                Ok(())
-            })
-            .await,
-            Ok(())
-        );
-        let caught = tokio::spawn(async { must_be_off() }).await;
-        assert!(caught.is_err(), "file work on an async thread panics");
     }
 }

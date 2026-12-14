@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{files, id3, sound};
 use crate::fileerror::FileError;
+use crate::fsutil::must_be_off;
 
 const STREAMED: u64 = 4 << 30;
 const BUFFERED: u64 = 64 << 20;
@@ -490,6 +491,7 @@ fn about(path: &Path) -> tracing::span::EnteredSpan {
 }
 
 pub fn read(path: &Path, fields: &[Field]) -> Result<Values, FileError> {
+    must_be_off();
     let _span = about(path);
     let mut source = open(path)?;
     let junk = source.head.is_some();
@@ -708,6 +710,7 @@ fn rewritten(
 }
 
 pub fn write(path: &Path, edits: &Values) -> Result<(), FileError> {
+    must_be_off();
     let _span = about(path);
     if std::fs::symlink_metadata(path)?.is_symlink() {
         return Err(FileError::Link);

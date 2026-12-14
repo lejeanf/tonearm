@@ -13,11 +13,11 @@ use tonearm_proto::Rating;
 use tonearm_proto::ratings::{TrashGhost, TrashItem, TrashKind, TrashList};
 use tonearm_proto::tidy::{WorkStatus, grouped};
 
-use super::mover::{self, must_be_off};
+use super::mover;
 use crate::duplicates::audio::Stamp;
 use crate::engine::activity::MAX_ITEMS;
 use crate::fileerror::FileError;
-use crate::fsutil::{real_dir, remove_empty, there, walk};
+use crate::fsutil::{DEADLINE, must_be_off, off, off_late, real_dir, remove_empty, there, walk};
 use crate::library::model::parent;
 use crate::tidy::files;
 
@@ -296,7 +296,7 @@ impl Bin {
         &self,
         work: impl FnOnce() -> Result<T, FileError> + Send + 'static,
     ) -> Result<T, FileError> {
-        self.off_within(mover::DEADLINE, work).await
+        self.off_within(DEADLINE, work).await
     }
 
     pub async fn off_within<T: Send + 'static>(
@@ -304,7 +304,7 @@ impl Bin {
         limit: Duration,
         work: impl FnOnce() -> Result<T, FileError> + Send + 'static,
     ) -> Result<T, FileError> {
-        mover::off_late(limit, &self.late, work).await
+        off_late(limit, &self.late, work).await
     }
 
     pub fn settled(&self) -> Result<(), String> {
@@ -734,7 +734,7 @@ impl Bin {
 
     pub async fn flush_off(self: &Arc<Self>) {
         let bin = self.clone();
-        let saved = mover::off(move || {
+        let saved: Result<(), FileError> = off(move || {
             bin.flush();
             Ok(())
         })

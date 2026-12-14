@@ -32,6 +32,8 @@ means nothing has been released yet.
 
 ### Fixed
 
+- Tags & names no longer waits for ever on a music folder that stops answering: the job
+  stops at that file, and Undo covers a write that lands late.
 - **iPhone Home Screen app: the tab labels are no longer cut in half** at the bottom of the
   screen.
 

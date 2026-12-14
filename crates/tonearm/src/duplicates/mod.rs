@@ -23,9 +23,9 @@ use self::detect::RawGroup;
 use self::store::{Entry, List, Store};
 use crate::engine::activity::NewEntry;
 use crate::fileerror::FileError;
+use crate::fsutil::{WHOLE_FILE, must_be_off, off, off_within};
 use crate::library::{self, model::Index};
-use crate::trash::mover::must_be_off;
-use crate::trash::{Bin, Song, off};
+use crate::trash::{Bin, Song};
 
 pub const ASIDE_DIR: &str = ".tonearm-removed";
 const FROM: &str = "duplicates";
@@ -229,51 +229,67 @@ impl Duplicates {
             return;
         };
         let me = self.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            let paths: Vec<String> = {
-                let mut seen = HashSet::new();
-                det.groups
-                    .iter()
-                    .flat_map(|g| g.paths.iter())
-                    .filter(|p| seen.insert(p.as_str()))
-                    .cloned()
-                    .collect()
-            };
-            let mut todo = Vec::new();
+        let todo = off_within(WHOLE_FILE, move || Ok::<_, FileError>(me.uncompared(&det))).await;
+        let Ok(todo) = todo else { return };
+        let compared = !todo.is_empty();
+        for (p, at) in todo {
+            let full = self.root.join(&p);
+            match off_within(WHOLE_FILE, move || {
+                Ok::<_, FileError>(audio::key(&full).map_err(|e| e.to_string()))
+            })
+            .await
             {
-                let mut cache = lock(&me.audio);
-                let all: HashSet<&str> = paths.iter().map(String::as_str).collect();
-                cache.retain(|p| all.contains(p));
-                for p in &paths {
-                    if let Some(at) = audio::stamp(&me.root.join(p))
-                        && cache.get(p, at).is_none()
-                    {
-                        todo.push((p.clone(), at));
-                    }
+                Ok(Ok(k)) => lock(&self.audio).put(p, at, k),
+                Ok(Err(e)) => tracing::debug!(path = %p, error = %e, "duplicates: cannot read"),
+                Err(e) => {
+                    tracing::warn!(path = %p, error = %e, "duplicates: cannot read");
+                    break;
                 }
             }
-            {
-                let mut c = lock(&me.check);
-                c.total = count(paths.len());
-                c.done = count(paths.len() - todo.len());
-                c.running = !todo.is_empty();
+            lock(&self.check).done += 1;
+        }
+        lock(&self.check).running = false;
+        if compared {
+            let me = self.clone();
+            let saved = off(move || {
+                let Some(dir) = &me.state_dir else {
+                    return Ok(());
+                };
+                lock(&me.audio)
+                    .save(dir)
+                    .map_err(|e| FileError::Other(e.to_string()))
+            })
+            .await;
+            if let Err(e) = saved {
+                tracing::warn!(error = %e, "duplicates: cannot save what was compared");
             }
-            for (p, at) in &todo {
-                match audio::key(&me.root.join(p)) {
-                    Ok(k) => lock(&me.audio).put(p.clone(), *at, k),
-                    Err(e) => tracing::debug!(path = %p, error = %e, "duplicates: cannot read"),
-                }
-                lock(&me.check).done += 1;
-            }
-            lock(&me.check).running = false;
-            if !todo.is_empty()
-                && let Some(dir) = &me.state_dir
-                && let Err(e) = lock(&me.audio).save(dir)
-            {
-                tracing::warn!(error = %e, "duplicates: cannot save the audio keys");
-            }
-        })
-        .await;
+        }
+        self.bell.ring();
+    }
+
+    fn uncompared(&self, det: &Detected) -> Vec<(String, audio::Stamp)> {
+        let mut seen = HashSet::new();
+        let paths: Vec<&str> = det
+            .groups
+            .iter()
+            .flat_map(|g| g.paths.iter())
+            .map(String::as_str)
+            .filter(|p| seen.insert(*p))
+            .collect();
+        let mut cache = lock(&self.audio);
+        cache.retain(|p| seen.contains(p));
+        let todo: Vec<_> = paths
+            .iter()
+            .filter_map(|p| {
+                let at = audio::stamp(&self.root.join(p))?;
+                cache.get(p, at).is_none().then(|| ((*p).to_owned(), at))
+            })
+            .collect();
+        let mut c = lock(&self.check);
+        c.total = count(paths.len());
+        c.done = count(paths.len() - todo.len());
+        c.running = !todo.is_empty();
+        todo
     }
 
     fn view(

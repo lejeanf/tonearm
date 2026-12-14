@@ -12,6 +12,8 @@ pub mod sync;
 pub mod tags;
 mod work;
 
+use crate::fileerror::FileError;
+use crate::fsutil::{WHOLE_FILE, off_within};
 use crate::util::{count, lock};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -66,6 +68,8 @@ pub struct Tidy {
     job: Mutex<Job>,
     cancel: AtomicBool,
     work: crate::jobs::Job,
+    #[cfg(test)]
+    stall: AtomicBool,
     again: Mutex<work::Again>,
     merges: Mutex<work::SpellQueue>,
     listed: journal::Listed,
@@ -125,6 +129,8 @@ impl Tidy {
         let again = work::Again::load(cfg.state_dir.as_ref());
         Arc::new(Self {
             work: crate::jobs::Job::resumed(again.status()),
+            #[cfg(test)]
+            stall: AtomicBool::new(false),
             again: Mutex::new(again),
             merges: Mutex::default(),
             cfg,
@@ -524,9 +530,9 @@ impl Tidy {
     pub async fn names(&self) -> Result<NamePlan, TidyError> {
         let s = self.scan().await?;
         let root = self.cfg.music_root.clone();
-        tokio::task::spawn_blocking(move || {
+        off_within(WHOLE_FILE, move || {
             let plan = naming::plan(&s.groups);
-            NamePlan {
+            Ok::<_, FileError>(NamePlan {
                 renames: count(plan.renames.len()),
                 ok: plan.ok,
                 blocked: plan.blocked_files(),
@@ -534,7 +540,7 @@ impl Tidy {
                 folders: count(plan.folders()),
                 albums: renamed_albums(&s.groups, &plan),
                 blocked_items: plan.blocked,
-            }
+            })
         })
         .await
         .map_err(|e| TidyError::Unavailable(e.to_string()))
