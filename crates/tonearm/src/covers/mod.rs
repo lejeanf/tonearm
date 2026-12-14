@@ -25,9 +25,7 @@ use tonearm_proto::covers::{
 };
 use tonearm_proto::{Severity, Source};
 
-pub use album::{
-    AlbumInfo, AlbumSource, CoverFlag, FolderScan, Library, LibrarySource, ScanSource,
-};
+pub use album::{AlbumInfo, AlbumSource, CoverFlag, FolderScan, LibrarySource, ScanSource};
 use bulk::load_job;
 use candidates::Candidates;
 use saved::{load_suggestions, save_suggestions, without_dropped_sources};

@@ -135,15 +135,6 @@ impl AlbumSource for LibrarySource {
     }
 }
 
-#[derive(Clone)]
-pub struct Library(pub std::sync::Arc<dyn AlbumSource>);
-
-impl std::fmt::Debug for Library {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Library")
-    }
-}
-
 const MAX_DEPTH: usize = 4;
 const MAX_FOLDERS: usize = 50_000;
 const RESCAN_AFTER: Duration = Duration::from_secs(10 * 60);
