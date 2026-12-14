@@ -34,7 +34,8 @@ fn at(h: u64, m: u64) -> u64 {
 struct Plug {
     watts: f64,
     password: Option<String>,
-    requests: usize,
+    missed: usize,
+    hold_after: Option<usize>,
     down: bool,
     off: bool,
 }
@@ -74,8 +75,12 @@ impl FakeShelly {
         self.plug.lock().unwrap().off = !on;
     }
 
-    fn requests(&self) -> usize {
-        self.plug.lock().unwrap().requests
+    fn missed(&self) -> usize {
+        self.plug.lock().unwrap().missed
+    }
+
+    fn hold_after(&self, misses: Option<usize>) {
+        self.plug.lock().unwrap().hold_after = misses;
     }
 }
 
@@ -96,6 +101,11 @@ fn param<'a>(header: &'a str, name: &str) -> Option<&'a str> {
     }
 }
 
+fn held(plug: &Mutex<Plug>) -> bool {
+    let p = plug.lock().unwrap();
+    p.down && p.hold_after == Some(p.missed)
+}
+
 async fn shelly_answer(mut s: TcpStream, plug: Arc<Mutex<Plug>>) {
     let mut raw = Vec::new();
     let mut buf = [0u8; 2048];
@@ -111,10 +121,13 @@ async fn shelly_answer(mut s: TcpStream, plug: Arc<Mutex<Plug>>) {
         .nth(1)
         .unwrap_or_default()
         .to_owned();
+    while held(&plug) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     let (watts, password, output) = {
         let mut p = plug.lock().unwrap();
-        p.requests += 1;
         if p.down {
+            p.missed += 1;
             return;
         }
         (p.watts, p.password.clone(), !p.off)
@@ -725,8 +738,7 @@ async fn a_plug_that_stops_answering_is_offline_after_three_misses_and_logged_on
     })
     .await?;
 
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    let answered = shelly.requests();
+    shelly.hold_after(Some(3));
     shelly.set_down(true);
     let mut codes = Vec::new();
     let mut note = |m: &ServerMsg| {
@@ -753,7 +765,8 @@ async fn a_plug_that_stops_answering_is_offline_after_three_misses_and_logged_on
         (!r.online).then_some(())
     })
     .await?;
-    assert_eq!(shelly.requests() - answered, 3);
+    assert_eq!(shelly.missed(), 3);
+    shelly.hold_after(None);
 
     tokio::time::sleep(Duration::from_millis(600)).await;
     shelly.set_down(false);
