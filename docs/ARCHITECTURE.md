@@ -2171,15 +2171,13 @@ when a feature makes a new outbound request.
 
 ## Configuration and state
 
-- **Writing state:** two writers in `fsutil` replace a file of the state and cache
-  directories, both as a new temporary file next to it (created exclusively, so never through
-  an existing file or link), `fsync`, then a rename, and both remove the temporary file when the
-  write fails. The rule: `write_atomic(path, data, mode)` for a path with one writer at a time
-  (a lock, a single task or one job), `write_atomic_concurrent` for a path several tasks may
-  write at once (the thumbnails, the library's lists and snapshot, album covers from Lidarr, the
-  tag suggestions). `write_atomic` has a fixed temporary name (`.<name>.tmp`) and first removes
-  one a crash left behind; `write_atomic_concurrent` has a name per call. `save_json` is JSON
-  over `write_atomic`, and `write_private` is `write_atomic` with mode 0600.
+- **Writing state:** `fsutil::write_atomic(path, data, mode)` replaces a file of the state and
+  cache directories: a new temporary file next to it with a name of its own for every call
+  (`<name>.<pid>-<n>.tmp`, created exclusively, so never through an existing file or link),
+  `fsync`, then a rename. Several tasks may write one path at once; each rename puts a whole
+  file there. A failed write removes its temporary file; one cut short by a crash leaves it
+  behind. `save_json` is JSON over `write_atomic`, and `write_private` is `write_atomic` with
+  mode 0600.
 - **Damaged state files:** two policies.
   - `fsutil::load_json` renames a file that does not parse to `<name>.damaged`, logs a warning
     and starts empty. It reads the state Tonearm writes and can rebuild or do without: the

@@ -384,6 +384,14 @@ MUTATIONS = [
         "u32::try_from(n).unwrap_or(u32::MAX)",
         "n as u32",
     ),
+    (
+        "two writers of one file sharing a temporary name",
+        "lib|fsutil::tests::concurrent_writes",
+        "two writers of one file got in each other's way",
+        "fsutil.rs",
+        'let tmp = sibling(path, "", &format!(".{}-{n}.tmp", std::process::id()));',
+        'let _ = n;\n    let tmp = sibling(path, ".", ".tmp");\n    let _ = std::fs::remove_file(&tmp);',
+    ),
 ]
 
 
