@@ -31,6 +31,7 @@ means nothing has been released yet.
 
 ### Removed
 
+- The unused `QueueSave` socket command.
 - Settings > Security, which showed sample devices, and the **Preview** pill.
 
 ### Fixed

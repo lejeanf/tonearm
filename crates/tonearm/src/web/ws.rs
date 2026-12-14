@@ -139,7 +139,6 @@ fn is_player_command(cmd: &Command) -> bool {
             | Command::QueueMove { .. }
             | Command::QueueRemove { .. }
             | Command::QueueClear
-            | Command::QueueSave { .. }
             | Command::SetOptions { .. }
             | Command::SetVolume { .. }
             | Command::SetMute { .. }
