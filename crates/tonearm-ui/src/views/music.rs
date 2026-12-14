@@ -371,6 +371,7 @@ fn album_row(c: &Catalog, al: &IndexAlbum) -> impl IntoView + use<> {
 
 /// Pictures preloaded ahead of a fling: the rows it covers in this many frames.
 const PRELOAD_FRAMES: f64 = 30.0;
+const UNDRAWN_TRIES: u8 = 8;
 const MAX_PRELOAD: usize = 48;
 /// Pictures preloaded for each rail letter ahead of the finger.
 const PER_LETTER: usize = 8;
@@ -781,8 +782,8 @@ fn Artists() -> impl IntoView {
             }
             set_timeout(
                 move || {
-                    if queued.try_update_value(|q| *q = false).is_some() {
-                        let _ = measure();
+                    if queued.try_update_value(|q| *q = false).is_some() && !measure() {
+                        settle(measure, queued, UNDRAWN_TRIES);
                     }
                 },
                 Duration::ZERO,

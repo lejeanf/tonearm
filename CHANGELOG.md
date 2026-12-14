@@ -14,6 +14,8 @@ means nothing has been released yet.
   after the library changed. It ends with *End of list (1,000 artists)* and **Back to top**.
 - **Music**: the A-Z rail runs from the first artist on screen down to the player bar,
   letters spread out, instead of staying short where the list began.
+- **Music**: after a long jump down the list, the A-Z rail lights the letter of the artists on
+  screen instead of the one from before the jump.
 - **iPhone Home Screen app**: the player and tab bars sit at the bottom of the screen, above
   the home indicator, instead of where Safari's address bar would be.
 

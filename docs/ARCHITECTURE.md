@@ -1776,12 +1776,14 @@ last chunk the list ends with "End of list (N artists)" and **Back to top**.
   in between, and scrolls once per frame, however many moves arrive. The jump builds rows only
   as far as that letter, puts its first artist just under the sticky header, and corrects for a
   few frames while the chunks it passed are drawn. The rail runs from the lower of the sticky
-  header's bottom and the list's top down to 12 px above the player bar. `fit_rail` reads the
-  header, list and player boxes on mount, on resize and when the lines above the list change;
-  each scroll frame then sets the height from `scrollTop` alone (`place_rail`), and its sticky
-  top is the header's bottom, so once the header is stuck a drag's scroll no longer moves it.
-  Below 13 px a letter, every other letter is a dot. The letters of the rows on screen (`on`) are found after
-  the scroll settles, one read per frame.
+  header's bottom and the list's top down to 12 px above the player bar, or the list's end when
+  that comes first. `fit_rail` reads the header, list and player boxes on mount, on resize and
+  when the lines above the list change; each scroll frame then sets the top and height from
+  `scrollTop` and `scrollHeight` alone (`place_rail`), so a drag's scroll does not move it once
+  the header is stuck. Below 13 px a letter, every other letter is a dot. The letters of the rows
+  on screen (`on`) are found after the scroll settles, one read per frame. After a long jump the
+  chunks there are not drawn yet (`content-visibility:auto`) and the probe finds no row; only
+  then it tries again on the next frames, up to 8.
 - **Events**: one native listener on the list handles pointer, wheel (passive, so scrolling never
   waits for it), drag start and picture loads; each `on:` handler would add its own code.
 - **Mouse drag**: a press on the list that moves 6 px scrolls it instead of clicking, and on

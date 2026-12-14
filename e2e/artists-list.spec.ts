@@ -138,6 +138,39 @@ for (const size of sizes) {
   });
 }
 
+test.describe("A-Z highlight after a long jump", () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+
+  test("the lit letters start at the first artist on screen after one jump", async ({ page }) => {
+    await openArtists(page);
+    await scrollToEnd(page);
+    await page.waitForTimeout(300);
+    const state = () =>
+      page.evaluate(() => {
+        const rail = document.querySelector(".rail")!;
+        const top = rail.getBoundingClientRect().top + 4;
+        const first = [...document.querySelectorAll(".al a.row")].find((r) => r.getBoundingClientRect().bottom > top);
+        const name = (first?.textContent ?? "").slice((first?.querySelector(".av")?.textContent ?? "").length).trim();
+        const on = [...rail.children].filter((l) => l.classList.contains("on")).map((l) => l.textContent);
+        return { first: name, letter: name.charAt(0).toUpperCase(), lit: on[0] ?? "", on: on.join("") };
+      });
+    for (const f of [0.5, 0.15, 1, 0.7, 0]) {
+      const y = await page.evaluate((f) => {
+        const s = document.querySelector(".shell") as HTMLElement;
+        s.scrollTop = Math.round((s.scrollHeight - s.clientHeight) * f);
+        return s.scrollTop;
+      }, f);
+      await expect
+        .poll(async () => {
+          const st = await state();
+          return st.lit === st.letter ? "ok" : JSON.stringify(st);
+        }, { timeout: 1500, message: `highlight follows the first visible artist after jumping to ${y}` })
+        .toBe("ok");
+      console.log("jump to", y, JSON.stringify(await state()));
+    }
+  });
+});
+
 const insets = [
   { name: "phone, no inset", viewport: { width: 390, height: 844 }, top: 0, bottom: 0, standalone: false },
   { name: "iPhone 14, browser", viewport: { width: 390, height: 844 }, top: 47, bottom: 34, standalone: false },
