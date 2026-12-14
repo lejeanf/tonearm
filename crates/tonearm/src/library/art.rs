@@ -263,7 +263,7 @@ impl Store {
             let path = self.path(v, *size).ok_or_else(|| {
                 std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a picture version")
             })?;
-            crate::fsutil::write_atomic_concurrent(&path, bytes, 0o640)?;
+            crate::fsutil::write_atomic(&path, bytes, 0o640)?;
         }
         Ok(())
     }
@@ -296,7 +296,7 @@ impl Store {
     pub fn save_index(&self, covers: &HashMap<u32, CoverInfo>) -> std::io::Result<()> {
         std::fs::create_dir_all(&self.dir)?;
         let json = serde_json::to_vec(covers).map_err(std::io::Error::other)?;
-        crate::fsutil::write_atomic_concurrent(&self.dir.join("covers.json"), &json, 0o640)
+        crate::fsutil::write_atomic(&self.dir.join("covers.json"), &json, 0o640)
     }
 }
 

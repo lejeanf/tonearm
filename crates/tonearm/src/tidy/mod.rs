@@ -435,8 +435,7 @@ impl Tidy {
         let mut found = lock(&self.found).clone();
         found.retain(|_, f| !matches!(f.state, Lookup::Searching | Lookup::Not));
         if let Ok(json) = serde_json::to_vec(&found)
-            && let Err(e) =
-                crate::fsutil::write_atomic_concurrent(&dir.join(LOOKUPS_FILE), &json, 0o640)
+            && let Err(e) = crate::fsutil::write_atomic(&dir.join(LOOKUPS_FILE), &json, 0o640)
         {
             tracing::warn!(error = %e, "cannot save the tag suggestions");
         }

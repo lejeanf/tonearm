@@ -33,20 +33,10 @@ pub(crate) fn read_limited(path: &Path, max: usize) -> std::io::Result<Vec<u8>> 
 }
 
 pub(crate) fn write_atomic(path: &Path, data: &[u8], mode: u32) -> std::io::Result<()> {
-    let tmp = sibling(path, ".", ".tmp");
-    let _ = std::fs::remove_file(&tmp);
-    write_via(&tmp, path, data, mode)
-}
-
-pub(crate) fn write_atomic_concurrent(path: &Path, data: &[u8], mode: u32) -> std::io::Result<()> {
+    use std::io::Write as _;
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let tmp = sibling(path, "", &format!(".{}-{n}.tmp", std::process::id()));
-    write_via(&tmp, path, data, mode)
-}
-
-fn write_via(tmp: &Path, path: &Path, data: &[u8], mode: u32) -> std::io::Result<()> {
-    use std::io::Write as _;
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -56,15 +46,15 @@ fn write_via(tmp: &Path, path: &Path, data: &[u8], mode: u32) -> std::io::Result
     }
     #[cfg(not(unix))]
     let _ = mode;
-    let mut file = options.open(tmp)?;
+    let mut file = options.open(&tmp)?;
     file.write_all(data)
         .and_then(|()| file.sync_all())
         .and_then(|()| {
             drop(file);
-            std::fs::rename(tmp, path)
+            std::fs::rename(&tmp, path)
         })
         .inspect_err(|_| {
-            let _ = std::fs::remove_file(tmp);
+            let _ = std::fs::remove_file(&tmp);
         })
 }
 
@@ -314,20 +304,41 @@ mod tests {
     }
 
     #[test]
-    fn concurrent_writes_of_one_file_all_succeed() {
+    fn concurrent_writes_of_one_file_are_never_torn() {
+        use std::sync::atomic::AtomicBool;
         let d = TempDir::new("fsutil-concurrent");
-        let path = d.join("thumb.jpg");
-        let writers: Vec<_> = (0..8u8)
-            .map(|n| {
-                let path = path.clone();
-                std::thread::spawn(move || {
-                    (0..50).all(|_| write_atomic_concurrent(&path, &[n % 2; 4096], 0o640).is_ok())
+        let path = d.join("state.json");
+        let contents = [vec![b'a'; 1 << 20], vec![b'b'; 1 << 19]];
+        write_atomic(&path, &contents[0], 0o640).unwrap();
+        let done = AtomicBool::new(false);
+        let (failed, torn) = std::thread::scope(|s| {
+            let writers: Vec<_> = contents
+                .iter()
+                .map(|c| {
+                    let path = &path;
+                    s.spawn(move || {
+                        (0..40)
+                            .filter(|_| write_atomic(path, c, 0o640).is_err())
+                            .count()
+                    })
                 })
-            })
-            .collect();
-        assert!(writers.into_iter().all(|w| w.join().unwrap()));
-        let left = std::fs::read(&path).unwrap();
-        assert!(left == vec![0u8; 4096] || left == vec![1u8; 4096]);
+                .collect();
+            let reader = s.spawn(|| {
+                let mut torn = 0;
+                while !done.load(Ordering::Relaxed) {
+                    let seen = std::fs::read(&path).unwrap_or_default();
+                    torn += usize::from(!contents.contains(&seen));
+                }
+                torn
+            });
+            let failed: usize = writers.into_iter().map(|w| w.join().unwrap()).sum();
+            done.store(true, Ordering::Relaxed);
+            (failed, reader.join().unwrap())
+        });
+        assert!(
+            failed == 0 && torn == 0,
+            "two writers of one file got in each other's way: {failed} writes failed, {torn} torn reads"
+        );
         assert_eq!(
             std::fs::read_dir(&d).unwrap().count(),
             1,
@@ -397,7 +408,6 @@ mod tests {
         std::fs::create_dir_all(target.join("in-the-way")).unwrap();
         assert!(write_atomic(&target, b"one", 0o600).is_err());
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
-        std::fs::write(sibling(&target, ".", ".tmp"), b"left by a crash").unwrap();
         std::fs::remove_dir_all(&target).unwrap();
         write_atomic(&target, b"two", 0o600).unwrap();
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
