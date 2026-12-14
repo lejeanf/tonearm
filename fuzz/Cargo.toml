@@ -1,6 +1,3 @@
-# cargo-fuzz targets for the MPD protocol parser. Excluded from the workspace on purpose: they
-# need nightly and libFuzzer. CI runs them briefly on pull requests that touch the parser and
-# longer every night (.github/workflows/fuzz.yml); see README.md to run them by hand.
 [package]
 name = "tonearm-fuzz"
 version = "0.0.0"

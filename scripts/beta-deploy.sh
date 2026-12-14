@@ -1,31 +1,7 @@
 #!/usr/bin/env bash
-# Builds one or several branches, pull requests or commits, merged onto main, the way a
-# release is built (the trunk interface embedded in the static musl server) and puts the
-# result on the beta container made by deploy/beta-ct.sh. See docs/DEVELOPMENT.md, "Beta
-# environment".
-#
-#   scripts/beta-deploy.sh [REF...]    REF: a branch, a PR number or a commit (default: main
-#                                      alone). Each REF is merged onto main in that order; a
-#                                      conflict stops before anything is built.
-#   scripts/beta-deploy.sh --status    what the beta runs now
-#   scripts/beta-deploy.sh --rollback  back to the build that ran before the last deploy
-#   scripts/beta-deploy.sh --build-only [REF...]   build, print the binary's path, deploy nothing
-#
-# Runs in Linux (WSL), non-interactive. Settings, all optional, in ~/.config/tonearm-beta.env:
-#   BETA_SSH   ssh destination with key login, e.g. a ~/.ssh/config alias  (default tonearm-beta)
-#   BETA_URL   the address printed at the end              (default http://<BETA_SSH>:8080)
-#   BETA_REPO  GitHub repository for PR numbers and main   (default lejeanf/tonearm)
-# main, PR numbers and origin/<branch> come from GitHub; another branch is taken from this
-# checkout as it is here (pushed or not), else from GitHub. CHANGELOG.md and app.css are
-# merged by union. A PR's code (build scripts included) runs here and as root on the beta:
-# deploy only PRs you trust. Builds share one cache under ~/.cache/tonearm-beta.
-# The beta shows what it runs: a "Beta" pill in the interface, Settings > Server, and
-# /var/lib/tonearm/beta-build.txt.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# The repository whose branches are built. A worktree made by Windows git points to its
-# repository with a Windows path (gitdir: D:/...), which Linux git cannot follow.
 src="$(cd "${here}/.." && pwd)"
 if [[ -f "${src}/.git" ]]; then
   gitdir="$(sed -n 's/^gitdir: //p' "${src}/.git")"
@@ -44,7 +20,30 @@ die() { echo "beta-deploy: $*" >&2; exit 1; }
 say() { echo "==> $*"; }
 
 usage() {
-  sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//'
+  cat <<'EOF'
+Builds one or several branches, pull requests or commits, merged onto main, the way a
+release is built (the trunk interface embedded in the static musl server) and puts the
+result on the beta container made by deploy/beta-ct.sh. See docs/DEVELOPMENT.md, "Beta
+environment".
+
+  scripts/beta-deploy.sh [REF...]    REF: a branch, a PR number or a commit (default: main
+                                     alone). Each REF is merged onto main in that order; a
+                                     conflict stops before anything is built.
+  scripts/beta-deploy.sh --status    what the beta runs now
+  scripts/beta-deploy.sh --rollback  back to the build that ran before the last deploy
+  scripts/beta-deploy.sh --build-only [REF...]   build, print the binary's path, deploy nothing
+
+Runs in Linux (WSL), non-interactive. Settings, all optional, in ~/.config/tonearm-beta.env:
+  BETA_SSH   ssh destination with key login, e.g. a ~/.ssh/config alias  (default tonearm-beta)
+  BETA_URL   the address printed at the end              (default http://<BETA_SSH>:8080)
+  BETA_REPO  GitHub repository for PR numbers and main   (default lejeanf/tonearm)
+main, PR numbers and origin/<branch> come from GitHub; another branch is taken from this
+checkout as it is here (pushed or not), else from GitHub. CHANGELOG.md and app.css are
+merged by union. A PR's code (build scripts included) runs here and as root on the beta:
+deploy only PRs you trust. Builds share one cache under ~/.cache/tonearm-beta.
+The beta shows what it runs: a "Beta" pill in the interface, Settings > Server, and
+/var/lib/tonearm/beta-build.txt.
+EOF
 }
 
 conf="${XDG_CONFIG_HOME:-${HOME}/.config}/tonearm-beta.env"
@@ -55,10 +54,9 @@ BETA_URL="${BETA_URL:-http://${BETA_SSH}:8080}"
 BETA_REPO="${BETA_REPO:-lejeanf/tonearm}"
 ssh_opts=(-o BatchMode=yes -o ConnectTimeout=10)
 
-# shellcheck disable=SC2029 # the remote commands are built here on purpose
+# shellcheck disable=SC2029
 beta() { ssh "${ssh_opts[@]}" -- "${BETA_SSH}" "$@"; }
 
-# Refuses anything that is not a beta: production never takes these builds.
 check_beta() {
   beta test -f /etc/tonearm/beta \
     || die "${BETA_SSH} is not a Tonearm beta (no /etc/tonearm/beta), or SSH failed: refusing to deploy"
@@ -99,7 +97,6 @@ fetch_local() {
   git -C "${mirror}" -c safe.directory="*" fetch -q --prune "${src}" '+refs/heads/*:refs/local/*'
 }
 
-# resolve REF -> prints "SHA LABEL" (LABEL without spaces)
 resolve() {
   local ref="$1" sha=""
   if [[ "${ref}" =~ ^#?([0-9]+)$ ]]; then
@@ -122,14 +119,11 @@ resolve() {
   fi
 }
 
-# Checks out main, merges every REF onto it in order, and fills BUILD (one line: what the
-# build is made of) and BUILD_LINES (the same, one "label sha subject" per line).
 BUILD="" BUILD_LINES=""
 prepare() {
   local sha label base files
   fetch_local
   read -r base label < <(resolve main)
-  # The same path every time, so cargo's cache of the previous build applies.
   git -C "${mirror}" worktree remove --force "${wt}" 2>/dev/null || rm -rf -- "${wt}"
   git -C "${mirror}" worktree prune
   git -C "${mirror}" worktree add -q --detach "${wt}" "${base}"
@@ -139,7 +133,6 @@ prepare() {
     [[ "${ref}" != "main" ]] || continue
     read -r sha label < <(resolve "${ref}")
     say "merging ${label} ($(git -C "${mirror}" log -1 --format='%h %s' "${sha}"))"
-    # A throwaway merge commit, never pushed: any identity does.
     if ! git -C "${wt}" -c user.name=beta-deploy -c user.email=beta-deploy@localhost \
       merge -q --no-ff --no-edit -m "beta: merge ${label}" "${sha}" >/dev/null 2>&1; then
       files="$(git -C "${wt}" diff --name-only --diff-filter=U | sed 's/^/    /')"
@@ -163,8 +156,6 @@ build() {
   command -v musl-gcc >/dev/null || die "missing musl-gcc: sudo apt-get install musl-tools"
 
   export CARGO_TARGET_DIR="${target_dir}"
-  # The interface only depends on these trees: when none changed, the last build of it is
-  # reused (trunk is about half of a warm build).
   local ui_key ui_dir
   ui_key="$(git -C "${wt}" rev-parse HEAD:crates/tonearm-ui HEAD:crates/tonearm-proto \
     HEAD:Cargo.lock HEAD:Cargo.toml | sha256sum | cut -c1-16)"
@@ -179,12 +170,10 @@ build() {
     rm -rf -- "${ui_dir}.tmp"
     cp -a "${wt}/crates/tonearm-ui/dist" "${ui_dir}.tmp"
     mv -- "${ui_dir}.tmp" "${ui_dir}"
-    # Keep the five most recent.
     find "${cache}/ui" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' | sort -rn | tail -n +6 \
       | cut -d' ' -f2- | xargs -r rm -rf --
   fi
   say "building the server (${musl})"
-  # TONEARM_BETA_BUILD is compiled in: the interface shows it, releases never set it.
   (cd "${wt}" && TONEARM_UI_DIST="${ui_dir}" TONEARM_BETA_BUILD="${BUILD}" \
     cargo build --release --locked --target "${musl}" -p tonearm >"${cache}/cargo.log" 2>&1) \
     || { tail -n 30 "${cache}/cargo.log" >&2; die "cargo build failed (full log: ${cache}/cargo.log)"; }
@@ -192,8 +181,6 @@ build() {
     || die "the build is not a static binary"
 }
 
-# Swap the binary, keep the old one as tonearm.prev, restart, and put it back when the new
-# one does not answer /api/health within 30 s.
 install_remote() {
   local info="$1"
   say "copying to ${BETA_SSH}"
@@ -231,8 +218,6 @@ deploy() {
   exec 9>"${cache}/lock"
   flock -n 9 || die "another beta deploy is running"
   [[ -d "${mirror}" ]] || git init -q --bare "${mirror}"
-  # Branches append to the same places of these files: keep every side's lines. Set in the
-  # mirror only, never in the repository's .gitattributes.
   mkdir -p "${mirror}/info"
   local f
   for f in CHANGELOG.md crates/tonearm-ui/style/app.css; do

@@ -1,17 +1,11 @@
-//! The library against the fake MPD: the index over REST and its hash over the WebSocket,
-//! covers, play and queue commands, rescans and database changes, the disk snapshot, and the
-//! scale budget of a generated library.
-
 mod support;
 
 use std::io::Read as _;
 use std::time::{Duration, Instant};
 
 use support::*;
-use tonearm::engine::{self, EngineConfig};
-use tonearm::library::{self, LibraryConfig};
+use tonearm::library;
 use tonearm::mpd::fake::{FakeMpd, FakeSong, Server, demo_library, generated_library};
-use tonearm::mpd::{Client, Endpoint};
 use tonearm_proto::library::{
     AlbumTracks, CoverFlag, LibItem, LibraryIndex, LibraryStatus, THUMB_SMALL, TrackHits,
 };
@@ -29,21 +23,14 @@ struct Rig {
 
 impl Rig {
     async fn start(mpd: FakeMpd, dir: TempDir) -> Result<Self, Box<dyn std::error::Error>> {
-        let socket = dir.join("mpd.sock");
-        let server = mpd.serve_unix(&socket)?;
-        let client = Client::new(Endpoint::Unix(socket), None);
-        let player = engine::spawn(EngineConfig {
-            client: client.clone(),
-            state_dir: None,
-        });
-        let library = library::spawn(LibraryConfig {
-            client,
-            state_dir: Some(dir.join("state")),
-            music_root: None,
-            photos: None,
-        });
-        std::fs::create_dir_all(dir.join("state"))?;
-        let (p, l) = (player.clone(), library.clone());
+        let MpdRig {
+            mpd,
+            server,
+            player,
+            library,
+            ..
+        } = mpd_rig(mpd, &dir, None)?;
+        let (p, l) = (player, library.clone());
         let web = harness_tuned(None, fixture_assets(), move |cfg| {
             cfg.player = Some(p);
             cfg.library = Some(l);
@@ -58,12 +45,10 @@ impl Rig {
         })
     }
 
-    /// Stops the rig and hands back its directory (a restart follows).
     fn into_dir(self) -> TempDir {
         self.dir
     }
 
-    /// Wait until the status satisfies `ok`.
     async fn wait(
         &self,
         what: &str,
@@ -284,7 +269,6 @@ async fn play_queue_and_play_next_use_only_indexed_paths() -> TestResult {
     let q = rig.mpd.queue_uris();
     assert_eq!(q[0], night.tracks[0].uri);
 
-    // "Next" lands right after the playing track (the third), in order.
     let first = index
         .albums
         .iter()
@@ -413,7 +397,6 @@ async fn a_restart_starts_from_the_snapshot_without_reading_mpd_again() -> TestR
         let s = rig
             .wait("covers", |s| !s.hash.is_empty() && s.covers.unchecked == 0)
             .await?;
-        // Give the snapshot and the cover list their moment on disk.
         let t0 = Instant::now();
         while !rig.dir.join("state/library.json.gz").exists()
             || !rig.dir.join("state/thumbs/covers.json").exists()
@@ -450,7 +433,6 @@ async fn a_scale_library_builds_within_budget() -> TestResult {
     .await?;
     let s = rig.wait("built", |s| !s.hash.is_empty()).await?;
     assert_eq!((s.albums, s.tracks, s.artists), (3000, 40_000, 1000));
-    // Release builds take well under a second; unoptimised test builds get more room.
     let budget = if cfg!(debug_assertions) {
         20_000
     } else {

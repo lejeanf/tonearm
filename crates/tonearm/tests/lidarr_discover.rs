@@ -1,10 +1,3 @@
-//! Discover against a mock Lidarr and a mock ListenBrainz / image host on the loopback
-//! address: new releases and their filtering, adding library artists unmonitored with the
-//! exact body, the cover proxy's allowlist and size cap, and the suggestions (MusicBrainz
-//! links and ListenBrainz, merged with their reasons). The mock MusicBrainz answers on the
-//! same fake host as ListenBrainz and the image hosts; it also serves the projects of an
-//! artist, label search and a label's artists.
-
 mod support;
 
 use std::net::SocketAddr;
@@ -14,11 +7,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use support::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tonearm::engine::{self, EngineConfig};
-use tonearm::library::{self, LibraryConfig};
 use tonearm::lidarr::discover::days_ago_iso;
 use tonearm::mpd::fake::{FakeMpd, Server, demo_library};
-use tonearm::mpd::{Client, Endpoint};
 use tonearm::settings::Settings;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -40,7 +30,6 @@ fn mbid(n: u32) -> String {
 
 type Log = Arc<Mutex<Vec<(String, String, String)>>>;
 
-/// A tiny HTTP server: `handler(method, target) -> (status, content type, bytes)`.
 async fn serve(
     log: Log,
     handler: impl Fn(&str, &str) -> (u16, &'static str, Vec<u8>) + Send + Sync + 'static,
@@ -181,7 +170,6 @@ async fn rig(
         if t.starts_with("/similar-artists/json") {
             (200, "application/json", similar.to_string().into_bytes())
         } else if t.starts_with("/ws/2/") {
-            // The first fixture whose key is in the request (an artist id, "label/?query=", ...).
             match links.iter().find(|(k, _)| t.contains(k)) {
                 Some((_, v)) => (200, "application/json", v.to_string().into_bytes()),
                 None => (404, "application/json", b"{}".to_vec()),
@@ -193,23 +181,15 @@ async fn rig(
         }
     })
     .await;
-    let mpd = FakeMpd::new(demo_library());
-    let socket = dir.join("mpd.sock");
-    let server = mpd.serve_unix(&socket)?;
-    let client = Client::new(Endpoint::Unix(socket), None);
-    let player = engine::spawn(EngineConfig {
-        client: client.clone(),
-        state_dir: None,
-    });
-    let library = library::spawn(LibraryConfig {
-        client,
-        state_dir: Some(state.clone()),
-        music_root: None,
-        photos: None,
-    });
+    let MpdRig {
+        mpd,
+        server,
+        player,
+        library,
+        ..
+    } = mpd_rig(FakeMpd::new(demo_library()), &dir, None)?;
     let settings = Settings::in_memory(Default::default());
     settings.set("lidarr.url", &format!("http://{lidarr_addr}"))?;
-    // On by default; off here so that only the tests about them ask the fake host.
     settings.set("discover.similar", "off")?;
     settings.set("discover.related", "off")?;
     let (st, se) = (state.clone(), settings.clone());
@@ -239,11 +219,7 @@ async fn rig(
 
 impl Rig {
     async fn get(&self, path: &str) -> Result<(u16, Value), Box<dyn std::error::Error>> {
-        let r = http_get(self.web.addr, path).await?;
-        Ok((
-            r.status,
-            serde_json::from_slice(&r.body).unwrap_or(Value::Null),
-        ))
+        http_json(self.web.addr, "GET", path, None).await
     }
 
     async fn post(
@@ -251,21 +227,9 @@ impl Rig {
         path: &str,
         body: Value,
     ) -> Result<(u16, Value), Box<dyn std::error::Error>> {
-        let r = http_request(
-            self.web.addr,
-            "POST",
-            path,
-            &[("Content-Type", "application/json")],
-            Some(&body.to_string()),
-        )
-        .await?;
-        Ok((
-            r.status,
-            serde_json::from_slice(&r.body).unwrap_or(Value::Null),
-        ))
+        http_json(self.web.addr, "POST", path, Some(&body)).await
     }
 
-    /// `discover`, repeated until `ready` (the library index and the background work).
     async fn discover(
         &self,
         ready: impl Fn(&Value) -> bool,
@@ -486,7 +450,6 @@ async fn suggestions_merge_musicbrainz_links_and_listenbrainz_with_their_reasons
         .await?;
     let s = &d["similar"];
     let ids: Vec<&str> = (0..3).filter_map(|i| s[i]["id"].as_str()).collect();
-    // Linked and similar; similar only; a member (half a point).
     assert_eq!(ids, [SIDE_BAND, SUGGESTED, MEMBER], "{d}");
     assert_eq!(
         s[0]["reasons"],
@@ -524,7 +487,6 @@ async fn suggestions_merge_musicbrainz_links_and_listenbrainz_with_their_reasons
 async fn label_mates_join_links_and_similar_artists_in_one_ranking() -> TestResult {
     const LABEL: &str = "66666666-aaaa-4bbb-8ccc-000000000009";
     const MATE: &str = "77777777-aaaa-4bbb-8ccc-000000000001";
-    // A collaboration of 30 artists, one of them the band: too big to say anything.
     const MEGA: &str = "77777777-aaaa-4bbb-8ccc-000000000002";
     let crowd: Vec<Value> = (0..30)
         .map(|n| {
@@ -542,7 +504,6 @@ async fn label_mates_join_links_and_similar_artists_in_one_ranking() -> TestResu
         |_| json!([]),
         json!([{"artist_mbid": SIDE_BAND, "name": "Side Band", "comment": "", "score": 4}]),
         vec![
-            // Before BAND: this address names BAND too.
             (
                 "release?artist=",
                 json!({"releases": [on_label(&[]), on_label(&[])]}),
@@ -581,7 +542,6 @@ async fn label_mates_join_links_and_similar_artists_in_one_ranking() -> TestResu
         .await?;
     let s = &d["similar"];
     assert!(!d.to_string().contains("Everyone Together"), "{d}");
-    // Linked, on the same label and similar; then on the same label only.
     assert_eq!(s[0]["id"], SIDE_BAND, "{d}");
     assert_eq!(
         s[0]["reasons"],
@@ -652,7 +612,6 @@ async fn a_labels_albums_and_eps_come_newest_first_saying_what_the_user_has() ->
     .await?;
     r.discover(library_ready).await?;
 
-    // Before the label is read, a search names it without counts.
     let (_, l) = r.get("/api/lidarr/labels?q=sunday%20tapes").await?;
     assert_eq!(l["labels"][0]["releases"], Value::Null, "{l}");
 
@@ -687,7 +646,6 @@ async fn a_labels_albums_and_eps_come_newest_first_saying_what_the_user_has() ->
         (p["page"].as_u64(), p["pages"].as_u64(), p["total"].as_u64()),
         (Some(0), Some(1), Some(3))
     );
-    // A page past the end is the last one.
     assert_eq!(
         r.get(&format!("/api/lidarr/label/{LABEL}/releases?page=9"))
             .await?
@@ -696,7 +654,6 @@ async fn a_labels_albums_and_eps_come_newest_first_saying_what_the_user_has() ->
     );
     assert_eq!(r.get("/api/lidarr/label/nope/releases").await?.0, 422);
 
-    // One browse: MusicBrainz has no more releases than that.
     let browses = r
         .other
         .lock()

@@ -1,7 +1,4 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <!-- Tonearm maskable icon (manifest purpose "maskable"): the glyph of icon-app.svg, scaled
-       to 76 % about its own centre so that all of it lies inside the safe zone, the centred
-       circle of radius 40 % (205 units). Generated from icon-app.svg: keep them in step. -->
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="#ffcb52"/>
@@ -22,8 +19,6 @@
   <circle cx="224" cy="300" r="48" fill="#f5b731"/>
   <circle cx="224" cy="300" r="6" fill="#16171a"/>
 
-  <!-- Arm: pivot at the origin, the tube runs along +y and the whole arm is swung 21° onto
-       the record. The headshell has the usual ~22° offset angle, towards the spindle. -->
   <g transform="translate(400 134) rotate(21)" filter="url(#lift)">
     <rect x="-4" y="-48" width="8" height="48" fill="#f1ede4"/>
     <rect x="-21" y="-80" width="42" height="36" rx="4" fill="#ffffff"/>

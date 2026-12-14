@@ -1,14 +1,4 @@
 #!/usr/bin/env bash
-# Tonearm: the beta container (guide: docs/DEVELOPMENT.md, "Beta environment").
-#
-# A second Tonearm container next to production, for testing branches before they are merged:
-# MPD streams over HTTP instead of playing on a sound card, the music share is mounted
-# read-only, the updater is off (a beta never turns into a release behind your back), and root
-# accepts SSH logins with one key only, so scripts/beta-deploy.sh can push builds to it.
-#
-# It drives deploy/proxmox-setup.sh with a generated settings file, then adds the beta-only
-# parts. Run as root on the Proxmox host, from a checkout of this repository. Idempotent: a
-# second run with the same arguments changes only what differs.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -16,8 +6,6 @@ TAG="tonearm-beta"
 MARKER_FILE="/etc/tonearm/beta"
 UPDATER_DROPIN="/etc/systemd/system/tonearm-update.service.d/beta.conf"
 SSHD_DROPIN="/etc/ssh/sshd_config.d/10-tonearm-beta.conf"
-# Caches under /var/lib/tonearm that only grow (fetched or computed files, named by content):
-# --copy-caches adds what the source has and the beta lacks, and leaves the beta's state alone.
 CACHE_DIRS=(radio-logos thumbs lidarr-covers waveform)
 
 DRY_RUN=0
@@ -131,11 +119,9 @@ parse_args() {
   [[ "${MEMORY_MB}" =~ ^[1-9][0-9]{2,}$ ]] || die "--memory must be 128 or more"
 }
 
-have() { command -v "$1" >/dev/null 2>&1; }
 ct_exists() { pct config "$1" >/dev/null 2>&1 || qm config "$1" >/dev/null 2>&1; }
 ct_is_beta() { pct config "$1" 2>/dev/null | grep -Eq "^tags:.*(^|[ ;:])${TAG}([;[:space:]]|$)"; }
 ct_running() { [[ "$(pct status "$1" 2>/dev/null)" == "status: running" ]]; }
-# in_ct CMD... : a shell command inside the beta container.
 in_ct() { run pct exec "${CTID}" -- sh -c "$1"; }
 
 preflight() {
@@ -181,7 +167,6 @@ write_env() {
   } >"${f}"
 }
 
-# The container itself, through proxmox-setup.sh. Returns 0 when it was just created.
 CREATED=0
 setup_container() {
   WORKDIR="$(mktemp -d)"
@@ -192,7 +177,6 @@ setup_container() {
     ct_is_beta "${CTID}" || die "ID ${CTID} is used by a guest that is not tagged ${TAG}: pick a free ID"
     log_step "Container ${CTID} exists: bringing it in line (the deployed binary stays)"
     [[ -z "${BINARY}${VERSION}" ]] || log_warn "--binary/--version are ignored for an existing beta: deploy with scripts/beta-deploy.sh"
-    # proxmox-setup's own --configure skips what is already there.
     "${setup[@]}" --ctid "${CTID}" --configure
   else
     latest_version
@@ -207,20 +191,16 @@ beta_extras() {
   log_step "Beta-only settings inside container ${CTID}"
   in_ct "install -d -m 0755 /etc/tonearm && printf 'This is a Tonearm beta (deploy/beta-ct.sh).\n' >${MARKER_FILE}"
 
-  # The updater stays installed but does nothing here: a signed release must not replace a beta.
-  # The unit's ExecStopPost still removes the request, so the path unit does not loop.
   in_ct "install -d -m 0755 ${UPDATER_DROPIN%/*} && printf '[Service]\nExecStart=\nExecStart=/bin/echo \"beta: updates are off, deploy with scripts/beta-deploy.sh\"\n' >${UPDATER_DROPIN} && systemctl daemon-reload"
 
   in_ct "command -v sshd >/dev/null || { apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-server; }"
   in_ct "printf 'PermitRootLogin prohibit-password\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n' >${SSHD_DROPIN}"
-  # The key, added once; other keys already there are left alone.
-  # shellcheck disable=SC2016 # $1 is expanded by the container's shell
+  # shellcheck disable=SC2016
   run pct exec "${CTID}" -- sh -c 'install -d -m 0700 /root/.ssh && touch /root/.ssh/authorized_keys && chmod 0600 /root/.ssh/authorized_keys && { grep -qxF -- "$1" /root/.ssh/authorized_keys || printf "%s\n" "$1" >>/root/.ssh/authorized_keys; }' sh "${PUBKEY}"
   in_ct "sshd -t && systemctl enable --now ssh >/dev/null 2>&1 && systemctl reload ssh"
   did "SSH: root by key only" "set SSH to root by key only"
 }
 
-# Tonearm's and MPD's state from another container, through tar (no temporary copy).
 copy_state() {
   log_step "Copying state from container ${COPY_FROM}"
   if [[ "${DRY_RUN}" -eq 0 ]]; then
@@ -240,8 +220,6 @@ copy_state() {
   did "state copied from ${COPY_FROM}" "copy the state from ${COPY_FROM}"
 }
 
-# The cache folders of another container, merged in: files the beta has are kept, the rest is
-# added. thumbs/covers.json is the beta's own index of its library, not a cache.
 copy_caches() {
   log_step "Copying caches from container ${COPY_FROM}"
   if [[ "${DRY_RUN}" -eq 1 ]]; then
@@ -253,11 +231,10 @@ copy_caches() {
   if ! ct_running "${CTID}" || ! ct_exists "${COPY_FROM}" || ! ct_running "${COPY_FROM}"; then
     die "containers ${CTID} and ${COPY_FROM} must exist and run"
   fi
-  # Only the folders the source has; an empty archive when it has none.
-  # shellcheck disable=SC2016 # expanded by the source container's shell
+  # shellcheck disable=SC2016
   pct exec "${COPY_FROM}" -- sh -c 'cd /var/lib/tonearm && for d; do [ -d "$d" ] && printf "%s
 " "$d"; done | tar -cf - --exclude=./thumbs/covers.json --exclude=thumbs/covers.json -T -' sh "${CACHE_DIRS[@]}"     | pct exec "${CTID}" -- tar -C /var/lib/tonearm -xf - --no-same-owner --skip-old-files
-  # shellcheck disable=SC2016 # expanded by the beta's shell
+  # shellcheck disable=SC2016
   pct exec "${CTID}" -- sh -c 'cd /var/lib/tonearm && for d; do [ -d "$d" ] || continue; chown -R tonearm:tonearm "$d"; echo "  $d: $(find "$d" -type f | wc -l) files"; done' sh "${CACHE_DIRS[@]}"
   did "caches added from ${COPY_FROM}" "add the caches from ${COPY_FROM}"
 }

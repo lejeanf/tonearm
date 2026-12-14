@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-// The brotli size of every WASM module of a built interface, and what each tab downloads
-// before its first frame (docs/ARCHITECTURE.md, "Chunks"). Prints Markdown.
-//
-//   node scripts/wasm-sizes.mjs [crates/tonearm-ui/dist]
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { brotliCompressSync } from "node:zlib";
@@ -20,7 +16,6 @@ const main = [...sizes.keys()].find((f) => f.endsWith("_bg.wasm"));
 const loader = files.find((f) => /^wasm-split-[0-9a-f]{16}\.js$/.test(f));
 if (!main || !loader) throw new Error(`no split build in ${dist}: run trunk build --release`);
 
-// The generated loader: `const X = makeLoad(... "./file.wasm" ..., [dependencies])`.
 const loads = new Map();
 const js = readFileSync(join(dist, loader), "utf8");
 for (const [, id, file, deps] of js.matchAll(

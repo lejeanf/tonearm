@@ -1,6 +1,3 @@
-//! `GET /api/waveform`: the envelope of a track under the music root, cached, and nothing
-//! outside it.
-
 mod support;
 
 use std::time::{Duration, Instant};
@@ -34,7 +31,6 @@ struct Rig {
 async fn rig() -> Result<Rig, Box<dyn std::error::Error>> {
     let dir = TempDir::new("wave")?;
     std::fs::create_dir_all(dir.join("music/Artist/Album"))?;
-    // A file next to the music folder: what a traversal would reach.
     std::fs::write(dir.join("secret.wav"), wav(8000, 800, |_| 9))?;
     std::fs::write(
         dir.join("music/Artist/Album/01 Tone.wav"),
@@ -55,7 +51,6 @@ async fn rig() -> Result<Rig, Box<dyn std::error::Error>> {
     Ok(Rig { web, dir })
 }
 
-/// GET until the answer is not 202.
 async fn ready(r: &Rig, uri: &str) -> Result<HttpResp, Box<dyn std::error::Error>> {
     let t0 = Instant::now();
     loop {
@@ -80,7 +75,6 @@ async fn an_envelope_is_computed_served_and_revalidated() -> TestResult {
     let resp = ready(&r, uri).await?;
     assert_eq!(resp.status, 200);
     assert_eq!(resp.body.len(), tonearm::waveform::BUCKETS);
-    // The second half is the louder one.
     assert!(resp.body[10] < 30, "{}", resp.body[10]);
     assert_eq!(resp.body[590], 255);
     assert_eq!(
@@ -156,8 +150,6 @@ async fn a_link_that_leaves_the_root_is_refused() -> TestResult {
 #[tokio::test]
 async fn a_format_that_cannot_be_decoded_is_a_plain_404() -> TestResult {
     let r = rig().await?;
-    // Opus has no decoder here (and its extension is not tried); a broken Ogg is tried, fails
-    // and is remembered.
     let opus = http_get(r.web.addr, "/api/waveform?uri=Artist/Album/02%20Opus.opus").await?;
     assert_eq!(opus.status, 404);
     let broken = ready(&r, "Artist/Album/03%20Broken.ogg").await?;

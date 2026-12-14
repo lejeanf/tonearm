@@ -1,11 +1,4 @@
 #!/usr/bin/env bash
-# Tests scripts/dev-instance.sh: port derivation, argument parsing, the sample library, and,
-# when MPD and a built server are available, a full up / health / library / down cycle.
-#
-#   scripts/test-dev-instance.sh [PATH-TO-TONEARM-BINARY]
-#
-# The live part needs MPD (see MPD_BIN in docs/DEVELOPMENT.md) and a release binary at the
-# argument, $TONEARM_BIN, or target/release/tonearm; it is skipped otherwise.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -16,6 +9,20 @@ export XDG_STATE_HOME="${work}/state" XDG_CACHE_HOME="${work}/cache"
 
 failures=0
 fail() { echo "FAIL: $*"; failures=$((failures + 1)); }
+
+diff -u - <("${script}" --help) <<'EOF' || fail "--help changed"
+Throwaway local Tonearm instances: one server + one MPD + a sample library per name.
+See docs/DEVELOPMENT.md.
+
+  scripts/dev-instance.sh up [NAME] [--port N] [--no-build] [--music DIR] [--cuemix URL]
+                                    [--httpd] [--host ADDR] [--online-covers] [--messy]
+  scripts/dev-instance.sh down [NAME] [--purge]
+  scripts/dev-instance.sh status [NAME]
+  scripts/dev-instance.sh logs [NAME] [-f]
+  scripts/dev-instance.sh port [NAME]      (prints the port NAME maps to)
+
+NAME defaults to the current git branch, else the worktree folder name.
+EOF
 
 p1="$("${script}" port alpha)"
 p2="$("${script}" port beta)"
