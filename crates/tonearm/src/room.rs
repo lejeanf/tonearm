@@ -464,6 +464,23 @@ enum End {
     Lost { was_up: bool, why: String },
 }
 
+impl End {
+    fn lost(why: impl Into<String>) -> Self {
+        Self::Lost {
+            was_up: false,
+            why: why.into(),
+        }
+    }
+}
+
+fn on_settings(changed: Result<(), watch::error::RecvError>) -> End {
+    if changed.is_ok() {
+        End::Settings
+    } else {
+        End::lost("stopped")
+    }
+}
+
 struct Run {
     settings: Arc<Settings>,
     settings_rx: watch::Receiver<Values>,
@@ -570,32 +587,24 @@ async fn run(
 }
 
 async fn probe(me: &mut Run, target: &Target) -> Result<Option<String>, End> {
-    let lost = |was_up, why: String| End::Lost { was_up, why };
-
     let summary = tokio::select! {
         r = http(target, "GET", "/api/v1/summary", None) => r,
-        changed = me.settings_rx.changed() => return Err(if changed.is_ok() { End::Settings } else { lost(false, "stopped".into()) }),
+        changed = me.settings_rx.changed() => return Err(on_settings(changed)),
     };
     match summary {
         Ok((200, body)) => match serde_json::from_slice::<Summary>(&body) {
             Ok(s) => Ok(Some(s.version.chars().take(40).collect::<String>())),
-            Err(_) => Err(lost(
-                false,
-                "that address doesn't answer like the room".into(),
-            )),
+            Err(_) => Err(End::lost("that address doesn't answer like the room")),
         },
-        Ok((421, _)) => Err(lost(
-            false,
-            "the room refused this host name (421); use its IP address".into(),
+        Ok((421, _)) => Err(End::lost(
+            "the room refused this host name (421); use its IP address",
         )),
-        Ok((status, _)) => Err(lost(false, format!("the room answered {status}"))),
-        Err(e) => Err(lost(false, e)),
+        Ok((status, _)) => Err(End::lost(format!("the room answered {status}"))),
+        Err(e) => Err(End::lost(e)),
     }
 }
 
 async fn connect(me: &mut Run, target: &Target) -> Result<WebSocketStream<TcpStream>, End> {
-    let lost = |was_up, why: String| End::Lost { was_up, why };
-
     let config = WebSocketConfig::default()
         .max_message_size(Some(MAX_BYTES))
         .max_frame_size(Some(MAX_BYTES));
@@ -610,10 +619,10 @@ async fn connect(me: &mut Run, target: &Target) -> Result<WebSocketStream<TcpStr
     tokio::select! {
         r = connect => match r {
             Ok(Ok(ws)) => Ok(ws),
-            Ok(Err(e)) => Err(lost(false, e)),
-            Err(_) => Err(lost(false, "can't connect: timed out".into())),
+            Ok(Err(e)) => Err(End::lost(e)),
+            Err(_) => Err(End::lost("can't connect: timed out")),
         },
-        changed = me.settings_rx.changed() => Err(if changed.is_ok() { End::Settings } else { lost(false, "stopped".into()) }),
+        changed = me.settings_rx.changed() => Err(on_settings(changed)),
     }
 }
 
