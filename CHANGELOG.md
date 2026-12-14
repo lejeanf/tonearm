@@ -8,6 +8,61 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Added
+
+- **Tags & names: Fix all tags.** Beside the files the rename leaves alone, it writes the
+  certain fixes, then takes you through the rest one folder at a time: what each tag is now,
+  what would be written (editable), **Write and next**, **Skip**, **Look up** and **Back**,
+  also from the keyboard.
+- **Changes says what each change did**, for example "Album → Low Tide · Year → 2014", and
+  unfolds to the values before and after, file by file, or the old and new paths of a rename.
+  Undo asks with the same summary.
+
+### Changed
+
+- **A rename has one card.** It shows the share done, the files renamed, moved and failed,
+  the time left and the file being moved, with a log you can fold open: one line per file
+  with its result, and the earlier changes below, each opening to what it changed. **Rename all** and the lists of files are
+  hidden until it ends.
+- **Tag fixes count albums and tracks.** The page says "12 albums to fix · 143 tracks", the
+  card "Fixing album 5 of 12 · 56 of 143 tracks", and the end "Fixed 12 albums · 143 tracks".
+  Tag changes are counted in tracks.
+- **Undoing a tag change says what it did**, as in "Undid the tag changes in 12 tracks".
+
+### Fixed
+
+- **A repaired garbled album is listed under its readable name** in Changes and the Activity
+  log (before: under the garbled one).
+- **Tags & names writes files it refused with "rewriting it would lose other tag fields".**
+  Merging an artist spelled several ways, a fix or an edit now goes through on:
+  - MP3 files tagged in ID3v2.3 that hold a sort name for the artist, album or title (what
+    MusicBrainz Picard and iTunes write);
+  - MP3 files that hold the same custom field twice;
+  - FLAC, Ogg and Opus files with an `ALBUM ARTIST` field beside or instead of `ALBUMARTIST`
+    (before: "the new value did not read back"); the merge now updates both.
+  Every other field stays as it was, custom fields keep the exact name they had (before: some
+  were renamed to upper case in MP3, WAV and AIFF).
+- **WAV and AIFF files no longer lose a custom field that is there twice** when their tags are
+  written (before: one of the two was dropped without a word).
+- **A tag write no longer rewrites tags it was not asked to change.** In MP3, WAV and AIFF a
+  genre of two values could come out as "(Rock)Pop" and a track "3 of 12" in another form. They now stay byte for byte.
+- **A file with a year that is not a year** ("unknown") is listed with its other tags
+  (before: it could not be read at all).
+- A damaged AIFF or WAV that looked like an MP3 is refused instead of being given an MP3 tag.
+- A file whose tags still cannot all be kept is left as it is and the reason names the field,
+  as in "rewriting it would lose a tag it holds (TSOP)"; the rest of the batch is written.
+- **A switched-off secondary button looks switched off** on every page; it looked clickable.
+- **Music**: the artist list no longer starts over at the top when you scroll past its end
+  after the library changed. It ends with *End of list (1,000 artists)* and **Back to top**.
+- **Music**: the A-Z rail runs from the first artist on screen down to the player bar,
+  letters spread out, instead of staying short where the list began.
+- **Music**: after a long jump down the list, the A-Z rail lights the letter of the artists on
+  screen instead of the one from before the jump.
+- **Music**: dragging a finger down the A-Z rail lights every letter it passes; the rail no
+  longer slides under the finger as the list scrolls.
+- **iPhone Home Screen app**: the player and tab bars sit at the bottom of the screen, above
+  the home indicator, instead of where Safari's address bar would be.
+
 ## [0.1.11] - 2026-12-13
 
 ### Changed

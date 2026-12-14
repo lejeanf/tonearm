@@ -71,6 +71,8 @@ impl Job {
             s.stoppable = false;
             s.stopping = false;
             s.current.clear();
+            s.current_to.clear();
+            s.current_album.clear();
             finish(s);
         });
     }

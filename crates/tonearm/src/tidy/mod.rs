@@ -3,6 +3,7 @@ pub mod edit;
 pub mod files;
 mod id3;
 pub mod journal;
+mod log;
 pub mod naming;
 pub mod parse;
 mod sound;
@@ -66,6 +67,7 @@ pub struct Tidy {
     work: crate::jobs::Job,
     again: Mutex<work::Again>,
     listed: journal::Listed,
+    run_log: Mutex<log::Log>,
     bell: crate::fixes::Bell,
 }
 
@@ -135,6 +137,7 @@ impl Tidy {
             scan: tokio::sync::Mutex::new(None),
             last: Mutex::new(None),
             found: Mutex::new(found),
+            run_log: Mutex::default(),
             job: Mutex::new(Job::default()),
             cancel: AtomicBool::new(false),
             listed: journal::Listed::default(),
@@ -144,6 +147,18 @@ impl Tidy {
 
     pub fn work_status(&self) -> tokio::sync::watch::Receiver<WorkStatus> {
         self.work.subscribe()
+    }
+
+    pub fn run_log(&self, after: u64) -> tonearm_proto::tidy::RunLog {
+        lock(&self.run_log).after(after)
+    }
+
+    pub fn older_changes(&self, before: u64) -> Vec<tonearm_proto::tidy::BatchInfo> {
+        self.cfg
+            .state_dir
+            .as_ref()
+            .map(|d| journal::Journal::new(d, &self.listed).older(before))
+            .unwrap_or_default()
     }
 
     pub fn changes(&self) -> tokio::sync::watch::Receiver<u32> {
@@ -275,8 +290,10 @@ impl Tidy {
                 }
             }
         }
+        let files: BTreeSet<&str> = changes.iter().map(|c| c.file.as_str()).collect();
         let sure = Sure {
             version: fnv(&all),
+            files: count(files.len()),
             adds: adds.difference(&replaces).cloned().collect(),
             replaces: replaces.into_iter().collect(),
         };
@@ -365,6 +382,7 @@ impl Tidy {
         Ok(AlbumFix {
             album: self.album_view(g),
             version: Self::version(g, &candidates),
+            files: g.songs.iter().map(|s| s.uri.clone()).collect(),
             candidates,
             note: found.and_then(|f| f.note),
         })

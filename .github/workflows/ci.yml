@@ -92,6 +92,8 @@ jobs:
         run: scripts/install-wasm-split.sh
       - name: Clippy (wasm32)
         run: cargo clippy --locked -p tonearm-ui --all-targets --target wasm32-unknown-unknown -- -D warnings
+      - name: Unit tests
+        run: cargo test --locked -p tonearm-ui
       - name: Build
         working-directory: crates/tonearm-ui
         run: trunk build --release
@@ -138,7 +140,6 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: sudo apt-get install -y --no-install-recommends strace
       - run: cargo test --locked
-      - run: cargo test --locked -p tonearm-ui
 
   msrv:
     name: MSRV (1.89)

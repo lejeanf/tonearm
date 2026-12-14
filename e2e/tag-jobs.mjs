@@ -23,6 +23,6 @@ export function titlesAudio(albums, tracks, size) {
 
 export async function doneOf(card) {
   const text = (await card.textContent()) ?? "";
-  const m = /([\d,]+) of ([\d,]+)/.exec(text);
+  const m = /([\d,]+) of ([\d,]+) (?:tracks|files)/.exec(text);
   return m ? Number(m[1].replaceAll(",", "")) : -1;
 }

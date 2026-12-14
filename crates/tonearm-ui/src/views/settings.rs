@@ -92,7 +92,6 @@ pub fn SectionPage(section: Section) -> impl IntoView {
         Section::Updates => view! { <super::updates::Updates/> }.into_any(),
         Section::Security => view! { <Security/> }.into_any(),
         Section::About => view! { <About/> }.into_any(),
-        // Their own chunk: see `crate::lazy`.
         Section::Devices | Section::Automations => ().into_any(),
     }
 }
@@ -114,8 +113,6 @@ fn Playback() -> impl IntoView {
     }
 }
 
-/// The second box of the volume card: cuemix-web's Headphones, or a second sound card's. The
-/// player has one volume, so with neither there is nothing for it to turn.
 #[component]
 fn HeadphonesSwitch() -> impl IntoView {
     let conn = expect_context::<Conn>();
@@ -220,7 +217,6 @@ fn url_check(v: &str) -> Option<&'static str> {
 fn RoomAudio() -> impl IntoView {
     let conn = expect_context::<Conn>();
     let address = RwSignal::new(String::new());
-    // Another device may change the address.
     Effect::new(move |_| {
         let v = conn
             .settings
@@ -353,8 +349,7 @@ fn date(ms: u64) -> js_sys::Date {
     js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(ms as f64))
 }
 
-/// "Today", "Yesterday", "3 Dec".
-fn day_name(ms: u64) -> String {
+pub(super) fn day_name(ms: u64) -> String {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
@@ -373,7 +368,6 @@ fn day_name(ms: u64) -> String {
 #[component]
 fn Activity() -> impl IntoView {
     let conn = expect_context::<Conn>();
-    // 0 = all, otherwise 1 + index into the sources.
     let filter = RwSignal::new(0usize);
     view! {
         <div class="chips mini" role="group" aria-label="Filter by source">
@@ -425,7 +419,6 @@ fn Activity() -> impl IntoView {
     }
 }
 
-/// A list of an entry, folded: how many there are, then the lines kept.
 fn folded(lines: &[String], more: u32, count: String) -> Option<impl IntoView + use<>> {
     (!lines.is_empty()).then(|| {
         view! {
@@ -520,7 +513,6 @@ fn Security() -> impl IntoView {
     }
 }
 
-/// The e2e harness relies on these element ids.
 #[component]
 fn About() -> impl IntoView {
     let conn = expect_context::<Conn>();
