@@ -89,7 +89,7 @@ Planned work is in [ROADMAP.md](ROADMAP.md).
 | `coalesce.rs` | A reply that comes later, and the last-value-wins write of a knob (the room's and the second card's). |
 | `headphones.rs`, `mixer.rs` | The second sound card's volume, and `tonearm mixer`, the process that turns it. |
 | `automation/` | Runner (`mod`), pure trigger and condition `logic`, `shelly` devices, `store`. |
-| `net/` | `fetch` is the guarded client for third-party fetches; `http` the small status-aware client of the updater and Lidarr; `ssrf` the address rules and `check_url`; `cidr` the address ranges of `[web] trusted_proxies`, read by the configuration and the web server. |
+| `net/` | `fetch` is the guarded client for third-party fetches; `http` the one wire client for the updater, Lidarr, slskd, the room and Shelly devices; `ssrf` the address rules and `check_url`; `cidr` the address ranges of `[web] trusted_proxies`, read by the configuration and the web server. |
 | `update/` | `github`, `verify`, `service` (unprivileged), `apply` (root helper). |
 | `host/` | [Host helper](#host-helper): the server's side (`mod`), `apply` (root), `probe` (a look at a folder), `files` (the text of `mpd.conf` and the drop-ins), `setup` (the installer's commands). |
 | `web/` | `server` (router, host and origin checks, headers, timeouts), `ws` (the socket), `admin` (pairing token), `guard` (the same-origin check, the pairing gate of changing routes with their JSON body, `no-store`: every `*_api` file uses these and writes none of its own), the `body` helper, and one `*_api` file per HTTP area (`library`, `playlist`, `radio`, `covers`, `lidarr`, `tidy`, `duplicates`, `ratings` with the trash, `waveform`, `host`) plus `automation_ws`. |
@@ -359,7 +359,8 @@ down, why.
   clients) from an allowed `Host` (an IP address always is), so no service token is needed.
   Room commands are open to every Tonearm client, like cuemix-web's own; changing the
   address is a setting and needs a paired device when the admin token is on.
-- **Outbound traffic** goes to the configured address only: no redirects are followed, every
+- **Outbound traffic** goes to the configured address only, through `net::http` and one
+  WebSocket: no redirects are followed, every
   step has a time-out, responses are size-capped, and the address is validated before it is
   saved (`http://host[:port]`, no path, query or credentials; plain http only). An address saved from the interface may not name this machine
   (loopback, `localhost`), the unspecified address, link-local (169.254/16, fe80::/10) or
@@ -1925,9 +1926,11 @@ inside the service and saving is refused.
   file carries `helper: 1`, which tells the server the helper is set up: run without a request,
   the helper only writes that file.
 
-`net/http.rs` is the updater's GET client: it returns the status and headers (`304` with the
-ETag, rate limits), reads chunked bodies and large capped downloads with progress, and uses
-the TLS configuration and `User-Agent` of `net::Fetcher`, which accepts only a `200`.
+`net/http.rs` is the one HTTP client for servers whose status matters (the updater, Lidarr,
+slskd, the room and Shelly devices): it returns the status and every header (`304` with the
+ETag, rate limits), reads bodies by length, by chunks or until the close through one capped
+decoder, and uses the TLS configuration and `User-Agent` of `net::Fetcher`, which accepts
+only a `200`.
 
 ## Key choices
 
