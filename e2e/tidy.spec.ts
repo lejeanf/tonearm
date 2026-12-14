@@ -844,6 +844,19 @@ test.describe("Fix all spellings", () => {
     await expect(page.getByRole("list", { name: "Artists spelled several ways" })).toBeVisible();
   });
 
+  test("the walk keys work while a spelling choice has focus", async ({ page }) => {
+    const { step } = await walk(page);
+    await step.getByRole("radio", { name: /Salt & Cedar/ }).focus();
+    await page.keyboard.press("s");
+    await expect(step).toContainText("2 of 3", { timeout: 3000 });
+    await step.getByRole("radio", { name: /^Nova/ }).focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(step.getByRole("radio", { name: /NOVA/ })).toBeChecked();
+    await expect(step).toContainText("2 of 3");
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("list", { name: "Artists spelled several ways" })).toBeVisible({ timeout: 3000 });
+  });
+
   test("Merge all asks once, keeps the most used spelling or the chosen one, and leaves a tie alone", async ({ page }) => {
     const { sent, list } = await artists(page, [...spellings, tied]);
     await expect(page.getByRole("button", { name: "Merge all (3)" })).toBeVisible();

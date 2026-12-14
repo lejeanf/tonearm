@@ -324,7 +324,7 @@ MUTATIONS = [
         "tidy::work::tests::jobs::a_merge_started_while_another_writes",
         "a merge queues behind the one that writes",
         "tidy/work.rs",
-        "match merges.add(&batches, &seen) {",
+        "match self.add(batches, seen) {",
         "match None::<Again> {",
     ),
     (
@@ -383,6 +383,22 @@ MUTATIONS = [
         "util.rs",
         "u32::try_from(n).unwrap_or(u32::MAX)",
         "n as u32",
+    ),
+    (
+        "a merge placed without looking at a job that is ending",
+        "tidy::work::tests::jobs::a_merge_waits_for_each_of_two_jobs",
+        "job that is ending",
+        "tidy/work.rs",
+        "if *self.ending.borrow() {\n            return Place::Wait",
+        "if false {\n            return Place::Wait",
+    ),
+    (
+        "a job's first step that forgets the merges that joined it",
+        "tidy::work::tests::jobs::a_merge_that_joins_a_job_before",
+        "would forget the merge that joined",
+        "tidy/work.rs",
+        "it.keep_for_retry(merges.record().unwrap_or_else(|| Again {",
+        "it.keep_for_retry(None::<Again>.unwrap_or_else(|| Again {",
     ),
 ]
 
