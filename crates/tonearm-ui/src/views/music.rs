@@ -497,37 +497,50 @@ fn land(id: u32, st: StoredValue<Pane>, tries: u8) {
     }
 }
 
-/// The rail's least and greatest height, in pixels.
 const RAIL_MIN: f64 = 140.0;
-const RAIL_MAX: f64 = 460.0;
-/// The space kept between the rail and the player bar.
 const RAIL_GAP: f64 = 12.0;
-/// The height a letter needs; below it, every other letter is a dot.
 const RAIL_LETTER: f64 = 13.0;
 
-/// Fits the rail between where it sits and the player bar, and tells the list how tall its
-/// chunks really are, so a jump does not land on estimated heights.
-fn fit_rail(rail: &HtmlElement) {
+#[derive(Clone, Copy, Default)]
+struct RailBox {
+    head: f64,
+    list: f64,
+    floor: f64,
+    tail: f64,
+}
+
+fn fit_rail(rail: &HtmlElement, st: StoredValue<Pane>) {
     let (Some(al), Some(shell)) = (rail.parent_element(), shell()) else {
         return;
     };
-    let top = al.get_bounding_client_rect().top() - shell.get_bounding_client_rect().top()
-        + f64::from(shell.scroll_top());
-    let bottom = document()
+    let origin = shell.get_bounding_client_rect().top();
+    let scrolled = f64::from(shell.scroll_top());
+    let head = document()
+        .query_selector(".msticky")
+        .ok()
+        .flatten()
+        .map_or(0.0, |e| e.get_bounding_client_rect().bottom() - origin);
+    let bounds = al.get_bounding_client_rect();
+    let list = bounds.top() - origin + scrolled;
+    let extent = f64::from(shell.scroll_height());
+    let tail = extent - (bounds.bottom() - origin + scrolled);
+    let floor = document()
         .query_selector(".np")
         .ok()
         .flatten()
         .map(|n| n.get_bounding_client_rect().top())
         .filter(|&b| b > 0.0)
         .or_else(|| window().inner_height().ok().and_then(|h| h.as_f64()))
-        .unwrap_or(RAIL_MAX)
-        - RAIL_GAP;
-    let height = (bottom - top).clamp(RAIL_MIN, RAIL_MAX);
-    let style = rail.style();
-    let _ = style.set_property("top", &format!("{top}px"));
-    let _ = style.set_property("height", &format!("{height}px"));
-    let classes = rail.class_list();
-    let _ = classes.toggle_with_force("short", height < RAIL.len() as f64 * RAIL_LETTER);
+        .unwrap_or(0.0)
+        - origin;
+    let fit = RailBox {
+        head,
+        list,
+        floor,
+        tail,
+    };
+    st.update_value(|s| s.rail = fit);
+    place_rail(rail, fit, scrolled, extent);
     if let Some(first) = al.query_selector(".list").ok().flatten() {
         let row = first
             .first_element_child()
@@ -541,6 +554,18 @@ fn fit_rail(rail: &HtmlElement) {
             let _ = grow.style().set_property("--chunk", &format!("{chunk}px"));
         }
     }
+}
+
+fn place_rail(rail: &HtmlElement, fit: RailBox, scrolled: f64, extent: f64) {
+    let top = fit.head.max(fit.list - scrolled);
+    let bottom = (fit.floor - RAIL_GAP).min(extent - fit.tail - scrolled);
+    let height = (bottom - top).max(RAIL_MIN);
+    let style = rail.style();
+    let _ = style.set_property("top", &format!("{}px", fit.head));
+    let _ = style.set_property("height", &format!("{height}px"));
+    let _ = rail
+        .class_list()
+        .toggle_with_force("short", height < RAIL.len() as f64 * RAIL_LETTER);
 }
 
 /// A mouse press on the artist list, which becomes a drag once it moves a few pixels.
@@ -565,6 +590,7 @@ struct Pane {
     grab: Option<Grab>,
     run: u32,
     built: usize,
+    rail: RailBox,
 }
 
 /// Appends the list's rows up to row `upto` as plain HTML, one `ul` per 40-row chunk (the
@@ -743,6 +769,16 @@ fn Artists() -> impl IntoView {
         }
         queued.set_value(true);
         request_animation_frame(move || {
+            if let (Some(el), Some(sh), Some(pane)) =
+                (rail.get_untracked(), shell(), st.try_get_value())
+            {
+                place_rail(
+                    &el.into(),
+                    pane.rail,
+                    f64::from(sh.scroll_top()),
+                    f64::from(sh.scroll_height()),
+                );
+            }
             set_timeout(
                 move || {
                     if queued.try_update_value(|q| *q = false).is_some() {
@@ -785,14 +821,15 @@ fn Artists() -> impl IntoView {
     });
 
     Effect::new(move |_| {
+        conn.fixes.track();
         if let Some(el) = rail.get() {
             let el: HtmlElement = el.into();
-            request_animation_frame(move || set_timeout(move || fit_rail(&el), Duration::ZERO));
+            request_animation_frame(move || set_timeout(move || fit_rail(&el, st), Duration::ZERO));
         }
     });
     let resized = Closure::<dyn FnMut()>::new(move || {
         if let Some(el) = rail.get_untracked() {
-            fit_rail(&el.into());
+            fit_rail(&el.into(), st);
         }
     });
     let _ = window().add_event_listener_with_callback("resize", resized.as_ref().unchecked_ref());
@@ -1111,6 +1148,19 @@ fn Artists() -> impl IntoView {
                 s.range = None;
                 s.at = None;
             });
+            if let Some(el) = list.get_untracked() {
+                while el.child_element_count() > 1 {
+                    if let Some(extra) = el.last_element_child() {
+                        extra.remove();
+                    }
+                }
+            }
+            let total = c.idx.artists.len();
+            let end = format!(
+                "End of list ({} {})",
+                tonearm_proto::tidy::grouped(u32::try_from(total).unwrap_or(u32::MAX)),
+                if total == 1 { "artist" } else { "artists" },
+            );
             view! {
                 <div class="al">
                     <div
@@ -1140,6 +1190,20 @@ fn Artists() -> impl IntoView {
                     >
                     </div>
                     <div class="bubble hide" node_ref=bubble aria-hidden="true"></div>
+                </div>
+                <div class="lend">
+                    <p class="muted">{end}</p>
+                    <button
+                        class="btn ghost sm"
+                        type="button"
+                        on:click=move |_| {
+                            if let Some(sh) = shell() {
+                                sh.scroll_to_with_x_and_y(0.0, 0.0);
+                            }
+                        }
+                    >
+                        "Back to top"
+                    </button>
                 </div>
             }
             .into_any()

@@ -1,0 +1,213 @@
+import { expect, test, type Page } from "@playwright/test";
+import { startServer } from "./start-server.mjs";
+
+const ARTISTS = 500;
+
+const LIBRARY = { library: `${ARTISTS * 3}x${ARTISTS * 6}`, env: { TONEARM_COVER_SOURCES: "false" } };
+
+let target: Awaited<ReturnType<typeof startServer>>;
+test.beforeAll(async () => {
+  target = await startServer(LIBRARY);
+});
+test.afterAll(async () => {
+  await target?.stop();
+});
+test.beforeEach(() => {
+  test.skip(!target.hasPlayer, "needs the fake MPD (TONEARM_FAKE_MPD)");
+});
+
+async function openArtists(page: Page, url = target.url) {
+  await page.goto(`${url}/#/music`);
+  await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
+  await expect(page.locator(".al a.row").first()).toBeVisible();
+}
+
+async function catalogReplaced(page: Page) {
+  const marks = () => page.evaluate(() => performance.getEntriesByName("ta:library").length);
+  await expect
+    .poll(marks, { timeout: 20_000, message: "the server republished the index (cover check) while the list was open" })
+    .toBeGreaterThanOrEqual(2);
+  console.log("catalogs loaded while the list was open:", await marks());
+}
+
+async function scrollToEnd(page: Page) {
+  let last = -1;
+  for (let i = 0; i < 200; i++) {
+    const top = await page.evaluate(() => {
+      const s = document.querySelector(".shell") as HTMLElement;
+      s.scrollTop = s.scrollHeight;
+      return s.scrollTop;
+    });
+    if (top === last) return;
+    last = top;
+    await page.waitForTimeout(100);
+  }
+  throw new Error("the list kept growing");
+}
+
+const rows = (page: Page) =>
+  page.evaluate(() => {
+    const ids = [...document.querySelectorAll(".al a.row")].map((r) => r.id);
+    return { rows: ids.length, distinct: new Set(ids).size, last: ids[ids.length - 1] };
+  });
+
+test.describe("artists list end", () => {
+  test("the list stops at its last artist and says so, also after the library changes", async ({ page }) => {
+    const fresh = await startServer(LIBRARY);
+    try {
+      await openArtists(page, fresh.url);
+      await catalogReplaced(page);
+      await scrollToEnd(page);
+    const seen = await rows(page);
+    console.log("rows after scrolling to the end:", JSON.stringify(seen));
+    expect(seen.distinct).toBe(ARTISTS);
+    expect(seen.rows).toBe(ARTISTS);
+    const end = page.getByText(`End of list (${ARTISTS} artists)`);
+    await expect(end).toBeInViewport();
+    const lastRow = page.locator(".al a.row").last();
+    await expect(lastRow).toBeInViewport();
+    expect(await lastRow.evaluate((r, e) => r.getBoundingClientRect().bottom <= e!.getBoundingClientRect().top + 1, await end.elementHandle())).toBe(true);
+    } finally {
+      await fresh.stop();
+    }
+  });
+
+  test("Back to top brings back the search field and the problem chips", async ({ page }) => {
+    await openArtists(page);
+    await scrollToEnd(page);
+    await expect(page.getByRole("link", { name: /^Tags & names/ })).not.toBeInViewport();
+    const atEnd = await page.evaluate(() => {
+      const r = (s: string) => document.querySelector(s)!.getBoundingClientRect();
+      return { rail: r(".rail"), head: r(".msticky"), end: r(".lend") };
+    });
+    console.log("rail at the end:", JSON.stringify(atEnd));
+    expect(atEnd.rail.top).toBeGreaterThanOrEqual(atEnd.head.bottom - 3);
+    expect(atEnd.rail.bottom).toBeLessThanOrEqual(atEnd.end.top + 1);
+    await page.getByRole("button", { name: "Back to top" }).click();
+    await expect.poll(() => page.evaluate(() => (document.querySelector(".shell") as HTMLElement).scrollTop)).toBe(0);
+    await expect(page.getByRole("searchbox").first()).toBeInViewport();
+    await expect(page.getByRole("link", { name: /^Tags & names/ })).toBeInViewport();
+    await expect(page.locator(".al a.row").first()).toBeInViewport();
+  });
+});
+
+const sizes = [
+  { name: "375 px", viewport: { width: 375, height: 812 } },
+  { name: "desktop", viewport: { width: 1280, height: 800 } },
+];
+
+const boxes = (page: Page) =>
+  page.evaluate(() => {
+    const box = (s: string) => {
+      const r = document.querySelector(s)!.getBoundingClientRect();
+      return { top: r.top, bottom: r.bottom };
+    };
+    return { rail: box(".rail"), head: box(".msticky"), list: box(".al"), player: box(".np") };
+  });
+
+for (const size of sizes) {
+  test.describe(`A-Z rail at ${size.name}`, () => {
+    test.use({ viewport: size.viewport });
+
+    test("the rail spans from the first visible row to the player, at every scroll position", async ({ page }) => {
+      await openArtists(page);
+      await expect.poll(async () => (await boxes(page)).rail.bottom, { timeout: 5_000 }).toBeGreaterThan(0);
+      await page.waitForTimeout(1500);
+      const heights: number[] = [];
+      for (const y of [0, 2400, 60, 2400, 0]) {
+        await page.evaluate((y) => {
+          (document.querySelector(".shell") as HTMLElement).scrollTop = y;
+        }, y);
+        await expect
+          .poll(
+            async () => {
+              const b = await boxes(page);
+              const visible = Math.max(b.head.bottom, b.list.top);
+              const gap = b.player.top - b.rail.bottom;
+              return Math.abs(b.rail.top - visible) <= 3 && gap >= 0 && gap <= 16;
+            },
+            { timeout: 1_000, message: `rail fits the visible list at scrollTop ${y}` },
+          )
+          .toBe(true);
+        const b = await boxes(page);
+        console.log(size.name, `scrollTop ${y}:`, JSON.stringify(b));
+        heights.push(b.rail.bottom - b.rail.top);
+      }
+      expect(heights[1]).toBeGreaterThan(heights[0]);
+    });
+  });
+}
+
+const insets = [
+  { name: "phone, no inset", viewport: { width: 390, height: 844 }, top: 0, bottom: 0, standalone: false },
+  { name: "iPhone 14, browser", viewport: { width: 390, height: 844 }, top: 47, bottom: 34, standalone: false },
+  { name: "iPhone 14, Home Screen app (standalone)", viewport: { width: 390, height: 844 }, top: 47, bottom: 34, standalone: true },
+  { name: "desktop", viewport: { width: 1280, height: 800 }, top: 0, bottom: 0, standalone: false },
+  { name: "desktop, standalone", viewport: { width: 1280, height: 800 }, top: 0, bottom: 0, standalone: true },
+];
+
+for (const c of insets) {
+  test.describe(`bottom bars, ${c.name}`, () => {
+    test.use({ viewport: c.viewport });
+
+    test("the bars sit on the viewport's bottom edge, above the safe area", async ({ page, context }) => {
+      const cdp = await context.newCDPSession(page);
+      await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { top: c.top, bottom: c.bottom } });
+      await openArtists(page);
+      if (c.standalone) {
+        const placed = await page.evaluate(() => {
+          const from = new Set<string>();
+          for (const sheet of Array.from(document.styleSheets)) {
+            for (const r of Array.from(sheet.cssRules)) {
+              if (r instanceof CSSMediaRule && /display-mode:\s*standalone/.test(r.media.mediaText) && !/min-width/.test(r.media.mediaText)) {
+                for (const s of Array.from(r.cssRules)) {
+                  if (s instanceof CSSStyleRule && s.style.bottom === "auto" && /100lvh/.test(s.style.top + s.style.height)) from.add(s.selectorText);
+                }
+              }
+            }
+          }
+          return [...from].sort();
+        });
+        expect(placed, "standalone bars placed from the large viewport").toEqual([".np", ".shell", ".tabs"]);
+        const switched = await page.evaluate(() => {
+          let n = 0;
+          const walk = (rules: CSSRuleList) => {
+            for (const r of Array.from(rules)) {
+              if (r instanceof CSSMediaRule && /display-mode:\s*standalone/.test(r.media.mediaText)) {
+                r.media.mediaText = r.media.mediaText.replace(/\(display-mode:\s*standalone\)/, "(min-width: 0px)");
+                n++;
+              }
+            }
+          };
+          for (const sheet of Array.from(document.styleSheets)) walk(sheet.cssRules);
+          return n;
+        });
+        console.log(c.name, "standalone rules found:", switched);
+        expect(switched, "standalone rules found").toBeGreaterThan(0);
+      }
+      const m = await page.evaluate(() => {
+        const r = (s: string) => document.querySelector(s)!.getBoundingClientRect();
+        const tabs = document.querySelector(".tabs")!;
+        const wide = getComputedStyle(tabs).flexDirection === "column";
+        return {
+          vh: window.innerHeight,
+          wide,
+          tabs: { top: r(".tabs").top, bottom: r(".tabs").bottom, pad: parseFloat(getComputedStyle(tabs).paddingBottom) },
+          np: { top: r(".np").top, bottom: r(".np").bottom },
+          shell: { top: r(".shell").top, bottom: r(".shell").bottom },
+        };
+      });
+      console.log(c.name, JSON.stringify(m));
+      expect(m.shell.bottom).toBe(m.vh);
+      if (m.wide) {
+        expect(m.np.bottom).toBe(m.vh);
+        expect(m.tabs.top).toBe(0);
+        expect(m.tabs.bottom).toBe(m.vh);
+      } else {
+        expect(m.tabs.bottom).toBe(m.vh);
+        expect(m.tabs.pad).toBe(c.bottom);
+        expect(m.np.bottom).toBe(m.tabs.top);
+      }
+    });
+  });
+}

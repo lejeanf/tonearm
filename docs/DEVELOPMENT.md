@@ -310,6 +310,15 @@ Each mutation puts one bug of a class back into the server, runs its guard, requ
 failure it names and restores the file. A mutation whose anchor is gone is a failure, not a
 pass. Add one for every new guard.
 
+```sh
+python3 scripts/prove-ui-guards.py         # the interface's browser guards (artists-list.spec.ts)
+```
+
+The same for the interface: each mutation puts a fixed bug back into `crates/tonearm-ui`,
+rebuilds the interface and the server, and runs the Playwright test that guards it
+(`TONEARM_BIN` and `TONEARM_FAKE_MPD` from `CARGO_TARGET_DIR`'s debug build; `E2E_DIR` points at
+an installed copy of `e2e/` if the checkout's has no `node_modules`).
+
 ## Continuous integration
 
 A pull request runs the heavy jobs only when their inputs changed

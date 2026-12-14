@@ -8,6 +8,15 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Music**: the artist list no longer starts over at the top when you scroll past its end
+  after the library changed. It ends with *End of list (1,000 artists)* and **Back to top**.
+- **Music**: the A-Z rail runs from the first artist on screen down to the player bar,
+  letters spread out, instead of staying short where the list began.
+- **iPhone Home Screen app**: the player and tab bars sit at the bottom of the screen, above
+  the home indicator, instead of where Safari's address bar would be.
+
 ## [0.1.11] - 2026-12-13
 
 ### Changed
