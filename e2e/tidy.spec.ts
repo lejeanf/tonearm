@@ -726,3 +726,177 @@ test.describe("Fix all tags", () => {
     await expect(step.getByRole("button", { name: "Write and next" })).toBeEnabled();
   });
 });
+
+test.describe("Fix all spellings", () => {
+  const spellings = [
+    { names: [{ name: "Salt & Cedar", tracks: 46 }, { name: "Salt and Cedar", tracks: 9 }] },
+    { names: [{ name: "Nova", tracks: 12 }, { name: "NOVA", tracks: 3 }, { name: "Nóva", tracks: 1 }] },
+    { names: [{ name: "The Low Tides", tracks: 5 }, { name: "Low Tides", tracks: 4 }] },
+  ];
+  const tied = { names: [{ name: "EBB", tracks: 4 }, { name: "Ebb", tracks: 4 }] };
+
+  async function artists(page: Page, groups = spellings) {
+    const sent: [string, unknown][] = [];
+    const state = { refuse: "", writing: () => {} };
+    const running = { running: true, what: "Writing tags", done: 1, total: 46, albums_done: 0, albums_total: 1, current_album: "", failed: [] };
+    const idle = { running: false, what: "", done: 0, total: 0, failed: [] };
+    let status = idle;
+    await page.routeWebSocket(/\/ws$/, (socket) => {
+      const server = socket.connectToServer();
+      const push = () => socket.send(JSON.stringify({ type: "job", of: "tidy", status }));
+      state.writing = () => {
+        status = running;
+        push();
+      };
+      server.onMessage((m) => (JSON.parse(String(m)).type === "job" ? push() : socket.send(m)));
+    });
+    await page.route("**/api/tidy**", (route) => {
+      const path = new URL(route.request().url()).pathname;
+      if (route.request().method() === "POST") {
+        sent.push([path, route.request().postDataJSON()]);
+        if (state.refuse) return route.fulfill({ status: 409, body: state.refuse });
+        return route.fulfill({ status: 204 });
+      }
+      if (path === "/api/tidy/work") return route.fulfill({ json: { writable: true, why: "", status, batches: [] } });
+      if (path === "/api/tidy") {
+        return route.fulfill({
+          json: { tracks: 80, scanned: 6, counts: [], albums: [], spellings: groups, job: { running: false, done: 0, total: 0, current: "" }, online: true },
+        });
+      }
+      return route.continue();
+    });
+    await open(page);
+    await page.getByRole("button", { name: "Artists", exact: true }).click();
+    const list = page.getByRole("list", { name: "Artists spelled several ways" });
+    await expect(list).toBeVisible();
+    return { sent, state, list };
+  }
+
+  async function walk(page: Page) {
+    const { sent, state } = await artists(page);
+    await page.getByRole("button", { name: "Fix all spellings" }).click();
+    const step = page.getByRole("region", { name: "Fix all spellings" });
+    await expect(step.getByRole("heading")).toContainText("Salt & Cedar");
+    return { sent, state, step };
+  }
+
+  for (const size of [
+    { name: "desktop", width: 1280, height: 800 },
+    { name: "phone", width: 375, height: 740 },
+  ]) {
+    test(`takes the artists one at a time, ${size.name}`, async ({ page }) => {
+      await page.setViewportSize(size);
+      const { sent, state, step } = await walk(page);
+      await expect(step).toContainText("1 of 3");
+      await expect(step).toContainText("2 spellings · 55 tracks");
+      await expect(step.getByRole("radio", { name: /Salt & Cedar/ })).toBeChecked();
+      await expect(step).toContainText("9 tracks change to “Salt & Cedar”");
+      await step.getByRole("radio", { name: /Salt and Cedar/ }).check();
+      await expect(step).toContainText("46 tracks change to “Salt and Cedar”");
+      await expect(step.getByText(/ merge and next /)).toBeVisible({ visible: size.width >= 600 });
+      const wide = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      expect(wide).toBeLessThanOrEqual(0);
+      await expectNoSeriousAxe(page);
+
+      state.writing();
+      await expect(page.getByRole("region", { name: "Progress" })).toContainText("Writing tags 1 of 46 tracks");
+      await expect(step.getByRole("button", { name: "Merge and next" })).toBeEnabled();
+      await step.getByRole("button", { name: "Merge and next" }).click();
+      await expect(step).toContainText("2 of 3", { timeout: 3000 });
+      expect(sent).toEqual([["/api/tidy/spelling", { name: "Salt and Cedar" }]]);
+      await expect(step.getByRole("heading")).toContainText("Nova");
+      await expect(step).toContainText("3 spellings · 16 tracks");
+      await expect(step.getByRole("button", { name: "Merge and next" })).toBeEnabled();
+
+      await step.getByRole("button", { name: "Back" }).click();
+      await expect(step).toContainText("1 of 3", { timeout: 3000 });
+      await expect(step).toContainText("Merging into “Salt and Cedar”.");
+      await expect(step.getByRole("button", { name: "Merge and next" })).toHaveCount(0);
+      await expect(step.getByRole("button", { name: "Back" })).toBeDisabled();
+      await step.getByRole("button", { name: "Next" }).click();
+      await expect(step).toContainText("2 of 3");
+
+      await page.keyboard.press("s");
+      await expect(step).toContainText("3 of 3", { timeout: 3000 });
+      await page.keyboard.press("ArrowLeft");
+      await expect(step).toContainText("2 of 3", { timeout: 3000 });
+      await page.keyboard.press("ArrowRight");
+      await expect(step.getByRole("heading")).toContainText("The Low Tides");
+      await page.keyboard.press("2");
+      await expect(step.getByRole("radio", { name: /^Low Tides/ })).toBeChecked();
+      await page.keyboard.press("Enter");
+      await expect(step.getByRole("status")).toHaveText("2 merged · 1 skipped · 0 left", { timeout: 3000 });
+      expect(sent[1]).toEqual(["/api/tidy/spelling", { name: "Low Tides" }]);
+      await step.getByRole("button", { name: "Done" }).click();
+      await expect(page.getByRole("button", { name: "Fix all spellings" })).toBeVisible();
+      expect(sent).toHaveLength(2);
+    });
+  }
+
+  test("a refused merge stays on its artist and says why, and Esc leaves", async ({ page }) => {
+    const { state, step } = await walk(page);
+    state.refuse = "another change is running";
+    await page.keyboard.press("Enter");
+    await expect(step.getByRole("alert")).toHaveText("another change is running");
+    await expect(step).toContainText("1 of 3");
+    await expect(step.getByRole("button", { name: "Merge and next" })).toBeEnabled();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("list", { name: "Artists spelled several ways" })).toBeVisible();
+  });
+
+  test("Merge all asks once, keeps the most used spelling or the chosen one, and leaves a tie alone", async ({ page }) => {
+    const { sent, list } = await artists(page, [...spellings, tied]);
+    await expect(page.getByRole("button", { name: "Merge all (3)" })).toBeVisible();
+    await list.getByRole("button", { name: "Choose the spelling of Salt & Cedar" }).click();
+    await list.getByRole("radio", { name: /Salt and Cedar/ }).check();
+    await page.getByRole("button", { name: "Merge all (3)" }).click();
+    const confirm = page.getByRole("dialog", { name: "Please confirm" });
+    await expect(confirm).toContainText("Change 54 tracks across 3 artists? It can be undone.");
+    await expect(confirm).toContainText("1 artist has no most used spelling and is left alone: choose one in the list.");
+    await confirm.getByRole("button", { name: "Write tags" }).click();
+    await expect.poll(() => sent).toEqual([["/api/tidy/spellings", { names: ["Salt and Cedar", "Nova", "The Low Tides"] }]]);
+    await expect(page.getByRole("button", { name: "Fix all spellings" })).toBeVisible();
+    await list.getByRole("button", { name: "Choose the spelling of EBB" }).click();
+    await list.getByRole("radio", { name: /^Ebb/ }).check();
+    await expect(page.getByRole("button", { name: "Merge all (4)" })).toBeVisible();
+    await page.setViewportSize({ width: 375, height: 760 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+    await expectNoSeriousAxe(page);
+  });
+});
+
+test("the log of earlier changes opens from File names while nothing runs", async ({ page }) => {
+  const overview = { tracks: 4, scanned: 1, counts: [], albums: [], spellings: [], job: { running: false, done: 0, total: 0, current: "" }, online: true };
+  const status = { running: false, what: "", done: 0, total: 0, failed: [] };
+  const batches = [{ id: 41, label: "Tags: Sample Quartet · Night Trains", files: 2, undone: false, unfinished: false, run: 0, albums: 1 }];
+  const year = (file: string) => ({ file, field: "Year", old: "", new: "1999" });
+  const moved = { n: 1, at_ms: 0, album: "Sample Quartet · Night Trains", file: "Sample Quartet/Night Trains/01 Platform.flac", to: "", result: "moved", why: "" };
+  await page.route("**/api/tidy**", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/api/tidy/work") return route.fulfill({ json: { writable: true, why: "", status, batches } });
+    if (path === "/api/tidy/log") return route.fulfill({ json: { run: 1, lines: [moved] } });
+    if (path === "/api/tidy/batches") return route.fulfill({ json: [] });
+    if (path === "/api/tidy/names") return route.fulfill({ json: { renames: 0, ok: 0, blocked: 0, others: 0, folders: 0, albums: [], blocked_items: [] } });
+    if (path === "/api/tidy/batch/41") return route.fulfill({ json: { changes: [year("Sample Quartet/Night Trains/01 Platform.flac"), year("Sample Quartet/Night Trains/02 Signal.flac")], moves: [] } });
+    if (path === "/api/tidy") return route.fulfill({ json: overview });
+    return route.continue();
+  });
+  await open(page);
+  await expect(page.getByRole("region", { name: "Progress" })).toHaveCount(0);
+  await page.getByRole("button", { name: "File names" }).click();
+  const earlier = page.getByRole("region", { name: "Earlier changes" });
+  const toggle = earlier.getByRole("button", { name: "Show log" });
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await toggle.click();
+  const log = earlier.getByRole("list", { name: "Log" });
+  await expect(log.getByRole("listitem").first()).toContainText("01 Platform.flac");
+  const change = log.getByRole("button", { name: "Tags: Sample Quartet · Night Trains" });
+  await change.click();
+  await expect(log.getByRole("row").filter({ hasText: "Year" })).toContainText("1999");
+  expect(await log.evaluate((el) => getComputedStyle(el).overflowY)).toBe("auto");
+  await page.setViewportSize({ width: 375, height: 760 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+  await expectNoSeriousAxe(page);
+  await earlier.getByRole("button", { name: "Hide log" }).click();
+  await expect(log).toHaveCount(0);
+});

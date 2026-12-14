@@ -5,7 +5,7 @@ use tonearm_proto::covers::BulkRequest;
 use tonearm_proto::duplicates::{DupFix, DupPaths};
 use tonearm_proto::radio::{ImportCommit, StationDraft};
 use tonearm_proto::ratings::TrashIds;
-use tonearm_proto::tidy::{ApplyConfident, Change, EditTags, Pick, TagsOf};
+use tonearm_proto::tidy::{ApplyConfident, Change, EditTags, Pick, RespellAll, TagsOf};
 
 use crate::TestResult;
 use crate::app::{App, Error, make_tree};
@@ -143,6 +143,15 @@ pub fn table() -> Vec<(&'static str, Takes)> {
         ("/api/tidy/retry", NoList),
         ("/api/tidy/run/{id}/undo", NoList),
         ("/api/tidy/spelling", NoList),
+        (
+            "/api/tidy/spellings",
+            list(LIBRARY, |n| {
+                let names = (0..n).map(|i| format!("An Artist With A Long Name {i:05}"));
+                serde_json::to_string(&RespellAll {
+                    names: names.collect(),
+                })
+            }),
+        ),
         ("/api/tidy/stop", NoList),
         (
             "/api/tidy/tags",

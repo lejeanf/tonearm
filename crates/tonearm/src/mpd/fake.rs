@@ -429,6 +429,8 @@ struct Model {
     playlists: Vec<StoredPl>,
     pl_clock: u32,
     error: Option<String>,
+    holds_updates: bool,
+    updating: bool,
     seen: Vec<String>,
     db_update: u64,
     pictures: HashMap<(String, bool), std::sync::Arc<Vec<u8>>>,
@@ -644,6 +646,9 @@ impl Model {
 
     fn status(&self) -> String {
         let mut o = String::new();
+        if self.updating {
+            let _ = writeln!(o, "updating_db: 1");
+        }
         if let Some(v) = self.volume {
             let _ = writeln!(o, "volume: {v}");
         }
@@ -715,6 +720,8 @@ impl FakeMpd {
                 playlists: Vec::new(),
                 pl_clock: 0,
                 error: None,
+                holds_updates: false,
+                updating: false,
                 seen: Vec::new(),
                 db_update: 1_600_000_000,
                 pictures: HashMap::new(),
@@ -791,6 +798,12 @@ impl FakeMpd {
             });
         }
         self.emit(&["stored_playlist"]);
+    }
+
+    pub fn hold_updates(&self, hold: bool) {
+        let mut m = self.lock();
+        m.holds_updates = hold;
+        m.updating &= hold;
     }
 
     pub fn set_error(&self, err: Option<&str>) {
@@ -1150,6 +1163,7 @@ impl FakeMpd {
                 let _ = writeln!(out, "db_update: {}", m.db_update);
             }
             "update" | "rescan" => {
+                m.updating = m.holds_updates;
                 let _ = writeln!(out, "updating_db: 1");
                 events.push("update");
             }
