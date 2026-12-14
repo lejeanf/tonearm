@@ -3,12 +3,13 @@ use std::collections::BTreeMap;
 use std::fs::{DirEntry, FileType};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use tokio::sync::watch;
 
 use crate::fileerror::FileError;
 
@@ -17,6 +18,19 @@ pub const WHOLE_FILE: Duration = Duration::from_secs(600);
 
 thread_local! {
     static OFF: Cell<bool> = const { Cell::new(false) };
+}
+
+#[derive(Default)]
+pub struct Late(watch::Sender<usize>);
+
+impl Late {
+    pub fn count(&self) -> usize {
+        *self.0.borrow()
+    }
+
+    pub async fn ended(&self) {
+        let _ = self.0.subscribe().wait_for(|n| *n == 0).await;
+    }
 }
 
 pub async fn off<T: Send + 'static>(
@@ -38,7 +52,7 @@ where
 
 pub async fn off_late<T, E>(
     limit: Duration,
-    late: &Arc<AtomicUsize>,
+    late: &Arc<Late>,
     work: impl FnOnce() -> Result<T, E> + Send + 'static,
 ) -> Result<T, E>
 where
@@ -55,11 +69,11 @@ where
         Ok(Ok(done)) => done,
         Ok(Err(_)) => Err(FileError::Other("the work was interrupted".to_owned()).into()),
         Err(_) => {
-            late.fetch_add(1, Ordering::SeqCst);
+            late.0.send_modify(|n| *n += 1);
             let late = late.clone();
             tokio::spawn(async move {
                 let _ = task.await;
-                late.fetch_sub(1, Ordering::SeqCst);
+                late.0.send_modify(|n| *n -= 1);
             });
             Err(FileError::NoAnswer.into())
         }
@@ -500,18 +514,18 @@ mod tests {
             Err(FileError::NoAnswer),
             "a tag write is given up too"
         );
-        let late = Arc::new(AtomicUsize::new(0));
+        let late = Arc::new(Late::default());
         let slow: Result<(), String> = off_late(Duration::from_millis(50), &late, || {
             std::thread::sleep(Duration::from_millis(400));
             Ok(())
         })
         .await;
         assert_eq!(slow, Err(FileError::NoAnswer.to_string()));
-        assert_eq!(late.load(Ordering::SeqCst), 1, "still under way");
-        tokio::time::sleep(Duration::from_millis(700)).await;
-        assert_eq!(late.load(Ordering::SeqCst), 0, "ended");
+        assert_eq!(late.count(), 1, "still under way");
+        let ended = tokio::time::timeout(Duration::from_secs(5), late.ended()).await;
+        assert_eq!((ended, late.count()), (Ok(()), 0), "ended");
         let quick: Result<(), FileError> = off_late(Duration::from_secs(5), &late, || Ok(())).await;
-        assert_eq!((quick, late.load(Ordering::SeqCst)), (Ok(()), 0));
+        assert_eq!((quick, late.count()), (Ok(()), 0));
         let here: Result<(), FileError> = off(|| {
             must_be_off();
             Ok(())

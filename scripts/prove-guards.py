@@ -408,6 +408,14 @@ MUTATIONS = [
         'let tmp = sibling(path, "", &format!(".{}-{n}.tmp", std::process::id()));',
         'let _ = n;\n    let tmp = sibling(path, ".", ".tmp");\n    let _ = std::fs::remove_file(&tmp);',
     ),
+    (
+        "an undo that does not wait for a write given up",
+        "lib|tidy::work::tests::jobs::an_undo_asked_at_once",
+        "the late write outlived the undo",
+        "tidy/work.rs",
+        "        self.late.ended().await;\n",
+        "",
+    ),
 ]
 
 

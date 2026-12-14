@@ -1172,7 +1172,7 @@ finder's walk, the music-folder probe).
   server; the job stops at the first item that gets no answer. Work that got no answer may
   still finish, and its reason says so; until it ends the trash and Duplicates start nothing
   else (`Bin::settled`), and a tag write that may still land stays in the journal, so Undo
-  covers it. A folder copied across filesystems that fails halfway is put back whole
+  covers it. Tidy counts its own given-up writes and moves\n  (`fsutil::Late`): a tag or rename job asked while one is under way is accepted, shows\n  **Finishing earlier writes**, and begins its file work when the last of them ends. A write\n  that never returns keeps that job waiting for as long as it runs. A restart meanwhile drops\n  what had not begun. A folder copied across filesystems that fails halfway is put back whole
   (`mover::carry`). In debug builds `fsutil::must_be_off` panics when file work runs on a
   thread that serves requests, which the tests rely on. Whether the folder can be written is asked of the disk every 10 s at
   most (`Bin::writable`).

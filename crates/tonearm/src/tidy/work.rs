@@ -17,7 +17,7 @@ use super::tags::{self, Field, Values};
 use super::{Scan, Tidy, TidyError, count, files, lock, naming, sync, tags_of};
 use crate::engine::activity::NewEntry;
 use crate::fileerror::FileError;
-use crate::fsutil::{DEADLINE, WHOLE_FILE, off, off_within};
+use crate::fsutil::{DEADLINE, WHOLE_FILE, off, off_late, off_within};
 use crate::library::model::{DbSong, parent};
 use crate::trash::mover;
 
@@ -28,6 +28,7 @@ const MAX_LOGGED: usize = 20;
 const MAX_NAMED: usize = 5;
 #[cfg(test)]
 const STALL: Duration = Duration::from_millis(500);
+const WAITING: &str = "Finishing earlier writes";
 const ENDING_PATIENCE: Duration = Duration::from_secs(600);
 #[cfg(not(test))]
 const SETTLE: Duration = Duration::from_secs(2);
@@ -862,6 +863,7 @@ impl Tidy {
         }
         lock(&self.run_log).start();
         let this = self.clone();
+        let what = what.to_owned();
         tokio::spawn(async move {
             let mut job = job;
             if let Job::Tags(batches, _, _, seen, _) = &mut job {
@@ -888,6 +890,7 @@ impl Tidy {
                 .await
                 .ok();
             }
+            this.after_late_writes(&what).await;
             let merging = lock(&this.merges).running();
             let (summary, mut failed, again) = this.run(ready.clone(), job, !merging).await;
             if merging {
@@ -1431,12 +1434,34 @@ impl Tidy {
         ready.keep(batch)
     }
 
+    async fn changing<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> Result<T, FileError> + Send + 'static,
+    ) -> Result<T, FileError> {
+        off_late(DEADLINE, &self.late, work).await
+    }
+
+    async fn after_late_writes(&self, what: &str) {
+        if self.late.count() == 0 {
+            return;
+        }
+        self.work.update(|s| {
+            WAITING.clone_into(&mut s.what);
+            s.stoppable = false;
+        });
+        self.late.ended().await;
+        self.work.update(|s| {
+            what.clone_into(&mut s.what);
+            s.stoppable = true;
+        });
+    }
+
     async fn write_one(&self, root: &Path, uri: &str, values: Values) -> Result<(), FileError> {
         let (root, uri) = (root.to_path_buf(), uri.to_owned());
         let limit = self.write_limit();
         #[cfg(test)]
         let stall = self.stall.load(std::sync::atomic::Ordering::SeqCst);
-        off_within(limit, move || {
+        off_late(limit, &self.late, move || {
             #[cfg(test)]
             if stall {
                 std::thread::sleep(STALL);
@@ -1521,7 +1546,9 @@ impl Tidy {
                 if m.track {
                     self.at(&m.from, &m.to, &album.label);
                 }
-                let result = off(move || mover::move_path(&root, &from, &to, None)).await;
+                let result = self
+                    .changing(move || mover::move_path(&root, &from, &to, None))
+                    .await;
                 let unanswered = result == Err(FileError::NoAnswer);
                 let result = result.map_err(|e| e.to_string());
                 if m.track {
@@ -1554,11 +1581,12 @@ impl Tidy {
             albums += 1;
         }
         let root = ready.root.clone();
-        let _ = off(move || {
-            files::prune(&root, &left);
-            Ok::<_, FileError>(())
-        })
-        .await;
+        let _ = self
+            .changing(move || {
+                files::prune(&root, &left);
+                Ok(())
+            })
+            .await;
         batch.label = label(&labels[..albums]);
         batch.albums = count(albums);
         batch.moves = done;
@@ -1610,11 +1638,12 @@ impl Tidy {
         let mut left = BTreeSet::new();
         for m in batch.moves.iter().rev() {
             let (root, from, to) = (ready.root.clone(), m.to.clone(), m.from.clone());
-            let moved = off(move || match root.join(&from).exists() {
-                true => mover::move_path(&root, &from, &to, None).map(|()| true),
-                false => Ok(false),
-            })
-            .await;
+            let moved = self
+                .changing(move || match root.join(&from).exists() {
+                    true => mover::move_path(&root, &from, &to, None).map(|()| true),
+                    false => Ok(false),
+                })
+                .await;
             match moved {
                 Ok(true) => {
                     left.insert(parent(&m.to).to_owned());
@@ -1637,11 +1666,12 @@ impl Tidy {
             self.step();
         }
         let root = ready.root.clone();
-        let _ = off(move || {
-            files::prune(&root, &left);
-            Ok::<_, FileError>(())
-        })
-        .await;
+        let _ = self
+            .changing(move || {
+                files::prune(&root, &left);
+                Ok(())
+            })
+            .await;
         if let Some(lidarr) = &self.cfg.lidarr
             && !batch.moves.is_empty()
             && let Err(e) = lidarr.restore_folders(&batch.lidarr).await
@@ -1998,6 +2028,32 @@ mod tests {
             rig.tidy.undo(batch).await.expect("undoes");
             rig.ended().await;
             assert_eq!(rig.title(uri), was);
+        }
+
+        #[tokio::test]
+        async fn an_undo_asked_at_once_waits_for_the_write_that_was_given_up() {
+            let rig = Rig::new(songs(3));
+            let uri = &retitle(1)[0].file;
+            let was = rig.title(uri);
+            rig.tidy.stall.store(true, Ordering::SeqCst);
+            rig.tidy.edit(retitle(3)).await.expect("starts");
+            rig.ended().await;
+            rig.tidy.stall.store(false, Ordering::SeqCst);
+            let said = Arc::new(Mutex::new(Vec::new()));
+            let to = said.clone();
+            rig.tidy
+                .work
+                .on_publish(move |s| lock(&to).push((s.what.clone(), s.stoppable)));
+            let batch = apart(|| rig.tidy.work()).batches.first().expect("kept").id;
+            rig.tidy.undo(batch).await.expect("accepted");
+            rig.ended().await;
+            tokio::time::sleep(STALL * 2).await;
+            assert_eq!(rig.title(uri), was, "the late write outlived the undo");
+            let said = lock(&said).clone();
+            assert!(
+                said.contains(&(WAITING.to_owned(), false)),
+                "the page is told why nothing moves: {said:?}"
+            );
         }
 
         #[cfg(unix)]

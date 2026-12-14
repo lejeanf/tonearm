@@ -68,6 +68,7 @@ pub struct Tidy {
     job: Mutex<Job>,
     cancel: AtomicBool,
     work: crate::jobs::Job,
+    late: Arc<crate::fsutil::Late>,
     #[cfg(test)]
     stall: AtomicBool,
     again: Mutex<work::Again>,
@@ -129,6 +130,7 @@ impl Tidy {
         let again = work::Again::load(cfg.state_dir.as_ref());
         Arc::new(Self {
             work: crate::jobs::Job::resumed(again.status()),
+            late: Arc::default(),
             #[cfg(test)]
             stall: AtomicBool::new(false),
             again: Mutex::new(again),
