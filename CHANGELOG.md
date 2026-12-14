@@ -34,6 +34,7 @@ means nothing has been released yet.
   written (before: one of the two was dropped without a word).
 - A file whose tags still cannot all be kept is left as it is and the reason names the field,
   as in "rewriting it would lose a tag it holds (TSOP)"; the rest of the batch is written.
+- **A switched-off secondary button looks switched off** on every page; it looked clickable.
 
 ## [0.1.11] - 2026-12-13
 
