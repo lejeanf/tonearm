@@ -321,7 +321,8 @@ The same for the interface, run by hand (no CI job runs it: a browser mutation n
 Each mutation puts a fixed bug back into `crates/tonearm-ui`, requires the assertion text it
 names and restores the file. A `unit` mutation runs one unit test of `tonearm-ui` (the logic
 of the Changes list and Fix all tags); a `browser` mutation rebuilds the interface and the
-server and runs the Playwright test of `artists-list.spec.ts` that guards it
+server and runs the Playwright test that guards it, of `artists-list.spec.ts` or of the spec
+named as `spec|test`
 (`TONEARM_BIN` and `TONEARM_FAKE_MPD` from `CARGO_TARGET_DIR`'s debug build; `E2E_DIR` points at
 an installed copy of `e2e/` if the checkout's has no `node_modules`).
 

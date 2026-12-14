@@ -469,7 +469,7 @@ the card above the tabs is there again. A fix of several albums says which album
 how many tracks are written. A rename shows the share done, the files renamed, moved and
 failed, about how long is left, and the file being moved; **Rename all** and the lists of
 files come back when it ends. **Show log** lists each file with its result, newest first, and
-the earlier changes below (**Older** for more). The log of the files is kept until the next
+the earlier changes below (**Older** for more); click one to see what it changed. The log of the files is kept until the next
 change or a restart of the server. **Stop** finishes the current file (a rename: the current
 album) and halts; what is done stays in **Changes**.
 

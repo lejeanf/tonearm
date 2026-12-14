@@ -185,6 +185,45 @@ test("while albums are being fixed, the rows look and act disabled, and a phone 
   await axe(page);
 });
 
+test("an earlier change in the card's log opens what it changed, and stays open while the job goes on", async ({ page }) => {
+  const overview = { tracks: 4, scanned: 1, counts: [], albums: [], spellings: [], job: { running: false, done: 0, total: 0, current: "" }, online: true };
+  const status = { running: true, what: "Writing tags", done: 1, total: 4, albums_done: 0, albums_total: 1, current_album: "Sample Quartet · Night Trains", failed: [] };
+  const batches = [{ id: 41, label: "Tags: Sample Quartet · Night Trains", files: 2, undone: false, unfinished: false, run: 0, albums: 1 }];
+  const year = (file: string) => ({ file, field: "Year", old: "", new: "1999" });
+  let push = () => {};
+  await page.routeWebSocket(/\/ws$/, (socket) => {
+    const server = socket.connectToServer();
+    push = () => socket.send(JSON.stringify({ type: "job", of: "tidy", status }));
+    server.onMessage((m) => (JSON.parse(String(m)).type === "job" ? push() : socket.send(m)));
+  });
+  await page.route("**/api/tidy**", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/api/tidy/work") return route.fulfill({ json: { writable: true, why: "", status, batches } });
+    if (path === "/api/tidy/log") return route.fulfill({ json: { run: 1, lines: [] } });
+    if (path === "/api/tidy/batch/41") return route.fulfill({ json: { changes: [year("Sample Quartet/Night Trains/01 Platform.flac"), year("Sample Quartet/Night Trains/02 Signal.flac")], moves: [] } });
+    return route.fulfill({ json: overview });
+  });
+  await open(page);
+  const job = page.getByRole("region", { name: "Progress" });
+  await job.getByRole("button", { name: "Show log" }).click();
+  const log = job.getByRole("list", { name: "Log" });
+  const earlier = log.getByRole("button", { name: "Tags: Sample Quartet · Night Trains" });
+  await expect(earlier).toHaveAttribute("aria-expanded", "false");
+  await earlier.click();
+  await expect(earlier).toHaveAttribute("aria-expanded", "true");
+  await expect(log.getByRole("row").filter({ hasText: "Year" })).toContainText("1999");
+  await expect(log.getByRole("columnheader", { name: "All 2 files" })).toBeVisible();
+  status.done = 2;
+  push();
+  await expect(job.getByRole("progressbar")).toHaveAttribute("value", "2");
+  await expect(earlier).toHaveAttribute("aria-expanded", "true");
+  await page.setViewportSize({ width: 375, height: 760 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+  await axe(page);
+  await earlier.click();
+  await expect(log.getByRole("columnheader", { name: "All 2 files" })).toHaveCount(0);
+});
+
 test("the dry run shows every rename and changes nothing", async ({ page }) => {
   await open(page);
   await page.getByRole("button", { name: "File names" }).click();
