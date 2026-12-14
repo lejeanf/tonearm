@@ -3,9 +3,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::watch;
 use tonearm_proto::tidy::WorkStatus;
 
+#[cfg(test)]
+type Hook = Box<dyn Fn(&WorkStatus) + Send + Sync>;
+
 pub struct Job {
     status: watch::Sender<WorkStatus>,
     stop: AtomicBool,
+    #[cfg(test)]
+    hook: std::sync::OnceLock<Hook>,
 }
 
 impl Default for Job {
@@ -19,6 +24,8 @@ impl Job {
         Self {
             status: watch::channel(status).0,
             stop: AtomicBool::new(false),
+            #[cfg(test)]
+            hook: std::sync::OnceLock::new(),
         }
     }
 
@@ -30,8 +37,25 @@ impl Job {
         self.status.borrow().clone()
     }
 
+    #[cfg(test)]
+    pub fn on_publish(&self, hook: impl Fn(&WorkStatus) + Send + Sync + 'static) {
+        assert!(self.hook.set(Box::new(hook)).is_ok(), "one hook per job");
+    }
+
+    fn publishing(&self, status: &WorkStatus) {
+        #[cfg(test)]
+        if let Some(hook) = self.hook.get() {
+            hook(status);
+        }
+        #[cfg(not(test))]
+        let _ = (self, status);
+    }
+
     pub fn update(&self, change: impl FnOnce(&mut WorkStatus)) {
-        self.status.send_modify(change);
+        self.status.send_modify(|s| {
+            change(s);
+            self.publishing(s);
+        });
     }
 
     pub fn begin(&self, what: &str, stoppable: bool) -> bool {
@@ -46,6 +70,7 @@ impl Job {
                 what: what.to_owned(),
                 ..WorkStatus::default()
             };
+            self.publishing(s);
             true
         })
     }
@@ -57,6 +82,7 @@ impl Job {
             }
             self.stop.store(true, Ordering::SeqCst);
             s.stopping = true;
+            self.publishing(s);
             true
         })
     }
@@ -74,6 +100,7 @@ impl Job {
             s.current_to.clear();
             s.current_album.clear();
             finish(s);
+            self.publishing(s);
         });
     }
 }
@@ -81,6 +108,38 @@ impl Job {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hook_is_told_every_status_a_watcher_may_skip() {
+        let job = Job::default();
+        let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let to = told.clone();
+        job.on_publish(move |s| {
+            to.lock()
+                .expect("told")
+                .push((s.running, s.stopping, s.done))
+        });
+        let mut watcher = job.subscribe();
+        assert!(job.begin("Renaming", true));
+        job.update(|s| s.done = 1);
+        job.update(|s| s.done = 2);
+        assert!(job.ask_stop());
+        job.end(|_| {});
+        assert!(
+            !watcher.borrow_and_update().running,
+            "a watcher sees the last"
+        );
+        assert_eq!(
+            *told.lock().expect("told"),
+            [
+                (true, false, 0),
+                (true, false, 1),
+                (true, false, 2),
+                (true, true, 2),
+                (false, false, 2),
+            ]
+        );
+    }
 
     #[test]
     fn one_job_at_a_time_and_a_stop_only_while_it_can_be_stopped() {
