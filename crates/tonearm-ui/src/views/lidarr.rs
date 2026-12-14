@@ -1,5 +1,4 @@
-//! Settings > Requests (Lidarr). Only the server talks to Lidarr.
-
+use crate::ui::{LOADING, failed, loading};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use tonearm_proto::lidarr::{KeyRequest, Options, Problem, TestResult};
@@ -13,7 +12,6 @@ use crate::ws::Conn;
 
 pub fn lidarr_words(f: http::Failure) -> String {
     if f.status == 408 {
-        // Tonearm's own time limit ran out before Lidarr answered: the same as Lidarr being slow.
         return Problem::Slow.words();
     }
     serde_json::from_str::<Problem>(&f.text).map_or(f.text, |p| p.words())
@@ -27,7 +25,6 @@ fn address_check(v: &str) -> Option<&'static str> {
 pub fn LidarrSettings() -> impl IntoView {
     let conn = expect_context::<Conn>();
     let address = RwSignal::new(String::new());
-    // The address in force follows the server (another device may change it).
     Effect::new(move |_| {
         let v = conn
             .settings
@@ -133,7 +130,7 @@ pub fn LidarrSettings() -> impl IntoView {
                 <span class="grow">"Status"</span>
                 <span class="val wrap" role="status">{status}</span>
             </div>
-            {move || detail().map(|d| view! { <p class="err-msg pad" role="alert">{d}</p> })}
+            {move || detail().map(failed)}
             <div class="setrow">
                 <button
                     class="btn ghost"
@@ -171,7 +168,6 @@ fn ApiKey() -> impl IntoView {
     }
 }
 
-/// An API key: write-only. The server says whether one is set, never what it is.
 #[component]
 fn SecretKey(
     path: &'static str,
@@ -259,7 +255,6 @@ fn SecretKey(
     }
 }
 
-/// slskd, optional: what Soulseek is doing about a request, and a folder the user gives.
 #[component]
 fn Slskd() -> impl IntoView {
     let conn = expect_context::<Conn>();
@@ -331,14 +326,13 @@ fn Slskd() -> impl IntoView {
     }
 }
 
-/// Root folder and profiles, from Lidarr's own lists. Until one is chosen the first is used.
 #[component]
 fn Folders(options: RwSignal<Option<Result<Options, String>>>) -> impl IntoView {
     view! {
         <Group title="New artists">
             {move || match options.get() {
-                None => view! { <p class="note" role="status">"Loading\u{2026}"</p> }.into_any(),
-                Some(Err(e)) => view! { <p class="err-msg" role="alert">{e}</p> }.into_any(),
+                None => loading(LOADING),
+                Some(Err(e)) => failed(e),
                 Some(Ok(o)) => {
                     let roots: Vec<String> = o.root_folders.iter().map(|r| r.path.clone()).collect();
                     let music_root = o.music_root.clone();
@@ -370,8 +364,6 @@ fn Folders(options: RwSignal<Option<Result<Options, String>>>) -> impl IntoView 
     }
 }
 
-/// "Lidarr's /music is Tonearm's /srv/music.": the chosen root folder stands for Tonearm's
-/// music folder, whatever the two are called.
 #[component]
 fn MappedRoot(roots: Vec<String>, music_root: String) -> impl IntoView {
     let conn = expect_context::<Conn>();
@@ -394,8 +386,6 @@ fn MappedRoot(roots: Vec<String>, music_root: String) -> impl IntoView {
     }
 }
 
-/// One setting chosen from a list (value, text); the first entry is what applies while the
-/// setting is empty.
 #[component]
 fn Pick(label: &'static str, key: &'static str, choices: Vec<(String, String)>) -> impl IntoView {
     let conn = expect_context::<Conn>();

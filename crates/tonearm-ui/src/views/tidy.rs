@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use crate::ui::Seg;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::Value;
@@ -132,20 +133,8 @@ pub fn Tidy(at: Route) -> impl IntoView {
             w.work.try_set(Some(new));
         });
     });
-    let seg = move |i: usize, text: &'static str| {
-        view! {
-            <button type="button" aria-pressed=move || (tab.get() == i).to_string() on:click=move |_| tab.set(i)>
-                {text}
-            </button>
-        }
-    };
     view! {
-        <div class="seg four" role="group" aria-label="Show" style:--n="4" style:--i=move || tab.get().to_string()>
-            {seg(0, "Albums")}
-            {seg(1, "Artists")}
-            {seg(2, "File names")}
-            {seg(3, "Changes")}
-        </div>
+        <Seg label="Show" options=&["Albums", "Artists", "File names", "Changes"] value=tab small=true/>
         {move || {
             w.work
                 .with(|o| o.as_ref().filter(|o| !o.writable).map(|o| o.why.clone()))

@@ -1,5 +1,3 @@
-//! Hash routing, not `leptos_router`: hash URLs need no server fallback to `index.html`.
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
     Radios,
@@ -47,12 +45,11 @@ pub enum Section {
     Automations,
     Activity,
     Updates,
-    Security,
     About,
 }
 
 impl Section {
-    pub const ALL: [Section; 12] = [
+    pub const ALL: [Section; 11] = [
         Section::Playback,
         Section::Library,
         Section::RoomAudio,
@@ -63,7 +60,6 @@ impl Section {
         Section::Automations,
         Section::Activity,
         Section::Updates,
-        Section::Security,
         Section::About,
     ];
 
@@ -79,7 +75,6 @@ impl Section {
             Section::Automations => "automations",
             Section::Activity => "activity",
             Section::Updates => "updates",
-            Section::Security => "security",
             Section::About => "about",
         }
     }
@@ -96,12 +91,10 @@ impl Section {
             Section::Automations => "Automations",
             Section::Activity => "Activity log",
             Section::Updates => "Updates",
-            Section::Security => "Security",
             Section::About => "About",
         }
     }
 
-    /// Sprite symbol without the `#i-` prefix.
     pub fn icon(self) -> &'static str {
         match self {
             Section::Playback => "play",
@@ -114,7 +107,6 @@ impl Section {
             Section::Automations => "zap",
             Section::Activity => "list",
             Section::Updates => "refresh",
-            Section::Security => "shield",
             Section::About => "info",
         }
     }
@@ -136,24 +128,16 @@ pub enum Route {
     Playlists,
     Playlist(u32),
     Requests,
-    /// MusicBrainz artist id.
     RequestArtist(&'static str),
-    /// The artists of the record label with this MusicBrainz id, to request from.
     RequestLabel(&'static str),
-    /// "Find the rest of an album" for this library album.
     RequestComplete(u32),
     Covers,
     Tidy,
-    /// Tags & names at one album of its Albums tab, by its Tags & names id.
     TidyAlbum(&'static str),
-    /// Tags & names at one album of its File names tab.
     TidyNames(&'static str),
     Duplicates,
-    /// Duplicates, To review, with only the songs of this library album.
     DuplicatesOf(u32),
-    /// Liked and disliked.
     Rated,
-    /// Removed albums and songs set aside, in one list.
     Trash,
     Settings,
     Section(Section),
@@ -321,12 +305,10 @@ impl Route {
     }
 }
 
-/// A Tags & names album id as the server writes it: sixteen hex digits.
 fn tidy_id(s: &str) -> bool {
     s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// Leaked for the life of the page so that `Route` can stay `Copy`.
 pub fn intern(s: &str) -> &'static str {
     use std::cell::RefCell;
     use std::collections::HashSet;
