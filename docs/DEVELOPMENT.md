@@ -307,7 +307,8 @@ python3 scripts/prove-guards.py hidden     # those whose description contains "h
 ```
 
 Each mutation puts one bug of a class back into the server, runs its guard, requires the
-failure it names and restores the file. A mutation whose anchor is gone is a failure, not a
+failure it names and restores the file. A guard is a test of `tests/guards`, or of another
+test file when written `file|test` (the tag writer's: `tag_merge|…`, `tag_paths|…`). A mutation whose anchor is gone is a failure, not a
 pass. Add one for every new guard.
 
 ## Continuous integration
