@@ -1,5 +1,6 @@
-//! Music › Liked & disliked, and the "Remove album from disk" sheet.
-
+use crate::live::plural;
+use crate::ui::Seg;
+use crate::ui::{LOADING, failed, fetch_into, loading};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use tonearm_proto::Rating;
@@ -11,12 +12,10 @@ use tonearm_proto::ratings::{
 
 use super::rate::{IN_LISTS, rate_button};
 use crate::http;
-use crate::live::plural;
 use crate::route::Route;
 use crate::ui::{Ic, Sheet, go, store};
 use crate::ws::Conn;
 
-/// Restores an album and says how it went; `then` runs afterwards.
 fn restore(id: u64, then: impl FnOnce() + 'static) {
     let st = store();
     spawn_local(async move {
@@ -34,18 +33,8 @@ fn restore(id: u64, then: impl FnOnce() + 'static) {
 #[component]
 pub fn Rated() -> impl IntoView {
     let tab = RwSignal::new(0usize);
-    let seg = move |i: usize, text: &'static str| {
-        view! {
-            <button type="button" aria-pressed=move || (tab.get() == i).to_string() on:click=move |_| tab.set(i)>
-                {text}
-            </button>
-        }
-    };
     view! {
-        <div class="seg" role="group" aria-label="Show" style:--n="2" style:--i=move || tab.get().to_string()>
-            {seg(0, "Liked")}
-            {seg(1, "Disliked")}
-        </div>
+        <Seg label="Show" options=&["Liked", "Disliked"] value=tab/>
         {move || match tab.get() {
             0 => view! { <Listed wanted=Rating::Like/> }.into_any(),
             _ => view! { <Listed wanted=Rating::Dislike/> }.into_any(),
@@ -60,16 +49,11 @@ fn Listed(wanted: Rating) -> impl IntoView {
     let list = RwSignal::new(None::<Result<RatedList, String>>);
     Effect::new(move |_| {
         conn.ratings.track();
-        spawn_local(async move {
-            let r = http::get::<RatedList>("/api/ratings/list")
-                .await
-                .map_err(|e| e.text);
-            list.try_set(Some(r));
-        });
+        fetch_into(list, "/api/ratings/list");
     });
     move || match list.get() {
-        None => view! { <p class="muted pad" role="status">"Loading\u{2026}"</p> }.into_any(),
-        Some(Err(e)) => view! { <p class="err-msg" role="alert">{e}</p> }.into_any(),
+        None => loading(LOADING),
+        Some(Err(e)) => failed(e),
         Some(Ok(l)) => {
             let of = |v: Vec<RatedItem>| {
                 v.into_iter()
@@ -142,7 +126,6 @@ fn row(conn: Conn, i: RatedItem) -> impl IntoView {
     }
 }
 
-/// Confirms and removes the album `sel`; the toast offers Undo.
 #[component]
 pub fn RemoveSheet(sel: RwSignal<Option<u32>>) -> impl IntoView {
     let st = store();
@@ -195,10 +178,10 @@ pub fn RemoveSheet(sel: RwSignal<Option<u32>>) -> impl IntoView {
     view! {
         <Sheet open=open title="Remove album from disk">
             {move || match preview.get() {
-                None => view! { <p class="muted" role="status">"Looking at the files\u{2026}"</p> }.into_any(),
-                Some((_, Err(e))) => view! { <p class="err-msg" role="alert">{e}</p> }.into_any(),
+                None => loading("Looking at the files\u{2026}"),
+                Some((_, Err(e))) => failed(e),
                 Some((_, Ok(p))) if !p.blocked.is_empty() => {
-                    view! { <p class="err-msg" role="alert">{p.blocked}</p> }.into_any()
+                    failed(p.blocked)
                 }
                 Some((id, Ok(p))) => {
                     let (lidarr, title) = (p.lidarr, p.title.clone());

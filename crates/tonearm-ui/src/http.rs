@@ -1,12 +1,9 @@
-//! Same-origin `fetch` helpers: the admin cookie goes along.
-
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{RequestInit, Response};
 
-/// Status 0 means there was no answer.
 #[derive(Clone, Debug)]
 pub struct Failure {
     pub status: u16,
@@ -53,10 +50,6 @@ pub async fn fetch(url: &str, init: &RequestInit) -> Result<String, Failure> {
             text.chars().take(300).collect()
         },
     })
-}
-
-pub async fn fetch_text(url: &str, init: &RequestInit) -> Result<String, String> {
-    fetch(url, init).await.map_err(String::from)
 }
 
 fn parse<T: DeserializeOwned>(text: &str) -> Result<T, Failure> {

@@ -1,3 +1,4 @@
+use crate::ui::{LOADING, failed, loading};
 use std::collections::{BTreeMap, BTreeSet};
 
 use leptos::prelude::*;
@@ -214,8 +215,8 @@ pub(super) fn BatchDetail(id: u64) -> impl IntoView {
     });
     view! {
         {move || match loaded.get() {
-            None => view! { <p class="c-note" role="status">"Loading\u{2026}"</p> }.into_any(),
-            Some(Err(e)) => view! { <p class="err-msg" role="alert">{e}</p> }.into_any(),
+            None => loading(LOADING),
+            Some(Err(e)) => failed(e),
             Some(Ok(d)) => {
                 view! {
                     {tag_tables(&d.changes)}
