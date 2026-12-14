@@ -92,7 +92,7 @@ pub fn forget_dropped(photos: &mut HashMap<u32, PhotoInfo>) -> HashSet<String> {
 pub fn save(store: &Store, photos: &HashMap<u32, PhotoInfo>) -> std::io::Result<()> {
     std::fs::create_dir_all(store.dir())?;
     let json = serde_json::to_vec(photos).map_err(std::io::Error::other)?;
-    crate::fsutil::write_atomic_concurrent(&store.dir().join(FILE_NAME), &json, 0o640)
+    crate::fsutil::write_atomic(&store.dir().join(FILE_NAME), &json, 0o640)
 }
 
 #[derive(Clone)]

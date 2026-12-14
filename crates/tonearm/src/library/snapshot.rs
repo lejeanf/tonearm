@@ -15,7 +15,7 @@ pub fn save(dir: &Path, index: &Index) -> std::io::Result<()> {
     let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
     gz.write_all(&json)?;
     let bytes = gz.finish()?;
-    crate::fsutil::write_atomic_concurrent(&dir.join(FILE_NAME), &bytes, 0o640)
+    crate::fsutil::write_atomic(&dir.join(FILE_NAME), &bytes, 0o640)
 }
 
 pub fn load(dir: &Path) -> Result<Index, String> {

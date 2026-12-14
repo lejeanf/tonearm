@@ -491,11 +491,9 @@ async fn keep_cover(path: &Path, bytes: &[u8]) {
     let result = async {
         tokio::fs::create_dir_all(dir).await?;
         let (to, data) = (path.to_path_buf(), bytes.to_vec());
-        tokio::task::spawn_blocking(move || {
-            crate::fsutil::write_atomic_concurrent(&to, &data, 0o640)
-        })
-        .await
-        .map_err(std::io::Error::other)??;
+        tokio::task::spawn_blocking(move || crate::fsutil::write_atomic(&to, &data, 0o640))
+            .await
+            .map_err(std::io::Error::other)??;
         let mut files = Vec::new();
         let mut total = 0u64;
         let mut rd = tokio::fs::read_dir(dir).await?;
