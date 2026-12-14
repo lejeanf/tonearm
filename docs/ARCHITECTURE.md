@@ -746,6 +746,24 @@ face (`/api/tidy…`). Nothing is written without a confirmed request, and no fi
 - **The dry run** (`GET /api/tidy/names`) answers one summary per album to rename plus the
   folders left alone; an album's old and new file names (`/api/tidy/names/{id}`) are read when
   its row is unfolded.
+- **Fix all spellings** (`views/tidy_spell.rs`) is a walk through the spelling groups the
+  Artists tab held when it started. Merge posts `/api/tidy/spelling` and moves on as soon as
+  the server accepts it; a refusal keeps the artist. **Merge all** posts
+  `/api/tidy/spellings` with the spelling to keep for each artist: the one chosen in the list,
+  else the most used, and nothing for an artist whose two top spellings tie.
+- **The merge queue** (`SpellQueue` in `tidy/work.rs`, one mutex) lets spelling merges follow
+  one another without waiting for MPD. A merge asked while a merge job runs joins that job:
+  `add` appends its batch, its file stamps and the restart record (`tidy-retry.json`, written
+  by `keep_for_retry` as for any tag job), and the job's loop takes waiting batches with `next`
+  until there are none. `next` finding none ends the job's part in the queue under the same
+  lock as `add`, so a batch either joins the running job or starts a new one. A merge job ends
+  when its files are written, without `follow`: its batches stay unsynced in the journal.
+  `settle` then waits `SETTLE` (2 s); every merge asked meanwhile takes a new turn, and only
+  the latest turn, with no job running, runs `catch_up`: one `follow` (the MPD rescan) over
+  the batches unsynced when it starts. A merge written during that rescan is not in that list
+  and gets its own turn. Spellings asked since the last rescan are hidden from the overview
+  and refused if asked again; any other job's `follow` clears them too. There is one job
+  state: the queue adds none.
 - **Fix all tags** (`views/tidy_fix.rs`) is a walk through those folders inside the File names
   tab. It first writes the certain fixes (`/api/tidy/apply-confident`), then reads the plan
   again. A case is `GET /api/tidy/album/{id}`, whose `files` names every file of the folder,

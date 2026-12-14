@@ -785,7 +785,7 @@ table.diff{width:100%;margin:0 0 10px;border-collapse:collapse;table-layout:fixe
 .job-head{font-variant-numeric:tabular-nums}
 .job-sub:has(+.run-body):empty{display:none}
 .run-body{grid-column:1/-1;min-width:0}
-.run-body .link{min-height:34px;padding:0;border:0;background:none;color:var(--accent);font:inherit;font-size:.875rem;cursor:pointer}
+.run-body .link,.run-earlier .link{min-height:34px;padding:0;border:0;background:none;color:var(--accent);font:inherit;font-size:.875rem;cursor:pointer}
 .run-counts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:8px 0;font-variant-numeric:tabular-nums}
 .run-counts .count{display:flex;flex-direction:column}
 .run-counts dd{margin:0;font-size:1.0625rem}
@@ -888,5 +888,11 @@ button.more{display:block;width:100%;min-height:44px;padding:0;border:0;border-b
 .btns.fx-acts .btn{flex:0 1 auto;padding:0 20px}
 .btns.fx-acts .fx-back{margin-left:auto}
 .fx-keys{color:var(--dim);font-size:.8125rem}
+.sp-head{flex-wrap:wrap}
+.sp-pick{margin:12px 0 4px;padding:0;border:0}
+.sp-pick legend{padding:0;color:var(--dim);font-size:.75rem}
+.sp-pick label{display:flex;align-items:center;gap:10px;min-height:44px;overflow-wrap:anywhere}
+.run-earlier{margin:16px 0}
+@media (max-width:600px){.sp-head h2{flex:1 1 100%}.sp-head .btn{flex:1 1 40%;padding:0 8px}}
 .fx-keys kbd{padding:0 5px;border:1px solid var(--line);border-radius:4px;font:inherit}
 @media (max-width:600px){.fx-keys{display:none}.fx-tags tr>:first-child{width:5.5em}.btns.fx-acts .btn{flex:1 1 40%}.btns.fx-acts .fx-back{margin-left:0}}

@@ -135,6 +135,21 @@ pub(super) fn Run(w: Writes) -> impl IntoView {
 }
 
 #[component]
+pub(super) fn Earlier(w: Writes) -> impl IntoView {
+    let open = RwSignal::new(false);
+    view! {
+        <section class="run-earlier" aria-label="Earlier changes">
+            <button class="link" type="button" aria-expanded=move || open.get().to_string() on:click=move |_| open.update(|o| *o = !*o)>
+                {move || if open.get() { "Hide log" } else { "Show log" }}
+            </button>
+            <Show when=move || open.get()>
+                <Log w=w/>
+            </Show>
+        </section>
+    }
+}
+
+#[component]
 fn Counts(w: Writes) -> impl IntoView {
     let status = w.status;
     let since = StoredValue::new((now_ms(), status.with_untracked(|s| s.done)));
