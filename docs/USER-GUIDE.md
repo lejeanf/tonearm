@@ -487,7 +487,7 @@ album) and halts; what is done stays in **Changes**.
 
 A change does not stop at the first problem. At the end it says what happened, for tags
 "12 of 14 tracks fixed, 2 failed", and lists each problem with its reason (the file is
-read-only, it changed while it was being fixed, a name already taken) naming the first files.
+read-only, it changed on disk while Tonearm was working on it, a name already taken) naming the first files.
 **Retry failed** tries again the files that can succeed once you have dealt with the reason,
 and the ones a Stop or a restart of the server left. A file that was changed in the meantime,
 by you or another program, is left alone and named instead of being written over. An album

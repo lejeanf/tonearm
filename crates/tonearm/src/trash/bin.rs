@@ -13,9 +13,10 @@ use tonearm_proto::Rating;
 use tonearm_proto::ratings::{TrashGhost, TrashItem, TrashKind, TrashList};
 use tonearm_proto::tidy::{WorkStatus, grouped};
 
-use super::mover::{self, Refused, must_be_off};
+use super::mover::{self, must_be_off};
 use crate::duplicates::audio::Stamp;
 use crate::engine::activity::MAX_ITEMS;
+use crate::fileerror::FileError;
 use crate::fsutil::{real_dir, remove_empty, there, walk};
 use crate::library::model::parent;
 use crate::tidy::files;
@@ -179,7 +180,7 @@ fn move_all(
     units: &[String],
     from: impl Fn(&str) -> String,
     to: impl Fn(&str) -> String,
-) -> Result<(), Refused> {
+) -> Result<(), FileError> {
     for (i, unit) in units.iter().enumerate() {
         if let Err(why) = mover::move_path(root, &from(unit), &to(unit), None) {
             for done in &units[..i] {
@@ -293,16 +294,16 @@ impl Bin {
 
     pub async fn off<T: Send + 'static>(
         &self,
-        work: impl FnOnce() -> Result<T, Refused> + Send + 'static,
-    ) -> Result<T, Refused> {
+        work: impl FnOnce() -> Result<T, FileError> + Send + 'static,
+    ) -> Result<T, FileError> {
         self.off_within(mover::DEADLINE, work).await
     }
 
     pub async fn off_within<T: Send + 'static>(
         &self,
         limit: Duration,
-        work: impl FnOnce() -> Result<T, Refused> + Send + 'static,
-    ) -> Result<T, Refused> {
+        work: impl FnOnce() -> Result<T, FileError> + Send + 'static,
+    ) -> Result<T, FileError> {
         mover::off_late(limit, &self.late, work).await
     }
 
@@ -516,12 +517,12 @@ impl Bin {
             return known.clone();
         }
         must_be_off();
-        let now = files::writable(&self.root);
+        let now = files::writable(&self.root).map_err(String::from);
         *probe = Some((Instant::now(), now.clone()));
         now
     }
 
-    fn prepare(&self) -> Result<bool, Refused> {
+    fn prepare(&self) -> Result<bool, FileError> {
         let dir = self.root.join(self.dir());
         match std::fs::create_dir(&dir) {
             Ok(()) => {
@@ -533,7 +534,7 @@ impl Bin {
             Err(e) => return Err(e.into()),
         }
         if !real_dir(&dir) {
-            return Err(Refused::Other(format!("{} is not a folder", self.dir())));
+            return Err(FileError::Other(format!("{} is not a folder", self.dir())));
         }
         let mut repaired = false;
         for (name, body) in IGNORES {
@@ -548,7 +549,7 @@ impl Bin {
         Ok(repaired)
     }
 
-    fn claim(&self) -> Result<u64, Refused> {
+    fn claim(&self) -> Result<u64, FileError> {
         loop {
             let id = {
                 let mut store = self.lock();
@@ -580,14 +581,14 @@ impl Bin {
         mut entry: Entry,
         source: impl Fn(&str) -> String,
         expect: Option<Stamp>,
-    ) -> Result<Entry, Refused> {
+    ) -> Result<Entry, FileError> {
         must_be_off();
         self.prepare()?;
-        self.room_for(1).map_err(Refused::Other)?;
+        self.room_for(1).map_err(FileError::Other)?;
         entry.id = self.claim()?;
         let id = entry.id;
         let moved = write_info(&self.entry_dir(id), &entry)
-            .map_err(Refused::from)
+            .map_err(FileError::from)
             .and_then(|()| match (entry.units.as_slice(), expect) {
                 ([unit], Some(_)) => {
                     mover::move_path(&self.root, &source(unit), &self.at(id, unit), expect)
@@ -608,7 +609,7 @@ impl Bin {
         path: &str,
         song: Song,
         expect: Option<Stamp>,
-    ) -> Result<u64, Refused> {
+    ) -> Result<u64, FileError> {
         let entry = Entry {
             id: 0,
             kind: Kind::Song,
@@ -628,7 +629,7 @@ impl Bin {
             .map(|e| e.id)
     }
 
-    pub(super) fn move_album(&self, album: Album<'_>) -> Result<Entry, Refused> {
+    pub(super) fn move_album(&self, album: Album<'_>) -> Result<Entry, FileError> {
         let entry = Entry {
             id: 0,
             kind: Kind::Album,
@@ -663,11 +664,11 @@ impl Bin {
         self.lock().entries.retain(|e| e.id != id);
     }
 
-    pub(super) fn restore(&self, id: u64) -> Result<Entry, Refused> {
+    pub(super) fn restore(&self, id: u64) -> Result<Entry, FileError> {
         must_be_off();
         let entry = self
             .entry(id)
-            .ok_or_else(|| Refused::Other("not in the trash any more".to_owned()))?;
+            .ok_or_else(|| FileError::Other("not in the trash any more".to_owned()))?;
         let units: Vec<String> = entry
             .units
             .iter()
@@ -677,10 +678,10 @@ impl Bin {
         if units.is_empty() {
             self.forget(id);
             self.unclaim(id);
-            return Err(Refused::Missing);
+            return Err(FileError::Missing);
         }
         if let Some(taken) = units.iter().find(|u| there(&self.root.join(u))) {
-            return Err(Refused::Other(format!(
+            return Err(FileError::Other(format!(
                 "{taken}: something is there again. Move it away first."
             )));
         }
@@ -690,15 +691,14 @@ impl Bin {
         Ok(entry)
     }
 
-    pub(super) fn delete(&self, id: u64) -> Result<Entry, Refused> {
+    pub(super) fn delete(&self, id: u64) -> Result<Entry, FileError> {
         must_be_off();
         let entry = self
             .entry(id)
-            .ok_or_else(|| Refused::Other("not in the trash any more".to_owned()))?;
-        let dir =
-            files::inside(&self.root, &format!("{}/{id}", self.dir())).map_err(Refused::Outside)?;
+            .ok_or_else(|| FileError::Other("not in the trash any more".to_owned()))?;
+        let dir = files::inside(&self.root, &format!("{}/{id}", self.dir()))?;
         if there(&dir) && !real_dir(&dir) {
-            return Err(Refused::Other("not a folder, left alone".to_owned()));
+            return Err(FileError::Other("not a folder, left alone".to_owned()));
         }
         match std::fs::remove_dir_all(&dir) {
             Ok(()) => {}
@@ -846,7 +846,7 @@ impl Bin {
         } else {
             std::fs::remove_file(&full)
         };
-        r.map_err(|e| Refused::from(e).to_string())
+        r.map_err(|e| FileError::from(e).to_string())
     }
 
     fn adopt(&self) -> Result<bool, String> {
@@ -859,7 +859,7 @@ impl Bin {
                 Ok(()) => Ok(true),
                 Err(e) => {
                     self.old_dir.store(true, Ordering::SeqCst);
-                    Err(Refused::from(e).to_string())
+                    Err(FileError::from(e).to_string())
                 }
             };
         }
@@ -1040,7 +1040,7 @@ mod tests {
                 Ok(())
             })
             .await;
-        assert_eq!(slow, Err(Refused::NoAnswer));
+        assert_eq!(slow, Err(FileError::NoAnswer));
         assert!(bin.idle().unwrap_err().contains("still finishing"));
         assert!(bin.single().await.is_err());
         assert!(bin.begin("Restoring", 1).is_err());
@@ -1226,7 +1226,7 @@ mod tests {
         write(&root, "d/a.flac", b"a");
         let units = ["d/a.flac".to_owned(), "d/missing.flac".to_owned()];
         let moved = move_all(&root, &units, |u| u.to_owned(), |u| format!("t/{u}"));
-        assert_eq!(moved, Err(Refused::Missing));
+        assert_eq!(moved, Err(FileError::Missing));
         assert!(root.join("d/a.flac").exists(), "the first file is back");
         assert!(!root.join("t/d/a.flac").exists());
     }
@@ -1309,11 +1309,11 @@ mod tests {
         write(&root, "S/1.flac", b"edited since");
         assert_eq!(
             bin.move_song("S/1.flac", "S/1.flac", song("One"), was),
-            Err(Refused::Changed)
+            Err(FileError::Changed)
         );
         assert_eq!(
             bin.move_song("S/gone.flac", "S/gone.flac", song("Gone"), None),
-            Err(Refused::Missing)
+            Err(FileError::Missing)
         );
         assert!(bin.list().items.is_empty());
         assert!(bin.ghosts().is_empty(), "no entry folder stays");
@@ -1327,11 +1327,11 @@ mod tests {
         let one = trash_song(&bin, &root, "S/1.flac", "One");
         let two = trash_song(&bin, &root, "S/2.flac", "Two");
         write(&root, "S/1.flac", b"a new one");
-        assert!(matches!(bin.restore(one), Err(Refused::Other(_))));
+        assert!(matches!(bin.restore(one), Err(FileError::Other(_))));
         assert_eq!(std::fs::read(root.join("S/1.flac")).unwrap(), b"a new one");
         assert_eq!(titles(&bin), ["One", "Two"], "still listed");
         std::fs::remove_file(root.join(bin.at(two, "S/2.flac"))).unwrap();
-        assert_eq!(bin.restore(two).map(|e| e.id), Err(Refused::Missing));
+        assert_eq!(bin.restore(two).map(|e| e.id), Err(FileError::Missing));
         assert_eq!(titles(&bin), ["One"]);
         assert!(!root.join(TRASH_DIR).join(two.to_string()).exists());
         std::fs::remove_file(root.join("S/1.flac")).unwrap();

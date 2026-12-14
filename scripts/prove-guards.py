@@ -29,7 +29,7 @@ MUTATIONS = [
         "batch::",
         "did not move",
         "duplicates/mod.rs",
-        "let gave_up = r == Err(Refused::NoAnswer);",
+        "let gave_up = r == Err(FileError::NoAnswer);",
         "let gave_up = r.is_err();",
     ),
     (
@@ -38,13 +38,13 @@ MUTATIONS = [
         "a batch refused whole",
         "duplicates/mod.rs",
         'Err(why) => failed.push(format!("{path}: {why}")),',
-        "Err(why) => return Err(Refused::Other(why)),",
+        "Err(why) => return Err(FileError::Other(why)),",
     ),
     (
         "system wording in a failure",
         "batch::",
         "system wording reached the page",
-        "trash/mover.rs",
+        "fileerror.rs",
         'Self::ReadOnly => "it cannot be written: read-only, or no permission",',
         'Self::ReadOnly => "Permission denied (os error 13)",',
     ),
@@ -77,7 +77,7 @@ MUTATIONS = [
         "killed at",
         "trash/bin.rs",
         "let moved = write_info(&self.entry_dir(id), &entry)\n"
-        "            .map_err(Refused::from)\n"
+        "            .map_err(FileError::from)\n"
         "            .and_then(|()| match (entry.units.as_slice(), expect) {\n"
         "                ([unit], Some(_)) => {\n"
         "                    mover::move_path(&self.root, &source(unit), &self.at(id, unit), expect)\n"
@@ -90,7 +90,7 @@ MUTATIONS = [
         "            }\n"
         "            (units, _) => move_all(&self.root, units, &source, |u| self.at(id, u)),\n"
         "        }\n"
-        "        .and_then(|()| write_info(&self.entry_dir(id), &entry).map_err(Refused::from));",
+        "        .and_then(|()| write_info(&self.entry_dir(id), &entry).map_err(FileError::from));",
     ),
     (
         "ID3 frames the tag library drops are not put back",
@@ -159,16 +159,16 @@ MUTATIONS = [
         "tag_safety|a_file_with_wrong_bytes_never_loses_its_sound",
         "the written file does not parse",
         "tidy/tags.rs",
-        "        if !mpeg {\n            return Err(Skip::Unreadable);",
-        "        if !mpeg && false {\n            return Err(Skip::Unreadable);",
+        "        if !mpeg {\n            return Err(FileError::Unreadable);",
+        "        if !mpeg && false {\n            return Err(FileError::Unreadable);",
     ),
     (
         "a year that is not a year makes the file unreadable",
         "tag_quirks|an_id3_file_with_an_unknown_year_is_still_read",
         "Unreadable",
         "tidy/tags.rs",
-        "        Err(Skip::Unreadable) => {\n            Ok(pass_in(",
-        "        Err(Skip::Unreadable) if false => {\n            Ok(pass_in(",
+        "        Err(FileError::Unreadable) => {\n            Ok(pass_in(",
+        "        Err(FileError::Unreadable) if false => {\n            Ok(pass_in(",
     ),
     (
         "a restore that drops a copy that differs from the file at home",

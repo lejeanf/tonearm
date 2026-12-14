@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use crate::duplicates::audio::{Stamp, stamp};
+use crate::fileerror::FileError;
 use crate::fsutil::there;
 use crate::tidy::files;
 
@@ -15,79 +16,28 @@ const RETRIES: u32 = 2;
 const RETRY_PAUSE: Duration = Duration::from_millis(200);
 const MAX_DEPTH: usize = 32;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Refused {
-    Missing,
-    Taken,
-    Changed,
-    Link,
-    Outside(String),
-    ReadOnly,
-    Full,
-    NoAnswer,
-    Unconfirmed,
-    Other(String),
-}
-
-impl std::fmt::Display for Refused {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Missing => "the file is not there any more",
-            Self::Taken => "something already has this name where it would go",
-            Self::Changed => "the file changed since it was compared",
-            Self::Link => "a link, left alone",
-            Self::Outside(why) | Self::Other(why) => why,
-            Self::ReadOnly => "it cannot be written: read-only, or no permission",
-            Self::Full => "the disk is full",
-            Self::NoAnswer => {
-                "the music folder did not answer in time; the change may still finish: check the trash"
-            }
-            Self::Unconfirmed => "the move could not be confirmed on disk",
-        })
-    }
-}
-
-impl From<std::io::Error> for Refused {
-    fn from(e: std::io::Error) -> Self {
-        match e.kind() {
-            ErrorKind::NotFound => Self::Missing,
-            ErrorKind::AlreadyExists | ErrorKind::DirectoryNotEmpty => Self::Taken,
-            ErrorKind::ReadOnlyFilesystem | ErrorKind::PermissionDenied => Self::ReadOnly,
-            ErrorKind::StorageFull | ErrorKind::QuotaExceeded => Self::Full,
-            ErrorKind::TimedOut => Self::NoAnswer,
-            _ => Self::Other(e.to_string()),
-        }
-    }
-}
-
-impl From<Refused> for String {
-    fn from(r: Refused) -> Self {
-        r.to_string()
-    }
-}
-
 thread_local! {
     static OFF: Cell<bool> = const { Cell::new(false) };
 }
 
 pub async fn off<T: Send + 'static>(
-    work: impl FnOnce() -> Result<T, Refused> + Send + 'static,
-) -> Result<T, Refused> {
+    work: impl FnOnce() -> Result<T, FileError> + Send + 'static,
+) -> Result<T, FileError> {
     off_within(DEADLINE, work).await
 }
 
 pub async fn off_within<T: Send + 'static>(
     limit: Duration,
-    work: impl FnOnce() -> Result<T, Refused> + Send + 'static,
-) -> Result<T, Refused> {
+    work: impl FnOnce() -> Result<T, FileError> + Send + 'static,
+) -> Result<T, FileError> {
     off_late(limit, &Arc::default(), work).await
 }
 
 pub async fn off_late<T: Send + 'static>(
     limit: Duration,
     late: &Arc<AtomicUsize>,
-    work: impl FnOnce() -> Result<T, Refused> + Send + 'static,
-) -> Result<T, Refused> {
+    work: impl FnOnce() -> Result<T, FileError> + Send + 'static,
+) -> Result<T, FileError> {
     let mut task = tokio::task::spawn_blocking(move || {
         OFF.with(|o| o.set(true));
         let done = work();
@@ -96,7 +46,7 @@ pub async fn off_late<T: Send + 'static>(
     });
     match tokio::time::timeout(limit, &mut task).await {
         Ok(Ok(done)) => done,
-        Ok(Err(_)) => Err(Refused::Other("the work was interrupted".to_owned())),
+        Ok(Err(_)) => Err(FileError::Other("the work was interrupted".to_owned())),
         Err(_) => {
             late.fetch_add(1, Ordering::SeqCst);
             let late = late.clone();
@@ -104,7 +54,7 @@ pub async fn off_late<T: Send + 'static>(
                 let _ = task.await;
                 late.fetch_sub(1, Ordering::SeqCst);
             });
-            Err(Refused::NoAnswer)
+            Err(FileError::NoAnswer)
         }
     }
 }
@@ -135,7 +85,7 @@ fn retried<T>(mut call: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T
     }
 }
 
-fn make_parents(root: &Path, rel: &str, like: &Metadata) -> Result<(), Refused> {
+fn make_parents(root: &Path, rel: &str, like: &Metadata) -> Result<(), FileError> {
     let mut dir = root.to_path_buf();
     let Some((parents, _)) = rel.rsplit_once('/') else {
         return Ok(());
@@ -175,7 +125,7 @@ fn same_bytes(a: &Path, b: &Path) -> std::io::Result<bool> {
     }
 }
 
-fn copy_file(source: &Path, target: &Path, meta: &Metadata) -> Result<(), Refused> {
+fn copy_file(source: &Path, target: &Path, meta: &Metadata) -> Result<(), FileError> {
     let part = files::temp_copy(target);
     let copied = (|| {
         let mut from = std::fs::File::open(source)?;
@@ -205,16 +155,16 @@ fn copy_file(source: &Path, target: &Path, meta: &Metadata) -> Result<(), Refuse
     Ok(())
 }
 
-fn copy_across(source: &Path, target: &Path, depth: usize) -> Result<(), Refused> {
+fn copy_across(source: &Path, target: &Path, depth: usize) -> Result<(), FileError> {
     let meta = std::fs::symlink_metadata(source)?;
     if meta.file_type().is_symlink() {
-        return Err(Refused::Link);
+        return Err(FileError::Link);
     }
     if !meta.is_dir() {
         return copy_file(source, target, &meta);
     }
     if depth >= MAX_DEPTH {
-        return Err(Refused::Other("too many folders inside".to_owned()));
+        return Err(FileError::Other("too many folders inside".to_owned()));
     }
     std::fs::create_dir(target)?;
     files::same_owner(&meta, target);
@@ -226,7 +176,7 @@ fn copy_across(source: &Path, target: &Path, depth: usize) -> Result<(), Refused
     Ok(())
 }
 
-fn bring_back(copy: &Path, home: &Path, depth: usize) -> Result<(), Refused> {
+fn bring_back(copy: &Path, home: &Path, depth: usize) -> Result<(), FileError> {
     let Ok(meta) = std::fs::symlink_metadata(copy) else {
         return Ok(());
     };
@@ -240,7 +190,7 @@ fn bring_back(copy: &Path, home: &Path, depth: usize) -> Result<(), Refused> {
         return Ok(());
     }
     if depth >= MAX_DEPTH {
-        return Err(Refused::Other("too many folders inside".to_owned()));
+        return Err(FileError::Other("too many folders inside".to_owned()));
     }
     match std::fs::create_dir(home) {
         Ok(()) => files::same_owner(&meta, home),
@@ -255,12 +205,12 @@ fn bring_back(copy: &Path, home: &Path, depth: usize) -> Result<(), Refused> {
     Ok(())
 }
 
-fn carry(source: &Path, target: &Path) -> Result<(), Refused> {
+fn carry(source: &Path, target: &Path) -> Result<(), FileError> {
     let failed = match copy_across(source, target, 0) {
         Ok(()) => return Ok(()),
         Err(why) => why,
     };
-    if failed != Refused::Taken
+    if failed != FileError::Taken
         && let Err(e) = bring_back(target, source, 0)
     {
         tracing::warn!(path = %source.display(), error = %e, "cannot move back");
@@ -268,22 +218,53 @@ fn carry(source: &Path, target: &Path) -> Result<(), Refused> {
     Err(failed)
 }
 
-pub fn move_path(root: &Path, from: &str, to: &str, expect: Option<Stamp>) -> Result<(), Refused> {
+#[cfg(test)]
+thread_local! {
+    static ONE_FILE: Cell<bool> = const { Cell::new(false) };
+}
+
+fn one_file(root: &Path, from: &str, to: &str) -> bool {
+    #[cfg(test)]
+    if ONE_FILE.get() {
+        return true;
+    }
+    there(&root.join(to)) && !files::taken(root, from, to)
+}
+
+fn recase(source: &Path, target: &Path) -> Result<(), FileError> {
+    let aside = files::temp_beside(source);
+    retried(|| std::fs::rename(source, &aside))?;
+    retried(|| std::fs::rename(&aside, target)).map_err(|e| {
+        let _ = std::fs::rename(&aside, source);
+        e.into()
+    })
+}
+
+pub fn move_path(
+    root: &Path,
+    from: &str,
+    to: &str,
+    expect: Option<Stamp>,
+) -> Result<(), FileError> {
     must_be_off();
-    let source = files::inside(root, from).map_err(Refused::Outside)?;
-    let target = files::inside(root, to).map_err(Refused::Outside)?;
+    let source = files::inside(root, from)?;
+    let target = files::inside(root, to)?;
     let meta = std::fs::symlink_metadata(&source)?;
     if meta.file_type().is_symlink() {
-        return Err(Refused::Link);
+        return Err(FileError::Link);
     }
     if expect.is_some_and(|e| stamp(&source) != Some(e)) {
-        return Err(Refused::Changed);
+        return Err(FileError::Changed);
     }
-    if there(&target) {
-        return Err(Refused::Taken);
+    let recased = one_file(root, from, to);
+    if !recased && there(&target) {
+        return Err(FileError::Taken);
     }
     let like = std::fs::metadata(source.parent().unwrap_or(root))?;
     make_parents(root, to, &like)?;
+    if recased {
+        return recase(&source, &target);
+    }
     match retried(|| std::fs::rename(&source, &target)) {
         Ok(()) => {}
         Err(e) if e.kind() == ErrorKind::CrossesDevices => carry(&source, &target)?,
@@ -293,7 +274,7 @@ pub fn move_path(root: &Path, from: &str, to: &str, expect: Option<Stamp>) -> Re
     if there(&target) && !there(&source) {
         Ok(())
     } else {
-        Err(Refused::Unconfirmed)
+        Err(FileError::Unconfirmed)
     }
 }
 
@@ -318,28 +299,75 @@ mod tests {
     }
 
     #[test]
+    fn renames_never_overwrite_or_leave_the_library() {
+        let root = TempDir::new("mover-rename");
+        write(&root, "a/1.flac", b"a");
+        write(&root, "b/1.flac", b"b");
+        assert_eq!(
+            move_path(&root, "a/1.flac", "b/1.flac", None),
+            Err(FileError::Taken)
+        );
+        for (from, to) in [("a/1.flac", "../x.flac"), ("/etc/passwd", "a/2.flac")] {
+            assert!(
+                matches!(move_path(&root, from, to, None), Err(FileError::Outside(_))),
+                "{from} to {to}"
+            );
+        }
+        move_path(&root, "a/1.flac", "c/d/1.flac", None).expect("moves");
+        files::prune(&root, &std::collections::BTreeSet::from(["a".to_owned()]));
+        assert!(!root.join("a").exists());
+        assert_eq!(std::fs::read(root.join("c/d/1.flac")).unwrap(), b"a");
+        move_path(&root, "c/d/1.flac", "c/d/1.FLAC", None).expect("case only");
+        assert_eq!(std::fs::read(root.join("c/d/1.FLAC")).unwrap(), b"a");
+    }
+
+    #[test]
+    fn a_change_of_case_goes_by_another_name_and_comes_back_when_it_fails() {
+        let root = TempDir::new("mover-recase");
+        write(&root, "a/1.flac", b"a");
+        write(&root, "a/folder/inside", b"x");
+        let names = || {
+            let mut names: Vec<String> = std::fs::read_dir(root.join("a"))
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        };
+        ONE_FILE.set(true);
+        let moved = move_path(&root, "a/1.flac", "a/1.FLAC", None);
+        let failed = move_path(&root, "a/1.FLAC", "a/folder", None);
+        ONE_FILE.set(false);
+        assert_eq!(moved, Ok(()));
+        assert!(failed.is_err(), "{failed:?}");
+        assert_eq!(names(), ["1.FLAC", "folder"], "no other name stays");
+        assert_eq!(std::fs::read(root.join("a/1.FLAC")).unwrap(), b"a");
+    }
+
+    #[test]
     fn each_refusal_leaves_both_places_as_they_were() {
         let root = TempDir::new("mover-refuse");
         write(&root, "A/1.flac", b"mine");
         write(&root, "T/1.flac", b"theirs");
         assert_eq!(
             move_path(&root, "A/gone.flac", "T/2.flac", None),
-            Err(Refused::Missing)
+            Err(FileError::Missing)
         );
         assert_eq!(
             move_path(&root, "A/1.flac", "T/1.flac", None),
-            Err(Refused::Taken)
+            Err(FileError::Taken)
         );
         assert_eq!(std::fs::read(root.join("T/1.flac")).unwrap(), b"theirs");
         let was = stamp(&root.join("A/1.flac")).unwrap();
         write(&root, "A/1.flac", b"mine, edited");
         assert_eq!(
             move_path(&root, "A/1.flac", "T/2.flac", Some(was)),
-            Err(Refused::Changed)
+            Err(FileError::Changed)
         );
         assert!(matches!(
             move_path(&root, "../A/1.flac", "T/2.flac", None),
-            Err(Refused::Outside(_))
+            Err(FileError::Outside(_))
         ));
         assert!(root.join("A/1.flac").exists() && !root.join("T/2.flac").exists());
         let now = stamp(&root.join("A/1.flac"));
@@ -360,7 +388,7 @@ mod tests {
             assert!(
                 matches!(
                     move_path(&root, "B/New\\Name/1.flac", out, None),
-                    Err(Refused::Outside(_))
+                    Err(FileError::Outside(_))
                 ),
                 "{out}"
             );
@@ -377,7 +405,7 @@ mod tests {
         std::os::unix::fs::symlink(root.join("A/1.flac"), root.join("A/link.flac")).unwrap();
         assert_eq!(
             move_path(&root, "A/link.flac", "T/link.flac", None),
-            Err(Refused::Link)
+            Err(FileError::Link)
         );
         std::fs::set_permissions(root.join("A"), std::fs::Permissions::from_mode(0o555)).unwrap();
         let refused = move_path(&root, "A/1.flac", "T/1.flac", None);
@@ -386,7 +414,7 @@ mod tests {
         if std::fs::metadata(&root).is_ok_and(|m| m.uid() == 0) {
             return;
         }
-        assert_eq!(refused, Err(Refused::ReadOnly));
+        assert_eq!(refused, Err(FileError::ReadOnly));
         assert!(root.join("A/1.flac").exists() && !root.join("T/1.flac").exists());
     }
 
@@ -407,7 +435,7 @@ mod tests {
         write(&root, "T/B.flac", b"old");
         assert_eq!(
             copy_across(&root.join("B/1.flac"), &root.join("T/B.flac"), 0),
-            Err(Refused::Taken)
+            Err(FileError::Taken)
         );
         assert_eq!(std::fs::read(root.join("B/1.flac")).unwrap(), b"new");
         assert_eq!(std::fs::read(root.join("T/B.flac")).unwrap(), b"old");
@@ -452,7 +480,7 @@ mod tests {
             }
             assert_eq!(
                 carry(&root.join("B/Album"), &root.join("T/B")),
-                Err(Refused::Link)
+                Err(FileError::Link)
             );
             for n in 0..6 {
                 assert_eq!(
@@ -471,7 +499,7 @@ mod tests {
         write(&root, "T/C/1.flac", b"theirs");
         assert_eq!(
             carry(&root.join("C"), &root.join("T/C")),
-            Err(Refused::Taken)
+            Err(FileError::Taken)
         );
         assert_eq!(
             std::fs::read(root.join("T/C/1.flac")).unwrap(),
@@ -504,7 +532,7 @@ mod tests {
             calls += 1;
             Err(std::io::Error::from(ErrorKind::StorageFull))
         });
-        assert_eq!(Refused::from(r.unwrap_err()), Refused::Full);
+        assert_eq!(FileError::from(r.unwrap_err()), FileError::Full);
         assert_eq!(calls, 1);
     }
 
@@ -515,14 +543,14 @@ mod tests {
             Ok(())
         })
         .await;
-        assert_eq!(slow, Err(Refused::NoAnswer));
+        assert_eq!(slow, Err(FileError::NoAnswer));
         let late = Arc::new(AtomicUsize::new(0));
         let slow = off_late(Duration::from_millis(50), &late, || {
             std::thread::sleep(Duration::from_millis(400));
             Ok(())
         })
         .await;
-        assert_eq!(slow, Err(Refused::NoAnswer));
+        assert_eq!(slow, Err(FileError::NoAnswer));
         assert_eq!(late.load(Ordering::SeqCst), 1, "still under way");
         tokio::time::sleep(Duration::from_millis(700)).await;
         assert_eq!(late.load(Ordering::SeqCst), 0, "ended");

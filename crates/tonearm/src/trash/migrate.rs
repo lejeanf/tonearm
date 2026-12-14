@@ -3,9 +3,10 @@ use std::sync::Arc;
 
 use tonearm_proto::{Severity, Source};
 
-use super::{Bin, Refused, Song};
+use super::{Bin, Song};
 use crate::duplicates::{ASIDE_DIR, Duplicates};
 use crate::engine::activity::NewEntry;
+use crate::fileerror::FileError;
 
 const MAX_DEPTH: usize = 16;
 
@@ -155,7 +156,7 @@ pub async fn run(bin: Arc<Bin>, dups: Arc<Duplicates>, log: Option<crate::engine
             } else {
                 Report::default()
             };
-            Ok::<_, Refused>((started, moved))
+            Ok::<_, FileError>((started, moved))
         })
         .await
     };
