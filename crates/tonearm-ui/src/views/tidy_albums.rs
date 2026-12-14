@@ -662,7 +662,9 @@ pub fn Albums(w: Writes, tab: RwSignal<usize>) -> impl IntoView {
             <section>
                 <div class="sect-h">
                     <h2>
-                        {format!("{albums} to fix · {tracks}")}
+                        {format!("{albums} to fix")}
+                        <span class="sep">" · "</span>
+                        <span class="units">{tracks.clone()}</span>
                         <small>"Certain matches: tracks and lengths agree"</small>
                     </h2>
                     {writable

@@ -120,6 +120,14 @@ MUTATIONS = [
         "                .map(|s| Sure { files: count(g.songs.len()), ..s.0 }),",
     ),
     (
+        "a bulk fix that counts an album as done at its first file",
+        "tidy::work::tests::jobs::a_bulk_fix_counts",
+        "left: [0, 1, 2",
+        "tidy/work.rs",
+        "*left = left.saturating_sub(1);",
+        "*left = 0;",
+    ),
+    (
         "a tag undo that ends without a word",
         "tidy::work::tests::jobs::undoing_a_tag_change",
         "Undid the tag changes",
