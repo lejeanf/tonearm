@@ -10,6 +10,69 @@ SPEC = "artists-list.spec.ts"
 
 MUTATIONS = [
     (
+        "unit",
+        'a value of some files said for all',
+        'what_every_file_shares',
+        'only what every file shares is said once',
+        'src/views/tidy_changes.rs',
+        '.filter(|(_, n)| **n == files.len())',
+        '.filter(|(_, n)| **n >= 1)',
+    ),
+    (
+        "unit",
+        'unfolded rows in path order',
+        'what_every_file_shares',
+        'rows go by track',
+        'src/views/tidy_changes.rs',
+        '(number.unwrap_or(u32::MAX), file.clone())',
+        '(number.map_or(0, |_| 0), file.clone())',
+    ),
+    (
+        "unit",
+        "a run that keeps the first batch's values",
+        'the_batches_of_a_run_add_up',
+        'differing old values are not said',
+        'src/views/tidy_changes.rs',
+        'if held.old != s.old {',
+        'if held.old.is_empty() {',
+    ),
+    (
+        "unit",
+        'typed values dropped for the suggestion',
+        'an_edited_value_goes_to_every_file',
+        'a typed value reaches every file that differs',
+        'src/views/tidy_fix.rs',
+        'Some(i) if untouched && !case.mixed',
+        'Some(i) if !case.mixed',
+    ),
+    (
+        "unit",
+        'a mixed folder applied whole',
+        'a_mixed_folder_is_never_applied_whole',
+        'a mixed folder is never applied whole',
+        'src/views/tidy_fix.rs',
+        'Some(i) if untouched && !case.mixed',
+        'Some(i) if untouched',
+    ),
+    (
+        "unit",
+        'an empty input written',
+        'an_empty_input_leaves_the_tag_alone',
+        'an empty input leaves the tag alone',
+        'src/views/tidy_fix.rs',
+        'if value.is_empty() {\n            continue;',
+        'if false {\n            continue;',
+    ),
+    (
+        "unit",
+        'per file changes dropped from an edit',
+        'an_edited_value_goes_to_every_file',
+        'a typed value reaches every file that differs',
+        'src/views/tidy_fix.rs',
+        'edits.extend(case.per_file.iter().cloned());',
+        '',
+    ),    (
+        "browser",
         "rows of the last catalog kept when the list is drawn again",
         "the list stops at its last artist",
         "Expected: 500",
@@ -18,6 +81,7 @@ MUTATIONS = [
         "while el.child_element_count() > 1 && el.child_element_count() == 0 {",
     ),
     (
+        "browser",
         "no end of the list",
         "Back to top brings back",
         "getByRole('button', { name: 'Back to top' })",
@@ -26,6 +90,7 @@ MUTATIONS = [
         '"Top"',
     ),
     (
+        "browser",
         "the rail capped at 460 px",
         "A-Z rail at desktop",
         "rail fits the visible list at scrollTop 0",
@@ -34,6 +99,7 @@ MUTATIONS = [
         "let height = (bottom - top).clamp(RAIL_MIN, 460.0);",
     ),
     (
+        "browser",
         "the rail not following the scroll",
         "A-Z rail at 375 px",
         "rail fits the visible list at scrollTop",
@@ -42,6 +108,7 @@ MUTATIONS = [
         "0.0,\n                    f64::from(sh.scroll_height()),\n                );",
     ),
     (
+        "browser",
         "the rail running past the end of the list",
         "Back to top brings back",
         "toBeGreaterThanOrEqual",
@@ -50,6 +117,7 @@ MUTATIONS = [
         "let bottom = fit.floor - RAIL_GAP + 0.0 * (extent - fit.tail - scrolled);",
     ),
     (
+        "browser",
         "bars anchored to the layout viewport in a Home Screen app",
         "standalone",
         "standalone bars placed from the large viewport",
@@ -58,6 +126,7 @@ MUTATIONS = [
         "@media (display-mode:fullscreen){",
     ),
     (
+        "browser",
         "the highlight left stale after a jump into undrawn chunks",
         "A-Z highlight after a long jump",
         "highlight follows the first visible artist after jumping to",
@@ -66,6 +135,7 @@ MUTATIONS = [
         "let _ = UNDRAWN_TRIES;",
     ),
     (
+        "browser",
         "the rail moving under the finger during a drag",
         "A-Z rail drag at 1280 px",
         "rail box changed during the drag",
@@ -74,6 +144,7 @@ MUTATIONS = [
         "",
     ),
     (
+        "browser",
         "the scroll thrown back to the first rows when the library changes",
         "keeps the place in the list",
         "scroll position kept across the redraw",
@@ -82,6 +153,7 @@ MUTATIONS = [
         "                let _ = kept;",
     ),
     (
+        "browser",
         "a part chunk sized as a whole chunk while off screen",
         "keeps the place in the list",
         "same first artist on screen",
@@ -90,6 +162,7 @@ MUTATIONS = [
         "    if rows < 1 {\n        format!",
     ),
     (
+        "browser",
         "the drag state dropped when the library changes",
         "held while the library changes",
         "rail kept its box while the library changed",
@@ -98,6 +171,7 @@ MUTATIONS = [
         "                s.built = painted;\n                s.range = None;\n                s.at = None;",
     ),
     (
+        "browser",
         "the rail refitted while a letter is held",
         "A-Z rail drag at 1280 px",
         "rail box changed during the drag",
@@ -106,6 +180,7 @@ MUTATIONS = [
         "    if st.get_value().at.is_none() || true {\n        place_rail(rail, fit, scrolled, extent);",
     ),
     (
+        "browser",
         "the sticky rail sliding up to the header during a drag",
         "A-Z rail drag at 390 px",
         "rail box changed during the drag",
@@ -119,6 +194,10 @@ MUTATIONS = [
 def sh(cmd, cwd, env=None):
     out = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, errors="replace")
     return out.returncode, out.stdout + out.stderr
+
+
+def unit(name):
+    return sh(["cargo", "test", "--locked", "-p", "tonearm-ui", *([name] if name else [])], ROOT)
 
 
 def build():
@@ -137,45 +216,53 @@ def browser(grep):
     return sh(args + (["-g", grep] if grep else []), e2e, env)
 
 
+def check(kind, test):
+    if kind == "unit":
+        return unit(test)
+    code, out = build()
+    if code != 0:
+        return code, "BUILD FAILED\n" + out
+    return browser(test)
+
+
 def main():
     wanted = sys.argv[1:]
-    chosen = [m for m in MUTATIONS if not wanted or any(w in m[0] for w in wanted)]
+    chosen = [m for m in MUTATIONS if not wanted or any(w in m[1] for w in wanted)]
     if not chosen:
         print("no mutation matches")
         return 2
-    code, out = build()
-    if code == 0:
-        code, out = browser("")
-    if code != 0:
-        print("baseline is RED:\n" + out[-4000:])
-        return 2
-    print("baseline green")
+    kinds = {m[0] for m in chosen}
+    for kind in sorted(kinds):
+        code, out = check(kind, "")
+        if code != 0:
+            print(f"{kind} baseline is RED:\n" + out[-4000:])
+            return 2
+        print(f"{kind} baseline green")
     missed = 0
-    for what, test, expected, file, old, new in chosen:
+    for kind, what, test, expected, file, old, new in chosen:
         path = UI / file
         original = path.read_bytes()
+        newline = "\r\n" if b"\r\n" in original else "\n"
         text = original.decode()
+        old, new = old.replace("\n", newline), new.replace("\n", newline)
         if text.count(old) != 1:
             print(f"SKIP      {what}: anchor found {text.count(old)} times in {file}")
             missed += 1
             continue
         try:
             path.write_bytes(text.replace(old, new).encode())
-            code, out = build()
-            if code == 0:
-                code, out = browser(test)
-            else:
-                out = "BUILD FAILED\n" + out
+            code, out = check(kind, test)
         finally:
             path.write_bytes(original)
         assert path.read_bytes() == original, f"{file} was not restored"
         if code != 0 and expected in out:
-            print(f"caught    {what}: {test} failed with {expected!r}")
+            print(f"caught    {kind:7} {what}: {test} failed with {expected!r}")
         else:
             missed += 1
-            kind = "SURVIVED" if code == 0 else "RED FOR ANOTHER REASON"
-            print(f"{kind}  {what}\n{out[-3000:]}")
-    build()
+            label = "SURVIVED" if code == 0 else "RED FOR ANOTHER REASON"
+            print(f"{label}  {kind} {what}\n{out[-3000:]}")
+    if "browser" in kinds:
+        build()
     print(f"{len(chosen) - missed} of {len(chosen)} caught")
     return 1 if missed else 0
 
