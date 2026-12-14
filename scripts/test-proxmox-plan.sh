@@ -141,6 +141,24 @@ MUSIC_READONLY=0
 build_plan
 expect_eq "plan: read-write share by default" "" "${PLAN_MP_OPTS}"
 
+refused() {
+	local name="$1" out
+	shift
+	if out="$( (export "${@?}"; validate_app_settings) 2>&1)"; then
+		fail "settings: ${name} accepted"
+	elif [[ "${out}" == *"${1%%=*}"* ]]; then
+		ok "settings: ${name} refused"
+	else
+		fail "settings: ${name} refused for another reason: ${out}"
+	fi
+}
+MPD_ALSA_DEVICE=hw:0,0 MPD_RELEASE_CARD=1 MPD_HTTPD_PORT=""
+if (validate_app_settings >/dev/null 2>&1); then ok "settings: the defaults pass"; else fail "settings: defaults refused"; fi
+refused "an ALSA device with a space" "MPD_ALSA_DEVICE=hw 0"
+refused "a release card of 2" MPD_RELEASE_CARD=2
+refused "port 0" MPD_HTTPD_PORT=0
+refused "port 70000" MPD_HTTPD_PORT=70000
+
 if [[ "${failures}" -gt 0 ]]; then
 	echo "${failures} test(s) failed"
 	exit 1

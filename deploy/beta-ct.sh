@@ -131,7 +131,6 @@ parse_args() {
   [[ "${MEMORY_MB}" =~ ^[1-9][0-9]{2,}$ ]] || die "--memory must be 128 or more"
 }
 
-have() { command -v "$1" >/dev/null 2>&1; }
 ct_exists() { pct config "$1" >/dev/null 2>&1 || qm config "$1" >/dev/null 2>&1; }
 ct_is_beta() { pct config "$1" 2>/dev/null | grep -Eq "^tags:.*(^|[ ;:])${TAG}([;[:space:]]|$)"; }
 ct_running() { [[ "$(pct status "$1" 2>/dev/null)" == "status: running" ]]; }

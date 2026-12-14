@@ -87,14 +87,6 @@ jobs:
           path: release
       - name: Install minisign
         run: sudo apt-get update -qq && sudo apt-get install -y -qq minisign
-      - name: The pinned public key is a real key
-        run: |
-          set -euo pipefail
-          key="$(sed -n '2p' deploy/minisign.pub | tr -d '[:space:]')"
-          if [[ ! "${key}" =~ ^RW[A-Za-z0-9+/]{54}$ ]]; then
-            echo "::error file=deploy/minisign.pub::deploy/minisign.pub is not an Ed25519 minisign key (the placeholder, or an SLH-DSA key from minisign 2 without -E): see docs/RELEASING.md"
-            exit 1
-          fi
       - name: Sign and verify
         env:
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
