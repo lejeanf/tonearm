@@ -298,6 +298,24 @@ MUTATIONS = [
         "if now == Done::Merged { now } else { how }",
         "if now == Done::No { now } else { how }",
     ),
+    (
+        "browser",
+        "the artist walk deaf to S on a focused spelling choice",
+        "tidy.spec.ts|the walk keys work while a spelling choice has focus",
+        "2 of 3",
+        "src/views/walk.rs",
+        "let typing = !choosing && within(\"input,textarea,select\");",
+        "let typing = within(\"input,textarea,select\");",
+    ),
+    (
+        "browser",
+        "the artist walk taking the arrows from a focused spelling choice",
+        "tidy.spec.ts|the walk keys work while a spelling choice has focus",
+        "toBeChecked",
+        "src/views/walk.rs",
+        "            \"ArrowRight\" | \"ArrowLeft\" if choosing => false,\n",
+        "",
+    ),
 ]
 
 

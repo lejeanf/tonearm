@@ -85,7 +85,8 @@ pub(super) fn walk_keys(on: impl Fn(WalkKey, bool) -> bool + 'static) {
         if within("dialog") {
             return;
         }
-        let typing = within("input,textarea,select");
+        let choosing = within("input[type=radio],input[type=checkbox]");
+        let typing = !choosing && within("input,textarea,select");
         let key = e.key();
         let handled = match key.as_str() {
             "Escape" if typing => {
@@ -96,6 +97,7 @@ pub(super) fn walk_keys(on: impl Fn(WalkKey, bool) -> bool + 'static) {
             }
             "Escape" => on(WalkKey::Leave, typing),
             "Enter" if within("button,a,summary") => false,
+            "ArrowRight" | "ArrowLeft" if choosing => false,
             "Enter" => on(WalkKey::Write, typing),
             "ArrowRight" | "s" | "S" => on(WalkKey::Skip, typing),
             "ArrowLeft" => on(WalkKey::Back, typing),

@@ -117,12 +117,11 @@ fn step(walk: Walk, i: usize, g: SpellingGroup, state: Done) -> impl IntoView {
             _ => false,
         }
     };
-    walk_keys(move |key, choosing| {
+    walk_keys(move |key, _| {
         match key {
             WalkKey::Leave => walk.leave(),
             WalkKey::Write => merge(),
             WalkKey::Other(key) => return pick(&key),
-            _ if choosing => return false,
             WalkKey::Skip => skip(),
             WalkKey::Back => back(),
         }
