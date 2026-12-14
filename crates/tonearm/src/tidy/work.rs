@@ -2481,7 +2481,7 @@ mod tests {
             let scan = rig.tidy.scan().await.expect("scan");
             let joining = vec![rig.tidy.spelling_of(&scan, "Nova").expect("a spelling")];
             let kept = Arc::new(Mutex::new(Vec::new()));
-            let (to, dir) = (kept.clone(), rig.dir.clone());
+            let (to, dir) = (kept.clone(), rig.dir.to_path_buf());
             rig.tidy.work.on_publish(move |s| {
                 if s.running && s.what == "Writing tags" && s.total > 0 {
                     let restarted = Tidy::new(Rig::config(&dir));
