@@ -27,6 +27,36 @@ a literal colour.
 
 Numbers that are compared or that change (times, levels, counts, progress) use tabular figures.
 
+The shell frame is in the critical CSS of `index.html`; everything else is in `style/app.css`,
+where a later rule overrides an earlier one.
+
+## Layout
+
+- A heading over a card starts where the card's text does; over a flat list it stays at the
+  edge, like the rows.
+- A detail header has the cover or avatar beside the title, and its buttons in one row
+  underneath.
+- A long back label is cut short instead of running under the centred title.
+- The player has one gap between its groups (`--pg`); auto margins centre them in what is left.
+- An upload button is a label around a hidden file input, so the whole button is the target and
+  keyboard focus works.
+- The seek background of the now-playing bar sits behind its cover, title and buttons
+  (`z-index: -1`).
+- From 700 px, a `.ctbl.cols` list shares one column grid between its rows, their head and the
+  table in an unfolded row. An unfolded album shows the sources, then Before and After, with the
+  After column at the same x in both tables. File names (`.paths`) line up as artist folder,
+  album folder and file name, grouped by artist.
+
+## Icons
+
+`icons/icon-app.svg` is the app icon: a full-bleed opaque square with no rounded corners or
+transparency, because iOS, Android and the lock screen apply their own mask. It is drawn on a
+512 grid and keeps clear of the corners iOS rounds off (record centre 224 300, pivot 400 134;
+the arm is swung 21° onto the record, the headshell offset about 22° towards the spindle).
+`public/icon.svg`, the favicon and the manifest's `any` icon, is a copy of it.
+`icons/icon-maskable.svg` is the same glyph scaled to 76 % about its centre, inside the maskable
+safe zone (a centred circle of radius 40 %). Change the three together.
+
 ## Lists and tables
 
 - A dense list is the **compact table**: `ul.ctbl > li`, each row a `.ctr`, with `.sumbar`

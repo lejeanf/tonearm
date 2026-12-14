@@ -65,7 +65,6 @@ def main():
         ("status-options", "status"),
     ]:
         seeds[name] = c.reply(cmd)
-    # An idle reply: one connection waits, the other changes something.
     idle = Conn(addr)
     idle.line()
     idle.sock.sendall(b"idle\n")

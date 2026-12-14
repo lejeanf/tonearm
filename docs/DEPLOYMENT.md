@@ -413,6 +413,10 @@ write to files that belong to a real user on the host, the script maps exactly
 and everything else to `100000+`. It writes the `lxc.idmap` lines for you and prints them
 before it does. Find the two ids with `stat -c '%u %g' <MUSIC_HOST_DIR>`.
 
+Proxmox hands a container the host ids from 100000, 65536 of them. The script always writes both
+a uid and a gid map, never rewrites a different map already in the container's configuration, and
+inserts its lines before any snapshot section.
+
 **The host must allow it.** Proxmox lets `root` use only the ids listed in `/etc/subuid` and
 `/etc/subgid`. For `MUSIC_UID=1000` and `MUSIC_GID=1000` that is one line in each:
 
@@ -564,5 +568,50 @@ own build: `sudo deploy/linux-setup.sh --binary ./tonearm`.
 | `/mnt/music` (`MUSIC_CT_DIR`) | The music share: read-write for `tonearm` (covers, and the changes asked for in Tags & names, Duplicates and Remove album from disk), read-only for MPD | the host's owner, mapped 1:1 |
 
 The service runs as the `tonearm` system user with no capabilities, a read-only file system
-except its state directory, no devices and a system-call filter; the unit's comments explain
-each setting.
+except its state directory, no devices and a system-call filter.
+
+### The units' settings
+
+`tonearm.service`:
+
+- MPD is reached over its unix socket; the unit starts without it and reconnects.
+- systemd creates and owns `/var/lib/tonearm`. `/etc/tonearm` is deliberately not a
+  `ConfigurationDirectory=`: the installer creates it `root:tonearm` 0750 with `config.toml`
+  0640, so the service reads its configuration and never rewrites it, and one place sets those
+  permissions.
+- The music folder is the one extra place Tonearm writes. The installer's drop-in adds its
+  `ReadWritePaths=`; without the installer, add `ReadWritePaths=` for it yourself. Reading
+  needs nothing.
+- No devices (MPD owns the sound card), no other processes, no kernel settings, no namespaces,
+  no realtime scheduling and no writable and executable memory: the WebAssembly interface runs
+  in the browser and the server compiles nothing at run time.
+- Only the system calls and address families of a network service with a unix-socket client.
+- The port is 1024 or higher, as no capability is granted; port 80 needs a reverse proxy.
+- Memory, task and file limits keep a flood of connections from taking the container down.
+
+`tonearm-update.path` and `.service`:
+
+- The unprivileged service writes one line, `install X.Y.Z` or `rollback`. The helper reads it
+  as untrusted input and removes it first; `ExecStopPost` removes it whatever happened, so the
+  path unit does not fire again (`rm` removes a planted link, not its target). A request that
+  cannot be removed (a directory planted there) stops after a few starts in a minute.
+- Without a request the helper only writes its status file.
+- It runs as root but writes only the binary's directory, the state directory and its own
+  root-only directory; its two capabilities are for the `tonearm` user's 0700 state directory.
+- The time limit covers a switch, a restart and two health checks. The health check is a local
+  HTTP request and `systemctl` talks to systemd over its socket, hence the address families.
+
+`tonearm-host.path` and `.service`:
+
+- The request is treated the same way. The unit has no start limit of its own (each change is
+  one start; the path unit has the limit).
+- It runs as root with the system read-only except what it writes; the music folder is only
+  looked at, as the users `tonearm` and `mpd` (hence `SETUID` and `SETGID`). `runuser` records
+  the session over netlink and MPD is reached over its socket.
+
+`tonearm-mixer.socket` and `tonearm-mixer@.service`:
+
+- Only the group `tonearm` can connect. Each connection is one instance, which alone may open
+  the sound cards' controls: no network, no capabilities, a read-only system.
+- `tonearm mixer` answers one request a line (get, set, switch) by running `amixer`. It checks
+  every word and reads no file of Tonearm's.

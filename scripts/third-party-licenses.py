@@ -53,10 +53,9 @@ def linked_crates():
         tree = cargo(
             "tree", "--locked", "-p", crate, "-e", "normal", "--target", target,
             "--prefix", "none", "-f", "{p}",
-        )  # fmt: skip
+        )
         for line in tree.splitlines():
             match = re.match(r"(\S+) v(\S+)", line)
-            # A procedural macro runs in the compiler; none of its code is in the binary.
             if match and "(proc-macro)" not in line:
                 found.add(match.groups())
     return [packages[key] for key in sorted(found) if packages[key]["source"]]
@@ -78,7 +77,7 @@ def fallback(package):
 
 def render():
     crates = linked_crates()
-    texts = {}  # key -> (licence text, the crates it came with)
+    texts = {}
     for package in crates:
         label = f"{package['name']} {package['version']}"
         folder = Path(package["manifest_path"]).parent
