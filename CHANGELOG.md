@@ -22,6 +22,8 @@ means nothing has been released yet.
 - **Merging artist spellings no longer waits for the library.** A merge can be started while
   another is written; they run in order and the library is read again once, after the last.
 - A damaged state file is kept as `<name>.damaged` instead of being overwritten.
+- A pasted address that is refused for being too long (over 2,048 characters), for holding
+  spaces or for carrying a user name is reported as not valid.
 - Loading and error messages look and read the same on every page, and a screen reader
   announces an error when it appears.
 

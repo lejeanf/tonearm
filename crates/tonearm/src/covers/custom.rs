@@ -53,7 +53,7 @@ impl CustomSource {
             album: "b".into(),
             ..Query::default()
         });
-        crate::radio::ssrf::check_url(&sample).map_err(|e| format!("search: {e}"))?;
+        crate::net::ssrf::check_url(&sample, true).map_err(|e| format!("search: {e}"))?;
         let pointer = |p: &str| p.is_empty() || p.starts_with('/');
         let all = [Some(&self.results), Some(&self.image)]
             .into_iter()

@@ -4,6 +4,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 const MAX_HEAD: usize = 16 * 1024;
+pub const MAX_URL_LEN: usize = 2048;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
@@ -16,7 +17,10 @@ pub struct Target {
 impl Target {
     pub fn parse(url: &str) -> Result<Self, String> {
         let url = url.trim();
-        if url.len() > 4096 || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        if url.is_empty() {
+            return Err("the address is empty".into());
+        }
+        if url.len() > MAX_URL_LEN || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
             return Err("the address is not valid".into());
         }
         let (https, rest) = if let Some(r) = strip_prefix_ci(url, "https://") {
@@ -68,8 +72,9 @@ impl Target {
 }
 
 fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
-    (s.len() >= prefix.len() && s[..prefix.len()].eq_ignore_ascii_case(prefix))
-        .then(|| &s[prefix.len()..])
+    s.get(..prefix.len())
+        .filter(|start| start.eq_ignore_ascii_case(prefix))
+        .map(|_| &s[prefix.len()..])
 }
 
 fn split_host_port(authority: &str) -> Result<(String, Option<u16>), String> {
@@ -461,6 +466,31 @@ mod tests {
         ] {
             assert!(Target::parse(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_request_path_keeps_the_query_and_drops_the_fragment() {
+        for (url, path) in [
+            ("https://img.example.com", "/"),
+            ("https://img.example.com/a/b.webp", "/a/b.webp"),
+            ("https://img.example.com/a.png?x=1#f", "/a.png?x=1"),
+            ("https://img.example.com?x=1", "/?x=1"),
+            ("https://img.example.com#/x", "/"),
+            ("http://[2606:4700::1111]:80/l.png", "/l.png"),
+        ] {
+            assert_eq!(Target::parse(url).unwrap().path, path, "{url}");
+        }
+    }
+
+    #[test]
+    fn the_server_parser_bounds_names_and_never_panics() {
+        for odd in ["abcdefé", "abcdefgé", "éééééééé"] {
+            assert!(Target::parse(odd).is_err(), "{odd}");
+        }
+        let url = |n: usize| format!("https://example.com/{}", "a".repeat(n - 20));
+        assert!(Target::parse(&url(2048)).is_ok());
+        assert!(Target::parse(&url(2049)).is_err());
+        assert_eq!(Target::parse("  ").unwrap_err(), "the address is empty");
     }
 
     async fn serve_once(response: &'static [u8]) -> SocketAddr {
