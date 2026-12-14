@@ -489,8 +489,13 @@ async fn every_way_of_writing_tags_keeps_the_other_tags_in_every_format() -> Tes
 fn source(file: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(file);
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{file}: {e}"));
-    let end = text.find("#[cfg(test)]\nmod tests").unwrap_or(text.len());
-    text[..end].to_owned()
+    let Some(start) = text.find("#[cfg(test)]\nmod tests") else {
+        return text;
+    };
+    let end = text[start..]
+        .find("\n}\n")
+        .map_or(text.len(), |at| start + at + 3);
+    [&text[..start], &text[end..]].concat()
 }
 
 fn sources(dir: &Path, out: &mut Vec<String>) {
