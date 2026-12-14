@@ -156,13 +156,25 @@ impl SpellQueue {
         self.written.clear();
     }
 
-    fn ending(&self) -> tokio::sync::watch::Receiver<bool> {
-        self.ending.subscribe()
+    fn place(&mut self, batches: &Batches, seen: &Seen) -> Place {
+        if *self.ending.borrow() {
+            return Place::Wait(self.ending.subscribe());
+        }
+        match self.add(batches, seen) {
+            Some(record) => Place::Joined(record),
+            None => Place::Start,
+        }
     }
 
     fn ended(&mut self) {
         self.ending.send_replace(false);
     }
+}
+
+enum Place {
+    Joined(Again),
+    Start,
+    Wait(tokio::sync::watch::Receiver<bool>),
 }
 
 #[derive(Default)]
@@ -602,31 +614,37 @@ impl Tidy {
         let keys = batches.iter().filter_map(|(_, c)| c.first());
         let keys: Vec<String> = keys.map(|c| spelling_key(&c.new)).collect();
         let files: usize = batches.iter().map(|(_, c)| per_file(c).len()).sum();
-        let mut ending = lock(&self.merges).ending();
-        let ended = ending.wait_for(|ending| !ending);
-        if tokio::time::timeout(ENDING_PATIENCE, ended).await.is_err() {
-            return Err(refuse("the merge before this one did not end: try again"));
-        }
-        let mut merges = lock(&self.merges);
-        match merges.add(&batches, &seen) {
-            Some(record) => {
-                self.keep_for_retry(record);
-                self.work.update(|s| s.total += count(files));
+        loop {
+            let mut ending = {
+                let mut merges = lock(&self.merges);
+                match merges.place(&batches, &seen) {
+                    Place::Wait(ending) => ending,
+                    Place::Joined(record) => {
+                        self.keep_for_retry(record);
+                        self.work.update(|s| s.total += count(files));
+                        merges.asked(keys);
+                        return Ok(());
+                    }
+                    Place::Start => {
+                        let job = Job::Tags(
+                            batches.clone(),
+                            Vec::new(),
+                            Skipped::new(),
+                            Some(seen.clone()),
+                            Units::default(),
+                        );
+                        self.start(ready, job, "Writing tags")?;
+                        merges.open(&batches, &seen);
+                        merges.asked(keys);
+                        return Ok(());
+                    }
+                }
+            };
+            let ended = ending.wait_for(|ending| !ending);
+            if tokio::time::timeout(ENDING_PATIENCE, ended).await.is_err() {
+                return Err(refuse("the merge before this one did not end: try again"));
             }
-            None => {
-                let job = Job::Tags(
-                    batches.clone(),
-                    Vec::new(),
-                    Skipped::new(),
-                    Some(seen.clone()),
-                    Units::default(),
-                );
-                self.start(ready, job, "Writing tags")?;
-                merges.open(&batches, &seen);
-            }
         }
-        merges.asked(keys);
-        Ok(())
     }
 
     fn settle(self: &Arc<Self>, ready: Ready) {
@@ -2443,6 +2461,37 @@ mod tests {
             assert_eq!(asked, Ok(()), "a merge waits for the job that is ending");
             rig.ended().await;
             assert_eq!(rig.artist("NOVA/Record/003.flac"), "Nova");
+        }
+
+        #[test]
+        fn a_merge_waits_for_each_of_two_jobs_that_end_back_to_back() {
+            let (batches, seen) = (Batches::new(), Seen::new());
+            let mut queue = SpellQueue::default();
+            let ending = |queue: &mut SpellQueue| {
+                queue.open(&batches, &seen);
+                queue.next(&mut Seen::new());
+            };
+            ending(&mut queue);
+            let Place::Wait(first) = queue.place(&batches, &seen) else {
+                panic!("a merge waits for the first job that is ending");
+            };
+            queue.ended();
+            assert!(!*first.borrow(), "the first job ended");
+            ending(&mut queue);
+            assert!(
+                matches!(queue.place(&batches, &seen), Place::Wait(_)),
+                "a merge waits for the second job that is ending"
+            );
+            queue.ended();
+            assert!(
+                matches!(queue.place(&batches, &seen), Place::Start),
+                "a merge starts a job once none is ending"
+            );
+            queue.open(&batches, &seen);
+            assert!(
+                matches!(queue.place(&batches, &seen), Place::Joined(_)),
+                "a merge joins the job that writes"
+            );
         }
 
         #[tokio::test]
