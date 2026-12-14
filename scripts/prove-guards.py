@@ -92,12 +92,45 @@ MUTATIONS = [
         "        }\n"
         "        .and_then(|()| write_info(&self.entry_dir(id), &entry).map_err(Refused::from));",
     ),
+    (
+        "ID3 frames the tag library drops are not put back",
+        "tag_merge|an_artist_merge_keeps_what_a_tagger_wrote_in_id3",
+        "Mp3V23 TSOP",
+        "tidy/tags.rs",
+        "    id3::put_back(&mut copy, source.kind, held.as_ref(), &fields)?;\n",
+        "",
+    ),
+    (
+        "the merge of an artist stops on a sort-name frame",
+        "tag_paths|merging_an_artist_writes_every_file",
+        "would lose a tag it holds (",
+        "tidy/tags.rs",
+        "    id3::put_back(&mut copy, source.kind, held.as_ref(), &fields)?;\n",
+        "",
+    ),
+    (
+        "an ALBUM ARTIST comment kept beside the new album artist",
+        "tag_merge|an_artist_merge_keeps_what_a_tagger_wrote_in_vorbis_comments",
+        "Flac ALBUM ARTIST",
+        "tidy/tags.rs",
+        ".filter(|(k, _)| k.eq_ignore_ascii_case(key) || named(k))",
+        ".filter(|(k, _)| k.eq_ignore_ascii_case(key) || (false && named(k)))",
+    ),
+    (
+        "a doubled frame put back after the one that was kept",
+        "tag_merge|an_artist_merge_keeps_what_a_tagger_wrote_in_id3",
+        "the same user text twice",
+        "tidy/id3.rs",
+        "out.splice(at..at, was.into_iter().cloned().chain(added));",
+        "out.splice(at..at, added.into_iter().chain(was.into_iter().rev().cloned()));",
+    ),
 ]
 
 
 def run(name):
+    target, _, name = name.rpartition("|")
     out = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "tonearm", "--test", "guards", name,
+        ["cargo", "test", "--locked", "-p", "tonearm", "--test", target or "guards", name,
          "--", "--nocapture", "--test-threads=1"],
         cwd=ROOT,
         capture_output=True,
