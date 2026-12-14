@@ -365,6 +365,7 @@ impl Tidy {
         Ok(AlbumFix {
             album: self.album_view(g),
             version: Self::version(g, &candidates),
+            files: g.songs.iter().map(|s| s.uri.clone()).collect(),
             candidates,
             note: found.and_then(|f| f.note),
         })
