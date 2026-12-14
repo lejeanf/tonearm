@@ -1,12 +1,10 @@
-use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::json;
 use tonearm_proto::tidy::SpellingGroup;
-use wasm_bindgen::JsCast;
-use web_sys::{Element, KeyboardEvent};
 
 use super::tidy::{Writes, bump, plural};
+use super::walk::{self, Steps, WalkKey, walk_keys};
 use crate::http;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -44,50 +42,21 @@ struct Walk {
     on: RwSignal<bool>,
     groups: StoredValue<Vec<SpellingGroup>>,
     kept: RwSignal<Vec<String>>,
-    done: RwSignal<Vec<Done>>,
-    at: RwSignal<usize>,
-    writing: RwSignal<bool>,
-    problem: RwSignal<Option<String>>,
+    steps: Steps<Done>,
 }
 
 impl Walk {
     fn leave(self) {
         self.on.try_set(false);
     }
-
-    fn go(self, to: usize) {
-        self.problem.try_set(None);
-        self.at.try_set(to);
-    }
-
-    fn mark(self, how: Done) {
-        let i = self.at.get_untracked();
-        self.done.try_update(|d| {
-            if let Some(slot) = d.get_mut(i) {
-                *slot = after(*slot, how);
-            }
-        });
-        self.go(i + 1);
-    }
-
-    fn back(self) {
-        let i = self.at.get_untracked();
-        if i > 0 {
-            self.go(i - 1);
-        }
-    }
 }
 
 fn end(walk: Walk) -> impl IntoView {
-    view! {
-        <div class="fixstep">
-            <p role="status">{move || walk.done.with(|d| tally(d))}</p>
-            <p class="c-note">"The progress card says when the tags are written and lists any file left as it was."</p>
-            <div class="btns fx-acts">
-                <button class="btn" type="button" on:click=move |_| walk.leave()>"Done"</button>
-            </div>
-        </div>
-    }
+    walk::end(
+        move || walk.steps.done.with(|d| tally(d)),
+        Some("The progress card says when the tags are written and lists any file left as it was."),
+        move || walk.leave(),
+    )
 }
 
 fn step(walk: Walk, i: usize, g: SpellingGroup, state: Done) -> impl IntoView {
@@ -109,75 +78,56 @@ fn step(walk: Walk, i: usize, g: SpellingGroup, state: Done) -> impl IntoView {
             }
         });
     };
-    let ready = move || open && !walk.writing.get() && walk.w.writable();
+    let ready = move || open && !walk.steps.writing.get() && walk.w.writable();
     let merge = move || {
         if !untrack(ready) {
             return;
         }
         let name = untrack(keep);
-        walk.writing.set(true);
-        walk.problem.set(None);
+        walk.steps.writing.set(true);
+        walk.steps.problem.set(None);
         spawn_local(async move {
             let asked = http::post("/api/tidy/spelling", &json!({ "name": name })).await;
-            walk.writing.try_set(false);
+            walk.steps.writing.try_set(false);
             match asked {
                 Ok(_) => {
                     bump(walk.w.poll);
-                    walk.mark(Done::Merged);
+                    walk.steps.mark(|now| after(now, Done::Merged));
                 }
                 Err(e) => {
-                    walk.problem.try_set(Some(e.text));
+                    walk.steps.problem.try_set(Some(e.text));
                 }
             }
         });
     };
     let skip = move || {
-        if !walk.writing.get_untracked() {
-            walk.mark(Done::Skipped);
+        if !walk.steps.writing.get_untracked() {
+            walk.steps.mark(|now| after(now, Done::Skipped));
         }
     };
-    let back = move || {
-        if !walk.writing.get_untracked() {
-            walk.back();
-        }
-    };
+    let back = move || walk.steps.back();
     let pick = move |key: &str| {
         let nth = key.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
         let name = nth.and_then(|n| group.with_value(|g| g.names.get(n).map(|s| s.name.clone())));
         match name {
-            Some(name) if open && !walk.writing.get_untracked() => {
+            Some(name) if open && !walk.steps.writing.get_untracked() => {
                 choose(name);
                 true
             }
             _ => false,
         }
     };
-    let keys = window_event_listener(ev::keydown, move |e: KeyboardEvent| {
-        if e.ctrl_key() || e.alt_key() || e.meta_key() || e.is_composing() || e.repeat() {
-            return;
+    walk_keys(move |key, choosing| {
+        match key {
+            WalkKey::Leave => walk.leave(),
+            WalkKey::Write => merge(),
+            WalkKey::Other(key) => return pick(&key),
+            _ if choosing => return false,
+            WalkKey::Skip => skip(),
+            WalkKey::Back => back(),
         }
-        let target = e.target().and_then(|t| t.dyn_into::<Element>().ok());
-        let within = |what: &str| {
-            target
-                .as_ref()
-                .is_some_and(|el| el.closest(what).ok().flatten().is_some())
-        };
-        if within("dialog") {
-            return;
-        }
-        let key = e.key();
-        match key.as_str() {
-            "Escape" => walk.leave(),
-            "Enter" if !within("button,a,summary") => merge(),
-            "ArrowRight" | "ArrowLeft" if within("input") => return,
-            "ArrowRight" | "s" | "S" => skip(),
-            "ArrowLeft" => back(),
-            other if pick(other) => {}
-            _ => return,
-        }
-        e.prevent_default();
+        true
     });
-    on_cleanup(move || keys.remove());
 
     let body = match state {
         Done::Merged => view! {
@@ -187,7 +137,7 @@ fn step(walk: Walk, i: usize, g: SpellingGroup, state: Done) -> impl IntoView {
         }
         .into_any(),
         Done::No | Done::Skipped => view! {
-            <fieldset class="sp-pick" disabled=move || walk.writing.get()>
+            <fieldset class="sp-pick" disabled=move || walk.steps.writing.get()>
                 <legend>"Spelling to keep"</legend>
                 {group
                     .with_value(|g| g.names.clone())
@@ -226,26 +176,13 @@ fn step(walk: Walk, i: usize, g: SpellingGroup, state: Done) -> impl IntoView {
                 <h2>{title}<small>{sub}</small></h2>
                 <span class="fx-count">{format!("{} of {total}", i + 1)}</span>
             </div>
-            <div class="fx-bar" aria-hidden="true">
-                {move || {
-                    walk.done
-                        .get()
-                        .into_iter()
-                        .enumerate()
-                        .map(|(j, d)| {
-                            let class = match d {
-                                _ if j == i => "now",
-                                Done::Merged => "written",
-                                Done::Skipped => "skipped",
-                                Done::No => "",
-                            };
-                            view! { <i class=class></i> }
-                        })
-                        .collect_view()
-                }}
-            </div>
+            {walk.steps.bar(i, |d| match d {
+                Done::Merged => "written",
+                Done::Skipped => "skipped",
+                Done::No => "",
+            })}
             {body}
-            {move || walk.problem.get().map(|e| view! { <p class="err-msg" role="alert">{e}</p> })}
+            {move || walk.steps.problem.get().map(|e| view! { <p class="err-msg" role="alert">{e}</p> })}
             <div class="btns wrap fx-acts">
                 {open
                     .then(|| {
@@ -255,13 +192,13 @@ fn step(walk: Walk, i: usize, g: SpellingGroup, state: Done) -> impl IntoView {
                             </button>
                         }
                     })}
-                <button class="btn ghost" type="button" disabled=move || walk.writing.get() on:click=move |_| skip()>
+                <button class="btn ghost" type="button" disabled=move || walk.steps.writing.get() on:click=move |_| skip()>
                     {if open { "Skip" } else { "Next" }}
                 </button>
                 <button
                     class="btn ghost fx-back"
                     type="button"
-                    disabled=move || walk.writing.get() || i == 0
+                    disabled=move || walk.steps.writing.get() || i == 0
                     on:click=move |_| back()
                 >
                     "Back"
@@ -289,16 +226,13 @@ pub(super) fn FixSpellings(
     let walk = Walk {
         w,
         on,
-        done: RwSignal::new(vec![Done::No; groups.len()]),
+        steps: Steps::new(vec![Done::No; groups.len()]),
         kept: RwSignal::new(kept),
         groups: StoredValue::new(groups),
-        at: RwSignal::new(0),
-        writing: RwSignal::new(false),
-        problem: RwSignal::new(None),
     };
     let state = Memo::new(move |_| {
-        let i = walk.at.get();
-        (i, walk.done.with(|d| d.get(i).copied()))
+        let i = walk.steps.at.get();
+        (i, walk.steps.done.with(|d| d.get(i).copied()))
     });
     view! {
         <section aria-label="Fix all spellings">

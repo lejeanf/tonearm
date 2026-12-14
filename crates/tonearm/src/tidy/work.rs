@@ -23,8 +23,7 @@ const FILES_PER_BATCH: usize = 50;
 const MAX_FAILED: usize = 500;
 const MAX_LOGGED: usize = 20;
 const MAX_NAMED: usize = 5;
-const ENDING_WAITS: usize = 100;
-const ENDING_WAIT: Duration = Duration::from_millis(20);
+const ENDING_PATIENCE: Duration = Duration::from_secs(600);
 #[cfg(not(test))]
 const SETTLE: Duration = Duration::from_secs(2);
 #[cfg(test)]
@@ -73,13 +72,24 @@ impl Again {
     }
 }
 
-#[derive(Default)]
 pub(super) struct SpellQueue {
     record: Option<Again>,
     waiting: Batches,
     written: BTreeSet<String>,
     turn: u64,
-    ending: bool,
+    ending: tokio::sync::watch::Sender<bool>,
+}
+
+impl Default for SpellQueue {
+    fn default() -> Self {
+        Self {
+            record: None,
+            waiting: Batches::new(),
+            written: BTreeSet::new(),
+            turn: 0,
+            ending: tokio::sync::watch::Sender::new(false),
+        }
+    }
 }
 
 impl SpellQueue {
@@ -117,7 +127,7 @@ impl SpellQueue {
         };
         if self.waiting.is_empty() {
             self.record = None;
-            self.ending = true;
+            self.ending.send_replace(true);
         } else {
             seen.extend(record.seen.clone());
         }
@@ -146,8 +156,12 @@ impl SpellQueue {
         self.written.clear();
     }
 
+    fn ending(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.ending.subscribe()
+    }
+
     fn ended(&mut self) {
-        self.ending = false;
+        self.ending.send_replace(false);
     }
 }
 
@@ -588,11 +602,10 @@ impl Tidy {
         let keys = batches.iter().filter_map(|(_, c)| c.first());
         let keys: Vec<String> = keys.map(|c| spelling_key(&c.new)).collect();
         let files: usize = batches.iter().map(|(_, c)| per_file(c).len()).sum();
-        for _ in 0..ENDING_WAITS {
-            if !lock(&self.merges).ending {
-                break;
-            }
-            tokio::time::sleep(ENDING_WAIT).await;
+        let mut ending = lock(&self.merges).ending();
+        let ended = ending.wait_for(|ending| !ending);
+        if tokio::time::timeout(ENDING_PATIENCE, ended).await.is_err() {
+            return Err(refuse("the merge before this one did not end: try again"));
         }
         let mut merges = lock(&self.merges);
         match merges.add(&batches, &seen) {
@@ -2403,6 +2416,30 @@ mod tests {
             assert_eq!(rig.rescans(), 2, "exactly one more rescan follows");
             let unsynced = Journal::new(&rig.dir.join("state"), &rig.tidy.listed).unsynced();
             assert_eq!(unsynced.len(), 0, "both merges are followed by a rescan");
+        }
+
+        #[tokio::test]
+        async fn a_merge_asked_while_a_job_takes_long_to_end_waits_for_it() {
+            let rig = Rig::new(spelled(&TWO_ARTISTS));
+            {
+                let mut queue = lock(&rig.tidy.merges);
+                queue.open(&Batches::new(), &Seen::new());
+                queue.next(&mut Seen::new());
+            }
+            assert!(rig.tidy.work.begin("Writing tags", true));
+            let tidy = rig.tidy.clone();
+            let asked = tokio::spawn(async move { tidy.respell("Nova").await });
+            tokio::time::sleep(Duration::from_millis(2600)).await;
+            assert!(
+                !asked.is_finished(),
+                "a merge waits for the job that is ending"
+            );
+            rig.tidy.work.end(|_| {});
+            lock(&rig.tidy.merges).ended();
+            let asked = asked.await.expect("joins");
+            assert_eq!(asked, Ok(()), "a merge waits for the job that is ending");
+            rig.ended().await;
+            assert_eq!(rig.artist("NOVA/Record/003.flac"), "Nova");
         }
 
         #[tokio::test]

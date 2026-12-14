@@ -322,8 +322,8 @@ MUTATIONS = [
         "tidy::work::tests::jobs::a_batch_that_arrives_as_the_job_ends",
         "a job that found the queue empty takes no more batches",
         "tidy/work.rs",
-        "            self.record = None;\n            self.ending = true;",
-        "            self.ending = true;",
+        "            self.record = None;\n            self.ending.send_replace(true);",
+        "            self.ending.send_replace(true);",
     ),
     (
         "a spelling offered again while its merge is under way",
@@ -357,6 +357,14 @@ MUTATIONS = [
         "tidy/work.rs",
         "if lock(&this.merges).settled(turn) && !this.work.status().running {",
         "if lock(&this.merges).settled(turn) && !this.work.status().running && turn < 3 {",
+    ),
+    (
+        "a merge refused because the job before it ends slowly",
+        "tidy::work::tests::jobs::a_merge_asked_while_a_job_takes_long",
+        "a merge waits for the job that is ending",
+        "tidy/work.rs",
+        "const ENDING_PATIENCE: Duration = Duration::from_secs(600);",
+        "const ENDING_PATIENCE: Duration = Duration::from_secs(2);",
     ),
 ]
 

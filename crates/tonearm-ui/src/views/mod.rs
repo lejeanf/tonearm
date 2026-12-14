@@ -34,3 +34,4 @@ pub mod trash;
 pub mod unstick;
 pub mod updates;
 pub mod volume;
+mod walk;
