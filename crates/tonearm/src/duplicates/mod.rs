@@ -949,6 +949,7 @@ fn flag_verdicts(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TempDir;
     use tonearm_proto::duplicates::Confidence;
 
     #[test]
@@ -1056,16 +1057,15 @@ mod tests {
 
     #[tokio::test]
     async fn a_spare_moves_only_while_its_keeper_is_there_and_it_is_the_file_that_was_compared() {
-        let root = std::env::temp_dir().join(format!("tonearm-dup-spare-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = TempDir::new("dup-spare");
         std::fs::create_dir_all(root.join("a")).unwrap();
         std::fs::write(root.join("a/spare.flac"), b"audio").unwrap();
         let d = Duplicates::new(Config {
             library: None,
-            music_root: root.clone(),
+            music_root: root.to_path_buf(),
             state_dir: None,
             mpd: None,
-            trash: Bin::open(root.clone(), None),
+            trash: Bin::open(root.to_path_buf(), None),
             activity: None,
         });
         let it = d.clone();
@@ -1089,7 +1089,6 @@ mod tests {
         assert_eq!(missing, Err(Refused::Missing));
         assert_eq!(std::fs::read(root.join("a/spare.flac")).unwrap(), b"audio");
         assert!(d.trash.list().items.is_empty());
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

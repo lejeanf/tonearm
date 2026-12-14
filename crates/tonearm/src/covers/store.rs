@@ -115,11 +115,11 @@ impl MarkStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TempDir;
 
     #[test]
     fn marks_survive_a_restart_and_exclude_each_other() {
-        let dir = std::env::temp_dir().join(format!("tonearm-marks-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("marks");
         let s = MarkStore::open(Some(&dir));
         s.set_wanted("a", 10);
         s.set_wanted("b", 11);
@@ -139,6 +139,5 @@ mod tests {
         assert!(MarkStore::open(Some(&dir)).get().no_cover.is_empty());
         std::fs::write(dir.join(FILE_NAME), "{broken").unwrap();
         assert_eq!(MarkStore::open(Some(&dir)).get(), Marks::default());
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }

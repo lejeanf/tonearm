@@ -239,6 +239,7 @@ pub fn uses_device(r: &Rule, id: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TempDir;
     use tonearm_proto::automation::template;
 
     fn device() -> Device {
@@ -254,7 +255,7 @@ mod tests {
 
     #[test]
     fn rules_and_runs_survive_a_restart() {
-        let dir = tempdir();
+        let dir = TempDir::new("auto");
         let mut s = Store::open(Some(&dir));
         let d = s.put_device(device(), true).unwrap();
         let mut r = template(0, d, "Morning");
@@ -292,7 +293,7 @@ mod tests {
 
     #[test]
     fn a_damaged_file_is_kept_and_blocks_changes() {
-        let dir = tempdir();
+        let dir = TempDir::new("auto");
         std::fs::write(dir.join(FILE_NAME), "{ not json").unwrap();
         let mut s = Store::open(Some(&dir));
         assert!(s.put_device(device(), false).is_err());
@@ -311,18 +312,5 @@ mod tests {
         let mut d = device();
         d.channel = 9;
         assert!(s.put_device(d, false).is_err());
-    }
-
-    fn tempdir() -> PathBuf {
-        let n: u64 = rand_u64();
-        let dir = std::env::temp_dir().join(format!("tonearm-auto-{n:x}"));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    fn rand_u64() -> u64 {
-        let mut b = [0u8; 8];
-        getrandom::fill(&mut b).unwrap();
-        u64::from_le_bytes(b)
     }
 }

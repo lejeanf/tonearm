@@ -393,6 +393,7 @@ pub fn test_png(side: u32, rgb: [u8; 3]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TempDir;
 
     #[test]
     fn memory_keeps_the_newest_within_its_size() {
@@ -412,7 +413,7 @@ mod tests {
 
     #[test]
     fn a_second_read_comes_from_memory() {
-        let dir = std::env::temp_dir().join(format!("tonearm-art-memory-{}", std::process::id()));
+        let dir = TempDir::new("art-memory");
         let store = Store::new(&dir);
         let v = "a".repeat(VERSION_BYTES * 2);
         let thumbs = Thumbs {
@@ -423,7 +424,6 @@ mod tests {
         store.save(&v, &thumbs).unwrap();
         let first = store.read(&v, THUMB_SMALL).unwrap();
         let second = store.read(&v, THUMB_SMALL).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
         assert!(!first.1 && second.1);
         assert_eq!(&*second.0, &[1, 2, 3]);
     }
@@ -458,9 +458,7 @@ mod tests {
 
     #[test]
     fn folder_images_are_found_by_name_in_order() {
-        let dir = std::env::temp_dir().join(format!("tonearm-art-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("art");
         assert!(folder_image(&dir).is_none());
         std::fs::write(dir.join("Front.PNG"), b"front").unwrap();
         std::fs::write(dir.join("notes.jpg"), b"other").unwrap();
@@ -471,7 +469,6 @@ mod tests {
         assert_eq!(folder_image(&dir).as_deref(), Some(&b"old"[..]));
         std::fs::write(dir.join("cover.jpg"), b"cover").unwrap();
         assert_eq!(folder_image(&dir).as_deref(), Some(&b"cover"[..]));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

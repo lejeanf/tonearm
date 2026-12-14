@@ -248,16 +248,7 @@ pub fn undo(
 mod tests {
     use super::*;
     use crate::covers::image::{make, sample};
-
-    fn temp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!(
-            "tonearm-cover-{name}-{}-{:x}",
-            std::process::id(),
-            nonce()
-        ));
-        std::fs::create_dir_all(&d).unwrap();
-        d
-    }
+    use crate::testing::TempDir;
 
     fn jpeg() -> Vec<u8> {
         make(&sample(32, 32, ::image::ImageFormat::Png), None)
@@ -276,7 +267,7 @@ mod tests {
 
     #[test]
     fn a_cover_is_written_atomically_with_nothing_left_behind() {
-        let root = temp("write");
+        let root = TempDir::new("cover-write");
         std::fs::create_dir_all(root.join("Artist/Album")).unwrap();
         let w = write_cover(&root, Path::new("Artist/Album"), &jpeg(), false).unwrap();
         assert_eq!(w.previous, None);
@@ -286,7 +277,6 @@ mod tests {
             jpeg()
         );
         write_cover(&root, &root.join("Artist/Album"), &jpeg(), true).unwrap();
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]
@@ -297,7 +287,7 @@ mod tests {
         if unsafe { libc::geteuid() } == 0 {
             return;
         }
-        let root = temp("readonly");
+        let root = TempDir::new("cover-readonly");
         let album = root.join("Artist/Album");
         std::fs::create_dir_all(&album).unwrap();
         std::fs::set_permissions(&album, std::fs::Permissions::from_mode(0o555)).unwrap();
@@ -306,12 +296,11 @@ mod tests {
         assert_eq!(r.unwrap_err(), WriteError::ReadOnly);
         assert!(WriteError::ReadOnly.to_string().contains("read-only"));
         assert!(files(&album).is_empty());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn an_existing_cover_needs_confirmation_and_is_kept_for_undo() {
-        let root = temp("exists");
+        let root = TempDir::new("cover-exists");
         let album = root.join("A");
         std::fs::create_dir_all(&album).unwrap();
         std::fs::write(album.join("cover.jpg"), b"\xff\xd8\xffold").unwrap();
@@ -337,12 +326,11 @@ mod tests {
         std::fs::write(album.join("cover.jpg"), &new).unwrap();
         undo(&root, Path::new("A"), &new, None).unwrap();
         assert!(files(&album).is_empty());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn path_traversal_is_refused() {
-        let base = temp("trav");
+        let base = TempDir::new("cover-trav");
         let root = base.join("music");
         std::fs::create_dir_all(root.join("A")).unwrap();
         std::fs::create_dir_all(base.join("elsewhere")).unwrap();
@@ -362,12 +350,11 @@ mod tests {
             Err(WriteError::NotAFolder)
         );
         assert!(files(&base.join("elsewhere")).is_empty());
-        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
     fn only_our_own_jpeg_is_written() {
-        let root = temp("bytes");
+        let root = TempDir::new("cover-bytes");
         std::fs::create_dir_all(root.join("A")).unwrap();
         for bad in [
             &b"<svg/>"[..],
@@ -386,14 +373,13 @@ mod tests {
             Err(WriteError::BadImage)
         );
         assert!(files(&root.join("A")).is_empty());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
     fn symlinks_never_lead_out_of_the_root() {
         use std::os::unix::fs::symlink;
-        let base = temp("link");
+        let base = TempDir::new("cover-link");
         let root = base.join("music");
         let outside = base.join("outside");
         std::fs::create_dir_all(root.join("Real")).unwrap();
@@ -425,18 +411,16 @@ mod tests {
             Err(WriteError::Outside)
         );
         assert_eq!(files(&outside), vec!["Sub", "secret.jpg"]);
-        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
     fn a_folder_cover_jpg_is_not_replaced() {
-        let root = temp("dir");
+        let root = TempDir::new("cover-dir");
         std::fs::create_dir_all(root.join("A/cover.jpg")).unwrap();
         assert_eq!(
             write_cover(&root, Path::new("A"), &jpeg(), true),
             Err(WriteError::NotAFile)
         );
-        std::fs::remove_dir_all(root).unwrap();
     }
 }

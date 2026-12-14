@@ -797,6 +797,7 @@ mod tests {
     use lofty::id3::v2::{Frame, FrameId};
 
     use super::*;
+    use crate::testing::TempDir;
 
     fn flac() -> Vec<u8> {
         let mut v = b"fLaC".to_vec();
@@ -815,14 +816,8 @@ mod tests {
         frame.repeat(4)
     }
 
-    fn dir(name: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("tidy-tags-{name}-{}", files::unique()));
-        std::fs::create_dir_all(&d).expect("dir");
-        d
-    }
-
     fn round_trip(file: &str, bytes: Vec<u8>) {
-        let d = dir("rt");
+        let d = TempDir::new("tags-rt");
         let path = d.join(file);
         std::fs::write(&path, bytes).expect("write");
         let fields = [
@@ -862,7 +857,6 @@ mod tests {
             1,
             "no leftovers"
         );
-        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]
@@ -938,8 +932,8 @@ mod tests {
         file
     }
 
-    fn put(name: &str, bytes: &[u8]) -> (std::path::PathBuf, std::path::PathBuf) {
-        let d = dir(name);
+    fn put(name: &str, bytes: &[u8]) -> (TempDir, std::path::PathBuf) {
+        let d = TempDir::new(&format!("tags-{name}"));
         let path = d.join("a.mp3");
         std::fs::write(&path, bytes).expect("write");
         (d, path)
@@ -969,7 +963,7 @@ mod tests {
 
     #[test]
     fn utf16_without_a_byte_order_mark_is_read_and_repaired() {
-        let (d, path) = put("bom", &without_bom());
+        let (_d, path) = put("bom", &without_bom());
         let fields = [Field::Album, Field::Artist, Field::AlbumArtist];
         let before = read(&path, &fields).expect("read");
         let expected = vec![
@@ -981,12 +975,11 @@ mod tests {
         write(&path, &vec![one(Field::Album, "Fixed")]).expect("tags");
         assert!(sound_and_frames_kept(&without_bom(), &path, Field::Album));
         assert_eq!(read(&path, &fields).expect("again")[1..], expected[1..]);
-        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]
     fn stacked_tags_become_one_where_the_first_wins() {
-        let (d, path) = put("stack", &stacked());
+        let (_d, path) = put("stack", &stacked());
         write(&path, &vec![one(Field::Album, "Record")]).expect("tags");
         assert!(sound_and_frames_kept(&stacked(), &path, Field::Album));
         let now = std::fs::read(&path).expect("read");
@@ -1003,7 +996,6 @@ mod tests {
         let audio = lofty::mpeg::MpegFile::read_from(&mut f, ParseOptions::new()).expect("read");
         let tag = audio.id3v2().expect("tag");
         assert_eq!(tag.get_user_text("MY RATING"), Some("five"));
-        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]
@@ -1016,7 +1008,6 @@ mod tests {
             assert_eq!(done, Err(Skip::Other(format!("{step} failed"))));
             assert_eq!(std::fs::read(&path).expect("read"), stacked(), "{step}");
             assert_eq!(std::fs::read_dir(&d).expect("list").count(), 1, "{step}");
-            let _ = std::fs::remove_dir_all(d);
         }
     }
 
@@ -1059,11 +1050,10 @@ mod tests {
     fn a_tag_that_cannot_be_read_is_skipped_in_plain_words() {
         let mut file = tag(&[("TALB", vec![1, 0x4E, 0x2D, 0x65, 0x87])]);
         file.extend(mp3());
-        let (d, path) = put("order", &file);
+        let (_d, path) = put("order", &file);
         let done = write(&path, &vec![one(Field::Title, "X")]);
         assert_eq!(done, Err(Skip::Unreadable));
         assert_eq!(std::fs::read(&path).expect("read"), file);
-        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]
@@ -1076,12 +1066,11 @@ mod tests {
         assert_eq!(read(&path, &[Field::Title]), Err(Skip::TooLarge));
         assert_eq!(file.metadata().expect("size").len(), STREAMED + 1);
         assert_eq!(std::fs::read_dir(&d).expect("list").count(), 1);
-        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]
     fn every_field_reads_back() {
-        let (d, path) = put("all", &mp3());
+        let (_d, path) = put("all", &mp3());
         let all: Values = vec![
             one(Field::Title, "T"),
             one(Field::Artist, "A"),
@@ -1096,12 +1085,11 @@ mod tests {
             one(Field::MbArtist, "2f5a2f3c-1b2a-4c3d-9e8f-0123456789ab"),
         ];
         write(&path, &all).expect("tags");
-        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]
     fn frames_the_edit_does_not_name_are_kept() {
-        let d = dir("keep");
+        let d = TempDir::new("tags-keep");
         let path = d.join("a.mp3");
         std::fs::write(&path, mp3()).expect("write");
         let mut tag = Id3v2Tag::new();
@@ -1119,23 +1107,22 @@ mod tests {
             audio.id3v2().expect("tag").get(&id),
             Some(Frame::Text(_))
         ));
-        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]
     fn a_file_that_is_not_music_is_left_alone() {
-        let d = dir("bad");
+        let d = TempDir::new("tags-bad");
         let path = d.join("a.flac");
         std::fs::write(&path, b"not audio at all").expect("write");
         assert!(write(&path, &vec![(Field::Title, vec!["X".into()])]).is_err());
         assert_eq!(std::fs::read(&path).expect("read"), b"not audio at all");
         assert_eq!(std::fs::read_dir(&d).expect("list").count(), 1);
-        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]
     fn clearing_a_tag_removes_it_and_the_old_value_writes_it_back() {
-        let path = dir("clear").join("a.flac");
+        let d = TempDir::new("tags-clear");
+        let path = d.join("a.flac");
         std::fs::write(&path, flac()).expect("write");
         let genre = |v: &[&str]| -> Values {
             vec![(Field::Genre, v.iter().map(|s| (*s).to_owned()).collect())]
@@ -1193,13 +1180,11 @@ mod tests {
     }
 
     fn checked(name: &str, old: &[u8], new: &[u8], edits: &Values) -> Result<(), Skip> {
-        let d = dir("check");
+        let d = TempDir::new("tags-check");
         let (a, b) = (d.join(format!("old-{name}")), d.join(format!("new-{name}")));
         std::fs::write(&a, old).expect("old");
         std::fs::write(&b, new).expect("new");
-        let done = check_files(&a, &b, edits);
-        let _ = std::fs::remove_dir_all(d);
-        done
+        check_files(&a, &b, edits)
     }
 
     #[test]
@@ -1228,7 +1213,7 @@ mod tests {
 
     #[test]
     fn a_flac_keeps_its_picture_and_unknown_comments() {
-        let d = dir("rich");
+        let d = TempDir::new("tags-rich");
         let path = d.join("a.flac");
         std::fs::write(&path, rich_flac(&["TITLE=Old", "MYTAG=keep"], true)).expect("write");
         write(&path, &vec![one(Field::Title, "New")]).expect("tags");
@@ -1238,7 +1223,6 @@ mod tests {
         let tag = audio.vorbis_comments().expect("comments");
         assert_eq!(tag.get("MYTAG"), Some("keep"));
         assert_eq!(tag.get("TITLE"), Some("New"));
-        let _ = std::fs::remove_dir_all(d);
     }
 
     #[cfg(unix)]
@@ -1251,7 +1235,6 @@ mod tests {
         assert_eq!(done, Err(Skip::ReadOnlyFile));
         assert_eq!(std::fs::read(&path).expect("read"), mp3());
         assert_eq!(std::fs::read_dir(&d).expect("list").count(), 1);
-        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]
@@ -1266,6 +1249,5 @@ mod tests {
         assert_eq!(done, Err(Skip::Changed));
         assert_eq!(std::fs::read(&path).expect("read").len(), mp3().len() * 2);
         assert_eq!(std::fs::read_dir(&d).expect("list").count(), 1);
-        let _ = std::fs::remove_dir_all(d);
     }
 }

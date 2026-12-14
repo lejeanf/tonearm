@@ -1,6 +1,7 @@
 use super::bulk::RECHECK_BATCH;
 use super::search::{label_names, sort};
 use super::*;
+use crate::testing::TempDir;
 use tonearm_proto::covers::Candidate;
 
 #[test]
@@ -209,12 +210,10 @@ async fn suggestions_for_albums_that_have_a_cover_now_are_stale() {
 
 #[tokio::test]
 async fn a_bulk_search_takes_the_albums_asked_for_and_resumes_after_a_restart() {
-    let dir = std::env::temp_dir().join(format!("tonearm-job-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::new("job");
     let cfg = || CoversConfig {
         music_root: std::env::temp_dir(),
-        state_dir: Some(dir.clone()),
+        state_dir: Some(dir.to_path_buf()),
         library: Arc::new(Listed(vec![
             listed("a", CoverFlag::Missing),
             listed("b", CoverFlag::Missing),
@@ -261,16 +260,14 @@ async fn a_bulk_search_takes_the_albums_asked_for_and_resumes_after_a_restart() 
     assert_eq!(job.nothing, ["a", "b", "c"]);
     assert!(load_job(Some(&dir)).queue.is_empty());
     assert_eq!(load_job(Some(&dir)).nothing, ["a", "b", "c"]);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
 async fn suggestions_and_their_pictures_survive_a_restart() {
-    let dir = std::env::temp_dir().join(format!("tonearm-sugg-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = TempDir::new("sugg");
     let cfg = || CoversConfig {
         music_root: std::env::temp_dir(),
-        state_dir: Some(dir.clone()),
+        state_dir: Some(dir.to_path_buf()),
         library: Arc::new(Listed(vec![listed("a", CoverFlag::Missing)])),
         http: Fetcher::new(None),
         urls: SourceUrls::default(),
@@ -318,7 +315,6 @@ async fn suggestions_and_their_pictures_survive_a_restart() {
             .join(format!("{}.jpg", other.id))
             .exists()
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -432,7 +428,7 @@ fn candidates_sort_by_id_match_then_size() {
 
 #[test]
 fn keys_are_saved_together_or_not_at_all() {
-    let dir = std::env::temp_dir().join(format!("tonearm-cover-keys-{}", std::process::id()));
+    let dir = TempDir::new("cover-keys");
     let creds = dir.join("credentials");
     std::fs::create_dir_all(&creds).unwrap();
     std::fs::write(creds.join(KEY_DISCOGS), "from-systemd").unwrap();
@@ -472,5 +468,4 @@ fn keys_are_saved_together_or_not_at_all() {
         on_disk.get(KEY_FANART).map(Secret::expose),
         Some("fanart-key")
     );
-    std::fs::remove_dir_all(dir).unwrap();
 }
