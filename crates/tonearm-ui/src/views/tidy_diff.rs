@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::ui::{LOADING, failed, loading};
 use leptos::prelude::*;
 use tonearm_proto::tidy::{AlbumFix, Change, FixCandidate, Issue, TagRow, plural};
 
@@ -542,14 +543,14 @@ pub fn detail(
                     }
                 })}
         </div>
-        {note.map(|n| view! { <p class="err-msg" role="alert">{n}</p> })}
+        {note.map(failed)}
         {(none && !searching).then(|| view! { <p class="c-note">"No suggestion yet."</p> })}
         {nothing.then(|| view! { <p class="c-note">"Nothing to add from these."</p> })}
         {(!none && !nothing)
             .then_some({
                 move || match tags.get() {
-                    None => view! { <p class="c-note" role="status">"Loading…"</p> }.into_any(),
-                    Some(Err(e)) => view! { <p class="err-msg" role="alert">{e}</p> }.into_any(),
+                    None => loading(LOADING),
+                    Some(Err(e)) => failed(e),
                     Some(Ok(rows)) => fix
                         .with_value(|f| {
                             let c = f.candidates.get(chosen.get())?;

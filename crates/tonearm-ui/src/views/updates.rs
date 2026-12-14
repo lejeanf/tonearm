@@ -2,6 +2,7 @@ use leptos::prelude::*;
 use tonearm_proto::update::{Job, JobAction, Release, Stage, UpdateState, compare};
 use tonearm_proto::{Command, setting};
 
+use crate::dates::{MONTHS_SHORT, ago};
 use crate::ui::{Choice, Ic, Sheet, Toggle, store};
 use crate::ws::Conn;
 
@@ -35,7 +36,6 @@ pub(super) fn bound_switch(conn: Conn, key: &'static str) -> RwSignal<bool> {
     on
 }
 
-/// A segmented control bound to a setting that takes one of `values`.
 pub(super) fn bound_choice(
     conn: Conn,
     key: &'static str,
@@ -71,32 +71,14 @@ pub(super) fn bound_choice(
     i
 }
 
-/// "Just now", "5 min ago", "3 h ago", "1 day ago", "2 days ago".
-pub(super) fn ago(unix_s: u64) -> String {
-    let now = (js_sys::Date::now() / 1000.0) as u64;
-    let s = now.saturating_sub(unix_s);
-    let (n, unit) = match s {
-        0..60 => return "Just now".to_owned(),
-        60..3600 => (s / 60, "min"),
-        3600..86400 => (s / 3600, "h"),
-        _ => {
-            return format!("{} ago", crate::live::plural((s / 86400) as usize, "day"));
-        }
-    };
-    format!("{n} {unit} ago")
-}
-
 fn short_date(date: &str) -> String {
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
     let mut parts = date.split('-').map(str::parse::<u32>);
     let (Some(Ok(y)), Some(Ok(m @ 1..=12)), Some(Ok(d))) =
         (parts.next(), parts.next(), parts.next())
     else {
         return date.to_owned();
     };
-    let month = MONTHS[m as usize - 1];
+    let month = MONTHS_SHORT[m as usize - 1];
     if y == js_sys::Date::new_0().get_full_year() {
         format!("{d} {month}")
     } else {
@@ -165,7 +147,6 @@ pub fn Updates() -> impl IntoView {
             {move || {
                 let s = state();
                 let current = conn.server_version.get().unwrap_or_default();
-                // Releases are newest first.
                 let at = s.releases.iter().position(|r| r.version == current).unwrap_or(usize::MAX);
                 let latest = s.releases.iter().find(|r| !r.prerelease).map(|r| r.version.clone());
                 let busy = s.job.as_ref().is_some_and(|j| !j.stage.finished());
@@ -438,11 +419,9 @@ fn progress(
     view! {
         <ol class="prog" role="status">
             {move || {
-                // A failed job does not say where it stopped.
                 let Some(j) = job.get().filter(|j| j.stage != Stage::Failed) else {
                     return Vec::new();
                 };
-                // A rollback means the health check failed.
                 let (at, failed) = match j.stage {
                     Stage::Done => (STEPS.len(), None),
                     Stage::RolledBack => {

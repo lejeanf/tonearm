@@ -8,6 +8,15 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Changed
+
+- Loading and error messages look and read the same on every page, and a screen reader
+  announces an error when it appears.
+
+### Removed
+
+- Settings > Security, which showed sample devices, and the **Preview** pill.
+
 ## [0.1.12] - 2026-12-14
 
 ### Added

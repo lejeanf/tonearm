@@ -1,3 +1,4 @@
+use crate::ui::{LOADING, failed, loading};
 use std::collections::BTreeSet;
 
 use leptos::ev;
@@ -401,7 +402,7 @@ fn confirm(walk: Walk, picks: ApplyConfident) -> impl IntoView {
                     plural(n, "album"),
                 )}
             </p>
-            {move || walk.problem.get().map(|e| view! { <p class="err-msg" role="alert">{e}</p> })}
+            {move || walk.problem.get().map(failed)}
             <div class="btns fx-acts">
                 <button
                     class="btn"
@@ -605,8 +606,8 @@ fn step(walk: Walk, i: usize, blocked: Blocked) -> impl IntoView {
     on_cleanup(move || keys.remove());
 
     let table = move || match case.get() {
-        None => view! { <p class="c-note" role="status">"Loading\u{2026}"</p> }.into_any(),
-        Some(Err(e)) => view! { <p class="err-msg" role="alert">{e}</p> }.into_any(),
+        None => loading(LOADING),
+        Some(Err(e)) => failed(e),
         Some(Ok(c)) => {
             let fields = c
                 .fields
@@ -685,7 +686,7 @@ fn step(walk: Walk, i: usize, blocked: Blocked) -> impl IntoView {
             } else {
                 table.into_any()
             }}
-            {move || walk.problem.get().map(|e| view! { <p class="err-msg" role="alert">{e}</p> })}
+            {move || walk.problem.get().map(failed)}
             <div class="btns wrap fx-acts">
                 {editable
                     .then(|| {
@@ -749,10 +750,10 @@ pub(super) fn FixAll(w: Writes, tab: RwSignal<usize>) -> impl IntoView {
     view! {
         <section aria-label="Fix all tags">
             {move || match walk.stage.get() {
-                Stage::Loading => view! { <p class="muted" role="status">"Reading the tags\u{2026}"</p> }.into_any(),
+                Stage::Loading => loading("Reading the tags\u{2026}"),
                 Stage::Failed(e) => {
                     view! {
-                        <p class="err-msg" role="alert">{e}</p>
+                        {failed(e)}
                         <button class="btn ghost" type="button" on:click=move |_| walk.leave()>"Back"</button>
                     }
                         .into_any()

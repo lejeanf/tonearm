@@ -1,5 +1,3 @@
-//! The browser copy of the library (docs/ARCHITECTURE.md, "Library"); tracks stay on the server.
-
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -8,10 +6,10 @@ use tonearm_proto::library::{
     AlbumTracks, IndexAlbum, IndexArtist, LETTERS, LibraryIndex, TrackHits, bucket, fold,
     letter_rank,
 };
-use wasm_bindgen::JsCast;
-use wasm_bindgen_futures::JsFuture;
-use web_sys::Response;
+use web_sys::RequestInit;
 
+use crate::app::storage;
+use crate::http;
 use crate::ws::Conn;
 
 const HASH_KEY: &str = "ta:lib";
@@ -53,7 +51,6 @@ impl Catalog {
         self.album_at.get(&id).map(|&i| &self.idx.albums[i])
     }
 
-    /// The album a playing track belongs to: same album title, preferring the same artist.
     pub fn album_of_track(&self, album: &str, artist: &str) -> Option<&IndexAlbum> {
         if album.is_empty() {
             return None;
@@ -83,8 +80,6 @@ impl Catalog {
             .map_or("Unknown artist", |a| a.name.as_str())
     }
 
-    /// The picture of an artist at one size: its photo, else the cover of the album the
-    /// server named; empty when there is none (the initials show).
     pub fn artist_pic(&self, a: &IndexArtist, size: u32) -> String {
         if !a.photo.is_empty() {
             return format!("/api/artist/{}/{size}/{}", a.id, a.photo);
@@ -95,7 +90,6 @@ impl Catalog {
             .unwrap_or_default()
     }
 
-    /// An artist's albums, oldest first (the server's order).
     pub fn albums_of(&self, artist: u32) -> Vec<&IndexAlbum> {
         self.artist(artist)
             .map(|a| a.albums.iter().filter_map(|id| self.album(*id)).collect())
@@ -110,8 +104,6 @@ impl Catalog {
         out
     }
 
-    /// The list position of the first artist at or after a rail letter, so a dimmed letter
-    /// still jumps somewhere.
     pub fn row_from(&self, letter_idx: usize) -> Option<usize> {
         self.idx
             .artists
@@ -119,12 +111,10 @@ impl Catalog {
             .position(|a| letter_rank(bucket(a.sort_key())) >= letter_idx)
     }
 
-    /// An artist's position in the A-Z list.
     pub fn row_of(&self, id: u32) -> Option<usize> {
         self.artist_at.get(&id).copied()
     }
 
-    /// The rail letter of the artist at a list position.
     pub fn letter_at(&self, row: usize) -> Option<usize> {
         self.idx
             .artists
@@ -132,8 +122,6 @@ impl Catalog {
             .map(|a| letter_rank(bucket(a.sort_key())))
     }
 
-    /// Artists and albums whose folded name contains the folded query, `limit` of each;
-    /// names that start with it come first.
     pub fn search(&self, q: &str, limit: usize) -> (Vec<&IndexArtist>, Vec<&IndexAlbum>) {
         let q = fold(q.trim());
         if q.is_empty() {
@@ -166,18 +154,12 @@ impl Catalog {
 #[derive(Clone, Copy)]
 pub struct Lib {
     pub catalog: RwSignal<Option<Arc<Catalog>>>,
-    /// (album, artist) of the playing library track, as the server finds it by path.
     pub playing: Memo<Option<(u32, u32)>>,
-    /// The hash being fetched (so it is asked for once).
     loading: StoredValue<String>,
 }
 
 pub fn lib() -> Lib {
     expect_context::<Lib>()
-}
-
-fn storage() -> Option<web_sys::Storage> {
-    web_sys::window()?.local_storage().ok()?
 }
 
 pub fn install(conn: Conn) -> Lib {
@@ -191,14 +173,14 @@ pub fn install(conn: Conn) -> Lib {
     });
     let found = RwSignal::new(None::<(String, u32)>);
     Effect::new(move |_| {
-        // Asked again after a rescan.
         catalog.track();
         let Some(uri) = uri.get() else {
             return;
         };
         leptos::task::spawn_local(async move {
             let q: String = js_sys::encode_uri_component(&uri).into();
-            if let Ok(text) = fetch_text(&format!("/api/library/track?uri={q}")).await
+            let url = format!("/api/library/track?uri={q}");
+            if let Ok(text) = http::fetch(&url, &RequestInit::new()).await
                 && let Ok(id) = text.parse()
             {
                 found.set(Some((uri, id)));
@@ -218,7 +200,6 @@ pub fn install(conn: Conn) -> Lib {
         loading: StoredValue::new(String::new()),
     };
     provide_context(lib);
-    // A repeat visit: the last copy, from the HTTP cache, before the server has spoken.
     if let Some(h) = storage().and_then(|s| s.get_item(HASH_KEY).ok().flatten()) {
         load(lib, h, true);
     }
@@ -246,13 +227,13 @@ fn load(lib: Lib, hash: String, cached_only: bool) {
     }
     lib.loading.set_value(hash.clone());
     leptos::task::spawn_local(async move {
-        let result = fetch_text(&format!("/api/library/index/{hash}")).await;
+        let url = format!("/api/library/index/{hash}");
+        let result = http::fetch(&url, &RequestInit::new()).await;
         if lib.loading.get_value() == hash {
             lib.loading.set_value(String::new());
         }
         let Ok(text) = result else {
             if cached_only && let Some(s) = storage() {
-                // That copy is gone: wait for the server's hash.
                 let _ = s.remove_item(HASH_KEY);
             }
             return;
@@ -271,36 +252,15 @@ fn load(lib: Lib, hash: String, cached_only: bool) {
     });
 }
 
-pub async fn fetch_text(url: &str) -> Result<String, String> {
-    let window = web_sys::window().ok_or("no window")?;
-    let resp = JsFuture::from(window.fetch_with_str(url))
-        .await
-        .map_err(|_| "Tonearm could not be reached".to_owned())?
-        .dyn_into::<Response>()
-        .map_err(|_| "unexpected answer".to_owned())?;
-    if !resp.ok() {
-        return Err(format!("the server answered {}", resp.status()));
-    }
-    JsFuture::from(resp.text().map_err(|_| "unreadable answer".to_owned())?)
-        .await
-        .ok()
-        .and_then(|v| v.as_string())
-        .ok_or_else(|| "unreadable answer".to_owned())
-}
-
 pub async fn album_tracks(id: u32, hash: &str) -> Result<AlbumTracks, String> {
-    let text = fetch_text(&format!("/api/library/album/{id}?v={hash}")).await?;
-    serde_json::from_str(&text).map_err(|_| "unreadable answer".to_owned())
+    Ok(http::get(&format!("/api/library/album/{id}?v={hash}")).await?)
 }
 
 pub async fn search_tracks(q: &str) -> Result<TrackHits, String> {
     let q: String = js_sys::encode_uri_component(q).into();
-    let text = fetch_text(&format!("/api/library/search?q={q}")).await?;
-    serde_json::from_str(&text).map_err(|_| "unreadable answer".to_owned())
+    Ok(http::get(&format!("/api/library/search?q={q}")).await?)
 }
 
-/// The cover of the library album a playing track belongs to; `None` for a stream or an album
-/// without one. Reactive on the library copy.
 pub fn track_cover(t: &tonearm_proto::Track, size: u32) -> Option<String> {
     lib().catalog.with(|c| {
         c.as_ref()
@@ -318,11 +278,8 @@ pub fn cover_url(al: &IndexAlbum, size: u32) -> String {
     }
 }
 
-pub use crate::live::fmt_ms;
-
-/// "1 h 12 min" / "42 min".
 pub fn fmt_total(secs: u32) -> String {
-    let m = (secs + 30) / 60;
+    let m = secs.saturating_add(30) / 60;
     if m >= 60 {
         format!("{} h {:02} min", m / 60, m % 60)
     } else {
@@ -388,7 +345,6 @@ mod tests {
     fn catalog() -> Catalog {
         Catalog::new(LibraryIndex {
             hash: "ab".into(),
-            // The server's order: the rail's, `#` last.
             artists: vec![
                 artist(2, "The Beatles", "beatles"),
                 artist(3, "Björk", ""),
@@ -436,8 +392,6 @@ mod tests {
 
     #[test]
     fn times_and_urls() {
-        assert_eq!(fmt_ms(187_400), "3:07");
-        assert_eq!(fmt_ms(4_323_000), "1:12:03");
         assert_eq!(fmt_total(4320), "1 h 12 min");
         assert_eq!(fmt_total(2500), "42 min");
         let mut a = album(5, "X", 1);
