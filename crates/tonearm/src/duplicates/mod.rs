@@ -171,6 +171,7 @@ impl Duplicates {
                 groups = groups.len(),
                 "duplicates: looked through the library"
             );
+            lock(&self.check).running = true;
             *lock(&self.detected) = Some(Detected {
                 index: raw,
                 groups: Arc::new(groups),
@@ -230,7 +231,10 @@ impl Duplicates {
         };
         let me = self.clone();
         let todo = off_within(WHOLE_FILE, move || Ok::<_, FileError>(me.uncompared(&det))).await;
-        let Ok(todo) = todo else { return };
+        let Ok(todo) = todo else {
+            lock(&self.check).running = false;
+            return;
+        };
         let compared = !todo.is_empty();
         for (p, at) in todo {
             let full = self.root.join(&p);
