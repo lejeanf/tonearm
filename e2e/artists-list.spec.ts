@@ -72,6 +72,90 @@ test.describe("artists list end", () => {
     }
   });
 
+  test("a library change while scrolled deep keeps the place in the list", async ({ page }) => {
+    const fresh = await startServer(LIBRARY);
+    try {
+      await openArtists(page, fresh.url);
+      const marks = () => page.evaluate(() => performance.getEntriesByName("ta:library").length);
+      let y = 0;
+      while (y < 15_000) {
+        y = await page.evaluate(() => {
+          const s = document.querySelector(".shell") as HTMLElement;
+          s.scrollTop += 3000;
+          return s.scrollTop;
+        });
+        await page.waitForTimeout(40);
+      }
+      const place = () =>
+        page.evaluate(() => {
+          const s = document.querySelector(".shell") as HTMLElement;
+          const top = document.querySelector(".msticky")!.getBoundingClientRect().bottom;
+          const all = [...document.querySelectorAll(".al a.row")];
+          const row = all.find((r) => r.getBoundingClientRect().bottom > top);
+          return { y: s.scrollTop, row: row?.id ?? "", index: row ? all.indexOf(row) : -1, rows: all.length, height: s.scrollHeight };
+        });
+      const before = await place();
+      const seen = await marks();
+      console.log("scrolled deep before the republish:", JSON.stringify(before), "catalogs so far:", seen);
+      expect(seen, "the scroll finished before the server republished the index").toBe(1);
+      await expect.poll(marks, { timeout: 20_000, message: "the server republished the index" }).toBeGreaterThanOrEqual(2);
+      await page.waitForTimeout(600);
+      const after = await place();
+      console.log("after the republish:", JSON.stringify(after));
+      expect(Math.abs(after.y - before.y), "scroll position kept across the redraw").toBeLessThanOrEqual(60);
+      expect(after.row, "same first artist on screen").toBe(before.row);
+    } finally {
+      await fresh.stop();
+    }
+  });
+
+  test("a rail drag held while the library changes keeps the rail still", async ({ page }) => {
+    const fresh = await startServer(LIBRARY);
+    try {
+      await openArtists(page, fresh.url);
+      const marks = () => page.evaluate(() => performance.getEntriesByName("ta:library").length);
+      const r = (await page.locator(".rail").boundingBox())!;
+      const at = (i: number) => r.y + (r.height * (i + 0.5)) / 27;
+      await page.mouse.move(r.x + r.width / 2, at(3));
+      await page.mouse.down();
+      expect(await marks(), "the press came before the server republished the index").toBe(1);
+      await expect.poll(marks, { timeout: 20_000, message: "the server republished the index" }).toBeGreaterThanOrEqual(2);
+      await page.waitForTimeout(300);
+      await page.evaluate(() => {
+        const w = window as any;
+        const rail = document.querySelector(".rail")!;
+        w.__letters = new Set<string>();
+        w.__boxes = [] as number[][];
+        w.__sampling = true;
+        new MutationObserver(() => {
+          const lit = rail.querySelector(".at");
+          if (lit) w.__letters.add(lit.textContent);
+        }).observe(rail, { attributes: true, subtree: true });
+        const sample = () => {
+          const b = rail.getBoundingClientRect();
+          w.__boxes.push([b.top, b.height]);
+          if (w.__sampling) requestAnimationFrame(sample);
+        };
+        requestAnimationFrame(sample);
+      });
+      for (let i = 4; i <= 8; i++) {
+        await page.mouse.move(r.x + r.width / 2, at(i));
+        await page.waitForTimeout(80);
+      }
+      const [letters, boxes]: [string[], number[][]] = await page.evaluate(() => {
+        (window as any).__sampling = false;
+        return [[...(window as any).__letters], (window as any).__boxes];
+      });
+      await page.mouse.up();
+      console.log("held through the republish, then lit", letters.join(""), "boxes", boxes.length);
+      const moved = boxes.filter(([t, h]) => Math.abs(t - r.y) > 1 || Math.abs(h - r.height) > 1);
+      expect(moved, "rail kept its box while the library changed").toEqual([]);
+      expect([..."EFGHI"].filter((l) => !letters.includes(l)), "letters the drag never lit").toEqual([]);
+    } finally {
+      await fresh.stop();
+    }
+  });
+
   test("Back to top brings back the search field and the problem chips", async ({ page }) => {
     await openArtists(page);
     await scrollToEnd(page);
@@ -142,22 +226,29 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 800 
   test.describe(`A-Z rail drag at ${viewport.width} px`, () => {
     test.use({ viewport });
 
-    test("a drag from the top of the list lights every letter it passes, and the rail stays put", async ({ page }) => {
+    test("a drag from the top of the list lights every letter it passes, and the rail stays put", async ({ page, context }) => {
+      const cdp = await context.newCDPSession(page);
       await openArtists(page);
-      await scrollToEnd(page);
-      await page.evaluate(() => { (document.querySelector(".shell") as HTMLElement).scrollTop = 0; });
+      await page.locator(".al a.row").nth(ARTISTS - 1).waitFor({ state: "attached" });
       await page.waitForTimeout(400);
+      expect(await page.evaluate(() => (document.querySelector(".shell") as HTMLElement).scrollTop), "the drag starts at the top of the list").toBe(0);
+      await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 });
       await page.evaluate(() => {
         const w = window as any;
         const rail = document.querySelector(".rail")!;
         w.__letters = new Set<string>();
         w.__boxes = [] as number[][];
+        w.__sampling = true;
         new MutationObserver(() => {
           const at = rail.querySelector(".at");
           if (at) w.__letters.add(at.textContent);
-          const b = rail.getBoundingClientRect();
-          w.__boxes.push([b.top, b.height]);
         }).observe(rail, { attributes: true, subtree: true });
+        const sample = () => {
+          const b = rail.getBoundingClientRect();
+          w.__boxes.push([b.top, b.height, Math.round(performance.now()), rail.querySelector(".at")?.textContent ?? "-", (document.querySelector(".shell") as HTMLElement).scrollTop]);
+          if (w.__sampling) requestAnimationFrame(sample);
+        };
+        requestAnimationFrame(sample);
       });
       const r = (await page.locator(".rail").boundingBox())!;
       const at = (i: number) => r.y + (r.height * (i + 0.5)) / 27;
@@ -165,18 +256,23 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 800 
       await page.mouse.down();
       for (let i = 1; i <= 13; i++) {
         await page.mouse.move(r.x + r.width / 2, at(i));
+        if (i === 6) await page.evaluate(() => window.dispatchEvent(new Event("resize")));
         await page.waitForTimeout(60);
       }
-      const [letters, boxes, scrolled]: [string[], number[][], number] = await page.evaluate(() => [
-        [...(window as any).__letters],
-        (window as any).__boxes,
-        (document.querySelector(".shell") as HTMLElement).scrollTop,
-      ]);
+      const [letters, boxes, scrolled]: [string[], number[][], number] = await page.evaluate(() => {
+        (window as any).__sampling = false;
+        return [
+          [...(window as any).__letters],
+          (window as any).__boxes,
+          (document.querySelector(".shell") as HTMLElement).scrollTop,
+        ];
+      });
       await page.mouse.up();
+      await cdp.send("Emulation.setCPUThrottlingRate", { rate: 1 });
       console.log("drag lit", letters.join(""), "scrolled to", scrolled, "rail boxes seen", boxes.length);
       expect(scrolled, "the drag scrolled the list").toBeGreaterThan(0);
       const moved = boxes.filter(([t, h]) => Math.abs(t - r.y) > 1 || Math.abs(h - r.height) > 1);
-      expect(moved, "rail box changed during the drag").toEqual([]);
+      expect(moved, `rail box changed during the drag (start ${r.y}, ${r.height}; samples top, height, ms, held, scrollTop)`).toEqual([]);
       expect([..."ABCDEFGHIJKLMN"].filter((l) => !letters.includes(l)), "letters the drag never lit").toEqual([]);
       await expect
         .poll(() => page.evaluate(() => {

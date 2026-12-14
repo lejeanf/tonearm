@@ -1768,7 +1768,11 @@ Each 40-row chunk is a `ul` with `content-visibility:auto`; its height before it
 is `--chunk`, 40 times the first row's height, so a jump does not land on a guessed height.
 A new catalog (the server's index hash changes, for example once the cover check has run)
 draws the list again in place: Leptos keeps the list element, so the chunks appended by hand
-are removed first and the rows are appended again from row 20, each artist once. After the
+are removed first and the rows built before are appended again in the same task, each artist
+once, so the scroll position and a held rail letter survive the redraw. A chunk holding fewer
+than 40 rows (the first 20, the rest of the first chunk, the last one) gets an intrinsic size
+for its own row count, set through the CSSOM (the page's CSP blocks `style` attributes), so off
+screen it does not count as a whole chunk. After the
 last chunk the list ends with "End of list (N artists)" and **Back to top**.
 - **Now playing**: one effect adds the `now` class to the playing artist's row by its id,
   instead of every row watching the player.
@@ -1780,7 +1784,8 @@ last chunk the list ends with "End of list (N artists)" and **Back to top**.
   that comes first. `fit_rail` reads the header, list and player boxes on mount, on resize and
   when the lines above the list change; each scroll frame then sets the top and height from
   `scrollTop` and `scrollHeight` alone (`place_rail`). During a drag on the rail it keeps its
-  box, so the letters stay under the finger while the list scrolls, and it refits on release. Below 13 px a letter, every other letter is a dot. The letters of the rows
+  box: the height is not refitted and the sticky top is pinned where the rail stood when the
+  drag began, so the letters stay under the finger while the list scrolls; release refits it. Below 13 px a letter, every other letter is a dot. The letters of the rows
   on screen (`on`) are found after the scroll settles, one read per frame. After a long jump the
   chunks there are not drawn yet (`content-visibility:auto`) and the probe finds no row; only
   then it tries again on the next frames, up to 8.
