@@ -1,11 +1,11 @@
+use crate::ui::failed;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use tonearm_proto::{ImportCommit, ImportPreview, ImportProblem, ImportResult, StationDraft};
-use wasm_bindgen::JsValue;
 
-use web_sys::{File, HtmlInputElement, RequestInit};
+use web_sys::{File, HtmlInputElement};
 
-use crate::http::fetch_text;
+use crate::http;
 
 use crate::route::Route;
 use crate::ui::{Ic, Sheet, store};
@@ -45,30 +45,14 @@ impl Found {
 }
 
 async fn upload(file: &File) -> Result<ImportPreview, String> {
-    let name = js_sys::encode_uri_component(&file.name())
-        .as_string()
-        .unwrap_or_default();
-    let init = RequestInit::new();
-    init.set_method("POST");
-    init.set_body(file.as_ref());
-    let text = fetch_text(&format!("/api/radio/import/mympd?name={name}"), &init).await?;
+    let name = http::seg(&file.name());
+    let init = http::post_init(&file.type_(), file.as_ref());
+    let text = http::fetch(&format!("/api/radio/import/mympd?name={name}"), &init).await?;
     serde_json::from_str(&text).map_err(|_| "unexpected answer from the server".to_owned())
 }
 
 async fn commit(stations: Vec<StationDraft>) -> Result<ImportResult, String> {
-    let body = serde_json::to_string(&ImportCommit { stations }).map_err(|e| e.to_string())?;
-    let headers = js_sys::Object::new();
-    let _ = js_sys::Reflect::set(
-        &headers,
-        &JsValue::from_str("Content-Type"),
-        &JsValue::from_str("application/json"),
-    );
-    let init = RequestInit::new();
-    init.set_method("POST");
-    init.set_headers(&headers);
-    init.set_body(&JsValue::from_str(&body));
-    let text = fetch_text("/api/radio/import/commit", &init).await?;
-    serde_json::from_str(&text).map_err(|_| "unexpected answer from the server".to_owned())
+    Ok(http::post_for("/api/radio/import/commit", &ImportCommit { stations }).await?)
 }
 
 fn meta(s: &StationDraft) -> String {
@@ -125,7 +109,6 @@ pub fn RadioImport() -> impl IntoView {
             .files()
             .map(|l| (0..l.length()).filter_map(|i| l.item(i)).collect())
             .unwrap_or_default();
-        // So that choosing the same file again fires another change.
         input.set_value("");
         if files.is_empty() {
             return;
@@ -309,7 +292,7 @@ pub fn RadioImport() -> impl IntoView {
                                 }
                             })
                             .collect_view()}
-                        {move || sheet_error.get().map(|m| view! { <p class="err-msg" role="alert">{m}</p> })}
+                        {move || sheet_error.get().map(failed)}
                         <button
                             class="btn"
                             type="button"

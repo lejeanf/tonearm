@@ -304,6 +304,18 @@ cd e2e && TONEARM_BIN=../target/release/tonearm \
 The pictures go to `docs/images/`, or to `OUT_DIR`. Phone shots are 390x844 at 2x and the
 desktop shot is 1280x800 at 1x.
 
+To check that a change leaves the pages as they look, `e2e/scripts/route-shots.mjs` takes a
+picture of every route in `e2e/routes.mjs` (the list `a11y.spec.ts` checks too) at 390 and
+1280 pixels wide, with the same server environment as the pictures above, and compares two
+such folders pixel by pixel. Extra routes can follow the folder. Shoot before the change,
+shoot after it, then compare:
+
+```sh
+  TONEARM_BIN=../target/debug/tonearm TONEARM_FAKE_MPD=../target/debug/examples/fake_mpd \
+    node scripts/route-shots.mjs shoot <dir> [route...]
+  node scripts/route-shots.mjs diff <before> <after>
+```
+
 ## Icons
 
 `npm --prefix e2e run icons` renders the PNG icons from the SVG sources

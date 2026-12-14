@@ -66,7 +66,7 @@ test.describe("music navigation (sample data)", () => {
     await expect(page.getByText("No releases yet")).toBeVisible();
     await expect(page.getByText("0.7.0")).toHaveCount(0);
     await expect(page.locator(".pill")).toHaveCount(0);
-    for (const view of ["music", "music/playlists", "music/requests"]) {
+    for (const view of ["music", "music/playlists", "music/requests", "settings/library", "settings/cover-sources"]) {
       await page.goto(`${target.url}/#/${view}`);
       await expect(page.locator(".pill")).toHaveCount(0);
     }

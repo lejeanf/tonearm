@@ -22,7 +22,7 @@ a literal colour.
 | `--line`, `--line2` | Separators; the quiet part of a chart or waveform |
 | `--text`, `--dim`, `--dim2` | Text; secondary text; a pinned table header (5:1 on `--bg`) |
 | `--accent` (amber), `--accent-bg`, `--ink` | The one action of a row or page, links, what is selected or playing; the text on amber |
-| `--ok`, `--warn`, `--err` (and their `-bg`) | State: done, needs attention (and the **Preview** pill), failed or destructive |
+| `--ok`, `--warn`, `--err` (and their `-bg`) | State: done, needs attention, failed or destructive |
 | `--r1`, `--r2`, `--r3` | Corner radii |
 
 Numbers that are compared or that change (times, levels, counts, progress) use tabular figures.
@@ -92,6 +92,11 @@ as *Add to playlist* or adding a station.
   page, and end with what happened and why anything failed.
 - Show the effect of a tap at once and let the server's answer correct it. A refusal says why
   in plain words.
+
+- A bottom sheet builds its content when it opens, so it starts fresh every time; a tap on the
+  backdrop closes it.
+- A toast is cleared only by its own timer: a newer toast restarts the time.
+- A control that is not a stored setting shows no **Saved** tick.
 
 ## Touch, pointer and keyboard
 

@@ -1,36 +1,11 @@
 import { expect, test } from "@playwright/test";
 import { expectNoSeriousAxe, gotoReady, useDirectoryServer } from "./helpers";
+import { PAGES } from "./routes.mjs";
 
 const target = useDirectoryServer();
 
 test.describe("accessibility (axe-core)", () => {
-  const pages = [
-    "radios",
-    "radios/discover",
-    "queue",
-    "player",
-    "music",
-    "music/playlists",
-    "music/playlist/0",
-    "music/requests",
-    "music/requests/artist/0f5a2f3c-1b2a-4c3d-9e8f-0123456789ab",
-    "music/requests/complete/1",
-    "settings/requests",
-    "music/covers",
-    "music/tags",
-    "settings",
-    "settings/playback",
-    "settings/cover-sources",
-    "settings/devices",
-    "settings/devices/0",
-    "settings/automations",
-    "settings/automations/0",
-    "settings/radios",
-    "settings/about",
-    "settings/updates",
-  ];
-
-  for (const route of pages) {
+  for (const route of PAGES) {
     test(`no serious or critical violations on ${route}`, async ({ page }) => {
       await gotoReady(page, `${target.url}/#/${route}`);
       await expectNoSeriousAxe(page);
@@ -89,6 +64,15 @@ test.describe("accessibility (axe-core)", () => {
     await page.getByLabel("Search your library").fill("har");
     await expect(page.getByText("Not in your library? Request it")).toBeVisible();
     await expectNoSeriousAxe(page);
+  });
+
+  test("an error message is announced", async ({ page }) => {
+    test.skip(!target.hasServer, "the device test needs the server (TONEARM_BIN)");
+    await gotoReady(page, `${target.url}/#/settings/devices`);
+    await page.getByRole("button", { name: "Add device" }).click();
+    await page.getByLabel("Address").fill("127.0.0.1:9");
+    await page.getByRole("button", { name: "Test", exact: true }).click();
+    await expect(page.locator("dialog[open] p.err-msg")).toHaveAttribute("role", "alert");
   });
 
   test("tab bar is keyboard reachable and marks the current page", async ({ page }) => {
