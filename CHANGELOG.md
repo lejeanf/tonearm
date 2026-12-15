@@ -32,6 +32,8 @@ means nothing has been released yet.
 
 ### Fixed
 
+- A tag or rename job that crashes ends as **Interrupted** instead of staying running until
+  a restart.
 - Tags & names no longer waits for ever on a music folder that stops answering: the job
   stops at that file, and Undo covers a write that lands late. What you ask meanwhile waits
   under **Finishing earlier writes** and runs afterwards.

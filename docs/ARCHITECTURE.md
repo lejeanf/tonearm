@@ -83,7 +83,7 @@ Planned work is in [ROADMAP.md](ROADMAP.md).
 | `ratings/` | [Ratings](#ratings): `store` (`ratings.json`), `resolve` (finds rated music after renames), `taste` (the weights, pure), `skip` (random mode). |
 | `trash/` | [Trash](#trash): `bin` (the folder, the list, the job), `plan` (what an album removal moves), `mover` (the one way a file moves), `migrate` (the start-up check and the move of `.tonearm-removed`), album removal and restore (`mod`). |
 | `fileerror.rs` | `FileError`: why a file could not be read, written or moved, the sentence the page shows for it and whether trying again can help. Tags & names, Duplicates and the trash share it. |
-| `jobs.rs` | The state of one long job (`Job`): a watch channel of `tidy::WorkStatus` with begin, update, stop and end. [Writing](#writing) uses it. |
+| `jobs.rs` | One long job (`Job`): a watch channel of `tidy::WorkStatus` with begin, update, stop and end, a queue of work that joins the running job (`Queue`) and a guard that ends the job if its task panics. [Writing](#writing) uses it. |
 | `fixes.rs` | [Fix counts](#fix-counts): what each fixing page has left to do, counted in one place. |
 | `waveform/` | Peak envelopes for the seek bar ([Seek bar and waveform](#seek-bar-and-waveform)). |
 | `room.rs`, `room_meters.rs` | The cuemix-web link and its output meters. |
@@ -832,20 +832,20 @@ face (`/api/tidy…`). Nothing is written without a confirmed request, and no fi
   the server accepts it; a refusal keeps the artist. **Merge all** posts
   `/api/tidy/spellings` with the spelling to keep for each artist: the one chosen in the list,
   else the most used, and nothing for an artist whose two top spellings tie.
-- **The merge queue** (`SpellQueue` in `tidy/work.rs`, one mutex) lets spelling merges follow
+- **The merge queue** (`jobs::Queue` with the record in `tidy/work.rs`, one mutex) lets spelling merges follow
   one another without waiting for MPD. A merge asked while a merge job runs joins that job:
-  `add` appends its batch, its file stamps and the restart record (`tidy-retry.json`, written
+  `place` appends its batch, its file stamps and the restart record (`tidy-retry.json`, written
   by `keep_for_retry` as for any tag job), and the job's loop takes waiting batches with `next`
   until there are none. The job's first step writes the queue's record under the queue's lock,
   so a merge that joined before it is kept. `next` finding none ends the job's part in the queue under the same
-  lock as `add`, so a batch either joins the running job or starts a new one. `place` decides
+  lock as `place`, so a batch either joins the running job or starts a new one. `place` decides
   under that lock: join the job that writes, start one, or wait. Between `next` finding none
-  and the job's end a new merge waits on the queue's `ending` watch channel, which `ended`
-  clears, then asks `place` again, so jobs ending one after the other each make it wait; it
+  and the job's end a new merge waits on the queue's `ending` watch channel, which the job's
+  end clears, then asks `place` again, so jobs ending one after the other each make it wait; it
   is not refused for timing (after `ENDING_PATIENCE`, 10 minutes, it is
   refused with a reason). A merge job ends
   when its files are written, without `follow`: its batches stay unsynced in the journal.
-  `settle` then waits `SETTLE` (2 s; 1 s in the crate's unit tests, so the HTTP tests in
+  The queue then waits its settle delay (2 s; 1 s in the crate's unit tests, so the HTTP tests in
   `tests/tag_paths.rs` run with 2 s and the job tests with 1 s); every merge asked meanwhile takes a new turn, and only
   the latest turn, with no job running, runs `catch_up`: one `follow` (the MPD rescan) over
   the batches unsynced when it starts. A merge written during that rescan is not in that list

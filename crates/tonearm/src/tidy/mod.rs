@@ -67,12 +67,11 @@ pub struct Tidy {
     found: Mutex<HashMap<String, Found>>,
     job: Mutex<Job>,
     cancel: AtomicBool,
-    work: crate::jobs::Job,
+    work: Arc<work::TidyJob>,
     late: Arc<crate::fsutil::Late>,
     #[cfg(test)]
     stall: AtomicBool,
     again: Mutex<work::Again>,
-    merges: Mutex<work::SpellQueue>,
     listed: journal::Listed,
     run_log: Mutex<log::Log>,
     bell: crate::fixes::Bell,
@@ -129,12 +128,11 @@ impl Tidy {
             .unwrap_or_default();
         let again = work::Again::load(cfg.state_dir.as_ref());
         Arc::new(Self {
-            work: crate::jobs::Job::resumed(again.status()),
+            work: Arc::new(work::TidyJob::resumed(again.status())),
             late: Arc::default(),
             #[cfg(test)]
             stall: AtomicBool::new(false),
             again: Mutex::new(again),
-            merges: Mutex::default(),
             cfg,
             scan: tokio::sync::Mutex::new(None),
             last: Mutex::new(None),
@@ -247,7 +245,7 @@ impl Tidy {
     }
 
     fn spellings_left(&self, s: &Scan) -> Vec<SpellingGroup> {
-        let merges = lock(&self.merges);
+        let merges = self.work.line();
         let left = s.spellings.iter().filter(|g| {
             g.names
                 .first()
