@@ -11,6 +11,7 @@ use support::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::tungstenite::Message;
+use tonearm::automation::shelly::{self, Addr, Policy};
 use tonearm::automation::{FixedClock, Timing};
 use tonearm::engine::{self, EngineConfig};
 use tonearm::mpd::fake::{FakeMpd, Server, demo_library};
@@ -32,6 +33,7 @@ fn at(h: u64, m: u64) -> u64 {
 
 #[derive(Default)]
 struct Plug {
+    basic_first: bool,
     watts: f64,
     password: Option<String>,
     missed: usize,
@@ -124,13 +126,13 @@ async fn shelly_answer(mut s: TcpStream, plug: Arc<Mutex<Plug>>) {
     while held(&plug) {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    let (watts, password, output) = {
+    let (watts, password, output, basic_first) = {
         let mut p = plug.lock().unwrap();
         if p.down {
             p.missed += 1;
             return;
         }
-        (p.watts, p.password.clone(), !p.off)
+        (p.watts, p.password.clone(), !p.off, p.basic_first)
     };
     if let Some(pw) = password {
         let auth = head
@@ -148,9 +150,15 @@ async fn shelly_answer(mut s: TcpStream, plug: Arc<Mutex<Plug>>) {
             resp == want && param(auth, "uri") == Some(path.as_str())
         });
         if !ok {
+            let basic = if basic_first {
+                "WWW-Authenticate: Basic realm=\"shelly-test\"\r\n"
+            } else {
+                ""
+            };
             let _ = s
                 .write_all(
-                    b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Digest qop=\"auth\", realm=\"shelly-test\", nonce=\"abc123\", algorithm=SHA-256\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    format!("HTTP/1.1 401 Unauthorized\r\n{basic}WWW-Authenticate: Digest qop=\"auth\", realm=\"shelly-test\", nonce=\"abc123\", algorithm=SHA-256\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .as_bytes(),
                 )
                 .await;
             return;
@@ -635,6 +643,23 @@ async fn devices_are_tested_and_passwords_never_leave_the_server() -> TestResult
     .await?;
     let saved = std::fs::read_to_string(rig.dir.join("automations.json"))?;
     assert!(!saved.contains("s3cret"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_digest_challenge_after_a_basic_one_still_logs_in() -> TestResult {
+    let shelly = FakeShelly::start(Some("s3cret")).await;
+    shelly.plug.lock().unwrap().basic_first = true;
+    let addr = Addr::parse(&shelly.addr.to_string())?;
+    let policy = Policy {
+        allow_loopback: true,
+    };
+    assert_eq!(
+        shelly::model(&addr, Some("s3cret"), policy)
+            .await
+            .map_err(|e| e.detail)?,
+        "Shelly PlugSG3"
+    );
     Ok(())
 }
 

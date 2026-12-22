@@ -29,7 +29,7 @@ MUTATIONS = [
         "batch::",
         "did not move",
         "duplicates/mod.rs",
-        "let gave_up = r == Err(Refused::NoAnswer);",
+        "let gave_up = r == Err(FileError::NoAnswer);",
         "let gave_up = r.is_err();",
     ),
     (
@@ -38,13 +38,13 @@ MUTATIONS = [
         "a batch refused whole",
         "duplicates/mod.rs",
         'Err(why) => failed.push(format!("{path}: {why}")),',
-        "Err(why) => return Err(Refused::Other(why)),",
+        "Err(why) => return Err(FileError::Other(why)),",
     ),
     (
         "system wording in a failure",
         "batch::",
         "system wording reached the page",
-        "trash/mover.rs",
+        "fileerror.rs",
         'Self::ReadOnly => "it cannot be written: read-only, or no permission",',
         'Self::ReadOnly => "Permission denied (os error 13)",',
     ),
@@ -77,7 +77,7 @@ MUTATIONS = [
         "killed at",
         "trash/bin.rs",
         "let moved = write_info(&self.entry_dir(id), &entry)\n"
-        "            .map_err(Refused::from)\n"
+        "            .map_err(FileError::from)\n"
         "            .and_then(|()| match (entry.units.as_slice(), expect) {\n"
         "                ([unit], Some(_)) => {\n"
         "                    mover::move_path(&self.root, &source(unit), &self.at(id, unit), expect)\n"
@@ -90,7 +90,7 @@ MUTATIONS = [
         "            }\n"
         "            (units, _) => move_all(&self.root, units, &source, |u| self.at(id, u)),\n"
         "        }\n"
-        "        .and_then(|()| write_info(&self.entry_dir(id), &entry).map_err(Refused::from));",
+        "        .and_then(|()| write_info(&self.entry_dir(id), &entry).map_err(FileError::from));",
     ),
     (
         "ID3 frames the tag library drops are not put back",
@@ -159,16 +159,16 @@ MUTATIONS = [
         "tag_safety|a_file_with_wrong_bytes_never_loses_its_sound",
         "the written file does not parse",
         "tidy/tags.rs",
-        "        if !mpeg {\n            return Err(Skip::Unreadable);",
-        "        if !mpeg && false {\n            return Err(Skip::Unreadable);",
+        "        if !mpeg {\n            return Err(FileError::Unreadable);",
+        "        if !mpeg && false {\n            return Err(FileError::Unreadable);",
     ),
     (
         "a year that is not a year makes the file unreadable",
         "tag_quirks|an_id3_file_with_an_unknown_year_is_still_read",
         "Unreadable",
         "tidy/tags.rs",
-        "        Err(Skip::Unreadable) => {\n            Ok(pass_in(",
-        "        Err(Skip::Unreadable) if false => {\n            Ok(pass_in(",
+        "        Err(FileError::Unreadable) => {\n            Ok(pass_in(",
+        "        Err(FileError::Unreadable) if false => {\n            Ok(pass_in(",
     ),
     (
         "a restore that drops a copy that differs from the file at home",
@@ -407,6 +407,304 @@ MUTATIONS = [
         "fsutil.rs",
         'let tmp = sibling(path, "", &format!(".{}-{n}.tmp", std::process::id()));',
         'let _ = n;\n    let tmp = sibling(path, ".", ".tmp");\n    let _ = std::fs::remove_file(&tmp);',
+    ),
+    (
+        "an undo that does not wait for a write given up",
+        "lib|tidy::work::tests::jobs::an_undo_asked_at_once",
+        "the late write outlived the undo",
+        "tidy/work.rs",
+        "        self.late.ended().await;\n",
+        "",
+    ),
+    (
+        "a full disk taken for a read-only one",
+        "full::a_full_music_disk",
+        "a full disk is not read-only",
+        "tidy/files.rs",
+        "    may_write(root).map_err(of_folder)\n",
+        "    let probe = root.join(format!(\".tonearm-write-test-{}\", std::process::id()));\n"
+        "    may_write(root).map_err(of_folder)?;\n"
+        "    std::fs::File::create(&probe)?;\n"
+        "    let _ = std::fs::remove_file(&probe);\n"
+        "    Ok(())\n",
+    ),
+    (
+        "a flag called done that is not on disk",
+        "full::a_full_state_disk",
+        "was called done",
+        "duplicates/store.rs",
+        "            self.save(&next)?;\n",
+        "            let _ = self.save(&next);\n",
+    ),
+    (
+        "a flag left on the old name of a renamed file",
+        "tidy_changes|a_flagged_copy_stays_flagged",
+        "the flag stayed on the old name",
+        "tidy/work.rs",
+        "duplicates.map_or(Ok(()), |d| d.follow(&steps))",
+        "duplicates.map_or(Ok(()), |_| Ok::<(), String>(drop(steps)))",
+    ),
+    (
+        "a cover mark called done that is not on disk",
+        "lib|a_mark_that_cannot_be_saved",
+        "could not be saved",
+        "covers/store.rs",
+        "                format!(\"the mark could not be saved: {e}\")\n"
+        "            })?;\n",
+        "                format!(\"the mark could not be saved: {e}\")\n"
+        "            })\n"
+        "            .ok();\n",
+    ),
+    (
+        "an automation change kept though it was not saved",
+        "lib|a_change_that_cannot_be_saved_is_taken_back",
+        "assertion `left == right` failed",
+        "automation/store.rs",
+        "        self.save(&next)?;\n        self.data = next;\n",
+        "        self.data = next;\n        self.save(&self.data)?;\n",
+    ),
+    (
+        "an automation's run that could not be saved left unsaid",
+        "lib|a_run_that_cannot_be_saved",
+        "can't be saved",
+        "automation/store.rs",
+        "self.runs_unsaved = self.save(&self.data).err().unwrap_or_default();",
+        "let _ = self.save(&self.data);",
+    ),
+    (
+        "a restored album silent about its unsaved rating",
+        "ratings|an_album_comes_back",
+        "the lost rating was not said",
+        "trash/mod.rs",
+        "            done.warnings\n"
+        "                .push(format!(\"The album's rating could not be saved: {e}\"));\n",
+        "            drop(e);\n",
+    ),
+    (
+        "a trash emptied without freeing space, unsaid",
+        "full::a_full_music_disk",
+        "nothing says the space did not come back",
+        "trash/mod.rs",
+        "                bin.failed(why.to_owned());\n",
+        "                let _ = why;\n",
+    ),
+    (
+        "a song left in the trash by a failed move and on no list",
+        "lib|a_file_that_stays_in_the_trash",
+        "a song in the trash is on no list",
+        "trash/bin.rs",
+        "if moved.is_ok() || holds_more_than_info(&self.entry_dir(id)) {",
+        "if moved.is_ok() {",
+    ),
+    (
+        "a flag given to another file under the logged name",
+        "lib|another_size_counts_only",
+        "assertion `left == right` failed",
+        "duplicates/orphans.rs",
+        "(l.bytes == entry.bytes || t.edited)",
+        "true",
+    ),
+    (
+        "a flag given to a second file renamed to the same name",
+        "lib|a_flag_never_lands_on_another_file",
+        "the flag landed on another file",
+        "duplicates/orphans.rs",
+        "if ours && !t.taken && ",
+        "if ours && ",
+    ),
+    (
+        "a flag given to a file put there outside the log",
+        "lib|a_file_put_there_outside_the_log",
+        "a file from elsewhere got the flag",
+        "duplicates/orphans.rs",
+        "\n                && l.changed_ms <= t.ended_ms.saturating_add(SLACK_MS)",
+        "",
+    ),
+    (
+        "the flag of a file renamed late in a long batch lost",
+        "lib|a_file_renamed_late_in_a_long_batch",
+        "a file renamed at minute 15 lost its flag",
+        "duplicates/orphans.rs",
+        "l.changed_ms <= t.ended_ms.saturating_add(SLACK_MS)",
+        "l.changed_ms <= t.touched_ms.saturating_add(SLACK_MS)",
+    ),
+    (
+        "a file changed after the end of a batch given a flag",
+        "lib|a_file_renamed_late_in_a_long_batch",
+        "changed after the end of the batch",
+        "duplicates/orphans.rs",
+        "l.changed_ms <= t.ended_ms.saturating_add(SLACK_MS)",
+        "l.changed_ms > 0",
+    ),
+    (
+        "an old batch saved again later cut short, not doubted",
+        "lib|an_old_batch_saved_again_later",
+        "a file put there later got the flag",
+        "tidy/journal.rs",
+        "if rewritten || at > latest {",
+        "if at > latest {\n            return latest;\n        }\n        if rewritten {",
+    ),
+    (
+        "an old batch allowed ten seconds for each rename",
+        "lib|an_old_batch_saved_again_later",
+        "a file put there later got the flag",
+        "tidy/journal.rs",
+        "const PER_MOVE_MS: u64 = 1000;",
+        "const PER_MOVE_MS: u64 = 10 * 1000;",
+    ),
+    (
+        "the end of an old batch taken from a file written again",
+        "lib|a_batch_written_again_later",
+        "ended days later",
+        "tidy/journal.rs",
+        "if rewritten || at > latest {",
+        "if rewritten {",
+    ),
+    (
+        "an old batch that ends with the undo of another",
+        "lib|a_batch_written_again_later",
+        "ended with the undo",
+        "tidy/journal.rs",
+        "if rewritten || at > latest {",
+        "if at > latest {",
+    ),
+    (
+        "an old batch that runs into the next one",
+        "lib|a_batch_without_an_end",
+        "the next one had begun",
+        "tidy/journal.rs",
+        "let next = written.iter().map(|w| w.0).find(|id| *id > batch.id);",
+        "let next = None;",
+    ),
+    (
+        "a long run of an older version given too little time",
+        "lib|a_long_run_by_an_older_version",
+        "flags lost in a long run",
+        "duplicates/orphans.rs",
+        "const SLACK_MS: u64 = 10 * 60 * 1000;",
+        "const SLACK_MS: u64 = 10 * 1000;",
+    ),
+    (
+        "the end of a batch moved by saving it again",
+        "lib|saving_a_batch_again",
+        "the end moved",
+        "tidy/journal.rs",
+        "if batch.synced {",
+        "if false {",
+    ),
+    (
+        "a batch kept without its end",
+        "lib|a_kept_batch_records",
+        "no end was recorded",
+        "tidy/work.rs",
+        "batch.ended_ms = crate::util::now_ms();",
+        "batch.ended_ms = 0;",
+    ),
+    (
+        "the last followed batch lost with a roll back",
+        "lib|flags_followed_before_a_roll_back",
+        "the roll back lost the flag",
+        "duplicates/store.rs",
+        "data.followed = data.followed.or(noted);",
+        "",
+    ),
+    (
+        "several rename batches followed as one",
+        "lib|a_flag_follows_its_file_through_several_batches",
+        "the flag landed on another file",
+        "duplicates/store.rs",
+        "let n = steps.iter().map(|s| d.take_along(s)).sum();",
+        "let all = Renames {\n"
+        "                batch: steps.last().and_then(|s| s.batch),\n"
+        "                moves: steps.iter().flat_map(|s| s.moves.clone()).collect(),\n"
+        "            };\n"
+        "            let n = d.take_along(&all);",
+    ),
+    (
+        "a rename batch followed twice",
+        "lib|a_flag_follows_its_file_also_when_two",
+        "followed twice",
+        "duplicates/store.rs",
+        "if step.batch.is_some_and(|id| Some(id) <= self.followed) {",
+        "if false {",
+    ),
+    (
+        "flags moved in memory though they were not saved",
+        "lib|a_rename_that_cannot_be_saved",
+        "memory moved ahead of the file",
+        "duplicates/store.rs",
+        "            let n = steps.iter().map(|s| d.take_along(s)).sum();\n"
+        "            d.dismissed.extend(dismissed);\n            Ok(n)\n        })\n",
+        "            let n = steps.iter().map(|s| d.take_along(s)).sum();\n"
+        "            d.dismissed.extend(dismissed);\n            Ok(n)\n        })\n"
+        "        .inspect_err(|_| {\n"
+        "            let mut now = self.lock();\n"
+        "            for s in steps {\n                now.take_along(s);\n            }\n"
+        "        })\n",
+    ),
+    (
+        "a rename batch forgotten after a failed save",
+        "lib|earlier_renames_are_followed_once",
+        "a batch whose save failed was forgotten",
+        "duplicates/mod.rs",
+        "earlier.settled = false;",
+        "",
+    ),
+    (
+        "a rename chain cut because its middle name is gone",
+        "lib|a_name_a_file_only_passed_through",
+        "assertion `left == right` failed",
+        "tidy/work.rs",
+        "(is_file(to) || leaves(to))",
+        "is_file(to)",
+    ),
+    (
+        "a flag carried by a rename that was only planned",
+        "lib|a_name_a_file_only_passed_through",
+        "a never left its name",
+        "tidy/work.rs",
+        " && (!is_file(from) || arrives(from))",
+        "",
+    ),
+    (
+        "a flag moved off a file that is still there",
+        "lib|a_file_that_never_left_its_name",
+        "a rename that was only planned moved the flag",
+        "duplicates/orphans.rs",
+        "if look(path).is_some() {",
+        "if t.reused {",
+    ),
+    (
+        "a copy being written swept as a leftover",
+        "lib|a_copy_this_server_is_writing",
+        "a running copy was swept",
+        "tidy/files.rs",
+        " || from_this_run(name) {",
+        " {",
+    ),
+    (
+        "a list being saved swept as a leftover",
+        "lib|a_copy_this_server_is_writing",
+        "a running save was swept",
+        "tidy/files.rs",
+        "ours && !name.to_str().is_some_and(from_this_run);",
+        "ours;",
+    ),
+    (
+        "an ignore file cut short that is left empty",
+        "lib|an_ignore_file_cut_short",
+        "the library has to be read again",
+        "trash/bin.rs",
+        "if found.is_some() && (body.is_empty() || !cut_short) {",
+        "if found.is_some() {",
+    ),
+    (
+        "the pasted-address cap applied to redirects",
+        "lib|a_long_signed_redirect_is_followed",
+        "the address is not valid",
+        "net/http.rs",
+        "const MAX_TARGET_LEN: usize = 4096;",
+        "const MAX_TARGET_LEN: usize = 2048;",
     ),
 ]
 

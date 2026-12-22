@@ -36,7 +36,10 @@ function parse(buf) {
   return { frames, rest: buf };
 }
 
-export async function startFakeCuemix(port = 0) {
+export async function startFakeCuemix(port = 0, { delay = 0 } = {}) {
+  const received = [];
+  const refreshes = [];
+  const load = { now: 0, peak: 0, delay, refusal: null };
   const room = {
     meters: "music",
     main: { db: -33, return_db: null },
@@ -83,10 +86,23 @@ export async function startFakeCuemix(port = 0) {
         res.writeHead(status, { "content-type": "application/json" });
         res.end(JSON.stringify(value));
       };
+      if (req.url === "/api/v1/summary?fresh=true") {
+        refreshes.push(Date.now());
+        send(power());
+        return json(200, { version: "0.10.0" });
+      }
       if (req.url === "/api/v1/summary") return json(200, { version: "0.10.0" });
       if (req.url === "/api/v1/command" && req.method === "POST") {
-        command(JSON.parse(body));
-        return json(200, { ok: true });
+        const cmd = JSON.parse(body);
+        received.push({ v: cmd.db, t: Date.now() });
+        load.peak = Math.max(load.peak, ++load.now);
+        setTimeout(() => {
+          load.now -= 1;
+          if (load.refusal) return json(400, { ok: false, error: load.refusal });
+          command(cmd);
+          json(200, { ok: true });
+        }, load.delay);
+        return;
       }
       return json(404, {});
     });
@@ -144,6 +160,17 @@ export async function startFakeCuemix(port = 0) {
     url: `http://127.0.0.1:${server.address().port}`,
     room,
     command,
+    received,
+    refreshes,
+    set refusal(message) {
+      load.refusal = message;
+    },
+    set delay(ms) {
+      load.delay = ms;
+    },
+    get peak() {
+      return load.peak;
+    },
     stop: async () => {
       clearInterval(timer);
       for (const s of sockets) s.destroy();

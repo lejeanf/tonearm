@@ -50,6 +50,8 @@ struct Shared {
     limits: Limits,
     max_files: usize,
     state: Mutex<State>,
+    #[cfg(test)]
+    hold: Arc<Mutex<()>>,
 }
 
 struct Job {
@@ -129,6 +131,8 @@ impl Waveforms {
             limits,
             max_files,
             state: Mutex::new(State::default()),
+            #[cfg(test)]
+            hold: Arc::default(),
         });
         let (tx, rx) = channel::<Job>();
         let worker = shared.clone();
@@ -247,6 +251,8 @@ impl Shared {
     }
 
     fn run(&self, job: Job) {
+        #[cfg(test)]
+        let _held = lock(&self.hold);
         let result = decode::envelope(&job.path, &self.limits);
         let slot = match result {
             Ok(bytes) => {
@@ -271,7 +277,9 @@ impl Shared {
         if std::fs::create_dir_all(dir).is_err() {
             return;
         }
-        if crate::fsutil::write_atomic(&path, bytes, 0o644).is_err() {
+        if !crate::space::cache_room(dir, bytes.len())
+            || crate::fsutil::write_atomic(&path, bytes, 0o644).is_err()
+        {
             return;
         }
         let prune = {
@@ -481,18 +489,19 @@ mod tests {
     #[test]
     fn the_queue_of_work_is_bounded() {
         let root = TempDir::new("wf-music");
-        let tight = Limits {
-            max_time: Duration::from_millis(1),
-            ..Limits::default()
-        };
-        let wf = Waveforms::with_limits(root.to_path_buf(), None, tight, 10);
-        let mut busy = false;
-        for i in 0..(MAX_PENDING * 4) {
-            let name = format!("n{i}.wav");
-            std::fs::write(root.join(&name), wav(8000, 400_000 + i, |_| 7)).unwrap();
-            busy |= wf.lookup(&name) == Lookup::Busy;
-        }
-        assert!(lock(&wf.shared.state).pending <= MAX_PENDING);
-        let _ = busy;
+        let wf = Waveforms::new(root.to_path_buf(), None);
+        let hold = wf.shared.hold.clone();
+        let held = lock(&hold);
+        let asked: Vec<Lookup> = (0..=MAX_PENDING)
+            .map(|i| {
+                let name = format!("n{i}.wav");
+                std::fs::write(root.join(&name), wav(8000, 800, |_| 7)).unwrap();
+                wf.lookup(&name)
+            })
+            .collect();
+        assert_eq!(asked[..MAX_PENDING], vec![Lookup::Computing; MAX_PENDING]);
+        assert_eq!(asked[MAX_PENDING], Lookup::Busy);
+        drop(held);
+        assert!(matches!(wait(&wf, "n0.wav"), Lookup::Ready { .. }));
     }
 }

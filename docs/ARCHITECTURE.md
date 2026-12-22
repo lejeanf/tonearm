@@ -68,6 +68,7 @@ Planned work is in [ROADMAP.md](ROADMAP.md).
 | `main.rs`, `lib.rs` | Command line (serve by default, `--pair-link`, `import-mympd`, `update-apply`, `host-apply`, `setup`), start-up order, shutdown. |
 | `config.rs` | `config.toml` and the `TONEARM_*` overrides. |
 | `secrets.rs` | `secrets.json` and systemd credentials. |
+| `space.rs` | Free space of a disk and the reserve that is kept ([Trash](#trash), Free space). |
 | `settings.rs` | Settings changed from the interface (`settings.json`). |
 | `playback.rs` | Puts the Playback settings on MPD ([Playback settings](#playback-settings)). |
 | `assets.rs`, `inline_hashes.rs`, `../build.rs` | Embedded, precompressed interface; CSP hashes of its inline code. |
@@ -76,12 +77,13 @@ Planned work is in [ROADMAP.md](ROADMAP.md).
 | `library/` | `scan` reads MPD, `model` groups albums and artists, `snapshot` saves the index, `art` makes thumbnails, `photos` finds artist photos ([Artist images](#artist-images)), `play` turns library items into MPD commands. |
 | `playlists/` | Stored playlists: the watched list (`mod`) and the MPD command planning (`plan`). |
 | `covers/` | Cover finder. `mod` holds `Covers` (overview, keys, saving, undo, marks); its other methods are in `search` (one album: ask the sources, keep, pick the best), `bulk` (many albums, approval, the weekly re-check, the job file) and `saved` (`cover-suggestions.json`). `candidates` keeps the pictures, `sources` asks the online sources, `image` decodes, `write` writes `cover.jpg` safely, `store` keeps the marks, `album` is the library trait, `custom` the admin's sources. |
-| `radio/` | `store` of favourites, `validate`, `import` and `cli`, `directory` (radio-browser), `resolve` (pasted address), `logo` proxy, `ssrf` address rules. |
-| `lidarr/` | HTTP `client`, JSON `model`, request `store`, the request follower (`mod`); `unstick` ([Stuck requests](#stuck-requests)), its `slskd` client and `unzip`; `discover` and `related` (suggestions), `explore` (projects and labels), `mb` (the cached MusicBrainz reads). |
+| `radio/` | `store` of favourites, `validate`, `import` and `cli`, `directory` (radio-browser), `resolve` (pasted address), `logo` proxy. |
+| `lidarr/` | `api` (the keyed request on `net::http`), HTTP `client`, JSON `model`, request `store`, the request follower (`mod`); `unstick` ([Stuck requests](#stuck-requests)), its `slskd` client and `unzip`; `discover` and `related` (suggestions), `explore` (projects and labels), `mb` (the cached MusicBrainz reads), `daily` (a value kept in a file and refreshed in the background). |
 | `tidy/` | [Tags and names](#tags-and-names): `analyze` and `naming` (pure), `suggest`, `tags` and `files` (writing), `sound` (what a tag write must not change), `work` (fixes, renames, undo, retry), `journal`, `sync` (MPD follows renamed files). |
 | `duplicates/` | [Duplicates](#duplicates): `detect` and `norm` (grouping), `audio` (exact copies), `rank` (the copy to keep), `store`, the work (`mod`). |
 | `ratings/` | [Ratings](#ratings): `store` (`ratings.json`), `resolve` (finds rated music after renames), `taste` (the weights, pure), `skip` (random mode). |
 | `trash/` | [Trash](#trash): `bin` (the folder, the list, the job), `plan` (what an album removal moves), `mover` (the one way a file moves), `migrate` (the start-up check and the move of `.tonearm-removed`), album removal and restore (`mod`). |
+| `fileerror.rs` | `FileError`: why a file could not be read, written or moved, the sentence the page shows for it and whether trying again can help. Tags & names, Duplicates and the trash share it. |
 | `jobs.rs` | The state of one long job (`Job`): a watch channel of `tidy::WorkStatus` with begin, update, stop and end. [Writing](#writing) uses it. |
 | `fixes.rs` | [Fix counts](#fix-counts): what each fixing page has left to do, counted in one place. |
 | `waveform/` | Peak envelopes for the seek bar ([Seek bar and waveform](#seek-bar-and-waveform)). |
@@ -89,7 +91,7 @@ Planned work is in [ROADMAP.md](ROADMAP.md).
 | `coalesce.rs` | A reply that comes later, and the last-value-wins write of a knob (the room's and the second card's). |
 | `headphones.rs`, `mixer.rs` | The second sound card's volume, and `tonearm mixer`, the process that turns it. |
 | `automation/` | Runner (`mod`), pure trigger and condition `logic`, `shelly` devices, `store`. |
-| `net/` | `fetch` is the guarded client for third-party fetches; `http` the small status-aware client of the updater and Lidarr; `cidr` the address ranges of `[web] trusted_proxies`, read by the configuration and the web server. |
+| `net/` | `fetch` is the guarded client for third-party fetches; `http` the one wire client for the updater, Lidarr, slskd, the room and Shelly devices; `ssrf` the address rules and `check_url`; `cidr` the address ranges of `[web] trusted_proxies`, read by the configuration and the web server. |
 | `update/` | `github`, `verify`, `service` (unprivileged), `apply` (root helper). |
 | `host/` | [Host helper](#host-helper): the server's side (`mod`), `apply` (root), `probe` (a look at a folder), `files` (the text of `mpd.conf` and the drop-ins), `setup` (the installer's commands). |
 | `web/` | `server` (router, host and origin checks, headers, timeouts), `ws` (the socket), `admin` (pairing token), `guard` (the same-origin check, the pairing gate of changing routes with their JSON body, `no-store`: every `*_api` file uses these and writes none of its own), the `body` helper, and one `*_api` file per HTTP area (`library`, `playlist`, `radio`, `covers`, `lidarr`, `tidy`, `duplicates`, `ratings` with the trash, `waveform`, `host`) plus `automation_ws`. |
@@ -100,6 +102,7 @@ Planned work is in [ROADMAP.md](ROADMAP.md).
 |---|---|
 | `main.rs`, `app.rs` | Mounts over the skeleton of `index.html`; the shell (header, tabs, now-playing bar) and route switching. |
 | `route.rs` | Hash routes (no router crate). |
+| `trail.rs`, `place.rs` | The pages of the tab's history entries, and the [scroll place](#scroll-place) each was left at. |
 | `lazy.rs` | The [chunks](#chunks) and when each is fetched. |
 | `dates.rs` | Month names, the calendar day of a moment, and "3 h ago". |
 | `ws.rs` | The one WebSocket: reconnect, command delivery, dispatch of every `ServerMsg` into signals. |
@@ -179,6 +182,9 @@ Details: [Updater](#updater) and [RELEASING.md](RELEASING.md).
   `#/settings/updates`, ...), so deep links work without server routing.
 - **Look:** Apple-friendly: system fonts, large titles, inset grouped lists, switches,
   bottom sheets, safe areas. Compact rows (44 px, 56 px with a subtitle).
+- **iOS status bar:** the Home Screen app uses the opaque `black` style; `black-translucent`
+  leaves an empty strip, about the status bar's height, under the tab bar.
+  `scripts/test-ios-status-bar.sh` holds the value.
 - **Bottom bars:** the page scrolls inside `.shell` (fixed, `inset:0`); the tab bar and the
   now-playing bar are fixed to its bottom, above `env(safe-area-inset-bottom)`. In a narrow Home
   Screen app (`display-mode: standalone`) the bars' content ends at
@@ -326,6 +332,16 @@ down, why.
   cuemix-web's **real outcome**, in its own words when it refuses; the return level only
   exists on the WebSocket. A knob drag is **coalesced**: the last value wins, at most about 20
   writes a second per knob, and every command of the burst is acknowledged by that write.
+  The interface sends the last value of a turn when the finger lifts, when the page is hidden and
+  when the dial leaves the page, and keeps the dial where the finger put it while it is touched,
+  while a command is unanswered and for a moment after. A command with no answer after 10 s is
+  given up: the dial shows the server's value again, with an error.
+- **Speaker switch:** a relay changed at the wall reaches Tonearm only when cuemix-web reads
+  it. The interface sends `RoomRefresh` when a meter comes on screen, when the window gets
+  focus and every 30 seconds while a meter is shown; the server answers it at once and asks
+  `GET /api/v1/summary?fresh=true`, one request at a time and at least 2 s apart. The result
+  comes back as the usual `power` event. cuemix-web 0.10.0 ignores the query and never reads
+  the relay.
 - **Meters:** the card draws a thin stereo bar right of each dial, like CueMix 5. cuemix-web
   relays the interface's meter bank as `meter_raw` frames (about 30 a second: one byte per
   point of the patch bus, level = −byte / 2 dBFS, 255 silence) and its patch table as `patch`.
@@ -359,7 +375,8 @@ down, why.
   clients) from an allowed `Host` (an IP address always is), so no service token is needed.
   Room commands are open to every Tonearm client, like cuemix-web's own; changing the
   address is a setting and needs a paired device when the admin token is on.
-- **Outbound traffic** goes to the configured address only: no redirects are followed, every
+- **Outbound traffic** goes to the configured address only, through `net::http` and one
+  WebSocket: no redirects are followed, every
   step has a time-out, responses are size-capped, and the address is validated before it is
   saved (`http://host[:port]`, no path, query or credentials; plain http only). An address saved from the interface may not name this machine
   (loopback, `localhost`), the unspecified address, link-local (169.254/16, fe80::/10) or
@@ -408,7 +425,9 @@ live in `automations.json` in the state directory; device passwords go to the se
   challenge (no downgrade). Clients see a generic error; the detail goes to the log. Every
   automation command is an admin action when the admin token is on.
 - **Store:** an unreadable `automations.json` is never overwritten: the store comes up empty
-  and refuses changes. Editing a rule leaves the other rules' triggers, and a hold in
+  and refuses changes. A change that cannot be saved is taken back and answered as a failure.
+  A run that cannot be saved stays in memory and the page says so (`runs_unsaved`).
+  Editing a rule leaves the other rules' triggers, and a hold in
   progress, as they are.
 
 ## Library
@@ -569,7 +588,7 @@ a revision the page refetches on) and `cover_search` (candidates as they arrive)
   time limit so the answer fits in the request's.
 - **Fetching.** `net::Fetcher` is the client for every third-party fetch (the updater has
   its own, see Updater): every hop is checked by the SSRF guard
-  (`radio/ssrf.rs`), the connection goes to the checked address, redirects are re-checked
+  (`net/ssrf.rs`), the connection goes to the checked address, redirects are re-checked
   (and https never drops to http), bodies are capped, images are judged by their first bytes.
   Requests carry a generic `User-Agent` (product, version, project address; nothing about the
   user) and are paced per host: one a second; a 503 or 429 is
@@ -585,7 +604,7 @@ a revision the page refetches on) and `cover_search` (candidates as they arrive)
   longer what Tonearm wrote and puts the old file back byte for byte if it still looks like an
   image. The mode is set on the open file, past the service's `UMask=0077`, because MPD and
   file shares must read the cover. Marks (Wanted, No cover; 100,000 at most) live in
-  `<state>/covers.json`; Wanted albums are searched again weekly (50 a run, the longest
+  `<state>/covers.json`, and one that cannot be saved is refused; Wanted albums are searched again weekly (50 a run, the longest
   waiting first; an album that got a cover some other way, or left the library, leaves the
   list) and what is found becomes a suggestion, never a write.
 - **Bulk job and review.** The bulk job runs only when the user asks: **Search all**
@@ -1065,7 +1084,28 @@ and the comparison working.
 - **Flagged** copies are hidden from the library: the library keeps the full index for the
   finder and serves one without those paths (`library::Handle::set_hidden`), so ids stay the
   same. A group always keeps one copy. **Not duplicates** takes a group off the list until its
-  copies change (its id is a hash of their paths).
+  copies change (its id is a hash of their paths). Flags and dismissed groups are kept by path,
+  so a rename or its undo in Tags & names carries them to the new paths
+  (`Duplicates::follow`, called by `Tidy::follow` before MPD rescans). Batches are followed one
+  by one in the order of the rename log, each once: `followed` in `duplicates.json` is the last
+  one, saved together with the flags. An older version drops it when it saves that file, so it
+  is also kept in `duplicates-followed.json`, read when `duplicates.json` has none. A save that fails moves no flag, and that batch is settled
+  like the ones from before (below) at the next try. A flag set after a
+  batch stays, and a flag whose name another file takes over is dropped. A rename made outside
+  Tonearm is not followed.
+- **Renames from before** are settled once per start, before the first Tags & names job moves a
+  file (`settle_earlier`): `orphans::search` walks each flag through the batches later than the
+  flag and than `followed`. A file still under its name keeps its flag, unless the log shows
+  another file renamed to that name. The flag takes the new name only when that file has the flagged size
+  (or the log shows a tag edit), no other file was renamed to that name, and the file was last
+  changed (`ctime`) between the start and the end of the last logged batch that touched it, give
+  or take 10 minutes, which an import, a restore or a copy made by hand later is not. A batch
+  records its end (`ended_ms`). One without it (older versions) ended when its file was written,
+  unless a later job wrote that file again: after the next batch began, later than 1 s for each
+  rename and 3 s for each tag edit allow, or within a minute of a batch of another run. Then only
+  its start counts, which those versions took just before the batch's own files moved.
+  Anything else is unsure and gets no flag. What moved and what was unsure goes to Activity.
+  An empty music folder (not mounted) settles nothing.
 - **Set aside** moves spare copies, and only those, to the [trash](#trash), one entry per
   song, keeping their paths; after one `update` they leave the library. A copy moves only
   while it is still the file whose audio was compared (same size and time, `move_spare`) and
@@ -1088,7 +1128,12 @@ and the comparison working.
   card (`views/tidy.rs`, `Job`): keep the two alike.
 - **Activity.** Each action that changed something writes one entry when it ends.
 - **State:** `<state>/duplicates.json` (flagged and dismissed; private, replaced atomically,
-  100,000 entries a list).
+  100,000 entries a list). A flag, unflag or dismissal that cannot be saved is taken back and
+  answered as a failure with its reason, so the page never shows a choice a restart would lose.
+- **Blocked** (`DupOverview`): `why` when the folder cannot be written; `aside_blocked` when the
+  disk is full, which stops only the move of exact copies, with `trash_bytes`, what emptying the
+  trash frees. The page shows the reason beside the buttons it disables; flagging and choosing a
+  copy need no space in the music folder and stay available.
   What was set aside before the shared trash moves into it once (`trash/migrate.rs`).
 - **Compare** shows each copy's waveform (`/api/waveform`) and plays it on the room player
   (`LibraryPlay`), which replaces the queue.
@@ -1137,7 +1182,8 @@ Removed albums and the songs Duplicates sets aside go to one trash: the visible 
 the paths they had, so a move is a rename on the same filesystem, and a file
 `<id>/.tonearm-info.json` that describes the entry. The trash folder holds a `.mpdignore` of
 `*` (MPD) and an empty `.ignore` (Jellyfin), both readable by every user (mode 0644) whatever
-the service's umask, since MPD runs as another user; `Bin::startup` repairs their mode and a
+the service's umask, since MPD runs as another user; `Bin::startup` repairs their mode, writes an
+empty `.mpdignore` again (a full disk can cut it short) and a
 rescan follows a repair; one that is a link is left as it is. Nothing is deleted until the trash is emptied,
 and it is never emptied by itself. No scan of Tonearm lists what is in it or in a top-level
 folder that starts with `.tonearm-` (`library::model::is_own`: the library index, the cover
@@ -1163,17 +1209,42 @@ finder's walk, the music-folder probe).
   at the disk to confirm it. A rename the share reports as failed after doing it counts as
   done; a stale handle or an interrupted call is tried twice more; across filesystems the
   file is copied, synced, compared byte by byte and only then removed at the source. It
-  answers with a typed reason (`Refused`), whose text is what the page shows: no system
+  answers with a typed reason (`FileError`), whose text is what the page shows: no system
   wording.
 - **Off the request threads.** Everything that touches the music folder runs on a blocking
-  thread with a 60 s limit (`mover::off`), so a share that hangs costs one job item, not the
+  thread with a time limit (`fsutil::off`, 60 s; `fsutil::off_within` with 10 minutes where
+  a whole file is read or rewritten), so a share that hangs costs one job item, not the
   server; the job stops at the first item that gets no answer. Work that got no answer may
-  still finish, and its reason says so; until it ends nothing else starts (`Bin::settled`).
-  A folder copied across filesystems that fails halfway is put back whole (`mover::carry`).
-  In debug builds
-  `mover::must_be_off` panics when file work runs on a thread that serves requests, which
-  the tests rely on. Whether the folder can be written is asked of the disk every 10 s at
-  most (`Bin::writable`).
+  still finish, and its reason says so; until it ends the trash and Duplicates start nothing
+  else (`Bin::settled`), and a tag write that may still land stays in the journal, so Undo
+  covers it. Tidy counts its own given-up writes and moves
+  (`fsutil::Late`): a tag or rename job asked while one is under way is accepted, shows
+  **Finishing earlier writes**, and begins its file work when the last of them ends. A write
+  that never returns keeps that job waiting for as long as it runs. A restart meanwhile drops
+  what had not begun. A folder copied across filesystems that fails halfway is put back whole
+  (`mover::carry`). In debug builds `fsutil::must_be_off` panics when file work runs on a
+  thread that serves requests, which the tests rely on.
+- **Free space** (`space.rs`). Whether the folder can be written is a permission question
+  (`files::writable`, `access(2)`): no file is created, so a full disk never stops the trash
+  from being emptied. Read-only, no permission and full have their own reasons. Work that needs
+  new space (a tag rewrite's copy, a cover, a move across filesystems) is refused with
+  `FileError::LowSpace` when it would leave less than the reserve: 2 GiB, or a twentieth of a
+  disk smaller than 40 GiB. The size of the file is counted on top, so the reserve holds
+  whatever the rewrite; it covers the state files, the small folders and descriptions of the
+  trash, and other programs writing meanwhile. Thumbnails and waveforms, which can be made
+  again, stop at 64 MiB on the state disk. Renames inside the disk are never refused.
+- **After Empty trash** on a disk still under the reserve, `Bin::space_not_freed` measures the
+  free space for up to 10 s and says in the job's result when less than half of the deleted size
+  came back: a snapshot (ZFS) or another hard link holds the blocks. A file still in the trash
+  folder after a failed move stays listed, so it can be restored.
+- **Leftovers.** A write, copy or move that fails removes its temporary file and the folders it
+  made. At start `files::sweep` removes what a crash left in the music folder, by the exact names
+  Tonearm gives (`.tonearm-copy-N-N.tmp`, `.cover.jpg.tonearm-N-X`, an empty
+  `.tonearm-write-test-N`), and `files::sweep_state` the unfinished writes of the state folder
+  older than an hour. Names carrying the running server's process id are skipped: a copy in
+  progress can look old, because a move keeps the file's time and a NAS sets its own clock. A
+  `.tonearm-N-N.tmp` can be the only copy of a file whose change of case
+  was cut short: it is logged and never deleted.
 - **One owner** (`trash/bin.rs`, `Bin`): the folder, the list and the one job. Album removals
   and restores (`trash/mod.rs`, `Trash`) and Duplicates both use it.
 - **Two kinds of entry.** An album moves all or nothing: what moved goes back when a file
@@ -1374,7 +1445,8 @@ version can extend.
   returns it, only `key_set` is public. An empty root folder or profile means the first one
   Lidarr lists (`GET /api/lidarr/options`); a chosen one that Lidarr no longer has also falls
   back to the first.
-- **Outbound client** (`lidarr/client.rs`, on `net::http`). Only the saved address is
+- **Outbound client** (`lidarr/client.rs`; `lidarr/api.rs` is the keyed request it shares with
+  the slskd client, on `net::http`). Only the saved address is
   contacted: `http` or `https`, an optional URL base, no credentials, query or fragment. The
   host may be on the local network or this machine (Lidarr usually is), but a link-local,
   multicast or unspecified address is refused, and a name is refused when any of its
@@ -1720,6 +1792,21 @@ deep link. An entry left by an earlier load in the same tab can carry the same i
 current one; it matters only when a jump through the browser's history menu lands on it with
 the same page, and the arrow can then step back to the wrong page.
 
+## Scroll place
+
+`.shell` scrolls every page, so the browser restores nothing. On each `hashchange`, before the
+page is replaced, `app.rs` stores the place of the page being left with its history entry
+(`trail.rs`): the scroll offset, and the first link on screen under `.msticky` with its distance
+from the top. Arriving on an entry that has a place restores it (`place.rs`); a new entry has none,
+so a tab or a link opens at the top.
+
+Lists fill after the page is drawn, so for 5 s a restore is applied again each time `#main`
+changes height (a `ResizeObserver`); nothing runs while the page sits still. The link wins over the offset, so rows added or removed above it
+(a catalog that changed meanwhile) do not move what is on screen; without the link the offset is
+used. The artists list draws its chunks up to the link's artist at once. A touch, click, wheel or
+key press ends the restore. A state that decides which rows exist (the search text, an opened
+section) lives outside the page's component, or there is nothing to return to.
+
 ## Focus rings
 
 Rings are styled on `:focus-visible` only, but a browser also matches it for focus moved by
@@ -1925,9 +2012,11 @@ inside the service and saving is refused.
   file carries `helper: 1`, which tells the server the helper is set up: run without a request,
   the helper only writes that file.
 
-`net/http.rs` is the updater's GET client: it returns the status and headers (`304` with the
-ETag, rate limits), reads chunked bodies and large capped downloads with progress, and uses
-the TLS configuration and `User-Agent` of `net::Fetcher`, which accepts only a `200`.
+`net/http.rs` is the one HTTP client for servers whose status matters (the updater, Lidarr,
+slskd, the room and Shelly devices): it returns the status and every header (`304` with the
+ETag, rate limits), reads bodies by length, by chunks or until the close through one capped
+decoder, and uses the TLS configuration and `User-Agent` of `net::Fetcher`, which accepts
+only a `200`.
 
 ## Key choices
 
@@ -2262,7 +2351,7 @@ State directory (`/var/lib/tonearm/`, mode 0700 under systemd):
 | `lidarr-requests.json` | Followed requests. |
 | `musicbrainz-cache.json`, `musicbrainz-related.json`, `listenbrainz-similar.json`, `lidarr-covers/` | Rebuildable caches of Requests and Discover. |
 | `tidy-journal/`, `tidy-lookups.json`, `tidy-retry.json` | Tags & names: the undo log, cached lookups, and the tag changes a job has not written (unreached or failed). |
-| `duplicates.json`, `duplicates-audio.json` | Duplicates: flagged and set-aside copies, groups that are not duplicates; the rebuildable audio keys. |
+| `duplicates.json`, `duplicates-followed.json`, `duplicates-audio.json` | Duplicates: flagged and set-aside copies, groups that are not duplicates; the last rename batch the flags followed; the rebuildable audio keys. |
 | `automations.json` | Devices, rules, last runs. |
 | `ratings.json`, `trash.json` | [Ratings](#ratings) (back this up: it cannot be rebuilt) and what is in the [trash](#trash). |
 | `update-cache.json`, `update-staged/`, `update-request`, `update-status.json` | The updater and its hand-off to the root helper. |
@@ -2319,7 +2408,7 @@ mixing, so both sides of a fade keep their own level.
 | What a like or dislike weighs | `ratings/taste.rs`, `lidarr/discover.rs` | `e2e/ratings.spec.ts`, [Ratings](#ratings) |
 | What removing an album moves | `trash/plan.rs`, `trash/mod.rs` | `tests/ratings.rs`, [Trash](#trash) |
 | The naming convention of Tags & names | `tidy/naming.rs` | `e2e/tidy.spec.ts`, [The naming convention](#the-naming-convention) |
-| Where the server may connect | `radio/ssrf.rs`, `net/fetch.rs`, `net/http.rs` | [Security model](#security-model) |
+| Where the server may connect | `net/ssrf.rs`, `net/fetch.rs`, `net/http.rs` | [Security model](#security-model) |
 | The sandbox | `deploy/tonearm.service`, `deploy/tonearm-update.service`, `deploy/tonearm-host.service` | `deploy/linux-setup.sh` |
 | What the installer asks or writes | `deploy/linux-setup.sh`, `host/files.rs`, `host/setup.rs` | [INSTALL.md](INSTALL.md), `deploy/proxmox-setup.sh` |
 | The look or behaviour of a screen | `views/`, `style/app.css` | [DESIGN-GUIDELINES.md](DESIGN-GUIDELINES.md) |
@@ -2392,7 +2481,7 @@ The file is `--config`, else `$TONEARM_CONFIG`, else `/etc/tonearm/config.toml`.
 
 `net/fetch.rs` is the client for third-party addresses. The first address and every redirect target pass the SSRF text checks, every resolved address must be public, and the connection goes to a checked address. HTTPS uses rustls with the compiled-in Mozilla roots; an https to http redirect is refused. Requests are HTTP/1.0, so no content encodings or chunked bodies. Head and body are size-capped and each hop is timed. Redirects only as many as the caller allows. `truncate` keeps the start of a long (live) body, or what arrived within 3 s; `trusted` is for an administrator-configured address, which may be local, and follows no redirect. Images need both an accepted `Content-Type` and matching magic bytes, and the sniffed type counts. Optional per-host pacing. The user agent names the app and project page only. MusicBrainz asks for a name, a version and a way to learn about the application. A server that answers 503 or 429 can be asked again after 2, 5 and 15 s; a timeout is not retried. A TLS peer that closes without `close_notify` is tolerated, and what arrived is judged by its bytes. A fetcher may be restricted to listed host names and their sub-domains, over `https`, on every hop. Covers, artist photos, Discover and Tags & names share one, so its pacing holds across them. The `ring` provider is deprecated in rustls for lacking post-quantum key exchange; that does not matter for public pictures and metadata, and `aws-lc-rs` needs a bigger C toolchain.
 
-The address rules (`radio/ssrf.rs`): only public unicast addresses pass, not loopback, private, link-local, shared (CGNAT, which Tailscale uses), multicast, reserved or documentation space, and IPv4 carried in IPv6 (mapped, compatible, NAT64, 6to4) is judged as IPv4. Host names must be ASCII (punycode). A last label that looks numeric is refused outright, because `inet_aton` reads `2130706433`, `0x7f.1` or `0177.0.0.1` as IPv4 although Rust's parser does not. Every address a name resolves to must pass, since one private answer among public ones is how DNS rebinding hides.
+The server reads every URL with `net::http::Target::parse` (at most 4,096 characters, `http` or `https`, no user name or password). `check_url` reads pasted and remote addresses: it holds them to 2,048 characters and adds the address rules unless the address is one the configuration trusts. The address rules (`net/ssrf.rs`): only public unicast addresses pass, not loopback, private, link-local, shared (CGNAT, which Tailscale uses), multicast, reserved or documentation space, and IPv4 carried in IPv6 (mapped, compatible, NAT64, 6to4) is judged as IPv4. Host names must be ASCII (punycode). A last label that looks numeric is refused outright, because `inet_aton` reads `2130706433`, `0x7f.1` or `0177.0.0.1` as IPv4 although Rust's parser does not. Every address a name resolves to must pass, since one private answer among public ones is how DNS rebinding hides.
 
 ### Updater HTTP client
 

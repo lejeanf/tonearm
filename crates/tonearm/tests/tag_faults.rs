@@ -6,7 +6,8 @@ mod audio;
 use std::process::Command;
 
 use audio::{EVERY, Folder, Kind};
-use tonearm::tidy::tags::{self, Field, Skip};
+use tonearm::fileerror::FileError;
+use tonearm::tidy::tags::{self, Field};
 
 fn with_file_size_limit<T>(bytes: u64, act: impl FnOnce() -> T) -> T {
     let mut was = libc::rlimit {
@@ -27,7 +28,7 @@ fn with_file_size_limit<T>(bytes: u64, act: impl FnOnce() -> T) -> T {
     out
 }
 
-fn grown(kind: Kind, limit: u64) -> (Result<(), Skip>, Vec<String>, bool) {
+fn grown(kind: Kind, limit: u64) -> (Result<(), FileError>, Vec<String>, bool) {
     let folder = Folder::new("faults");
     let original = kind.bytes();
     let path = folder.put(kind.file(), &original);
@@ -58,7 +59,7 @@ fn in_its_own_process(name: &str, body: impl FnOnce()) {
     );
 }
 
-fn every_kind_out_of_room(mut check: impl FnMut(Kind, u64, Skip)) {
+fn every_kind_out_of_room(mut check: impl FnMut(Kind, u64, FileError)) {
     // SAFETY: ignoring SIGXFSZ turns an oversized write into an error, with no handler to run.
     unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) };
     for kind in EVERY {
