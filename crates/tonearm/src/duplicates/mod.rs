@@ -42,21 +42,6 @@ pub struct Config {
     pub activity: Option<crate::engine::Handle>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DupError(pub String);
-
-impl std::fmt::Display for DupError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for DupError {}
-
-fn refuse(why: impl Into<String>) -> DupError {
-    DupError(why.into())
-}
-
 #[derive(Clone)]
 struct Detected {
     index: Arc<Index>,
@@ -546,21 +531,21 @@ impl Duplicates {
         })
     }
 
-    async fn writable(&self) -> Result<(), DupError> {
+    async fn writable(&self) -> Result<(), String> {
         let trash = self.trash.clone();
         off(move || trash.writable().map_err(FileError::Other))
             .await
-            .map_err(|e| refuse(e.to_string()))
+            .map_err(String::from)
     }
 
-    async fn check_request(&self, paths: &[String]) -> Result<(), DupError> {
+    async fn check_request(&self, paths: &[String]) -> Result<(), String> {
         if paths.is_empty() || paths.len() > MAX_PER_REQUEST {
-            return Err(refuse(format!(
+            return Err(format!(
                 "send between 1 and {MAX_PER_REQUEST} paths at a time"
-            )));
+            ));
         }
         if let Some(bad) = paths.iter().find(|p| !plain(p)) {
-            return Err(refuse(format!("{bad:?} is not a path in the music folder")));
+            return Err(format!("{bad:?} is not a path in the music folder"));
         }
         self.writable().await
     }
@@ -575,7 +560,7 @@ impl Duplicates {
             .collect()
     }
 
-    pub async fn flag(self: &Arc<Self>, paths: Vec<String>) -> Result<DupDone, DupError> {
+    pub async fn flag(self: &Arc<Self>, paths: Vec<String>) -> Result<DupDone, String> {
         self.check_request(&paths).await?;
         let _w = self.writing.lock().await;
         let me = self.clone();
@@ -596,8 +581,7 @@ impl Duplicates {
                 .map_err(FileError::Other)?;
             Ok((n, flagged, failed))
         })
-        .await
-        .map_err(|e| refuse(e.to_string()))?;
+        .await?;
         let (n, flagged, failed): (usize, Vec<String>, Vec<String>) = flagged;
         self.apply_hidden();
         self.bell.ring();
@@ -611,7 +595,7 @@ impl Duplicates {
         })
     }
 
-    pub async fn unflag(self: &Arc<Self>, paths: Vec<String>) -> Result<DupDone, DupError> {
+    pub async fn unflag(self: &Arc<Self>, paths: Vec<String>) -> Result<DupDone, String> {
         self.check_request(&paths).await?;
         let _w = self.writing.lock().await;
         let listed = self.store.all(List::Flagged);
@@ -622,8 +606,7 @@ impl Duplicates {
                 .remove(List::Flagged, &wanted)
                 .map_err(FileError::Other)
         })
-        .await
-        .map_err(|e| refuse(e.to_string()))?;
+        .await?;
         self.apply_hidden();
         self.bell.ring();
         if n > 0 {
@@ -640,16 +623,14 @@ impl Duplicates {
         })
     }
 
-    pub async fn dismiss(self: &Arc<Self>, id: &str) -> Result<(), DupError> {
+    pub async fn dismiss(self: &Arc<Self>, id: &str) -> Result<(), String> {
         if id.len() != 16 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(refuse("not a group"));
+            return Err("not a group".to_owned());
         }
         self.writable().await?;
         let _w = self.writing.lock().await;
         let (me, id) = (self.clone(), id.to_owned());
-        off(move || me.store.dismiss(&id).map_err(FileError::Other))
-            .await
-            .map_err(|e| refuse(e.to_string()))?;
+        off(move || me.store.dismiss(&id).map_err(FileError::Other)).await?;
         self.bell.ring();
         Ok(())
     }
@@ -719,15 +700,14 @@ impl Duplicates {
         self.trash.job()
     }
 
-    pub async fn set_aside(self: &Arc<Self>, paths: Vec<String>) -> Result<WorkStatus, DupError> {
+    pub async fn set_aside(self: &Arc<Self>, paths: Vec<String>) -> Result<WorkStatus, String> {
         let aside = if paths.is_empty() {
             self.writable().await?;
             let me = self.clone();
-            let mut all: Vec<String> = off(move || Ok(spares(&me.groups()).into_keys().collect()))
-                .await
-                .map_err(|e| refuse(e.to_string()))?;
+            let mut all: Vec<String> =
+                off(move || Ok(spares(&me.groups()).into_keys().collect())).await?;
             if all.is_empty() {
-                return Err(refuse("no exact copy to set aside"));
+                return Err("no exact copy to set aside".to_owned());
             }
             all.sort();
             all
@@ -741,7 +721,7 @@ impl Duplicates {
         self: &Arc<Self>,
         flag: Vec<String>,
         aside: Vec<String>,
-    ) -> Result<WorkStatus, DupError> {
+    ) -> Result<WorkStatus, String> {
         self.launch(Work::FIX, flag, aside).await
     }
 
@@ -750,17 +730,14 @@ impl Duplicates {
         work: Work,
         flag: Vec<String>,
         aside: Vec<String>,
-    ) -> Result<WorkStatus, DupError> {
+    ) -> Result<WorkStatus, String> {
         let moves = Moves {
             dups: self.clone(),
             work,
             flag,
             aside,
         };
-        self.trash
-            .run_job(Arc::new(moves), None)
-            .await
-            .map_err(refuse)
+        self.trash.run_job(Arc::new(moves), None).await
     }
 
     async fn admit(&self, flag: &[String], aside: &[String]) -> Result<usize, String> {
@@ -770,7 +747,7 @@ impl Duplicates {
                 "send between 1 and {MAX_PER_REQUEST} paths at a time"
             ));
         }
-        self.writable().await.map_err(|e| e.0)?;
+        self.writable().await?;
         self.trash.room_for(aside.len())?;
         Ok(total)
     }
@@ -848,20 +825,20 @@ impl Duplicates {
     pub async fn set_aside_replaced(
         self: &Arc<Self>,
         paths: Vec<String>,
-    ) -> Result<DupDone, DupError> {
+    ) -> Result<DupDone, String> {
         self.check_request(&paths).await?;
         let index = self
             .library
             .as_ref()
             .map(library::Handle::raw_index)
-            .ok_or_else(|| refuse("the library is not running"))?;
+            .ok_or("the library is not running")?;
         if let Some(bad) = paths.iter().find(|p| index.track(p).is_none()) {
-            return Err(refuse(format!("{bad:?} is not a track of the library")));
+            return Err(format!("{bad:?} is not a track of the library"));
         }
         let _w = self.writing.lock().await;
         let _t = self.trash.writing.lock().await;
-        self.trash.settled().map_err(refuse)?;
-        self.trash.room_for(paths.len()).map_err(refuse)?;
+        self.trash.settled()?;
+        self.trash.room_for(paths.len())?;
         let mut done = DupDone::default();
         let mut moved = Vec::new();
         for p in paths {

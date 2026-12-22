@@ -8,18 +8,6 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
-### Fixed
-
-- A volume dial turned quickly sends its last value; before, it could be lost and the dial
-  jumped back. The dial also stays put while a finger rests on it or the room is slow to
-  answer.
-- A dial or power button whose command is never answered says so after ten seconds and shows
-  the real value again.
-- A settings switch the server refuses now says why and goes back.
-- The room controls ask cuemix-web to read the speaker switch again when they are shown or
-  focused, and every 30 seconds, so a change at the wall reaches the button (with the
-  cuemix-web release after 0.10.0).
-
 ### Added
 
 - **Tags & names: Fix all spellings.** The Artists tab takes you through the artists spelled
@@ -55,6 +43,15 @@ means nothing has been released yet.
 
 ### Fixed
 
+- A volume dial turned quickly sends its last value; before, it could be lost and the dial
+  jumped back. The dial also stays put while a finger rests on it or the room is slow to
+  answer.
+- A dial or power button whose command is never answered says so after ten seconds and shows
+  the real value again.
+- A settings switch the server refuses now says why and goes back.
+- The room controls ask cuemix-web to read the speaker switch again when they are shown or
+  focused, and every 30 seconds, so a change at the wall reaches the button (with the
+  cuemix-web release after 0.10.0).
 - A tag or rename job that crashes ends as **Interrupted** instead of staying running until
   a restart.
 - **iPhone Home Screen app: the status bar is solid black** instead of see-through, which left

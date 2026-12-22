@@ -151,10 +151,6 @@ impl Store {
         self.edit(|d| d.add(list, entries))
     }
 
-    pub fn add_unsaved(&self, list: List, entries: Vec<(String, Entry)>) -> Result<usize, String> {
-        self.lock().add(list, entries)
-    }
-
     pub fn room(&self, list: List) -> usize {
         let d = self.lock();
         let len = match list {
@@ -297,20 +293,13 @@ mod tests {
     }
 
     #[test]
-    fn unsaved_changes_show_at_once_and_reach_the_file_with_a_flush() {
+    fn an_unsaved_removal_shows_at_once_and_reaches_the_file_with_a_flush() {
         let dir = TempDir::new("dupflush");
         let s = Store::open(Some(&dir));
         s.add(List::Aside, vec![("a/1.mp3".into(), entry("one"))])
             .unwrap();
-        assert_eq!(
-            s.add_unsaved(List::Aside, vec![("a/2.mp3".into(), entry("two"))]),
-            Ok(1)
-        );
         assert_eq!(s.remove_unsaved(List::Aside, &["a/1.mp3".into()]), 1);
-        assert_eq!(
-            s.all(List::Aside).into_keys().collect::<Vec<_>>(),
-            ["a/2.mp3"]
-        );
+        assert!(s.all(List::Aside).is_empty());
         assert_eq!(
             Store::open(Some(&dir))
                 .all(List::Aside)
@@ -320,13 +309,7 @@ mod tests {
             "the file still has what was saved"
         );
         s.flush().unwrap();
-        assert_eq!(
-            Store::open(Some(&dir))
-                .all(List::Aside)
-                .into_keys()
-                .collect::<Vec<_>>(),
-            ["a/2.mp3"]
-        );
+        assert!(Store::open(Some(&dir)).all(List::Aside).is_empty());
     }
 
     #[test]
