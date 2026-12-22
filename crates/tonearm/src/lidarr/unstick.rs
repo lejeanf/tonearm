@@ -18,7 +18,7 @@ use super::store::{Entry, SoulseekFetch};
 use super::{Inner, Lidarr, LidarrError, model, slskd, unzip};
 use crate::engine::activity::NewEntry;
 use crate::net::Fetcher;
-use crate::secrets::Secret;
+use crate::secrets::{KeySlot, Secret};
 use crate::util::{lock, now_ms};
 
 pub const SLSKD_KEY_NAME: &str = "slskd_api_key";
@@ -314,31 +314,7 @@ impl Lidarr {
     }
 
     pub fn set_slskd_key(&self, key: &str) -> Result<(), LidarrError> {
-        let key = key.trim();
-        if !crate::secrets::valid_key(key) {
-            return Err(invalid(
-                "the API key may only contain letters, digits and punctuation",
-            ));
-        }
-        match &self.inner.secrets {
-            Some(s) => {
-                let mut s = lock(s);
-                if s.is_provisioned(SLSKD_KEY_NAME) {
-                    return Err(invalid(
-                        "the API key is set as a systemd credential: change it there",
-                    ));
-                }
-                let result = if key.is_empty() {
-                    s.remove(SLSKD_KEY_NAME)
-                } else {
-                    s.set(SLSKD_KEY_NAME, Secret::new(key))
-                };
-                result.map_err(|_| LidarrError::Failed("the key could not be saved".into()))?;
-            }
-            None => {
-                *lock(&self.inner.unstick.memory_key) = (!key.is_empty()).then(|| Secret::new(key));
-            }
-        }
+        self.inner.slskd_key_slot().set(key)?;
         self.inner.bump();
         Ok(())
     }
@@ -736,14 +712,16 @@ impl Inner {
         }
     }
 
-    fn slskd_key(&self) -> Option<Secret> {
-        match &self.secrets {
-            Some(s) => lock(s)
-                .get(SLSKD_KEY_NAME)
-                .filter(|k| !k.expose().is_empty())
-                .cloned(),
-            None => lock(&self.unstick.memory_key).clone(),
+    fn slskd_key_slot(&self) -> KeySlot<'_> {
+        KeySlot {
+            name: SLSKD_KEY_NAME,
+            secrets: self.secrets.as_deref(),
+            memory: &self.unstick.memory_key,
         }
+    }
+
+    fn slskd_key(&self) -> Option<Secret> {
+        self.slskd_key_slot().get()
     }
 
     fn slskd(&self) -> Option<slskd::Client> {

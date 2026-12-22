@@ -124,6 +124,24 @@ test.describe("with a live cuemix-web", () => {
 test.describe("the player's own volume", () => {
   const server = useServer({ env: { TONEARM_CUEMIX_URL: "" } }, { needs: "player" });
 
+  test("a quick turn of the player's volume always sends its last value", async ({ page }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+    await page.goto(`${server.url}/#/settings`);
+    const dial = page.getByRole("slider", { name: "Volume" });
+    await expect(dial).toHaveAttribute("aria-valuenow", "100");
+    await dial.evaluate((e) => {
+      for (let i = 0; i < 8; i++) e.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    });
+    await page.waitForTimeout(1500);
+    await page.reload();
+    await expect(dial).toHaveAttribute("aria-valuenow", "92");
+    expect(errors).toEqual([]);
+    await dial.press("End");
+    await expect(dial).toHaveAttribute("aria-valuenow", "100");
+    await page.waitForTimeout(500);
+  });
+
   test("one dial turns it, and On mutes and returns to the same level", async ({ page }) => {
     await page.goto(`${server.url}/#/settings`);
     const dial = page.getByRole("slider", { name: "Volume" });
@@ -212,6 +230,171 @@ test.describe("with a fake room", () => {
       return Number((box.querySelector(".mbar") as HTMLElement).style.getPropertyValue("--l") || 0);
     });
 
+  test("the switch is read again when the room is opened, focused and every half minute", async ({ page }) => {
+    const asked = () => fake.refreshes.length;
+    await page.clock.install();
+    let before = asked();
+    await page.goto(`${server.url}/#/settings`);
+    await expect.poll(asked).toBeGreaterThan(before);
+
+    await page.waitForTimeout(2500);
+    before = asked();
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect.poll(asked).toBeGreaterThan(before);
+
+    await page.waitForTimeout(2500);
+    before = asked();
+    await page.clock.fastForward(31_000);
+    await expect.poll(asked).toBeGreaterThan(before);
+  });
+
+  const watchDial = (page: Page, name: string) =>
+    page.getByRole("slider", { name }).evaluate((dial) => {
+      const seen = [Number(dial.getAttribute("aria-valuenow"))];
+      (window as unknown as { dialSeen: number[] }).dialSeen = seen;
+      new MutationObserver(() => seen.push(Number(dial.getAttribute("aria-valuenow")))).observe(dial, {
+        attributeFilter: ["aria-valuenow"],
+      });
+    });
+  const dialSeen = (page: Page) => page.evaluate(() => (window as unknown as { dialSeen: number[] }).dialSeen);
+
+  const pressDown = (page: Page, name: string, times: number) =>
+    page.getByRole("slider", { name }).evaluate((dial, times) => {
+      for (let i = 0; i < times; i++) dial.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    }, times);
+
+  test("a quick turn always sends its last value", async ({ page }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+    fake.command({ cmd: "set", param: "main_vol", db: -33 });
+    await page.goto(`${server.url}/#/settings`);
+    await expect(page.getByRole("slider", { name: "Monitors" })).toHaveAttribute("aria-valuenow", "-33");
+    await pressDown(page, "Monitors", 8);
+    await expect.poll(() => fake.room.main.db).toBe(-41);
+    expect(errors).toEqual([]);
+  });
+
+  test("a slow room never pulls the dial back to an older value", async ({ page }) => {
+    fake.command({ cmd: "set", param: "main_vol", db: -33 });
+    await page.goto(`${server.url}/#/settings`);
+    const dial = page.getByRole("slider", { name: "Monitors" });
+    await expect(dial).toHaveAttribute("aria-valuenow", "-33");
+    await watchDial(page, "Monitors");
+    fake.delay = 1500;
+    try {
+      await pressDown(page, "Monitors", 1);
+      await page.waitForTimeout(100);
+      await pressDown(page, "Monitors", 3);
+      await expect.poll(() => fake.room.main.db, { timeout: 10_000 }).toBe(-37);
+      await page.waitForTimeout(1500);
+    } finally {
+      fake.delay = 0;
+    }
+    const seen = await dialSeen(page);
+    expect(seen).toEqual([...seen].sort((a, b) => b - a));
+    expect(seen.at(-1)).toBe(-37);
+  });
+
+  test("a finger resting on the dial keeps it, and the room takes over after", async ({ page }) => {
+    fake.command({ cmd: "set", param: "main_vol", db: -33 });
+    await page.goto(`${server.url}/#/settings`);
+    const dial = page.getByRole("slider", { name: "Monitors" });
+    await expect(dial).toHaveAttribute("aria-valuenow", "-33");
+    const box = (await dial.boundingBox())!;
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x, y + 20, { steps: 5 });
+    await page.waitForTimeout(200);
+    const held = (await dial.getAttribute("aria-valuenow"))!;
+    expect(Number(held)).toBeLessThan(-33);
+    await page.waitForTimeout(1200);
+    fake.command({ cmd: "set", param: "main_vol", db: -60 });
+    await page.waitForTimeout(500);
+    await expect(dial).toHaveAttribute("aria-valuenow", held);
+    await page.mouse.up();
+    await expect(dial).toHaveAttribute("aria-valuenow", "-60");
+  });
+
+  test("lifting the finger, hiding the page and leaving it all send the last value at once", async ({ page }) => {
+    fake.command({ cmd: "set", param: "main_vol", db: -33 });
+    await page.clock.install();
+    await page.goto(`${server.url}/#/settings`);
+    const dial = page.getByRole("slider", { name: "Monitors" });
+    await expect(dial).toHaveAttribute("aria-valuenow", "-33");
+    await page.clock.pauseAt(Date.now() + 60_000);
+
+    const box = (await dial.boundingBox())!;
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x, y + 10);
+    await page.mouse.move(x, y + 20);
+    await page.mouse.up();
+    const lifted = Number(await dial.getAttribute("aria-valuenow"));
+    await expect.poll(() => fake.room.main.db).toBe(lifted);
+
+    await page.clock.runFor(1000);
+    await pressDown(page, "Monitors", 2);
+    await page.evaluate(() => {
+      Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+    });
+    await expect.poll(() => fake.room.main.db).toBe(lifted - 2);
+    await page.evaluate(() => {
+      delete (document as unknown as { hidden?: boolean }).hidden;
+      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+    });
+
+    await page.clock.runFor(1000);
+    await pressDown(page, "Monitors", 2);
+    await page.evaluate(() => (location.hash = "#/settings/playback"));
+    await expect.poll(() => fake.room.main.db).toBe(lifted - 4);
+  });
+
+  test("a refused level says why and returns the dial to the real value", async ({ page }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+    fake.command({ cmd: "set", param: "main_vol", db: -33 });
+    await page.goto(`${server.url}/#/settings`);
+    const dial = page.getByRole("slider", { name: "Monitors" });
+    await expect(dial).toHaveAttribute("aria-valuenow", "-33");
+    fake.refusal = "the interface is busy";
+    try {
+      await pressDown(page, "Monitors", 4);
+      await expect(page.getByText("The room said: the interface is busy")).toBeVisible();
+      await expect(dial).toHaveAttribute("aria-valuenow", "-33");
+    } finally {
+      fake.refusal = null;
+    }
+    expect(errors).toEqual([]);
+  });
+
+  test("a level that is never answered gives the dial back and says so", async ({ page }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+    await page.routeWebSocket(/\/ws/, (ws) => {
+      const server = ws.connectToServer();
+      ws.onMessage((m) => {
+        if (!String(m).includes('"room_set"')) server.send(m);
+      });
+    });
+    fake.command({ cmd: "set", param: "main_vol", db: -33 });
+    await page.clock.install();
+    await page.goto(`${server.url}/#/settings`);
+    const dial = page.getByRole("slider", { name: "Monitors" });
+    await expect(dial).toHaveAttribute("aria-valuenow", "-33");
+    await pressDown(page, "Monitors", 3);
+    await page.clock.runFor(5000);
+    await expect(dial).toHaveAttribute("aria-valuenow", "-36");
+    await page.clock.runFor(7000);
+    await expect(page.getByText("The server did not answer")).toBeVisible();
+    await expect(dial).toHaveAttribute("aria-valuenow", "-33");
+    expect(errors).toEqual([]);
+  });
+
   test("meters follow the signal, and an off channel turns grey", async ({ page }) => {
     await page.goto(`${server.url}/#/settings`);
     const monitors = page.getByRole("button", { name: "Monitors power" });
@@ -285,5 +468,28 @@ test.describe("with a fake room", () => {
     await expect(meter).toBeInViewport();
     await expect.poll(inASecond).toBeGreaterThan(5);
     fake.room.meters = "still";
+  });
+});
+
+test.describe("a setting this device may not change", () => {
+  let fake: Awaited<ReturnType<typeof startFakeCuemix>>;
+  const server = useServer(async () => {
+    fake = await startFakeCuemix();
+    return { env: { TONEARM_CUEMIX_URL: fake.url, TONEARM_ADMIN_TOKEN: "true" } };
+  });
+  test.afterAll(async () => {
+    await fake?.stop();
+  });
+
+  test("a refused switch says why, goes back and raises no error", async ({ page }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+    await page.goto(`${server.url}/#/settings/playback`);
+    const toggle = page.getByRole("switch", { name: "Show headphones" });
+    await expect(toggle).toHaveAttribute("aria-checked", "true");
+    await toggle.click();
+    await expect(page.getByText(/pair/i).first()).toBeVisible();
+    await expect(toggle).toHaveAttribute("aria-checked", "true");
+    expect(errors).toEqual([]);
   });
 });

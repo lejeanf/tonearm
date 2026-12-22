@@ -698,6 +698,14 @@ MUTATIONS = [
         "if found.is_some() && (body.is_empty() || !cut_short) {",
         "if found.is_some() {",
     ),
+    (
+        "the pasted-address cap applied to redirects",
+        "lib|a_long_signed_redirect_is_followed",
+        "the address is not valid",
+        "net/http.rs",
+        "const MAX_TARGET_LEN: usize = 4096;",
+        "const MAX_TARGET_LEN: usize = 2048;",
+    ),
 ]
 
 

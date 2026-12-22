@@ -9,6 +9,7 @@ mod live;
 mod media;
 mod now_playing;
 mod perf;
+mod place;
 mod preload;
 mod room;
 mod route;

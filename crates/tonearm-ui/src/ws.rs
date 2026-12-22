@@ -20,7 +20,10 @@ use crate::perf;
 
 const LOST: &str = "The connection was lost";
 const ACK_TIMEOUT: Duration = Duration::from_millis(2_500);
+const DIAL_ANSWER_LIMIT: Duration = Duration::from_secs(10);
+const UNANSWERED: &str = "The server did not answer";
 const OUTBOX_MAX_AGE_MS: f64 = 20_000.0;
+const ROOM_REFRESH_EVERY: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -164,6 +167,13 @@ impl Conn {
             );
         }
         wake.forget();
+        let focus = Closure::<dyn FnMut()>::new(move || conn.refresh_room());
+        if let Some(window) = web_sys::window() {
+            let _ =
+                window.add_event_listener_with_callback("focus", focus.as_ref().unchecked_ref());
+        }
+        focus.forget();
+        set_interval(move || conn.refresh_room(), ROOM_REFRESH_EVERY);
         conn
     }
 
@@ -171,6 +181,19 @@ impl Conn {
         self.meter_watchers
             .update_value(|n| *n = if on { *n + 1 } else { n.saturating_sub(1) });
         self.sync_meters();
+    }
+
+    fn refresh_room(self) {
+        if !self.meters_on.get_value() {
+            return;
+        }
+        let msg = ClientMsg::Command {
+            id: self.take_id(),
+            cmd: Command::RoomRefresh,
+        };
+        if let Ok(text) = serde_json::to_string(&msg) {
+            self.send_text(&text);
+        }
     }
 
     fn sync_meters(self) {
@@ -189,6 +212,7 @@ impl Conn {
             .unwrap_or_default(),
         ) {
             self.meters_on.set_value(want);
+            self.refresh_room();
         }
         if !want {
             self.meters.set_value(crate::room::QUIET);
@@ -393,12 +417,27 @@ impl Conn {
     }
 
     pub fn send_toast(self, cmd: Command) {
+        self.send_toast_then(cmd, || {});
+    }
+
+    pub fn send_toast_then(self, cmd: Command, answered: impl FnOnce() + 'static) {
         let st = crate::ui::store();
+        let id = self.next_id.get_value();
         self.send(cmd, move |r| {
+            answered();
             if let Err(e) = r {
                 st.tell(&e);
             }
         });
+        set_timeout(
+            move || {
+                let waiter = self.waiting.try_update_value(|w| w.remove(&id)).flatten();
+                if let Some(done) = waiter {
+                    done(Err(UNANSWERED.to_owned()));
+                }
+            },
+            DIAL_ANSWER_LIMIT,
+        );
     }
 
     fn on_message(self, text: &str) {
