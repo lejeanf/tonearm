@@ -8,7 +8,7 @@ use tonearm_proto::duplicates::fmt_bytes;
 use tonearm_proto::ratings::{
     TrashDone, TrashGhost, TrashItem, TrashKind, TrashList, TrashRequest,
 };
-use tonearm_proto::tidy::{WorkStatus, plural};
+use tonearm_proto::tidy::plural;
 
 use super::bin_table::{Ask, Columns, Confirm, Job, Picked, Row, Table, bump, send};
 use crate::http;
@@ -130,12 +130,6 @@ pub fn Trash() -> impl IntoView {
     let writable = Signal::derive(move || {
         data.with(|d| matches!(d, Some(Ok(l)) if l.writable && !l.job.running))
     });
-    let job = Memo::new(move |_| {
-        data.with(|d| match d {
-            Some(Ok(l)) => l.job.clone(),
-            _ => WorkStatus::default(),
-        })
-    });
     let restore = Callback::new(move |keys: Vec<String>| {
         let ids: Vec<u64> = keys.iter().filter_map(|k| k.parse().ok()).collect();
         match ids.as_slice() {
@@ -170,7 +164,6 @@ pub fn Trash() -> impl IntoView {
             body: None,
         }));
     };
-    let retry = Signal::derive(move || of(data, |l| l.retry));
     let folder = Memo::new(move |_| of(data, |l| l.folder.clone()));
     let cols = Columns {
         what: "Album or song \u{b7} where it goes back",
@@ -223,7 +216,7 @@ pub fn Trash() -> impl IntoView {
         }
     };
     view! {
-        <Job job=job retry=retry rev=rev/>
+        <Job rev=rev/>
         {move || match state.get() {
             None => loading(LOADING),
             Some(Err(e)) => failed(e),

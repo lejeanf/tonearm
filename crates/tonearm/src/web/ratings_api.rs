@@ -5,9 +5,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use tonearm_proto::ratings::{
-    RemoveRequest, TrashDone, TrashIds, TrashJob, TrashName, TrashRequest,
-};
+use tonearm_proto::ratings::{RemoveRequest, TrashDone, TrashIds, TrashName, TrashRequest};
 use tonearm_proto::tidy::WorkStatus;
 
 use super::guard::{Gate, no_store};
@@ -27,7 +25,6 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/api/trash/restore-many", post(restore_many))
         .route("/api/trash/empty", post(empty))
         .route("/api/trash/stop", post(stop))
-        .route("/api/trash/job", get(job))
         .route("/api/trash/retry", post(retry))
         .route("/api/trash/ghost/delete", post(ghost_delete))
 }
@@ -144,17 +141,6 @@ async fn stop(
     }
     app.trash.stop();
     no_store(StatusCode::NO_CONTENT.into_response())
-}
-
-async fn job(State(app): State<AppState>) -> Response {
-    let list = app.trash.list();
-    no_store(
-        Json(TrashJob {
-            job: list.job,
-            retry: list.retry,
-        })
-        .into_response(),
-    )
 }
 
 async fn retry(

@@ -312,7 +312,7 @@ async fn albums_and_songs_share_the_list_go_back_together_and_empty_together() -
     let job = finished(&trash).await?;
     assert_eq!(job.summary, "2 of 3 restored, 1 failed");
     assert_eq!(job.failed, ["999: not in the trash any more"]);
-    assert!(trash.list().retry, "what failed can be tried again");
+    assert!(trash.list().job.retry > 0, "what failed can be tried again");
     assert!(root.join("B/mixed/one.flac").exists() && root.join("B/mixed/two.flac").exists());
     assert!(trash.list().items.is_empty());
     assert!(trash.restore_many(Vec::new()).await.is_err());

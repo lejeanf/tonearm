@@ -86,8 +86,6 @@ pub struct DupOverview {
     pub spare_bytes: u64,
     #[serde(default)]
     pub job: crate::tidy::WorkStatus,
-    #[serde(default)]
-    pub retry: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

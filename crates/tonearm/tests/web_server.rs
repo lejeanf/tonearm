@@ -823,7 +823,7 @@ async fn trash_changes_need_a_paired_device() -> TestResult {
             r.status
         );
     }
-    let job = http_get(h.addr, "/api/trash/job").await?;
+    let job = http_get(h.addr, "/api/trash").await?;
     assert_eq!(job.status, 200);
     let job_text = String::from_utf8_lossy(&job.body);
     assert!(job_text.contains(r#""total":5000"#), "{job_text}");
@@ -838,15 +838,15 @@ async fn a_trash_job_is_pushed_over_the_socket() -> TestResult {
     let mut ws = connect(&h).await?;
     let paired = [("Content-Type", "application/json")];
     let body = r#"{"ids":[1]}"#;
-    let r = http_request(
-        h.addr,
-        "POST",
-        "/api/trash/restore-many",
-        &paired,
-        Some(body),
-    )
-    .await?;
-    assert_eq!(r.status, 202);
+    let mut status = 409;
+    while status == 409 {
+        let url = "/api/trash/restore-many";
+        status = http_request(h.addr, "POST", url, &paired, Some(body))
+            .await?
+            .status;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(status, 202, "the start-up check is over");
     loop {
         let msg = next_json(&mut ws).await?;
         let status = &msg["status"];

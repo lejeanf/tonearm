@@ -425,10 +425,6 @@ impl Bin {
         self.job.status()
     }
 
-    pub fn can_retry(&self) -> bool {
-        self.job.can_retry()
-    }
-
     pub async fn retry(self: &Arc<Self>) -> Result<WorkStatus, String> {
         if self.job.status().running {
             return Err("it is still running".to_owned());
@@ -735,7 +731,6 @@ impl Bin {
             items,
             folder: self.folder(),
             job: self.job(),
-            retry: self.can_retry(),
             left_behind: count(self.left_behind()),
             ..TrashList::default()
         }
@@ -1035,7 +1030,7 @@ mod tests {
         bin.stepped("A/1.flac", "A/1.flac", Ok(true));
         bin.stepped("k2", "A/2.flac", Err(FileError::Other("busy".to_owned())));
         bin.stepped("A/3.flac", "A/3.flac", Ok(false));
-        assert!(!bin.can_retry(), "not while it runs");
+        assert_eq!(bin.job().retry, 0, "not while it runs");
         assert!(bin.retry().await.is_err());
         let end = bin.ending("fixed", None);
         assert!(bin.job().running, "still running until it is logged");
@@ -1049,7 +1044,7 @@ mod tests {
         bin.end();
         drop(run);
         assert_eq!(bin.job().summary, end.summary, "not Interrupted");
-        assert!(bin.can_retry() && bin.list().retry);
+        assert_eq!((bin.job().retry, bin.list().job.retry), (1, 1));
         let again = bin.retry().await.unwrap();
         assert!(
             again.running && again.what == "Again" && again.total == 1,
@@ -1066,7 +1061,7 @@ mod tests {
         bin.end();
         drop(run);
         assert_eq!(bin.job().summary, "1 of 1 restored");
-        assert!(!bin.can_retry(), "nothing failed");
+        assert_eq!(bin.job().retry, 0, "nothing failed");
         let run = bin.begin("Restoring", 3).expect("starts");
         drop(run);
         assert_eq!(bin.job().summary, "Interrupted");

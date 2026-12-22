@@ -23,6 +23,8 @@ means nothing has been released yet.
   another is written; they run in order and the library is read again once, after the last.
 - A damaged state file is kept as `<name>.damaged` instead of being overwritten.
 - Failure reasons read the same in Tags & names, Duplicates and the trash.
+- Duplicates and Trash show a running job as it happens, on the same progress card as Tags &
+  names; **Retry failed** says how many it will try again.
 - Loading and error messages look and read the same on every page, and a screen reader
   announces an error when it appears.
 

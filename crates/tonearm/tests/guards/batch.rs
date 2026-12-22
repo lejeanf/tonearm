@@ -77,7 +77,10 @@ async fn one_bad_item_does_not_stop_the_others() -> TestResult {
     println!("fix: {}", job["job"]);
     assert_eq!(job["job"]["total"], 5, "read back by a new request: {job}");
     assert_eq!(job["job"]["errors"], 2, "{job}");
-    assert_eq!(job["retry"], true, "what failed can be sent again: {job}");
+    assert_eq!(
+        job["job"]["retry"], 2,
+        "what failed can be sent again: {job}"
+    );
     plain_words(&job)?;
     for n in [1, 3] {
         assert!(!app.holds(&spare(n)), "{n} did not move");

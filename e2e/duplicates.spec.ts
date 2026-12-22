@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { expectNoSeriousAxe, gotoReady, useServer } from "./helpers";
+import { expectNoSeriousAxe, gotoReady, pushedTrashJob, useServer } from "./helpers";
 
 const MAIN = "The Example Band/First Light/01 Opening.flac";
 const DOWNLOAD = "Downloads/The Example Band/First Light/01 Opening.flac";
@@ -154,14 +154,7 @@ test("a running set-aside shows how far it is, with Stop, and locks the other bu
     };
     await route.fulfill({ json: overview });
   });
-  await page.route("**/api/trash/job", (route) =>
-    route.fulfill({
-      json: {
-        job: { running: true, what: "Setting aside", done: 34, total: 1200, current: DOWNLOAD, moved: 33, errors: 1, stoppable: true, stopping: stopped },
-        retry: false,
-      },
-    }),
-  );
+  await pushedTrashJob(page, () => ({ running: true, what: "Setting aside", done: 34, total: 1200, current: DOWNLOAD, moved: 33, errors: 1, stoppable: true, stopping: stopped }));
   await open(page);
   const card = page.getByRole("region", { name: "Progress" });
   await expect(card).toContainText("Setting aside 34 of 1,200…");
@@ -176,12 +169,9 @@ test("a running set-aside shows how far it is, with Stop, and locks the other bu
 
 test("an unfolded song stays as it is while a job runs, and Skip unfolds the next one", async ({ page }) => {
   let overviews = 0;
-  let asks = 0;
-  const job = () => ({ running: true, what: "Setting aside", done: asks, total: 1200, current: DOWNLOAD, moved: asks, errors: 0, stoppable: true, stopping: false });
-  await page.route("**/api/trash/job", (route) => {
-    asks += 1;
-    return route.fulfill({ json: { job: job(), retry: false } });
-  });
+  let done = 0;
+  const job = () => ({ running: true, what: "Setting aside", done, total: 1200, current: DOWNLOAD, moved: done, errors: 0, stoppable: true, stopping: false });
+  const push = await pushedTrashJob(page, job);
   await page.route("**/api/duplicates", async (route) => {
     const overview = await (await route.fetch()).json();
     const moon = overview.groups.find((g: { title: string }) => g.title === "Paper Moon");
@@ -200,10 +190,11 @@ test("an unfolded song stays as it is while a job runs, and Skip unfolds the nex
   await moon.getByRole("radio").nth(0).focus();
   await moon.locator(".wave-seek").first().evaluate((el) => el.setAttribute("data-kept", "yes"));
 
-  const before = asks;
   const read = overviews;
-  await expect.poll(() => asks, { timeout: 15_000 }).toBeGreaterThanOrEqual(before + 2);
-  await expect(page.getByRole("region", { name: "Progress" })).toContainText(/Setting aside [1-9]\d* of 1,200/);
+  for (done = 1; done <= 3; done += 1) {
+    push();
+    await expect(page.getByRole("region", { name: "Progress" })).toContainText(`Setting aside ${done} of 1,200`);
+  }
   expect(overviews, "the songs are not read again for the job's progress").toBe(read);
   await expect(moon.locator(".wave-seek").first()).toHaveAttribute("data-kept", "yes");
   await expect(moon.getByRole("radio").nth(0)).toBeFocused();

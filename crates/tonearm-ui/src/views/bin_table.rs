@@ -2,15 +2,14 @@ use leptos::ev::MouseEvent;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::Value;
+use tonearm_proto::JobOf;
 use tonearm_proto::duplicates::{DupDone, fmt_bytes};
-use tonearm_proto::ratings::TrashJob;
 use tonearm_proto::tidy::{WorkStatus, grouped, plural};
 
+use super::job_card::JobCard;
 use crate::http;
-use crate::route::Route;
 use crate::ui::{Sheet, Store, store};
-
-const POLL: std::time::Duration = std::time::Duration::from_millis(1000);
+use crate::ws::Conn;
 
 pub(super) fn bump(s: RwSignal<u32>) {
     s.try_update(|t| *t = t.wrapping_add(1));
@@ -114,156 +113,40 @@ pub(super) fn send(url: &'static str, body: Option<Value>, then: impl FnOnce() +
 }
 
 #[component]
-pub(super) fn Job(
-    job: Memo<WorkStatus>,
-    retry: Signal<bool>,
-    rev: RwSignal<u32>,
-    #[prop(optional)] to_trash: bool,
-) -> impl IntoView {
-    let st = store();
-    let live = RwSignal::new(None::<TrashJob>);
-    Effect::new(move |_| {
-        job.track();
-        live.set(None);
-    });
-    let job = Memo::new(move |_| {
-        live.with(|l| l.as_ref().map(|l| l.job.clone()))
-            .unwrap_or_else(|| job.get())
-    });
-    let retry = Memo::new(move |_| {
-        live.with(|l| l.as_ref().map(|l| l.retry))
-            .unwrap_or_else(|| retry.get())
-    });
-    let running = Memo::new(move |_| job.with(|s| s.running));
-    let tick = RwSignal::new(0u32);
-    Effect::new(move |_| {
-        tick.track();
-        if !running.get() {
-            return;
-        }
-        set_timeout(
-            move || {
-                spawn_local(async move {
-                    if let Ok(j) = http::get::<TrashJob>("/api/trash/job").await {
-                        live.try_set(Some(j));
-                    }
-                    tick.try_update(|t| *t = t.wrapping_add(1));
-                });
-            },
-            POLL,
-        );
-    });
-    let again = move |_| {
-        spawn_local(async move {
-            if let Err(e) = http::post_empty("/api/trash/retry").await {
-                st.flash(&e.text);
-            }
-            bump(rev);
-        });
-    };
-    let asked = RwSignal::new(false);
-    Effect::new(move |was: Option<bool>| {
-        let now = running.get();
-        if was == Some(true) && !now {
-            asked.set(false);
+pub(super) fn Job(rev: RwSignal<u32>, #[prop(optional)] trash_link: bool) -> impl IntoView {
+    let pushed = expect_context::<Conn>().job(JobOf::Trash);
+    let status = Memo::new(move |_| pushed.get());
+    Effect::new(move |seen: Option<(bool, String)>| {
+        let now = pushed.with(|s| (s.running, s.summary.clone()));
+        if let Some((ran, said)) = seen
+            && !now.0
+            && (ran || now.1 != said)
+        {
             bump(rev);
         }
         now
     });
-    let stopping = move || asked.get() || job.with(|s| s.stopping);
-    let stop = move |_| {
-        asked.set(true);
-        spawn_local(async move {
-            if let Err(e) = http::post_empty("/api/trash/stop").await {
-                st.flash(&e.text);
-            }
-        });
-    };
     view! {
-        <Show
-            when=move || running.get()
-            fallback=move || {
-                move || {
-                    let summary = job.with(|s| s.summary.clone());
-                    (!summary.is_empty())
-                        .then(|| {
-                            view! {
-                                <p class="job-end" role="status">
-                                    {summary}
-                                    {to_trash
-                                        .then(|| {
-                                            view! {
-                                                " "
-                                                <a class="link" href=Route::Trash.href()>
-                                                    "Open the trash"
-                                                </a>
-                                            }
-                                        })}
-                                    {retry
-                                        .get()
-                                        .then(|| {
-                                            view! {
-                                                " "
-                                                <button class="btn ghost sm" type="button" on:click=again>
-                                                    "Retry failed"
-                                                </button>
-                                            }
-                                        })}
-                                </p>
-                            }
-                        })
-                }
-            }
-        >
-            <section class="run-card" aria-label="Progress">
-                <p class="job-head">
-                    {move || {
-                        job.with(|s| {
-                            if s.stoppable {
-                                format!("{} {} of {}\u{2026}", s.what, grouped(s.done), grouped(s.total))
-                            } else {
-                                format!("{}\u{2026}", s.what)
-                            }
-                        })
-                    }}
-                </p>
-                <Show when=move || job.with(|s| s.stoppable)>
-                    <button class="btn ghost" type="button" disabled=stopping on:click=stop>
-                        "Stop"
-                    </button>
-                </Show>
-                <progress
-                    aria-label="Progress"
-                    max=move || job.with(|s| s.total.max(1).to_string())
-                    value=move || job.with(|s| s.stoppable.then(|| s.done.to_string()))
-                ></progress>
-                <p class="job-sub">
-                    {move || {
-                        if stopping() {
-                            return "Stopping after this file\u{2026}".to_owned();
-                        }
-                        job.with(|s| {
-                            let failed = (s.errors > 0).then(|| format!("{} failed", grouped(s.errors)));
-                            [Some(s.current.clone()).filter(|c| !c.is_empty()), failed]
-                                .into_iter()
-                                .flatten()
-                                .collect::<Vec<_>>()
-                                .join(" \u{b7} ")
-                        })
-                    }}
-                </p>
-            </section>
-        </Show>
-        <Show when=move || !running.get() && job.with(|s| !s.failed.is_empty())>
-            <ul class="job-errs" aria-label="Problems" tabindex="0">
-                {move || {
-                    job.with(|s| s.failed.clone())
-                        .into_iter()
-                        .map(|f| view! { <li class="err-msg path">{f}</li> })
-                        .collect_view()
-                }}
-            </ul>
-        </Show>
+        <JobCard
+            status=status
+            stop="/api/trash/stop"
+            retry="/api/trash/retry"
+            head=head
+            trash_link=trash_link
+        />
+    }
+}
+
+fn head(s: &WorkStatus) -> String {
+    if s.stoppable {
+        format!(
+            "{} {} of {}\u{2026}",
+            s.what,
+            grouped(s.done),
+            grouped(s.total)
+        )
+    } else {
+        format!("{}\u{2026}", s.what)
     }
 }
 

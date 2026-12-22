@@ -238,11 +238,6 @@ impl<R, T: Clone> Job<R, T> {
         lock(&self.tally).retryable = true;
     }
 
-    pub fn can_retry(&self) -> bool {
-        let status = self.status.borrow();
-        !status.running && status.retry > 0
-    }
-
     fn ended(&self, finish: impl FnOnce(&mut WorkStatus)) {
         self.update(|s| {
             let tally = lock(&self.tally);
@@ -430,23 +425,26 @@ mod tests {
         assert_eq!(now.failed, [format!("A/2.flac: {}", FileError::Changed)]);
         assert_eq!(job.moved(), ["A/1.flac"]);
         assert_eq!(job.failed_keys(), ["k2"]);
-        assert!(!job.can_retry(), "not while it runs");
+        assert_eq!(job.status().retry, 0, "not while it runs");
         job.end(|_| {});
-        assert!(job.can_retry());
         assert_eq!(job.status().retry, 1);
 
         assert!(job.begin("Restoring", true));
         assert!(job.failed_keys().is_empty() && job.moved().is_empty());
         job.step("1", "One", Err(FileError::Missing));
         job.end(|_| {});
-        assert!(!job.can_retry(), "a job that offers no retry keeps none");
+        assert_eq!(
+            job.status().retry,
+            0,
+            "a job that offers no retry keeps none"
+        );
 
         assert!(job.begin("Deleting", true));
         job.offer_retry();
         job.step("1", "One", Err(FileError::Missing));
         drop(job.guard(|_| {}));
         assert_eq!(job.status().summary, "Interrupted");
-        assert!(job.can_retry(), "what failed before the task died");
+        assert_eq!(job.status().retry, 1, "what failed before the task died");
     }
 
     #[test]

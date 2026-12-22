@@ -723,11 +723,10 @@ and `aside`, the spare ones (a song whose kept copy was changed to a spare one h
 copies flagged and none set aside: the kept copy never moves). The server runs it as the
 trash's job: each copy succeeds or fails alone, the job goes on past a failure and ends with
 "N of M fixed, K failed" and one reason per failure; **Retry failed**
-(`POST /api/trash/retry`) runs it again on what failed. The job card (`bin_table::Job`)
-follows `GET /api/trash/job` every second while the job runs, also after an answer that
-failed, and the page reads the overview again when the job ends; while the first check runs
-it reads the overview every 1.5 s. The server's push alone is not enough, because the last
-one comes before MPD's rescan ends.
+(`POST /api/trash/retry`) runs it again on what failed. The job card (`bin_table::Job`, a
+`job_card::JobCard`) shows the trash's job as the server pushes it, and the page reads the
+overview again when the job ends; while the first check runs it reads the overview every
+1.5 s. The last push comes after MPD's rescan.
 
 ## Tags and names
 
@@ -1085,8 +1084,8 @@ and the comparison working.
   (409) while one runs. The task holds Duplicates' `writing` lock, then the trash's. Every
   set-aside goes through `move_one`. When the moving ends the two lists are saved, the task
   asks MPD to rescan and waits for it there, not in a request (requests end after 15 s), then
-  writes the summary and the Activity entry. The page's card has the markup of Tags & names'
-  card (`views/tidy.rs`, `Job`): keep the two alike.
+  writes the summary and the Activity entry. The page's card is the one Tags & names uses
+  (`views/job_card.rs`).
 - **Activity.** Each action that changed something writes one entry when it ends.
 - **State:** `<state>/duplicates.json` (flagged and dismissed; private, replaced atomically,
   100,000 entries a list).
@@ -1235,8 +1234,7 @@ finder's walk, the music-folder probe).
   at the next start. An old entry whose file is gone is dropped and logged, but only when the
   music folder is there. Nothing is deleted, and a second run changes nothing.
 - **HTTP** (`web/ratings_api.rs`): `GET /api/trash` (the list newest first, `folder`,
-  `ghosts`, `left_behind`, `job`, `retry`, `writable`, `why`), `GET /api/trash/job` (`job`
-  and `retry` alone, from memory: what a page asks while a job runs),
+  `ghosts`, `left_behind`, `job`, `writable`, `why`),
   `GET /api/trash/preview/{album}`; `POST /api/trash/remove`, `restore` (one entry, answered
   when done, for Undo), `restore-many` (`{ids}`, a job), `empty` (a job), `retry` (a job),
   `stop`, and `ghost/delete` (`{name}`, one plain name). Changes are gated like the cover
@@ -1248,11 +1246,11 @@ finder's walk, the music-folder probe).
   (the table of Duplicates' Flagged, with Restore; one row calls `restore`, several
   `restore-many`) and the unlisted items. The job card (`bin_table::Job`) is the same on this
   page and on Duplicates and shows the trash's job whichever page started it, also on a page
-  opened while it runs: it starts from the `job` the page read, follows it with
-  `GET /api/trash/job` every second while it runs, and has the page read its list again when
-  it ends. It shows the summary, the failures and **Retry failed** while there are some.
+  opened while it runs: it follows the job the socket pushes and has the page read its list
+  again when the job ends. It shows the summary, the failures and **Retry failed (N)** while
+  `WorkStatus::retry` is above zero.
   Links to the page: Liked & disliked, the end of a job in Duplicates (`Job` with
-  `to_trash`), and Settings › Library (in the `sections` chunk). Nothing of it is in a tab's
+  `trash_link`), and Settings › Library (in the `sections` chunk). Nothing of it is in a tab's
   first load: the first module only gains the route.
 
 ## Fix counts

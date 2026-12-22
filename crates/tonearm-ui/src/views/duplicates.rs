@@ -12,7 +12,7 @@ use tonearm_proto::duplicates::{
     DupCopy, DupGroup, DupList, DupOverview, fmt_bytes, songs_with_copies,
 };
 use tonearm_proto::library::LibItem;
-use tonearm_proto::tidy::{WorkStatus, plural};
+use tonearm_proto::tidy::plural;
 
 use super::bin_table::{Ask, Columns, Confirm, Job, Picked, Row, Table, bump, send};
 use super::seek::{Wave, WaveSeek};
@@ -178,13 +178,6 @@ pub fn Duplicates(of: Option<u32>) -> impl IntoView {
     let writable = Signal::derive(move || {
         data.with(|d| matches!(d, Some(Ok(o)) if o.writable && !o.job.running))
     });
-    let job = Memo::new(move |_| {
-        data.with(|d| match d {
-            Some(Ok(o)) => o.job.clone(),
-            _ => WorkStatus::default(),
-        })
-    });
-    let retry = Signal::derive(move || data.with(|d| matches!(d, Some(Ok(o)) if o.retry)));
     view! {
         <Seg label="Show" options=&["To review", "Flagged"] value=tab/>
         {move || {
@@ -203,7 +196,7 @@ pub fn Duplicates(of: Option<u32>) -> impl IntoView {
                 _ => None,
             })
         }}
-        <Job job=job retry=retry rev=rev to_trash=true/>
+        <Job rev=rev trash_link=true/>
         {move || {
             (of.is_some() && tab.get() == 0)
                 .then(|| {

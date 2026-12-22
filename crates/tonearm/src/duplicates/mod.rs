@@ -435,7 +435,6 @@ impl Duplicates {
             spares: count(spare.len()),
             spare_bytes: spare.iter().map(|c| c.bytes).sum(),
             job: self.trash.job(),
-            retry: self.trash.can_retry(),
             groups,
         }
     }
