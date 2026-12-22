@@ -10,6 +10,9 @@ use super::tags::{Field, Values};
 use crate::library::model::parent;
 
 const SHOWN: usize = 30;
+const PER_MOVE_MS: u64 = 1000;
+const PER_EDIT_MS: u64 = 3 * 1000;
+const TOGETHER_MS: u64 = 60 * 1000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TagEdit {
@@ -52,6 +55,8 @@ pub struct Batch {
     pub run: u64,
     #[serde(default)]
     pub albums: u32,
+    #[serde(default)]
+    pub ended_ms: u64,
 }
 
 impl Batch {
@@ -203,7 +208,45 @@ impl Journal {
         now.max(self.ids().last().map_or(0, |i| i + 1))
     }
 
+    fn written(&self) -> Vec<(u64, u64)> {
+        let written = |id| {
+            let at = std::fs::metadata(self.path(id)).ok()?.modified().ok()?;
+            let ms = at.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis();
+            Some((id, u64::try_from(ms).ok()?))
+        };
+        self.ids().into_iter().filter_map(written).collect()
+    }
+
+    fn end_of(&self, batch: &Batch, written: &[(u64, u64)]) -> u64 {
+        if batch.ended_ms > 0 {
+            return batch.ended_ms;
+        }
+        let Some(&(_, at)) = written.iter().find(|w| w.0 == batch.id) else {
+            return batch.id;
+        };
+        let other_run =
+            |id| batch.run == 0 || read(&self.path(id)).is_none_or(|b| b.run != batch.run);
+        let rewritten = written
+            .iter()
+            .any(|&(id, w)| id != batch.id && w.abs_diff(at) <= TOGETHER_MS && other_run(id));
+        let next = written.iter().map(|w| w.0).find(|id| *id > batch.id);
+        let longest =
+            batch.moves.len() as u64 * PER_MOVE_MS + batch.tags.len() as u64 * PER_EDIT_MS;
+        let latest = next
+            .unwrap_or(u64::MAX)
+            .min(batch.id.saturating_add(longest));
+        if rewritten || at > latest {
+            return batch.id;
+        }
+        at.max(batch.id)
+    }
+
     pub fn save(&self, batch: &Batch) -> Result<(), String> {
+        let mut dated = batch.clone();
+        if batch.synced {
+            dated.ended_ms = self.end_of(batch, &self.written());
+        }
+        let batch = &dated;
         std::fs::create_dir_all(&self.0)
             .and_then(|()| crate::fsutil::save_json(&self.path(batch.id), batch, 0o640))
             .map_err(|e| format!("the undo log cannot be written: {e}"))?;
@@ -270,10 +313,16 @@ impl Journal {
             .collect()
     }
 
-    pub fn all(&self) -> Vec<Batch> {
+    pub fn after(&self, id: u64) -> Vec<Batch> {
+        let written = self.written();
         self.ids()
             .into_iter()
+            .filter(|i| *i > id)
             .filter_map(|i| read(&self.path(i)))
+            .map(|mut b| {
+                b.ended_ms = self.end_of(&b, &written);
+                b
+            })
             .collect()
     }
 
@@ -324,5 +373,79 @@ mod tests {
         let standing = journal.run_batches(41);
         assert_eq!(standing.len(), 59);
         assert_eq!(standing[0].id, 100);
+    }
+
+    const MINUTE: u64 = 60 * 1000;
+    const START: u64 = 1_700_000_000_000;
+
+    fn old(id: u64, changes: usize, run: u64) -> Batch {
+        let moved = Move {
+            from: "a".into(),
+            to: "b".into(),
+            track: true,
+            stickers: Vec::new(),
+        };
+        Batch {
+            id,
+            run,
+            moves: vec![moved; changes],
+            ..Batch::default()
+        }
+    }
+
+    fn written_at(journal: &Journal, batch: &Batch, ms: u64) {
+        journal.save(batch).unwrap();
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms);
+        let file = std::fs::File::options()
+            .write(true)
+            .open(journal.path(batch.id))
+            .unwrap();
+        file.set_modified(at).unwrap();
+    }
+
+    fn end(journal: &Journal, id: u64) -> u64 {
+        let all = journal.after(0);
+        all.iter().find(|b| b.id == id).unwrap().ended_ms - START
+    }
+
+    #[test]
+    fn a_batch_without_an_end_ends_when_its_file_was_written() {
+        let dir = TempDir::new("journal-end");
+        let journal = Journal::new(&dir, &Listed::default());
+        written_at(&journal, &old(START, 2000, 0), START + 20 * MINUTE);
+        assert_eq!(end(&journal, START), 20 * MINUTE);
+        let (first, second) = (START + 60 * MINUTE, START + 70 * MINUTE);
+        written_at(&journal, &old(first, 2000, first), START + 90 * MINUTE);
+        written_at(&journal, &old(second, 2000, first), START + 90 * MINUTE);
+        assert_eq!(end(&journal, first), 60 * MINUTE, "the next one had begun");
+        assert_eq!(end(&journal, second), 90 * MINUTE);
+    }
+
+    #[test]
+    fn a_batch_written_again_later_does_not_end_later() {
+        let dir = TempDir::new("journal-again");
+        let journal = Journal::new(&dir, &Listed::default());
+        let days = 48 * 60 * MINUTE;
+        written_at(&journal, &old(START, 1, 0), START + days);
+        assert_eq!(end(&journal, START), 0, "ended days later");
+
+        let again = START + 10 * MINUTE;
+        written_at(&journal, &old(again, 2000, 0), again + 25 * MINUTE);
+        let mut undone = old(START, 1, 0);
+        undone.undone = true;
+        written_at(&journal, &undone, again + 25 * MINUTE);
+        assert_eq!(end(&journal, again), 10 * MINUTE, "ended with the undo");
+    }
+
+    #[test]
+    fn saving_a_batch_again_keeps_its_end() {
+        let dir = TempDir::new("journal-keeps");
+        let journal = Journal::new(&dir, &Listed::default());
+        let mut batch = old(START, 2000, 0);
+        written_at(&journal, &batch, START + 20 * MINUTE);
+        batch.synced = true;
+        journal.save(&batch).unwrap();
+        let held = journal.load(START).unwrap();
+        assert_eq!(held.ended_ms, START + 20 * MINUTE, "the end moved");
     }
 }

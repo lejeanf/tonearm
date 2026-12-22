@@ -2,10 +2,12 @@ use crate::util::lock;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
 pub const FILE_NAME: &str = "duplicates.json";
+pub const FOLLOWED_NAME: &str = "duplicates-followed.json";
 pub const MAX_ENTRIES: usize = 100_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -25,6 +27,14 @@ struct Data {
     aside: BTreeMap<String, Entry>,
     #[serde(default)]
     dismissed: BTreeSet<String>,
+    #[serde(default)]
+    followed: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Renames {
+    pub batch: Option<u64>,
+    pub moves: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +46,7 @@ pub enum List {
 pub struct Store {
     path: Option<PathBuf>,
     data: Mutex<Data>,
+    noted: AtomicU64,
 }
 
 impl Data {
@@ -65,18 +76,47 @@ impl Data {
             .filter(|p| map.remove(p.as_str()).is_some())
             .count()
     }
+
+    fn take_along(&mut self, step: &Renames) -> usize {
+        if step.batch.is_some_and(|id| Some(id) <= self.followed) {
+            return 0;
+        }
+        let earlier = |e: &Entry| step.batch.is_none_or(|id| e.since_ms <= id);
+        let mut moved = Vec::new();
+        for (from, to) in &step.moves {
+            if self.flagged.get(from).is_some_and(earlier)
+                && let Some(e) = self.flagged.remove(from)
+            {
+                moved.push((to.clone(), e));
+            }
+        }
+        for (_, to) in &step.moves {
+            if self.flagged.get(to).is_some_and(earlier) {
+                self.flagged.remove(to);
+            }
+        }
+        let n = moved.len();
+        self.flagged.extend(moved);
+        if !self.flagged.is_empty() {
+            self.followed = self.followed.max(step.batch);
+        }
+        n
+    }
 }
 
 impl Store {
     pub fn open(dir: Option<&Path>) -> Self {
         let path = dir.map(|d| d.join(FILE_NAME));
-        let data = path
+        let mut data: Data = path
             .as_deref()
             .map(crate::fsutil::load_json)
             .unwrap_or_default();
+        let noted: Option<u64> = dir.and_then(|d| crate::fsutil::load_json(&d.join(FOLLOWED_NAME)));
+        data.followed = data.followed.or(noted);
         Self {
             path,
             data: Mutex::new(data),
+            noted: AtomicU64::new(noted.unwrap_or(0)),
         }
     }
 
@@ -136,24 +176,34 @@ impl Store {
         self.save(&self.lock())
     }
 
-    pub fn follow(
+    pub fn followed(&self) -> u64 {
+        self.lock().followed.unwrap_or(0)
+    }
+
+    pub fn follow(&self, steps: &[Renames], dismissed: Vec<String>) -> Result<usize, String> {
+        self.edit(|d| {
+            let n = steps.iter().map(|s| d.take_along(s)).sum();
+            d.dismissed.extend(dismissed);
+            Ok(n)
+        })
+    }
+
+    pub fn settle(
         &self,
-        moves: &[(String, String)],
-        dismissed: Vec<String>,
-    ) -> Result<usize, String> {
-        let mut d = self.lock();
-        let moved: Vec<(String, Entry)> = moves
-            .iter()
-            .filter_map(|(from, to)| Some((to.clone(), d.flagged.remove(from)?)))
-            .collect();
-        let n = moved.len();
-        d.flagged.extend(moved);
-        let known = d.dismissed.len();
-        d.dismissed.extend(dismissed);
-        if n > 0 || d.dismissed.len() > known {
-            self.save(&d)?;
-        }
-        Ok(n)
+        moved: &[(String, String)],
+        stale: &[String],
+        last: u64,
+    ) -> Result<(), String> {
+        self.edit(|d| {
+            let entries: Vec<_> = moved
+                .iter()
+                .filter_map(|(from, to)| Some((to.clone(), d.flagged.remove(from)?)))
+                .collect();
+            d.remove(List::Flagged, stale);
+            d.flagged.extend(entries);
+            d.followed = d.followed.max(Some(last));
+            Ok(())
+        })
     }
 
     pub fn dismiss(&self, id: &str) -> Result<(), String> {
@@ -178,7 +228,20 @@ impl Store {
                 tracing::warn!(error = %e, "cannot save duplicates.json");
                 let why = crate::fileerror::FileError::from(e);
                 format!("the list of duplicates could not be saved: {why}")
-            })
+            })?;
+        self.note(path, d.followed.unwrap_or(0));
+        Ok(())
+    }
+
+    fn note(&self, list: &Path, followed: u64) {
+        if self.noted.load(Ordering::Relaxed) == followed {
+            return;
+        }
+        let file = list.with_file_name(FOLLOWED_NAME);
+        match crate::fsutil::save_json(&file, &followed, 0o600) {
+            Ok(()) => self.noted.store(followed, Ordering::Relaxed),
+            Err(e) => tracing::warn!(error = %e, "cannot save duplicates-followed.json"),
+        }
     }
 }
 
@@ -298,7 +361,12 @@ mod tests {
         s.add(List::Flagged, two).unwrap();
         let trade =
             [("a", "b"), ("b", "a"), ("x", "y")].map(|(from, to)| (from.to_owned(), to.to_owned()));
+        let trade = [Renames {
+            batch: Some(6),
+            moves: trade.to_vec(),
+        }];
         assert_eq!(s.follow(&trade, vec!["g2".into()]), Ok(2));
+        assert_eq!(s.follow(&trade, Vec::new()), Ok(0), "followed twice");
         let again = Store::open(Some(&dir));
         let flagged = again.all(List::Flagged);
         assert_eq!(flagged.len(), 2);
@@ -307,6 +375,66 @@ mod tests {
             (&entry("two"), &entry("one"))
         );
         assert!(again.dismissed().contains("g2"));
+    }
+
+    fn step(batch: u64, moves: &[(&str, &str)]) -> Renames {
+        Renames {
+            batch: Some(batch),
+            moves: moves
+                .iter()
+                .map(|(from, to)| ((*from).to_owned(), (*to).to_owned()))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_flag_follows_its_file_through_several_batches_in_their_order() {
+        let s = Store::open(None);
+        s.add(List::Flagged, vec![("a".into(), entry("one"))])
+            .unwrap();
+        let steps = [step(6, &[("a", "b")]), step(7, &[("b", "c"), ("d", "b")])];
+        s.follow(&steps, Vec::new()).unwrap();
+        let flagged = s.all(List::Flagged);
+        assert_eq!(
+            flagged.into_keys().collect::<Vec<_>>(),
+            ["c"],
+            "the flag landed on another file"
+        );
+    }
+
+    #[test]
+    fn a_later_flag_and_a_name_taken_over_are_not_carried_along() {
+        let s = Store::open(None);
+        s.add(List::Flagged, vec![("a".into(), entry("one"))])
+            .unwrap();
+        assert_eq!(s.follow(&[step(4, &[("a", "b")])], Vec::new()), Ok(0));
+        assert!(s.all(List::Flagged).contains_key("a"), "flagged after it");
+        s.follow(&[step(6, &[("x", "a")])], Vec::new()).unwrap();
+        assert!(s.all(List::Flagged).is_empty(), "x got the flag of a");
+        let s = Store::open(None);
+        s.add(List::Flagged, vec![("z".into(), entry("one"))])
+            .unwrap();
+        s.follow(&[step(3, &[("y", "z")])], Vec::new()).unwrap();
+        assert!(s.all(List::Flagged).contains_key("z"), "flagged since");
+    }
+
+    #[test]
+    fn a_rename_that_cannot_be_saved_moves_no_flag() {
+        let dir = TempDir::new("dupfollow-unsaved");
+        let s = Store::open(Some(&dir));
+        s.add(List::Flagged, vec![("a".into(), entry("one"))])
+            .unwrap();
+        let file = dir.join(FILE_NAME);
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(file.join("in the way")).unwrap();
+        let said = s.follow(&[step(6, &[("a", "b")])], vec!["g".into()]);
+        assert!(said.is_err_and(|e| e.contains("could not be saved")));
+        assert_eq!(
+            s.all(List::Flagged).into_keys().collect::<Vec<_>>(),
+            ["a"],
+            "memory moved ahead of the file"
+        );
+        assert!(s.dismissed().is_empty());
     }
 
     #[test]

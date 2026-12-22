@@ -49,6 +49,7 @@ means nothing has been released yet.
 - **Requests wait while the disk is nearly full.** With less than 2 GB free (a twentieth of a
   small disk), new requests are kept and start by themselves once there is room; searching
   again, grabbing a release and links are refused. The Requests page says why.
+- Leaving Requests within a few seconds of a search no longer freezes the app.
 - A request, a retry or a removal that cannot be saved is reported instead of lost at the next
   restart, and unfinished downloads in the import folder are removed.
 - Cover marks and automations that cannot be saved are reported and taken back, and a restored
