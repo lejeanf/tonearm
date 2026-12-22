@@ -271,11 +271,7 @@ impl Trash {
                     }
                 }
                 let gave_up = r == Err(FileError::NoAnswer);
-                bin.stepped(
-                    &id.to_string(),
-                    &name,
-                    r.map(|_| true).map_err(String::from),
-                );
+                bin.stepped(&id.to_string(), &name, r.map(|_| true));
                 if gave_up {
                     break;
                 }
@@ -383,11 +379,7 @@ impl Trash {
                     bytes += e.bytes;
                     names.push(e.title.clone());
                 }
-                bin.stepped(
-                    &id.to_string(),
-                    &name,
-                    r.map(|_| false).map_err(String::from),
-                );
+                bin.stepped(&id.to_string(), &name, r.map(|_| false));
             }
             for name in folders {
                 if gave_up || bin.stop_asked(&name) {
@@ -399,7 +391,7 @@ impl Trash {
                     .await;
                 gave_up = r.as_ref().err() == Some(&FileError::NoAnswer);
                 gone_folders += usize::from(r.is_ok());
-                bin.stepped(&name, &name, r.map(|()| false).map_err(String::from));
+                bin.stepped(&name, &name, r.map(|()| false));
             }
             if !names.is_empty() || gone_folders > 0 {
                 let mut line = format!(

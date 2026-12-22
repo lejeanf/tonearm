@@ -88,7 +88,7 @@ pub fn migrate_now(bin: &Bin, dups: &Duplicates) -> Report {
             from: "duplicates",
         };
         let moved = bin.move_song(&format!("{ASIDE_DIR}/{p}"), p, song, None);
-        bin.stepped(p, p, moved.clone().map(|_| true).map_err(String::from));
+        bin.stepped(p, p, moved.clone().map(|_| true));
         match moved {
             Ok(_) => {
                 report.moved += 1;

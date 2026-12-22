@@ -712,7 +712,9 @@ impl Duplicates {
         .await?;
         let room = self.store.add_unsaved(List::Flagged, entries);
         for (p, verdict) in flag.iter().zip(verdicts) {
-            let r = verdict.and_then(|()| room.clone().map(|_| false));
+            let r = verdict
+                .and_then(|()| room.clone().map(|_| false))
+                .map_err(FileError::Other);
             self.trash.stepped(p, p, r);
         }
         let keepers = spares(&groups);
@@ -733,8 +735,7 @@ impl Duplicates {
                 }
             };
             let gave_up = r == Err(FileError::NoAnswer);
-            self.trash
-                .stepped(p, p, r.map(|()| true).map_err(String::from));
+            self.trash.stepped(p, p, r.map(|()| true));
             if gave_up {
                 break;
             }

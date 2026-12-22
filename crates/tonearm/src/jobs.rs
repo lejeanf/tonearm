@@ -5,7 +5,9 @@ use std::time::Duration;
 use tokio::sync::watch;
 use tonearm_proto::tidy::WorkStatus;
 
-use crate::util::lock;
+use crate::engine::activity::MAX_ITEMS;
+use crate::fileerror::FileError;
+use crate::util::{count, lock};
 
 #[cfg(not(test))]
 const SETTLE: Duration = Duration::from_secs(2);
@@ -89,6 +91,13 @@ impl<T: Clone> Queue<T> {
     }
 }
 
+#[derive(Default)]
+struct Tally {
+    moved: Vec<String>,
+    failed_keys: Vec<String>,
+    retryable: bool,
+}
+
 pub struct Line<R, T> {
     pub slot: R,
     pub queue: Queue<T>,
@@ -99,6 +108,7 @@ pub struct Job<R = (), T = ()> {
     stop: AtomicBool,
     run: AtomicU64,
     line: Mutex<Line<R, T>>,
+    tally: Mutex<Tally>,
     #[cfg(test)]
     hook: std::sync::OnceLock<Hook>,
 }
@@ -119,6 +129,7 @@ impl<R: Default, T: Clone> Job<R, T> {
                 slot: R::default(),
                 queue: Queue::default(),
             }),
+            tally: Mutex::default(),
             #[cfg(test)]
             hook: std::sync::OnceLock::new(),
         }
@@ -166,6 +177,7 @@ impl<R, T: Clone> Job<R, T> {
             }
             self.stop.store(false, Ordering::SeqCst);
             self.run.fetch_add(1, Ordering::SeqCst);
+            *lock(&self.tally) = Tally::default();
             *s = WorkStatus {
                 running: true,
                 stoppable,
@@ -193,8 +205,51 @@ impl<R, T: Clone> Job<R, T> {
         self.stop.load(Ordering::SeqCst)
     }
 
+    pub fn step(&self, key: &str, label: &str, done: Result<bool, FileError>) {
+        self.update(|s| {
+            let mut tally = lock(&self.tally);
+            s.done = s.done.saturating_add(1);
+            match done {
+                Ok(false) => {}
+                Ok(true) => {
+                    s.moved = s.moved.saturating_add(1);
+                    if tally.moved.len() < MAX_ITEMS {
+                        tally.moved.push(label.to_owned());
+                    }
+                }
+                Err(why) => {
+                    s.errors = s.errors.saturating_add(1);
+                    s.failed.push(format!("{label}: {why}"));
+                    tally.failed_keys.push(key.to_owned());
+                }
+            }
+        });
+    }
+
+    pub fn moved(&self) -> Vec<String> {
+        lock(&self.tally).moved.clone()
+    }
+
+    pub fn failed_keys(&self) -> Vec<String> {
+        lock(&self.tally).failed_keys.clone()
+    }
+
+    pub fn offer_retry(&self) {
+        lock(&self.tally).retryable = true;
+    }
+
+    pub fn can_retry(&self) -> bool {
+        let status = self.status.borrow();
+        !status.running && status.retry > 0
+    }
+
     fn ended(&self, finish: impl FnOnce(&mut WorkStatus)) {
         self.update(|s| {
+            let tally = lock(&self.tally);
+            if tally.retryable {
+                s.retry = count(tally.failed_keys.len());
+            }
+            drop(tally);
             s.running = false;
             s.stoppable = false;
             s.stopping = false;
@@ -360,6 +415,49 @@ mod tests {
         job.end(|_| {});
         assert!(!*ended.borrow());
         assert!(matches!(join(3), Join::Start));
+    }
+
+    #[test]
+    fn a_step_counts_what_moved_and_keeps_the_keys_that_failed_to_try_again() {
+        let job = Arc::new(Plain::default());
+        assert!(job.begin("Fixing", true));
+        job.offer_retry();
+        job.step("A/1.flac", "A/1.flac", Ok(true));
+        job.step("k2", "A/2.flac", Err(FileError::Changed));
+        job.step("A/3.flac", "A/3.flac", Ok(false));
+        let now = job.status();
+        assert_eq!((now.done, now.moved, now.errors), (3, 1, 1));
+        assert_eq!(now.failed, [format!("A/2.flac: {}", FileError::Changed)]);
+        assert_eq!(job.moved(), ["A/1.flac"]);
+        assert_eq!(job.failed_keys(), ["k2"]);
+        assert!(!job.can_retry(), "not while it runs");
+        job.end(|_| {});
+        assert!(job.can_retry());
+        assert_eq!(job.status().retry, 1);
+
+        assert!(job.begin("Restoring", true));
+        assert!(job.failed_keys().is_empty() && job.moved().is_empty());
+        job.step("1", "One", Err(FileError::Missing));
+        job.end(|_| {});
+        assert!(!job.can_retry(), "a job that offers no retry keeps none");
+
+        assert!(job.begin("Deleting", true));
+        job.offer_retry();
+        job.step("1", "One", Err(FileError::Missing));
+        drop(job.guard(|_| {}));
+        assert_eq!(job.status().summary, "Interrupted");
+        assert!(job.can_retry(), "what failed before the task died");
+    }
+
+    #[test]
+    fn the_log_keeps_the_first_names_of_what_moved() {
+        let job = Plain::default();
+        assert!(job.begin("Fixing", true));
+        for n in 0..MAX_ITEMS + 2 {
+            job.step(&n.to_string(), &format!("song {n}"), Ok(true));
+        }
+        assert_eq!(job.moved().len(), MAX_ITEMS);
+        assert_eq!(job.status().moved, count(MAX_ITEMS + 2));
     }
 
     #[test]

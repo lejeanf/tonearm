@@ -83,7 +83,7 @@ Planned work is in [ROADMAP.md](ROADMAP.md).
 | `ratings/` | [Ratings](#ratings): `store` (`ratings.json`), `resolve` (finds rated music after renames), `taste` (the weights, pure), `skip` (random mode). |
 | `trash/` | [Trash](#trash): `bin` (the folder, the list, the job), `plan` (what an album removal moves), `mover` (the one way a file moves), `migrate` (the start-up check and the move of `.tonearm-removed`), album removal and restore (`mod`). |
 | `fileerror.rs` | `FileError`: why a file could not be read, written or moved, the sentence the page shows for it and whether trying again can help. Tags & names, Duplicates and the trash share it. |
-| `jobs.rs` | One long job (`Job`): a watch channel of `tidy::WorkStatus` with begin, update, stop and end, a queue of work that joins the running job (`Queue`) and a guard that ends the job if its task panics. [Writing](#writing) uses it. |
+| `jobs.rs` | One long job (`Job`): a watch channel of `tidy::WorkStatus` with begin, update, stop and end, a count of what moved and failed (`step`, with the keys to try again), a queue of work that joins the running job (`Queue`) and a guard that ends the job if its task panics. [Writing](#writing) and [the trash](#trash) use it. |
 | `fixes.rs` | [Fix counts](#fix-counts): what each fixing page has left to do, counted in one place. |
 | `waveform/` | Peak envelopes for the seek bar ([Seek bar and waveform](#seek-bar-and-waveform)). |
 | `room.rs`, `room_meters.rs` | The cuemix-web link and its output meters. |
@@ -1210,7 +1210,8 @@ finder's walk, the music-folder probe).
 - **Emptying** deletes every entry and every numbered folder not in the list; other unlisted
   items stay until their own Delete.
 - **The job.** Restoring several, emptying, Duplicates' Fix and set-aside, and the start-up
-  check are one job at a time (`Bin::begin`; a second is refused with 409). The task answers
+  check are one job at a time (a `jobs::Job` that `Bin::begin` starts; a second is refused
+  with 409). The task answers
   202 with its status (`tidy::WorkStatus`). Each item succeeds or fails on its own
   (`Bin::stepped`) and the job goes on; it ends with "N of M restored, K failed" and one line
   per failure with its reason, kept until the next job. The job that started keeps how to
