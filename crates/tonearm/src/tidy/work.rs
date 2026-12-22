@@ -269,11 +269,12 @@ pub(super) struct Ready {
 }
 
 impl Ready {
-    fn keep(&self, batch: Batch) -> Result<Option<Batch>, String> {
+    fn keep(&self, mut batch: Batch) -> Result<Option<Batch>, String> {
         if batch.tags.is_empty() && batch.moves.is_empty() {
             self.journal.forget(batch.id);
             return Ok(None);
         }
+        batch.ended_ms = crate::util::now_ms();
         self.journal.save(&batch)?;
         Ok(Some(batch))
     }
@@ -1798,6 +1799,29 @@ mod tests {
             ),
             Err(e) => (Vec::new(), vec![e]),
         }
+    }
+
+    #[test]
+    fn a_kept_batch_records_when_it_ended() {
+        let dir = crate::testing::TempDir::new("journal-kept");
+        let ready = Ready {
+            root: dir.to_path_buf(),
+            journal: Journal::new(&dir, &super::super::journal::Listed::default()),
+        };
+        let edit = TagEdit {
+            uri: "a".into(),
+            before: Values::default(),
+            after: Values::default(),
+        };
+        let batch = Batch {
+            id: 5,
+            tags: vec![edit],
+            ..Batch::default()
+        };
+        let before = crate::util::now_ms();
+        ready.keep(batch).unwrap();
+        let held = ready.journal.load(5).unwrap();
+        assert!(held.ended_ms >= before, "no end was recorded");
     }
 
     #[test]

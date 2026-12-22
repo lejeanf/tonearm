@@ -21,6 +21,7 @@ pub struct Found {
 struct Trail<'a> {
     now: &'a str,
     touched_ms: u64,
+    ended_ms: u64,
     edited: bool,
     taken: bool,
     reused: bool,
@@ -30,6 +31,7 @@ fn trail<'a>(path: &'a str, since_ms: u64, renames: &'a [Batch]) -> Trail<'a> {
     let mut t = Trail {
         now: path,
         touched_ms: 0,
+        ended_ms: 0,
         edited: false,
         taken: false,
         reused: false,
@@ -46,6 +48,7 @@ fn trail<'a>(path: &'a str, since_ms: u64, renames: &'a [Batch]) -> Trail<'a> {
         t.edited |= edited;
         if edited || to != from {
             t.touched_ms = batch.id;
+            t.ended_ms = batch.ended_ms.max(batch.id);
         }
         t.now = to;
     }
@@ -71,7 +74,9 @@ pub fn search(
             continue;
         }
         let ours = look(t.now).is_some_and(|l| {
-            (l.bytes == entry.bytes || t.edited) && l.changed_ms.abs_diff(t.touched_ms) <= SLACK_MS
+            (l.bytes == entry.bytes || t.edited)
+                && l.changed_ms.saturating_add(SLACK_MS) >= t.touched_ms
+                && l.changed_ms <= t.ended_ms.saturating_add(SLACK_MS)
         });
         if ours && !t.taken && !flagged.contains_key(t.now) {
             found.moved.push((path.clone(), t.now.to_owned()));
@@ -169,6 +174,31 @@ mod tests {
             assert_eq!(found.moved, [], "a file from elsewhere got the flag");
             assert_eq!(found.unsure, ["p"]);
         }
+    }
+
+    #[test]
+    fn a_file_renamed_late_in_a_long_batch_keeps_its_flag() {
+        const MINUTE: u64 = 60 * 1000;
+        let start = 1000 * MINUTE;
+        let mut long = batch(start, &[("p", "b")], &[]);
+        long.ended_ms = start + 20 * MINUTE;
+        let renames = [long];
+        let changed_at = |minute| {
+            search(&flags(&["p"]), &renames, |p| {
+                (p == "b").then_some(Look {
+                    bytes: 7,
+                    changed_ms: start + minute * MINUTE,
+                })
+            })
+        };
+        assert_eq!(
+            changed_at(15).moved,
+            [("p".to_owned(), "b".to_owned())],
+            "a file renamed at minute 15 lost its flag"
+        );
+        let after = changed_at(31);
+        assert_eq!(after.moved, [], "changed after the end of the batch");
+        assert_eq!(after.unsure, ["p"]);
     }
 
     #[test]
