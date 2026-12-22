@@ -1345,6 +1345,74 @@ mod tests {
         assert_eq!(flags(&d), ["p"], "a batch whose save failed was forgotten");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn flags_followed_before_a_roll_back_are_still_there_after_the_update() {
+        use crate::tidy::journal::{Batch, Move};
+        let dir = TempDir::new("dup-rollback");
+        let (music, state) = (dir.join("music"), dir.join("state"));
+        std::fs::create_dir_all(&music).unwrap();
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(music.join("new"), b"audio").unwrap();
+        let open = || {
+            Duplicates::new(Config {
+                library: None,
+                music_root: music.clone(),
+                state_dir: Some(state.clone()),
+                mpd: None,
+                trash: Bin::open(music.clone(), None),
+                activity: None,
+            })
+        };
+        let flags = |d: &Duplicates| d.store.all(List::Flagged).into_keys().collect::<Vec<_>>();
+        let rename = |id: u64, from: &str, to: &str| {
+            let journal = Journal::new(&state, &Listed::default());
+            let batch = Batch {
+                id,
+                moves: vec![Move {
+                    from: from.into(),
+                    to: to.into(),
+                    track: true,
+                    stickers: Vec::new(),
+                }],
+                ..Batch::default()
+            };
+            journal.save(&batch).unwrap();
+        };
+        let id = crate::util::now_ms() - 1000;
+        let entry = Entry {
+            since_ms: 1,
+            bytes: 5,
+            ..Entry::default()
+        };
+        let new = open();
+        new.store
+            .add(List::Flagged, vec![("old".into(), entry)])
+            .unwrap();
+        new.settle_earlier().unwrap();
+        rename(id, "old", "new");
+        let step = Renames {
+            batch: Some(id),
+            moves: vec![("old".into(), "new".into())],
+        };
+        new.follow(&[step]).unwrap();
+        assert_eq!(flags(&new), ["new"]);
+
+        let file = state.join(store::FILE_NAME);
+        let mut seen: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        seen.as_object_mut()
+            .unwrap()
+            .retain(|k, _| ["flagged", "aside", "dismissed"].contains(&k.as_str()));
+        std::fs::write(&file, seen.to_string()).unwrap();
+        std::fs::rename(music.join("new"), music.join("later")).unwrap();
+        rename(id + 1, "new", "later");
+
+        let again = open();
+        again.settle_earlier().unwrap();
+        assert_eq!(flags(&again), ["later"], "the roll back lost the flag");
+    }
+
     #[test]
     fn group_ids_are_short_hex() {
         let id = id_of(&["a".into(), "b".into()]);

@@ -2,10 +2,12 @@ use crate::util::lock;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
 pub const FILE_NAME: &str = "duplicates.json";
+pub const FOLLOWED_NAME: &str = "duplicates-followed.json";
 pub const MAX_ENTRIES: usize = 100_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -26,7 +28,7 @@ struct Data {
     #[serde(default)]
     dismissed: BTreeSet<String>,
     #[serde(default)]
-    followed: u64,
+    followed: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,6 +46,7 @@ pub enum List {
 pub struct Store {
     path: Option<PathBuf>,
     data: Mutex<Data>,
+    noted: AtomicU64,
 }
 
 impl Data {
@@ -75,7 +78,7 @@ impl Data {
     }
 
     fn take_along(&mut self, step: &Renames) -> usize {
-        if step.batch.is_some_and(|id| id <= self.followed) {
+        if step.batch.is_some_and(|id| Some(id) <= self.followed) {
             return 0;
         }
         let earlier = |e: &Entry| step.batch.is_none_or(|id| e.since_ms <= id);
@@ -95,7 +98,7 @@ impl Data {
         let n = moved.len();
         self.flagged.extend(moved);
         if !self.flagged.is_empty() {
-            self.followed = self.followed.max(step.batch.unwrap_or(0));
+            self.followed = self.followed.max(step.batch);
         }
         n
     }
@@ -104,13 +107,16 @@ impl Data {
 impl Store {
     pub fn open(dir: Option<&Path>) -> Self {
         let path = dir.map(|d| d.join(FILE_NAME));
-        let data = path
+        let mut data: Data = path
             .as_deref()
             .map(crate::fsutil::load_json)
             .unwrap_or_default();
+        let noted: Option<u64> = dir.and_then(|d| crate::fsutil::load_json(&d.join(FOLLOWED_NAME)));
+        data.followed = data.followed.or(noted);
         Self {
             path,
             data: Mutex::new(data),
+            noted: AtomicU64::new(noted.unwrap_or(0)),
         }
     }
 
@@ -171,7 +177,7 @@ impl Store {
     }
 
     pub fn followed(&self) -> u64 {
-        self.lock().followed
+        self.lock().followed.unwrap_or(0)
     }
 
     pub fn follow(&self, steps: &[Renames], dismissed: Vec<String>) -> Result<usize, String> {
@@ -195,7 +201,7 @@ impl Store {
                 .collect();
             d.remove(List::Flagged, stale);
             d.flagged.extend(entries);
-            d.followed = d.followed.max(last);
+            d.followed = d.followed.max(Some(last));
             Ok(())
         })
     }
@@ -222,7 +228,20 @@ impl Store {
                 tracing::warn!(error = %e, "cannot save duplicates.json");
                 let why = crate::fileerror::FileError::from(e);
                 format!("the list of duplicates could not be saved: {why}")
-            })
+            })?;
+        self.note(path, d.followed.unwrap_or(0));
+        Ok(())
+    }
+
+    fn note(&self, list: &Path, followed: u64) {
+        if self.noted.load(Ordering::Relaxed) == followed {
+            return;
+        }
+        let file = list.with_file_name(FOLLOWED_NAME);
+        match crate::fsutil::save_json(&file, &followed, 0o600) {
+            Ok(()) => self.noted.store(followed, Ordering::Relaxed),
+            Err(e) => tracing::warn!(error = %e, "cannot save duplicates-followed.json"),
+        }
     }
 }
 
