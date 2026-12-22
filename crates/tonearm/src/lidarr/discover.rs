@@ -960,4 +960,111 @@ mod tests {
         assert!(!ok("https://example.com/x.jpg"));
         assert!(!ok("http://coverartarchive.org/x.jpg"));
     }
+
+    use crate::settings::Settings;
+
+    fn started() -> (crate::lidarr::Lidarr, Arc<Settings>) {
+        let settings = Settings::in_memory(Default::default());
+        (
+            crate::lidarr::tests::lidarr(settings.clone(), None),
+            settings,
+        )
+    }
+
+    #[tokio::test]
+    async fn only_a_lost_connection_ends_adding_the_library() {
+        let (lidarr, _) = started();
+        let inner = &lidarr.inner;
+        let refused = inner.record("One", Err(LidarrError::Failed("Lidarr: no".into())));
+        assert_eq!(refused, None);
+        let lost = LidarrError::Unauthorized;
+        let said = lost.to_string();
+        assert_eq!(inner.record("Two", Err(lost)), Some(said));
+        let job = lock(&inner.discover.job);
+        assert_eq!(job.not_matched, ["One"]);
+        assert_eq!(job.done, 2);
+    }
+
+    async fn suggesting() -> (crate::testing::FakeHttp, crate::lidarr::Lidarr) {
+        let fake = crate::testing::FakeHttp::serve(|_, t| {
+            if t.starts_with("/similar-artists/") {
+                (200, "[]".to_owned())
+            } else {
+                (404, "{}".to_owned())
+            }
+        })
+        .await;
+        let settings = Settings::in_memory(Default::default());
+        let lidarr = crate::lidarr::tests::lidarr(settings, Some(fake.addr));
+        (fake, lidarr)
+    }
+
+    fn seeds() -> Vec<(String, String)> {
+        vec![(
+            "11111111-aaaa-4bbb-8ccc-000000000001".to_owned(),
+            "Band".to_owned(),
+        )]
+    }
+
+    async fn asked(fake: &crate::testing::FakeHttp, expected: bool) -> bool {
+        let t0 = Instant::now();
+        let limit = Duration::from_millis(if expected { 10_000 } else { 500 });
+        while fake.requests().is_empty() && t0.elapsed() < limit {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        !fake.requests().is_empty()
+    }
+
+    fn similar_cached_at(inner: &Inner, at_ms: u64) {
+        inner.discover.similar.with(|c| {
+            *c = Some(SimilarCache {
+                at_ms,
+                candidates: Vec::new(),
+            });
+        });
+    }
+
+    #[tokio::test]
+    async fn listenbrainz_is_asked_again_only_past_the_time_an_answer_is_kept() {
+        for (age, expected) in [
+            (0, false),
+            (SUGGESTIONS_TTL_MS - 60_000, false),
+            (SUGGESTIONS_TTL_MS + 60_000, true),
+        ] {
+            let (fake, lidarr) = suggesting().await;
+            similar_cached_at(&lidarr.inner, now_ms() - age);
+            lidarr.inner.similar(seeds());
+            assert_eq!(asked(&fake, expected).await, expected, "age {age}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_answer_exactly_as_old_as_it_is_kept_for_is_still_kept() {
+        loop {
+            let (fake, lidarr) = suggesting().await;
+            let before = now_ms();
+            similar_cached_at(&lidarr.inner, before - SUGGESTIONS_TTL_MS);
+            lidarr.inner.similar(seeds());
+            if now_ms() == before {
+                assert!(!asked(&fake, false).await);
+                break;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn musicbrainz_is_walked_again_only_for_an_old_ranking() {
+        for (age, expected) in [(0, false), (SUGGESTIONS_TTL_MS + 60_000, true)] {
+            let (fake, lidarr) = suggesting().await;
+            lidarr.inner.discover.related.with(|c| {
+                *c = Some(RelatedCache {
+                    version: RELATED_VERSION,
+                    at_ms: now_ms() - age,
+                    candidates: Vec::new(),
+                });
+            });
+            lidarr.inner.related(seeds());
+            assert_eq!(asked(&fake, expected).await, expected, "age {age}");
+        }
+    }
 }

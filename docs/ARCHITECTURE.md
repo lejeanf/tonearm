@@ -1604,6 +1604,19 @@ missing track again.
 What was done becomes the request's note once imported. The Lidarr follower holds the
 `Duplicates` handle, so `web/server.rs` starts Duplicates first.
 
+- **Free space** (`lidarr/room.rs`). Before a request is set up, and before a search again, a
+  grab or a link, the music folder's disk (`space::disk`) must hold the reserve of `space.rs`.
+  Under it, requests are accepted and kept but not sent to Lidarr, the other actions are
+  refused with the reason, and `LidarrState.paused` carries the words the page shows. The disk is
+  looked at again every 30 s. A pause ends only once the reserve and half as much again are free
+  (`Disk::is_roomy`: 3 GB, or 7.5 % of a small disk), so requests do not start and stop around the
+  limit; then all waiting requests start. The time they waited, and the time before a restart,
+  do not count towards giving up on an album Lidarr has not listed yet. A direct link also needs the reserve on the import folder's
+  disk. Lidarr's own searches for albums it already monitors are not stopped.
+- **The list is saved first.** A request, a retry or a removal that cannot be written to
+  `lidarr-requests.json` is answered as a failure and changes nothing (`Store::edit`). What
+  Lidarr has already done is kept in memory and only logged.
+
 ### Stuck requests
 
 `lidarr/unstick.rs`. The types are `tonearm_proto::unstick`, read over HTTP by the Requests
@@ -1615,6 +1628,13 @@ moves when `GET /api/lidarr/why` would answer differently.
   `statusMessages`, `status`), and slskd's transfers when set up. The interactive search is
   slow and asks every indexer, so it runs one at a time, after a search command ends, and again
   only after six hours or on demand. It is kept in memory.
+- **Searching again by itself** (`lidarr/again.rs`): a request that is set up, still
+  `Requested`, without a Soulseek fetch or an error, gets an `AlbumSearch` a day after its last
+  one during the week after its setup and a week after it from then on (the later of Tonearm's own and
+  Lidarr's `lastSearchTime`), plus up to a twelfth of that, fixed per album, so requests made
+  together spread out. At most one goes every five minutes, and none while the disk is nearly
+  full. `searched_ms` in the request store keeps the time across restarts, and the five minutes
+  count from the newest one, so a restart does not shorten them.
 - **Search again** (`POST /api/lidarr/retry`) repeats the `AlbumSearch` and follows the command
   (`GET /command/{id}`).
 - **Releases and grab.** `GET /api/lidarr/releases/{id}`; `POST /api/lidarr/grab` accepts only
@@ -1632,6 +1652,9 @@ moves when `GET /api/lidarr/why` would answer differently.
     The folder is a config option, not a setting, so the interface cannot choose where the
     server writes. What is written there is opened to the group, so Lidarr can move it. An
     album still missing 10 minutes after its folder was handed over was not imported.
+    The download is `.tonearm-<pid>-<album id>.part` and is unpacked in
+    `.tonearm-<pid>-<album id>.unpacked`, synced, then renamed, so Lidarr only sees whole
+    folders. Both are removed after a failure, and at start when an earlier run left them.
 - **slskd** (`lidarr/slskd.rs`): only the saved address, the key only as `X-API-Key`, no
   redirects. The key is the secret `slskd_api_key`; asking whether a user is offline needs a
   read-write one. Older slskd answers a folder request with one directory instead of a list.
@@ -1918,9 +1941,10 @@ for Proxmox VE. Day-to-day testing uses local instances ([DEVELOPMENT.md](DEVELO
 
 - **Alone on a machine** it installs `curl` and `minisign` if missing, downloads the release's
   binary and `tonearm-<tag>-installer.tar.gz` (config example, units, this script), checks both
-  against the release key it carries, and runs the installer from the bundle, so units and
-  binary always match. `scripts/package-release.sh` refuses to package when that key is not
-  `deploy/minisign.pub`.
+  against the release keys it carries (the key rule below), and runs the installer from the
+  bundle, so units and binary always match. `scripts/package-release.sh` refuses to package
+  when `RELEASE_KEY` is not `deploy/minisign.pub` or `RELEASE_KEY_NEXT` is not
+  `deploy/minisign-next.pub`.
 - **Questions** are asked on the terminal itself, so `curl ... | sudo bash` can still ask.
   Each starts from what is installed (settings saved from the interface win over
   `config.toml`), and an untouched answer leaves the file byte for byte. `--yes` takes the
@@ -2002,9 +2026,26 @@ inside the service and saving is refused.
   be local. Drafts, duplicates and tags that are not `vX.Y.Z[-pre]` are dropped, and a version
   with a pre-release part counts as one whatever the flag says.
 - `verify.rs` checks a release: minisign signatures (prehashed, trusted comment
-  `tonearm <file name>`) of the binary and `SHA256SUMS`, then the binary's sum. The key is
-  `deploy/minisign.pub`, compiled in; `/etc/tonearm/minisign.pub` only stands in for a
-  compiled-in key that does not parse.
+  `tonearm <file name>`) of the binary and `SHA256SUMS`, then the binary's sum. Two keys are
+  compiled in: the current key `deploy/minisign.pub` (`/etc/tonearm/minisign.pub` only stands
+  in for a current key that does not parse) and the next key `deploy/minisign-next.pub`.
+  - The next key is trusted for any version; the current key only for a release whose major
+    version is 0 (`1.0.0-rc.1` counts as major 1). The version is the one asked for, which
+    the asset name and the binary's trusted comment must both carry.
+  - Both files must verify with a key trusted for that version. A missing or unreadable next
+    key leaves the current key alone, still for major 0 only; an unparsable version trusts
+    the next key alone.
+  - `deploy/linux-setup.sh` (`RELEASE_KEY`, `RELEASE_KEY_NEXT`) and
+    `deploy/proxmox-setup.sh --version` apply the same rule to the release tag, and trust the
+    current key only while the installed Tonearm is `0.x` or absent: `tonearm --version` on
+    the machine, or in the running container for `--ctid`. A version they cannot read, a
+    stopped container, or a container that does not answer clearly whether Tonearm is
+    installed leaves the next key alone; only a clear "not installed" counts as absent. So an old checkout cannot bring a `0.x`
+    release signed with the old key back over `1.x`.
+  - That `--version` never runs as root: `setpriv` runs it as uid and gid 65534 with no
+    groups, no capabilities and `no_new_privs` (`runuser -u nobody` when `setpriv` is missing
+    on the machine), with an empty environment, no stdin and a 10 s limit. Without either
+    tool the version counts as unreadable.
 - `service.rs` (the unprivileged server) checks on the schedule in the settings
   (`update.check`, `update.interval_h`, `update.auto_install`), downloads and verifies, stages
   the files in `<state>/update-staged/` and writes `<state>/update-request`. It publishes an

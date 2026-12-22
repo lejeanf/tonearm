@@ -363,6 +363,11 @@ removed, and when). Nothing is replaced or deleted from here, except that an alb
 with **Find the rest** on an album page sets aside the lesser copy of each track you had
 before (see [Music](#music)); its row then says *Set aside 1 copy*.
 
+A request still waiting for a source is searched again without you: once a day for the first week
+of searching, then once a week, never more than one every five minutes, until it downloads
+or you remove it. Its row says when the next search is due. Nothing is searched while the disk is
+almost full.
+
 #### When a request is stuck
 
 **Why and options** on a row says what is known: how many releases the indexers offered and why
@@ -630,7 +635,9 @@ with where it goes back, its size and when it was trashed.
   undone. It works on a full disk. If the space does not come back, Tonearm says so: a snapshot
   on your storage, or another link to the same files, still holds it.
 - **Free space is kept.** Tonearm refuses tag changes and covers that would leave less than 2 GB
-  free on the music disk (a twentieth of a disk under 40 GB), and says so.
+  free on the music disk (a twentieth of a disk under 40 GB), and says so. New requests wait too:
+  they stay in the list and start by themselves once 3 GB are free (7.5 % of a small disk). Lidarr can still download
+  on its own what it already monitors.
 - **Not in the list** shows what the trash folder holds but does not list: put there by
   hand, or left by an older version. Each can be deleted; to get one back, move it out of
   the folder yourself.

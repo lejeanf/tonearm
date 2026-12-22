@@ -24,6 +24,11 @@ impl Disk {
         !self.keeps(RESERVE, 0)
     }
 
+    pub fn is_roomy(self) -> bool {
+        let reserve = RESERVE.min(self.total / MOST_OF_DISK);
+        !self.out_of_files && self.free >= reserve.saturating_add(reserve / 2)
+    }
+
     pub fn is_full(self) -> bool {
         self.out_of_files || self.free < LEAST
     }
@@ -87,6 +92,20 @@ mod tests {
         assert!(small.keeps(RESERVE, GB / 2));
         assert!(!small.keeps(RESERVE, GB / 2 + 1));
         assert!(!with(GB, 10 * GB).keeps(RESERVE, u64::MAX));
+    }
+
+    #[test]
+    fn a_roomy_disk_has_half_the_reserve_on_top() {
+        let big = 4000 * GB;
+        assert!(!with(3 * GB - 1, big).is_roomy() && with(3 * GB, big).is_roomy());
+        let small = 20 * GB;
+        assert!(!with(GB + GB / 2 - 1, small).is_roomy());
+        assert!(with(GB + GB / 2, small).is_roomy());
+        let no_files = Disk {
+            out_of_files: true,
+            ..with(GB, GB)
+        };
+        assert!(!no_files.is_roomy());
     }
 
     #[test]

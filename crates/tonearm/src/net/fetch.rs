@@ -855,4 +855,13 @@ mod tests {
         f.pace("musicbrainz.org", Duration::from_secs(1)).await;
         assert_eq!(t0.elapsed(), Duration::from_secs(2));
     }
+
+    #[tokio::test]
+    async fn a_download_over_plain_http_is_refused_before_the_host_is_looked_up() {
+        let mut out = Vec::new();
+        let got = Fetcher::new(None)
+            .download("http://example.invalid/x", &mut out, 100, |_, _| {})
+            .await;
+        assert_eq!(got, Err("only https addresses are downloaded".to_owned()));
+    }
 }

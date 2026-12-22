@@ -35,6 +35,12 @@ means nothing has been released yet.
   track's own artist on a compilation; punctuation, `&`, `þ` and separately typed accents no
   longer get in the way; the best matches come first, and **Show all** lists every artist and
   album that matches.
+- **A request still waiting is searched again by itself:** daily for a week, then weekly, one
+  search at a time, until it downloads or you remove it. The row says when.
+- **Updates: ready for the new release key.** This version also trusts the new Tonearm release
+  key, for any version, and keeps the current key for `0.x` releases only. From `1.0.0` on,
+  updates are signed with the new key alone, so install this version before `1.0.0`. The
+  installer applies the same rule to `--version`.
 - **Merging artist spellings no longer waits for the library.** A merge can be started while
   another is written; they run in order and the library is read again once, after the last.
 - A damaged state file is kept as `<name>.damaged` instead of being overwritten.
@@ -66,6 +72,12 @@ means nothing has been released yet.
   it, as does "Not duplicates", and a flag that could not be saved is reported instead of lost at the next restart.
 - **Tonearm stops before the disk is full.** Tag changes and covers are refused with
   the reason when less than 2 GB would stay free (a twentieth of a small disk).
+- **Requests wait while the disk is nearly full.** With less than 2 GB free (a twentieth of a
+  small disk), new requests are kept and start by themselves once 3 GB are free; searching
+  again, grabbing a release and links are refused. The Requests page says why.
+- Leaving Requests within a few seconds of a search no longer freezes the app.
+- A request, a retry or a removal that cannot be saved is reported instead of lost at the next
+  restart, and unfinished downloads in the import folder are removed.
 - Cover marks and automations that cannot be saved are reported and taken back, and a restored
   album says when its rating could not be saved.
 - Empty trash says when the disk got no space back, for example because a snapshot holds the files.

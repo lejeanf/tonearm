@@ -596,4 +596,102 @@ mod tests {
                 .is_err()
         );
     }
+
+    #[tokio::test]
+    async fn a_chunk_announcing_more_than_the_limit_is_refused_before_anything_is_written() {
+        let (out, done) = copy(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nb\r\n0123",
+            10,
+        )
+        .await;
+        assert_eq!(done, Err("the response is too big".to_owned()));
+        assert_eq!(out, b"");
+        let (out, done) = copy(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nb\r\n0123456789a\r\n0\r\n\r\n",
+            11,
+        )
+        .await;
+        assert_eq!(done, Ok(11));
+        assert_eq!(out, b"0123456789a");
+    }
+
+    async fn paced(first: Vec<u8>, then: Vec<u8>, go: tokio::sync::oneshot::Receiver<()>) -> Body {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = s.read(&mut buf).await;
+            s.write_all(&first).await.unwrap();
+            let _ = go.await;
+            let _ = s.write_all(&then).await;
+        });
+        let t = Target::parse(&format!("http://{addr}/x")).unwrap();
+        get(addr, &t, Version::Http11, &[]).await.unwrap().1
+    }
+
+    #[tokio::test]
+    async fn bytes_past_the_announced_length_are_not_written() {
+        let (release, go) = tokio::sync::oneshot::channel();
+        let body = paced(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhe".to_vec(),
+            b"lloEXTRA".to_vec(),
+            go,
+        )
+        .await;
+        let mut release = Some(release);
+        let mut out = Vec::new();
+        let done = body
+            .copy_to(&mut out, 100, std::time::Duration::from_secs(5), |_, _| {
+                if let Some(r) = release.take() {
+                    let _ = r.send(());
+                }
+            })
+            .await;
+        assert_eq!(done, Ok(5));
+        assert_eq!(out, b"hello");
+    }
+
+    #[tokio::test]
+    async fn a_chunk_size_line_that_never_ends_is_refused_while_it_is_still_coming() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = s.read(&mut buf).await;
+            s.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+                .await
+                .unwrap();
+            while s.write_all(&[b'1'; MAX_CHUNK_LINE + 1]).await.is_ok() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        });
+        let t = Target::parse(&format!("http://{addr}/x")).unwrap();
+        let (_, body) = get(addr, &t, Version::Http11, &[]).await.unwrap();
+        let read = tokio::time::timeout(std::time::Duration::from_secs(5), body.read(100, |_| {}));
+        assert_eq!(
+            read.await.expect("still reading the line"),
+            Err("invalid chunk size".to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_chunk_size_line_of_exactly_the_limit_is_read() {
+        let mut first = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5;".to_vec();
+        first.resize(first.len() + MAX_CHUNK_LINE - 2, b'x');
+        let (release, go) = tokio::sync::oneshot::channel();
+        let body = paced(first, b"\r\nhello\r\n0\r\n\r\n".to_vec(), go).await;
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            let _ = release.send(());
+        });
+        assert_eq!(body.read(100, |_| {}).await, Ok(b"hello".to_vec()));
+    }
+
+    #[tokio::test]
+    async fn a_wrong_chunk_ending_is_named_even_when_nothing_follows_it() {
+        let bad = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhelloXX";
+        assert_eq!(fetch(bad, 100).await, Err("invalid chunk".to_owned()));
+    }
 }
