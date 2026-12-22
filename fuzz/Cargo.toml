@@ -9,7 +9,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-tonearm = { path = "../crates/tonearm" }
+tonearm = { path = "../crates/tonearm", features = ["fake-mpd"] }
 tonearm-proto = { path = "../crates/tonearm-proto" }
 
 [workspace]
