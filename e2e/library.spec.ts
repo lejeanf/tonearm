@@ -169,6 +169,22 @@ test.describe("library (fake MPD, scale library)", () => {
     await expect(artists.locator("li").first()).toContainText("Amber Harbour");
   });
 
+  test("the focused search box shows its whole ring under the header", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${target.url}/#/music`);
+    await ready(page);
+    await page.getByLabel("Search your library").focus();
+    const top = await page.locator(".msticky .search").evaluate((box) => {
+      const shadow = getComputedStyle(box).boxShadow;
+      const spread = shadow.includes("inset") ? 0 : Number(shadow.match(/(-?[\d.]+)px/g)?.[3]?.slice(0, -2) ?? 0);
+      const r = box.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.x + r.width / 2, r.y - spread + 0.5);
+      return { shadow, shown: Boolean(hit && box.closest(".msticky")?.contains(hit)) };
+    });
+    expect(top.shadow).not.toBe("none");
+    expect(top.shown, "focus ring covered at the top").toBe(true);
+  });
+
   test("Settings > Library shows the real counts and rescans", async ({ page }) => {
     test.skip(!target.hasPlayer, "needs the fake MPD (TONEARM_FAKE_MPD)");
     await page.goto(`${target.url}/#/settings/library`);

@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use leptos::prelude::*;
 use tonearm_proto::library::{
-    AlbumTracks, IndexAlbum, IndexArtist, LETTERS, LibraryIndex, Query, TrackHits, bucket, fold,
-    letter_rank, search_key,
+    AlbumTracks, IndexAlbum, IndexArtist, LETTERS, Letters, LibraryIndex, Query, TrackHits, bucket,
+    fold, letter_rank, search_key,
 };
 use web_sys::RequestInit;
 
@@ -23,6 +23,15 @@ pub struct Catalog {
     artist_key: Vec<String>,
     album_key: Vec<String>,
     album_by: Vec<String>,
+    artist_letters: Vec<Letters>,
+    album_letters: Vec<Letters>,
+}
+
+fn letters(name: &str, about: &str) -> Letters {
+    let mut l = Letters::default();
+    l.add(name);
+    l.add(about);
+    l
 }
 
 impl Catalog {
@@ -30,7 +39,7 @@ impl Catalog {
         let artist_key: Vec<String> = idx.artists.iter().map(|a| search_key(&a.name)).collect();
         let key_of: HashMap<u32, &String> =
             idx.artists.iter().map(|a| a.id).zip(&artist_key).collect();
-        let album_by = idx
+        let album_by: Vec<String> = idx
             .albums
             .iter()
             .map(|a| {
@@ -39,9 +48,16 @@ impl Catalog {
                     .map_or_else(String::new, |k| (*k).clone())
             })
             .collect();
+        let album_key: Vec<String> = idx.albums.iter().map(|a| search_key(&a.title)).collect();
         Self {
+            artist_letters: artist_key.iter().map(|k| letters(k, "")).collect(),
+            album_letters: album_key
+                .iter()
+                .zip(&album_by)
+                .map(|(k, by)| letters(k, by))
+                .collect(),
             album_by,
-            album_key: idx.albums.iter().map(|a| search_key(&a.title)).collect(),
+            album_key,
             artist_key,
             artist_at: idx
                 .artists
@@ -146,27 +162,27 @@ impl Catalog {
         };
         (
             best(&self.idx.artists, limit, |i| {
-                q.rank(&self.artist_key[i], "", "")
+                q.may_match(self.artist_letters[i])
+                    .then(|| q.rank(&self.artist_key[i], "", ""))
+                    .flatten()
             }),
             best(&self.idx.albums, limit, |i| {
-                q.rank(&self.album_key[i], "", &self.album_by[i])
+                q.may_match(self.album_letters[i])
+                    .then(|| q.rank(&self.album_key[i], "", &self.album_by[i]))
+                    .flatten()
             }),
         )
     }
 }
 
 fn best<T>(items: &[T], limit: usize, rank: impl Fn(usize) -> Option<u8>) -> Vec<&T> {
-    let mut found: Vec<(u8, &T)> = items
-        .iter()
-        .enumerate()
-        .filter_map(|(i, item)| Some((rank(i)?, item)))
-        .collect();
-    found.sort_by_key(|(rank, _)| *rank);
-    found
-        .into_iter()
-        .take(limit)
-        .map(|(_, item)| item)
-        .collect()
+    let mut tiers: [Vec<&T>; 4] = Default::default();
+    for (i, item) in items.iter().enumerate() {
+        if let Some(tier) = rank(i) {
+            tiers[usize::from(tier)].push(item);
+        }
+    }
+    tiers.into_iter().flatten().take(limit).collect()
 }
 
 #[derive(Clone, Copy)]
@@ -484,6 +500,84 @@ mod tests {
         };
         assert_eq!(ids(usize::MAX), [2, 1, 4, 6, 0, 3, 5]);
         assert_eq!(ids(2), [2, 1]);
+    }
+
+    #[test]
+    fn the_letter_filter_gives_the_same_results_as_ranking_every_name() {
+        const WORDS: [&str; 16] = [
+            "Amber",
+            "Harbour",
+            "Glass",
+            "Orchard",
+            "\u{c9}t\u{e9}",
+            "Zo\u{eb}",
+            "S\u{f8}n",
+            "\u{de}\u{f3}r",
+            "Se\u{f1}ales",
+            "Don\u{2019}t",
+            "R&B",
+            "#1",
+            "[Live]",
+            "\u{6771}\u{4eac}",
+            "A",
+            "The",
+        ];
+        let word = |n: usize| WORDS[n % WORDS.len()];
+        let name = |n: usize| {
+            format!(
+                "{} {} {}",
+                word(n),
+                word(n / 16 + 3),
+                word(n / 256 + 7 * n + 5)
+            )
+        };
+        let c = Catalog::new(LibraryIndex {
+            hash: "ab".into(),
+            artists: (0..1000).map(|i| artist(i as u32, &name(i), "")).collect(),
+            albums: (0..3000)
+                .map(|i| album(i as u32, &name(i * 7 + 1), (i % 1000) as u32))
+                .collect(),
+        });
+        let mut queries: Vec<String> = Vec::new();
+        for (i, w) in WORDS.iter().enumerate() {
+            let cut: String = w.chars().skip(1).take(3).collect();
+            queries.extend([
+                (*w).to_owned(),
+                cut,
+                format!("{w} {}", word(i + 3)),
+                format!("{} {w}", word(i * 5 + 1)),
+                name(i * 61),
+            ]);
+        }
+        queries.push("zzzz qqqq".into());
+        let mut matched = 0;
+        for text in &queries {
+            let (artists, albums) = c.search(text, usize::MAX);
+            let Some(q) = Query::new(text) else {
+                assert!(artists.is_empty() && albums.is_empty(), "{text:?}");
+                continue;
+            };
+            let every_artist = best(&c.idx.artists, usize::MAX, |i| {
+                q.rank(&c.artist_key[i], "", "")
+            });
+            let every_album = best(&c.idx.albums, usize::MAX, |i| {
+                q.rank(&c.album_key[i], "", &c.album_by[i])
+            });
+            let ids = |a: &[&IndexArtist]| a.iter().map(|a| a.id).collect::<Vec<_>>();
+            let album_ids = |a: &[&IndexAlbum]| a.iter().map(|a| a.id).collect::<Vec<_>>();
+            assert_eq!(
+                ids(&artists),
+                ids(&every_artist),
+                "filtered differs: {text:?}"
+            );
+            assert_eq!(
+                album_ids(&albums),
+                album_ids(&every_album),
+                "filtered differs: {text:?}"
+            );
+            matched += artists.len() + albums.len();
+        }
+        assert!(matched > 10_000, "only {matched} matches were compared");
     }
 
     #[test]

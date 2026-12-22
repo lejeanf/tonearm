@@ -35,6 +35,7 @@ means nothing has been released yet.
 
 ### Fixed
 
+- The search box's focus outline is no longer cut off at the top.
 - **iPhone Home Screen app: the tab labels are no longer cut in half** at the bottom of the
   screen.
 

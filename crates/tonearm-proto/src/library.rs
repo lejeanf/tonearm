@@ -318,30 +318,67 @@ pub fn search_key(s: &str) -> String {
     }
 }
 
-pub struct Query(String);
+#[derive(Clone, Copy, Default)]
+pub struct Letters {
+    single: u64,
+    pairs: u64,
+}
+
+impl Letters {
+    pub fn add(&mut self, key: &str) {
+        let mut before = None;
+        for &b in key.as_bytes() {
+            self.single |= 1 << (b % 64);
+            if let Some(a) = before {
+                self.pairs |= 1 << ((u32::from(a) * 31 + u32::from(b)) % 64);
+            }
+            before = Some(b);
+        }
+    }
+}
+
+pub struct Query {
+    key: String,
+    words: Vec<String>,
+    letters: Letters,
+}
 
 impl Query {
     pub fn new(text: &str) -> Option<Self> {
         let key = search_key(text.trim());
-        (!key.is_empty()).then_some(Self(key))
+        let words: Vec<String> = key.split(' ').map(str::to_owned).collect();
+        let mut letters = Letters::default();
+        for word in &words {
+            letters.add(word);
+        }
+        (!key.is_empty()).then_some(Self {
+            key,
+            words,
+            letters,
+        })
+    }
+
+    pub fn may_match(&self, has: Letters) -> bool {
+        has.single & self.letters.single == self.letters.single
+            && has.pairs & self.letters.pairs == self.letters.pairs
     }
 
     pub fn rank(&self, name: &str, guest: &str, about: &str) -> Option<u8> {
         let mut own = false;
         let mut all_in_name = true;
-        for word in self.0.split(' ') {
-            let in_name = name.contains(word);
+        for word in &self.words {
+            let in_name = name.contains(word.as_str());
             all_in_name &= in_name;
-            let mine = in_name || guest.contains(word);
+            let mine = in_name || guest.contains(word.as_str());
             own |= mine;
-            if !mine && !about.contains(word) {
+            if !mine && !about.contains(word.as_str()) {
                 return None;
             }
         }
         own.then(|| {
-            if name == self.0 {
+            if name == self.key {
                 0
-            } else if name.starts_with(&self.0) {
+            } else if name.starts_with(&self.key) {
                 1
             } else if all_in_name {
                 2
@@ -404,6 +441,33 @@ mod tests {
         assert_eq!(search_key("!!!"), "!!!");
         assert_eq!(search_key("\u{6771}\u{4eac}"), "\u{6771}\u{4eac}");
         assert!(Query::new("  ").is_none());
+    }
+
+    #[test]
+    fn the_letter_filter_never_drops_a_match() {
+        let names = [
+            "amber harbour 1",
+            "rock n roll 1 live",
+            "thorsdottir",
+            "\u{6771}\u{4eac}",
+            "a",
+        ];
+        for name in names {
+            let mut has = Letters::default();
+            has.add(name);
+            let chars: Vec<char> = name.chars().collect();
+            for from in 0..chars.len() {
+                for to in from + 1..=chars.len() {
+                    let part: String = chars[from..to].iter().collect();
+                    if let Some(q) = Query::new(&part) {
+                        assert!(q.may_match(has), "{part:?} in {name:?}");
+                    }
+                }
+            }
+        }
+        let mut has = Letters::default();
+        has.add("glass orchard");
+        assert!(!Query::new("harbour").is_some_and(|q| q.may_match(has)));
     }
 
     #[test]
