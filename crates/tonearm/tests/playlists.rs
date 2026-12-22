@@ -488,15 +488,17 @@ async fn the_queue_and_new_playlists_fill_playlists_from_anywhere() -> TestResul
     rig.mpd.preload(3);
     let (mut ws, _) = rig.client().await?;
     assert_eq!(
-        send(
+        noted(
             &mut ws,
             1,
-            Command::QueueSave {
-                name: "From queue".into()
-            }
+            Command::PlaylistAdd {
+                name: "From queue".into(),
+                create: true,
+                add: AddSource::Queue,
+            },
         )
         .await?,
-        None
+        "Added 3 tracks"
     );
     let uri = uri_of(&rig, "First Light", 3)?;
     assert_eq!(
@@ -688,7 +690,6 @@ async fn bad_names_and_paths_never_reach_mpd() -> TestResult {
         ),
         (10, Command::PlaylistDelete { name: "a/b".into() }),
         (12, Command::PlaylistRestore { name: "Ok".into() }),
-        (11, Command::QueueSave { name: "a/b".into() }),
     ] {
         let err = send(&mut ws, id, cmd).await?;
         assert!(err.is_some(), "command {id} was accepted");

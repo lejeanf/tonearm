@@ -20,10 +20,12 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[derive(Default)]
 struct Fake {
+    chunked: bool,
     posts: Vec<Value>,
     ws_in: Vec<Value>,
     ws_connections: usize,
     summary_requests: usize,
+    fresh_requests: usize,
     refuse: Option<String>,
     ws_error: Option<String>,
     main_db: i32,
@@ -190,8 +192,17 @@ async fn handle(
     }
     let body = &raw[body_start..];
     assert!(!head.to_ascii_lowercase().contains("\r\norigin:"), "{head}");
-    let (status, json) = if head.starts_with("GET /api/v1/summary ") {
-        state.lock().unwrap().summary_requests += 1;
+    let (status, json) = if head.starts_with("GET /api/v1/summary ")
+        || head.starts_with("GET /api/v1/summary?fresh=true ")
+    {
+        {
+            let mut s = state.lock().unwrap();
+            if head.contains("?fresh=true ") {
+                s.fresh_requests += 1;
+            } else {
+                s.summary_requests += 1;
+            }
+        }
         (
             200,
             json!({"api":1,"version":"0.10.0","main":{"db":-12.0,"on":true},"motu":{"status":"demo"}}),
@@ -230,15 +241,20 @@ async fn handle(
         (404, json!({"ok":false,"error":"not found"}))
     };
     let body = json.to_string();
-    let _ = stream
-        .write_all(
-            format!(
-                "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .as_bytes(),
+    let answer = if state.lock().unwrap().chunked {
+        let (a, b) = body.split_at(body.len() / 2);
+        format!(
+            "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n{:x}\r\n{a}\r\n{:x};x=y\r\n{b}\r\n0\r\n\r\n",
+            a.len(),
+            b.len()
         )
-        .await;
+    } else {
+        format!(
+            "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    };
+    let _ = stream.write_all(answer.as_bytes()).await;
 }
 
 struct Client {
@@ -365,6 +381,26 @@ async fn the_room_mirrors_cuemix_and_follows_its_changes_both_ways() -> TestResu
 }
 
 #[tokio::test]
+async fn a_room_that_answers_in_chunks_is_followed() -> TestResult {
+    let cuemix = FakeCuemix::start().await;
+    cuemix.with(|s| s.chunked = true);
+    let h = harness_with_room(&cuemix.url()).await?;
+    let mut c = Client::connect(&h).await?;
+    c.until(|c| c.connected()).await?;
+    assert_eq!(c.room["cuemix_version"], "0.10.0");
+    let ack = c
+        .call(json!({"cmd":"room_set","channel":"main","db":-9}))
+        .await?;
+    assert_eq!(ack["error"], Value::Null, "{ack}");
+    cuemix.with(|s| s.refuse = Some("the interface is busy".to_owned()));
+    let ack = c
+        .call(json!({"cmd":"room_set","channel":"main","db":-8}))
+        .await?;
+    assert_eq!(ack["error"], "The room said: the interface is busy");
+    Ok(())
+}
+
+#[tokio::test]
 async fn commands_are_forwarded_with_their_real_outcome() -> TestResult {
     let fake = FakeCuemix::start().await;
     let h = harness_with_room(&fake.url()).await?;
@@ -412,6 +448,27 @@ async fn commands_are_forwarded_with_their_real_outcome() -> TestResult {
         .await?;
     let error = ack["error"].as_str().unwrap_or_default();
     assert!(error.contains("speaker plug unreachable"), "{ack}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_refresh_asks_cuemix_to_read_the_switch_again_without_flooding_it() -> TestResult {
+    let fake = FakeCuemix::start().await;
+    let h = harness_with_room(&fake.url()).await?;
+    let mut c = Client::connect(&h).await?;
+    c.until(Client::connected).await?;
+    assert_eq!(fake.with(|f| f.fresh_requests), 0);
+
+    for _ in 0..6 {
+        let ack = c.call(json!({"cmd":"room_refresh"})).await?;
+        assert!(ack.get("error").is_none(), "{ack}");
+    }
+    c.listen(Duration::from_millis(500)).await;
+    assert_eq!(fake.with(|f| f.fresh_requests), 1);
+    c.listen(Duration::from_millis(2200)).await;
+    assert_eq!(fake.with(|f| f.fresh_requests), 2);
+    c.listen(Duration::from_millis(2200)).await;
+    assert_eq!(fake.with(|f| f.fresh_requests), 2);
     Ok(())
 }
 

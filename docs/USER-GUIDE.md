@@ -105,9 +105,17 @@ several artists are filed under **Various Artists**. A line at the top tells you
 albums have no cover; tap it to open the cover overview.
 
 The **search** box finds artists and albums as you type, from the copy of the library your
-browser keeps, so it answers at once; tracks whose title matches follow a moment later.
-Searching ignores case and accents ("bjork" finds Björk). Tap a track to play its album from
-that track.
+browser keeps, so it answers at once; tracks follow a moment later.
+
+- Type the words in any order, whole or in part: an artist's name and an album's find that
+  album, and an artist, album and title find that track. At least one word has to be in the
+  name of what is listed (or, for a track, in its own artist on a compilation).
+- Case, accents and punctuation are ignored ("rock n roll" finds *Rock 'n' Roll*), `&` is
+  "and", and "th" finds þ.
+- Exact names come first, then names that start with what you typed, then the rest. Artists and
+  albums show five each; **Show all** lists every match. Tracks show the best thirty.
+
+Tap a track to play its album from that track.
 
 An **artist** page lists the albums, oldest first. **Play all** plays every album in order,
 **Shuffle** mixes all their tracks.
@@ -715,6 +723,8 @@ fade, and the monitors go through their speaker-plug sequence. When a channel is
 its dial chooses the level its next **On** fades back to. An off channel is grey and keeps
 showing that level; it does not fall with the fade. Changes apply immediately; there are no
 Save buttons.
+A speaker plug switched at the wall shows on the **On** button within about 30 seconds, or at
+once when you come back to the page (with a cuemix-web newer than 0.10.0).
 
 The two thin bars right of each dial are the **level meter** (left and right), as on CueMix 5:
 green for normal levels, yellow and orange as it gets loud and red at the very top. They follow

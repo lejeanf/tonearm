@@ -261,13 +261,6 @@ fn plan(cmd: &Command, view: PlayerView) -> Result<Vec<String>, String> {
         Command::QueueMove { id, to } => vec![format!("moveid {id} {to}")],
         Command::QueueRemove { id } => vec![format!("deleteid {id}")],
         Command::QueueClear => vec!["clear".into()],
-        Command::QueueSave { name } => {
-            let name = tonearm_proto::playlist::clean_name(name).map_err(str::to_owned)?;
-            vec![format!(
-                "save {}",
-                quote(&name).map_err(|_| "Invalid playlist name".to_owned())?
-            )]
-        }
         Command::SetOptions {
             repeat,
             random,
@@ -669,26 +662,6 @@ mod tests {
         );
         assert_eq!(lines(Command::QueueRemove { id: 7 }, v), ["deleteid 7"]);
         assert_eq!(lines(Command::QueueClear, v), ["clear"]);
-    }
-
-    #[test]
-    fn playlist_names_are_checked_and_quoted() {
-        let v = view(PlayState::Stop, 0);
-        assert_eq!(
-            lines(
-                Command::QueueSave {
-                    name: "  Morning \"mix\" ".into()
-                },
-                v
-            ),
-            [r#"save "Morning \"mix\"""#]
-        );
-        for bad in ["", "   ", "a/b", "line\nbreak", &"x".repeat(101)] {
-            assert!(
-                plan(&Command::QueueSave { name: bad.into() }, v).is_err(),
-                "{bad:?}"
-            );
-        }
     }
 
     #[test]

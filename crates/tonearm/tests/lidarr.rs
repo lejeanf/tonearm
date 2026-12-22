@@ -429,6 +429,39 @@ impl Rig {
     }
 }
 
+#[tokio::test]
+async fn a_slskd_key_given_as_a_credential_is_not_replaced_from_the_page() -> TestResult {
+    let dir = TempDir::new("lidarr-credential")?;
+    let credentials = dir.join("credentials");
+    let state = dir.join("state");
+    std::fs::create_dir_all(&credentials)?;
+    std::fs::create_dir_all(&state)?;
+    let name = tonearm::lidarr::SLSKD_KEY_NAME;
+    std::fs::write(credentials.join(name), "from-systemd\n")?;
+    let (secrets, _) = tonearm::secrets::Secrets::load(&state, Some(&credentials))?;
+    let secrets = Arc::new(Mutex::new(secrets));
+    let kept = secrets.clone();
+    let r = rig_tuned(None, move |cfg| cfg.secrets = Some(secrets)).await?;
+    for key in ["from-the-page", ""] {
+        let (status, said) = r.post("/api/lidarr/slskd-key", json!({"key": key})).await?;
+        assert_eq!(status, 422, "{said}");
+        assert!(
+            said.as_str()
+                .is_some_and(|s| s.contains("systemd credential")),
+            "{said}"
+        );
+    }
+    assert_eq!(
+        kept.lock()
+            .unwrap()
+            .get(name)
+            .map(|k| k.expose().to_owned()),
+        Some("from-systemd".to_owned())
+    );
+    assert!(!state.join("secrets.json").exists());
+    Ok(())
+}
+
 async fn set_setting(
     ws: &mut Ws,
     id: u32,

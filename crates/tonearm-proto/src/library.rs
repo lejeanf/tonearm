@@ -284,6 +284,111 @@ pub fn fold(s: &str) -> String {
     out
 }
 
+pub fn search_key(s: &str) -> String {
+    let folded = fold(s);
+    let mut out = String::with_capacity(folded.len());
+    let mut gap = false;
+    let push = |out: &mut String, gap: &mut bool, part: &str| {
+        if *gap && !out.is_empty() {
+            out.push(' ');
+        }
+        *gap = false;
+        out.push_str(part);
+    };
+    for c in folded.chars() {
+        match c {
+            '\'' | '`' | '\u{b4}' | '\u{2bc}' | '\u{300}'..='\u{36f}' => {}
+            '&' => {
+                gap = true;
+                push(&mut out, &mut gap, "and");
+                gap = true;
+            }
+            '\u{fe}' => push(&mut out, &mut gap, "th"),
+            c if c.is_whitespace() || c.is_ascii_punctuation() => gap = true,
+            '\u{a1}' | '\u{ab}' | '\u{b7}' | '\u{bb}' | '\u{bf}' | '\u{2022}' | '\u{2026}' => {
+                gap = true;
+            }
+            c => push(&mut out, &mut gap, c.encode_utf8(&mut [0; 4])),
+        }
+    }
+    if out.is_empty() {
+        folded.trim().to_owned()
+    } else {
+        out
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Letters {
+    single: u64,
+    pairs: u64,
+}
+
+impl Letters {
+    pub fn add(&mut self, key: &str) {
+        let mut before = None;
+        for &b in key.as_bytes() {
+            self.single |= 1 << (b % 64);
+            if let Some(a) = before {
+                self.pairs |= 1 << ((u32::from(a) * 31 + u32::from(b)) % 64);
+            }
+            before = Some(b);
+        }
+    }
+}
+
+pub struct Query {
+    key: String,
+    words: Vec<String>,
+    letters: Letters,
+}
+
+impl Query {
+    pub fn new(text: &str) -> Option<Self> {
+        let key = search_key(text.trim());
+        let words: Vec<String> = key.split(' ').map(str::to_owned).collect();
+        let mut letters = Letters::default();
+        for word in &words {
+            letters.add(word);
+        }
+        (!key.is_empty()).then_some(Self {
+            key,
+            words,
+            letters,
+        })
+    }
+
+    pub fn may_match(&self, has: Letters) -> bool {
+        has.single & self.letters.single == self.letters.single
+            && has.pairs & self.letters.pairs == self.letters.pairs
+    }
+
+    pub fn rank(&self, name: &str, guest: &str, about: &str) -> Option<u8> {
+        let mut own = false;
+        let mut all_in_name = true;
+        for word in &self.words {
+            let in_name = name.contains(word.as_str());
+            all_in_name &= in_name;
+            let mine = in_name || guest.contains(word.as_str());
+            own |= mine;
+            if !mine && !about.contains(word.as_str()) {
+                return None;
+            }
+        }
+        own.then(|| {
+            if name == self.key {
+                0
+            } else if name.starts_with(&self.key) {
+                1
+            } else if all_in_name {
+                2
+            } else {
+                3
+            }
+        })
+    }
+}
+
 /// The sort key of a name: folded, with a leading "The " moved away ("The Beatles" sorts
 /// under B). `explicit` is a sort tag from the files, used as is (folded) when present.
 pub fn sort_key(name: &str, explicit: &str) -> String {
@@ -322,6 +427,48 @@ pub fn letter_rank(c: char) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_search_key_keeps_only_the_words() {
+        assert_eq!(search_key("Rock 'n' Roll #1 [Live]"), "rock n roll 1 live");
+        assert_eq!(search_key("M\u{fc}ller & S\u{f8}n"), "muller and son");
+        assert_eq!(search_key("A&B"), "a and b");
+        assert_eq!(search_key("\u{de}\u{f3}rsd\u{f3}ttir"), "thorsdottir");
+        assert_eq!(
+            search_key("Sen\u{303}ales  \u{2026} Don\u{2019}t"),
+            "senales dont"
+        );
+        assert_eq!(search_key("!!!"), "!!!");
+        assert_eq!(search_key("\u{6771}\u{4eac}"), "\u{6771}\u{4eac}");
+        assert!(Query::new("  ").is_none());
+    }
+
+    #[test]
+    fn the_letter_filter_never_drops_a_match() {
+        let names = [
+            "amber harbour 1",
+            "rock n roll 1 live",
+            "thorsdottir",
+            "\u{6771}\u{4eac}",
+            "a",
+        ];
+        for name in names {
+            let mut has = Letters::default();
+            has.add(name);
+            let chars: Vec<char> = name.chars().collect();
+            for from in 0..chars.len() {
+                for to in from + 1..=chars.len() {
+                    let part: String = chars[from..to].iter().collect();
+                    if let Some(q) = Query::new(&part) {
+                        assert!(q.may_match(has), "{part:?} in {name:?}");
+                    }
+                }
+            }
+        }
+        let mut has = Letters::default();
+        has.add("glass orchard");
+        assert!(!Query::new("harbour").is_some_and(|q| q.may_match(has)));
+    }
 
     #[test]
     fn folding_drops_case_and_accents() {

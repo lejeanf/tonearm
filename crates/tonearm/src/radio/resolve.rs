@@ -4,7 +4,7 @@ use tonearm_proto::{RadioHit, RadioSearch};
 
 use super::directory::{Directory, clean};
 use super::import;
-use super::ssrf;
+use crate::net::ssrf;
 use crate::net::{Fetched, Fetcher, Request};
 
 const PROBE_BYTES: usize = 16 * 1024;
@@ -55,7 +55,7 @@ pub async fn resolve(dir: &Directory, input: &str) -> Result<RadioSearch, String
 }
 
 async fn resolve_one(dir: &Directory, url: &str) -> Result<RadioHit, String> {
-    let parsed = ssrf::check_url(url)?;
+    let parsed = ssrf::check_url(url, true)?;
     if let Some(hit) = known(dir, url).await {
         return Ok(hit);
     }
@@ -90,7 +90,7 @@ async fn resolve_stream(
     title: &str,
     playlist: &str,
 ) -> Result<RadioHit, String> {
-    let parsed = ssrf::check_url(stream)?;
+    let parsed = ssrf::check_url(stream, true)?;
     let with_origin = |mut hit: RadioHit| {
         hit.resolved_from = playlist.to_owned();
         hit
@@ -209,7 +209,7 @@ fn describe_stream(url: &str, f: &Fetched, host: &str, playlist: &str) -> RadioH
     let homepage = f
         .header("icy-url")
         .map(str::trim)
-        .filter(|u| ssrf::check_url(u).is_ok())
+        .filter(|u| ssrf::check_url(u, true).is_ok())
         .unwrap_or_default()
         .to_owned();
     RadioHit {
