@@ -530,6 +530,8 @@ impl Drop for Copy {
 }
 
 fn copy_beside(path: &Path, source: &mut Source) -> Result<(Copy, File), FileError> {
+    let size = source.file.metadata()?.len();
+    crate::space::room_for(path.parent().unwrap_or(path), size)?;
     let temp = files::temp_copy(path);
     let mut to = OpenOptions::new()
         .read(true)

@@ -13,6 +13,7 @@ pub struct Autos {
     pub rules: RwSignal<Vec<Rule>>,
     pub last_runs: RwSignal<Vec<LastRun>>,
     pub time_zone: RwSignal<String>,
+    pub runs_unsaved: RwSignal<String>,
     pub readings: RwSignal<Vec<Reading>>,
     pub history: RwSignal<BTreeMap<u32, Vec<Option<u32>>>>,
     pub draft: RwSignal<Option<Rule>>,
@@ -26,6 +27,7 @@ impl Autos {
             rules: RwSignal::new(Vec::new()),
             last_runs: RwSignal::new(Vec::new()),
             time_zone: RwSignal::new(String::new()),
+            runs_unsaved: RwSignal::new(String::new()),
             readings: RwSignal::new(Vec::new()),
             history: RwSignal::new(BTreeMap::new()),
             draft: RwSignal::new(None),
@@ -37,6 +39,7 @@ impl Autos {
         self.rules.set(s.rules);
         self.last_runs.set(s.last_runs);
         self.time_zone.set(s.time_zone);
+        self.runs_unsaved.set(s.runs_unsaved);
         self.loaded.set(true);
     }
 

@@ -270,6 +270,14 @@ impl Journal {
             .collect()
     }
 
+    pub fn after(&self, id: u64) -> Vec<Batch> {
+        self.ids()
+            .into_iter()
+            .filter(|i| *i > id)
+            .filter_map(|i| read(&self.path(i)))
+            .collect()
+    }
+
     pub fn unsynced(&self) -> Vec<Batch> {
         self.ids()
             .into_iter()

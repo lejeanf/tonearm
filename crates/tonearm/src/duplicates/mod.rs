@@ -1,6 +1,7 @@
 pub mod audio;
 pub mod detect;
 pub mod norm;
+mod orphans;
 pub mod rank;
 pub mod store;
 
@@ -18,11 +19,13 @@ use tonearm_proto::tidy::WorkStatus;
 use tonearm_proto::{Severity, Source};
 
 use self::detect::RawGroup;
+pub use self::store::Renames;
 use self::store::{Entry, List, Store};
-use crate::engine::activity::NewEntry;
+use crate::engine::activity::{MAX_ITEMS, NewEntry};
 use crate::fileerror::FileError;
 use crate::fsutil::{WHOLE_FILE, must_be_off, off, off_within};
 use crate::library::{self, model::Index};
+use crate::tidy::journal::{Journal, Listed};
 use crate::trash::{Bin, Preparing, Song, Steps, Task};
 
 pub const ASIDE_DIR: &str = ".tonearm-removed";
@@ -67,6 +70,25 @@ struct Check {
     total: u32,
 }
 
+#[derive(Default)]
+struct Earlier {
+    settled: bool,
+    until_ms: u64,
+    report: Option<(orphans::Found, Result<(), String>)>,
+}
+
+fn look(path: &std::path::Path) -> Option<orphans::Look> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    #[cfg(unix)]
+    let changed = std::os::unix::fs::MetadataExt::ctime(&meta);
+    #[cfg(not(unix))]
+    let changed = 0;
+    meta.is_file().then(|| orphans::Look {
+        bytes: meta.len(),
+        changed_ms: u64::try_from(changed).unwrap_or(0).saturating_mul(1000),
+    })
+}
+
 pub struct Duplicates {
     library: Option<library::Handle>,
     root: PathBuf,
@@ -78,6 +100,7 @@ pub struct Duplicates {
     check: Mutex<Check>,
     hidden: Mutex<Option<Arc<HashSet<String>>>>,
     writing: tokio::sync::Mutex<()>,
+    earlier: Mutex<Earlier>,
     trash: Arc<Bin>,
     bell: crate::fixes::Bell,
     activity: Option<crate::engine::Handle>,
@@ -113,6 +136,9 @@ impl Duplicates {
         let weak = Arc::downgrade(&me);
         let mut rx = me.library.as_ref().map(library::Handle::subscribe);
         tokio::spawn(async move {
+            if let Some(me) = weak.upgrade() {
+                me.follow_earlier_renames().await;
+            }
             loop {
                 let Some(me) = weak.upgrade() else { return };
                 me.refresh().await;
@@ -143,11 +169,74 @@ impl Duplicates {
             check: Mutex::new(Check::default()),
             hidden: Mutex::new(None),
             writing: tokio::sync::Mutex::new(()),
+            earlier: Mutex::new(Earlier {
+                until_ms: crate::util::now_ms(),
+                ..Earlier::default()
+            }),
             trash: cfg.trash,
             bell: crate::fixes::Bell::default(),
         });
         me.apply_hidden();
         me
+    }
+
+    pub(crate) fn settle_earlier(&self) -> Result<(), String> {
+        must_be_off();
+        let mut earlier = lock(&self.earlier);
+        let Some(state) = self.state_dir.as_ref().filter(|_| !earlier.settled) else {
+            return Ok(());
+        };
+        let flagged = self.store.all(List::Flagged);
+        let reachable = || std::fs::read_dir(&self.root).is_ok_and(|mut d| d.next().is_some());
+        if !flagged.is_empty() && !reachable() {
+            return Err("the music folder is empty or cannot be read".to_owned());
+        }
+        let mut renames = Journal::new(state, &Listed::default()).after(self.store.followed());
+        renames.retain(|b| b.id < earlier.until_ms);
+        if let Some(last) = renames.last().map(|b| b.id).filter(|_| !flagged.is_empty()) {
+            let found = orphans::search(&flagged, &renames, |path| look(&self.root.join(path)));
+            let saved = self.store.settle(&found.moved, &found.stale, last);
+            earlier.report = Some((found, saved.clone()));
+            saved?;
+        }
+        earlier.settled = true;
+        Ok(())
+    }
+
+    async fn follow_earlier_renames(self: &Arc<Self>) {
+        let me = self.clone();
+        let report = off_within(WHOLE_FILE, move || {
+            let _ = me.settle_earlier();
+            Ok::<_, FileError>(lock(&me.earlier).report.take())
+        })
+        .await;
+        let Ok(Some((found, saved))) = report else {
+            return;
+        };
+        if found.moved.is_empty() && found.unsure.is_empty() {
+            return;
+        }
+        let mut message = format!(
+            "Found {} flagged {} again under a new name",
+            found.moved.len(),
+            copies(found.moved.len())
+        );
+        if !found.unsure.is_empty() {
+            message.push_str(&format!(
+                "; {} could not be matched safely: flag them again if they are back in Duplicates",
+                found.unsure.len()
+            ));
+        }
+        let failed: Vec<String> = found.unsure.into_iter().chain(saved.err()).collect();
+        let total = found.moved.len();
+        let names = found
+            .moved
+            .into_iter()
+            .map(|m| m.1)
+            .take(MAX_ITEMS)
+            .collect();
+        self.log("duplicates.flags_followed", &message, names, total, &failed)
+            .await;
     }
 
     pub async fn refresh(self: &Arc<Self>) {
@@ -218,8 +307,9 @@ impl Duplicates {
         let mut applied = lock(&self.hidden);
         if applied.as_deref() != Some(&set) {
             let set = Arc::new(set);
-            lib.set_hidden(set.clone());
-            *applied = Some(set);
+            if lib.set_hidden(set.clone()) {
+                *applied = Some(set);
+            }
         }
     }
 
@@ -415,9 +505,12 @@ impl Duplicates {
 
     pub async fn overview(self: &Arc<Self>) -> DupOverview {
         let me = self.clone();
-        let (groups, why) = off(move || Ok((me.groups(), me.trash.writable().err())))
-            .await
-            .unwrap_or_else(|e| (Vec::new(), Some(e.to_string())));
+        let (groups, why, aside_blocked) = off(move || {
+            let why = me.trash.writable().err();
+            Ok((me.groups(), why, me.trash.no_room()))
+        })
+        .await
+        .unwrap_or_else(|e| (Vec::new(), Some(e.to_string()), String::new()));
         let why = why.unwrap_or_default();
         let spare: Vec<&DupCopy> = groups
             .iter()
@@ -432,6 +525,8 @@ impl Duplicates {
             total: c.total,
             writable: why.is_empty(),
             why,
+            aside_blocked,
+            trash_bytes: self.trash.bytes(),
             spares: count(spare.len()),
             spare_bytes: spare.iter().map(|c| c.bytes).sum(),
             job: self.trash.job(),
@@ -522,9 +617,13 @@ impl Duplicates {
         let listed = self.store.all(List::Flagged);
         let me = self.clone();
         let wanted = paths.clone();
-        let n = off(move || Ok(me.store.remove(List::Flagged, &wanted)))
-            .await
-            .map_err(|e| refuse(e.to_string()))?;
+        let n = off(move || {
+            me.store
+                .remove(List::Flagged, &wanted)
+                .map_err(FileError::Other)
+        })
+        .await
+        .map_err(|e| refuse(e.to_string()))?;
         self.apply_hidden();
         self.bell.ring();
         if n > 0 {
@@ -588,14 +687,12 @@ impl Duplicates {
     async fn save_lists_off(self: &Arc<Self>) {
         let me = self.clone();
         let saved = off(move || {
-            me.store.flush();
             me.trash.flush();
-            Ok(())
+            me.store.flush().map_err(FileError::Other)
         })
         .await;
         if let Err(why) = saved {
-            self.trash
-                .failed(format!("the lists were not saved: {why}"));
+            self.trash.failed(why.to_string());
         }
     }
 
@@ -690,7 +787,7 @@ impl Duplicates {
     async fn run(self: &Arc<Self>, flag: &[String], aside: &[String]) -> Result<(), FileError> {
         let it = self.clone();
         let (wanted, going) = (flag.to_vec(), aside.to_vec());
-        let (groups, verdicts, entries) = off(move || {
+        let (groups, verdicts, room) = off(move || {
             let groups = it.groups();
             let verdicts = flag_verdicts(&groups, &wanted, &going);
             let accepted: Vec<String> = wanted
@@ -699,10 +796,10 @@ impl Duplicates {
                 .filter(|(_, v)| v.is_ok())
                 .map(|(p, _)| p.clone())
                 .collect();
-            Ok((groups, verdicts, it.flag_entries(&accepted)))
+            let room = it.store.add(List::Flagged, it.flag_entries(&accepted));
+            Ok((groups, verdicts, room))
         })
         .await?;
-        let room = self.store.add_unsaved(List::Flagged, entries);
         for (p, verdict) in flag.iter().zip(verdicts) {
             let r = verdict
                 .and_then(|()| room.clone().map(|_| false))
@@ -855,7 +952,50 @@ impl Duplicates {
     }
 
     pub(crate) fn save_lists(&self) {
-        self.store.flush();
+        let _ = self.store.flush();
+    }
+
+    pub fn follow(&self, steps: &[Renames]) -> Result<(), String> {
+        must_be_off();
+        let followed = self
+            .settle_earlier()
+            .and_then(|()| self.follow_steps(steps));
+        if followed.is_err() {
+            let mut earlier = lock(&self.earlier);
+            earlier.settled = false;
+            earlier.until_ms = crate::util::now_ms();
+        }
+        followed
+    }
+
+    fn follow_steps(&self, steps: &[Renames]) -> Result<(), String> {
+        let maps: Vec<HashMap<&str, &str>> = steps
+            .iter()
+            .map(|s| {
+                let pairs = s.moves.iter();
+                pairs.map(|m| (m.0.as_str(), m.1.as_str())).collect()
+            })
+            .collect();
+        let after = |path: &str| {
+            maps.iter()
+                .fold(path.to_owned(), |p, map| match map.get(p.as_str()) {
+                    Some(to) => (*to).to_owned(),
+                    None => p,
+                })
+        };
+        let dismissed = self.store.dismissed();
+        let detected = lock(&self.detected).clone();
+        let renamed = detected
+            .iter()
+            .flat_map(|d| d.groups.iter())
+            .filter(|g| dismissed.contains(&id_of(&g.paths)))
+            .filter_map(|g| {
+                let mut now: Vec<String> = g.paths.iter().map(|p| after(p)).collect();
+                now.sort();
+                (now != g.paths).then(|| id_of(&now))
+            })
+            .collect();
+        self.store.follow(steps, renamed).map(|_| ())
     }
 
     pub(crate) fn music_root(&self) -> &std::path::Path {
@@ -1130,6 +1270,97 @@ mod tests {
         assert_eq!(missing, Err(FileError::Missing));
         assert_eq!(std::fs::read(root.join("a/spare.flac")).unwrap(), b"audio");
         assert!(d.trash.list().items.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn earlier_renames_are_followed_once_and_not_onto_a_copy_put_there_by_hand() {
+        use crate::tidy::journal::{Batch, Move};
+        let dir = TempDir::new("dup-earlier");
+        let (music, state) = (dir.join("music"), dir.join("state"));
+        std::fs::create_dir_all(&music).unwrap();
+        std::fs::create_dir_all(&state).unwrap();
+        let now = crate::util::now_ms();
+        let open = || {
+            Duplicates::new(Config {
+                library: None,
+                music_root: music.clone(),
+                state_dir: Some(state.clone()),
+                mpd: None,
+                trash: Bin::open(music.clone(), None),
+                activity: None,
+            })
+        };
+        let entry = Entry {
+            since_ms: 1,
+            bytes: 5,
+            ..Entry::default()
+        };
+        let two = vec![("old".to_owned(), entry.clone()), ("p".to_owned(), entry)];
+        Store::open(Some(&state)).add(List::Flagged, two).unwrap();
+        let journal = Journal::new(&state, &Listed::default());
+        for (id, from, to) in [(now - 7_200_000, "p", "b"), (now - 1000, "old", "new")] {
+            let moves = vec![Move {
+                from: from.into(),
+                to: to.into(),
+                track: true,
+                stickers: Vec::new(),
+            }];
+            let batch = Batch {
+                id,
+                moves,
+                ..Batch::default()
+            };
+            journal.save(&batch).unwrap();
+        }
+        let flags = |d: &Duplicates| d.store.all(List::Flagged).into_keys().collect::<Vec<_>>();
+        let unmounted = open();
+        assert!(unmounted.settle_earlier().is_err());
+        assert_eq!(flags(&unmounted), ["old", "p"], "an empty music folder");
+        for file in ["b", "new"] {
+            std::fs::write(music.join(file), b"audio").unwrap();
+        }
+        let d = open();
+        d.settle_earlier().unwrap();
+        assert_eq!(flags(&d), ["new", "p"], "b was put there by hand");
+        let replay = Renames {
+            batch: Some(now - 1000),
+            moves: vec![("new".into(), "wrong".into())],
+        };
+        d.follow(&[replay]).unwrap();
+        assert_eq!(flags(&d), ["new", "p"], "a batch was followed twice");
+
+        let file = state.join(store::FILE_NAME);
+        let held = std::fs::read(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(file.join("in the way")).unwrap();
+        std::fs::write(music.join("other"), b"other").unwrap();
+        std::fs::rename(music.join("other"), music.join("new")).unwrap();
+        let taken = Batch {
+            id: crate::util::now_ms(),
+            moves: vec![Move {
+                from: "other".into(),
+                to: "new".into(),
+                track: true,
+                stickers: Vec::new(),
+            }],
+            ..Batch::default()
+        };
+        journal.save(&taken).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let step = |id| Renames {
+            batch: Some(id),
+            moves: vec![("other".into(), "new".into())],
+        };
+        assert!(d.follow(&[step(taken.id)]).is_err());
+        std::fs::remove_dir_all(&file).unwrap();
+        std::fs::write(&file, held).unwrap();
+        let later = Renames {
+            batch: Some(crate::util::now_ms()),
+            moves: vec![("s".into(), "t".into())],
+        };
+        d.follow(&[later]).unwrap();
+        assert_eq!(flags(&d), ["p"], "a batch whose save failed was forgotten");
     }
 
     #[test]

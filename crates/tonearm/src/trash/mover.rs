@@ -2,7 +2,7 @@
 use std::cell::Cell;
 use std::fs::Metadata;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::duplicates::audio::{Stamp, stamp};
@@ -33,20 +33,40 @@ fn retried<T>(mut call: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T
     }
 }
 
-fn make_parents(root: &Path, rel: &str, like: &Metadata) -> Result<(), FileError> {
+struct Made(Vec<PathBuf>);
+
+impl Made {
+    fn keep(mut self) {
+        self.0.clear();
+    }
+}
+
+impl Drop for Made {
+    fn drop(&mut self) {
+        for dir in self.0.iter().rev() {
+            let _ = std::fs::remove_dir(dir);
+        }
+    }
+}
+
+fn make_parents(root: &Path, rel: &str, like: &Metadata) -> Result<Made, FileError> {
+    let mut made = Made(Vec::new());
     let mut dir = root.to_path_buf();
     let Some((parents, _)) = rel.rsplit_once('/') else {
-        return Ok(());
+        return Ok(made);
     };
     for part in parents.split('/') {
         dir.push(part);
         match std::fs::create_dir(&dir) {
-            Ok(()) => files::same_owner(like, &dir),
+            Ok(()) => {
+                files::same_owner(like, &dir);
+                made.0.push(dir.clone());
+            }
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e.into()),
         }
     }
-    Ok(())
+    Ok(made)
 }
 
 fn sync_dir(dir: Option<&Path>) {
@@ -109,6 +129,7 @@ fn copy_across(source: &Path, target: &Path, depth: usize) -> Result<(), FileErr
         return Err(FileError::Link);
     }
     if !meta.is_dir() {
+        crate::space::room_for(target.parent().unwrap_or(target), meta.len())?;
         return copy_file(source, target, &meta);
     }
     if depth >= MAX_DEPTH {
@@ -209,17 +230,23 @@ pub fn move_path(
         return Err(FileError::Taken);
     }
     let like = std::fs::metadata(source.parent().unwrap_or(root))?;
-    make_parents(root, to, &like)?;
+    let made = make_parents(root, to, &like)?;
     if recased {
         return recase(&source, &target);
     }
-    match retried(|| std::fs::rename(&source, &target)) {
+    move_into(&source, &target)?;
+    made.keep();
+    Ok(())
+}
+
+fn move_into(source: &Path, target: &Path) -> Result<(), FileError> {
+    match retried(|| std::fs::rename(source, target)) {
         Ok(()) => {}
-        Err(e) if e.kind() == ErrorKind::CrossesDevices => carry(&source, &target)?,
-        Err(e) if e.kind() == ErrorKind::NotFound && there(&target) && !there(&source) => {}
+        Err(e) if e.kind() == ErrorKind::CrossesDevices => carry(source, target)?,
+        Err(e) if e.kind() == ErrorKind::NotFound && there(target) && !there(source) => {}
         Err(e) => return Err(e.into()),
     }
-    if there(&target) && !there(&source) {
+    if there(target) && !there(source) {
         Ok(())
     } else {
         Err(FileError::Unconfirmed)
@@ -318,6 +345,9 @@ mod tests {
             Err(FileError::Outside(_))
         ));
         assert!(root.join("A/1.flac").exists() && !root.join("T/2.flac").exists());
+        drop(make_parents(&root, "New/Deep/1.flac", &std::fs::metadata(&root).unwrap()).unwrap());
+        assert!(!root.join("New").exists(), "no empty folder stays");
+        assert!(root.join("T").exists(), "a folder that was there does");
         let now = stamp(&root.join("A/1.flac"));
         move_path(&root, "A/1.flac", "T/2.flac", now).unwrap();
     }

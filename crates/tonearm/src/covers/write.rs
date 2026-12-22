@@ -15,6 +15,7 @@ pub enum WriteError {
     BadImage,
     Changed,
     ReadOnly,
+    NoSpace,
     Io(String),
 }
 
@@ -30,6 +31,7 @@ impl std::fmt::Display for WriteError {
             Self::ReadOnly => {
                 "the music folder is read-only on this server: Tonearm cannot write cover.jpg"
             }
+            Self::NoSpace => "the disk is almost full, and the last 2 GB (5 % of a smaller disk) are kept free: empty the trash to free some space",
             Self::Io(e) => return write!(f, "the cover could not be written: {e}"),
         })
     }
@@ -42,6 +44,7 @@ fn io(e: std::io::Error) -> WriteError {
         std::io::ErrorKind::ReadOnlyFilesystem | std::io::ErrorKind::PermissionDenied => {
             WriteError::ReadOnly
         }
+        std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded => WriteError::NoSpace,
         kind => WriteError::Io(kind.to_string()),
     }
 }
@@ -151,6 +154,7 @@ impl OpenFolder {
     }
 
     fn replace_cover(&self, jpeg: &[u8]) -> Result<(), WriteError> {
+        crate::space::room_for(&self.base, jpeg.len() as u64).map_err(|_| WriteError::NoSpace)?;
         let tmp = self.base.join(format!(
             ".{FILE_NAME}.tonearm-{}-{:x}",
             std::process::id(),

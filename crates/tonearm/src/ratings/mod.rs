@@ -185,12 +185,17 @@ impl Ratings {
         Ok(())
     }
 
-    pub fn set_gone_album(&self, artist: &str, title: &str, rating: Option<Rating>) {
+    pub fn set_gone_album(
+        &self,
+        artist: &str,
+        title: &str,
+        rating: Option<Rating>,
+    ) -> Result<(), String> {
         let mut inner = self.current();
         let wanted = (fold(artist), fold(title));
         let same = |k: &AlbumKey| (fold(&k.artist), fold(&k.title)) == wanted;
         let Some(i) = inner.data.albums.iter().position(|a| same(&a.key)) else {
-            return;
+            return Ok(());
         };
         match rating {
             Some(r) => inner.data.albums[i].rating = r,
@@ -198,10 +203,9 @@ impl Ratings {
                 inner.data.albums.remove(i);
             }
         }
-        if let Err(e) = store::save(self.path.as_ref(), &inner.data) {
-            tracing::warn!(error = %e, "cannot save ratings.json");
-        }
+        let saved = store::save(self.path.as_ref(), &inner.data);
         self.rematch(&mut inner);
+        saved
     }
 
     pub fn list(&self) -> RatedList {

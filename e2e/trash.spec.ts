@@ -92,11 +92,29 @@ test("a running job shows how far it is, with Stop, and locks the buttons", asyn
   await expect(page.getByText("2 files could not move from the old set-aside folder")).toBeVisible();
   await expect(page.getByRole("link", { name: "Settings › Activity" })).toHaveAttribute("href", "#/settings/activity");
   await expect(page.getByRole("button", { name: "Empty trash" })).toBeDisabled();
+  await expect(page.getByText("Wait for “Restoring” to end, or stop it.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Restore Song" })).toBeDisabled();
   await expectNoSeriousAxe(page);
   await card.getByRole("button", { name: "Stop" }).click();
   await expect(card).toContainText("Stopping after this file…");
   expect(stopped).toBe(true);
+});
+
+test("a job the list has not heard of yet greys the buttons and says why", async ({ page }) => {
+  const job = { running: false, what: "", done: 0, total: 0, current: "", errors: 0, stoppable: true, failed: [] as string[] };
+  let now = job;
+  const push = await pushedTrashJob(page, () => now);
+  const song = { id: 1, title: "Song", artist: "Band", files: 1, bytes: 9, since_ms: 0, kind: "song", album: "Album", path: "Band/Album/01 Song.flac" };
+  await page.route("**/api/trash", (route) =>
+    route.fulfill({ json: { items: [song], bytes: 9, ghosts: [], left_behind: 0, writable: true, folder: "/music/_Tonearm_Trash", job } }),
+  );
+  await open(page);
+  const empty = page.getByRole("button", { name: "Empty trash" });
+  await expect(empty).toBeEnabled();
+  now = { ...job, running: true, what: "Restoring", total: 3 };
+  push();
+  await expect(page.getByRole("status").filter({ hasText: "Wait for \u201cRestoring\u201d to end" })).toBeVisible();
+  await expect(empty).toBeDisabled();
 });
 
 test("the card follows what the server pushes, and the list is read again only when the job ends", async ({ page }) => {

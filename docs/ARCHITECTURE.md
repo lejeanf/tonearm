@@ -68,6 +68,7 @@ Planned work is in [ROADMAP.md](ROADMAP.md).
 | `main.rs`, `lib.rs` | Command line (serve by default, `--pair-link`, `import-mympd`, `update-apply`, `host-apply`, `setup`), start-up order, shutdown. |
 | `config.rs` | `config.toml` and the `TONEARM_*` overrides. |
 | `secrets.rs` | `secrets.json` and systemd credentials. |
+| `space.rs` | Free space of a disk and the reserve that is kept ([Trash](#trash), Free space). |
 | `settings.rs` | Settings changed from the interface (`settings.json`). |
 | `playback.rs` | Puts the Playback settings on MPD ([Playback settings](#playback-settings)). |
 | `assets.rs`, `inline_hashes.rs`, `../build.rs` | Embedded, precompressed interface; CSP hashes of its inline code. |
@@ -409,7 +410,9 @@ live in `automations.json` in the state directory; device passwords go to the se
   challenge (no downgrade). Clients see a generic error; the detail goes to the log. Every
   automation command is an admin action when the admin token is on.
 - **Store:** an unreadable `automations.json` is never overwritten: the store comes up empty
-  and refuses changes. Editing a rule leaves the other rules' triggers, and a hold in
+  and refuses changes. A change that cannot be saved is taken back and answered as a failure.
+  A run that cannot be saved stays in memory and the page says so (`runs_unsaved`).
+  Editing a rule leaves the other rules' triggers, and a hold in
   progress, as they are.
 
 ## Library
@@ -586,7 +589,7 @@ a revision the page refetches on) and `cover_search` (candidates as they arrive)
   longer what Tonearm wrote and puts the old file back byte for byte if it still looks like an
   image. The mode is set on the open file, past the service's `UMask=0077`, because MPD and
   file shares must read the cover. Marks (Wanted, No cover; 100,000 at most) live in
-  `<state>/covers.json`; Wanted albums are searched again weekly (50 a run, the longest
+  `<state>/covers.json`, and one that cannot be saved is refused; Wanted albums are searched again weekly (50 a run, the longest
   waiting first; an album that got a cover some other way, or left the library, leaves the
   list) and what is found becomes a suggestion, never a write.
 - **Bulk job and review.** The bulk job runs only when the user asks: **Search all**
@@ -1065,7 +1068,23 @@ and the comparison working.
 - **Flagged** copies are hidden from the library: the library keeps the full index for the
   finder and serves one without those paths (`library::Handle::set_hidden`), so ids stay the
   same. A group always keeps one copy. **Not duplicates** takes a group off the list until its
-  copies change (its id is a hash of their paths).
+  copies change (its id is a hash of their paths). Flags and dismissed groups are kept by path,
+  so a rename or its undo in Tags & names carries them to the new paths
+  (`Duplicates::follow`, called by `Tidy::follow` before MPD rescans). Batches are followed one
+  by one in the order of the rename log, each once: `followed` in `duplicates.json` is the last
+  one, saved together with the flags. A save that fails moves no flag, and that batch is settled
+  like the ones from before (below) at the next try. A flag set after a
+  batch stays, and a flag whose name another file takes over is dropped. A rename made outside
+  Tonearm is not followed.
+- **Renames from before** are settled once per start, before the first Tags & names job moves a
+  file (`settle_earlier`): `orphans::search` walks each flag through the batches later than the
+  flag and than `followed`. A file still under its name keeps its flag, unless the log shows
+  another file renamed to that name. The flag takes the new name only when that file has the flagged size
+  (or the log shows a tag edit), no other file was renamed to that name, and the file was last
+  changed (`ctime`) within 10 minutes of the last logged batch that touched it, which an import,
+  a restore or a copy made by hand later is not. Anything else is unsure and gets no flag. What
+  moved and what was unsure goes to Activity. An empty music folder (not mounted) settles
+  nothing.
 - **Set aside** moves spare copies, and only those, to the [trash](#trash), one entry per
   song, keeping their paths; after one `update` they leave the library. A copy moves only
   while it is still the file whose audio was compared (same size and time, `move_spare`) and
@@ -1088,7 +1107,12 @@ and the comparison working.
   (`views/job_card.rs`).
 - **Activity.** Each action that changed something writes one entry when it ends.
 - **State:** `<state>/duplicates.json` (flagged and dismissed; private, replaced atomically,
-  100,000 entries a list).
+  100,000 entries a list). A flag, unflag or dismissal that cannot be saved is taken back and
+  answered as a failure with its reason, so the page never shows a choice a restart would lose.
+- **Blocked** (`DupOverview`): `why` when the folder cannot be written; `aside_blocked` when the
+  disk is full, which stops only the move of exact copies, with `trash_bytes`, what emptying the
+  trash frees. The page shows the reason beside the buttons it disables; flagging and choosing a
+  copy need no space in the music folder and stay available.
   What was set aside before the shared trash moves into it once (`trash/migrate.rs`).
 - **Compare** shows each copy's waveform (`/api/waveform`) and plays it on the room player
   (`LibraryPlay`), which replaces the queue.
@@ -1137,7 +1161,8 @@ Removed albums and the songs Duplicates sets aside go to one trash: the visible 
 the paths they had, so a move is a rename on the same filesystem, and a file
 `<id>/.tonearm-info.json` that describes the entry. The trash folder holds a `.mpdignore` of
 `*` (MPD) and an empty `.ignore` (Jellyfin), both readable by every user (mode 0644) whatever
-the service's umask, since MPD runs as another user; `Bin::startup` repairs their mode and a
+the service's umask, since MPD runs as another user; `Bin::startup` repairs their mode, writes an
+empty `.mpdignore` again (a full disk can cut it short) and a
 rescan follows a repair; one that is a link is left as it is. Nothing is deleted until the trash is emptied,
 and it is never emptied by itself. No scan of Tonearm lists what is in it or in a top-level
 folder that starts with `.tonearm-` (`library::model::is_own`: the library index, the cover
@@ -1177,11 +1202,31 @@ finder's walk, the music-folder probe).
   that never returns keeps that job waiting for as long as it runs. A restart meanwhile drops
   what had not begun. A folder copied across filesystems that fails halfway is put back whole
   (`mover::carry`). In debug builds `fsutil::must_be_off` panics when file work runs on a
-  thread that serves requests, which the tests rely on. Whether the folder can be written is
-  asked of the disk every 10 s at most (`Bin::writable`).
+  thread that serves requests, which the tests rely on.
 - **Job status on the socket.** The server sends `Job { of: Trash }` (`ServerMsg`) when a
   client connects and as the job changes, as it does for Tags & names (at most one message
   every 250 ms while only the counts move).
+- **Free space** (`space.rs`). Whether the folder can be written is a permission question
+  (`files::writable`, `access(2)`): no file is created, so a full disk never stops the trash
+  from being emptied. Read-only, no permission and full have their own reasons. Work that needs
+  new space (a tag rewrite's copy, a cover, a move across filesystems) is refused with
+  `FileError::LowSpace` when it would leave less than the reserve: 2 GiB, or a twentieth of a
+  disk smaller than 40 GiB. The size of the file is counted on top, so the reserve holds
+  whatever the rewrite; it covers the state files, the small folders and descriptions of the
+  trash, and other programs writing meanwhile. Thumbnails and waveforms, which can be made
+  again, stop at 64 MiB on the state disk. Renames inside the disk are never refused.
+- **After Empty trash** on a disk still under the reserve, `Bin::space_not_freed` measures the
+  free space for up to 10 s and says in the job's result when less than half of the deleted size
+  came back: a snapshot (ZFS) or another hard link holds the blocks. A file still in the trash
+  folder after a failed move stays listed, so it can be restored.
+- **Leftovers.** A write, copy or move that fails removes its temporary file and the folders it
+  made. At start `files::sweep` removes what a crash left in the music folder, by the exact names
+  Tonearm gives (`.tonearm-copy-N-N.tmp`, `.cover.jpg.tonearm-N-X`, an empty
+  `.tonearm-write-test-N`), and `files::sweep_state` the unfinished writes of the state folder
+  older than an hour. Names carrying the running server's process id are skipped: a copy in
+  progress can look old, because a move keeps the file's time and a NAS sets its own clock. A
+  `.tonearm-N-N.tmp` can be the only copy of a file whose change of case
+  was cut short: it is logged and never deleted.
 - **One owner** (`trash/bin.rs`, `Bin`): the folder, the list and the one job. Album removals
   and restores (`trash/mod.rs`, `Trash`) and Duplicates both use it.
 - **Two kinds of entry.** An album moves all or nothing: what moved goes back when a file

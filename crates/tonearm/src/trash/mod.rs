@@ -25,6 +25,7 @@ pub use bin::{
 
 const RESTORING: &str = "Restoring";
 const EMPTYING: &str = "Emptying the trash";
+const SETTLES: std::time::Duration = std::time::Duration::from_secs(10);
 
 fn plural(n: usize, one: &str) -> String {
     if n == 1 {
@@ -79,11 +80,11 @@ impl Task for Empty {
             let bin = trash.cfg.bin.clone();
             let (ids, folders) = off(move || {
                 bin.writable().map_err(FileError::Other)?;
-                let folders: Vec<String> = bin
+                let folders: Vec<(String, u64)> = bin
                     .ghosts()
                     .into_iter()
                     .filter(|g| g.numbered)
-                    .map(|g| g.name)
+                    .map(|g| (g.name, g.bytes))
                     .collect();
                 Ok((bin.ids(), folders))
             })
@@ -262,7 +263,9 @@ impl Trash {
         let entry = match moved {
             Ok(e) => e,
             Err(why) => {
-                self.cfg.ratings.set_gone_album(&artist, &title, before);
+                if let Err(e) = self.cfg.ratings.set_gone_album(&artist, &title, before) {
+                    tracing::warn!(error = %e, "cannot save the album's rating");
+                }
                 if let Some(id) = lidarr {
                     let _ = self.cfg.lidarr.set_monitored(id, true).await;
                 }
@@ -350,13 +353,18 @@ impl Trash {
                 warnings: Vec::new(),
             });
         }
-        self.cfg
-            .ratings
-            .set_gone_album(&entry.artist, &entry.title, entry.rating);
         let mut done = TrashDone {
             id,
             warnings: Vec::new(),
         };
+        if let Err(e) = self
+            .cfg
+            .ratings
+            .set_gone_album(&entry.artist, &entry.title, entry.rating)
+        {
+            done.warnings
+                .push(format!("The album's rating could not be saved: {e}"));
+        }
         if let Some(album) = entry.lidarr
             && let Err(e) = self.cfg.lidarr.set_monitored(album, true).await
         {
@@ -381,9 +389,10 @@ impl Trash {
             .await
     }
 
-    async fn empty(&self, ids: Vec<u64>, folders: Vec<String>) {
+    async fn empty(&self, ids: Vec<u64>, folders: Vec<(String, u64)>) {
         let _w = self.cfg.bin.writing.lock().await;
         let bin = &self.cfg.bin;
+        let before = bin.disk().await;
         let (mut names, mut bytes, mut gone_folders) = (Vec::new(), 0, 0);
         let mut gave_up = false;
         for id in ids {
@@ -400,7 +409,8 @@ impl Trash {
             }
             bin.stepped(&id.to_string(), &name, r.map(|_| false));
         }
-        for name in folders {
+        let mut unlisted = 0;
+        for (name, size) in folders {
             if gave_up || bin.stop_asked(&name) {
                 break;
             }
@@ -409,7 +419,10 @@ impl Trash {
                 .off(move || b.delete_ghost(&n).map_err(FileError::Other))
                 .await;
             gave_up = r.as_ref().err() == Some(&FileError::NoAnswer);
-            gone_folders += usize::from(r.is_ok());
+            if r.is_ok() {
+                gone_folders += 1;
+                unlisted += size;
+            }
             bin.stepped(&name, &name, r.map(|()| false));
         }
         if !names.is_empty() || gone_folders > 0 {
@@ -427,6 +440,9 @@ impl Trash {
             let n = names.len();
             self.log_with("library.trash_emptied", &line, names, n)
                 .await;
+        }
+        if let Some(why) = bin.space_not_freed(before, bytes + unlisted, SETTLES).await {
+            bin.failed(why.to_owned());
         }
         self.finish_job("deleted").await;
     }

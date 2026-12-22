@@ -11,6 +11,14 @@ use crate::http;
 use crate::ui::{Sheet, Store, store};
 use crate::ws::Conn;
 
+pub(super) fn wait_for(job: &WorkStatus) -> String {
+    if job.running {
+        format!("Wait for \u{201c}{}\u{201d} to end, or stop it.", job.what)
+    } else {
+        String::new()
+    }
+}
+
 pub(super) fn bump(s: RwSignal<u32>) {
     s.try_update(|t| *t = t.wrapping_add(1));
 }

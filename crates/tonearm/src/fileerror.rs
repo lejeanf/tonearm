@@ -6,8 +6,10 @@ pub enum FileError {
     Link,
     Changed,
     Full,
+    LowSpace,
     ReadOnly,
     ReadOnlyFolder,
+    DeniedFolder,
     NoAccess,
     Taken,
     Outside(String),
@@ -29,8 +31,10 @@ impl FileError {
         matches!(
             self,
             Self::Full
+                | Self::LowSpace
                 | Self::ReadOnly
                 | Self::ReadOnlyFolder
+                | Self::DeniedFolder
                 | Self::NoAccess
                 | Self::NoAnswer
                 | Self::Unconfirmed
@@ -46,8 +50,14 @@ impl std::fmt::Display for FileError {
             Self::Link => "it is a link, not a file: left alone",
             Self::Changed => "the file changed on disk while Tonearm was working on it",
             Self::Full => "the disk is full",
+            Self::LowSpace => {
+                "the disk is almost full: the last 2 GB (5 % of a smaller disk) are kept for moving files and for Tonearm's lists. Empty the trash to free some"
+            }
             Self::ReadOnly => "it cannot be written: read-only, or no permission",
             Self::ReadOnlyFolder => crate::tidy::files::READ_ONLY,
+            Self::DeniedFolder => {
+                "Tonearm has no permission to write in the music folder: preview only."
+            }
             Self::NoAccess => "the server has no permission to read the file",
             Self::Taken => "something already has this name where it would go",
             Self::Outside(why) | Self::Other(why) => why,

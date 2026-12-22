@@ -581,6 +581,7 @@ a.row.now .rt::before,.tile.now .tt::before{content:"\25B6\FE0E\00A0";font-size:
 .ctbl-head .c-pick>span{margin-right:auto;white-space:nowrap}
 .ctbl-head .c-pick .btn{min-height:30px;width:auto;padding:0 12px;font-size:.8125rem;white-space:nowrap}
 .dup-sort .inp{width:auto;min-height:34px}
+.blocked{margin:6px 0;font-size:.875rem;color:var(--text)}
 .dup-place{display:flex;align-items:center;justify-content:space-between;margin:0 0 4px;min-height:34px}
 .list.dup .p-time{grid-column:1/-1;max-width:none}
 .ctbl.dup .c-more.cmp{padding-bottom:10px}

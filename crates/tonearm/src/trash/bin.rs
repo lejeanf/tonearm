@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
@@ -22,6 +22,7 @@ use crate::fsutil::{
 };
 use crate::jobs;
 use crate::library::model::parent;
+use crate::space::Disk;
 use crate::tidy::files;
 
 pub const TRASH_DIR: &str = "_Tonearm_Trash";
@@ -34,7 +35,6 @@ const MAX_INFO: usize = 4 * 1024 * 1024;
 const GHOST_FILES: usize = 100_000;
 const GHOST_DEPTH: usize = 32;
 const VERSION: u32 = 2;
-const PROBE_FOR: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -114,7 +114,6 @@ pub struct Bin {
     late: Arc<Late>,
     saving: Mutex<()>,
     old_dir: AtomicBool,
-    probe: Mutex<Option<(Instant, Result<(), String>)>>,
 }
 
 pub type Steps = Pin<Box<dyn Future<Output = ()> + Send>>;
@@ -194,6 +193,10 @@ fn files_in(dir: &Path, max: usize) -> Vec<(String, u64)> {
         .collect()
 }
 
+const NOT_FREED: &str = "The files are deleted, but the disk has hardly more free space than before. \
+    A snapshot on the storage, or another link to the same files, still holds them: \
+    remove it there to get the space back.";
+
 fn plain_name(name: &str) -> bool {
     !name.is_empty()
         && name != "."
@@ -214,15 +217,41 @@ fn read_info(dir: &Path, id: u64) -> Option<Entry> {
     Some(entry)
 }
 
+fn write_ignore(path: &Path, body: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    std::fs::File::create(path)
+        .and_then(|mut file| {
+            file.write_all(body.as_bytes())?;
+            file.sync_all()
+        })
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(path);
+        })
+}
+
+fn deleted(done: std::io::Result<()>) -> Result<(), FileError> {
+    match done.map_err(FileError::from) {
+        Err(FileError::Full) => Err(FileError::Other(
+            "the disk is too full even to delete: free some space on the storage itself, for example an old snapshot"
+                .to_owned(),
+        )),
+        other => other,
+    }
+}
+
 fn write_info(dir: &Path, entry: &Entry) -> std::io::Result<()> {
     use std::io::Write as _;
     let json = serde_json::to_vec_pretty(entry).map_err(std::io::Error::other)?;
+    let path = dir.join(INFO);
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(dir.join(INFO))?;
-    file.write_all(&json)?;
-    file.sync_all()
+        .open(&path)?;
+    file.write_all(&json)
+        .and_then(|()| file.sync_all())
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&path);
+        })
 }
 
 impl Bin {
@@ -242,7 +271,6 @@ impl Bin {
             late: Arc::default(),
             saving: Mutex::new(()),
             old_dir: AtomicBool::new(false),
-            probe: Mutex::new(None),
         })
     }
 
@@ -467,16 +495,49 @@ impl Bin {
     }
 
     pub fn writable(&self) -> Result<(), String> {
-        let mut probe = lock(&self.probe);
-        if let Some((at, known)) = probe.as_ref()
-            && at.elapsed() < PROBE_FOR
-        {
-            return known.clone();
-        }
+        files::writable(&self.root).map_err(String::from)
+    }
+
+    pub fn no_room(&self) -> String {
         must_be_off();
-        let now = files::writable(&self.root).map_err(String::from);
-        *probe = Some((Instant::now(), now.clone()));
-        now
+        if crate::space::disk(&self.root).is_some_and(Disk::is_full) {
+            "The disk is full: exact copies cannot move to the trash until some space is free."
+                .to_owned()
+        } else {
+            String::new()
+        }
+    }
+
+    pub(super) async fn disk(self: &Arc<Self>) -> Option<Disk> {
+        let bin = self.clone();
+        self.off(move || Ok(crate::space::disk(&bin.root)))
+            .await
+            .ok()
+            .flatten()
+    }
+
+    pub(super) async fn space_not_freed(
+        self: &Arc<Self>,
+        before: Option<Disk>,
+        deleted: u64,
+        patience: Duration,
+    ) -> Option<&'static str> {
+        let before = before.filter(|_| deleted > 0)?.free;
+        let until = tokio::time::Instant::now() + patience;
+        loop {
+            let now = self.disk().await?;
+            if !now.is_low() || now.free >= before.saturating_add(deleted / 2) {
+                return None;
+            }
+            if tokio::time::Instant::now() >= until {
+                return Some(NOT_FREED);
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+
+    pub fn bytes(&self) -> u64 {
+        self.lock().entries.iter().map(|e| e.bytes).sum()
     }
 
     fn prepare(&self) -> Result<bool, FileError> {
@@ -496,11 +557,14 @@ impl Bin {
         let mut repaired = false;
         for (name, body) in IGNORES {
             let file = dir.join(name);
-            if there(&file) {
+            let found = std::fs::symlink_metadata(&file).ok();
+            let cut_short = found.as_ref().is_some_and(|m| m.is_file() && m.len() == 0);
+            if found.is_some() && (body.is_empty() || !cut_short) {
                 repaired |= share(&file);
             } else {
-                std::fs::write(&file, body)?;
+                write_ignore(&file, body)?;
                 share(&file);
+                repaired |= cut_short;
             }
         }
         Ok(repaired)
@@ -552,12 +616,12 @@ impl Bin {
                 }
                 (units, _) => move_all(&self.root, units, &source, |u| self.at(id, u)),
             });
-        if let Err(why) = moved {
+        if moved.is_ok() || holds_more_than_info(&self.entry_dir(id)) {
+            self.lock().entries.push(entry.clone());
+        } else {
             self.unclaim(id);
-            return Err(why);
         }
-        self.lock().entries.push(entry.clone());
-        Ok(entry)
+        moved.map(|()| entry)
     }
 
     pub fn move_song(
@@ -660,7 +724,7 @@ impl Bin {
         match std::fs::remove_dir_all(&dir) {
             Ok(()) => {}
             Err(e) if e.kind() == ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
+            Err(e) => deleted(Err(e))?,
         }
         self.forget(id);
         Ok(entry)
@@ -802,7 +866,7 @@ impl Bin {
         } else {
             std::fs::remove_file(&full)
         };
-        r.map_err(|e| FileError::from(e).to_string())
+        deleted(r).map_err(String::from)
     }
 
     fn adopt(&self) -> Result<bool, String> {
@@ -1275,6 +1339,40 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_stays_in_the_trash_after_a_failed_move_is_still_listed() {
+        let root = music("stranded");
+        write(&root, "A/1.flac", b"one");
+        let bin = open(&root);
+        let entry = Entry {
+            id: 0,
+            kind: Kind::Album,
+            from: String::new(),
+            since_ms: 1,
+            title: "T".into(),
+            artist: "A".into(),
+            album: String::new(),
+            files: 2,
+            bytes: 6,
+            units: vec!["A/1.flac".into(), "A/gone.flac".into()],
+            lidarr: None,
+            rating: None,
+        };
+        let meanwhile = |unit: &str| {
+            if unit == "A/gone.flac" {
+                write(&root, "A/1.flac", b"another");
+            }
+            unit.to_owned()
+        };
+        assert!(bin.take_in(entry, meanwhile, None).is_err());
+        let ids = bin.ids();
+        assert_eq!(ids.len(), 1, "a song in the trash is on no list");
+        std::fs::remove_file(root.join("A/1.flac")).unwrap();
+        bin.restore(ids[0]).unwrap();
+        assert_eq!(std::fs::read(root.join("A/1.flac")).unwrap(), b"one");
+        assert!(!bin.entry_dir(ids[0]).exists());
+    }
+
+    #[test]
     fn a_song_that_cannot_move_is_not_listed_and_leaves_no_folder() {
         let root = music("refused");
         let bin = open(&root);
@@ -1356,6 +1454,19 @@ mod tests {
         assert_eq!(titles(&open(&root)), ["One"], "and saved");
         again.restore(1).unwrap();
         assert_eq!(std::fs::read(root.join("S/1.flac")).unwrap(), b"1");
+    }
+
+    #[test]
+    fn an_ignore_file_cut_short_by_a_full_disk_is_written_again() {
+        let root = music("ignore-cut");
+        write(&root, "_Tonearm_Trash/.mpdignore", b"");
+        let bin = open(&root);
+        assert!(bin.startup().shared, "the library has to be read again");
+        let ignore = root.join(TRASH_DIR).join(".mpdignore");
+        assert_eq!(std::fs::read(&ignore).unwrap(), b"*\n");
+        std::fs::write(&ignore, b"# mine\n*\n").unwrap();
+        assert!(!open(&root).startup().shared);
+        assert_eq!(std::fs::read(&ignore).unwrap(), b"# mine\n*\n");
     }
 
     #[test]
