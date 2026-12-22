@@ -767,3 +767,24 @@ async fn meters_go_only_to_clients_that_asked_and_stop_with_them() -> TestResult
     assert_eq!(e.meters[0]["main"], json!([255, 255]));
     Ok(())
 }
+
+#[tokio::test]
+async fn the_meters_fall_silent_when_the_link_drops() -> TestResult {
+    let fake = FakeCuemix::start().await;
+    let h = harness_with_room(&fake.url()).await?;
+    let mut c = Client::connect(&h).await?;
+    c.until(Client::connected).await?;
+    c.call(json!({"cmd":"room_meters","on":true})).await?;
+    fake.send(meter_frame(&[(46, 10)]));
+    c.until(|c| c.meters.last().is_some_and(|m| m["main"][0] == 10))
+        .await?;
+
+    fake.kick.notify_waiters();
+    c.until(|c| {
+        c.meters
+            .last()
+            .is_some_and(|m| m["main"] == json!([255, 255]))
+    })
+    .await?;
+    Ok(())
+}

@@ -71,7 +71,7 @@ Planned work is in [ROADMAP.md](ROADMAP.md).
 | `settings.rs` | Settings changed from the interface (`settings.json`). |
 | `playback.rs` | Puts the Playback settings on MPD ([Playback settings](#playback-settings)). |
 | `assets.rs`, `inline_hashes.rs`, `../build.rs` | Embedded, precompressed interface; CSP hashes of its inline code. |
-| `mpd/` | `protocol` parses replies and quotes arguments, `conn` is one connection, `client` the pool and the idle connection, `fake` the test MPD. |
+| `mpd/` | `protocol` parses replies and quotes arguments, `conn` is one connection, `client` the pool and the idle connection, `fake` the test MPD, compiled only for tests and with the `fake-mpd` feature. |
 | `engine/` | The player actor (`mod`), its mirror of MPD and the patches (`state`), the Activity log (`activity`). |
 | `library/` | `scan` reads MPD, `model` groups albums and artists, `snapshot` saves the index, `art` makes thumbnails, `photos` finds artist photos ([Artist images](#artist-images)), `play` turns library items into MPD commands. |
 | `playlists/` | Stored playlists: the watched list (`mod`) and the MPD command planning (`plan`). |
@@ -2311,7 +2311,7 @@ mixing, so both sides of a fade keep their own level.
 |---|---|---|
 | A player command | `Command` in `tonearm-proto/src/lib.rs`, `plan` in `engine/mod.rs` | `web/ws.rs` (routing, admin gating), `live.rs` (optimistic effect), `mpd/fake.rs`, `tests/player.rs` |
 | A message pushed to clients | `ServerMsg` in `tonearm-proto` | `web/ws.rs` (initial send and change arm), `ws.rs` in the UI |
-| An HTTP route | `router` in `web/server.rs` or the feature's `web/*_api.rs` | body limit, admin and origin checks (`web/guard.rs`: one `Gate` per area) |
+| An HTTP route | `routes` in `web/server.rs` or the feature's `web/*_api.rs` | body limit, admin and origin checks (`web/guard.rs`: one `Gate` per area) |
 | A setting | key and check in `tonearm-proto`, `settings.rs` | the page in `views/` |
 | A config key | `config.rs` | `config.example.toml`, [DEPLOYMENT.md](DEPLOYMENT.md) |
 | A page or route | `route.rs`, `app.rs`, `views/` | `lazy.rs` for its chunk |
@@ -2485,7 +2485,7 @@ Every spec starts its own server through `startServer` (`e2e/start-server.mjs`),
 |---|---|
 | `TONEARM_BIN` | A Tonearm binary, such as `target/release/tonearm`. It is configured through `TONEARM_*` variables with a temporary state directory. |
 | `TONEARM_WSL` | A distribution name: the Linux binaries and the Node fakes run through `wsl -d <distro>`, for a Windows host that built them in WSL. |
-| `TONEARM_FAKE_MPD` | The `fake_mpd` example (`cargo build --example fake_mpd -p tonearm`), started next to the server, which is pointed at its socket. Without it the server has no MPD, the *Reconnecting to player* banner shows and the tests that need a player skip themselves. |
+| `TONEARM_FAKE_MPD` | The `fake_mpd` example (`cargo build -p tonearm --features fake-mpd --example fake_mpd`), started next to the server, which is pointed at its socket. Without it the server has no MPD, the *Reconnecting to player* banner shows and the tests that need a player skip themselves. |
 | `TONEARM_LIBRARY` | The fake MPD's library: `scale` (default, 3,000 albums and 40,000 tracks, the size the budgets are set for), `demo` or `ALBUMSxTRACKS`. |
 | `E2E_CUEMIX_URL` | A running cuemix-web (0.10.x) the server connects to. The live tests of `room.spec.ts` run only with it. |
 | `TONEARM_DIST` | Used without `TONEARM_BIN`: the built interface (`crates/tonearm-ui/dist`) is served by `static-server.mjs`, which has no `/ws`, so the app shows *Offline*. |

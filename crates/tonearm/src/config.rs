@@ -263,53 +263,30 @@ impl Config {
                 .parse()
                 .with_context(|| format!("TONEARM_BIND={v}"))?;
         }
-        if let Some(v) = get("TONEARM_ALLOWED_HOSTS") {
-            self.web.allowed_hosts = v
-                .split(',')
-                .map(str::trim)
-                .filter(|h| !h.is_empty())
-                .map(str::to_owned)
-                .collect();
-        }
-        if let Some(v) = get("TONEARM_TRUSTED_PROXIES") {
-            self.web.trusted_proxies = v
-                .split(',')
-                .map(str::trim)
-                .filter(|h| !h.is_empty())
-                .map(str::to_owned)
-                .collect();
-        }
-        if let Some(v) = get("TONEARM_CUEMIX_URL") {
-            self.room.cuemix_url = v.trim().to_owned();
-        }
-        if let Some(v) = get("TONEARM_STATE_DIR") {
-            self.storage.state_dir = PathBuf::from(v.trim());
-        }
-        if let Some(v) = get("TONEARM_MUSIC_ROOT") {
-            self.library.music_root = PathBuf::from(v.trim());
-        }
-        if let Some(v) = get("TONEARM_MIXER_SOCKET") {
-            self.mpd.mixer_socket = PathBuf::from(v.trim());
-        }
-        if let Some(v) = get("TONEARM_MPD_SOCKET") {
-            self.mpd.socket = PathBuf::from(v.trim());
-        }
+        list(&mut self.web.allowed_hosts, get("TONEARM_ALLOWED_HOSTS"));
+        list(
+            &mut self.web.trusted_proxies,
+            get("TONEARM_TRUSTED_PROXIES"),
+        );
+        text(&mut self.room.cuemix_url, get("TONEARM_CUEMIX_URL"));
+        path(&mut self.storage.state_dir, get("TONEARM_STATE_DIR"));
+        path(&mut self.library.music_root, get("TONEARM_MUSIC_ROOT"));
+        path(&mut self.mpd.mixer_socket, get("TONEARM_MIXER_SOCKET"));
+        path(&mut self.mpd.socket, get("TONEARM_MPD_SOCKET"));
         if let Some(v) = get("TONEARM_MPD_TCP") {
             let v = v.trim();
             self.mpd.tcp = (!v.is_empty()).then(|| v.to_owned());
         }
-        if let Some(v) = get("TONEARM_UPDATE_API_URL") {
-            self.update.api_url = v.trim().to_owned();
-        }
-        if let Some(v) = get("TONEARM_RADIO_DIRECTORY_URL") {
-            self.radio.directory_url = v.trim().to_owned();
-        }
-        if let Some(v) = get("TONEARM_MUSICBRAINZ_URL") {
-            self.library.musicbrainz_url = v.trim().to_owned();
-        }
-        if let Some(v) = get("TONEARM_LOG_LEVEL") {
-            self.log.level = v.trim().to_owned();
-        }
+        text(&mut self.update.api_url, get("TONEARM_UPDATE_API_URL"));
+        text(
+            &mut self.radio.directory_url,
+            get("TONEARM_RADIO_DIRECTORY_URL"),
+        );
+        text(
+            &mut self.library.musicbrainz_url,
+            get("TONEARM_MUSICBRAINZ_URL"),
+        );
+        text(&mut self.log.level, get("TONEARM_LOG_LEVEL"));
         if let Some(v) = get("TONEARM_COVER_SOURCES") {
             self.library.cover_sources = env_bool("TONEARM_COVER_SOURCES", &v)?;
         }
@@ -317,6 +294,29 @@ impl Config {
             self.web.admin_token = !v.trim().is_empty() && env_bool("TONEARM_ADMIN_TOKEN", &v)?;
         }
         Ok(())
+    }
+}
+
+fn text(field: &mut String, value: Option<String>) {
+    if let Some(v) = value {
+        v.trim().clone_into(field);
+    }
+}
+
+fn path(field: &mut PathBuf, value: Option<String>) {
+    if let Some(v) = value {
+        *field = PathBuf::from(v.trim());
+    }
+}
+
+fn list(field: &mut Vec<String>, value: Option<String>) {
+    if let Some(v) = value {
+        *field = v
+            .split(',')
+            .map(str::trim)
+            .filter(|item| !item.is_empty())
+            .map(str::to_owned)
+            .collect();
     }
 }
 
@@ -462,6 +462,89 @@ cuemix_url = \"HTTP://192.0.2.9:8080/\"
         assert_eq!(cleared.config.room.cuemix_url, "");
         assert!(Config::load(&path, env(&[("TONEARM_CUEMIX_URL", "http://h/path")])).is_err());
         assert!(Config::load(&path, env(&[("TONEARM_CUEMIX_URL", "https://h")])).is_err());
+    }
+
+    #[test]
+    fn a_file_that_is_there_but_cannot_be_read_is_an_error_not_the_defaults() {
+        let dir = TempDir::new("config-unreadable");
+        let error = Config::load(&dir, |_| None).err().map(|e| e.to_string());
+        assert!(
+            error.as_ref().is_some_and(|e| e.starts_with("cannot read")),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn every_variable_sets_its_field_and_no_other() {
+        type Change = fn(&mut Config);
+        let cases: [(&str, &str, Change); 15] = [
+            ("TONEARM_BIND", " 127.0.0.1:9001 ", |c| {
+                c.web.bind = SocketAddr::from(([127, 0, 0, 1], 9001));
+            }),
+            ("TONEARM_ALLOWED_HOSTS", " a.example, b.example,,", |c| {
+                c.web.allowed_hosts = vec!["a.example".into(), "b.example".into()];
+            }),
+            ("TONEARM_TRUSTED_PROXIES", " 192.0.2.1 ,, ::1", |c| {
+                c.web.trusted_proxies = vec!["192.0.2.1".into(), "::1".into()];
+            }),
+            ("TONEARM_CUEMIX_URL", " http://192.0.2.7 ", |c| {
+                c.room.cuemix_url = "http://192.0.2.7".into();
+            }),
+            ("TONEARM_STATE_DIR", " /tmp/state ", |c| {
+                c.storage.state_dir = "/tmp/state".into();
+            }),
+            ("TONEARM_MUSIC_ROOT", " /tmp/music ", |c| {
+                c.library.music_root = "/tmp/music".into();
+            }),
+            ("TONEARM_MIXER_SOCKET", " /tmp/mixer.sock ", |c| {
+                c.mpd.mixer_socket = "/tmp/mixer.sock".into();
+            }),
+            ("TONEARM_MPD_SOCKET", " /tmp/mpd.sock ", |c| {
+                c.mpd.socket = "/tmp/mpd.sock".into();
+            }),
+            ("TONEARM_MPD_TCP", " 192.0.2.5:6600 ", |c| {
+                c.mpd.tcp = Some("192.0.2.5:6600".into());
+            }),
+            ("TONEARM_UPDATE_API_URL", " http://192.0.2.8/api ", |c| {
+                c.update.api_url = "http://192.0.2.8/api".into();
+            }),
+            ("TONEARM_RADIO_DIRECTORY_URL", " http://192.0.2.9 ", |c| {
+                c.radio.directory_url = "http://192.0.2.9".into();
+            }),
+            ("TONEARM_MUSICBRAINZ_URL", " http://192.0.2.10 ", |c| {
+                c.library.musicbrainz_url = "http://192.0.2.10".into();
+            }),
+            ("TONEARM_LOG_LEVEL", " trace ", |c| {
+                c.log.level = "trace".into();
+            }),
+            ("TONEARM_COVER_SOURCES", " off ", |c| {
+                c.library.cover_sources = false;
+            }),
+            ("TONEARM_ADMIN_TOKEN", " yes ", |c| {
+                c.web.admin_token = true;
+            }),
+        ];
+        for (name, value, change) in cases {
+            let mut got = Config::default();
+            got.apply_env(env(&[(name, value)])).unwrap();
+            let mut want = Config::default();
+            change(&mut want);
+            assert_ne!(want, Config::default(), "{name} changes nothing");
+            assert_eq!(got, want, "{name}");
+        }
+
+        let mut cfg = Config::default();
+        cfg.mpd.tcp = Some("192.0.2.5:6600".into());
+        cfg.web.admin_token = true;
+        cfg.apply_env(env(&[
+            ("TONEARM_MPD_TCP", " "),
+            ("TONEARM_ADMIN_TOKEN", " "),
+        ]))
+        .unwrap();
+        assert_eq!(cfg, Config::default());
+        for name in ["TONEARM_COVER_SOURCES", "TONEARM_BIND"] {
+            assert!(Config::default().apply_env(env(&[(name, "")])).is_err());
+        }
     }
 
     #[test]

@@ -128,40 +128,19 @@ impl WebConfig {
         Ok(Self {
             trust_forwarded_headers: cfg.web.trust_forwarded_headers,
             trusted_proxies: cfg.web.parse_trusted_proxies()?,
-            request_timeout: REQUEST_TIMEOUT,
-            lidarr_request_timeout: LIDARR_REQUEST_TIMEOUT,
             allowed_origins: cfg.web.allowed_origins.clone(),
             allowed_hosts: cfg.web.allowed_hosts.clone(),
             hostname: cfg.web.hostname.clone(),
             admin_token,
             state_dir: Some(cfg.storage.state_dir.clone()),
             mixer_socket: cfg.mpd.mixer_socket.clone(),
-            logo_connect_to: None,
             directory_url: cfg.radio.directory_url.trim().to_owned(),
-            directory_servers: Vec::new(),
-            directory_connect_to: None,
-            player: None,
-            library: None,
-            playlists: None,
             music_root: cfg.library.music_root.clone(),
             cover_sources: cfg.library.cover_sources,
-            custom_cover_sources: Vec::new(),
-            mpd: None,
-            secrets: None,
-            cover_urls: crate::covers::sources::SourceUrls::default(),
             musicbrainz_mirror: cfg.library.musicbrainz_url.trim().to_owned(),
-            covers_connect_to: None,
-            fetcher: None,
-            lidarr_poll: None,
-            lidarr_arrival_wait: None,
             lidarr_import: cfg.lidarr.import(),
-            discover_connect_to: None,
-            listenbrainz_url: None,
             settings,
-            updater: None,
-            shelly_allow_loopback: false,
-            automation_clock: None,
-            automation_timing: crate::automation::Timing::default(),
+            ..Self::default()
         })
     }
 
@@ -231,6 +210,10 @@ fn sweep_copies(root: std::path::PathBuf) {
 }
 
 pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
+    routes(services(cfg, assets))
+}
+
+fn services(cfg: WebConfig, assets: &'static AssetSet) -> AppState {
     let radios = crate::radio::RadioStore::open(cfg.state_dir.as_deref());
     let logos = crate::radio::logo::Logos::new(cfg.state_dir.as_deref(), cfg.logo_connect_to);
     let directory = crate::radio::directory::Directory::new(directory_config(&cfg));
@@ -353,7 +336,7 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         duplicates: duplicates.clone(),
         library: cfg.library.clone(),
     });
-    let state = AppState {
+    AppState {
         fixes,
         headphones: crate::headphones::Headphones::start(host.clone(), cfg.mixer_socket.clone()),
         host,
@@ -374,7 +357,10 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         radios,
         logos,
         directory,
-    };
+    }
+}
+
+fn routes(state: AppState) -> Router {
     Router::new()
         .route("/ws", get(super::ws::handler))
         .route("/api/health", get(health))
@@ -847,6 +833,48 @@ mod tests {
         script_hashes: &["sha256-AAAA", "sha256-BBBB"],
         style_hashes: &["sha256-CCCC"],
     };
+
+    #[test]
+    fn from_config_carries_every_configured_field() {
+        let mut cfg = Config::default();
+        cfg.web.trust_forwarded_headers = true;
+        cfg.web.trusted_proxies = vec!["192.0.2.0/24".into()];
+        cfg.web.allowed_origins = vec!["http://origin.example".into()];
+        cfg.web.allowed_hosts = vec!["host.example".into()];
+        cfg.web.hostname = "deck".into();
+        cfg.storage.state_dir = "/tmp/state".into();
+        cfg.mpd.mixer_socket = "/tmp/mixer.sock".into();
+        cfg.radio.directory_url = " http://192.0.2.9 ".into();
+        cfg.library.music_root = "/tmp/music".into();
+        cfg.library.cover_sources = false;
+        cfg.library.musicbrainz_url = " http://192.0.2.10 ".into();
+        cfg.lidarr.import_dir = std::env::temp_dir();
+        cfg.lidarr.import_dir_in_lidarr = "/downloads".into();
+        let token = super::super::admin::AdminToken::parse(&"a".repeat(64)).unwrap();
+        let settings = Settings::in_memory(Values::new());
+
+        let web = WebConfig::from_config(&cfg, Some(token), settings.clone()).unwrap();
+
+        assert!(web.trust_forwarded_headers);
+        assert!(web.trusts_forwarded_from("192.0.2.7".parse().unwrap()));
+        assert_eq!(web.allowed_origins, ["http://origin.example"]);
+        assert_eq!(web.allowed_hosts, ["host.example"]);
+        assert_eq!(web.hostname, "deck");
+        assert!(web.admin_token.is_some());
+        assert_eq!(web.state_dir, Some("/tmp/state".into()));
+        assert_eq!(web.mixer_socket, std::path::Path::new("/tmp/mixer.sock"));
+        assert_eq!(web.directory_url, "http://192.0.2.9");
+        assert_eq!(web.music_root, std::path::Path::new("/tmp/music"));
+        assert!(!web.cover_sources);
+        assert_eq!(web.musicbrainz_mirror, "http://192.0.2.10");
+        assert_eq!(
+            web.lidarr_import,
+            Some((std::env::temp_dir(), "/downloads".to_owned()))
+        );
+        assert!(Arc::ptr_eq(&web.settings, &settings));
+        assert_eq!(web.request_timeout, REQUEST_TIMEOUT);
+        assert_eq!(web.lidarr_request_timeout, LIDARR_REQUEST_TIMEOUT);
+    }
 
     #[test]
     fn only_a_websocket_handshake_on_ws_escapes_the_request_timeout() {

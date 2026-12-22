@@ -333,7 +333,7 @@ def build():
     if code != 0:
         return code, out
     env = dict(os.environ, TONEARM_UI_DIST=str(UI / "dist"))
-    return sh(["cargo", "build", "--locked", "-p", "tonearm", "--bin", "tonearm", "--example", "fake_mpd"], ROOT, env)
+    return sh(["cargo", "build", "--locked", "-p", "tonearm", "--bin", "tonearm", "--features", "fake-mpd", "--example", "fake_mpd"], ROOT, env)
 
 
 def browser(grep):

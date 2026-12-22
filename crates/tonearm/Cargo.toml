@@ -17,6 +17,13 @@ path = "src/lib.rs"
 name = "tonearm"
 path = "src/main.rs"
 
+[features]
+fake-mpd = []
+
+[[example]]
+name = "fake_mpd"
+required-features = ["fake-mpd"]
+
 [dependencies]
 tonearm-proto.workspace = true
 serde.workspace = true
@@ -56,5 +63,6 @@ sha2 = "0.11"
 base64 = "0.23"
 
 [dev-dependencies]
+tonearm = { path = ".", features = ["fake-mpd"] }
 tokio = { version = "1.38", features = ["test-util"] }
 brotli = "9"
