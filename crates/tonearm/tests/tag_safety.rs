@@ -654,6 +654,7 @@ fn stacked_id3_tags_become_one_and_the_first_wins() {
         &[
             audio::frame(3, "TIT2", &audio::latin("Old title")),
             audio::frame(3, "TPE1", &audio::latin("First artist")),
+            audio::frame(3, "PRIV", b"example.owner\x00\x01\x02\x03"),
         ]
         .concat(),
     );
@@ -684,6 +685,7 @@ fn stacked_id3_tags_become_one_and_the_first_wins() {
         assert_eq!(now.of("TPE1"), ["First artist"], "gap {gap}");
         assert_eq!(now.of("TSSE"), ["an encoder"], "gap {gap}");
         assert_eq!(now.of("TXXX:MY RATING"), ["five"], "gap {gap}");
+        assert!(!now.of("PRIV:example.owner").is_empty(), "gap {gap}");
         assert_eq!(now.sound, audio::mpeg(1500), "gap {gap}");
         assert_eq!(folder.names(), ["a.mp3"]);
     }
