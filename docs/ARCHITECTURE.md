@@ -1214,8 +1214,11 @@ finder's walk, the music-folder probe).
   with 409). The task answers
   202 with its status (`tidy::WorkStatus`). Each item succeeds or fails on its own
   (`Bin::stepped`) and the job goes on; it ends with "N of M restored, K failed" and one line
-  per failure with its reason, kept until the next job. The job that started keeps how to
-  run again on what failed (`Bin::retry_with`), which `POST /api/trash/retry` does. A stop
+  per failure with its reason, kept until the next job. Every job but the check is started
+  by `Bin::run_job` from a `Task` (restore, empty, or Duplicates' moves), whose `prepare` makes
+  the checks and says what to work through; the job keeps its task, and `POST /api/trash/retry`
+  (`Bin::retry`) hands it the keys that failed. Emptying ignores them and lists the trash
+  again. A stop
   ends it after the item it is on. A single removal or restore is refused (409, "wait for
   it, or stop it") while a job runs rather than waiting behind it (`Bin::single`). A task
   that ends any other way still clears `running` (`Running`).

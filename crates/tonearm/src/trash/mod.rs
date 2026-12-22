@@ -3,8 +3,6 @@ pub mod migrate;
 pub mod mover;
 mod plan;
 
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 
 use tonearm_proto::duplicates::fmt_bytes;
@@ -19,7 +17,9 @@ use crate::library;
 use crate::ratings::Ratings;
 
 pub use crate::fsutil::off;
-pub use bin::{Bin, FILE_NAME, MAX_ENTRIES, OLD_DIR, Retry, Running, Song, Startup, TRASH_DIR};
+pub use bin::{
+    Bin, FILE_NAME, MAX_ENTRIES, OLD_DIR, Preparing, Running, Song, Startup, Steps, TRASH_DIR, Task,
+};
 
 const RESTORING: &str = "Restoring";
 const EMPTYING: &str = "Emptying the trash";
@@ -32,8 +32,6 @@ fn plural(n: usize, one: &str) -> String {
     }
 }
 
-type Again = Pin<Box<dyn Future<Output = Result<WorkStatus, String>> + Send>>;
-
 pub struct Config {
     pub library: Option<library::Handle>,
     pub bin: Arc<Bin>,
@@ -45,6 +43,54 @@ pub struct Config {
 
 pub struct Trash {
     cfg: Config,
+}
+
+struct Restore {
+    trash: Arc<Trash>,
+    ids: Vec<u64>,
+}
+
+impl Task for Restore {
+    fn prepare(self: Arc<Self>, again: Option<Vec<String>>) -> Preparing {
+        let ids: Vec<u64> = match again {
+            Some(keys) => keys.iter().filter_map(|k| k.parse().ok()).collect(),
+            None => self.ids.clone(),
+        };
+        let trash = self.trash.clone();
+        Box::pin(async move {
+            if ids.is_empty() {
+                return Err("nothing to restore".to_owned());
+            }
+            let total = ids.len();
+            let steps: Steps = Box::pin(async move { trash.restore_all(ids).await });
+            Ok((RESTORING, total, steps))
+        })
+    }
+}
+
+struct Empty(Arc<Trash>);
+
+impl Task for Empty {
+    fn prepare(self: Arc<Self>, _: Option<Vec<String>>) -> Preparing {
+        let trash = self.0.clone();
+        Box::pin(async move {
+            let bin = trash.cfg.bin.clone();
+            let (ids, folders) = off(move || {
+                bin.writable().map_err(FileError::Other)?;
+                let folders: Vec<String> = bin
+                    .ghosts()
+                    .into_iter()
+                    .filter(|g| g.numbered)
+                    .map(|g| g.name)
+                    .collect();
+                Ok((bin.ids(), folders))
+            })
+            .await?;
+            let total = ids.len() + folders.len();
+            let steps: Steps = Box::pin(async move { trash.empty(ids, folders).await });
+            Ok((EMPTYING, total, steps))
+        })
+    }
 }
 
 impl Trash {
@@ -243,50 +289,34 @@ impl Trash {
     }
 
     pub async fn restore_many(self: &Arc<Self>, ids: Vec<u64>) -> Result<WorkStatus, String> {
-        if ids.is_empty() {
-            return Err("nothing to restore".to_owned());
-        }
-        let bin = self.cfg.bin.clone();
-        let running = bin.begin(RESTORING, ids.len())?;
-        let again = self.clone();
-        bin.retry_with(Arc::new(move |keys| {
-            let me = again.clone();
-            me.restore_again(keys.iter().filter_map(|k| k.parse().ok()).collect())
-        }));
-        let started = bin.job();
-        let me = self.clone();
-        tokio::spawn(async move {
-            let _running = running;
-            let _w = me.cfg.bin.writing.lock().await;
-            let bin = &me.cfg.bin;
-            for id in ids {
-                let name = bin.entry(id).map_or_else(|| id.to_string(), |e| e.title);
-                if bin.stop_asked(&name) {
-                    break;
-                }
-                let r = me.restore_locked(id).await;
-                if let Ok(done) = &r {
-                    for w in &done.warnings {
-                        bin.failed(format!("{name}: {w}"));
-                    }
-                }
-                let gave_up = r == Err(FileError::NoAnswer);
-                bin.stepped(&id.to_string(), &name, r.map(|_| true));
-                if gave_up {
-                    break;
+        let trash = self.clone();
+        self.cfg
+            .bin
+            .run_job(Arc::new(Restore { trash, ids }), None)
+            .await
+    }
+
+    async fn restore_all(&self, ids: Vec<u64>) {
+        let _w = self.cfg.bin.writing.lock().await;
+        let bin = &self.cfg.bin;
+        for id in ids {
+            let name = bin.entry(id).map_or_else(|| id.to_string(), |e| e.title);
+            if bin.stop_asked(&name) {
+                break;
+            }
+            let r = self.restore_locked(id).await;
+            if let Ok(done) = &r {
+                for w in &done.warnings {
+                    bin.failed(format!("{name}: {w}"));
                 }
             }
-            me.finish_job("restored").await;
-        });
-        Ok(started)
-    }
-
-    fn restore_again(self: Arc<Self>, ids: Vec<u64>) -> Again {
-        Box::pin(async move { self.restore_many(ids).await })
-    }
-
-    fn empty_again(self: Arc<Self>) -> Again {
-        Box::pin(async move { self.start_empty().await })
+            let gave_up = r == Err(FileError::NoAnswer);
+            bin.stepped(&id.to_string(), &name, r.map(|_| true));
+            if gave_up {
+                break;
+            }
+        }
+        self.finish_job("restored").await;
     }
 
     async fn finish_job(&self, did: &str) {
@@ -294,7 +324,8 @@ impl Trash {
         if self.cfg.bin.wind_down() > 0 {
             self.rescan();
         }
-        self.cfg.bin.summarize(did, None);
+        self.cfg.bin.ending(did, None);
+        self.cfg.bin.end();
     }
 
     async fn restore_locked(&self, id: u64) -> Result<TrashDone, FileError> {
@@ -338,79 +369,60 @@ impl Trash {
     }
 
     pub async fn start_empty(self: &Arc<Self>) -> Result<WorkStatus, String> {
-        let bin = self.cfg.bin.clone();
-        let (ids, folders) = {
-            let bin = bin.clone();
-            off(move || {
-                bin.writable().map_err(FileError::Other)?;
-                let folders: Vec<String> = bin
-                    .ghosts()
-                    .into_iter()
-                    .filter(|g| g.numbered)
-                    .map(|g| g.name)
-                    .collect();
-                Ok((bin.ids(), folders))
-            })
-            .await?
-        };
-        let running = bin.begin(EMPTYING, ids.len() + folders.len())?;
-        let again = self.clone();
-        bin.retry_with(Arc::new(move |_| {
-            let me = again.clone();
-            me.empty_again()
-        }));
-        let started = bin.job();
-        let me = self.clone();
-        tokio::spawn(async move {
-            let _running = running;
-            let _w = me.cfg.bin.writing.lock().await;
-            let bin = &me.cfg.bin;
-            let (mut names, mut bytes, mut gone_folders) = (Vec::new(), 0, 0);
-            let mut gave_up = false;
-            for id in ids {
-                let name = bin.entry(id).map_or_else(|| id.to_string(), |e| e.title);
-                if gave_up || bin.stop_asked(&name) {
-                    break;
-                }
-                let b = bin.clone();
-                let r = bin.off(move || b.delete(id)).await;
-                gave_up = r.as_ref().err() == Some(&FileError::NoAnswer);
-                if let Ok(e) = &r {
-                    bytes += e.bytes;
-                    names.push(e.title.clone());
-                }
-                bin.stepped(&id.to_string(), &name, r.map(|_| false));
+        self.cfg
+            .bin
+            .run_job(Arc::new(Empty(self.clone())), None)
+            .await
+    }
+
+    async fn empty(&self, ids: Vec<u64>, folders: Vec<String>) {
+        let _w = self.cfg.bin.writing.lock().await;
+        let bin = &self.cfg.bin;
+        let (mut names, mut bytes, mut gone_folders) = (Vec::new(), 0, 0);
+        let mut gave_up = false;
+        for id in ids {
+            let name = bin.entry(id).map_or_else(|| id.to_string(), |e| e.title);
+            if gave_up || bin.stop_asked(&name) {
+                break;
             }
-            for name in folders {
-                if gave_up || bin.stop_asked(&name) {
-                    break;
-                }
-                let (b, n) = (bin.clone(), name.clone());
-                let r = bin
-                    .off(move || b.delete_ghost(&n).map_err(FileError::Other))
-                    .await;
-                gave_up = r.as_ref().err() == Some(&FileError::NoAnswer);
-                gone_folders += usize::from(r.is_ok());
-                bin.stepped(&name, &name, r.map(|()| false));
+            let b = bin.clone();
+            let r = bin.off(move || b.delete(id)).await;
+            gave_up = r.as_ref().err() == Some(&FileError::NoAnswer);
+            if let Ok(e) = &r {
+                bytes += e.bytes;
+                names.push(e.title.clone());
             }
-            if !names.is_empty() || gone_folders > 0 {
-                let mut line = format!(
-                    "Emptied the trash: {}, {}",
-                    plural(names.len(), "item"),
-                    fmt_bytes(bytes)
-                );
-                if gone_folders > 0 {
-                    line.push_str(&format!(
-                        ", and {} not listed",
-                        plural(gone_folders, "folder")
-                    ));
-                }
-                let n = names.len();
-                me.log_with("library.trash_emptied", &line, names, n).await;
+            bin.stepped(&id.to_string(), &name, r.map(|_| false));
+        }
+        for name in folders {
+            if gave_up || bin.stop_asked(&name) {
+                break;
             }
-            me.finish_job("deleted").await;
-        });
-        Ok(started)
+            let (b, n) = (bin.clone(), name.clone());
+            let r = bin
+                .off(move || b.delete_ghost(&n).map_err(FileError::Other))
+                .await;
+            gave_up = r.as_ref().err() == Some(&FileError::NoAnswer);
+            gone_folders += usize::from(r.is_ok());
+            bin.stepped(&name, &name, r.map(|()| false));
+        }
+        if !names.is_empty() || gone_folders > 0 {
+            let mut line = format!(
+                "Emptied the trash: {}, {}",
+                plural(names.len(), "item"),
+                fmt_bytes(bytes)
+            );
+            if gone_folders > 0 {
+                line.push_str(&format!(
+                    ", and {} not listed",
+                    plural(gone_folders, "folder")
+                ));
+            }
+            let n = names.len();
+            self.log_with("library.trash_emptied", &line, names, n)
+                .await;
+        }
+        self.finish_job("deleted").await;
     }
 
     pub async fn delete_ghost(&self, name: String) -> Result<TrashDone, String> {

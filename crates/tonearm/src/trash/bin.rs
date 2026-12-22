@@ -93,12 +93,6 @@ pub(super) struct Album<'a> {
     pub rating: Option<Rating>,
 }
 
-pub type Retry = Arc<
-    dyn Fn(Vec<String>) -> Pin<Box<dyn Future<Output = Result<WorkStatus, String>> + Send>>
-        + Send
-        + Sync,
->;
-
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Startup {
     pub renamed: bool,
@@ -122,9 +116,18 @@ pub struct Bin {
     probe: Mutex<Option<(Instant, Result<(), String>)>>,
 }
 
-type Job = jobs::Job<Option<Retry>>;
+pub type Steps = Pin<Box<dyn Future<Output = ()> + Send>>;
 
-pub type Running = jobs::Guard<Option<Retry>, ()>;
+pub type Preparing =
+    Pin<Box<dyn Future<Output = Result<(&'static str, usize, Steps), String>> + Send>>;
+
+pub trait Task: Send + Sync {
+    fn prepare(self: Arc<Self>, again: Option<Vec<String>>) -> Preparing;
+}
+
+type Job = jobs::Job<Option<Arc<dyn Task>>>;
+
+pub type Running = jobs::Guard<Option<Arc<dyn Task>>, ()>;
 
 pub struct Ended {
     pub summary: String,
@@ -313,9 +316,21 @@ impl Bin {
         )
     }
 
-    pub fn retry_with(&self, retry: Retry) {
+    pub async fn run_job(
+        self: &Arc<Self>,
+        task: Arc<dyn Task>,
+        again: Option<Vec<String>>,
+    ) -> Result<WorkStatus, String> {
+        let (what, total, steps) = task.clone().prepare(again).await?;
+        let running = self.begin(what, total)?;
+        self.job.line().slot = Some(task);
         self.job.offer_retry();
-        self.job.line().slot = Some(retry);
+        let started = self.job();
+        tokio::spawn(async move {
+            let _running = running;
+            steps.await;
+        });
+        Ok(started)
     }
 
     pub fn unstoppable(&self) {
@@ -355,11 +370,6 @@ impl Bin {
             }
         });
         self.job.status().moved
-    }
-
-    pub fn summarize(&self, did: &str, rescan: Option<String>) {
-        self.ending(did, rescan);
-        self.end();
     }
 
     pub fn ending(&self, did: &str, rescan: Option<String>) -> Ended {
@@ -414,14 +424,14 @@ impl Bin {
         self.job.can_retry()
     }
 
-    pub async fn retry(&self) -> Result<WorkStatus, String> {
+    pub async fn retry(self: &Arc<Self>) -> Result<WorkStatus, String> {
         if self.job.status().running {
             return Err("it is still running".to_owned());
         }
         let keys = self.job.failed_keys();
-        let retry = self.job.line().slot.clone();
-        match retry {
-            Some(retry) if !keys.is_empty() => retry(keys).await,
+        let task = self.job.line().slot.clone();
+        match task {
+            Some(task) if !keys.is_empty() => self.run_job(task, Some(keys)).await,
             _ => Err("nothing to try again".to_owned()),
         }
     }
@@ -996,18 +1006,27 @@ mod tests {
         assert!(bin.begin("Restoring", 1).is_ok());
     }
 
+    #[derive(Default)]
+    struct Tried(Mutex<Vec<String>>);
+
+    impl Task for Tried {
+        fn prepare(self: Arc<Self>, again: Option<Vec<String>>) -> Preparing {
+            let keys = again.unwrap_or_default();
+            let total = keys.len();
+            self.0.lock().unwrap().extend(keys);
+            Box::pin(async move { Ok(("Again", total, Box::pin(async {}) as Steps)) })
+        }
+    }
+
     #[tokio::test]
     async fn a_job_says_how_many_of_how_many_and_keeps_what_failed_to_try_again() {
         let root = music("job");
         let bin = open(&root);
         let run = bin.begin("Fixing", 4).expect("starts");
         assert!(bin.begin("Restoring", 1).is_err(), "one job at a time");
-        let tried = Arc::new(Mutex::new(Vec::new()));
-        let seen = tried.clone();
-        bin.retry_with(Arc::new(move |keys| {
-            seen.lock().unwrap().extend(keys);
-            Box::pin(async { Ok(WorkStatus::default()) })
-        }));
+        let tried = Arc::new(Tried::default());
+        bin.job.line().slot = Some(tried.clone());
+        bin.job.offer_retry();
         bin.stepped("A/1.flac", "A/1.flac", Ok(true));
         bin.stepped("k2", "A/2.flac", Err(FileError::Other("busy".to_owned())));
         bin.stepped("A/3.flac", "A/3.flac", Ok(false));
@@ -1026,12 +1045,20 @@ mod tests {
         drop(run);
         assert_eq!(bin.job().summary, end.summary, "not Interrupted");
         assert!(bin.can_retry() && bin.list().retry);
-        bin.retry().await.unwrap();
-        assert_eq!(*tried.lock().unwrap(), ["k2"]);
+        let again = bin.retry().await.unwrap();
+        assert!(
+            again.running && again.what == "Again" && again.total == 1,
+            "{again:?}"
+        );
+        assert_eq!(*tried.0.lock().unwrap(), ["k2"]);
+        while bin.job().running {
+            tokio::task::yield_now().await;
+        }
 
         let run = bin.begin("Restoring", 1).expect("starts");
         bin.stepped("1", "One", Ok(true));
-        bin.summarize("restored", None);
+        bin.ending("restored", None);
+        bin.end();
         drop(run);
         assert_eq!(bin.job().summary, "1 of 1 restored");
         assert!(!bin.can_retry(), "nothing failed");

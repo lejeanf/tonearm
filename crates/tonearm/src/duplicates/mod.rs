@@ -6,9 +6,7 @@ pub mod store;
 
 use crate::util::{count, lock, now_ms};
 use std::collections::{HashMap, HashSet};
-use std::future::Future;
 use std::path::PathBuf;
-use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use sha2::{Digest, Sha256};
@@ -25,7 +23,7 @@ use crate::engine::activity::NewEntry;
 use crate::fileerror::FileError;
 use crate::fsutil::{WHOLE_FILE, must_be_off, off, off_within};
 use crate::library::{self, model::Index};
-use crate::trash::{Bin, Song};
+use crate::trash::{Bin, Preparing, Song, Steps, Task};
 
 pub const ASIDE_DIR: &str = ".tonearm-removed";
 const FROM: &str = "duplicates";
@@ -651,48 +649,43 @@ impl Duplicates {
         self.launch(Work::FIX, flag, aside).await
     }
 
-    fn again(
-        self: Arc<Self>,
-        work: Work,
-        flag: Vec<String>,
-        aside: Vec<String>,
-    ) -> Pin<Box<dyn Future<Output = Result<WorkStatus, String>> + Send>> {
-        Box::pin(async move { self.launch(work, flag, aside).await.map_err(|e| e.0) })
-    }
-
     async fn launch(
         self: &Arc<Self>,
         work: Work,
         flag: Vec<String>,
         aside: Vec<String>,
     ) -> Result<WorkStatus, DupError> {
+        let moves = Moves {
+            dups: self.clone(),
+            work,
+            flag,
+            aside,
+        };
+        self.trash
+            .run_job(Arc::new(moves), None)
+            .await
+            .map_err(refuse)
+    }
+
+    async fn admit(&self, flag: &[String], aside: &[String]) -> Result<usize, String> {
         let total = flag.len() + aside.len();
         if total == 0 || total > MAX_PER_REQUEST {
-            return Err(refuse(format!(
+            return Err(format!(
                 "send between 1 and {MAX_PER_REQUEST} paths at a time"
-            )));
+            ));
         }
-        self.writable().await?;
-        self.trash.room_for(aside.len()).map_err(refuse)?;
-        let running = self.trash.begin(work.what, total).map_err(refuse)?;
-        let (again, flagging) = (self.clone(), flag.iter().cloned().collect::<HashSet<_>>());
-        self.trash.retry_with(Arc::new(move |keys| {
-            let me = again.clone();
-            let (flag, aside) = keys.into_iter().partition(|k| flagging.contains(k));
-            me.again(work, flag, aside)
-        }));
-        let started = self.trash.job();
-        let me = self.clone();
-        tokio::spawn(async move {
-            let _running = running;
-            let _w = me.writing.lock().await;
-            let _t = me.trash.writing.lock().await;
-            if let Err(why) = me.run(&flag, &aside).await {
-                me.trash.failed(why.to_string());
-            }
-            me.finish(work.code, work.did).await;
-        });
-        Ok(started)
+        self.writable().await.map_err(|e| e.0)?;
+        self.trash.room_for(aside.len())?;
+        Ok(total)
+    }
+
+    async fn work_through(self: Arc<Self>, work: Work, flag: Vec<String>, aside: Vec<String>) {
+        let _w = self.writing.lock().await;
+        let _t = self.trash.writing.lock().await;
+        if let Err(why) = self.run(&flag, &aside).await {
+            self.trash.failed(why.to_string());
+        }
+        self.finish(work.code, work.did).await;
     }
 
     async fn run(self: &Arc<Self>, flag: &[String], aside: &[String]) -> Result<(), FileError> {
@@ -896,6 +889,31 @@ impl Duplicates {
             bytes: items.iter().map(|i| i.bytes).sum(),
             items,
         }
+    }
+}
+
+struct Moves {
+    dups: Arc<Duplicates>,
+    work: Work,
+    flag: Vec<String>,
+    aside: Vec<String>,
+}
+
+impl Task for Moves {
+    fn prepare(self: Arc<Self>, again: Option<Vec<String>>) -> Preparing {
+        let (flag, aside) = match again {
+            Some(keys) => {
+                let flagging: HashSet<&String> = self.flag.iter().collect();
+                keys.into_iter().partition(|k| flagging.contains(k))
+            }
+            None => (self.flag.clone(), self.aside.clone()),
+        };
+        let (dups, work) = (self.dups.clone(), self.work);
+        Box::pin(async move {
+            let total = dups.admit(&flag, &aside).await?;
+            let steps: Steps = Box::pin(dups.work_through(work, flag, aside));
+            Ok((work.what, total, steps))
+        })
     }
 }
 
