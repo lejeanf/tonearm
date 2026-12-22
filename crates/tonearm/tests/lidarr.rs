@@ -931,6 +931,142 @@ async fn a_failed_download_can_be_retried() -> TestResult {
     Ok(())
 }
 
+const GB: u64 = 1024 * 1024 * 1024;
+
+fn disk_with(free: u64) -> tonearm::space::Disk {
+    tonearm::space::Disk {
+        free,
+        total: 480 * GB,
+        out_of_files: false,
+    }
+}
+
+#[tokio::test]
+async fn requests_wait_while_the_disk_is_nearly_full_and_start_once_there_is_room() -> TestResult {
+    let (disk, given) = tokio::sync::watch::channel(disk_with(2 * GB - 1));
+    let r = rig_tuned(None, move |cfg| cfg.lidarr_disk = Some(given)).await?;
+    let mut ws = connect(&r.web).await?;
+    r.configure(&mut ws).await?;
+    let ask = json!({"kind": "album", "artist": ARTIST, "album": ALBUM1});
+    let (status, said) = r.post("/api/lidarr/request", ask).await?;
+    assert_eq!(status, 202);
+    assert_eq!(said["waiting"], true, "{said}");
+    let st = wait_state(&mut ws, "held", |s| {
+        item(s, ALBUM1)
+            .is_some_and(|i| i["note"].as_str().is_some_and(|n| n.contains("free space")))
+    })
+    .await?;
+    let why = st["paused"].as_str().unwrap_or_default();
+    assert!(why.contains("paused") && why.contains("2 GB"), "{why}");
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    let started = |r: &Rig| {
+        r.calls("POST", "/api/v1/command").len()
+            + r.calls("PUT", "/api/v1/album/monitor").len()
+            + r.calls("POST", "/api/v1/album").len()
+            + r.calls("POST", "/api/v1/release/push").len()
+    };
+    assert_eq!(
+        started(&r),
+        0,
+        "a download was started on a nearly full disk"
+    );
+
+    let refused = [
+        ("/api/lidarr/retry", json!({"id": ALBUM1})),
+        (
+            "/api/lidarr/grab",
+            json!({"id": ALBUM1, "guid": "x", "indexer_id": 1}),
+        ),
+        (
+            "/api/lidarr/link",
+            json!({"kind": "torrent", "id": ALBUM1, "format": "FLAC",
+                   "url": "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"}),
+        ),
+        (
+            "/api/lidarr/link",
+            json!({"kind": "soulseek", "id": ALBUM1, "user": "peer", "folder": "Music"}),
+        ),
+        (
+            "/api/lidarr/link",
+            json!({"kind": "file", "id": ALBUM1, "url": "https://files.example.com/a.flac"}),
+        ),
+    ];
+    for (path, body) in refused {
+        let (status, said) = r.post(path, body).await?;
+        assert_eq!(status, 422, "{path}: {said}");
+        let said = said.as_str().unwrap_or_default();
+        assert!(said.contains("almost full"), "{path}: {said}");
+    }
+    assert_eq!(started(&r), 0);
+
+    for free in [2 * GB + 1, 3 * GB - 1] {
+        disk.send(disk_with(free))?;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let st = r.get("/api/lidarr").await?.1;
+        assert!(
+            st["paused"].is_string() && started(&r) == 0,
+            "started again with {free} bytes free, too close to the reserve"
+        );
+    }
+
+    disk.send(disk_with(3 * GB))?;
+    wait_state(&mut ws, "resumed", |s| s["paused"].is_null()).await?;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    let searches = r.calls("POST", "/api/v1/command");
+    assert!(!searches.is_empty(), "nothing started with room again");
+    assert_eq!(searches.len(), 1, "searched more than once: {searches:?}");
+    assert_eq!(searches[0]["name"], "AlbumSearch");
+    let st = r.get("/api/lidarr").await?.1;
+    assert!(item(&st, ALBUM1).is_some_and(|i| i["note"].is_null()));
+
+    disk.send(disk_with(2 * GB))?;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let st = r.get("/api/lidarr").await?.1;
+    assert!(st["paused"].is_null(), "paused above the reserve: {st}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_restart_gives_lidarr_its_time_to_list_an_album_again() -> TestResult {
+    const UNLISTED: &str = "0f0f0f0f-0000-4000-8000-00000000abcd";
+    let r = rig_tuned(None, |cfg| {
+        let entry = json!([{"id": UNLISTED, "artist": ARTIST, "artist_id": UNLISTED,
+                            "title": "Unlisted", "added": true, "at_ms": 1}]);
+        let file = cfg.state_dir.as_ref().unwrap().join("lidarr-requests.json");
+        std::fs::write(file, entry.to_string()).unwrap();
+    })
+    .await?;
+    let mut ws = connect(&r.web).await?;
+    r.configure(&mut ws).await?;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert!(
+        !r.calls("GET", "/api/v1/album").is_empty(),
+        "Lidarr was never asked"
+    );
+    let st = r.get("/api/lidarr").await?.1;
+    let it = item(&st, UNLISTED).ok_or("the request is gone")?;
+    assert_eq!(
+        it["stage"], "requested",
+        "given up right after a start: {it}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_request_that_cannot_be_saved_is_refused_and_not_listed() -> TestResult {
+    let r = rig(None).await?;
+    let mut ws = connect(&r.web).await?;
+    r.configure(&mut ws).await?;
+    std::fs::create_dir_all(r.dir.join("state/lidarr-requests.json/in-the-way"))?;
+    let ask = json!({"kind": "album", "artist": ARTIST, "album": ALBUM1});
+    let (status, said) = r.post("/api/lidarr/request", ask).await?;
+    assert!(status >= 400, "an unsaved request was accepted: {said}");
+    assert!(said.to_string().contains("could not be saved"), "{said}");
+    let state = r.get("/api/lidarr").await?.1;
+    assert!(item(&state, ALBUM1).is_none(), "{state}");
+    Ok(())
+}
+
 #[tokio::test]
 async fn requests_are_saved_privately_without_the_key() -> TestResult {
     let r = rig(None).await?;
@@ -1390,5 +1526,191 @@ async fn the_earlier_copy_is_kept_when_the_music_folder_is_read_only() -> TestRe
     .await?;
     assert!(note.starts_with("Your earlier tracks are kept"), "{note}");
     assert!(music.join(LANTERN).exists());
+    Ok(())
+}
+
+const HOUR_MS: u64 = 3_600_000;
+
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+fn waiting_since(mbid: &str, album_id: i64, hours: u64, extra: Value) -> Value {
+    let at = unix_ms() - hours * HOUR_MS;
+    let mut entry = json!({
+        "id": mbid, "artist": "Example Artist", "artist_id": ARTIST, "title": "Kept",
+        "album_id": album_id, "setup": true, "at_ms": at, "setup_ms": at, "searched_ms": at
+    });
+    for (k, v) in extra.as_object().into_iter().flatten() {
+        entry[k] = v.clone();
+    }
+    entry
+}
+
+async fn following(entries: Vec<Value>) -> Result<(Rig, Ws), Box<dyn std::error::Error>> {
+    following_on(entries, None).await
+}
+
+async fn following_on(
+    entries: Vec<Value>,
+    disk: Option<tokio::sync::watch::Receiver<tonearm::space::Disk>>,
+) -> Result<(Rig, Ws), Box<dyn std::error::Error>> {
+    let r = rig_tuned(None, move |cfg| {
+        cfg.lidarr_disk = disk;
+        let file = cfg.state_dir.as_ref().unwrap().join("lidarr-requests.json");
+        std::fs::write(file, Value::Array(entries).to_string()).unwrap();
+    })
+    .await?;
+    {
+        let mut mock = r.mock.lock().unwrap();
+        mock.artist_added = true;
+        mock.artist_monitored = true;
+        for a in &mut mock.albums {
+            a.monitored = true;
+        }
+    }
+    let mut ws = connect(&r.web).await?;
+    r.configure(&mut ws).await?;
+    Ok((r, ws))
+}
+
+fn searches(r: &Rig) -> Vec<Value> {
+    r.calls("POST", "/api/v1/command")
+        .into_iter()
+        .filter(|c| c["name"] == "AlbumSearch")
+        .map(|c| c["albumIds"].clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_request_still_waiting_after_a_day_is_searched_again() -> TestResult {
+    let (r, mut ws) = following(vec![waiting_since(ALBUM1, 21, 30, json!({}))]).await?;
+    let before = unix_ms();
+    let st = wait_state(&mut ws, "searched again", |s| {
+        item(s, ALBUM1).is_some_and(|i| {
+            i["next_search_ms"]
+                .as_u64()
+                .is_some_and(|t| t > before + 20 * HOUR_MS)
+        })
+    })
+    .await?;
+    let next = item(&st, ALBUM1).unwrap()["next_search_ms"]
+        .as_u64()
+        .unwrap();
+    assert!(next < before + 27 * HOUR_MS, "{next}");
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(searches(&r), [json!([21])]);
+    let saved = std::fs::read_to_string(r.dir.join("state/lidarr-requests.json"))?;
+    let saved: Value = serde_json::from_str(&saved)?;
+    assert!(
+        saved[0]["searched_ms"]
+            .as_u64()
+            .is_some_and(|t| t + HOUR_MS > before)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_request_searched_today_or_ended_is_left_alone() -> TestResult {
+    let (r, mut ws) = following(vec![
+        waiting_since(ALBUM1, 21, 2, json!({})),
+        waiting_since(ALBUM2, 22, 40, json!({"removed_ms": unix_ms()})),
+    ])
+    .await?;
+    wait_state(&mut ws, "followed", |s| {
+        item(s, ALBUM1).is_some_and(|i| i["next_search_ms"].is_u64())
+    })
+    .await?;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(searches(&r).is_empty(), "{:?}", searches(&r));
+    Ok(())
+}
+
+#[tokio::test]
+async fn overdue_requests_are_not_all_searched_at_once() -> TestResult {
+    let (r, _ws) = following(vec![
+        waiting_since(ALBUM1, 21, 30, json!({})),
+        waiting_since(ALBUM2, 22, 50, json!({})),
+    ])
+    .await?;
+    let t0 = Instant::now();
+    while searches(&r).is_empty() && t0.elapsed() < Duration::from_secs(10) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(searches(&r), [json!([22])]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn nothing_is_searched_again_while_the_disk_is_nearly_full() -> TestResult {
+    let (disk, given) = tokio::sync::watch::channel(disk_with(2 * GB - 1));
+    let due = vec![waiting_since(ALBUM1, 21, 30, json!({}))];
+    let (r, mut ws) = following_on(due, Some(given)).await?;
+    wait_state(&mut ws, "held", |s| {
+        !s["paused"].is_null() && item(s, ALBUM1).is_some_and(|i| i["next_search_ms"].is_null())
+    })
+    .await?;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert_eq!(
+        searches(&r),
+        Vec::<Value>::new(),
+        "searched again on a nearly full disk"
+    );
+
+    disk.send(disk_with(3 * GB - 1))?;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert_eq!(
+        searches(&r),
+        Vec::<Value>::new(),
+        "searched again while the pause holds"
+    );
+
+    disk.send(disk_with(3 * GB))?;
+    wait_state(&mut ws, "searched once there is room", |s| {
+        item(s, ALBUM1).is_some_and(|i| i["next_search_ms"].as_u64().is_some())
+    })
+    .await?;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(searches(&r), [json!([21])]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_restart_does_not_shorten_the_gap_between_searches() -> TestResult {
+    let just_sent = json!({"removed_ms": unix_ms(), "searched_ms": unix_ms() - 60_000});
+    let (r, mut ws) = following(vec![
+        waiting_since(ALBUM1, 21, 30, json!({})),
+        waiting_since(ALBUM2, 22, 30, json!({})),
+        waiting_since("22222222-aaaa-4bbb-8ccc-000000000003", 23, 40, just_sent),
+    ])
+    .await?;
+    wait_state(&mut ws, "followed", |s| {
+        item(s, ALBUM1).is_some_and(|i| i["next_search_ms"].as_u64().is_some())
+    })
+    .await?;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert_eq!(
+        searches(&r),
+        Vec::<Value>::new(),
+        "searched within five minutes of the last search"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_request_that_waited_to_be_set_up_still_gets_its_daily_week() -> TestResult {
+    let began = unix_ms() - 30 * HOUR_MS;
+    let waited =
+        json!({"at_ms": unix_ms() - 30 * 24 * HOUR_MS, "setup_ms": began, "searched_ms": began});
+    let (r, mut ws) = following(vec![waiting_since(ALBUM1, 21, 30, waited)]).await?;
+    wait_state(&mut ws, "searched within the day", |s| {
+        item(s, ALBUM1).is_some_and(|i| i["next_search_ms"].as_u64().is_some())
+    })
+    .await?;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert_eq!(searches(&r), [json!([21])], "no daily search after setup");
     Ok(())
 }

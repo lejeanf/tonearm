@@ -1604,6 +1604,19 @@ missing track again.
 What was done becomes the request's note once imported. The Lidarr follower holds the
 `Duplicates` handle, so `web/server.rs` starts Duplicates first.
 
+- **Free space** (`lidarr/room.rs`). Before a request is set up, and before a search again, a
+  grab or a link, the music folder's disk (`space::disk`) must hold the reserve of `space.rs`.
+  Under it, requests are accepted and kept but not sent to Lidarr, the other actions are
+  refused with the reason, and `LidarrState.paused` carries the words the page shows. The disk is
+  looked at again every 30 s. A pause ends only once the reserve and half as much again are free
+  (`Disk::is_roomy`: 3 GB, or 7.5 % of a small disk), so requests do not start and stop around the
+  limit; then all waiting requests start. The time they waited, and the time before a restart,
+  do not count towards giving up on an album Lidarr has not listed yet. A direct link also needs the reserve on the import folder's
+  disk. Lidarr's own searches for albums it already monitors are not stopped.
+- **The list is saved first.** A request, a retry or a removal that cannot be written to
+  `lidarr-requests.json` is answered as a failure and changes nothing (`Store::edit`). What
+  Lidarr has already done is kept in memory and only logged.
+
 ### Stuck requests
 
 `lidarr/unstick.rs`. The types are `tonearm_proto::unstick`, read over HTTP by the Requests
@@ -1615,6 +1628,13 @@ moves when `GET /api/lidarr/why` would answer differently.
   `statusMessages`, `status`), and slskd's transfers when set up. The interactive search is
   slow and asks every indexer, so it runs one at a time, after a search command ends, and again
   only after six hours or on demand. It is kept in memory.
+- **Searching again by itself** (`lidarr/again.rs`): a request that is set up, still
+  `Requested`, without a Soulseek fetch or an error, gets an `AlbumSearch` a day after its last
+  one during the week after its setup and a week after it from then on (the later of Tonearm's own and
+  Lidarr's `lastSearchTime`), plus up to a twelfth of that, fixed per album, so requests made
+  together spread out. At most one goes every five minutes, and none while the disk is nearly
+  full. `searched_ms` in the request store keeps the time across restarts, and the five minutes
+  count from the newest one, so a restart does not shorten them.
 - **Search again** (`POST /api/lidarr/retry`) repeats the `AlbumSearch` and follows the command
   (`GET /command/{id}`).
 - **Releases and grab.** `GET /api/lidarr/releases/{id}`; `POST /api/lidarr/grab` accepts only
@@ -1632,6 +1652,9 @@ moves when `GET /api/lidarr/why` would answer differently.
     The folder is a config option, not a setting, so the interface cannot choose where the
     server writes. What is written there is opened to the group, so Lidarr can move it. An
     album still missing 10 minutes after its folder was handed over was not imported.
+    The download is `.tonearm-<pid>-<album id>.part` and is unpacked in
+    `.tonearm-<pid>-<album id>.unpacked`, synced, then renamed, so Lidarr only sees whole
+    folders. Both are removed after a failure, and at start when an earlier run left them.
 - **slskd** (`lidarr/slskd.rs`): only the saved address, the key only as `X-API-Key`, no
   redirects. The key is the secret `slskd_api_key`; asking whether a user is offline needs a
   read-write one. Older slskd answers a folder request with one directory instead of a list.

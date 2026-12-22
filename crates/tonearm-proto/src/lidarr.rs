@@ -18,6 +18,9 @@ pub enum Stage {
     Failed,
 }
 
+/// The note of a request that waits because the music disk is nearly full.
+pub const WAITS_FOR_SPACE: &str = "Waiting for free space on the disk";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestItem {
     /// The album's MusicBrainz release group id.
@@ -39,6 +42,9 @@ pub struct RequestItem {
     /// Unix time (ms) of Lidarr's last search for the album, while `Requested`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_search_ms: Option<u64>,
+    /// Unix time (ms) Tonearm next asks Lidarr to search, while the request waits for a source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_search_ms: Option<u64>,
     /// Unix time (ms) of the request.
     pub at_ms: u64,
     /// Unix time (ms) the import was seen.
@@ -59,6 +65,9 @@ pub struct LidarrState {
     /// Why the last look at Lidarr failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<Problem>,
+    /// Why new downloads wait, while the music disk is nearly full; empty otherwise.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub paused: String,
     /// Newest first.
     pub requests: Vec<RequestItem>,
     /// Moves when what `GET /api/lidarr/why` would answer changed.

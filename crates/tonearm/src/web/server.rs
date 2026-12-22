@@ -60,6 +60,8 @@ pub struct WebConfig {
     #[doc(hidden)]
     pub lidarr_poll: Option<Duration>,
     #[doc(hidden)]
+    pub lidarr_disk: Option<tokio::sync::watch::Receiver<crate::space::Disk>>,
+    #[doc(hidden)]
     pub lidarr_arrival_wait: Option<Duration>,
     pub lidarr_import: Option<(std::path::PathBuf, String)>,
     #[doc(hidden)]
@@ -106,6 +108,7 @@ impl Default for WebConfig {
             covers_connect_to: None,
             fetcher: None,
             lidarr_poll: None,
+            lidarr_disk: None,
             lidarr_arrival_wait: None,
             lidarr_import: None,
             discover_connect_to: None,
@@ -279,6 +282,7 @@ fn services(cfg: WebConfig, assets: &'static AssetSet) -> AppState {
         library: cfg.library.clone(),
         music_root: cfg.music_root.clone(),
         poll: cfg.lidarr_poll,
+        disk: cfg.lidarr_disk.clone(),
         connect_to: cfg.discover_connect_to,
         listenbrainz_url: cfg.listenbrainz_url.clone(),
         musicbrainz: fetcher.clone(),

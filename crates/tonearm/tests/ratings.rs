@@ -108,6 +108,7 @@ impl Rig {
             library: Some(self.library.clone()),
             music_root: self.root(),
             poll: None,
+            disk: None,
             connect_to: None,
             listenbrainz_url: None,
             musicbrainz: tonearm::net::Fetcher::new(None),

@@ -164,6 +164,7 @@ pub fn extract(zip: &Path, into: &Path) -> Result<usize, String> {
             8 => Box::new(flate2::read::DeflateDecoder::new(packed)),
             _ => return Err(bad("uses a compression Tonearm cannot read")),
         };
+        crate::space::room_for(into, item.size).map_err(|e| e.to_string())?;
         let path = into.join(&name);
         let mut out = File::options()
             .write(true)
@@ -187,6 +188,8 @@ pub fn extract(zip: &Path, into: &Path) -> Result<usize, String> {
         if written != item.size || crc.sum() != item.crc {
             return Err(bad("is damaged"));
         }
+        out.sync_all()
+            .map_err(|e| format!("cannot write into the import folder: {e}"))?;
         audio += usize::from(AUDIO.contains(&extension(&name).as_str()));
         taken.push(name);
     }
