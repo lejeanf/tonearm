@@ -37,6 +37,10 @@ means nothing has been released yet.
   album that matches.
 - **A request still waiting is searched again by itself:** daily for a week, then weekly, one
   search at a time, until it downloads or you remove it. The row says when.
+- **Updates: ready for the new release key.** This version also trusts the new Tonearm release
+  key, for any version, and keeps the current key for `0.x` releases only. From `1.0.0` on,
+  updates are signed with the new key alone, so install this version before `1.0.0`. The
+  installer applies the same rule to `--version`.
 - **Merging artist spellings no longer waits for the library.** A merge can be started while
   another is written; they run in order and the library is read again once, after the last.
 - A damaged state file is kept as `<name>.damaged` instead of being overwritten.

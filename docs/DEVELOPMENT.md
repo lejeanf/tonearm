@@ -453,7 +453,7 @@ A pull request runs the heavy jobs only when their inputs changed
 | `crates/tonearm/`, `crates/tonearm-proto/`, `Cargo.lock` | yes | yes | |
 | `config.example.toml` | yes | | |
 | release scripts, `scripts/check-version.sh` | | | yes |
-| `Cargo.toml`, `deploy/minisign.pub` | yes | yes | yes |
+| `Cargo.toml`, `deploy/minisign.pub`, `deploy/minisign-next.pub` | yes | yes | yes |
 | `.github/`, `scripts/ci-changes.sh`, `scripts/install-*`, any path no rule names | yes | yes | yes |
 
 Always run: format, actionlint, shell scripts (with their tests and the comment check), one version, no private network details, cargo
