@@ -31,6 +31,8 @@ means nothing has been released yet.
 
 ### Fixed
 
+- **iPhone Home Screen app: the status bar is solid black** instead of see-through, which left
+  an empty strip under the tab bar.
 - **iPhone Home Screen app: the tab labels are no longer cut in half** at the bottom of the
   screen.
 - **Back returns to the place you left**: in the artists list, an artist, playlists, search

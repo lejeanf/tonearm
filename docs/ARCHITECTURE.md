@@ -180,6 +180,9 @@ Details: [Updater](#updater) and [RELEASING.md](RELEASING.md).
   `#/settings/updates`, ...), so deep links work without server routing.
 - **Look:** Apple-friendly: system fonts, large titles, inset grouped lists, switches,
   bottom sheets, safe areas. Compact rows (44 px, 56 px with a subtitle).
+- **iOS status bar:** the Home Screen app uses the opaque `black` style; `black-translucent`
+  leaves an empty strip, about the status bar's height, under the tab bar.
+  `scripts/test-ios-status-bar.sh` holds the value.
 - **Bottom bars:** the page scrolls inside `.shell` (fixed, `inset:0`); the tab bar and the
   now-playing bar are fixed to its bottom, above `env(safe-area-inset-bottom)`. In a narrow Home
   Screen app (`display-mode: standalone`) the bars' content ends at
