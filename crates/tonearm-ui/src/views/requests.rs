@@ -214,6 +214,17 @@ fn Connected() -> impl IntoView {
                 .map(|p| failed(p.words()))
         }}
         {move || {
+            let why = state.with(|s| s.paused.clone());
+            (!why.is_empty())
+                .then(|| {
+                    view! {
+                        <p class="blocked" role="status">
+                            {why} " " <a class="link" href=Route::Trash.href()>"Open the trash"</a>
+                        </p>
+                    }
+                })
+        }}
+        {move || {
             searching
                 .get()
                 .then(|| {

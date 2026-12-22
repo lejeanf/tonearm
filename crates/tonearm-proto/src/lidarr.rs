@@ -59,6 +59,9 @@ pub struct LidarrState {
     /// Why the last look at Lidarr failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<Problem>,
+    /// Why new downloads wait, while the music disk is nearly full; empty otherwise.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub paused: String,
     /// Newest first.
     pub requests: Vec<RequestItem>,
     /// Moves when what `GET /api/lidarr/why` would answer changed.

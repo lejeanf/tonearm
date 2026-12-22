@@ -1564,6 +1564,17 @@ missing track again.
 What was done becomes the request's note once imported. The Lidarr follower holds the
 `Duplicates` handle, so `web/server.rs` starts Duplicates first.
 
+- **Free space** (`lidarr/room.rs`). Before a request is set up, and before a search again, a
+  grab or a link, the music folder's disk (`space::disk`) must hold the reserve of `space.rs`.
+  Under it, requests are accepted and kept but not sent to Lidarr, the other actions are
+  refused with the reason, and `LidarrState.paused` carries the words the page shows. The disk is
+  looked at again every 30 s, and waiting requests start by themselves; the time they waited
+  does not count towards giving up. A direct link also needs the reserve on the import folder's
+  disk. Lidarr's own searches for albums it already monitors are not stopped.
+- **The list is saved first.** A request, a retry or a removal that cannot be written to
+  `lidarr-requests.json` is answered as a failure and changes nothing (`Store::edit`). What
+  Lidarr has already done is kept in memory and only logged.
+
 ### Stuck requests
 
 `lidarr/unstick.rs`. The types are `tonearm_proto::unstick`, read over HTTP by the Requests
@@ -1592,6 +1603,9 @@ moves when `GET /api/lidarr/why` would answer differently.
     The folder is a config option, not a setting, so the interface cannot choose where the
     server writes. What is written there is opened to the group, so Lidarr can move it. An
     album still missing 10 minutes after its folder was handed over was not imported.
+    The download is `.tonearm-<pid>-<album id>.part` and is unpacked in
+    `.tonearm-<pid>-<album id>.unpacked`, synced, then renamed, so Lidarr only sees whole
+    folders. Both are removed after a failure, and at start when an earlier run left them.
 - **slskd** (`lidarr/slskd.rs`): only the saved address, the key only as `X-API-Key`, no
   redirects. The key is the secret `slskd_api_key`; asking whether a user is offline needs a
   read-write one. Older slskd answers a folder request with one directory instead of a list.

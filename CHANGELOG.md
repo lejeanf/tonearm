@@ -44,6 +44,11 @@ means nothing has been released yet.
   it, as does "Not duplicates", and a flag that could not be saved is reported instead of lost at the next restart.
 - **Tonearm stops before the disk is full.** Tag changes and covers are refused with
   the reason when less than 2 GB would stay free (a twentieth of a small disk).
+- **Requests wait while the disk is nearly full.** With less than 2 GB free (a twentieth of a
+  small disk), new requests are kept and start by themselves once there is room; searching
+  again, grabbing a release and links are refused. The Requests page says why.
+- A request, a retry or a removal that cannot be saved is reported instead of lost at the next
+  restart, and unfinished downloads in the import folder are removed.
 - Cover marks and automations that cannot be saved are reported and taken back, and a restored
   album says when its rating could not be saved.
 - Empty trash says when the disk got no space back, for example because a snapshot holds the files.

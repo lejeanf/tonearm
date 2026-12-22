@@ -116,14 +116,29 @@ impl Store {
         self.entries.len() != before
     }
 
-    pub fn save(&self) {
-        let Some(path) = &self.path else { return };
-        let result = serde_json::to_vec_pretty(&self.entries)
-            .map_err(anyhow::Error::from)
-            .and_then(|json| crate::fsutil::write_private(path, &json));
-        if let Err(e) = result {
-            tracing::warn!(error = %format!("{e:#}"), "cannot save the Lidarr requests");
+    pub fn edit<T>(&mut self, change: impl FnOnce(&mut Self) -> T) -> Result<T, String> {
+        let before = self.entries.clone();
+        let out = change(self);
+        if self.entries != before
+            && let Err(e) = self.save()
+        {
+            self.entries = before;
+            return Err(e);
         }
+        Ok(out)
+    }
+
+    pub fn save(&self) -> Result<(), String> {
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        serde_json::to_vec_pretty(&self.entries)
+            .map_err(anyhow::Error::from)
+            .and_then(|json| crate::fsutil::write_private(path, &json))
+            .map_err(|e| {
+                tracing::warn!(error = %format!("{e:#}"), "cannot save the Lidarr requests");
+                format!("the list of requests could not be saved: {e:#}")
+            })
     }
 }
 
@@ -152,6 +167,19 @@ mod tests {
             soulseek: None,
             completes: None,
         }
+    }
+
+    #[test]
+    fn a_change_that_cannot_be_saved_is_taken_back() {
+        let dir = TempDir::new("requests-unsaved");
+        let mut s = Store::open(Some(&dir));
+        s.edit(|s| s.put(entry("kept"))).unwrap();
+        std::fs::remove_file(dir.join(FILE_NAME)).unwrap();
+        std::fs::create_dir_all(dir.join(FILE_NAME).join("in-the-way")).unwrap();
+        let said = s.edit(|s| s.put(entry("lost"))).unwrap_err();
+        assert!(said.contains("could not be saved"), "{said}");
+        assert!(s.get("lost").is_none(), "an unsaved request stays listed");
+        assert!(s.get("kept").is_some());
     }
 
     #[test]
@@ -213,7 +241,7 @@ mod tests {
         let dir = TempDir::new("lidarr-store");
         let mut s = Store::open(Some(&dir));
         s.put(entry("a"));
-        s.save();
+        s.save().unwrap();
         let again = Store::open(Some(&dir));
         assert_eq!(again.entries, s.entries);
         std::fs::write(dir.join(FILE_NAME), "not json").unwrap();
