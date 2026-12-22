@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { catalogFinal, CHANGEABLE, changeLibrary, newCatalog } from "./library-change";
 import { startServer } from "./start-server.mjs";
 
 const ARTISTS = 500;
@@ -66,7 +67,6 @@ async function open(page: Page, hash: string, row: string, url = target.url) {
 
 const follow = (page: Page, href: string) => page.locator(`#main a[href="${href}"]`).last().dispatchEvent("click");
 
-const marks = (page: Page) => page.evaluate(() => performance.getEntriesByName("ta:library").length);
 
 const openArtists = (page: Page, url = target.url) => open(page, "music", ".al a.row", url);
 
@@ -114,15 +114,16 @@ test.describe("scroll position on Back", () => {
   });
 
   test("a library change while away does not move the list", async ({ page }) => {
-    const fresh = await startServer(OPTIONS);
+    const fresh = await startServer({ ...OPTIONS, music: CHANGEABLE });
     try {
       await openArtists(page, fresh.url);
+      const drawn = await catalogFinal(page, fresh.url);
       await scrollDown(page, 12_000);
       const list = await place(page);
       await follow(page, list.href);
       await opened(page, /#\/music\/artist\/\d+$/);
-      expect(await marks(page), "left before the server republished the index").toBe(1);
-      await expect.poll(() => marks(page), { timeout: 30_000, message: "the server republished the index" }).toBeGreaterThanOrEqual(2);
+      await changeLibrary(fresh.url);
+      await newCatalog(page, drawn);
       await page.goBack();
       await expectPlace(page, list, "artists list with the new library");
     } finally {
