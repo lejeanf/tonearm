@@ -1211,7 +1211,9 @@ finder's walk, the music-folder probe).
   made. At start `files::sweep` removes what a crash left in the music folder, by the exact names
   Tonearm gives (`.tonearm-copy-N-N.tmp`, `.cover.jpg.tonearm-N-X`, an empty
   `.tonearm-write-test-N`), and `files::sweep_state` the unfinished writes of the state folder
-  older than an hour. A `.tonearm-N-N.tmp` can be the only copy of a file whose change of case
+  older than an hour. Names carrying the running server's process id are skipped: a copy in
+  progress can look old, because a move keeps the file's time and a NAS sets its own clock. A
+  `.tonearm-N-N.tmp` can be the only copy of a file whose change of case
   was cut short: it is logged and never deleted.
 - **One owner** (`trash/bin.rs`, `Bin`): the folder, the list and the one job. Album removals
   and restores (`trash/mod.rs`, `Trash`) and Duplicates both use it.

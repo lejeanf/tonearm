@@ -505,6 +505,22 @@ MUTATIONS = [
         "size(now).is_some()",
     ),
     (
+        "a copy being written swept as a leftover",
+        "lib|a_copy_this_server_is_writing",
+        "a running copy was swept",
+        "tidy/files.rs",
+        " || from_this_run(name) {",
+        " {",
+    ),
+    (
+        "a list being saved swept as a leftover",
+        "lib|a_copy_this_server_is_writing",
+        "a running save was swept",
+        "tidy/files.rs",
+        "ours && !name.to_str().is_some_and(from_this_run);",
+        "ours;",
+    ),
+    (
         "an ignore file cut short that is left empty",
         "lib|an_ignore_file_cut_short",
         "the library has to be read again",

@@ -44,6 +44,11 @@ fn unfinished(name: &str) -> bool {
     copy || cover
 }
 
+fn from_this_run(name: &str) -> bool {
+    let pid = std::process::id().to_string();
+    name.split(['-', '.']).any(|part| part == pid)
+}
+
 fn old_probe(name: &str, len: u64) -> bool {
     len == 0
         && name
@@ -66,6 +71,7 @@ pub fn sweep_state(dir: &Path, before: SystemTime) -> u32 {
                 .and_then(|m| m.modified())
                 .is_ok_and(|t| t < before)
         };
+        let ours = ours && !name.to_str().is_some_and(from_this_run);
         if ours && kind.is_file() && old() && std::fs::remove_file(entry.path()).is_ok() {
             gone += 1;
         }
@@ -80,7 +86,7 @@ pub fn sweep(root: &Path, before: SystemTime) -> (u32, Vec<PathBuf>) {
         let Some(name) = name.to_str() else {
             continue;
         };
-        if !kind.is_file() || !name.starts_with('.') {
+        if !kind.is_file() || !name.starts_with('.') || from_this_run(name) {
             continue;
         }
         let known = name.starts_with(".tonearm-") || unfinished(name);
@@ -358,6 +364,20 @@ mod tests {
             assert!(root.join("a").join(other).exists(), "{other} is not ours");
         }
         assert!(root.join("a/song.mp3").exists());
+    }
+
+    #[test]
+    fn a_copy_this_server_is_writing_is_never_swept_however_old_it_looks() {
+        let pid = std::process::id();
+        let cover = format!("a/.cover.jpg.tonearm-{pid}-9fe0");
+        let write = format!("trash.json.{pid}-3.tmp");
+        let root = library(&["a/song.mp3", &cover, &write]);
+        let copy = temp_copy(&root.join("a/song.mp3"));
+        std::fs::write(&copy, "half").unwrap();
+        let later = SystemTime::now() + std::time::Duration::from_secs(60);
+        assert_eq!(sweep(&root, later).0, 0, "a running copy was swept");
+        assert_eq!(sweep_state(&root, later), 0, "a running save was swept");
+        assert!(copy.exists() && root.join(cover).exists() && root.join(write).exists());
     }
 
     #[test]
