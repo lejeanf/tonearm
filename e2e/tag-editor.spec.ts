@@ -86,7 +86,7 @@ test.describe("a tag write that takes a while or partly fails", () => {
     const editor = await openEditor(page, t.url, /Set 01/);
     await writeGenre(page, editor);
     await expect(editor.getByRole("status").filter({ hasText: "2 of 3 tracks fixed, 1 failed" })).toBeVisible();
-    await expect(editor.getByRole("list", { name: "Problems" })).toContainText(`The file is read-only: ${trackFile(1, 2)}`);
+    await expect(editor.getByRole("list", { name: "Problems" })).toContainText(`It cannot be written: read-only, or no permission: ${trackFile(1, 2)}`);
     await expectNoSeriousAxe(page);
     t.setMode(trackFile(1, 2), 0o644);
     await editor.getByRole("button", { name: "Retry failed (1)" }).click();

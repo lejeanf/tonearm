@@ -14,7 +14,7 @@ use tonearm_proto::duplicates::{
 use tonearm_proto::library::LibItem;
 use tonearm_proto::tidy::{WorkStatus, plural};
 
-use super::bin_table::{Ask, Columns, Confirm, Job, Picked, Row, Table, bump, send};
+use super::bin_table::{Ask, Columns, Confirm, Job, Picked, Row, Table, bump, send, wait_for};
 use super::seek::{Wave, WaveSeek};
 use crate::http;
 use crate::live::{Live, fmt_ms};
@@ -135,6 +135,18 @@ fn plan(groups: &[DupGroup], picked: &Picked, keeps: &Keeps) -> Plan {
     plan
 }
 
+fn standing(o: &DupOverview) -> String {
+    if o.writable {
+        wait_for(&o.job)
+    } else {
+        o.why.clone()
+    }
+}
+
+fn way_out(trash_bytes: u64) -> Option<String> {
+    (trash_bytes > 0).then(|| format!("Empty the trash (frees {})", fmt_bytes(trash_bytes)))
+}
+
 fn album(g: &DupGroup) -> &str {
     g.copies.get(g.keep).map_or("", |c| c.album.as_str())
 }
@@ -178,6 +190,12 @@ pub fn Duplicates(of: Option<u32>) -> impl IntoView {
     let writable = Signal::derive(move || {
         data.with(|d| matches!(d, Some(Ok(o)) if o.writable && !o.job.running))
     });
+    let stands = Memo::new(move |_| {
+        data.with(|d| match d {
+            Some(Ok(o)) => standing(o),
+            _ => String::new(),
+        })
+    });
     let job = Memo::new(move |_| {
         data.with(|d| match d {
             Some(Ok(o)) => o.job.clone(),
@@ -216,7 +234,7 @@ pub fn Duplicates(of: Option<u32>) -> impl IntoView {
                 })
         }}
         {move || match tab.get() {
-            0 => view! { <Review data=data ask=ask rev=rev writable=writable sort=sort picked=picked keeps=keeps/> }.into_any(),
+            0 => view! { <Review data=data ask=ask rev=rev writable=writable stands=stands sort=sort picked=picked keeps=keeps/> }.into_any(),
             _ => view! { <Flagged rev=rev writable=writable/> }.into_any(),
         }}
         <Confirm ask=ask rev=rev/>
@@ -252,11 +270,28 @@ fn row_key(g: &DupGroup) -> String {
 }
 
 #[component]
+fn Blocked(why: Signal<String>, #[prop(optional, into)] frees: Signal<u64>) -> impl IntoView {
+    move || {
+        let why = why.get();
+        (!why.is_empty()).then(|| {
+            view! {
+                <p class="blocked" role="status">
+                    {why}
+                    {way_out(frees.get())
+                        .map(|text| view! { " " <a class="link" href=Route::Trash.href()>{text}</a> })}
+                </p>
+            }
+        })
+    }
+}
+
+#[component]
 fn Review(
     data: RwSignal<Option<Result<DupOverview, String>>>,
     ask: RwSignal<Option<Ask>>,
     rev: RwSignal<u32>,
     writable: Signal<bool>,
+    stands: Memo<String>,
     sort: RwSignal<Sort>,
     picked: RwSignal<Picked>,
     keeps: RwSignal<Keeps>,
@@ -274,6 +309,32 @@ fn Review(
         let ids = on_screen();
         !ids.is_empty() && picked.with(|p| ids.iter().all(|id| p.has(id)))
     };
+    let no_room = Memo::new(move |_| {
+        data.with(|d| match d {
+            Some(Ok(o)) => o.aside_blocked.clone(),
+            _ => String::new(),
+        })
+    });
+    let frees = Signal::derive(move || {
+        data.with(|d| match d {
+            Some(Ok(o)) => o.trash_bytes,
+            _ => 0,
+        })
+    });
+    let going = Memo::new(move |_| {
+        data.with(|d| match d {
+            Some(Ok(o)) => picked.with(|p| {
+                keeps.with(|k| {
+                    let plan = plan(&o.groups, p, k);
+                    (plan.flag.len(), plan.spare.len())
+                })
+            }),
+            _ => (0, 0),
+        })
+    });
+    let stuck =
+        Memo::new(move |_| no_room.with(|w| !w.is_empty()) && going.with(|(_, spare)| *spare > 0));
+    let can_fix = move || writable.get() && !(stuck.get() && going.get().0 == 0);
     let fix = move |_| {
         let Plan {
             songs,
@@ -287,7 +348,18 @@ fn Review(
             }
             _ => Plan::default(),
         });
+        let spare = if stuck.get_untracked() {
+            Vec::new()
+        } else {
+            spare
+        };
         let mut does = Vec::new();
+        if stuck.get_untracked() {
+            does.push(format!(
+                "{} left in the list, because the disk is full",
+                forms(going.get_untracked().1, "exact copy is", "exact copies are"),
+            ));
+        }
         if !spare.is_empty() {
             does.push(format!(
                 "{} moved to the trash ({})",
@@ -436,11 +508,14 @@ fn Review(
                             <button
                                 class="btn"
                                 type="button"
-                                disabled=move || !writable.get()
+                                disabled=move || !writable.get() || no_room.with(|w| !w.is_empty())
                                 on:click=move |_| ask.set(Some(set_aside.clone()))
                             >
                                 {format!("Set aside {} ({spare_size})", forms(spares, "exact copy", "exact copies"))}
                             </button>
+                            <Show when=move || !stuck.get()>
+                                <Blocked why=no_room.into() frees=frees/>
+                            </Show>
                         }
                     })}
                 {(songs == 0).then(|| view! { <p class="muted">"No duplicates found."</p> })}
@@ -466,7 +541,7 @@ fn Review(
                                     view! {
                                         <span class="grow c-pick" role="region" aria-label="Selection">
                                             <span>{format!("{n} selected")}</span>
-                                            <button class="btn" type="button" disabled=move || !writable.get() on:click=fix>
+                                            <button class="btn" type="button" disabled=move || !can_fix() on:click=fix>
                                                 {format!("Fix {n}")}
                                             </button>
                                             <button class="btn ghost" type="button" on:click=move |_| picked.set(Picked::default())>
@@ -480,6 +555,12 @@ fn Review(
                                 <span class="c-meta">"Goes"</span>
                                 <span class="c-tog"></span>
                             </div>
+                            <Show when=move || picked.with(|p| !p.0.is_empty())>
+                                <Blocked why=stands.into()/>
+                                <Show when=move || stuck.get()>
+                                    <Blocked why=no_room.into() frees=frees/>
+                                </Show>
+                            </Show>
                         }
                     })}
             }
@@ -497,7 +578,7 @@ fn Review(
                     let place = Signal::derive(move || {
                         queue.with(|q| q.iter().position(|x| *x == id).map(|at| (at + 1, q.len())))
                     });
-                    view! { <GroupRow g open picked keeps place tick advance rev writable/> }
+                    view! { <GroupRow g open picked keeps place tick advance rev writable stands/> }
                 }
             />
         </ul>
@@ -529,6 +610,7 @@ fn GroupRow(
     advance: Callback<String>,
     rev: RwSignal<u32>,
     writable: Signal<bool>,
+    stands: Memo<String>,
 ) -> impl IntoView {
     let id = StoredValue::new(g.id.clone());
     let song = StoredValue::new(g.clone());
@@ -669,7 +751,7 @@ fn GroupRow(
             </div>
             {move || {
                 (is_open.get() && compared)
-                    .then(|| view! { <Compare g=song.get_value() chosen keeps place advance rev writable/> })
+                    .then(|| view! { <Compare g=song.get_value() chosen keeps place advance rev writable stands/> })
             }}
             {move || {
                 (is_open.get() && !compared)
@@ -706,6 +788,7 @@ fn Compare(
     advance: Callback<String>,
     rev: RwSignal<u32>,
     writable: Signal<bool>,
+    stands: Memo<String>,
 ) -> impl IntoView {
     let conn = expect_context::<Conn>();
     let live = expect_context::<Live>();
@@ -859,6 +942,7 @@ fn Compare(
                     "Keep this one, flag the others"
                 </button>
             </div>
+            <Blocked why=stands.into()/>
         </div>
     }
 }
@@ -993,6 +1077,23 @@ mod tests {
             ["b"],
             "a song that a new order takes off screen is unticked"
         );
+    }
+
+    #[test]
+    fn a_button_that_cannot_work_says_why_and_what_frees_space() {
+        let mut o = DupOverview {
+            writable: true,
+            ..DupOverview::default()
+        };
+        assert_eq!(standing(&o), "");
+        o.job.running = true;
+        o.job.what = "Fixing".into();
+        assert!(standing(&o).contains("Fixing"), "{}", standing(&o));
+        o.writable = false;
+        o.why = "read-only".into();
+        assert_eq!(standing(&o), "read-only");
+        assert_eq!(way_out(0), None, "an empty trash frees nothing");
+        assert!(way_out(3 << 30).is_some_and(|t| t.contains("GB")));
     }
 
     #[test]

@@ -6,6 +6,7 @@ mod support;
 mod app;
 mod batch;
 mod crash;
+mod full;
 mod off_thread;
 mod routes;
 mod traced;

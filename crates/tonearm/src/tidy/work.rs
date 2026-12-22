@@ -13,16 +13,23 @@ use super::analyze::{Group, common, spelling_key};
 use super::edit;
 use super::journal::{Batch, Journal, Move, TagEdit};
 use super::log::Entry;
-use super::tags::{self, Field, Skip, Values};
+use super::tags::{self, Field, Values};
 use super::{Scan, Tidy, TidyError, count, files, lock, naming, sync, tags_of};
+use crate::duplicates::Renames;
 use crate::engine::activity::NewEntry;
+use crate::fileerror::FileError;
+use crate::fsutil::{DEADLINE, WHOLE_FILE, off, off_late, off_within};
 use crate::library::model::{DbSong, parent};
+use crate::trash::mover;
 
 const ALBUMS_PER_BATCH: usize = 10;
 const FILES_PER_BATCH: usize = 50;
 const MAX_FAILED: usize = 500;
 const MAX_LOGGED: usize = 20;
 const MAX_NAMED: usize = 5;
+#[cfg(test)]
+const STALL: Duration = Duration::from_millis(500);
+const WAITING: &str = "Finishing earlier writes";
 const ENDING_PATIENCE: Duration = Duration::from_secs(600);
 #[cfg(not(test))]
 const SETTLE: Duration = Duration::from_secs(2);
@@ -188,12 +195,13 @@ enum Place {
 struct Outcome {
     skipped: Skipped,
     again: Vec<Change>,
+    unanswered: usize,
 }
 
 impl Outcome {
-    fn skip(&mut self, uri: &str, why: &Skip, changes: &[Change]) {
+    fn skip(&mut self, uri: &str, why: &FileError, changes: &[Change]) {
         self.skipped
-            .entry(why.words())
+            .entry(why.to_string())
             .or_default()
             .push(uri.to_owned());
         if why.worth_retrying() {
@@ -301,33 +309,42 @@ pub(super) struct Ready {
 }
 
 impl Ready {
-    fn keep(&self, batch: Batch) -> Result<Option<Batch>, String> {
+    fn keep(&self, mut batch: Batch) -> Result<Option<Batch>, String> {
         if batch.tags.is_empty() && batch.moves.is_empty() {
             self.journal.forget(batch.id);
             return Ok(None);
         }
+        batch.ended_ms = crate::util::now_ms();
         self.journal.save(&batch)?;
         Ok(Some(batch))
     }
 }
 
-fn locate(root: &Path, uri: &str) -> Result<PathBuf, Skip> {
-    files::file(root, uri).map_err(|why| {
-        let why = why.strip_prefix(uri).and_then(|w| w.strip_prefix(": "));
-        match why {
-            Some("the file is not there") => Skip::Gone,
-            Some(why) => Skip::Other(why.to_owned()),
-            None => Skip::Other("not a path in the library".to_owned()),
-        }
-    })
+fn only_done(steps: &mut [Renames], is_file: impl Fn(&str) -> bool) {
+    for i in 0..steps.len() {
+        let (step, later) = steps.split_at_mut(i + 1);
+        let moves = std::mem::take(&mut step[i].moves);
+        let arrives = |path: &str| {
+            let after = later.iter().flat_map(|s| &s.moves);
+            moves.iter().chain(after).any(|m| m.1 == path)
+        };
+        let leaves = |path: &str| later.iter().any(|s| s.moves.iter().any(|m| m.0 == path));
+        let kept = moves
+            .iter()
+            .filter(|(from, to)| (is_file(to) || leaves(to)) && (!is_file(from) || arrives(from)))
+            .cloned()
+            .collect();
+        step[i].moves = kept;
+    }
 }
 
-async fn blocking<T: Send + 'static>(
-    work: impl FnOnce() -> Result<T, String> + Send + 'static,
-) -> Result<T, String> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .unwrap_or_else(|e| Err(e.to_string()))
+fn unconfirmed_write(why: FileError) -> FileError {
+    match why {
+        FileError::NoAnswer => FileError::Other(
+            "the music folder did not answer in time; the change may still finish".to_owned(),
+        ),
+        other => other,
+    }
 }
 
 fn refuse(why: impl Into<String>) -> TidyError {
@@ -393,10 +410,9 @@ impl Tidy {
             .clone()
             .ok_or_else(|| refuse("no music folder is configured"))?;
         let probed = root.clone();
-        tokio::task::spawn_blocking(move || files::writable(&probed))
+        off(move || files::writable(&probed))
             .await
-            .map_err(|e| refuse(e.to_string()))?
-            .map_err(refuse)?;
+            .map_err(|e: FileError| refuse(e))?;
         let state = self
             .cfg
             .state_dir
@@ -413,7 +429,9 @@ impl Tidy {
             .cfg
             .music_root
             .as_deref()
-            .map_or(Err("no music folder is configured".into()), files::writable)
+            .map_or(Err("no music folder is configured".to_owned()), |root| {
+                files::writable(root).map_err(String::from)
+            })
             .err();
         Work {
             writable: why.is_none(),
@@ -610,14 +628,14 @@ impl Tidy {
 
     async fn merge(self: &Arc<Self>, ready: Ready, batches: Batches) -> Result<(), TidyError> {
         let (root, planned) = (ready.root.clone(), batches.clone());
-        let seen: Seen = blocking(move || {
+        let seen: Seen = off_within(WHOLE_FILE, move || {
             let files = planned.iter().flat_map(|(_, c)| c).map(|c| &c.file);
             Ok(files
-                .filter_map(|f| Some((f.clone(), tags::stamp(&locate(&root, f).ok()?)?)))
+                .filter_map(|f| Some((f.clone(), tags::stamp(&files::file(&root, f).ok()?)?)))
                 .collect())
         })
         .await
-        .map_err(refuse)?;
+        .map_err(|e: String| refuse(e))?;
         let keys = batches.iter().filter_map(|(_, c)| c.first());
         let keys: Vec<String> = keys.map(|c| spelling_key(&c.new)).collect();
         let files: usize = batches.iter().map(|(_, c)| per_file(c).len()).sum();
@@ -670,7 +688,7 @@ impl Tidy {
             return;
         };
         let journal = ready.journal.clone();
-        let Ok(waiting) = blocking(move || Ok(journal.unsynced())).await else {
+        let Ok(waiting) = off(move || Ok::<_, FileError>(journal.unsynced())).await else {
             return;
         };
         let written = lock(&self.merges).written.clone();
@@ -865,17 +883,18 @@ impl Tidy {
         }
         lock(&self.run_log).start();
         let this = self.clone();
+        let what = what.to_owned();
         tokio::spawn(async move {
             let mut job = job;
             if let Job::Tags(batches, _, _, seen, _) = &mut job {
                 let (it, root, planned) = (this.clone(), ready.root.clone(), batches.clone());
                 let known = seen.take();
-                *seen = tokio::task::spawn_blocking(move || {
+                *seen = off_within(WHOLE_FILE, move || {
                     let known = known.unwrap_or_else(|| {
                         let files = planned.iter().flat_map(|(_, c)| c).map(|c| &c.file);
                         files
                             .filter_map(|f| {
-                                Some((f.clone(), tags::stamp(&locate(&root, f).ok()?)?))
+                                Some((f.clone(), tags::stamp(&files::file(&root, f).ok()?)?))
                             })
                             .collect()
                     });
@@ -886,11 +905,12 @@ impl Tidy {
                         seen: known.clone(),
                     }));
                     drop(merges);
-                    known
+                    Ok::<_, FileError>(known)
                 })
                 .await
                 .ok();
             }
+            this.after_late_writes(&what).await;
             let merging = lock(&this.merges).running();
             let (summary, mut failed, again) = this.run(ready.clone(), job, !merging).await;
             if merging {
@@ -900,7 +920,11 @@ impl Tidy {
             }
             let it = this.clone();
             let retry = again.files();
-            let _ = tokio::task::spawn_blocking(move || it.keep_for_retry(again)).await;
+            let _ = off(move || {
+                it.keep_for_retry(again);
+                Ok::<_, FileError>(())
+            })
+            .await;
             this.forget_scan().await;
             failed.truncate(MAX_FAILED);
             this.work.end(|s| {
@@ -979,7 +1003,7 @@ impl Tidy {
                 .iter()
                 .map(|m| (m.from.clone(), m.to.clone()))
                 .collect();
-            let others = tokio::task::spawn_blocking(move || files::companions(&root, &renames))
+            let others = off(move || Ok::<_, FileError>(files::companions(&root, &renames)))
                 .await
                 .unwrap_or_default();
             album
@@ -1093,6 +1117,13 @@ impl Tidy {
         let Some(client) = self.cfg.mpd.clone() else {
             return (String::new(), vec!["no player".into()], again);
         };
+        if let Some(duplicates) = self.cfg.duplicates.clone() {
+            let settled = off_within(WHOLE_FILE, move || {
+                let _ = duplicates.settle_earlier();
+                Ok::<_, FileError>(())
+            });
+            let _ = settled.await;
+        }
         let first = sync::queue(&client).await.unwrap_or_default();
         let earlier = ready.journal.unsynced();
         let mut batches = Vec::new();
@@ -1107,6 +1138,7 @@ impl Tidy {
                 self.progress("Writing tags", total);
                 let name = list.first().map(|(l, _)| l.clone()).unwrap_or_default();
                 let mut labels = 0;
+                let mut unanswered = 0;
                 let gone: usize = skipped.values().map(Vec::len).sum();
                 let mut list = std::collections::VecDeque::from(list);
                 loop {
@@ -1141,6 +1173,7 @@ impl Tidy {
                             outcome.again.clone_from(&changes);
                         }
                     }
+                    unanswered += outcome.unanswered;
                     for (why, uris) in outcome.skipped {
                         skipped.entry(why).or_default().extend(uris);
                     }
@@ -1155,7 +1188,11 @@ impl Tidy {
                     0 | 1 => name,
                     _ => format!("{name} and more"),
                 };
-                let written: usize = batches.iter().map(|b| b.tags.len()).sum();
+                let written = batches
+                    .iter()
+                    .map(|b| b.tags.len())
+                    .sum::<usize>()
+                    .saturating_sub(unanswered);
                 let left: usize = skipped.values().map(Vec::len).sum();
                 let unreached = total.saturating_sub(self.work.status().done as usize);
                 let wrote = tonearm_proto::tidy::plural(count(written), "track");
@@ -1296,29 +1333,48 @@ impl Tidy {
             Ok(later) if later.keeps(&first) => later,
             _ => first,
         };
-        if let Err(e) = sync::rescan(client).await {
-            failed.push(format!("MPD did not rescan: {e}"));
-            return;
-        }
         let mut moved: Vec<sync::Moved> = Vec::new();
+        let mut steps: Vec<Renames> = Vec::new();
         for b in earlier.iter().chain(&batches) {
             if undoing.iter().any(|(u, _)| u.id == b.id) {
                 continue;
             }
             let tracks = b.moves.iter().filter(|m| m.track);
+            steps.push(Renames {
+                batch: Some(b.id),
+                moves: tracks
+                    .clone()
+                    .map(|m| (m.from.clone(), m.to.clone()))
+                    .collect(),
+            });
             moved.extend(tracks.map(|m| (m.from.clone(), m.to.clone(), m.stickers.clone())));
         }
         for (b, _) in &undoing {
             let tracks = b.moves.iter().filter(|m| m.track);
+            steps.push(Renames {
+                batch: None,
+                moves: tracks
+                    .clone()
+                    .map(|m| (m.to.clone(), m.from.clone()))
+                    .collect(),
+            });
             moved.extend(tracks.map(|m| (m.to.clone(), m.from.clone(), m.stickers.clone())));
         }
         let root = ready.root.clone();
-        let moved = blocking(move || {
+        let duplicates = self.cfg.duplicates.clone();
+        let (moved, flags) = off(move || {
             moved.retain(|m| root.join(&m.1).is_file());
-            Ok(moved)
+            only_done(&mut steps, |path| root.join(path).is_file());
+            let flags = duplicates.map_or(Ok(()), |d| d.follow(&steps));
+            Ok::<_, FileError>((moved, flags))
         })
         .await
-        .unwrap_or_default();
+        .unwrap_or_else(|e| (Vec::new(), Err(e.to_string())));
+        failed.extend(flags.err());
+        if let Err(e) = sync::rescan(client).await {
+            failed.push(format!("MPD did not rescan: {e}"));
+            return;
+        }
         failed.extend(sync::follow(client, &moved, &queue).await);
 
         let undone_ids: BTreeSet<u64> = undoing.iter().map(|(b, _)| b.id).collect();
@@ -1352,19 +1408,19 @@ impl Tidy {
             .collect();
         let read_root = root.clone();
         let seen = seen.clone();
-        let (edits, unreadable, already) = tokio::task::spawn_blocking(move || {
+        let (edits, unreadable, already) = off_within(WHOLE_FILE, move || {
             let mut edits = Vec::new();
             let mut unreadable = Vec::new();
             let mut already = Vec::new();
             for (uri, after) in wanted {
                 let fields: Vec<Field> = after.iter().map(|e| e.0).collect();
-                let read = locate(&read_root, &uri).and_then(|p| {
+                let read = files::file(&read_root, &uri).and_then(|p| {
                     let planned = tags::stamp(&p).is_none_or(|now| seen.get(&uri) == Some(&now));
                     match tags::read(&p, &fields) {
                         Ok(before) if planned => Ok(Some(before)),
                         Ok(now) if tags::same_values(&now, &after) => Ok(None),
                         Err(e) if planned => Err(e),
-                        _ => Err(Skip::Replanned),
+                        _ => Err(FileError::Replanned),
                     }
                 });
                 match read {
@@ -1373,16 +1429,16 @@ impl Tidy {
                     Err(e) => unreadable.push((uri, e)),
                 }
             }
-            (edits, unreadable, already)
+            Ok((edits, unreadable, already))
         })
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e: String| e)?;
         for uri in already {
             self.wrote(units, &uri, LogResult::Left, "already written");
         }
         for (uri, why) in unreadable {
             outcome.skip(&uri, &why, changes);
-            self.wrote(units, &uri, LogResult::Failed, &why.words());
+            self.wrote(units, &uri, LogResult::Failed, &why.to_string());
         }
         let journal = ready.journal.clone();
         let mut batch = Batch {
@@ -1392,9 +1448,7 @@ impl Tidy {
             ..Batch::default()
         };
         let planned = batch.clone();
-        tokio::task::spawn_blocking(move || journal.save(&planned))
-            .await
-            .map_err(|e| e.to_string())??;
+        off_within(DEADLINE, move || journal.save(&planned)).await?;
         let mut written = Vec::new();
         for edit in std::mem::take(&mut batch.tags) {
             if self.stopped() {
@@ -1404,26 +1458,76 @@ impl Tidy {
                 continue;
             }
             self.at(&edit.uri, "", units.album_of(&edit.uri));
-            let root = root.clone();
-            let one = edit.clone();
-            let done = tokio::task::spawn_blocking(move || {
-                locate(&root, &one.uri).and_then(|p| tags::write(&p, &one.after))
-            })
-            .await
-            .unwrap_or_else(|e| Err(Skip::Other(e.to_string())));
+            let done = self.write_one(&root, &edit.uri, edit.after.clone()).await;
+            if done == Err(FileError::NoAnswer) {
+                self.work.ask_stop();
+                outcome.unanswered += 1;
+                written.push(edit.clone());
+            }
             match done {
                 Ok(()) => {
                     self.wrote(units, &edit.uri, LogResult::Written, "");
                     written.push(edit);
                 }
                 Err(e) => {
-                    outcome.skip(&edit.uri, &e, changes);
-                    self.wrote(units, &edit.uri, LogResult::Failed, &e.words());
+                    let why = unconfirmed_write(e);
+                    outcome.skip(&edit.uri, &why, changes);
+                    self.wrote(units, &edit.uri, LogResult::Failed, &why.to_string());
                 }
             }
         }
         batch.tags = written;
         ready.keep(batch)
+    }
+
+    async fn changing<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> Result<T, FileError> + Send + 'static,
+    ) -> Result<T, FileError> {
+        off_late(DEADLINE, &self.late, work).await
+    }
+
+    async fn after_late_writes(&self, what: &str) {
+        if self.late.count() == 0 {
+            return;
+        }
+        self.work.update(|s| {
+            WAITING.clone_into(&mut s.what);
+            s.stoppable = false;
+        });
+        self.late.ended().await;
+        self.work.update(|s| {
+            what.clone_into(&mut s.what);
+            s.stoppable = true;
+        });
+    }
+
+    async fn write_one(&self, root: &Path, uri: &str, values: Values) -> Result<(), FileError> {
+        let (root, uri) = (root.to_path_buf(), uri.to_owned());
+        let limit = self.write_limit();
+        #[cfg(test)]
+        let stall = self.stall.load(std::sync::atomic::Ordering::SeqCst);
+        #[cfg(test)]
+        let hold = self.hold.clone();
+        off_late(limit, &self.late, move || {
+            #[cfg(test)]
+            if stall {
+                std::thread::sleep(STALL);
+                while hold.load(std::sync::atomic::Ordering::SeqCst) {
+                    std::thread::sleep(STALL / 100);
+                }
+            }
+            files::file(&root, &uri).and_then(|p| tags::write(&p, &values))
+        })
+        .await
+    }
+
+    fn write_limit(&self) -> Duration {
+        #[cfg(test)]
+        if self.stall.load(std::sync::atomic::Ordering::SeqCst) {
+            return STALL / 10;
+        }
+        WHOLE_FILE
     }
 
     async fn move_files(
@@ -1443,11 +1547,13 @@ impl Tidy {
         let mut kept = Vec::new();
         for mut album in albums {
             let (root, moves) = (ready.root.clone(), album.moves.clone());
-            let clash = blocking(move || {
-                Ok(moves
-                    .into_iter()
-                    .find(|m| m.track && files::taken(&root, &m.from, &m.to))
-                    .map(|m| m.to))
+            let clash = off(move || {
+                Ok::<_, FileError>(
+                    moves
+                        .into_iter()
+                        .find(|m| m.track && files::taken(&root, &m.from, &m.to))
+                        .map(|m| m.to),
+                )
             })
             .await
             .unwrap_or_default();
@@ -1491,14 +1597,15 @@ impl Tidy {
                 if m.track {
                     self.at(&m.from, &m.to, &album.label);
                 }
-                let result = blocking(move || files::rename(&root, &from, &to)).await;
+                let result = self
+                    .changing(move || mover::move_path(&root, &from, &to, None))
+                    .await;
+                let unanswered = result == Err(FileError::NoAnswer);
+                let result = result.map_err(|e| e.to_string());
                 if m.track {
                     let (outcome, why) = match &result {
                         Ok(()) => (LogResult::Moved, ""),
-                        Err(e) => {
-                            let own = e.strip_prefix(&m.from).and_then(|w| w.strip_prefix(": "));
-                            (LogResult::Failed, own.unwrap_or(e))
-                        }
+                        Err(e) => (LogResult::Failed, e.as_str()),
                     };
                     self.line(&album.label, &m.from, &m.to, outcome, why);
                     self.work.update(|s| {
@@ -1514,17 +1621,23 @@ impl Tidy {
                         left.insert(parent(&m.from).to_owned());
                         done.push(m);
                     }
-                    Err(e) => failed.push(e),
+                    Err(e) => {
+                        failed.push(format!("{}: {e}", m.from));
+                        if unanswered {
+                            done.push(m);
+                        }
+                    }
                 }
             }
             albums += 1;
         }
         let root = ready.root.clone();
-        let _ = blocking(move || {
-            files::prune(&root, &left);
-            Ok(())
-        })
-        .await;
+        let _ = self
+            .changing(move || {
+                files::prune(&root, &left);
+                Ok(())
+            })
+            .await;
         batch.label = label(&labels[..albums]);
         batch.albums = count(albums);
         batch.moves = done;
@@ -1550,22 +1663,25 @@ impl Tidy {
         let mut restored = 0;
         let mut outcome = Outcome::default();
         for edit in batch.tags.iter().rev() {
-            let root = ready.root.clone();
-            let one = edit.clone();
-            let done = tokio::task::spawn_blocking(move || {
-                locate(&root, &one.uri).and_then(|p| tags::write(&p, &one.before))
-            })
-            .await;
+            let done = self
+                .write_one(&ready.root, &edit.uri, edit.before.clone())
+                .await;
             match done {
-                Ok(Ok(())) => {
+                Ok(()) => {
                     restored += 1;
                     self.line(&batch.label, &edit.uri, "", LogResult::Written, "");
                 }
-                Ok(Err(e)) => {
+                Err(e) => {
+                    let e = unconfirmed_write(e);
                     outcome.skip(&edit.uri, &e, &[]);
-                    self.line(&batch.label, &edit.uri, "", LogResult::Failed, &e.words());
+                    self.line(
+                        &batch.label,
+                        &edit.uri,
+                        "",
+                        LogResult::Failed,
+                        &e.to_string(),
+                    );
                 }
-                Err(e) => failed.push(e.to_string()),
             }
             self.step();
         }
@@ -1573,11 +1689,12 @@ impl Tidy {
         let mut left = BTreeSet::new();
         for m in batch.moves.iter().rev() {
             let (root, from, to) = (ready.root.clone(), m.to.clone(), m.from.clone());
-            let moved = blocking(move || match root.join(&from).exists() {
-                true => files::rename(&root, &from, &to).map(|()| true),
-                false => Ok(false),
-            })
-            .await;
+            let moved = self
+                .changing(move || match root.join(&from).exists() {
+                    true => mover::move_path(&root, &from, &to, None).map(|()| true),
+                    false => Ok(false),
+                })
+                .await;
             match moved {
                 Ok(true) => {
                     left.insert(parent(&m.to).to_owned());
@@ -1587,18 +1704,25 @@ impl Tidy {
                 }
                 Ok(false) => {}
                 Err(e) => {
-                    self.line(&batch.label, &m.to, &m.from, LogResult::Failed, &e);
-                    failed.push(e);
+                    self.line(
+                        &batch.label,
+                        &m.to,
+                        &m.from,
+                        LogResult::Failed,
+                        &e.to_string(),
+                    );
+                    failed.push(format!("{}: {e}", m.to));
                 }
             }
             self.step();
         }
         let root = ready.root.clone();
-        let _ = blocking(move || {
-            files::prune(&root, &left);
-            Ok(())
-        })
-        .await;
+        let _ = self
+            .changing(move || {
+                files::prune(&root, &left);
+                Ok(())
+            })
+            .await;
         if let Some(lidarr) = &self.cfg.lidarr
             && !batch.moves.is_empty()
             && let Err(e) = lidarr.restore_folders(&batch.lidarr).await
@@ -1714,6 +1838,50 @@ mod tests {
     }
 
     #[test]
+    fn a_kept_batch_records_when_it_ended() {
+        let dir = crate::testing::TempDir::new("journal-kept");
+        let ready = Ready {
+            root: dir.to_path_buf(),
+            journal: Journal::new(&dir, &super::super::journal::Listed::default()),
+        };
+        let edit = TagEdit {
+            uri: "a".into(),
+            before: Values::default(),
+            after: Values::default(),
+        };
+        let batch = Batch {
+            id: 5,
+            tags: vec![edit],
+            ..Batch::default()
+        };
+        let before = crate::util::now_ms();
+        ready.keep(batch).unwrap();
+        let held = ready.journal.load(5).unwrap();
+        assert!(held.ended_ms >= before, "no end was recorded");
+    }
+
+    #[test]
+    fn a_name_a_file_only_passed_through_is_kept_and_a_rename_that_failed_is_not() {
+        let step = |moves: &[(&str, &str)]| Renames {
+            batch: None,
+            moves: moves
+                .iter()
+                .map(|(from, to)| ((*from).to_owned(), (*to).to_owned()))
+                .collect(),
+        };
+        let mut steps = [step(&[("a", "b"), ("x", "failed")]), step(&[("b", "c")])];
+        only_done(&mut steps, |path| path == "c");
+        assert_eq!(steps, [step(&[("a", "b")]), step(&[("b", "c")])]);
+        let mut planned = [
+            step(&[("a", "b")]),
+            step(&[("d", "b")]),
+            step(&[("b", "c")]),
+        ];
+        only_done(&mut planned, |path| path == "a" || path == "c");
+        assert_eq!(planned[0], step(&[]), "a never left its name");
+    }
+
+    #[test]
     fn a_blocked_album_holds_its_managed_folder_and_the_rest_is_renamed() {
         let songs = || {
             vec![
@@ -1773,18 +1941,18 @@ mod tests {
         let changes: Vec<Change> = (1..=7).map(|n| change(&format!("a/{n}.mp3"))).collect();
         let mut outcome = Outcome::default();
         for c in &changes {
-            outcome.skip(&c.file, &Skip::Unsaved, &changes);
+            outcome.skip(&c.file, &FileError::Unsaved, &changes);
         }
         assert!(outcome.again.is_empty(), "the same file fails the same way");
-        outcome.skip("b/1.mp3", &Skip::Gone, &changes);
-        outcome.skip("a/1.mp3", &Skip::ReadOnlyFile, &changes);
+        outcome.skip("b/1.mp3", &FileError::Missing, &changes);
+        outcome.skip("a/1.mp3", &FileError::ReadOnly, &changes);
         assert_eq!(outcome.again, [change("a/1.mp3")], "worth another try");
         assert_eq!(
             skipped_lines(&outcome.skipped),
             [
+                "It cannot be written: read-only, or no permission: a/1.mp3",
                 "Its layout cannot be rewritten (7 tracks): a/1.mp3, a/2.mp3, a/3.mp3, a/4.mp3, a/5.mp3 and 2 more",
                 "The file is not there any more: b/1.mp3",
-                "The file is read-only: a/1.mp3",
             ]
         );
         assert_eq!(partly(2, 7, 0), "2 of 9 tracks fixed, 7 failed");
@@ -1835,6 +2003,7 @@ mod tests {
                     online: false,
                     lidarr: None,
                     activity: None,
+                    duplicates: None,
                 }
             }
 
@@ -1862,7 +2031,7 @@ mod tests {
             }
 
             fn artist(&self, uri: &str) -> String {
-                let read = tags::read(&self.path(uri), &[Field::Artist]).expect("read");
+                let read = apart(|| tags::read(&self.path(uri), &[Field::Artist])).expect("read");
                 read[0].1.join("")
             }
 
@@ -1883,7 +2052,7 @@ mod tests {
             }
 
             fn title(&self, uri: &str) -> String {
-                let read = tags::read(&self.path(uri), &[Field::Title]).expect("read");
+                let read = apart(|| tags::read(&self.path(uri), &[Field::Title])).expect("read");
                 read[0].1.join("")
             }
 
@@ -1892,7 +2061,10 @@ mod tests {
                 let ended = seen.wait_for(|s| !s.running);
                 match tokio::time::timeout(Duration::from_secs(120), ended).await {
                     Ok(Ok(status)) => status.clone(),
-                    _ => panic!("the job never ended: {:?}", self.tidy.work().status),
+                    _ => panic!(
+                        "the job never ended: {:?}",
+                        apart(|| self.tidy.work()).status
+                    ),
                 }
             }
         }
@@ -1922,6 +2094,72 @@ mod tests {
                 .collect()
         }
 
+        fn apart<T: Send>(work: impl FnOnce() -> T + Send) -> T {
+            std::thread::scope(|s| s.spawn(work).join().expect("file work"))
+        }
+
+        #[tokio::test]
+        async fn a_write_that_does_not_answer_is_given_up_and_can_still_be_undone() {
+            let rig = Rig::new(songs(3));
+            let uri = &retitle(1)[0].file;
+            let was = rig.title(uri);
+            rig.tidy.stall.store(true, Ordering::SeqCst);
+            rig.tidy.edit(retitle(3)).await.expect("starts");
+            let end = rig.ended().await;
+            assert_eq!(end.retry, 3, "{:?}", end.failed);
+            assert!(
+                end.failed[0].contains("did not answer in time"),
+                "{:?}",
+                end.failed
+            );
+            assert!(
+                end.summary.starts_with("0 of 3 tracks fixed"),
+                "{}",
+                end.summary
+            );
+            rig.tidy.stall.store(false, Ordering::SeqCst);
+            tokio::time::sleep(STALL * 2).await;
+            assert_eq!(rig.title(uri), "New 1", "the write landed late");
+            let batch = apart(|| rig.tidy.work()).batches.first().expect("kept").id;
+            rig.tidy.undo(batch).await.expect("undoes");
+            rig.ended().await;
+            assert_eq!(rig.title(uri), was);
+        }
+
+        #[tokio::test]
+        async fn an_undo_asked_at_once_waits_for_the_write_that_was_given_up() {
+            let rig = Rig::new(songs(3));
+            let uri = &retitle(1)[0].file;
+            let was = rig.title(uri);
+            rig.tidy.stall.store(true, Ordering::SeqCst);
+            rig.tidy.hold.store(true, Ordering::SeqCst);
+            rig.tidy.edit(retitle(3)).await.expect("starts");
+            rig.ended().await;
+            rig.tidy.stall.store(false, Ordering::SeqCst);
+            let said = Arc::new(Mutex::new(Vec::new()));
+            let to = said.clone();
+            rig.tidy
+                .work
+                .on_publish(move |s| lock(&to).push((s.what.clone(), s.stoppable)));
+            let batch = apart(|| rig.tidy.work()).batches.first().expect("kept").id;
+            rig.tidy.undo(batch).await.expect("accepted");
+            for _ in 0..1000 {
+                if lock(&said).contains(&(WAITING.to_owned(), false)) {
+                    break;
+                }
+                tokio::time::sleep(STALL / 100).await;
+            }
+            rig.tidy.hold.store(false, Ordering::SeqCst);
+            rig.ended().await;
+            tokio::time::sleep(STALL * 2).await;
+            assert_eq!(rig.title(uri), was, "the late write outlived the undo");
+            let said = lock(&said).clone();
+            assert!(
+                said.contains(&(WAITING.to_owned(), false)),
+                "the page is told why nothing moves: {said:?}"
+            );
+        }
+
         #[cfg(unix)]
         fn mode(path: &Path, mode: u32) {
             use std::os::unix::fs::PermissionsExt as _;
@@ -1936,7 +2174,10 @@ mod tests {
             rig.tidy.edit(retitle(3)).await.expect("starts");
             let end = rig.ended().await;
             assert_eq!(end.summary, "2 of 3 tracks fixed, 1 failed");
-            assert_eq!(end.failed, ["The file is read-only: Band/Record/002.flac"]);
+            assert_eq!(
+                end.failed,
+                ["It cannot be written: read-only, or no permission: Band/Record/002.flac"]
+            );
             assert_eq!(end.retry, 1);
             assert_eq!(rig.title("Band/Record/001.flac"), "New 1");
             assert_eq!(rig.title("Band/Record/002.flac"), "");
@@ -1964,7 +2205,7 @@ mod tests {
             assert_eq!(rig.ended().await.retry, 1);
 
             mode(&path, 0o644);
-            tags::write(&path, &vec![(Field::Title, vec!["Newer".to_owned()])])
+            apart(|| tags::write(&path, &vec![(Field::Title, vec!["Newer".to_owned()])]))
                 .expect("another tool writes the file");
             let tidy = rig.restarted();
             tidy.retry().await.expect("retries");
@@ -2076,7 +2317,7 @@ mod tests {
             for name in names {
                 std::fs::write(state.join(name), "{broken").unwrap();
             }
-            assert_eq!(rig.restarted().work().status.retry, 0);
+            assert_eq!(apart(|| rig.restarted().work()).status.retry, 0);
             for name in names {
                 assert!(state.join(format!("{name}.damaged")).exists(), "{name}");
             }
@@ -2095,7 +2336,7 @@ mod tests {
             };
             rig.tidy.keep_for_retry(pending);
             let tidy = rig.restarted();
-            let status = tidy.work().status;
+            let status = apart(|| tidy.work()).status;
             assert!(!status.running);
             assert_eq!(status.retry, 2);
             assert_eq!(
@@ -2108,7 +2349,7 @@ mod tests {
             let _ = tokio::time::timeout(Duration::from_secs(120), ended).await;
             assert_eq!(rig.title("Band/Record/002.flac"), "New 2");
             assert_eq!(
-                rig.restarted().work().status.retry,
+                apart(|| rig.restarted().work()).status.retry,
                 0,
                 "nothing is kept once done"
             );
@@ -2131,11 +2372,13 @@ mod tests {
                     .filter_map(|f| Some((f.clone(), tags::stamp(&rig.path(&f))?)))
                     .collect(),
             };
-            tags::write(
-                &rig.path("Band/Record/001.flac"),
-                &vec![(Field::Title, vec!["New 1".to_owned()])],
-            )
-            .expect("written before the server stopped");
+            apart(|| {
+                tags::write(
+                    &rig.path("Band/Record/001.flac"),
+                    &vec![(Field::Title, vec!["New 1".to_owned()])],
+                )
+                .expect("written before the server stopped")
+            });
             rig.tidy.keep_for_retry(pending);
             let tidy = rig.restarted();
             tidy.retry().await.expect("retries");
@@ -2167,7 +2410,7 @@ mod tests {
             )
             .expect("an older list");
             let tidy = rig.restarted();
-            assert_eq!(tidy.work().status.retry, 1);
+            assert_eq!(apart(|| tidy.work()).status.retry, 1);
             tidy.retry().await.expect("retries");
             let mut state = tidy.work_status();
             let ended = state.wait_for(|s| !s.running);
@@ -2192,7 +2435,7 @@ mod tests {
             rig.tidy.work.on_publish(move |s| {
                 if s.running {
                     let restarted = Tidy::new(Rig::config(&dir));
-                    to.fetch_max(restarted.work().status.retry, Ordering::SeqCst);
+                    to.fetch_max(apart(|| restarted.work()).status.retry, Ordering::SeqCst);
                 }
             });
             rig.tidy.edit(retitle(60)).await.expect("starts");
@@ -2202,7 +2445,7 @@ mod tests {
                 60,
                 "a server that died now would offer the whole job again"
             );
-            assert_eq!(rig.restarted().work().status.retry, 0);
+            assert_eq!(apart(|| rig.restarted().work()).status.retry, 0);
         }
 
         fn filed(album: &str, n: usize) -> Vec<FakeSong> {
@@ -2322,9 +2565,7 @@ mod tests {
             assert_eq!(ended.failed, Vec::<String>::new());
             assert_eq!(rig.artist("Salt and Cedar/Record/002.flac"), "Salt & Cedar");
             assert_eq!(rig.artist("NOVA/Record/003.flac"), "Nova");
-            let labels: Vec<String> = rig
-                .tidy
-                .work()
+            let labels: Vec<String> = apart(|| rig.tidy.work())
                 .batches
                 .into_iter()
                 .map(|b| b.label)
@@ -2485,7 +2726,7 @@ mod tests {
             rig.tidy.work.on_publish(move |s| {
                 if s.running && s.what == "Writing tags" && s.total > 0 {
                     let restarted = Tidy::new(Rig::config(&dir));
-                    lock(&to).push(restarted.work().status.retry);
+                    lock(&to).push(apart(|| restarted.work()).status.retry);
                 }
             });
             rig.tidy.respell("Salt & Cedar").await.expect("starts");
@@ -2571,7 +2812,11 @@ mod tests {
             let names = ["Salt and Cedar", "Nova", "Nobody"].map(str::to_owned);
             rig.tidy.respell_all(&names).await.expect("starts");
             let ended = rig.ended().await;
-            assert_eq!(rig.tidy.work().batches.len(), 2, "one undo per artist");
+            assert_eq!(
+                apart(|| rig.tidy.work()).batches.len(),
+                2,
+                "one undo per artist"
+            );
             assert_eq!(
                 ended.summary,
                 "Wrote tags in 6 tracks: Spelling: Salt and Cedar and more"
@@ -2611,7 +2856,10 @@ mod tests {
                 .iter()
                 .find(|l| l.result == LogResult::Failed)
                 .map(|l| l.why.as_str());
-            assert_eq!(why, Some("the file is read-only"));
+            assert_eq!(
+                why,
+                Some("it cannot be written: read-only, or no permission")
+            );
 
             mode(&rig.path("Band/Record/002.flac"), 0o644);
             rig.tidy.retry().await.expect("retries");
@@ -2699,7 +2947,7 @@ mod tests {
         async fn undoing_a_tag_change_ends_by_saying_how_many_tracks_it_put_back() {
             let rig = Rig::new(songs(3));
             let undo = async || {
-                let id = rig.tidy.work().batches[0].id;
+                let id = apart(|| rig.tidy.work()).batches[0].id;
                 rig.tidy.undo(id).await.expect("undoes");
                 rig.ended().await
             };
@@ -2714,7 +2962,10 @@ mod tests {
             mode(&rig.path("Band/Record/002.flac"), 0o444);
             let end = undo().await;
             assert_eq!(end.summary, "2 of 3 tracks put back, 1 failed");
-            assert_eq!(end.failed, ["The file is read-only: Band/Record/002.flac"]);
+            assert_eq!(
+                end.failed,
+                ["It cannot be written: read-only, or no permission: Band/Record/002.flac"]
+            );
         }
 
         #[tokio::test]

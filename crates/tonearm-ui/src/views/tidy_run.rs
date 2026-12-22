@@ -18,6 +18,7 @@ pub(super) fn head(s: &WorkStatus) -> String {
         ("", _) => "Starting\u{2026}".to_owned(),
         (what, 0) => format!("{what}\u{2026}"),
         ("Preparing", _) => "Preparing\u{2026}".to_owned(),
+        ("Finishing earlier writes", _) => "Finishing earlier writes\u{2026}".to_owned(),
         ("Renaming", t) => format!(
             "Renaming \u{b7} {}%",
             u64::from(s.done) * 100 / u64::from(t)
@@ -293,6 +294,14 @@ mod tests {
             current_album: "A \u{b7} B".into(),
             ..WorkStatus::default()
         }
+    }
+
+    #[test]
+    fn a_job_that_waits_for_earlier_writes_says_so_without_a_count() {
+        assert_eq!(
+            head(&at("Finishing earlier writes", 0, 4)),
+            "Finishing earlier writes\u{2026}"
+        );
     }
 
     #[test]

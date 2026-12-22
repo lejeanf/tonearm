@@ -487,7 +487,7 @@ album) and halts; what is done stays in **Changes**.
 
 A change does not stop at the first problem. At the end it says what happened, for tags
 "12 of 14 tracks fixed, 2 failed", and lists each problem with its reason (the file is
-read-only, it changed while it was being fixed, a name already taken) naming the first files.
+read-only, it changed on disk while Tonearm was working on it, a name already taken) naming the first files.
 **Retry failed** tries again the files that can succeed once you have dealt with the reason,
 and the ones a Stop or a restart of the server left. A file that was changed in the meantime,
 by you or another program, is left alone and named instead of being written over. An album
@@ -540,6 +540,9 @@ whose music is read-only the page says so and only previews.
   set aside and, where the copies differ, the copy chosen in each row is kept (the suggested
   one where you did not change it) and the others are flagged. Nothing is deleted:
   **Flagged** and the trash undo it.
+- **When a button is grey**, the reason is beside it: another job is running, the folder is
+  read-only, Tonearm has no permission, or the disk is full. On a full disk you can still choose
+  and flag copies; only exact copies wait, with a link to the trash and the space it frees.
 - **Set aside N exact copies** moves the extra exact copies, after you confirm, to the
   [trash](#the-trash); they leave the library. The copy that is kept is never moved. It runs on
   the server, so you can leave the page: a card shows how far it is ("Setting aside 412 of
@@ -616,7 +619,10 @@ with where it goes back, its size and when it was trashed.
   **Stop** as Duplicates.
 - **Empty trash** deletes everything in it after a confirmation that says how many albums,
   songs and unlisted folders, and their size. Only then is the space freed, and it cannot be
-  undone.
+  undone. It works on a full disk. If the space does not come back, Tonearm says so: a snapshot
+  on your storage, or another link to the same files, still holds it.
+- **Free space is kept.** Tonearm refuses tag changes and covers that would leave less than 2 GB
+  free on the music disk (a twentieth of a disk under 40 GB), and says so.
 - **Not in the list** shows what the trash folder holds but does not list: put there by
   hand, or left by an older version. Each can be deleted; to get one back, move it out of
   the folder yourself.
