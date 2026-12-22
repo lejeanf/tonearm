@@ -414,6 +414,7 @@ fn routes(state: AppState) -> Router {
         .merge(super::tidy_api::routes())
         .merge(super::duplicates_api::routes())
         .merge(super::ratings_api::routes())
+        .merge(super::trash_api::routes())
         .merge(super::host_api::routes())
         .fallback(get(static_handler))
         .layer(axum::middleware::from_fn_with_state(

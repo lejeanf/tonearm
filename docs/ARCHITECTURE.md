@@ -1233,7 +1233,7 @@ finder's walk, the music-folder probe).
   that cannot move stays, is logged, counted on the Trash page (`left_behind`) and tried again
   at the next start. An old entry whose file is gone is dropped and logged, but only when the
   music folder is there. Nothing is deleted, and a second run changes nothing.
-- **HTTP** (`web/ratings_api.rs`): `GET /api/trash` (the list newest first, `folder`,
+- **HTTP** (`web/trash_api.rs`): `GET /api/trash` (the list newest first, `folder`,
   `ghosts`, `left_behind`, `job`, `writable`, `why`),
   `GET /api/trash/preview/{album}`; `POST /api/trash/remove`, `restore` (one entry, answered
   when done, for Undo), `restore-many` (`{ids}`, a job), `empty` (a job), `retry` (a job),

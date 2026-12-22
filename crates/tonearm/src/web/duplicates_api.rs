@@ -5,12 +5,10 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use tonearm_proto::duplicates::{DupDismiss, DupDone, DupFix, DupPaths};
-use tonearm_proto::tidy::WorkStatus;
+use tonearm_proto::duplicates::{DupDismiss, DupFix, DupPaths};
 
-use super::guard::{Gate, no_store};
+use super::guard::{Gate, no_store, reply};
 use super::server::AppState;
-use crate::duplicates::DupError;
 
 const GATE: Gate = Gate::new("duplicate changes need");
 
@@ -25,20 +23,6 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/api/duplicates/dismiss", post(dismiss))
         .route("/api/duplicates/set-aside", post(set_aside))
         .route("/api/duplicates/fix", post(fix))
-}
-
-fn answer(r: Result<DupDone, DupError>) -> Response {
-    match r {
-        Ok(d) => no_store(Json(d).into_response()),
-        Err(e) => no_store((StatusCode::CONFLICT, e.to_string()).into_response()),
-    }
-}
-
-fn started(r: Result<WorkStatus, DupError>) -> Response {
-    match r {
-        Ok(job) => no_store((StatusCode::ACCEPTED, Json(job)).into_response()),
-        Err(e) => no_store((StatusCode::CONFLICT, e.to_string()).into_response()),
-    }
 }
 
 async fn overview(State(app): State<AppState>) -> Response {
@@ -61,7 +45,7 @@ async fn flag(
     req: Request,
 ) -> Response {
     match paths(&app, peer, req).await {
-        Ok(p) => answer(app.duplicates.flag(p).await),
+        Ok(p) => reply(app.duplicates.flag(p).await, StatusCode::OK),
         Err(r) => r,
     }
 }
@@ -72,7 +56,7 @@ async fn unflag(
     req: Request,
 ) -> Response {
     match paths(&app, peer, req).await {
-        Ok(p) => answer(app.duplicates.unflag(p).await),
+        Ok(p) => reply(app.duplicates.unflag(p).await, StatusCode::OK),
         Err(r) => r,
     }
 }
@@ -86,10 +70,10 @@ async fn dismiss(
         Ok(b) => b,
         Err(r) => return r,
     };
-    match app.duplicates.dismiss(&body.id).await {
-        Ok(()) => no_store(StatusCode::NO_CONTENT.into_response()),
-        Err(e) => no_store((StatusCode::CONFLICT, e.to_string()).into_response()),
-    }
+    reply(
+        app.duplicates.dismiss(&body.id).await,
+        StatusCode::NO_CONTENT,
+    )
 }
 
 async fn set_aside(
@@ -102,7 +86,7 @@ async fn set_aside(
         Ok(b) => b.paths,
         Err(r) => return r,
     };
-    started(app.duplicates.set_aside(wanted).await)
+    reply(app.duplicates.set_aside(wanted).await, StatusCode::ACCEPTED)
 }
 
 async fn fix(
@@ -114,7 +98,10 @@ async fn fix(
         .json_up_to::<DupFix>(&app, peer, req, MAX_PATHS_JSON)
         .await
     {
-        Ok(b) => started(app.duplicates.fix(b.flag, b.aside).await),
+        Ok(b) => reply(
+            app.duplicates.fix(b.flag, b.aside).await,
+            StatusCode::ACCEPTED,
+        ),
         Err(r) => r,
     }
 }

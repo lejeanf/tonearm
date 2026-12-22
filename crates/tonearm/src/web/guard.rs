@@ -1,8 +1,11 @@
+use std::fmt::Display;
 use std::net::SocketAddr;
 
+use axum::Json;
 use axum::extract::Request;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use super::admin::is_admin;
@@ -15,6 +18,14 @@ pub(super) fn no_store(mut resp: Response) -> Response {
     resp.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     resp
+}
+
+pub(super) fn reply<T: Serialize, E: Display>(r: Result<T, E>, ok: StatusCode) -> Response {
+    no_store(match r {
+        Ok(_) if ok == StatusCode::NO_CONTENT => ok.into_response(),
+        Ok(v) => (ok, Json(v)).into_response(),
+        Err(e) => (StatusCode::CONFLICT, e.to_string()).into_response(),
+    })
 }
 
 pub(super) fn check_origin(
