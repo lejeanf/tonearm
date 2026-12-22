@@ -872,7 +872,7 @@ impl Inner {
                         if e.setup { "" } else { "Adding to Lidarr" },
                     ),
                 };
-                let next_search_ms = again_due(e, &s);
+                let next_search_ms = again_due(e, &s).filter(|_| paused.is_empty());
                 let in_library = s.stage == Stage::Imported
                     && match (&index, &e.library_dir) {
                         (Some(i), Some(dir)) => i.albums.iter().any(|a| &a.dir == dir),
@@ -1106,7 +1106,8 @@ impl Inner {
                     _ => None,
                 },
             };
-            let again = seen.get(&e.id).and_then(|s| again_due(e, s)).map(|due| {
+            let due = seen.get(&e.id).and_then(|s| again_due(e, s));
+            let again = due.filter(|_| self.room.paused().is_empty()).map(|due| {
                 let at = due.max(self.again_allowed_ms());
                 Duration::from_millis(at.saturating_sub(now)).max(self.fast)
             });
@@ -1206,6 +1207,9 @@ impl Inner {
         let Some((_, id, album_id)) = overdue else {
             return Ok(());
         };
+        if self.room.look().await.is_err() {
+            return Ok(());
+        }
         self.search_album(client, &id, album_id).await?;
         self.searched_again_ms.store(now, Ordering::Relaxed);
         self.publish();

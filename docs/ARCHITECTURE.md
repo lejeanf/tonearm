@@ -1590,7 +1590,8 @@ moves when `GET /api/lidarr/why` would answer differently.
   `Requested`, without a Soulseek fetch or an error, gets an `AlbumSearch` a day after its last
   one during its first week and a week after it from then on (the later of Tonearm's own and
   Lidarr's `lastSearchTime`), plus up to a twelfth of that, fixed per album, so requests made
-  together spread out. At most one goes every five minutes. `searched_ms` in the request store
+  together spread out. At most one goes every five minutes, and none while the disk is nearly
+  full. `searched_ms` in the request store
   keeps the time across restarts.
 - **Search again** (`POST /api/lidarr/retry`) repeats the `AlbumSearch` and follows the command
   (`GET /command/{id}`).

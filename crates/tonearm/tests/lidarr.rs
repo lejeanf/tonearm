@@ -1504,7 +1504,15 @@ fn waiting_since(mbid: &str, album_id: i64, hours: u64, extra: Value) -> Value {
 }
 
 async fn following(entries: Vec<Value>) -> Result<(Rig, Ws), Box<dyn std::error::Error>> {
+    following_on(entries, None).await
+}
+
+async fn following_on(
+    entries: Vec<Value>,
+    disk: Option<tokio::sync::watch::Receiver<tonearm::space::Disk>>,
+) -> Result<(Rig, Ws), Box<dyn std::error::Error>> {
     let r = rig_tuned(None, move |cfg| {
+        cfg.lidarr_disk = disk;
         let file = cfg.state_dir.as_ref().unwrap().join("lidarr-requests.json");
         std::fs::write(file, Value::Array(entries).to_string()).unwrap();
     })
@@ -1587,5 +1595,27 @@ async fn overdue_requests_are_not_all_searched_at_once() -> TestResult {
     }
     tokio::time::sleep(Duration::from_millis(600)).await;
     assert_eq!(searches(&r), [json!([22])]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn nothing_is_searched_again_while_the_disk_is_nearly_full() -> TestResult {
+    let (disk, given) = tokio::sync::watch::channel(disk_with(2 * GB - 1));
+    let due = vec![waiting_since(ALBUM1, 21, 30, json!({}))];
+    let (r, mut ws) = following_on(due, Some(given)).await?;
+    wait_state(&mut ws, "held", |s| {
+        !s["paused"].is_null() && item(s, ALBUM1).is_some_and(|i| i["next_search_ms"].is_null())
+    })
+    .await?;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert_eq!(searches(&r), Vec::<Value>::new());
+
+    disk.send(disk_with(2 * GB))?;
+    wait_state(&mut ws, "searched once there is room", |s| {
+        item(s, ALBUM1).is_some_and(|i| i["next_search_ms"].as_u64().is_some())
+    })
+    .await?;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(searches(&r), [json!([21])]);
     Ok(())
 }
