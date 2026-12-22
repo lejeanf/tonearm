@@ -3,44 +3,81 @@ use std::collections::BTreeMap;
 use super::store::Entry;
 use crate::tidy::journal::Batch;
 
+const SLACK_MS: u64 = 10 * 60 * 1000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Look {
+    pub bytes: u64,
+    pub changed_ms: u64,
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Found {
     pub moved: Vec<(String, String)>,
     pub unsure: Vec<String>,
+    pub stale: Vec<String>,
+}
+
+struct Trail<'a> {
+    now: &'a str,
+    touched_ms: u64,
+    edited: bool,
+    taken: bool,
+    reused: bool,
+}
+
+fn trail<'a>(path: &'a str, since_ms: u64, renames: &'a [Batch]) -> Trail<'a> {
+    let mut t = Trail {
+        now: path,
+        touched_ms: 0,
+        edited: false,
+        taken: false,
+        reused: false,
+    };
+    for batch in renames.iter().filter(|b| !b.undone && b.id > since_ms) {
+        let tracks = || batch.moves.iter().filter(|m| m.track);
+        let from = t.now;
+        let to = tracks()
+            .find(|m| m.from == from)
+            .map_or(from, |m| m.to.as_str());
+        let edited = batch.tags.iter().any(|e| e.uri == from || e.uri == to);
+        t.taken |= tracks().any(|m| m.to == to && m.from != from);
+        t.reused |= tracks().any(|m| m.to == path && m.from != path);
+        t.edited |= edited;
+        if edited || to != from {
+            t.touched_ms = batch.id;
+        }
+        t.now = to;
+    }
+    t
 }
 
 pub fn search(
     flagged: &BTreeMap<String, Entry>,
     renames: &[Batch],
-    size: impl Fn(&str) -> Option<u64>,
+    look: impl Fn(&str) -> Option<Look>,
 ) -> Found {
     let mut found = Found::default();
     for (path, entry) in flagged {
-        if size(path).is_some() {
+        let t = trail(path, entry.since_ms, renames);
+        if look(path).is_some() {
+            if t.reused {
+                found.stale.push(path.clone());
+                found.unsure.push(path.clone());
+            }
             continue;
         }
-        let (mut now, mut edited) = (path.as_str(), false);
-        for batch in renames
-            .iter()
-            .filter(|b| !b.undone && b.id > entry.since_ms)
-        {
-            let to = batch
-                .moves
-                .iter()
-                .find(|m| m.track && m.from == now)
-                .map_or(now, |m| m.to.as_str());
-            edited |= batch.tags.iter().any(|t| t.uri == now || t.uri == to);
-            now = to;
-        }
-        if now == path {
+        if t.now == path {
             continue;
         }
-        let same = size(now).is_some_and(|n| n == entry.bytes || edited);
-        if same && !flagged.contains_key(now) {
-            found.moved.push((path.clone(), now.to_owned()));
-        } else {
-            found.unsure.push(path.clone());
+        let ours = look(t.now).is_some_and(|l| {
+            (l.bytes == entry.bytes || t.edited) && l.changed_ms.abs_diff(t.touched_ms) <= SLACK_MS
+        });
+        if ours && !t.taken && !flagged.contains_key(t.now) {
+            found.moved.push((path.clone(), t.now.to_owned()));
+            continue;
         }
+        found.unsure.push(path.clone());
     }
     found
 }
@@ -88,8 +125,75 @@ mod tests {
         }
     }
 
-    fn sizes<'a>(there: &'a [(&'a str, u64)]) -> impl Fn(&str) -> Option<u64> + 'a {
-        |p| there.iter().find(|t| t.0 == p).map(|t| t.1)
+    fn sizes<'a>(there: &'a [(&'a str, u64)]) -> impl Fn(&str) -> Option<Look> + 'a {
+        |p| {
+            there.iter().find(|t| t.0 == p).map(|t| Look {
+                bytes: t.1,
+                changed_ms: 250,
+            })
+        }
+    }
+
+    #[test]
+    fn a_flag_never_lands_on_another_file_that_was_renamed_to_the_same_name() {
+        let renames = [
+            batch(200, &[("p", "b")], &[]),
+            batch(300, &[("q", "b")], &[]),
+        ];
+        let found = search(&flags(&["p"]), &renames, sizes(&[("b", 7)]));
+        assert_eq!(found.moved, [], "the flag landed on another file");
+        assert_eq!(found.unsure, ["p"]);
+        let edited = [
+            batch(200, &[("p", "b")], &["p"]),
+            batch(300, &[("q", "b")], &[]),
+        ];
+        let found = search(&flags(&["p"]), &edited, sizes(&[("b", 8)]));
+        assert_eq!(found.moved, [], "the flag landed on another file");
+    }
+
+    #[test]
+    fn a_file_put_there_outside_the_log_gets_no_flag() {
+        let renames = [batch(1_000_000, &[("p", "b")], &[])];
+        let at = |changed_ms| {
+            move |p: &str| {
+                (p == "b").then_some(Look {
+                    bytes: 7,
+                    changed_ms,
+                })
+            }
+        };
+        let near = search(&flags(&["p"]), &renames, at(1_000_000 + SLACK_MS));
+        assert_eq!(near.moved.len(), 1);
+        for changed in [1_000_001 + SLACK_MS, 1_000_000 - SLACK_MS - 1] {
+            let found = search(&flags(&["p"]), &renames, at(changed));
+            assert_eq!(found.moved, [], "a file from elsewhere got the flag");
+            assert_eq!(found.unsure, ["p"]);
+        }
+    }
+
+    #[test]
+    fn a_flag_is_taken_off_a_file_that_came_under_its_name() {
+        let came = [batch(200, &[("q", "p")], &[])];
+        let found = search(&flags(&["p"]), &came, sizes(&[("p", 7)]));
+        assert_eq!(found.stale, ["p"]);
+        assert_eq!(found.unsure, ["p"], "Activity says so");
+        let traded = [batch(200, &[("p", "b"), ("q", "p")], &[])];
+        let found = search(&flags(&["p"]), &traded, sizes(&[("p", 7), ("b", 7)]));
+        assert_eq!((found.moved, found.stale), (vec![], vec!["p".to_owned()]));
+    }
+
+    #[test]
+    fn a_file_that_never_left_its_name_keeps_its_flag() {
+        let planned = [
+            batch(200, &[("p", "b")], &[]),
+            batch(300, &[("b", "c")], &[]),
+        ];
+        let found = search(&flags(&["p"]), &planned, sizes(&[("p", 7), ("c", 7)]));
+        assert_eq!(
+            found,
+            Found::default(),
+            "a rename that was only planned moved the flag"
+        );
     }
 
     #[test]
@@ -127,9 +231,9 @@ mod tests {
         );
         let renames = [batch(200, &[("a", "b")], &[])];
         assert_eq!(search(&flags(&["a"]), &renames, sizes(&[])).unsure, ["a"]);
-        assert_eq!(
-            search(&flags(&["a", "b"]), &renames, sizes(&there)).unsure,
-            ["a"]
-        );
+        let found = search(&flags(&["a", "b"]), &renames, sizes(&there));
+        assert_eq!(found.moved, []);
+        assert_eq!(found.unsure, ["a", "b"]);
+        assert_eq!(found.stale, ["b"], "b is not the file that was flagged");
     }
 }

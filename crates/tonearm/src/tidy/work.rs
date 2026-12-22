@@ -15,6 +15,7 @@ use super::journal::{Batch, Journal, Move, TagEdit};
 use super::log::Entry;
 use super::tags::{self, Field, Values};
 use super::{Scan, Tidy, TidyError, count, files, lock, naming, sync, tags_of};
+use crate::duplicates::Renames;
 use crate::engine::activity::NewEntry;
 use crate::fileerror::FileError;
 use crate::fsutil::{DEADLINE, WHOLE_FILE, off, off_late, off_within};
@@ -315,6 +316,24 @@ impl Ready {
         }
         self.journal.save(&batch)?;
         Ok(Some(batch))
+    }
+}
+
+fn only_done(steps: &mut [Renames], is_file: impl Fn(&str) -> bool) {
+    for i in 0..steps.len() {
+        let (step, later) = steps.split_at_mut(i + 1);
+        let moves = std::mem::take(&mut step[i].moves);
+        let arrives = |path: &str| {
+            let after = later.iter().flat_map(|s| &s.moves);
+            moves.iter().chain(after).any(|m| m.1 == path)
+        };
+        let leaves = |path: &str| later.iter().any(|s| s.moves.iter().any(|m| m.0 == path));
+        let kept = moves
+            .iter()
+            .filter(|(from, to)| (is_file(to) || leaves(to)) && (!is_file(from) || arrives(from)))
+            .cloned()
+            .collect();
+        step[i].moves = kept;
     }
 }
 
@@ -1097,6 +1116,13 @@ impl Tidy {
         let Some(client) = self.cfg.mpd.clone() else {
             return (String::new(), vec!["no player".into()], again);
         };
+        if let Some(duplicates) = self.cfg.duplicates.clone() {
+            let settled = off_within(WHOLE_FILE, move || {
+                let _ = duplicates.settle_earlier();
+                Ok::<_, FileError>(())
+            });
+            let _ = settled.await;
+        }
         let first = sync::queue(&client).await.unwrap_or_default();
         let earlier = ready.journal.unsynced();
         let mut batches = Vec::new();
@@ -1307,24 +1333,38 @@ impl Tidy {
             _ => first,
         };
         let mut moved: Vec<sync::Moved> = Vec::new();
+        let mut steps: Vec<Renames> = Vec::new();
         for b in earlier.iter().chain(&batches) {
             if undoing.iter().any(|(u, _)| u.id == b.id) {
                 continue;
             }
             let tracks = b.moves.iter().filter(|m| m.track);
+            steps.push(Renames {
+                batch: Some(b.id),
+                moves: tracks
+                    .clone()
+                    .map(|m| (m.from.clone(), m.to.clone()))
+                    .collect(),
+            });
             moved.extend(tracks.map(|m| (m.from.clone(), m.to.clone(), m.stickers.clone())));
         }
         for (b, _) in &undoing {
             let tracks = b.moves.iter().filter(|m| m.track);
+            steps.push(Renames {
+                batch: None,
+                moves: tracks
+                    .clone()
+                    .map(|m| (m.to.clone(), m.from.clone()))
+                    .collect(),
+            });
             moved.extend(tracks.map(|m| (m.to.clone(), m.from.clone(), m.stickers.clone())));
         }
         let root = ready.root.clone();
         let duplicates = self.cfg.duplicates.clone();
         let (moved, flags) = off(move || {
             moved.retain(|m| root.join(&m.1).is_file());
-            let pairs: Vec<(String, String)> =
-                moved.iter().map(|m| (m.0.clone(), m.1.clone())).collect();
-            let flags = duplicates.map_or(Ok(()), |d| d.follow(&pairs));
+            only_done(&mut steps, |path| root.join(path).is_file());
+            let flags = duplicates.map_or(Ok(()), |d| d.follow(&steps));
             Ok::<_, FileError>((moved, flags))
         })
         .await
@@ -1794,6 +1834,27 @@ mod tests {
             ),
             Err(e) => (Vec::new(), vec![e]),
         }
+    }
+
+    #[test]
+    fn a_name_a_file_only_passed_through_is_kept_and_a_rename_that_failed_is_not() {
+        let step = |moves: &[(&str, &str)]| Renames {
+            batch: None,
+            moves: moves
+                .iter()
+                .map(|(from, to)| ((*from).to_owned(), (*to).to_owned()))
+                .collect(),
+        };
+        let mut steps = [step(&[("a", "b"), ("x", "failed")]), step(&[("b", "c")])];
+        only_done(&mut steps, |path| path == "c");
+        assert_eq!(steps, [step(&[("a", "b")]), step(&[("b", "c")])]);
+        let mut planned = [
+            step(&[("a", "b")]),
+            step(&[("d", "b")]),
+            step(&[("b", "c")]),
+        ];
+        only_done(&mut planned, |path| path == "a" || path == "c");
+        assert_eq!(planned[0], step(&[]), "a never left its name");
     }
 
     #[test]

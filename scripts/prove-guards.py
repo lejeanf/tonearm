@@ -441,8 +441,8 @@ MUTATIONS = [
         "tidy_changes|a_flagged_copy_stays_flagged",
         "the flag stayed on the old name",
         "tidy/work.rs",
-        "duplicates.map_or(Ok(()), |d| d.follow(&pairs))",
-        "duplicates.map_or(Ok(()), |_| Ok::<(), String>(drop(pairs)))",
+        "duplicates.map_or(Ok(()), |d| d.follow(&steps))",
+        "duplicates.map_or(Ok(()), |_| Ok::<(), String>(drop(steps)))",
     ),
     (
         "a cover mark called done that is not on disk",
@@ -501,8 +501,90 @@ MUTATIONS = [
         "lib|another_size_counts_only",
         "assertion `left == right` failed",
         "duplicates/orphans.rs",
-        "size(now).is_some_and(|n| n == entry.bytes || edited)",
-        "size(now).is_some()",
+        "(l.bytes == entry.bytes || t.edited)",
+        "true",
+    ),
+    (
+        "a flag given to a second file renamed to the same name",
+        "lib|a_flag_never_lands_on_another_file",
+        "the flag landed on another file",
+        "duplicates/orphans.rs",
+        "if ours && !t.taken && ",
+        "if ours && ",
+    ),
+    (
+        "a flag given to a file put there outside the log",
+        "lib|a_file_put_there_outside_the_log",
+        "a file from elsewhere got the flag",
+        "duplicates/orphans.rs",
+        " && l.changed_ms.abs_diff(t.touched_ms) <= SLACK_MS",
+        "",
+    ),
+    (
+        "several rename batches followed as one",
+        "lib|a_flag_follows_its_file_through_several_batches",
+        "the flag landed on another file",
+        "duplicates/store.rs",
+        "let n = steps.iter().map(|s| d.take_along(s)).sum();",
+        "let all = Renames {\n"
+        "                batch: steps.last().and_then(|s| s.batch),\n"
+        "                moves: steps.iter().flat_map(|s| s.moves.clone()).collect(),\n"
+        "            };\n"
+        "            let n = d.take_along(&all);",
+    ),
+    (
+        "a rename batch followed twice",
+        "lib|a_flag_follows_its_file_also_when_two",
+        "followed twice",
+        "duplicates/store.rs",
+        "if step.batch.is_some_and(|id| id <= self.followed) {",
+        "if false {",
+    ),
+    (
+        "flags moved in memory though they were not saved",
+        "lib|a_rename_that_cannot_be_saved",
+        "memory moved ahead of the file",
+        "duplicates/store.rs",
+        "            let n = steps.iter().map(|s| d.take_along(s)).sum();\n"
+        "            d.dismissed.extend(dismissed);\n            Ok(n)\n        })\n",
+        "            let n = steps.iter().map(|s| d.take_along(s)).sum();\n"
+        "            d.dismissed.extend(dismissed);\n            Ok(n)\n        })\n"
+        "        .inspect_err(|_| {\n"
+        "            let mut now = self.lock();\n"
+        "            for s in steps {\n                now.take_along(s);\n            }\n"
+        "        })\n",
+    ),
+    (
+        "a rename batch forgotten after a failed save",
+        "lib|earlier_renames_are_followed_once",
+        "a batch whose save failed was forgotten",
+        "duplicates/mod.rs",
+        "earlier.settled = false;",
+        "",
+    ),
+    (
+        "a rename chain cut because its middle name is gone",
+        "lib|a_name_a_file_only_passed_through",
+        "assertion `left == right` failed",
+        "tidy/work.rs",
+        "(is_file(to) || leaves(to))",
+        "is_file(to)",
+    ),
+    (
+        "a flag carried by a rename that was only planned",
+        "lib|a_name_a_file_only_passed_through",
+        "a never left its name",
+        "tidy/work.rs",
+        " && (!is_file(from) || arrives(from))",
+        "",
+    ),
+    (
+        "a flag moved off a file that is still there",
+        "lib|a_file_that_never_left_its_name",
+        "a rename that was only planned moved the flag",
+        "duplicates/orphans.rs",
+        "if look(path).is_some() {",
+        "if t.reused {",
     ),
     (
         "a copy being written swept as a leftover",
