@@ -13,6 +13,7 @@ use crate::library;
 use crate::live::{self, Live};
 use crate::media;
 use crate::now_playing::{NowPlaying, STORAGE_KEY};
+use crate::place;
 use crate::route::{Route, Section, Tab};
 use crate::station;
 use crate::trail::Trail;
@@ -237,12 +238,21 @@ pub fn App() -> impl IntoView {
     note_navigation(start, true);
     let _ = window_event_listener(leptos::ev::hashchange, move |_| {
         let r = current_route();
+        let from = base.get_untracked();
+        place::cancel();
+        if let Some(left) = place::read() {
+            TRAIL.with_borrow_mut(|t| t.leave(left));
+        }
         note_navigation(r, false);
         route.set(r);
-        if r != Route::Player {
+        if r != Route::Player && r != from {
+            if let Some(back) = TRAIL.with_borrow(Trail::place) {
+                place::restore(back);
+            }
             base.set(r);
         }
     });
+    place::stop_on_input();
     Effect::new(move |_| {
         document().set_title(&format!("{} · Tonearm", page_title(base.get())));
     });
@@ -253,7 +263,9 @@ pub fn App() -> impl IntoView {
     });
     Effect::new(move |_| {
         key.get();
-        if let Some(shell) = document().query_selector(".shell").ok().flatten() {
+        if place::pending().is_none()
+            && let Some(shell) = document().query_selector(".shell").ok().flatten()
+        {
             shell.scroll_to_with_x_and_y(0.0, 0.0);
         }
     });

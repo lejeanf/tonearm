@@ -316,6 +316,33 @@ MUTATIONS = [
         "            \"ArrowRight\" | \"ArrowLeft\" if choosing => false,\n",
         "",
     ),
+    (
+        "browser",
+        "Back throwing the page to the top",
+        "scroll-restore.spec.ts|artists, an artist, an album and back twice",
+        "artist page after the browser's Back",
+        "src/app.rs",
+        "place::restore(back);",
+        "let _ = back;",
+    ),
+    (
+        "browser",
+        "the place restored by its offset alone",
+        "scroll-restore.spec.ts|a row added above while away",
+        "playlists with one more above",
+        "src/place.rs",
+        ".and_then(|a| drawn(&shell, a, place.y));",
+        ".and_then(|_| None::<Element>);",
+    ),
+    (
+        "browser",
+        "the page under the player drawn again when it closes",
+        "scroll-restore.spec.ts|search results",
+        "search results never jump while the player closes",
+        "src/app.rs",
+        "if r != Route::Player && r != from {\n            if let Some(back) = TRAIL.with_borrow(Trail::place) {",
+        "if r != Route::Player {\n            if let Some(back) = TRAIL.with_borrow(Trail::place).filter(|_| r != from) {",
+    ),
 ]
 
 

@@ -33,6 +33,9 @@ means nothing has been released yet.
 
 - **iPhone Home Screen app: the tab labels are no longer cut in half** at the bottom of the
   screen.
+- **Back returns to the place you left**: in the artists list, an artist, playlists, search
+  results and other pages, also with the browser's Back and the iPhone edge swipe. A page opened
+  from a tab or a link still starts at the top.
 
 ## [0.1.12] - 2026-12-14
 

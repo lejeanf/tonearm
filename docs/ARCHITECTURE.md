@@ -100,6 +100,7 @@ Planned work is in [ROADMAP.md](ROADMAP.md).
 |---|---|
 | `main.rs`, `app.rs` | Mounts over the skeleton of `index.html`; the shell (header, tabs, now-playing bar) and route switching. |
 | `route.rs` | Hash routes (no router crate). |
+| `trail.rs`, `place.rs` | The pages of the tab's history entries, and the [scroll place](#scroll-place) each was left at. |
 | `lazy.rs` | The [chunks](#chunks) and when each is fetched. |
 | `dates.rs` | Month names, the calendar day of a moment, and "3 h ago". |
 | `ws.rs` | The one WebSocket: reconnect, command delivery, dispatch of every `ServerMsg` into signals. |
@@ -1719,6 +1720,21 @@ indexes survive but the trail does not, and the arrow then opens the parent dire
 deep link. An entry left by an earlier load in the same tab can carry the same index as a
 current one; it matters only when a jump through the browser's history menu lands on it with
 the same page, and the arrow can then step back to the wrong page.
+
+## Scroll place
+
+`.shell` scrolls every page, so the browser restores nothing. On each `hashchange`, before the
+page is replaced, `app.rs` stores the place of the page being left with its history entry
+(`trail.rs`): the scroll offset, and the first link on screen under `.msticky` with its distance
+from the top. Arriving on an entry that has a place restores it (`place.rs`); a new entry has none,
+so a tab or a link opens at the top.
+
+A restore is applied again every frame for 5 s, because lists
+fill after the page is drawn. The link wins over the offset, so rows added or removed above it
+(a catalog that changed meanwhile) do not move what is on screen; without the link the offset is
+used. The artists list draws its chunks up to the link's artist at once. A touch, click, wheel or
+key press ends the restore. A state that decides which rows exist (the search text, an opened
+section) lives outside the page's component, or there is nothing to return to.
 
 ## Focus rings
 

@@ -23,6 +23,7 @@ use crate::lazy::{Screen, on_demand};
 use crate::library::{self, Catalog, RAIL, cover_url, fmt_total, lib};
 use crate::live::fmt_ms;
 use crate::perf;
+use crate::place;
 use crate::route::Route;
 use crate::ui::{AddTarget, Avatar, CoverArt, Ic, Store, store};
 use crate::ui::{CoverState, hue, initials};
@@ -672,6 +673,23 @@ fn Artists() -> impl IntoView {
                 mark(id, true);
             }
             let catalog = lib.catalog;
+            let left = place::pending().and_then(|p| p.anchor).and_then(|a| {
+                a.href
+                    .rsplit('/')
+                    .next()?
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|_| a.href.contains("/artist/"))
+            });
+            if let (Some(id), Some(el)) = (left, list.get_untracked()) {
+                catalog.with_untracked(|c| {
+                    if let Some(c) = c
+                        && let Some(row) = c.row_of(id)
+                    {
+                        add_rows(st, c, &el, (row / CHUNK_ROWS + 2) * CHUNK_ROWS);
+                    }
+                });
+            }
             set_timeout(move || grow(st, catalog, list), Duration::from_millis(80));
         }
     });
