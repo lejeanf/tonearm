@@ -328,7 +328,8 @@ down, why.
   writes a second per knob, and every command of the burst is acknowledged by that write.
   The interface sends the last value of a turn when the finger lifts, when the page is hidden and
   when the dial leaves the page, and keeps the dial where the finger put it while it is touched,
-  while a command is unanswered and for a moment after.
+  while a command is unanswered and for a moment after. A command with no answer after 10 s is
+  given up: the dial shows the server's value again, with an error.
 - **Speaker switch:** a relay changed at the wall reaches Tonearm only when cuemix-web reads
   it. The interface sends `RoomRefresh` when a meter comes on screen, when the window gets
   focus and every 30 seconds while a meter is shown; the server answers it at once and asks

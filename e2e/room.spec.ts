@@ -372,6 +372,29 @@ test.describe("with a fake room", () => {
     expect(errors).toEqual([]);
   });
 
+  test("a level that is never answered gives the dial back and says so", async ({ page }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+    await page.routeWebSocket(/\/ws/, (ws) => {
+      const server = ws.connectToServer();
+      ws.onMessage((m) => {
+        if (!String(m).includes('"room_set"')) server.send(m);
+      });
+    });
+    fake.command({ cmd: "set", param: "main_vol", db: -33 });
+    await page.clock.install();
+    await page.goto(`${server.url}/#/settings`);
+    const dial = page.getByRole("slider", { name: "Monitors" });
+    await expect(dial).toHaveAttribute("aria-valuenow", "-33");
+    await pressDown(page, "Monitors", 3);
+    await page.clock.runFor(5000);
+    await expect(dial).toHaveAttribute("aria-valuenow", "-36");
+    await page.clock.runFor(7000);
+    await expect(page.getByText("The server did not answer")).toBeVisible();
+    await expect(dial).toHaveAttribute("aria-valuenow", "-33");
+    expect(errors).toEqual([]);
+  });
+
   test("meters follow the signal, and an off channel turns grey", async ({ page }) => {
     await page.goto(`${server.url}/#/settings`);
     const monitors = page.getByRole("button", { name: "Monitors power" });

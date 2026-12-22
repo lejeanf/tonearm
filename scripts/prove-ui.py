@@ -91,6 +91,15 @@ MUTATIONS = [
     ),
     (
         "browser",
+        'a dial held for ever by a command without an answer',
+        'room.spec.ts|a level that is never answered',
+        'The server did not answer',
+        'src/ws.rs',
+        'done(Err(UNANSWERED.to_owned()));',
+        'drop(done);',
+    ),
+    (
+        "browser",
         'a last value dropped when the dial goes away',
         'room.spec.ts|lifting the finger, hiding the page and leaving it',
         'Expected: -',

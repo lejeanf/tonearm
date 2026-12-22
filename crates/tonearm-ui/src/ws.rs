@@ -20,6 +20,8 @@ use crate::perf;
 
 const LOST: &str = "The connection was lost";
 const ACK_TIMEOUT: Duration = Duration::from_millis(2_500);
+const DIAL_ANSWER_LIMIT: Duration = Duration::from_secs(10);
+const UNANSWERED: &str = "The server did not answer";
 const OUTBOX_MAX_AGE_MS: f64 = 20_000.0;
 const ROOM_REFRESH_EVERY: Duration = Duration::from_secs(30);
 
@@ -417,12 +419,22 @@ impl Conn {
 
     pub fn send_toast_then(self, cmd: Command, answered: impl FnOnce() + 'static) {
         let st = crate::ui::store();
+        let id = self.next_id.get_value();
         self.send(cmd, move |r| {
             answered();
             if let Err(e) = r {
                 st.tell(&e);
             }
         });
+        set_timeout(
+            move || {
+                let waiter = self.waiting.try_update_value(|w| w.remove(&id)).flatten();
+                if let Some(done) = waiter {
+                    done(Err(UNANSWERED.to_owned()));
+                }
+            },
+            DIAL_ANSWER_LIMIT,
+        );
     }
 
     fn on_message(self, text: &str) {
