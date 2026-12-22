@@ -539,4 +539,25 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(r#"{"id":0,"output":true}"#).unwrap();
         assert!(parse_status(&v, true).is_err());
     }
+
+    #[tokio::test]
+    async fn the_host_header_names_the_port_only_when_it_is_not_80() {
+        let fake = crate::testing::FakeHttp::serve(|_, _| (200, "{}".to_owned())).await;
+        for (port, header) in [
+            (80, "Host: plug.example.lan\r\n"),
+            (8080, "Host: plug.example.lan:8080\r\n"),
+        ] {
+            let addr = Addr {
+                host: "plug.example.lan".into(),
+                port,
+            };
+            exchange(&fake.addr, &addr, "/rpc", None)
+                .await
+                .map(|a| a.code)
+                .map_err(|e| e.detail)
+                .expect("answered");
+            let request = fake.requests().pop().expect("asked");
+            assert!(request.contains(header), "{request}");
+        }
+    }
 }

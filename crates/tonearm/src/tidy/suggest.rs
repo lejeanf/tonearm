@@ -771,4 +771,13 @@ mod tests {
                 .all(|c| c.field == "Album" && c.new == "Night Train")
         );
     }
+
+    #[tokio::test]
+    async fn the_answer_of_musicbrainz_is_handed_on_as_it_came() {
+        let fake =
+            crate::testing::FakeHttp::serve(|_, _| (200, r#"{"id":"kept"}"#.to_owned())).await;
+        let http = Fetcher::new(Some(fake.addr));
+        let got = super::json(&http, "http://musicbrainz.org/ws/2/release/x").await;
+        assert_eq!(got, Ok(serde_json::json!({"id": "kept"})));
+    }
 }
