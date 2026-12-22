@@ -1583,8 +1583,10 @@ What was done becomes the request's note once imported. The Lidarr follower hold
   grab or a link, the music folder's disk (`space::disk`) must hold the reserve of `space.rs`.
   Under it, requests are accepted and kept but not sent to Lidarr, the other actions are
   refused with the reason, and `LidarrState.paused` carries the words the page shows. The disk is
-  looked at again every 30 s, and waiting requests start by themselves; the time they waited
-  does not count towards giving up. A direct link also needs the reserve on the import folder's
+  looked at again every 30 s. A pause ends only once the reserve and half as much again are free
+  (`Disk::is_roomy`: 3 GB, or 7.5 % of a small disk), so requests do not start and stop around the
+  limit; then all waiting requests start. The time they waited, and the time before a restart,
+  do not count towards giving up on an album Lidarr has not listed yet. A direct link also needs the reserve on the import folder's
   disk. Lidarr's own searches for albums it already monitors are not stopped.
 - **The list is saved first.** A request, a retry or a removal that cannot be written to
   `lidarr-requests.json` is answered as a failure and changes nothing (`Store::edit`). What

@@ -999,12 +999,56 @@ async fn requests_wait_while_the_disk_is_nearly_full_and_start_once_there_is_roo
     }
     assert_eq!(started(&r), 0);
 
+    for free in [2 * GB + 1, 3 * GB - 1] {
+        disk.send(disk_with(free))?;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let st = r.get("/api/lidarr").await?.1;
+        assert!(
+            st["paused"].is_string() && started(&r) == 0,
+            "started again with {free} bytes free, too close to the reserve"
+        );
+    }
+
+    disk.send(disk_with(3 * GB))?;
+    wait_state(&mut ws, "resumed", |s| s["paused"].is_null()).await?;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    let searches = r.calls("POST", "/api/v1/command");
+    assert!(!searches.is_empty(), "nothing started with room again");
+    assert_eq!(searches.len(), 1, "searched more than once: {searches:?}");
+    assert_eq!(searches[0]["name"], "AlbumSearch");
+    let st = r.get("/api/lidarr").await?.1;
+    assert!(item(&st, ALBUM1).is_some_and(|i| i["note"].is_null()));
+
     disk.send(disk_with(2 * GB))?;
-    wait_state(&mut ws, "started", |s| {
-        s["paused"].is_null() && item(s, ALBUM1).is_some_and(|i| i["note"].is_null())
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let st = r.get("/api/lidarr").await?.1;
+    assert!(st["paused"].is_null(), "paused above the reserve: {st}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_restart_gives_lidarr_its_time_to_list_an_album_again() -> TestResult {
+    const UNLISTED: &str = "0f0f0f0f-0000-4000-8000-00000000abcd";
+    let r = rig_tuned(None, |cfg| {
+        let entry = json!([{"id": UNLISTED, "artist": ARTIST, "artist_id": UNLISTED,
+                            "title": "Unlisted", "added": true, "at_ms": 1}]);
+        let file = cfg.state_dir.as_ref().unwrap().join("lidarr-requests.json");
+        std::fs::write(file, entry.to_string()).unwrap();
     })
     .await?;
-    assert_eq!(r.calls("POST", "/api/v1/command").len(), 1);
+    let mut ws = connect(&r.web).await?;
+    r.configure(&mut ws).await?;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert!(
+        !r.calls("GET", "/api/v1/album").is_empty(),
+        "Lidarr was never asked"
+    );
+    let st = r.get("/api/lidarr").await?.1;
+    let it = item(&st, UNLISTED).ok_or("the request is gone")?;
+    assert_eq!(
+        it["stage"], "requested",
+        "given up right after a start: {it}"
+    );
     Ok(())
 }
 

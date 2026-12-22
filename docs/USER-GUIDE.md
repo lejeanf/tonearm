@@ -628,7 +628,7 @@ with where it goes back, its size and when it was trashed.
   on your storage, or another link to the same files, still holds it.
 - **Free space is kept.** Tonearm refuses tag changes and covers that would leave less than 2 GB
   free on the music disk (a twentieth of a disk under 40 GB), and says so. New requests wait too:
-  they stay in the list and start by themselves once there is room. Lidarr can still download
+  they stay in the list and start by themselves once 3 GB are free (7.5 % of a small disk). Lidarr can still download
   on its own what it already monitors.
 - **Not in the list** shows what the trash folder holds but does not list: put there by
   hand, or left by an older version. Each can be deleted; to get one back, move it out of
