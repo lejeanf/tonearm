@@ -43,6 +43,7 @@ pub struct Config {
     pub online: bool,
     pub lidarr: Option<crate::lidarr::Lidarr>,
     pub activity: Option<crate::engine::Handle>,
+    pub duplicates: Option<Arc<crate::duplicates::Duplicates>>,
 }
 
 struct Scan {
@@ -619,6 +620,7 @@ mod tests {
             online: false,
             lidarr: None,
             activity: None,
+            duplicates: None,
         });
         let files: std::collections::HashSet<String> = ["A/B/01.flac".to_owned()].into();
         assert!(

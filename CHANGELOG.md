@@ -32,6 +32,17 @@ means nothing has been released yet.
 
 ### Fixed
 
+- **A full disk no longer locks Duplicates and the trash.** Emptying the trash works, and so do
+  flagging and choosing the copy to keep. When exact copies cannot move, the page says why
+  beside the button and how much emptying the trash frees.
+- **Flagged duplicates no longer come back.** A flag follows its file when Tags & names renames
+  it, as does "Not duplicates", and a flag that could not be saved is reported instead of lost at the next restart.
+- **Tonearm stops before the disk is full.** Tag changes and covers are refused with
+  the reason when less than 2 GB would stay free (a twentieth of a small disk).
+- Cover marks and automations that cannot be saved are reported and taken back, and a restored
+  album says when its rating could not be saved.
+- Empty trash says when the disk got no space back, for example because a snapshot holds the files.
+- Unfinished files left by a crash or a full disk are removed at the next start.
 - Tags & names no longer waits for ever on a music folder that stops answering: the job
   stops at that file, and Undo covers a write that lands late. What you ask meanwhile waits
   under **Finishing earlier writes** and runs afterwards.

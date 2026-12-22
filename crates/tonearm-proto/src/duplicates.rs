@@ -79,6 +79,12 @@ pub struct DupOverview {
     pub writable: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub why: String,
+    /// Why exact copies cannot move to the trash although the folder can be written.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub aside_blocked: String,
+    /// What emptying the trash frees.
+    #[serde(default)]
+    pub trash_bytes: u64,
     /// Best first: confidence, then space.
     pub groups: Vec<DupGroup>,
     /// Exact copies that can be set aside, and their size.

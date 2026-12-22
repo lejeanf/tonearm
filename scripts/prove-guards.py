@@ -416,6 +416,102 @@ MUTATIONS = [
         "        self.late.ended().await;\n",
         "",
     ),
+    (
+        "a full disk taken for a read-only one",
+        "full::a_full_music_disk",
+        "a full disk is not read-only",
+        "tidy/files.rs",
+        "    may_write(root).map_err(of_folder)\n",
+        "    let probe = root.join(format!(\".tonearm-write-test-{}\", std::process::id()));\n"
+        "    may_write(root).map_err(of_folder)?;\n"
+        "    std::fs::File::create(&probe)?;\n"
+        "    let _ = std::fs::remove_file(&probe);\n"
+        "    Ok(())\n",
+    ),
+    (
+        "a flag called done that is not on disk",
+        "full::a_full_state_disk",
+        "was called done",
+        "duplicates/store.rs",
+        "            self.save(&next)?;\n",
+        "            let _ = self.save(&next);\n",
+    ),
+    (
+        "a flag left on the old name of a renamed file",
+        "tidy_changes|a_flagged_copy_stays_flagged",
+        "the flag stayed on the old name",
+        "tidy/work.rs",
+        "duplicates.map_or(Ok(()), |d| d.follow(&pairs))",
+        "duplicates.map_or(Ok(()), |_| Ok::<(), String>(drop(pairs)))",
+    ),
+    (
+        "a cover mark called done that is not on disk",
+        "lib|a_mark_that_cannot_be_saved",
+        "could not be saved",
+        "covers/store.rs",
+        "                format!(\"the mark could not be saved: {e}\")\n"
+        "            })?;\n",
+        "                format!(\"the mark could not be saved: {e}\")\n"
+        "            })\n"
+        "            .ok();\n",
+    ),
+    (
+        "an automation change kept though it was not saved",
+        "lib|a_change_that_cannot_be_saved_is_taken_back",
+        "assertion `left == right` failed",
+        "automation/store.rs",
+        "        self.save(&next)?;\n        self.data = next;\n",
+        "        self.data = next;\n        self.save(&self.data)?;\n",
+    ),
+    (
+        "an automation's run that could not be saved left unsaid",
+        "lib|a_run_that_cannot_be_saved",
+        "can't be saved",
+        "automation/store.rs",
+        "self.runs_unsaved = self.save(&self.data).err().unwrap_or_default();",
+        "let _ = self.save(&self.data);",
+    ),
+    (
+        "a restored album silent about its unsaved rating",
+        "ratings|an_album_comes_back",
+        "the lost rating was not said",
+        "trash/mod.rs",
+        "            done.warnings\n"
+        "                .push(format!(\"The album's rating could not be saved: {e}\"));\n",
+        "            drop(e);\n",
+    ),
+    (
+        "a trash emptied without freeing space, unsaid",
+        "full::a_full_music_disk",
+        "nothing says the space did not come back",
+        "trash/mod.rs",
+        "                bin.failed(why.to_owned());\n",
+        "                let _ = why;\n",
+    ),
+    (
+        "a song left in the trash by a failed move and on no list",
+        "lib|a_file_that_stays_in_the_trash",
+        "a song in the trash is on no list",
+        "trash/bin.rs",
+        "if moved.is_ok() || holds_more_than_info(&self.entry_dir(id)) {",
+        "if moved.is_ok() {",
+    ),
+    (
+        "a flag given to another file under the logged name",
+        "lib|another_size_counts_only",
+        "assertion `left == right` failed",
+        "duplicates/orphans.rs",
+        "size(now).is_some_and(|n| n == entry.bytes || edited)",
+        "size(now).is_some()",
+    ),
+    (
+        "an ignore file cut short that is left empty",
+        "lib|an_ignore_file_cut_short",
+        "the library has to be read again",
+        "trash/bin.rs",
+        "if found.is_some() && (body.is_empty() || !cut_short) {",
+        "if found.is_some() {",
+    ),
 ]
 
 

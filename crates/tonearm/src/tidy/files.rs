@@ -26,6 +26,53 @@ pub fn temp_copy(path: &Path) -> PathBuf {
     path.with_file_name(format!("{COPY}{}-{}.tmp", std::process::id(), unique()))
 }
 
+fn numbers(s: &str, second: u32) -> bool {
+    s.split_once('-').is_some_and(|(a, b)| {
+        let all = |s: &str, radix| !s.is_empty() && s.chars().all(|c| c.is_digit(radix));
+        all(a, 10) && all(b, second)
+    })
+}
+
+fn unfinished(name: &str) -> bool {
+    let copy = name
+        .strip_prefix(COPY)
+        .and_then(|n| n.strip_suffix(".tmp"))
+        .is_some_and(|n| numbers(n, 10));
+    let cover = name
+        .strip_prefix(".cover.jpg.tonearm-")
+        .is_some_and(|n| numbers(n, 16));
+    copy || cover
+}
+
+fn old_probe(name: &str, len: u64) -> bool {
+    len == 0
+        && name
+            .strip_prefix(".tonearm-write-test-")
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+pub fn sweep_state(dir: &Path, before: SystemTime) -> u32 {
+    let mut gone = 0;
+    for (entry, kind) in walk(dir, 4).flatten() {
+        let name = entry.file_name();
+        let ours = name
+            .to_str()
+            .and_then(|n| n.strip_suffix(".tmp"))
+            .and_then(|n| n.rsplit_once('.'))
+            .is_some_and(|(_, n)| numbers(n, 10));
+        let old = || {
+            entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| t < before)
+        };
+        if ours && kind.is_file() && old() && std::fs::remove_file(entry.path()).is_ok() {
+            gone += 1;
+        }
+    }
+    gone
+}
+
 pub fn sweep(root: &Path, before: SystemTime) -> (u32, Vec<PathBuf>) {
     let (mut gone, mut kept) = (0, Vec::new());
     for (entry, kind) in walk(root, usize::MAX).flatten() {
@@ -33,18 +80,21 @@ pub fn sweep(root: &Path, before: SystemTime) -> (u32, Vec<PathBuf>) {
         let Some(name) = name.to_str() else {
             continue;
         };
-        if !kind.is_file() || !name.starts_with(".tonearm-") || !name.ends_with(".tmp") {
+        if !kind.is_file() || !name.starts_with('.') {
             continue;
         }
-        if !name.starts_with(COPY) {
+        let known = name.starts_with(".tonearm-") || unfinished(name);
+        let Some(meta) = known.then(|| entry.metadata().ok()).flatten() else {
+            continue;
+        };
+        if unfinished(name) || old_probe(name, meta.len()) {
+            if meta.modified().is_ok_and(|t| t < before)
+                && std::fs::remove_file(entry.path()).is_ok()
+            {
+                gone += 1;
+            }
+        } else if name.ends_with(".tmp") {
             kept.push(entry.path());
-        } else if entry
-            .metadata()
-            .and_then(|m| m.modified())
-            .is_ok_and(|t| t < before)
-            && std::fs::remove_file(entry.path()).is_ok()
-        {
-            gone += 1;
         }
     }
     (gone, kept)
@@ -64,31 +114,37 @@ pub fn same_owner(like: &Metadata, path: &Path) {
 
 fn of_folder(e: std::io::Error) -> FileError {
     match e.kind() {
-        std::io::ErrorKind::ReadOnlyFilesystem | std::io::ErrorKind::PermissionDenied => {
-            FileError::ReadOnlyFolder
+        std::io::ErrorKind::ReadOnlyFilesystem => FileError::ReadOnlyFolder,
+        std::io::ErrorKind::PermissionDenied => FileError::DeniedFolder,
+        std::io::ErrorKind::NotFound => {
+            FileError::Other("the music folder is not there".to_owned())
         }
         _ => e.into(),
     }
 }
 
+#[cfg(unix)]
+fn may_write(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let dir = std::ffi::CString::new(dir.as_os_str().as_bytes())?;
+    // SAFETY: `dir` is a NUL-terminated string that lives through the call.
+    match unsafe { libc::access(dir.as_ptr(), libc::W_OK | libc::X_OK) } {
+        0 => Ok(()),
+        _ => Err(std::io::Error::last_os_error()),
+    }
+}
+
+#[cfg(not(unix))]
+fn may_write(dir: &Path) -> std::io::Result<()> {
+    match std::fs::metadata(dir)?.permissions().readonly() {
+        true => Err(std::io::ErrorKind::PermissionDenied.into()),
+        false => Ok(()),
+    }
+}
+
 pub fn writable(root: &Path) -> Result<(), FileError> {
     must_be_off();
-    let probe = root.join(format!(".tonearm-write-test-{}", std::process::id()));
-    match std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&probe)
-    {
-        Ok(_) => {
-            let _ = std::fs::remove_file(&probe);
-            Ok(())
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            Err(FileError::Other("the music folder is not there".to_owned()))
-        }
-        Err(e) => Err(of_folder(e)),
-    }
+    may_write(root).map_err(of_folder)
 }
 
 fn located(root: &Path, rel: &str) -> Result<PathBuf, FileError> {
@@ -276,24 +332,61 @@ mod tests {
         let root = library(&[
             "a/.tonearm-copy-1-1.tmp",
             "a/.tonearm-1-2.tmp",
+            "a/.cover.jpg.tonearm-12-9fe0",
+            "a/.cover.jpg.tonearm-notes",
+            "a/.tonearm-copy-mine.tmp",
+            "a/.tonearm-write-test-9",
             "a/song.mp3",
         ]);
+        std::fs::write(root.join("a/.tonearm-write-test-12"), "").unwrap();
         let old = SystemTime::now() - std::time::Duration::from_secs(60);
         assert_eq!(sweep(&root, old).0, 0, "newer than the server");
         let later = SystemTime::now() + std::time::Duration::from_secs(60);
         let (gone, kept) = sweep(&root, later);
-        assert_eq!(
-            (gone, kept),
-            (1, vec![root.join("a").join(".tonearm-1-2.tmp")])
-        );
-        assert!(!root.join("a/.tonearm-copy-1-1.tmp").exists());
+        let mut kept: Vec<_> = kept.iter().filter_map(|p| p.file_name()).collect();
+        kept.sort();
+        assert_eq!(gone, 3);
+        assert_eq!(kept, [".tonearm-1-2.tmp", ".tonearm-copy-mine.tmp"]);
+        for gone in [
+            ".tonearm-copy-1-1.tmp",
+            ".cover.jpg.tonearm-12-9fe0",
+            ".tonearm-write-test-12",
+        ] {
+            assert!(!root.join("a").join(gone).exists(), "{gone}");
+        }
+        for other in [".cover.jpg.tonearm-notes", ".tonearm-write-test-9"] {
+            assert!(root.join("a").join(other).exists(), "{other} is not ours");
+        }
         assert!(root.join("a/song.mp3").exists());
+    }
+
+    #[test]
+    fn a_state_write_cut_short_is_swept_and_nothing_else_is() {
+        let state = library(&[
+            "trash.json",
+            "trash.json.12-3.tmp",
+            "thumbs/covers.json.12-4.tmp",
+            "notes.tmp",
+            "a.b-c.tmp",
+        ]);
+        let old = SystemTime::now() - std::time::Duration::from_secs(60);
+        assert_eq!(sweep_state(&state, old), 0, "still being written");
+        let later = SystemTime::now() + std::time::Duration::from_secs(60);
+        assert_eq!(sweep_state(&state, later), 2);
+        for stays in ["trash.json", "notes.tmp", "a.b-c.tmp"] {
+            assert!(state.join(stays).exists(), "{stays}");
+        }
     }
 
     #[test]
     fn a_writable_folder_is_seen_as_such() {
         let root = library(&["a"]);
         assert!(writable(&root).is_ok());
+        assert_eq!(
+            std::fs::read_dir(&root).unwrap().count(),
+            1,
+            "no probe file"
+        );
         assert_eq!(
             writable(&root.join("nowhere")),
             Err(FileError::Other("the music folder is not there".to_owned()))
@@ -313,7 +406,7 @@ mod tests {
             println!("skipped: root writes into read-only folders");
             return;
         }
-        assert_eq!(refused, Err(FileError::ReadOnlyFolder));
+        assert_eq!(refused, Err(FileError::DeniedFolder));
     }
 
     #[test]

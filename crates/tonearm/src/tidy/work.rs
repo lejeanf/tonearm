@@ -1306,10 +1306,6 @@ impl Tidy {
             Ok(later) if later.keeps(&first) => later,
             _ => first,
         };
-        if let Err(e) = sync::rescan(client).await {
-            failed.push(format!("MPD did not rescan: {e}"));
-            return;
-        }
         let mut moved: Vec<sync::Moved> = Vec::new();
         for b in earlier.iter().chain(&batches) {
             if undoing.iter().any(|(u, _)| u.id == b.id) {
@@ -1323,12 +1319,21 @@ impl Tidy {
             moved.extend(tracks.map(|m| (m.to.clone(), m.from.clone(), m.stickers.clone())));
         }
         let root = ready.root.clone();
-        let moved = off(move || {
+        let duplicates = self.cfg.duplicates.clone();
+        let (moved, flags) = off(move || {
             moved.retain(|m| root.join(&m.1).is_file());
-            Ok::<_, FileError>(moved)
+            let pairs: Vec<(String, String)> =
+                moved.iter().map(|m| (m.0.clone(), m.1.clone())).collect();
+            let flags = duplicates.map_or(Ok(()), |d| d.follow(&pairs));
+            Ok::<_, FileError>((moved, flags))
         })
         .await
-        .unwrap_or_default();
+        .unwrap_or_else(|e| (Vec::new(), Err(e.to_string())));
+        failed.extend(flags.err());
+        if let Err(e) = sync::rescan(client).await {
+            failed.push(format!("MPD did not rescan: {e}"));
+            return;
+        }
         failed.extend(sync::follow(client, &moved, &queue).await);
 
         let undone_ids: BTreeSet<u64> = undoing.iter().map(|(b, _)| b.id).collect();
@@ -1908,6 +1913,7 @@ mod tests {
                     online: false,
                     lidarr: None,
                     activity: None,
+                    duplicates: None,
                 }
             }
 

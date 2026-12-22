@@ -202,6 +202,8 @@ pub struct AutomationState {
     pub last_runs: Vec<LastRun>,
     /// IANA name or `UTC`; every `HH:MM` is read in it.
     pub time_zone: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub runs_unsaved: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -92,6 +92,7 @@ test("a running job shows how far it is, with Stop, and locks the buttons", asyn
   await expect(page.getByText("2 files could not move from the old set-aside folder")).toBeVisible();
   await expect(page.getByRole("link", { name: "Settings › Activity" })).toHaveAttribute("href", "#/settings/activity");
   await expect(page.getByRole("button", { name: "Empty trash" })).toBeDisabled();
+  await expect(page.getByText("Wait for “Restoring” to end, or stop it.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Restore Song" })).toBeDisabled();
   await expectNoSeriousAxe(page);
   await card.getByRole("button", { name: "Stop" }).click();
