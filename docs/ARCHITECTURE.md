@@ -735,9 +735,9 @@ naming convention would make, and carries out the ones asked for; `web/tidy_api.
 face (`/api/tidy…`). Nothing is written without a confirmed request, and no file is deleted.
 
 - **Scan.** On request it reads MPD's database (`library::scan::read_all`, the same windows the
-  index uses) and keeps the result until MPD's `db_update` changes. No audio is read. Songs in
-  Tonearm's own folders (`library::model::is_own`: the trash, `.tonearm-…`) are dropped, as in
-  the index, whether or not MPD honours the trash's `.mpdignore`.
+  index uses) and keeps the result until MPD's `db_update` changes. No audio is read. `read_all`
+  drops the songs in Tonearm's own folders (`library::model::is_own`: the trash, `.tonearm-…`),
+  whether or not MPD honours the trash's `.mpdignore`.
 - **Albums** are one folder (disc folders joined) and one album tag, not the index's grouping:
   problems such as a mixed album artist only show inside a folder.
 - **Problems:** no title, artist, album artist, album, track or disc number, year, genre or

@@ -229,10 +229,9 @@ impl Tidy {
         {
             return Ok(s.clone());
         }
-        let (mut songs, stats) = scan::read_all(&mut conn)
+        let (songs, stats) = scan::read_all(&mut conn)
             .await
             .map_err(|e| unavailable(&e))?;
-        songs.retain(|s| !crate::library::model::is_own(&s.uri));
         let tracks = count(songs.len());
         let (groups, spellings) = tokio::task::spawn_blocking(move || analyze::analyze(songs))
             .await
