@@ -199,7 +199,7 @@ impl App {
     pub async fn job_end(&self) -> Result<Value, Error> {
         let started = Instant::now();
         loop {
-            let j = self.get("/api/trash/job").await?.json()?;
+            let j = self.get("/api/trash").await?.json()?;
             if j["job"]["running"] == false {
                 return Ok(j);
             }

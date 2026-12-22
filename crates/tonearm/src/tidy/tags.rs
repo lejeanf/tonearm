@@ -756,59 +756,6 @@ mod tests {
         frame.repeat(4)
     }
 
-    fn round_trip(file: &str, bytes: Vec<u8>) {
-        let d = TempDir::new("tags-rt");
-        let path = d.join(file);
-        std::fs::write(&path, bytes).expect("write");
-        let fields = [
-            Field::Title,
-            Field::Track,
-            Field::Year,
-            Field::AlbumArtist,
-            Field::MbTrack,
-            Field::MbAlbum,
-        ];
-        let one = |f: Field, v: &str| (f, vec![v.to_owned()]);
-        let new: Values = vec![
-            one(Field::Title, "Þögn"),
-            one(Field::Track, "3"),
-            one(Field::Year, "1999"),
-            one(Field::AlbumArtist, "Band"),
-            one(Field::MbTrack, "0f5a2f3c-1b2a-4c3d-9e8f-0123456789ab"),
-            one(Field::MbAlbum, "1f5a2f3c-1b2a-4c3d-9e8f-0123456789ab"),
-        ];
-        let before = read(&path, &fields).expect("read");
-        assert!(before.iter().all(|(_, v)| v.is_empty()), "{before:?}");
-        let seconds = || {
-            let t = std::fs::metadata(&path).and_then(|m| m.modified());
-            t.expect("time")
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("epoch")
-                .as_secs()
-        };
-        let was = seconds();
-        write(&path, &new).expect("tags");
-        assert!(seconds() > was, "MPD would not see the change");
-        assert_eq!(read(&path, &fields).expect("again"), new);
-        write(&path, &before).expect("back");
-        assert_eq!(read(&path, &fields).expect("after"), before);
-        assert_eq!(
-            std::fs::read_dir(&d).expect("list").count(),
-            1,
-            "no leftovers"
-        );
-    }
-
-    #[test]
-    fn flac_tags_round_trip() {
-        round_trip("a.flac", flac());
-    }
-
-    #[test]
-    fn mp3_tags_round_trip() {
-        round_trip("a.mp3", mp3());
-    }
-
     fn tag(frames: &[(&str, Vec<u8>)]) -> Vec<u8> {
         let mut body = Vec::new();
         for (id, content) in frames {
@@ -918,27 +865,6 @@ mod tests {
     }
 
     #[test]
-    fn stacked_tags_become_one_where_the_first_wins() {
-        let (_d, path) = put("stack", &stacked());
-        write(&path, &vec![one(Field::Album, "Record")]).expect("tags");
-        assert!(sound_and_frames_kept(&stacked(), &path, Field::Album));
-        let now = std::fs::read(&path).expect("read");
-        let fields = [Field::Title, Field::Artist, Field::Album];
-        assert_eq!(
-            read(&path, &fields).expect("read"),
-            vec![
-                one(Field::Title, "First"),
-                one(Field::Artist, "Band"),
-                one(Field::Album, "Record"),
-            ]
-        );
-        let mut f = Cursor::new(now);
-        let audio = lofty::mpeg::MpegFile::read_from(&mut f, ParseOptions::new()).expect("read");
-        let tag = audio.id3v2().expect("tag");
-        assert_eq!(tag.get_user_text("MY RATING"), Some("five"));
-    }
-
-    #[test]
     fn a_failed_step_leaves_the_original_as_it_was() {
         for step in ["save", "copy", "check", "rename"] {
             let (d, path) = put(step, &stacked());
@@ -997,37 +923,6 @@ mod tests {
     }
 
     #[test]
-    fn a_file_too_large_to_hold_is_left_alone() {
-        let (d, path) = put("large", &mp3());
-        let file = OpenOptions::new().write(true).open(&path).expect("open");
-        file.set_len(STREAMED + 1).expect("grow");
-        let done = write(&path, &vec![one(Field::Title, "X")]);
-        assert_eq!(done, Err(FileError::TooLarge));
-        assert_eq!(read(&path, &[Field::Title]), Err(FileError::TooLarge));
-        assert_eq!(file.metadata().expect("size").len(), STREAMED + 1);
-        assert_eq!(std::fs::read_dir(&d).expect("list").count(), 1);
-    }
-
-    #[test]
-    fn every_field_reads_back() {
-        let (_d, path) = put("all", &mp3());
-        let all: Values = vec![
-            one(Field::Title, "T"),
-            one(Field::Artist, "A"),
-            one(Field::AlbumArtist, "AA"),
-            one(Field::Album, "L"),
-            one(Field::Track, "3"),
-            one(Field::Disc, "2"),
-            one(Field::Year, "1999"),
-            one(Field::Genre, "Folk"),
-            one(Field::MbTrack, "0f5a2f3c-1b2a-4c3d-9e8f-0123456789ab"),
-            one(Field::MbAlbum, "1f5a2f3c-1b2a-4c3d-9e8f-0123456789ab"),
-            one(Field::MbArtist, "2f5a2f3c-1b2a-4c3d-9e8f-0123456789ab"),
-        ];
-        write(&path, &all).expect("tags");
-    }
-
-    #[test]
     fn frames_the_edit_does_not_name_are_kept() {
         let d = TempDir::new("tags-keep");
         let path = d.join("a.mp3");
@@ -1047,16 +942,6 @@ mod tests {
             audio.id3v2().expect("tag").get(&id),
             Some(Frame::Text(_))
         ));
-    }
-
-    #[test]
-    fn a_file_that_is_not_music_is_left_alone() {
-        let d = TempDir::new("tags-bad");
-        let path = d.join("a.flac");
-        std::fs::write(&path, b"not audio at all").expect("write");
-        assert!(write(&path, &vec![(Field::Title, vec!["X".into()])]).is_err());
-        assert_eq!(std::fs::read(&path).expect("read"), b"not audio at all");
-        assert_eq!(std::fs::read_dir(&d).expect("list").count(), 1);
     }
 
     #[test]
@@ -1163,18 +1048,6 @@ mod tests {
         let tag = audio.vorbis_comments().expect("comments");
         assert_eq!(tag.get("MYTAG"), Some("keep"));
         assert_eq!(tag.get("TITLE"), Some("New"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_read_only_file_is_left_alone() {
-        use std::os::unix::fs::PermissionsExt as _;
-        let (d, path) = put("readonly", &mp3());
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).expect("mode");
-        let done = write(&path, &vec![one(Field::Title, "X")]);
-        assert_eq!(done, Err(FileError::ReadOnly));
-        assert_eq!(std::fs::read(&path).expect("read"), mp3());
-        assert_eq!(std::fs::read_dir(&d).expect("list").count(), 1);
     }
 
     #[test]

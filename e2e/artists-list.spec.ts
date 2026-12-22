@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { catalogFinal, CHANGEABLE, changeLibrary, newCatalog } from "./library-change";
 import { startServer } from "./start-server.mjs";
 
 const ARTISTS = 500;
@@ -20,14 +21,6 @@ async function openArtists(page: Page, url = target.url) {
   await page.goto(`${url}/#/music`);
   await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
   await expect(page.locator(".al a.row").first()).toBeVisible();
-}
-
-async function catalogReplaced(page: Page) {
-  const marks = () => page.evaluate(() => performance.getEntriesByName("ta:library").length);
-  await expect
-    .poll(marks, { timeout: 20_000, message: "the server republished the index (cover check) while the list was open" })
-    .toBeGreaterThanOrEqual(2);
-  console.log("catalogs loaded while the list was open:", await marks());
 }
 
 async function scrollToEnd(page: Page) {
@@ -53,10 +46,12 @@ const rows = (page: Page) =>
 
 test.describe("artists list end", () => {
   test("the list stops at its last artist and says so, also after the library changes", async ({ page }) => {
-    const fresh = await startServer(LIBRARY);
+    const fresh = await startServer({ ...LIBRARY, music: CHANGEABLE });
     try {
       await openArtists(page, fresh.url);
-      await catalogReplaced(page);
+      const drawn = await catalogFinal(page, fresh.url);
+      await changeLibrary(fresh.url);
+      await newCatalog(page, drawn);
       await scrollToEnd(page);
     const seen = await rows(page);
     console.log("rows after scrolling to the end:", JSON.stringify(seen));
@@ -73,10 +68,10 @@ test.describe("artists list end", () => {
   });
 
   test("a library change while scrolled deep keeps the place in the list", async ({ page }) => {
-    const fresh = await startServer(LIBRARY);
+    const fresh = await startServer({ ...LIBRARY, music: CHANGEABLE });
     try {
       await openArtists(page, fresh.url);
-      const marks = () => page.evaluate(() => performance.getEntriesByName("ta:library").length);
+      const drawn = await catalogFinal(page, fresh.url);
       let y = 0;
       while (y < 15_000) {
         y = await page.evaluate(() => {
@@ -95,13 +90,12 @@ test.describe("artists list end", () => {
           return { y: s.scrollTop, row: row?.id ?? "", index: row ? all.indexOf(row) : -1, rows: all.length, height: s.scrollHeight };
         });
       const before = await place();
-      const seen = await marks();
-      console.log("scrolled deep before the republish:", JSON.stringify(before), "catalogs so far:", seen);
-      expect(seen, "the scroll finished before the server republished the index").toBe(1);
-      await expect.poll(marks, { timeout: 20_000, message: "the server republished the index" }).toBeGreaterThanOrEqual(2);
+      console.log("scrolled deep before the change:", JSON.stringify(before));
+      await changeLibrary(fresh.url);
+      await newCatalog(page, drawn);
       await page.waitForTimeout(600);
       const after = await place();
-      console.log("after the republish:", JSON.stringify(after));
+      console.log("after the change:", JSON.stringify(after));
       expect(Math.abs(after.y - before.y), "scroll position kept across the redraw").toBeLessThanOrEqual(60);
       expect(after.row, "same first artist on screen").toBe(before.row);
     } finally {
@@ -110,16 +104,16 @@ test.describe("artists list end", () => {
   });
 
   test("a rail drag held while the library changes keeps the rail still", async ({ page }) => {
-    const fresh = await startServer(LIBRARY);
+    const fresh = await startServer({ ...LIBRARY, music: CHANGEABLE });
     try {
       await openArtists(page, fresh.url);
-      const marks = () => page.evaluate(() => performance.getEntriesByName("ta:library").length);
+      const drawn = await catalogFinal(page, fresh.url);
       const r = (await page.locator(".rail").boundingBox())!;
       const at = (i: number) => r.y + (r.height * (i + 0.5)) / 27;
       await page.mouse.move(r.x + r.width / 2, at(3));
       await page.mouse.down();
-      expect(await marks(), "the press came before the server republished the index").toBe(1);
-      await expect.poll(marks, { timeout: 20_000, message: "the server republished the index" }).toBeGreaterThanOrEqual(2);
+      await changeLibrary(fresh.url);
+      await newCatalog(page, drawn);
       await page.waitForTimeout(300);
       await page.evaluate(() => {
         const w = window as any;
@@ -147,7 +141,7 @@ test.describe("artists list end", () => {
         return [[...(window as any).__letters], (window as any).__boxes];
       });
       await page.mouse.up();
-      console.log("held through the republish, then lit", letters.join(""), "boxes", boxes.length);
+      console.log("held through the change, then lit", letters.join(""), "boxes", boxes.length);
       const moved = boxes.filter(([t, h]) => Math.abs(t - r.y) > 1 || Math.abs(h - r.height) > 1);
       expect(moved, "rail kept its box while the library changed").toEqual([]);
       expect([..."EFGHI"].filter((l) => !letters.includes(l)), "letters the drag never lit").toEqual([]);

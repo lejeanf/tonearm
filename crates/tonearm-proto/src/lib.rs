@@ -30,8 +30,7 @@ pub mod lidarr;
 pub mod tidy;
 pub use lidarr::LidarrState;
 
-/// Bump on any incompatible message change; the interface warns on a mismatch.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -63,6 +62,7 @@ pub enum ServerMsg {
 #[serde(rename_all = "snake_case")]
 pub enum JobOf {
     Tidy,
+    Trash,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

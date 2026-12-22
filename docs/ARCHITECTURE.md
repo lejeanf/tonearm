@@ -84,7 +84,7 @@ Planned work is in [ROADMAP.md](ROADMAP.md).
 | `ratings/` | [Ratings](#ratings): `store` (`ratings.json`), `resolve` (finds rated music after renames), `taste` (the weights, pure), `skip` (random mode). |
 | `trash/` | [Trash](#trash): `bin` (the folder, the list, the job), `plan` (what an album removal moves), `mover` (the one way a file moves), `migrate` (the start-up check and the move of `.tonearm-removed`), album removal and restore (`mod`). |
 | `fileerror.rs` | `FileError`: why a file could not be read, written or moved, the sentence the page shows for it and whether trying again can help. Tags & names, Duplicates and the trash share it. |
-| `jobs.rs` | The state of one long job (`Job`): a watch channel of `tidy::WorkStatus` with begin, update, stop and end. [Writing](#writing) uses it. |
+| `jobs.rs` | One long job (`Job`): a watch channel of `tidy::WorkStatus` with begin, update, stop and end, a count of what moved and failed (`step`, with the keys to try again), a queue of work that joins the running job (`Queue`) and a guard that ends the job if its task panics. [Writing](#writing) and [the trash](#trash) use it. |
 | `fixes.rs` | [Fix counts](#fix-counts): what each fixing page has left to do, counted in one place. |
 | `waveform/` | Peak envelopes for the seek bar ([Seek bar and waveform](#seek-bar-and-waveform)). |
 | `room.rs`, `room_meters.rs` | The cuemix-web link and its output meters. |
@@ -470,6 +470,12 @@ the interface waits for MPD to answer a browsing question.
   immutable, so the HTTP cache keeps it across visits) and does A-Z and artist and album
   search in memory. An album's tracks (`/api/library/album/{id}`) and track search
   (`/api/library/search?q=`) come from the server.
+- **Search:** both sides use `tonearm_proto::library::search_key` (`fold`, then accents typed
+  as separate marks and apostrophes dropped, punctuation as spaces, `&` as "and", `þ` as
+  "th") and `Query::rank`: every word must be in the name, a track's guest artist or the
+  artist and album around it, at least one of them in the name or guest; exact, prefix, all
+  words in the name, the rest. `search_key` is for searching only: ids and grouping use
+  `fold`, so changing how search reads a name renumbers nothing.
 - **Playing:** `LibraryPlay` (an artist, album or track, in order or shuffled, optionally from
   one track) and `LibraryQueue` (append, or play next) turn into one MPD command list of
   `clear`/`add`/`play`. Only paths that are in the index are ever sent, at most 5,000.
@@ -741,11 +747,10 @@ and `aside`, the spare ones (a song whose kept copy was changed to a spare one h
 copies flagged and none set aside: the kept copy never moves). The server runs it as the
 trash's job: each copy succeeds or fails alone, the job goes on past a failure and ends with
 "N of M fixed, K failed" and one reason per failure; **Retry failed**
-(`POST /api/trash/retry`) runs it again on what failed. The job card (`bin_table::Job`)
-follows `GET /api/trash/job` every second while the job runs, also after an answer that
-failed, and the page reads the overview again when the job ends; while the first check runs
-it reads the overview every 1.5 s. The server's push alone is not enough, because the last
-one comes before MPD's rescan ends.
+(`POST /api/trash/retry`) runs it again on what failed. The job card (`bin_table::Job`, a
+`job_card::JobCard`) shows the trash's job as the server pushes it, and the page reads the
+overview again when the job ends; while the first check runs it reads the overview every
+1.5 s. The last push comes after MPD's rescan.
 
 ## Tags and names
 
@@ -754,9 +759,9 @@ naming convention would make, and carries out the ones asked for; `web/tidy_api.
 face (`/api/tidy…`). Nothing is written without a confirmed request, and no file is deleted.
 
 - **Scan.** On request it reads MPD's database (`library::scan::read_all`, the same windows the
-  index uses) and keeps the result until MPD's `db_update` changes. No audio is read. Songs in
-  Tonearm's own folders (`library::model::is_own`: the trash, `.tonearm-…`) are dropped, as in
-  the index, whether or not MPD honours the trash's `.mpdignore`.
+  index uses) and keeps the result until MPD's `db_update` changes. No audio is read. `read_all`
+  drops the songs in Tonearm's own folders (`library::model::is_own`: the trash, `.tonearm-…`),
+  whether or not MPD honours the trash's `.mpdignore`.
 - **Albums** are one folder (disc folders joined) and one album tag, not the index's grouping:
   problems such as a mixed album artist only show inside a folder.
 - **Problems:** no title, artist, album artist, album, track or disc number, year, genre or
@@ -850,20 +855,20 @@ face (`/api/tidy…`). Nothing is written without a confirmed request, and no fi
   the server accepts it; a refusal keeps the artist. **Merge all** posts
   `/api/tidy/spellings` with the spelling to keep for each artist: the one chosen in the list,
   else the most used, and nothing for an artist whose two top spellings tie.
-- **The merge queue** (`SpellQueue` in `tidy/work.rs`, one mutex) lets spelling merges follow
+- **The merge queue** (`jobs::Queue` with the record in `tidy/work.rs`, one mutex) lets spelling merges follow
   one another without waiting for MPD. A merge asked while a merge job runs joins that job:
-  `add` appends its batch, its file stamps and the restart record (`tidy-retry.json`, written
+  `place` appends its batch, its file stamps and the restart record (`tidy-retry.json`, written
   by `keep_for_retry` as for any tag job), and the job's loop takes waiting batches with `next`
   until there are none. The job's first step writes the queue's record under the queue's lock,
   so a merge that joined before it is kept. `next` finding none ends the job's part in the queue under the same
-  lock as `add`, so a batch either joins the running job or starts a new one. `place` decides
+  lock as `place`, so a batch either joins the running job or starts a new one. `place` decides
   under that lock: join the job that writes, start one, or wait. Between `next` finding none
-  and the job's end a new merge waits on the queue's `ending` watch channel, which `ended`
-  clears, then asks `place` again, so jobs ending one after the other each make it wait; it
+  and the job's end a new merge waits on the queue's `ending` watch channel, which the job's
+  end clears, then asks `place` again, so jobs ending one after the other each make it wait; it
   is not refused for timing (after `ENDING_PATIENCE`, 10 minutes, it is
   refused with a reason). A merge job ends
   when its files are written, without `follow`: its batches stay unsynced in the journal.
-  `settle` then waits `SETTLE` (2 s; 1 s in the crate's unit tests, so the HTTP tests in
+  The queue then waits its settle delay (2 s; 1 s in the crate's unit tests, so the HTTP tests in
   `tests/tag_paths.rs` run with 2 s and the job tests with 1 s); every merge asked meanwhile takes a new turn, and only
   the latest turn, with no job running, runs `catch_up`: one `follow` (the MPD rescan) over
   the batches unsynced when it starts. A merge written during that rescan is not in that list
@@ -1124,8 +1129,8 @@ and the comparison working.
   (409) while one runs. The task holds Duplicates' `writing` lock, then the trash's. Every
   set-aside goes through `move_one`. When the moving ends the two lists are saved, the task
   asks MPD to rescan and waits for it there, not in a request (requests end after 15 s), then
-  writes the summary and the Activity entry. The page's card has the markup of Tags & names'
-  card (`views/tidy.rs`, `Job`): keep the two alike.
+  writes the summary and the Activity entry. The page's card is the one Tags & names uses
+  (`views/job_card.rs`).
 - **Activity.** Each action that changed something writes one entry when it ends.
 - **State:** `<state>/duplicates.json` (flagged and dismissed; private, replaced atomically,
   100,000 entries a list). A flag, unflag or dismissal that cannot be saved is taken back and
@@ -1224,6 +1229,9 @@ finder's walk, the music-folder probe).
   what had not begun. A folder copied across filesystems that fails halfway is put back whole
   (`mover::carry`). In debug builds `fsutil::must_be_off` panics when file work runs on a
   thread that serves requests, which the tests rely on.
+- **Job status on the socket.** The server sends `Job { of: Trash }` (`ServerMsg`) when a
+  client connects and as the job changes, as it does for Tags & names (at most one message
+  every 250 ms while only the counts move).
 - **Free space** (`space.rs`). Whether the folder can be written is a permission question
   (`files::writable`, `access(2)`): no file is created, so a full disk never stops the trash
   from being emptied. Read-only, no permission and full have their own reasons. Work that needs
@@ -1275,11 +1283,15 @@ finder's walk, the music-folder probe).
 - **Emptying** deletes every entry and every numbered folder not in the list; other unlisted
   items stay until their own Delete.
 - **The job.** Restoring several, emptying, Duplicates' Fix and set-aside, and the start-up
-  check are one job at a time (`Bin::begin`; a second is refused with 409). The task answers
+  check are one job at a time (a `jobs::Job` that `Bin::begin` starts; a second is refused
+  with 409). The task answers
   202 with its status (`tidy::WorkStatus`). Each item succeeds or fails on its own
   (`Bin::stepped`) and the job goes on; it ends with "N of M restored, K failed" and one line
-  per failure with its reason, kept until the next job. The job that started keeps how to
-  run again on what failed (`Bin::retry_with`), which `POST /api/trash/retry` does. A stop
+  per failure with its reason, kept until the next job. Every job but the check is started
+  by `Bin::run_job` from a `Task` (restore, empty, or Duplicates' moves), whose `prepare` makes
+  the checks and says what to work through; the job keeps its task, and `POST /api/trash/retry`
+  (`Bin::retry`) hands it the keys that failed. Emptying ignores them and lists the trash
+  again. A stop
   ends it after the item it is on. A single removal or restore is refused (409, "wait for
   it, or stop it") while a job runs rather than waiting behind it (`Bin::single`). A task
   that ends any other way still clears `running` (`Running`).
@@ -1292,9 +1304,8 @@ finder's walk, the music-folder probe).
   that cannot move stays, is logged, counted on the Trash page (`left_behind`) and tried again
   at the next start. An old entry whose file is gone is dropped and logged, but only when the
   music folder is there. Nothing is deleted, and a second run changes nothing.
-- **HTTP** (`web/ratings_api.rs`): `GET /api/trash` (the list newest first, `folder`,
-  `ghosts`, `left_behind`, `job`, `retry`, `writable`, `why`), `GET /api/trash/job` (`job`
-  and `retry` alone, from memory: what a page asks while a job runs),
+- **HTTP** (`web/trash_api.rs`): `GET /api/trash` (the list newest first, `folder`,
+  `ghosts`, `left_behind`, `job`, `writable`, `why`),
   `GET /api/trash/preview/{album}`; `POST /api/trash/remove`, `restore` (one entry, answered
   when done, for Undo), `restore-many` (`{ids}`, a job), `empty` (a job), `retry` (a job),
   `stop`, and `ghost/delete` (`{name}`, one plain name). Changes are gated like the cover
@@ -1306,11 +1317,11 @@ finder's walk, the music-folder probe).
   (the table of Duplicates' Flagged, with Restore; one row calls `restore`, several
   `restore-many`) and the unlisted items. The job card (`bin_table::Job`) is the same on this
   page and on Duplicates and shows the trash's job whichever page started it, also on a page
-  opened while it runs: it starts from the `job` the page read, follows it with
-  `GET /api/trash/job` every second while it runs, and has the page read its list again when
-  it ends. It shows the summary, the failures and **Retry failed** while there are some.
+  opened while it runs: it follows the job the socket pushes and has the page read its list
+  again when the job ends. It shows the summary, the failures and **Retry failed (N)** while
+  `WorkStatus::retry` is above zero.
   Links to the page: Liked & disliked, the end of a job in Duplicates (`Job` with
-  `to_trash`), and Settings › Library (in the `sections` chunk). Nothing of it is in a tab's
+  `trash_link`), and Settings › Library (in the `sections` chunk). Nothing of it is in a tab's
   first load: the first module only gains the route.
 
 ## Fix counts

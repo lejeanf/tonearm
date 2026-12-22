@@ -19,6 +19,7 @@ use crate::duplicates::Renames;
 use crate::engine::activity::NewEntry;
 use crate::fileerror::FileError;
 use crate::fsutil::{DEADLINE, WHOLE_FILE, off, off_late, off_within};
+use crate::jobs::Join;
 use crate::library::model::{DbSong, parent};
 use crate::trash::mover;
 
@@ -31,10 +32,6 @@ const MAX_NAMED: usize = 5;
 const STALL: Duration = Duration::from_millis(500);
 const WAITING: &str = "Finishing earlier writes";
 const ENDING_PATIENCE: Duration = Duration::from_secs(600);
-#[cfg(not(test))]
-const SETTLE: Duration = Duration::from_secs(2);
-#[cfg(test)]
-const SETTLE: Duration = Duration::from_secs(1);
 
 const RETRY_FILE: &str = "tidy-retry.json";
 
@@ -78,110 +75,73 @@ impl Again {
     }
 }
 
-pub(super) struct SpellQueue {
-    record: Option<Again>,
-    waiting: Batches,
+#[derive(Default)]
+pub(super) struct Merge {
+    record: Again,
     written: BTreeSet<String>,
-    turn: u64,
-    ending: tokio::sync::watch::Sender<bool>,
 }
 
-impl Default for SpellQueue {
-    fn default() -> Self {
-        Self {
-            record: None,
-            waiting: Batches::new(),
-            written: BTreeSet::new(),
-            turn: 0,
-            ending: tokio::sync::watch::Sender::new(false),
-        }
-    }
-}
+pub(super) type TidyJob = crate::jobs::Job<Merge, (String, Vec<Change>)>;
 
-impl SpellQueue {
+type Line = crate::jobs::Line<Merge, (String, Vec<Change>)>;
+
+impl Line {
     pub(super) fn hides(&self, key: &str) -> bool {
-        self.written.contains(key)
-    }
-
-    fn running(&self) -> bool {
-        self.record.is_some()
+        self.slot.written.contains(key)
     }
 
     fn record(&self) -> Option<Again> {
-        self.record.as_ref().map(|r| Again {
+        self.queue.is_open().then(|| Again {
             interrupted: true,
-            batches: r.batches.clone(),
-            seen: r.seen.clone(),
+            batches: self.slot.record.batches.clone(),
+            seen: self.slot.record.seen.clone(),
         })
     }
 
     fn open(&mut self, batches: &Batches, seen: &Seen) {
-        self.record = Some(Again {
+        self.slot.record = Again {
             interrupted: true,
             batches: batches.clone(),
             seen: seen.clone(),
-        });
-    }
-
-    fn add(&mut self, batches: &Batches, seen: &Seen) -> Option<Again> {
-        let record = self.record.as_mut()?;
-        record.batches.extend(batches.iter().cloned());
-        record.seen.extend(seen.clone());
-        self.waiting.extend(batches.iter().cloned());
-        Some(Again {
-            interrupted: true,
-            batches: record.batches.clone(),
-            seen: record.seen.clone(),
-        })
+        };
+        self.queue.open();
     }
 
     fn next(&mut self, seen: &mut Seen) -> Batches {
-        let Some(record) = &self.record else {
-            return Batches::new();
-        };
-        if self.waiting.is_empty() {
-            self.record = None;
-            self.ending.send_replace(true);
-        } else {
-            seen.extend(record.seen.clone());
+        let next = self.queue.take_waiting();
+        if !next.is_empty() {
+            seen.extend(self.slot.record.seen.clone());
         }
-        std::mem::take(&mut self.waiting)
+        next
     }
 
     fn asked(&mut self, keys: impl IntoIterator<Item = String>) {
-        self.turn += 1;
-        self.written.extend(keys);
-    }
-
-    fn wait(&mut self) -> u64 {
-        self.turn += 1;
-        self.turn
-    }
-
-    fn settled(&self, turn: u64) -> bool {
-        self.turn == turn
+        self.queue.postpone();
+        self.slot.written.extend(keys);
     }
 
     fn rescanned(&mut self, seen: &BTreeSet<String>) {
-        self.written.retain(|k| !seen.contains(k));
+        self.slot.written.retain(|k| !seen.contains(k));
     }
 
     fn followed(&mut self) {
-        self.written.clear();
+        self.slot.written.clear();
     }
 
     fn place(&mut self, batches: &Batches, seen: &Seen) -> Place {
-        if *self.ending.borrow() {
-            return Place::Wait(self.ending.subscribe());
+        match self.queue.join(batches) {
+            Join::Wait(ending) => Place::Wait(ending),
+            Join::Start => Place::Start,
+            Join::Joined => {
+                self.slot.record.batches.extend(batches.iter().cloned());
+                self.slot.record.seen.extend(seen.clone());
+                Place::Joined(Again {
+                    interrupted: true,
+                    batches: self.slot.record.batches.clone(),
+                    seen: self.slot.record.seen.clone(),
+                })
+            }
         }
-        match self.add(batches, seen) {
-            Some(record) => Place::Joined(record),
-            None => Place::Start,
-        }
-    }
-
-    fn ended(&mut self) {
-        self.ending.send_replace(false);
     }
 }
 
@@ -641,7 +601,7 @@ impl Tidy {
         let files: usize = batches.iter().map(|(_, c)| per_file(c).len()).sum();
         loop {
             let mut ending = {
-                let mut merges = lock(&self.merges);
+                let mut merges = self.work.line();
                 match merges.place(&batches, &seen) {
                     Place::Wait(ending) => ending,
                     Place::Joined(record) => {
@@ -673,11 +633,11 @@ impl Tidy {
     }
 
     fn settle(self: &Arc<Self>, ready: Ready) {
-        let turn = lock(&self.merges).wait();
+        let (turn, delay) = self.work.line().queue.settle();
         let this = self.clone();
         tokio::spawn(async move {
-            tokio::time::sleep(SETTLE).await;
-            if lock(&this.merges).settled(turn) && !this.work.status().running {
+            tokio::time::sleep(delay).await;
+            if this.work.line().queue.settled(turn) && !this.work.status().running {
                 this.catch_up(&ready).await;
             }
         });
@@ -691,7 +651,7 @@ impl Tidy {
         let Ok(waiting) = off(move || Ok::<_, FileError>(journal.unsynced())).await else {
             return;
         };
-        let written = lock(&self.merges).written.clone();
+        let written = self.work.line().slot.written.clone();
         let first = sync::queue(&client).await.unwrap_or_default();
         let mut failed = Vec::new();
         self.follow(
@@ -704,7 +664,7 @@ impl Tidy {
             &mut failed,
         )
         .await;
-        lock(&self.merges).rescanned(&written);
+        self.work.line().rescanned(&written);
         self.forget_scan().await;
         for why in failed.iter().take(MAX_LOGGED) {
             let message = format!("Problem writing tags: {why}");
@@ -714,7 +674,7 @@ impl Tidy {
 
     fn spelling_of(&self, s: &Scan, name: &str) -> Result<(String, Vec<Change>), TidyError> {
         let key = spelling_key(name);
-        if lock(&self.merges).hides(&key)
+        if self.work.line().hides(&key)
             || !s
                 .spellings
                 .iter()
@@ -884,7 +844,12 @@ impl Tidy {
         lock(&self.run_log).start();
         let this = self.clone();
         let what = what.to_owned();
+        let kept = self.clone();
+        let guard = self
+            .work
+            .guard(move |s| s.retry = lock(&kept.again).files());
         tokio::spawn(async move {
+            let _guard = guard;
             let mut job = job;
             if let Job::Tags(batches, _, _, seen, _) = &mut job {
                 let (it, root, planned) = (this.clone(), ready.root.clone(), batches.clone());
@@ -898,7 +863,7 @@ impl Tidy {
                             })
                             .collect()
                     });
-                    let merges = lock(&it.merges);
+                    let merges = it.work.line();
                     it.keep_for_retry(merges.record().unwrap_or_else(|| Again {
                         interrupted: true,
                         batches: planned,
@@ -911,12 +876,12 @@ impl Tidy {
                 .ok();
             }
             this.after_late_writes(&what).await;
-            let merging = lock(&this.merges).running();
+            let merging = this.work.line().queue.is_open();
             let (summary, mut failed, again) = this.run(ready.clone(), job, !merging).await;
             if merging {
                 this.settle(ready);
             } else {
-                lock(&this.merges).followed();
+                this.work.line().followed();
             }
             let it = this.clone();
             let retry = again.files();
@@ -932,7 +897,6 @@ impl Tidy {
                 s.failed = failed;
                 s.retry = retry;
             });
-            lock(&this.merges).ended();
         });
         Ok(())
     }
@@ -1143,7 +1107,7 @@ impl Tidy {
                 let mut list = std::collections::VecDeque::from(list);
                 loop {
                     let Some((label, changes)) = list.pop_front() else {
-                        list.extend(lock(&self.merges).next(&mut seen));
+                        list.extend(self.work.line().next(&mut seen));
                         total += list.iter().map(|(_, c)| per_file(c).len()).sum::<usize>();
                         if list.is_empty() {
                             break;
@@ -1963,6 +1927,7 @@ mod tests {
     }
 
     mod jobs {
+        use crate::jobs::SETTLE;
         use std::sync::Mutex;
         use std::sync::atomic::{AtomicU32, Ordering};
         use std::time::Duration;
@@ -2587,14 +2552,18 @@ mod tests {
         #[test]
         fn a_batch_that_arrives_as_the_job_ends_starts_a_new_job() {
             let batch = |name: &str| vec![(name.to_owned(), Vec::new())];
-            let mut queue = SpellQueue::default();
+            let job = TidyJob::default();
+            let mut queue = job.line();
             let mut seen = Seen::new();
             assert!(
-                queue.add(&batch("early"), &seen).is_none(),
+                matches!(queue.place(&batch("early"), &seen), Place::Start),
                 "no job, nothing to join"
             );
             queue.open(&batch("first"), &seen);
-            assert!(queue.add(&batch("second"), &seen).is_some());
+            assert!(matches!(
+                queue.place(&batch("second"), &seen),
+                Place::Joined(_)
+            ));
             assert_eq!(
                 queue.next(&mut seen),
                 batch("second"),
@@ -2602,7 +2571,7 @@ mod tests {
             );
             assert_eq!(queue.next(&mut seen), Batches::new());
             assert!(
-                queue.add(&batch("third"), &seen).is_none(),
+                matches!(queue.place(&batch("third"), &seen), Place::Wait(_)),
                 "a job that found the queue empty takes no more batches"
             );
         }
@@ -2696,7 +2665,7 @@ mod tests {
         async fn a_merge_asked_while_a_job_takes_long_to_end_waits_for_it() {
             let rig = Rig::new(spelled(&TWO_ARTISTS));
             {
-                let mut queue = lock(&rig.tidy.merges);
+                let mut queue = rig.tidy.work.line();
                 queue.open(&Batches::new(), &Seen::new());
                 queue.next(&mut Seen::new());
             }
@@ -2709,7 +2678,6 @@ mod tests {
                 "a merge waits for the job that is ending"
             );
             rig.tidy.work.end(|_| {});
-            lock(&rig.tidy.merges).ended();
             let asked = asked.await.expect("joins");
             assert_eq!(asked, Ok(()), "a merge waits for the job that is ending");
             rig.ended().await;
@@ -2734,7 +2702,7 @@ mod tests {
             let seen: Seen = files
                 .filter_map(|f| Some((f.clone(), tags::stamp(&rig.path(f))?)))
                 .collect();
-            let placed = lock(&rig.tidy.merges).place(&joining, &seen);
+            let placed = rig.tidy.work.line().place(&joining, &seen);
             let Place::Joined(record) = placed else {
                 panic!("the merge joins the job that started");
             };
@@ -2754,30 +2722,31 @@ mod tests {
         #[test]
         fn a_merge_waits_for_each_of_two_jobs_that_end_back_to_back() {
             let (batches, seen) = (Batches::new(), Seen::new());
-            let mut queue = SpellQueue::default();
-            let ending = |queue: &mut SpellQueue| {
-                queue.open(&batches, &seen);
-                queue.next(&mut Seen::new());
+            let job = TidyJob::default();
+            let ending = || {
+                job.line().open(&batches, &seen);
+                job.line().next(&mut Seen::new());
             };
-            ending(&mut queue);
-            let Place::Wait(first) = queue.place(&batches, &seen) else {
+            let place = || job.line().place(&batches, &seen);
+            ending();
+            let Place::Wait(first) = place() else {
                 panic!("a merge waits for the first job that is ending");
             };
-            queue.ended();
+            job.end(|_| {});
             assert!(!*first.borrow(), "the first job ended");
-            ending(&mut queue);
+            ending();
             assert!(
-                matches!(queue.place(&batches, &seen), Place::Wait(_)),
+                matches!(place(), Place::Wait(_)),
                 "a merge waits for the second job that is ending"
             );
-            queue.ended();
+            job.end(|_| {});
             assert!(
-                matches!(queue.place(&batches, &seen), Place::Start),
+                matches!(place(), Place::Start),
                 "a merge starts a job once none is ending"
             );
-            queue.open(&batches, &seen);
+            job.line().open(&batches, &seen);
             assert!(
-                matches!(queue.place(&batches, &seen), Place::Joined(_)),
+                matches!(place(), Place::Joined(_)),
                 "a merge joins the job that writes"
             );
         }

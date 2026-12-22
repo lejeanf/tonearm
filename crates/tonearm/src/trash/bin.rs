@@ -9,17 +9,18 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 use tonearm_proto::Rating;
 use tonearm_proto::ratings::{TrashGhost, TrashItem, TrashKind, TrashList};
 use tonearm_proto::tidy::{WorkStatus, grouped};
 
 use super::mover;
 use crate::duplicates::audio::Stamp;
-use crate::engine::activity::MAX_ITEMS;
 use crate::fileerror::FileError;
 use crate::fsutil::{
     DEADLINE, Late, must_be_off, off, off_late, real_dir, remove_empty, there, walk,
 };
+use crate::jobs;
 use crate::library::model::parent;
 use crate::space::Disk;
 use crate::tidy::files;
@@ -93,20 +94,6 @@ pub(super) struct Album<'a> {
     pub rating: Option<Rating>,
 }
 
-pub type Retry = Arc<
-    dyn Fn(Vec<String>) -> Pin<Box<dyn Future<Output = Result<WorkStatus, String>> + Send>>
-        + Send
-        + Sync,
->;
-
-#[derive(Default)]
-struct Job {
-    status: WorkStatus,
-    moved: Vec<String>,
-    failed_keys: Vec<String>,
-    retry: Option<Retry>,
-}
-
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Startup {
     pub renamed: bool,
@@ -122,15 +109,25 @@ pub struct Bin {
     path: Option<PathBuf>,
     store: Mutex<Store>,
     pub writing: tokio::sync::Mutex<()>,
-    job: Mutex<Job>,
-    stop: AtomicBool,
+    job: Arc<Job>,
     left_behind: AtomicUsize,
     late: Arc<Late>,
     saving: Mutex<()>,
     old_dir: AtomicBool,
 }
 
-pub struct Running(Arc<Bin>);
+pub type Steps = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+pub type Preparing =
+    Pin<Box<dyn Future<Output = Result<(&'static str, usize, Steps), String>> + Send>>;
+
+pub trait Task: Send + Sync {
+    fn prepare(self: Arc<Self>, again: Option<Vec<String>>) -> Preparing;
+}
+
+type Job = jobs::Job<Option<Arc<dyn Task>>>;
+
+pub type Running = jobs::Guard<Option<Arc<dyn Task>>, ()>;
 
 pub struct Ended {
     pub summary: String,
@@ -138,18 +135,6 @@ pub struct Ended {
     pub moved: usize,
     pub items: Vec<String>,
     pub failed: Vec<String>,
-}
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        let mut job = self.0.job_lock();
-        if job.status.running {
-            job.status.running = false;
-            job.status.stopping = false;
-            job.status.current.clear();
-            "Interrupted".clone_into(&mut job.status.summary);
-        }
-    }
 }
 
 #[cfg(unix)]
@@ -281,17 +266,12 @@ impl Bin {
             path,
             store: Mutex::new(store),
             writing: tokio::sync::Mutex::new(()),
-            job: Mutex::new(Job::default()),
-            stop: AtomicBool::new(false),
+            job: Arc::default(),
             left_behind: AtomicUsize::new(0),
             late: Arc::default(),
             saving: Mutex::new(()),
             old_dir: AtomicBool::new(false),
         })
-    }
-
-    fn job_lock(&self) -> std::sync::MutexGuard<'_, Job> {
-        lock(&self.job)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Store> {
@@ -350,33 +330,40 @@ impl Bin {
 
     pub fn begin(self: &Arc<Self>, what: &str, total: usize) -> Result<Running, String> {
         self.settled()?;
-        let mut job = self.job_lock();
-        if job.status.running {
-            return Err(format!(
-                "\"{}\" is still running: wait for it, or stop it",
-                job.status.what
-            ));
+        if !self.job.begin(what, true) {
+            return Err(self.busy());
         }
-        *job = Job {
-            status: WorkStatus {
-                running: true,
-                what: what.to_owned(),
-                total: count(total),
-                stoppable: true,
-                ..WorkStatus::default()
-            },
-            ..Job::default()
-        };
-        self.stop.store(false, Ordering::SeqCst);
-        Ok(Running(self.clone()))
+        self.job.update(|s| s.total = count(total));
+        self.job.line().slot = None;
+        Ok(self.job.guard(|_| {}))
     }
 
-    pub fn retry_with(&self, retry: Retry) {
-        self.job_lock().retry = Some(retry);
+    fn busy(&self) -> String {
+        format!(
+            "\"{}\" is still running: wait for it, or stop it",
+            self.job.status().what
+        )
+    }
+
+    pub async fn run_job(
+        self: &Arc<Self>,
+        task: Arc<dyn Task>,
+        again: Option<Vec<String>>,
+    ) -> Result<WorkStatus, String> {
+        let (what, total, steps) = task.clone().prepare(again).await?;
+        let running = self.begin(what, total)?;
+        self.job.line().slot = Some(task);
+        self.job.offer_retry();
+        let started = self.job();
+        tokio::spawn(async move {
+            let _running = running;
+            steps.await;
+        });
+        Ok(started)
     }
 
     pub fn unstoppable(&self) {
-        self.job_lock().status.stoppable = false;
+        self.job.update(|s| s.stoppable = false);
     }
 
     pub fn set_left_behind(&self, n: usize) {
@@ -388,118 +375,94 @@ impl Bin {
     }
 
     pub fn stop_asked(&self, label: &str) -> bool {
-        if self.stop.load(Ordering::SeqCst) {
+        if self.job.stop_asked() {
             return true;
         }
-        label.clone_into(&mut self.job_lock().status.current);
+        self.job.update(|s| label.clone_into(&mut s.current));
         false
     }
 
-    pub fn stepped(&self, key: &str, label: &str, r: Result<bool, String>) {
-        let mut job = self.job_lock();
-        job.status.done += 1;
-        match r {
-            Ok(false) => {}
-            Ok(true) => {
-                job.status.moved += 1;
-                if job.moved.len() < MAX_ITEMS {
-                    job.moved.push(label.to_owned());
-                }
-            }
-            Err(why) => {
-                job.status.errors += 1;
-                job.status.failed.push(format!("{label}: {why}"));
-                job.failed_keys.push(key.to_owned());
-            }
-        }
+    pub fn stepped(&self, key: &str, label: &str, done: Result<bool, FileError>) {
+        self.job.step(key, label, done);
     }
 
     pub fn failed(&self, why: String) {
-        self.job_lock().status.failed.push(why);
+        self.job.update(|s| s.failed.push(why));
     }
 
     pub fn wind_down(&self) -> u32 {
-        let mut job = self.job_lock();
-        job.status.current.clear();
-        job.status.stoppable = false;
-        if job.status.moved > 0 {
-            "Updating the library".clone_into(&mut job.status.what);
-        }
-        job.status.moved
-    }
-
-    pub fn summarize(&self, did: &str, rescan: Option<String>) {
-        self.ending(did, rescan);
-        self.end();
+        self.job.update(|s| {
+            s.current.clear();
+            s.stoppable = false;
+            if s.moved > 0 {
+                "Updating the library".clone_into(&mut s.what);
+            }
+        });
+        self.job.status().moved
     }
 
     pub fn ending(&self, did: &str, rescan: Option<String>) -> Ended {
-        let mut job = self.job_lock();
-        if let Some(why) = rescan {
-            job.status.failed.push(why);
-        }
-        let s = &mut job.status;
-        let mut summary = format!(
-            "{} of {} {did}",
-            grouped(s.done - s.errors),
-            grouped(s.total)
-        );
-        if s.done < s.total {
-            summary.push_str(&format!(
-                ", stopped before the other {}",
-                grouped(s.total - s.done)
-            ));
-        }
-        if s.errors > 0 {
-            summary.push_str(&format!(", {} failed", grouped(s.errors)));
-        }
-        s.summary.clone_from(&summary);
-        s.stopping = false;
+        self.job.update(|s| {
+            s.failed.extend(rescan);
+            let mut summary = format!(
+                "{} of {} {did}",
+                grouped(s.done - s.errors),
+                grouped(s.total)
+            );
+            if s.done < s.total {
+                summary.push_str(&format!(
+                    ", stopped before the other {}",
+                    grouped(s.total - s.done)
+                ));
+            }
+            if s.errors > 0 {
+                summary.push_str(&format!(", {} failed", grouped(s.errors)));
+            }
+            s.summary = summary;
+            s.stopping = false;
+        });
+        let s = self.job.status();
         Ended {
-            summary,
+            summary: s.summary,
             total: s.total,
             moved: s.moved as usize,
-            failed: s.failed.clone(),
-            items: job.moved.clone(),
+            failed: s.failed,
+            items: self.job.moved(),
         }
     }
 
     pub fn end(&self) {
-        self.job_lock().status.running = false;
+        self.job.end(|_| {});
     }
 
     pub fn end_as(&self, summary: String) {
-        let mut job = self.job_lock();
-        if summary.is_empty() && job.status.failed.is_empty() {
-            *job = Job::default();
-        } else {
-            job.status.summary = summary;
-            job.status.current.clear();
-            job.status.running = false;
-        }
+        self.job.end(|s| {
+            if summary.is_empty() && s.failed.is_empty() {
+                *s = WorkStatus::default();
+            } else {
+                s.summary = summary;
+            }
+        });
+    }
+
+    pub fn job_status(&self) -> watch::Receiver<WorkStatus> {
+        self.job.subscribe()
     }
 
     pub fn job(&self) -> WorkStatus {
-        self.job_lock().status.clone()
+        self.job.status()
     }
 
-    pub fn can_retry(&self) -> bool {
-        let job = self.job_lock();
-        !job.status.running && job.retry.is_some() && !job.failed_keys.is_empty()
-    }
-
-    pub async fn retry(&self) -> Result<WorkStatus, String> {
-        let (retry, keys) = {
-            let job = self.job_lock();
-            if job.status.running {
-                return Err("it is still running".to_owned());
-            }
-            match &job.retry {
-                Some(r) if !job.failed_keys.is_empty() => (r.clone(), job.failed_keys.clone()),
-                _ => return Err("nothing to try again".to_owned()),
-            }
-        };
-        retry(keys).await
+    pub async fn retry(self: &Arc<Self>) -> Result<WorkStatus, String> {
+        if self.job.status().running {
+            return Err("it is still running".to_owned());
+        }
+        let keys = self.job.failed_keys();
+        let task = self.job.line().slot.clone();
+        match task {
+            Some(task) if !keys.is_empty() => self.run_job(task, Some(keys)).await,
+            _ => Err("nothing to try again".to_owned()),
+        }
     }
 
     pub async fn single(&self) -> Result<tokio::sync::MutexGuard<'_, ()>, String> {
@@ -514,22 +477,14 @@ impl Bin {
 
     pub fn idle(&self) -> Result<(), String> {
         self.settled()?;
-        let job = self.job_lock();
-        if job.status.running {
-            return Err(format!(
-                "\"{}\" is still running: wait for it, or stop it",
-                job.status.what
-            ));
+        if self.job.status().running {
+            return Err(self.busy());
         }
         Ok(())
     }
 
     pub fn stop(&self) {
-        let mut job = self.job_lock();
-        if job.status.running && job.status.stoppable {
-            job.status.stopping = true;
-            self.stop.store(true, Ordering::SeqCst);
-        }
+        self.job.ask_stop();
     }
 
     pub fn room_for(&self, more: usize) -> Result<(), String> {
@@ -840,7 +795,6 @@ impl Bin {
             items,
             folder: self.folder(),
             job: self.job(),
-            retry: self.can_retry(),
             left_behind: count(self.left_behind()),
             ..TrashList::default()
         }
@@ -1023,6 +977,7 @@ impl Bin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::activity::MAX_ITEMS;
     use crate::testing::TempDir;
 
     fn music(tag: &str) -> TempDir {
@@ -1115,22 +1070,31 @@ mod tests {
         assert!(bin.begin("Restoring", 1).is_ok());
     }
 
+    #[derive(Default)]
+    struct Tried(Mutex<Vec<String>>);
+
+    impl Task for Tried {
+        fn prepare(self: Arc<Self>, again: Option<Vec<String>>) -> Preparing {
+            let keys = again.unwrap_or_default();
+            let total = keys.len();
+            self.0.lock().unwrap().extend(keys);
+            Box::pin(async move { Ok(("Again", total, Box::pin(async {}) as Steps)) })
+        }
+    }
+
     #[tokio::test]
     async fn a_job_says_how_many_of_how_many_and_keeps_what_failed_to_try_again() {
         let root = music("job");
         let bin = open(&root);
         let run = bin.begin("Fixing", 4).expect("starts");
         assert!(bin.begin("Restoring", 1).is_err(), "one job at a time");
-        let tried = Arc::new(Mutex::new(Vec::new()));
-        let seen = tried.clone();
-        bin.retry_with(Arc::new(move |keys| {
-            seen.lock().unwrap().extend(keys);
-            Box::pin(async { Ok(WorkStatus::default()) })
-        }));
+        let tried = Arc::new(Tried::default());
+        bin.job.line().slot = Some(tried.clone());
+        bin.job.offer_retry();
         bin.stepped("A/1.flac", "A/1.flac", Ok(true));
-        bin.stepped("k2", "A/2.flac", Err("busy".to_owned()));
+        bin.stepped("k2", "A/2.flac", Err(FileError::Other("busy".to_owned())));
         bin.stepped("A/3.flac", "A/3.flac", Ok(false));
-        assert!(!bin.can_retry(), "not while it runs");
+        assert_eq!(bin.job().retry, 0, "not while it runs");
         assert!(bin.retry().await.is_err());
         let end = bin.ending("fixed", None);
         assert!(bin.job().running, "still running until it is logged");
@@ -1144,16 +1108,24 @@ mod tests {
         bin.end();
         drop(run);
         assert_eq!(bin.job().summary, end.summary, "not Interrupted");
-        assert!(bin.can_retry() && bin.list().retry);
-        bin.retry().await.unwrap();
-        assert_eq!(*tried.lock().unwrap(), ["k2"]);
+        assert_eq!((bin.job().retry, bin.list().job.retry), (1, 1));
+        let again = bin.retry().await.unwrap();
+        assert!(
+            again.running && again.what == "Again" && again.total == 1,
+            "{again:?}"
+        );
+        assert_eq!(*tried.0.lock().unwrap(), ["k2"]);
+        while bin.job().running {
+            tokio::task::yield_now().await;
+        }
 
         let run = bin.begin("Restoring", 1).expect("starts");
         bin.stepped("1", "One", Ok(true));
-        bin.summarize("restored", None);
+        bin.ending("restored", None);
+        bin.end();
         drop(run);
         assert_eq!(bin.job().summary, "1 of 1 restored");
-        assert!(!bin.can_retry(), "nothing failed");
+        assert_eq!(bin.job().retry, 0, "nothing failed");
         let run = bin.begin("Restoring", 3).expect("starts");
         drop(run);
         assert_eq!(bin.job().summary, "Interrupted");
@@ -1224,7 +1196,7 @@ mod tests {
         drop(run);
 
         let run = bin.begin("Restoring", 2).expect("starts");
-        bin.stepped("1", "One", Err("busy".to_owned()));
+        bin.stepped("1", "One", Err(FileError::Other("busy".to_owned())));
         assert_eq!(bin.wind_down(), 0);
         assert_eq!(bin.job().what, "Restoring", "nothing moved: no rescan");
         bin.end();

@@ -61,6 +61,16 @@ fn clearable(kind: Kind) -> Vec<Field> {
         .collect()
 }
 
+fn clearable_untagged(kind: Kind) -> Vec<Field> {
+    if !id3(kind) {
+        return clearable(kind);
+    }
+    FIELDS
+        .into_iter()
+        .filter(|f| *f != Field::MbArtist)
+        .collect()
+}
+
 fn filled(fields: &[Field]) -> Values {
     values(fields, |f| vec![new_value(f).to_owned()])
 }
@@ -214,7 +224,7 @@ fn a_file_without_tags_takes_them_and_gives_them_up() {
         }
         for (step, edits) in [
             ("write", filled(&FIELDS)),
-            ("clear", emptied(&clearable(kind))),
+            ("clear", emptied(&clearable_untagged(kind))),
         ] {
             if let Err(why) = apply(kind, &path, &edits) {
                 failures.push(format!("{kind:?} {step}: {why}"));

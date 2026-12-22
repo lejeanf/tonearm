@@ -68,14 +68,13 @@ pub struct Tidy {
     found: Mutex<HashMap<String, Found>>,
     job: Mutex<Job>,
     cancel: AtomicBool,
-    work: crate::jobs::Job,
+    work: Arc<work::TidyJob>,
     late: Arc<crate::fsutil::Late>,
     #[cfg(test)]
     stall: AtomicBool,
     #[cfg(test)]
     hold: Arc<AtomicBool>,
     again: Mutex<work::Again>,
-    merges: Mutex<work::SpellQueue>,
     listed: journal::Listed,
     run_log: Mutex<log::Log>,
     bell: crate::fixes::Bell,
@@ -132,14 +131,13 @@ impl Tidy {
             .unwrap_or_default();
         let again = work::Again::load(cfg.state_dir.as_ref());
         Arc::new(Self {
-            work: crate::jobs::Job::resumed(again.status()),
+            work: Arc::new(work::TidyJob::resumed(again.status())),
             late: Arc::default(),
             #[cfg(test)]
             stall: AtomicBool::new(false),
             #[cfg(test)]
             hold: Arc::default(),
             again: Mutex::new(again),
-            merges: Mutex::default(),
             cfg,
             scan: tokio::sync::Mutex::new(None),
             last: Mutex::new(None),
@@ -232,10 +230,9 @@ impl Tidy {
         {
             return Ok(s.clone());
         }
-        let (mut songs, stats) = scan::read_all(&mut conn)
+        let (songs, stats) = scan::read_all(&mut conn)
             .await
             .map_err(|e| unavailable(&e))?;
-        songs.retain(|s| !crate::library::model::is_own(&s.uri));
         let tracks = count(songs.len());
         let (groups, spellings) = tokio::task::spawn_blocking(move || analyze::analyze(songs))
             .await
@@ -252,7 +249,7 @@ impl Tidy {
     }
 
     fn spellings_left(&self, s: &Scan) -> Vec<SpellingGroup> {
-        let merges = lock(&self.merges);
+        let merges = self.work.line();
         let left = s.spellings.iter().filter(|g| {
             g.names
                 .first()

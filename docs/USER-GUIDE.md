@@ -105,9 +105,17 @@ several artists are filed under **Various Artists**. A line at the top tells you
 albums have no cover; tap it to open the cover overview.
 
 The **search** box finds artists and albums as you type, from the copy of the library your
-browser keeps, so it answers at once; tracks whose title matches follow a moment later.
-Searching ignores case and accents ("bjork" finds Björk). Tap a track to play its album from
-that track.
+browser keeps, so it answers at once; tracks follow a moment later.
+
+- Type the words in any order, whole or in part: an artist's name and an album's find that
+  album, and an artist, album and title find that track. At least one word has to be in the
+  name of what is listed (or, for a track, in its own artist on a compilation).
+- Case, accents and punctuation are ignored ("rock n roll" finds *Rock 'n' Roll*), `&` is
+  "and", and "th" finds þ.
+- Exact names come first, then names that start with what you typed, then the rest. Artists and
+  albums show five each; **Show all** lists every match. Tracks show the best thirty.
+
+Tap a track to play its album from that track.
 
 An **artist** page lists the albums, oldest first. **Play all** plays every album in order,
 **Shuffle** mixes all their tracks.

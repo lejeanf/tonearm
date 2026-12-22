@@ -300,7 +300,7 @@ MUTATIONS = [
         "tidy::work::tests::jobs::a_merge_during_the_settle_delay",
         "a new merge restarts the settle delay",
         "tidy/work.rs",
-        "if lock(&this.merges).settled(turn) && !this.work.status().running {",
+        "if this.work.line().queue.settled(turn) && !this.work.status().running {",
         "if !this.work.status().running {",
     ),
     (
@@ -308,7 +308,7 @@ MUTATIONS = [
         "tag_paths|a_merge_during_the_settle_delay",
         "a merge added during the delay postpones the rescan",
         "tidy/work.rs",
-        "if lock(&this.merges).settled(turn) && !this.work.status().running {",
+        "if this.work.line().queue.settled(turn) && !this.work.status().running {",
         "if !this.work.status().running {",
     ),
     (
@@ -324,16 +324,16 @@ MUTATIONS = [
         "tidy::work::tests::jobs::a_merge_started_while_another_writes",
         "a merge queues behind the one that writes",
         "tidy/work.rs",
-        "match self.add(batches, seen) {",
-        "match None::<Again> {",
+        "match self.queue.join(batches) {",
+        "match Join::Start {",
     ),
     (
         "the end of a merge job decided apart from its queue",
         "tidy::work::tests::jobs::a_batch_that_arrives_as_the_job_ends",
         "a job that found the queue empty takes no more batches",
-        "tidy/work.rs",
-        "            self.record = None;\n            self.ending.send_replace(true);",
-        "            self.ending.send_replace(true);",
+        "jobs.rs",
+        "            self.open = false;\n            self.ending.send_replace(true);\n",
+        "",
     ),
     (
         "a spelling offered again while its merge is under way",
@@ -356,8 +356,8 @@ MUTATIONS = [
         "tidy::work::tests::jobs::a_merge_asked_while_the_library_rescans",
         "a merge does not wait for a rescan under way",
         "tidy/work.rs",
-        "        let written = lock(&self.merges).written.clone();",
-        "        let written = lock(&self.merges).written.clone();\n"
+        "        let written = self.work.line().slot.written.clone();",
+        "        let written = self.work.line().slot.written.clone();\n"
         '        self.work.begin("Updating the library", false);',
     ),
     (
@@ -365,8 +365,8 @@ MUTATIONS = [
         "tidy::work::tests::jobs::a_merge_asked_while_the_library_rescans",
         "exactly one more rescan follows",
         "tidy/work.rs",
-        "if lock(&this.merges).settled(turn) && !this.work.status().running {",
-        "if lock(&this.merges).settled(turn) && !this.work.status().running && turn < 3 {",
+        "if this.work.line().queue.settled(turn) && !this.work.status().running {",
+        "if this.work.line().queue.settled(turn) && !this.work.status().running && turn < 3 {",
     ),
     (
         "a merge refused because the job before it ends slowly",
@@ -388,9 +388,9 @@ MUTATIONS = [
         "a merge placed without looking at a job that is ending",
         "tidy::work::tests::jobs::a_merge_waits_for_each_of_two_jobs",
         "job that is ending",
-        "tidy/work.rs",
-        "if *self.ending.borrow() {\n            return Place::Wait",
-        "if false {\n            return Place::Wait",
+        "jobs.rs",
+        "if *self.ending.borrow() {\n            Join::Wait",
+        "if false {\n            Join::Wait",
     ),
     (
         "a job's first step that forgets the merges that joined it",
@@ -485,8 +485,8 @@ MUTATIONS = [
         "full::a_full_music_disk",
         "nothing says the space did not come back",
         "trash/mod.rs",
-        "                bin.failed(why.to_owned());\n",
-        "                let _ = why;\n",
+        "            bin.failed(why.to_owned());\n",
+        "            let _ = why;\n",
     ),
     (
         "a song left in the trash by a failed move and on no list",

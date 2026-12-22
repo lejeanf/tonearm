@@ -31,10 +31,16 @@ means nothing has been released yet.
 
 ### Changed
 
+- **Library search finds more.** Words in any order across artist, album and title, including a
+  track's own artist on a compilation; punctuation, `&`, `þ` and separately typed accents no
+  longer get in the way; the best matches come first, and **Show all** lists every artist and
+  album that matches.
 - **Merging artist spellings no longer waits for the library.** A merge can be started while
   another is written; they run in order and the library is read again once, after the last.
 - A damaged state file is kept as `<name>.damaged` instead of being overwritten.
 - Failure reasons read the same in Tags & names, Duplicates and the trash.
+- Duplicates and Trash show a running job as it happens, on the same progress card as Tags &
+  names; **Retry failed** says how many it will try again.
 - A pasted address that is refused for being too long (over 2,048 characters), for holding
   spaces or for carrying a user name is reported as not valid.
 - A download over its size limit or cut short is reported in the same words as any other
@@ -49,6 +55,8 @@ means nothing has been released yet.
 
 ### Fixed
 
+- A tag or rename job that crashes ends as **Interrupted** instead of staying running until
+  a restart.
 - **iPhone Home Screen app: the status bar is solid black** instead of see-through, which left
   an empty strip under the tab bar.
 - **A full disk no longer locks Duplicates and the trash.** Emptying the trash works, and so do
@@ -65,6 +73,7 @@ means nothing has been released yet.
 - Tags & names no longer waits for ever on a music folder that stops answering: the job
   stops at that file, and Undo covers a write that lands late. What you ask meanwhile waits
   under **Finishing earlier writes** and runs afterwards.
+- The search box's focus outline is no longer cut off at the top.
 - **iPhone Home Screen app: the tab labels are no longer cut in half** at the bottom of the
   screen.
 - **Back returns to the place you left**: in the artists list, an artist, playlists, search

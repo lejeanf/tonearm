@@ -162,3 +162,17 @@ export async function playerNow(url: string): Promise<{ state: string; id: numbe
   ws.close();
   return { state: snap.player.state, id: snap.player.current?.id ?? null };
 }
+
+export async function pushedTrashJob(page: Page, status: () => object): Promise<() => void> {
+  let push = () => {};
+  await page.routeWebSocket(/\/ws$/, (socket) => {
+    const server = socket.connectToServer();
+    push = () => socket.send(JSON.stringify({ type: "job", of: "trash", status: status() }));
+    server.onMessage((m) => {
+      const message = JSON.parse(String(m));
+      if (message.type === "job" && message.of === "trash") push();
+      else socket.send(m);
+    });
+  });
+  return () => push();
+}

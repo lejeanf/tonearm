@@ -8,6 +8,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::json;
 use tonearm_proto::Command;
+use tonearm_proto::JobOf;
 use tonearm_proto::duplicates::{
     DupCopy, DupGroup, DupList, DupOverview, fmt_bytes, songs_with_copies,
 };
@@ -135,9 +136,9 @@ fn plan(groups: &[DupGroup], picked: &Picked, keeps: &Keeps) -> Plan {
     plan
 }
 
-fn standing(o: &DupOverview) -> String {
+fn standing(o: &DupOverview, job: &WorkStatus) -> String {
     if o.writable {
-        wait_for(&o.job)
+        wait_for(job)
     } else {
         o.why.clone()
     }
@@ -187,22 +188,18 @@ pub fn Duplicates(of: Option<u32>) -> impl IntoView {
             }
         });
     });
+    let live = expect_context::<Conn>().job(JobOf::Trash);
     let writable = Signal::derive(move || {
-        data.with(|d| matches!(d, Some(Ok(o)) if o.writable && !o.job.running))
+        !live.with(|j| j.running) && data.with(|d| matches!(d, Some(Ok(o)) if o.writable))
     });
     let stands = Memo::new(move |_| {
-        data.with(|d| match d {
-            Some(Ok(o)) => standing(o),
-            _ => String::new(),
+        live.with(|job| {
+            data.with(|d| match d {
+                Some(Ok(o)) => standing(o, job),
+                _ => String::new(),
+            })
         })
     });
-    let job = Memo::new(move |_| {
-        data.with(|d| match d {
-            Some(Ok(o)) => o.job.clone(),
-            _ => WorkStatus::default(),
-        })
-    });
-    let retry = Signal::derive(move || data.with(|d| matches!(d, Some(Ok(o)) if o.retry)));
     view! {
         <Seg label="Show" options=&["To review", "Flagged"] value=tab/>
         {move || {
@@ -221,7 +218,7 @@ pub fn Duplicates(of: Option<u32>) -> impl IntoView {
                 _ => None,
             })
         }}
-        <Job job=job retry=retry rev=rev to_trash=true/>
+        <Job rev=rev trash_link=true/>
         {move || {
             (of.is_some() && tab.get() == 0)
                 .then(|| {
@@ -1085,13 +1082,17 @@ mod tests {
             writable: true,
             ..DupOverview::default()
         };
-        assert_eq!(standing(&o), "");
+        assert_eq!(standing(&o, &o.job), "");
         o.job.running = true;
         o.job.what = "Fixing".into();
-        assert!(standing(&o).contains("Fixing"), "{}", standing(&o));
+        assert!(
+            standing(&o, &o.job).contains("Fixing"),
+            "{}",
+            standing(&o, &o.job)
+        );
         o.writable = false;
         o.why = "read-only".into();
-        assert_eq!(standing(&o), "read-only");
+        assert_eq!(standing(&o, &o.job), "read-only");
         assert_eq!(way_out(0), None, "an empty trash frees nothing");
         assert!(way_out(3 << 30).is_some_and(|t| t.contains("GB")));
     }

@@ -20,8 +20,7 @@ fn uri(n: usize) -> String {
 async fn next_work(ws: &mut Ws) -> Result<Value, Box<dyn std::error::Error>> {
     loop {
         let msg = next_json(ws).await?;
-        if msg["type"] == "job" {
-            assert_eq!(msg["of"], "tidy", "{msg}");
+        if msg["type"] == "job" && msg["of"] == "tidy" {
             return Ok(msg["status"].clone());
         }
     }

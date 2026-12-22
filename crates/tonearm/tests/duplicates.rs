@@ -418,7 +418,7 @@ async fn fix_flags_and_sets_aside_in_one_job_and_what_failed_can_be_tried_again(
     assert!(exists(&root, DOWNLOAD), "never the last copy");
     assert_eq!(d.flagged().items.len(), 1, "the good one was flagged");
     let o = d.overview().await;
-    assert!(o.retry, "{o:?}");
+    assert!(o.job.retry > 0, "{o:?}");
 
     std::fs::rename(root.join("held.flac"), root.join(MAIN))?;
     let again = bin.retry().await?;

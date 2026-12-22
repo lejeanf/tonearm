@@ -2,8 +2,8 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 use tonearm_proto::library::{
-    AlbumTracks, CoverFlag, IndexAlbum, IndexArtist, LibTrack, LibraryIndex, bucket, fold,
-    letter_rank, sort_key,
+    AlbumTracks, CoverFlag, IndexAlbum, IndexArtist, LibTrack, LibraryIndex, Query, bucket, fold,
+    letter_rank, search_key, sort_key,
 };
 
 pub const FORMAT: u32 = 5;
@@ -108,7 +108,16 @@ struct Lookup {
     album: HashMap<u32, usize>,
     artist: HashMap<u32, usize>,
     track: HashMap<String, (usize, usize)>,
-    titles: Vec<(usize, usize, String)>,
+    titles: Vec<Title>,
+    about: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Title {
+    album: usize,
+    track: usize,
+    key: String,
+    guest: String,
 }
 
 pub fn fnv(s: &str) -> u32 {
@@ -485,9 +494,16 @@ impl Index {
         let mut l = Lookup::default();
         for (i, a) in self.albums.iter().enumerate() {
             l.album.insert(a.id, i);
+            l.about
+                .push(search_key(&format!("{} {}", a.artist_name, a.title)));
             for (j, t) in a.tracks.iter().enumerate() {
                 l.track.insert(t.uri.clone(), (i, j));
-                l.titles.push((i, j, fold(&t.title)));
+                l.titles.push(Title {
+                    album: i,
+                    track: j,
+                    key: search_key(&t.title),
+                    guest: guest(a, t).map(search_key).unwrap_or_default(),
+                });
             }
         }
         for (i, a) in self.artists.iter().enumerate() {
@@ -570,18 +586,25 @@ impl Index {
     }
 
     pub fn search_tracks(&self, q: &str, limit: usize) -> Vec<(u32, LibTrack)> {
-        let q = fold(q.trim());
-        if q.is_empty() {
+        let Some(q) = Query::new(q) else {
             return Vec::new();
-        }
-        self.lookup
+        };
+        let mut found: Vec<(u8, &Title)> = self
+            .lookup
             .titles
             .iter()
-            .filter(|(_, _, t)| t.contains(&q))
+            .filter_map(|t| {
+                let rank = q.rank(&t.key, &t.guest, &self.lookup.about[t.album])?;
+                Some((rank, t))
+            })
+            .collect();
+        found.sort_by_key(|(rank, _)| *rank);
+        found
+            .into_iter()
             .take(limit)
-            .map(|&(i, j, _)| {
-                let al = &self.albums[i];
-                (al.id, lib_track(al, &al.tracks[j]))
+            .map(|(_, t)| {
+                let al = &self.albums[t.album];
+                (al.id, lib_track(al, &al.tracks[t.track]))
             })
             .collect()
     }
@@ -650,6 +673,11 @@ pub fn fallback_album(albums: impl Iterator<Item = (u32, Option<u16>, usize)>) -
         .map(|(id, _, _)| id)
 }
 
+fn guest<'a>(al: &Album, t: &'a Track) -> Option<&'a str> {
+    let other = !t.artist.is_empty() && fold(&t.artist) != fold(&al.artist_name);
+    other.then_some(t.artist.as_str())
+}
+
 fn lib_track(al: &Album, t: &Track) -> LibTrack {
     LibTrack {
         uri: t.uri.clone(),
@@ -657,11 +685,7 @@ fn lib_track(al: &Album, t: &Track) -> LibTrack {
         disc: t.disc,
         no: t.no,
         ms: t.ms,
-        artist: if t.artist.is_empty() || fold(&t.artist) == fold(&al.artist_name) {
-            String::new()
-        } else {
-            t.artist.clone()
-        },
+        artist: guest(al, t).unwrap_or_default().to_owned(),
     }
 }
 
@@ -1027,6 +1051,104 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].1.uri, "a/02.flac");
         assert!(back.search_tracks("  ", 10).is_empty());
+    }
+
+    fn titled(uri: &str, artist: &str, album_artist: &str, album: &str, title: &str) -> DbSong {
+        DbSong {
+            title: title.into(),
+            album_artist: album_artist.into(),
+            ..song(uri, artist, album, 1)
+        }
+    }
+
+    fn hits(idx: &Index, q: &str) -> Vec<String> {
+        idx.search_tracks(q, 30)
+            .into_iter()
+            .map(|(_, t)| t.title)
+            .collect()
+    }
+
+    fn searchable() -> Index {
+        let z = "Zo\u{eb} L\u{e9}v\u{ea}que";
+        Index::build(
+            vec![
+                titled("a/1.flac", z, z, "\u{c9}t\u{e9} Indien", "Harbour Road"),
+                titled(
+                    "b/1.flac",
+                    "Mixer 2",
+                    "Various Artists",
+                    "Mixed Up",
+                    "Mixed 2",
+                ),
+                titled(
+                    "b/2.flac",
+                    "Mixer 0",
+                    "Various Artists",
+                    "Mixed Up",
+                    "Mixed 3",
+                ),
+                titled("c/1.flac", "DJ", "DJ", "Se\u{f1}ales", "Ma\u{f1}ana Road"),
+                titled("d/1.flac", "R", "R", "Live", "Rock 'n' Roll & Co."),
+            ],
+            1,
+            0,
+        )
+    }
+
+    #[test]
+    fn track_words_match_in_any_order_and_spacing() {
+        let idx = searchable();
+        assert_eq!(hits(&idx, "road harbour"), ["Harbour Road"]);
+        assert_eq!(hits(&idx, "harbour  road"), ["Harbour Road"]);
+        assert_eq!(hits(&idx, "leveque harbour"), ["Harbour Road"]);
+        assert_eq!(hits(&idx, "ete indien road"), ["Harbour Road"]);
+        assert!(hits(&idx, "leveque").is_empty());
+        assert!(hits(&idx, "ete indien").is_empty());
+    }
+
+    #[test]
+    fn a_guest_artist_finds_the_track() {
+        let idx = searchable();
+        assert_eq!(hits(&idx, "mixer 2"), ["Mixed 2"]);
+        assert_eq!(hits(&idx, "mixer"), ["Mixed 2", "Mixed 3"]);
+    }
+
+    #[test]
+    fn track_punctuation_and_separate_accent_marks_do_not_matter() {
+        let idx = searchable();
+        assert_eq!(hits(&idx, "rock n roll and co"), ["Rock 'n' Roll & Co."]);
+        assert_eq!(hits(&idx, "Man\u{303}ana Road"), ["Ma\u{f1}ana Road"]);
+    }
+
+    #[test]
+    fn the_best_tracks_survive_the_limit() {
+        let titles = ["Blue Road", "Roadside", "Road", "A Road"];
+        let songs = titles
+            .iter()
+            .enumerate()
+            .map(|(i, t)| titled(&format!("a/{i}.flac"), "X", "X", "Y", t))
+            .collect();
+        let idx = Index::build(songs, 1, 0);
+        let got: Vec<String> = idx
+            .search_tracks("road", 2)
+            .into_iter()
+            .map(|(_, t)| t.title)
+            .collect();
+        assert_eq!(got, ["Road", "Roadside"]);
+    }
+
+    #[test]
+    fn ids_do_not_depend_on_how_search_reads_a_name() {
+        let z = "Sigr\u{fa}n \u{de}\u{f3}rsd\u{f3}ttir & S\u{f8}n";
+        let idx = Index::build(
+            vec![titled("a/1.flac", z, z, "Rock 'n' Roll #1 [Live]", "T")],
+            1,
+            0,
+        );
+        assert_eq!(
+            (idx.artists[0].id, idx.albums[0].id),
+            (3_534_992_609, 200_596_971)
+        );
     }
 
     #[test]
