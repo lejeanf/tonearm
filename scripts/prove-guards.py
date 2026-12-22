@@ -219,9 +219,9 @@ MUTATIONS = [
         "a tag write published without both totals",
         "tidy/work.rs",
         "self.work.update(|s| s.albums_total = count(albums));\n"
-        "                self.progress(\"Writing tags\", total);",
+        "        self.progress(\"Writing tags\", total);",
         "self.progress(\"Writing tags\", total);\n"
-        "                self.work.update(|s| s.albums_total = count(albums));",
+        "        self.work.update(|s| s.albums_total = count(albums));",
     ),
     (
         "a tag undo that ends without a word",

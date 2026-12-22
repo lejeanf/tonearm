@@ -3,7 +3,7 @@ set -euo pipefail
 
 cd "${1:-$(dirname "$0")/..}"
 
-pending='^crates/tonearm-(ui|proto)/src/.*'
+pending='^crates/tonearm-ui/src/.*'
 templates='^(config\.example\.toml|deploy/proxmox\.env\.example)$'
 # shellcheck disable=SC2016
 program='

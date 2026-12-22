@@ -1,52 +1,37 @@
-//! The machine settings changed from the interface (`/api/host`): the music folder and the
-//! audio output, which a root helper applies. See docs/ARCHITECTURE.md, "Host helper".
-
 use serde::{Deserialize, Serialize};
 
-/// What a look at a folder found.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FolderReport {
-    /// Tonearm (and MPD) can read the folder, so it may be saved.
     pub readable: bool,
     pub audio_files: u32,
-    /// The result in one line, such as "0 audio files found".
     pub message: String,
-    /// Things worth knowing that do not stop a save.
     pub notes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum OutputKind {
-    /// A sound card of the server.
     #[default]
     Alsa,
-    /// An MP3 stream over HTTP.
     Httpd,
-    /// Plays silently.
     Null,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Output {
     pub kind: OutputKind,
-    /// The ALSA device, for `alsa`.
     #[serde(default)]
     pub device: String,
-    /// The stream's port, for `httpd`.
     #[serde(default)]
     pub port: u16,
-    /// A second sound card that plays too, with its own volume (empty: none). `alsa` only.
     #[serde(default)]
     pub headphones: String,
 }
 
-/// A playback device of the server, as ALSA names it (`hw:0,0`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Device {
     pub id: String,
     pub name: String,
-    /// The card has a volume control Tonearm can turn.
     #[serde(default)]
     pub volume: bool,
 }
@@ -78,40 +63,31 @@ pub struct Job {
     pub report: Option<FolderReport>,
 }
 
-/// `GET /api/host`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostInfo {
-    /// The root helper is installed: the folder and the output can be saved.
     pub helper: bool,
     pub folder: String,
-    /// MPD was set up by Tonearm's installer, so its folder and output follow Tonearm's.
     pub bundled_mpd: bool,
     pub output: Option<Output>,
     pub devices: Vec<Device>,
-    /// The last thing asked for.
     pub job: Option<Job>,
 }
 
-/// The body of `POST /api/host/test` and `POST /api/host/folder`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FolderRequest {
     pub path: String,
 }
 
-/// The answer to a `POST /api/host/…`: the job to watch in [`HostInfo::job`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Accepted {
     pub id: u64,
 }
 
-/// Folders that belong to the system: never a music folder.
 const SYSTEM: [&str; 11] = [
     "bin", "boot", "dev", "etc", "lib", "proc", "root", "run", "sbin", "sys", "usr",
 ];
 
-/// A music folder as the server and the helper accept it: absolute, not a system or home
-/// folder, and free of the characters that mean something in `mpd.conf` or a systemd unit.
 pub fn folder_path(raw: &str) -> Result<String, &'static str> {
     let v = raw.trim();
     if v.is_empty() {
@@ -147,7 +123,6 @@ pub fn folder_path(raw: &str) -> Result<String, &'static str> {
     Ok(format!("/{}", parts.join("/")))
 }
 
-/// An ALSA device name such as `hw:0,0` or `plughw:CARD=DAC,DEV=0`.
 pub fn alsa_device(raw: &str) -> Result<String, &'static str> {
     let v = raw.trim();
     let plain = |c: char| c.is_ascii_alphanumeric() || "_:,.=-".contains(c);
@@ -158,7 +133,6 @@ pub fn alsa_device(raw: &str) -> Result<String, &'static str> {
 }
 
 impl Output {
-    /// Validated, with the fields that do not belong to the kind cleared.
     pub fn checked(&self) -> Result<Self, &'static str> {
         let mut out = Self {
             kind: self.kind,

@@ -42,19 +42,47 @@ pub struct Config {
     pub activity: Option<crate::engine::Handle>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DupError(pub String);
-
-impl std::fmt::Display for DupError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
+struct Seen {
+    copy: DupCopy,
+    facts: rank::Facts,
+    who: (String, String),
+    key: Option<String>,
 }
 
-impl std::error::Error for DupError {}
+fn pick(facts: &[rank::Facts], among: &[usize]) -> (usize, String) {
+    let of: Vec<rank::Facts> = among.iter().map(|&i| facts[i].clone()).collect();
+    let (best, why) = rank::choose(&of);
+    (among[best], why)
+}
 
-fn refuse(why: impl Into<String>) -> DupError {
-    DupError(why.into())
+fn mark_identical(
+    copies: &mut [DupCopy],
+    keys: &[Option<String>],
+    open: &[usize],
+    keep: usize,
+    facts: &[rank::Facts],
+) {
+    let mut sets: Vec<(String, Vec<usize>)> = Vec::new();
+    for &i in open {
+        let Some(k) = &keys[i] else { continue };
+        match sets.iter_mut().find(|(key, _)| key == k) {
+            Some((_, members)) => members.push(i),
+            None => sets.push((k.clone(), vec![i])),
+        }
+    }
+    let mut n = 0;
+    for (_, members) in sets.iter().filter(|(_, m)| m.len() > 1) {
+        n += 1;
+        let kept = if members.contains(&keep) {
+            keep
+        } else {
+            pick(facts, members).0
+        };
+        for &i in members {
+            copies[i].same = n;
+            copies[i].spare = i != kept;
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -384,6 +412,53 @@ impl Duplicates {
         todo
     }
 
+    fn facts_of(
+        &self,
+        p: &str,
+        index: &Index,
+        flagged: &HashSet<String>,
+        audio: &audio::Cache,
+    ) -> Option<Seen> {
+        let (album, track) = index.track(p)?;
+        let (rate, bits) = rank::rate_bits(&track.fmt);
+        let lossless = rank::is_lossless(&rank::extension(p), bits);
+        let at = audio::stamp(&self.root.join(p));
+        let bytes = at.map_or(0, |s| s.1);
+        let kbps = if track.ms > 0 {
+            u32::try_from(bytes.saturating_mul(8) / u64::from(track.ms)).unwrap_or(u32::MAX)
+        } else {
+            0
+        };
+        let numbers: Vec<(u16, u16)> = album.tracks.iter().map(|t| (t.disc, t.no)).collect();
+        Some(Seen {
+            key: at.and_then(|at| audio.get(p, at)).map(str::to_owned),
+            copy: DupCopy {
+                path: p.to_owned(),
+                album: album.title.clone(),
+                album_id: album.id,
+                format: library::model::describe_format(p, &track.fmt),
+                lossless,
+                kbps,
+                ms: track.ms,
+                bytes,
+                flagged: flagged.contains(p),
+                same: 0,
+                spare: false,
+            },
+            facts: rank::Facts {
+                path: p.to_owned(),
+                lossless,
+                rate,
+                bits,
+                kbps,
+                album_complete: rank::is_complete(&numbers),
+                album_tracks: u16::try_from(album.tracks.len()).unwrap_or(u16::MAX),
+                primary: rank::is_primary(p),
+            },
+            who: (detect::effective_artist(album, track), track.title.clone()),
+        })
+    }
+
     fn view(
         &self,
         g: &RawGroup,
@@ -396,76 +471,18 @@ impl Duplicates {
         let mut who = Vec::with_capacity(g.paths.len());
         let mut keys = Vec::with_capacity(g.paths.len());
         for p in &g.paths {
-            let (album, track) = index.track(p)?;
-            let (rate, bits) = rank::rate_bits(&track.fmt);
-            let lossless = rank::is_lossless(&rank::extension(p), bits);
-            let at = audio::stamp(&self.root.join(p));
-            let bytes = at.map_or(0, |s| s.1);
-            let kbps = if track.ms > 0 {
-                u32::try_from(bytes.saturating_mul(8) / u64::from(track.ms)).unwrap_or(u32::MAX)
-            } else {
-                0
-            };
-            let numbers: Vec<(u16, u16)> = album.tracks.iter().map(|t| (t.disc, t.no)).collect();
-            let complete = rank::is_complete(&numbers);
-            let tracks = u16::try_from(album.tracks.len()).unwrap_or(u16::MAX);
-            keys.push(at.and_then(|at| audio.get(p, at)).map(str::to_owned));
-            copies.push(DupCopy {
-                path: p.clone(),
-                album: album.title.clone(),
-                album_id: album.id,
-                format: library::model::describe_format(p, &track.fmt),
-                lossless,
-                kbps,
-                ms: track.ms,
-                bytes,
-                flagged: flagged.contains(p),
-                same: 0,
-                spare: false,
-            });
-            facts.push(rank::Facts {
-                path: p.clone(),
-                lossless,
-                rate,
-                bits,
-                kbps,
-                album_complete: complete,
-                album_tracks: tracks,
-                primary: rank::is_primary(p),
-            });
-            who.push((detect::effective_artist(album, track), track.title.clone()));
+            let seen = self.facts_of(p, index, flagged, audio)?;
+            keys.push(seen.key);
+            copies.push(seen.copy);
+            facts.push(seen.facts);
+            who.push(seen.who);
         }
         let open: Vec<usize> = (0..copies.len()).filter(|&i| !copies[i].flagged).collect();
         if open.len() < 2 {
             return None;
         }
-        let pick = |among: &[usize]| {
-            let f: Vec<rank::Facts> = among.iter().map(|&i| facts[i].clone()).collect();
-            let (best, why) = rank::choose(&f);
-            (among[best], why)
-        };
-        let (keep, keep_why) = pick(&open);
-        let mut sets: Vec<(String, Vec<usize>)> = Vec::new();
-        for &i in &open {
-            let Some(k) = &keys[i] else { continue };
-            match sets.iter_mut().find(|(key, _)| key == k) {
-                Some((_, members)) => members.push(i),
-                None => sets.push((k.clone(), vec![i])),
-            }
-        }
-        let mut n = 0;
-        for (_, members) in sets.iter().filter(|(_, m)| m.len() > 1) {
-            n += 1;
-            let kept = if members.contains(&keep) {
-                keep
-            } else {
-                pick(members).0
-            };
-            for &i in members {
-                copies[i].same = n;
-                copies[i].spare = i != kept;
-            }
-        }
+        let (keep, keep_why) = pick(&facts, &open);
+        mark_identical(&mut copies, &keys, &open, keep, &facts);
         let wasted = open
             .iter()
             .filter(|&&i| i != keep)
@@ -546,21 +563,21 @@ impl Duplicates {
         })
     }
 
-    async fn writable(&self) -> Result<(), DupError> {
+    async fn writable(&self) -> Result<(), String> {
         let trash = self.trash.clone();
         off(move || trash.writable().map_err(FileError::Other))
             .await
-            .map_err(|e| refuse(e.to_string()))
+            .map_err(String::from)
     }
 
-    async fn check_request(&self, paths: &[String]) -> Result<(), DupError> {
+    async fn check_request(&self, paths: &[String]) -> Result<(), String> {
         if paths.is_empty() || paths.len() > MAX_PER_REQUEST {
-            return Err(refuse(format!(
+            return Err(format!(
                 "send between 1 and {MAX_PER_REQUEST} paths at a time"
-            )));
+            ));
         }
         if let Some(bad) = paths.iter().find(|p| !plain(p)) {
-            return Err(refuse(format!("{bad:?} is not a path in the music folder")));
+            return Err(format!("{bad:?} is not a path in the music folder"));
         }
         self.writable().await
     }
@@ -575,7 +592,7 @@ impl Duplicates {
             .collect()
     }
 
-    pub async fn flag(self: &Arc<Self>, paths: Vec<String>) -> Result<DupDone, DupError> {
+    pub async fn flag(self: &Arc<Self>, paths: Vec<String>) -> Result<DupDone, String> {
         self.check_request(&paths).await?;
         let _w = self.writing.lock().await;
         let me = self.clone();
@@ -596,8 +613,7 @@ impl Duplicates {
                 .map_err(FileError::Other)?;
             Ok((n, flagged, failed))
         })
-        .await
-        .map_err(|e| refuse(e.to_string()))?;
+        .await?;
         let (n, flagged, failed): (usize, Vec<String>, Vec<String>) = flagged;
         self.apply_hidden();
         self.bell.ring();
@@ -611,7 +627,7 @@ impl Duplicates {
         })
     }
 
-    pub async fn unflag(self: &Arc<Self>, paths: Vec<String>) -> Result<DupDone, DupError> {
+    pub async fn unflag(self: &Arc<Self>, paths: Vec<String>) -> Result<DupDone, String> {
         self.check_request(&paths).await?;
         let _w = self.writing.lock().await;
         let listed = self.store.all(List::Flagged);
@@ -622,8 +638,7 @@ impl Duplicates {
                 .remove(List::Flagged, &wanted)
                 .map_err(FileError::Other)
         })
-        .await
-        .map_err(|e| refuse(e.to_string()))?;
+        .await?;
         self.apply_hidden();
         self.bell.ring();
         if n > 0 {
@@ -640,16 +655,14 @@ impl Duplicates {
         })
     }
 
-    pub async fn dismiss(self: &Arc<Self>, id: &str) -> Result<(), DupError> {
+    pub async fn dismiss(self: &Arc<Self>, id: &str) -> Result<(), String> {
         if id.len() != 16 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(refuse("not a group"));
+            return Err("not a group".to_owned());
         }
         self.writable().await?;
         let _w = self.writing.lock().await;
         let (me, id) = (self.clone(), id.to_owned());
-        off(move || me.store.dismiss(&id).map_err(FileError::Other))
-            .await
-            .map_err(|e| refuse(e.to_string()))?;
+        off(move || me.store.dismiss(&id).map_err(FileError::Other)).await?;
         self.bell.ring();
         Ok(())
     }
@@ -719,15 +732,14 @@ impl Duplicates {
         self.trash.job()
     }
 
-    pub async fn set_aside(self: &Arc<Self>, paths: Vec<String>) -> Result<WorkStatus, DupError> {
+    pub async fn set_aside(self: &Arc<Self>, paths: Vec<String>) -> Result<WorkStatus, String> {
         let aside = if paths.is_empty() {
             self.writable().await?;
             let me = self.clone();
-            let mut all: Vec<String> = off(move || Ok(spares(&me.groups()).into_keys().collect()))
-                .await
-                .map_err(|e| refuse(e.to_string()))?;
+            let mut all: Vec<String> =
+                off(move || Ok(spares(&me.groups()).into_keys().collect())).await?;
             if all.is_empty() {
-                return Err(refuse("no exact copy to set aside"));
+                return Err("no exact copy to set aside".to_owned());
             }
             all.sort();
             all
@@ -741,7 +753,7 @@ impl Duplicates {
         self: &Arc<Self>,
         flag: Vec<String>,
         aside: Vec<String>,
-    ) -> Result<WorkStatus, DupError> {
+    ) -> Result<WorkStatus, String> {
         self.launch(Work::FIX, flag, aside).await
     }
 
@@ -750,17 +762,14 @@ impl Duplicates {
         work: Work,
         flag: Vec<String>,
         aside: Vec<String>,
-    ) -> Result<WorkStatus, DupError> {
+    ) -> Result<WorkStatus, String> {
         let moves = Moves {
             dups: self.clone(),
             work,
             flag,
             aside,
         };
-        self.trash
-            .run_job(Arc::new(moves), None)
-            .await
-            .map_err(refuse)
+        self.trash.run_job(Arc::new(moves), None).await
     }
 
     async fn admit(&self, flag: &[String], aside: &[String]) -> Result<usize, String> {
@@ -770,7 +779,7 @@ impl Duplicates {
                 "send between 1 and {MAX_PER_REQUEST} paths at a time"
             ));
         }
-        self.writable().await.map_err(|e| e.0)?;
+        self.writable().await?;
         self.trash.room_for(aside.len())?;
         Ok(total)
     }
@@ -848,20 +857,20 @@ impl Duplicates {
     pub async fn set_aside_replaced(
         self: &Arc<Self>,
         paths: Vec<String>,
-    ) -> Result<DupDone, DupError> {
+    ) -> Result<DupDone, String> {
         self.check_request(&paths).await?;
         let index = self
             .library
             .as_ref()
             .map(library::Handle::raw_index)
-            .ok_or_else(|| refuse("the library is not running"))?;
+            .ok_or("the library is not running")?;
         if let Some(bad) = paths.iter().find(|p| index.track(p).is_none()) {
-            return Err(refuse(format!("{bad:?} is not a track of the library")));
+            return Err(format!("{bad:?} is not a track of the library"));
         }
         let _w = self.writing.lock().await;
         let _t = self.trash.writing.lock().await;
-        self.trash.settled().map_err(refuse)?;
-        self.trash.room_for(paths.len()).map_err(refuse)?;
+        self.trash.settled()?;
+        self.trash.room_for(paths.len())?;
         let mut done = DupDone::default();
         let mut moved = Vec::new();
         for p in paths {
