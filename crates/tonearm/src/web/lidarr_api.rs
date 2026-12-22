@@ -206,7 +206,9 @@ async fn request(
     match app.lidarr.request(body).await {
         Ok(n) => {
             let waiting = n > 0 && app.lidarr.waits_for_space().await;
-            let said = serde_json::json!({ "requested": n, "waiting": waiting });
+            let in_line = n > 0 && !waiting && app.lidarr.waits_in_line();
+            let said =
+                serde_json::json!({ "requested": n, "waiting": waiting, "in_line": in_line });
             no_store((StatusCode::ACCEPTED, Json(said)).into_response())
         }
         Err(e) => error(e),

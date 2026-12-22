@@ -1610,9 +1610,19 @@ What was done becomes the request's note once imported. The Lidarr follower hold
   refused with the reason, and `LidarrState.paused` carries the words the page shows. The disk is
   looked at again every 30 s. A pause ends only once the reserve and half as much again are free
   (`Disk::is_roomy`: 3 GB, or 7.5 % of a small disk), so requests do not start and stop around the
-  limit; then all waiting requests start. The time they waited, and the time before a restart,
-  do not count towards giving up on an album Lidarr has not listed yet. A direct link also needs the reserve on the import folder's
+  limit. The time they waited, and the time before a restart, do not count towards giving up on
+  an album Lidarr has not listed yet. A direct link also needs the reserve on the import folder's
   disk. Lidarr's own searches for albums it already monitors are not stopped.
+- **One after another after a full disk** (`lidarr/turn.rs`). A request that waited for space gets
+  `turn_ms` in `lidarr-requests.json`, so the line survives a restart. While one of them has not
+  started, only the first (`turn_ms`, then the time asked) is set up; new requests and retries
+  join the end with the note `WAITS_FOR_TURN`. The turn passes when the first is imported, failed
+  or removed, after 10 min without a source, or after 30 min without download progress
+  (`TurnLimits`; only a step further than before counts, and a pause does not). One that Lidarr
+  answers with an error for 10 min goes to the end. The disk is looked at before each start. No
+  automatic search again is sent while the line lasts, and rows promise none. When nobody waits
+  the line is over, and requests start at once again. Lidarr picks the release, so its size is
+  not known beforehand: one large album can still go under the reserve.
 - **The list is saved first.** A request, a retry or a removal that cannot be written to
   `lidarr-requests.json` is answered as a failure and changes nothing (`Store::edit`). What
   Lidarr has already done is kept in memory and only logged.

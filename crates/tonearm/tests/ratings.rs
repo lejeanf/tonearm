@@ -117,6 +117,7 @@ impl Rig {
             activity: None,
             duplicates: None,
             arrival_wait: None,
+            turn_limits: None,
             import: None,
         });
         if let Some(key) = key {

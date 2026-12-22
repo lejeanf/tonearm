@@ -368,6 +368,11 @@ of searching, then once a week, never more than one every five minutes, until it
 or you remove it. Its row says when the next search is due. Nothing is searched while the disk is
 almost full.
 
+After a full disk, the requests that waited start one after another, oldest first; the others say
+*Waiting for its turn*. The next one starts when the one before is imported, failed or removed,
+after 10 minutes without a source, or after 30 minutes without download progress. Requests made
+meanwhile, and **Search again**, join the end, and the daily searches wait until the line is empty.
+
 #### When a request is stuck
 
 **Why and options** on a row says what is known: how many releases the indexers offered and why

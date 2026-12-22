@@ -3,7 +3,7 @@ use std::time::Duration;
 use crate::ui::failed;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use tonearm_proto::lidarr::{FollowRequest, RequestItem, Stage};
+use tonearm_proto::lidarr::{FollowRequest, RequestItem, Stage, not_started};
 use tonearm_proto::unstick::{
     Candidate, Candidates, GrabRequest, LINK_FORMATS, LinkRequest, Stuck, WhyState,
 };
@@ -84,6 +84,7 @@ pub fn summary(item: &RequestItem, s: &Stuck, plain: String) -> String {
         return s.link.clone();
     }
     match item.stage {
+        Stage::Requested if not_started(&item.note) => plain,
         Stage::Downloading if !s.queue.is_empty() => format!("{plain} \u{b7} {}", s.queue),
         Stage::Requested if !s.error.is_empty() => "Lidarr could not ask the indexers".to_owned(),
         Stage::Requested if s.checked_ms.is_some() => match (s.results, s.rejected) {
