@@ -30,6 +30,7 @@ pub struct AddTarget {
 #[derive(Clone, Copy)]
 pub struct Store {
     pub search: RwSignal<String>,
+    pub search_all: RwSignal<[String; 2]>,
     pub radio_q: RwSignal<String>,
     pub adv_open: RwSignal<bool>,
     pub add_open: RwSignal<bool>,
@@ -44,6 +45,7 @@ impl Store {
     pub fn new() -> Self {
         Store {
             search: RwSignal::new(String::new()),
+            search_all: RwSignal::new(Default::default()),
             radio_q: RwSignal::new(String::new()),
             adv_open: RwSignal::new(false),
             add_open: RwSignal::new(false),

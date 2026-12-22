@@ -148,6 +148,27 @@ test.describe("library (fake MPD, scale library)", () => {
     await expect(page.getByText("Nothing in your library matches.")).toBeVisible();
   });
 
+  test("search: words in any order, five best hits, Show all for the rest", async ({ page }) => {
+    test.skip(!target.hasPlayer, "needs the fake MPD (TONEARM_FAKE_MPD)");
+    await page.goto(`${target.url}/#/music`);
+    await ready(page);
+    await libraryIn(page);
+    const box = page.getByLabel("Search your library");
+    const artists = page.locator("section[aria-labelledby=h-sa]");
+    await box.fill("harbour");
+    await expect(artists.locator("li")).toHaveCount(5);
+    await artists.getByRole("button", { name: "Show all (64)" }).click();
+    await expect(artists.locator("li")).toHaveCount(64);
+    await artists.locator("li a").nth(40).click();
+    await expect(page).toHaveURL(/#\/music\/artist\//);
+    await page.goBack();
+    await expect(artists.locator("li")).toHaveCount(64);
+    await box.fill("amber harbour 1");
+    await expect(artists.locator("li").first()).toContainText("Amber Harbour 1");
+    await box.fill("harbour amber");
+    await expect(artists.locator("li").first()).toContainText("Amber Harbour");
+  });
+
   test("Settings > Library shows the real counts and rescans", async ({ page }) => {
     test.skip(!target.hasPlayer, "needs the fake MPD (TONEARM_FAKE_MPD)");
     await page.goto(`${target.url}/#/settings/library`);

@@ -284,6 +284,74 @@ pub fn fold(s: &str) -> String {
     out
 }
 
+pub fn search_key(s: &str) -> String {
+    let folded = fold(s);
+    let mut out = String::with_capacity(folded.len());
+    let mut gap = false;
+    let push = |out: &mut String, gap: &mut bool, part: &str| {
+        if *gap && !out.is_empty() {
+            out.push(' ');
+        }
+        *gap = false;
+        out.push_str(part);
+    };
+    for c in folded.chars() {
+        match c {
+            '\'' | '`' | '\u{b4}' | '\u{2bc}' | '\u{300}'..='\u{36f}' => {}
+            '&' => {
+                gap = true;
+                push(&mut out, &mut gap, "and");
+                gap = true;
+            }
+            '\u{fe}' => push(&mut out, &mut gap, "th"),
+            c if c.is_whitespace() || c.is_ascii_punctuation() => gap = true,
+            '\u{a1}' | '\u{ab}' | '\u{b7}' | '\u{bb}' | '\u{bf}' | '\u{2022}' | '\u{2026}' => {
+                gap = true;
+            }
+            c => push(&mut out, &mut gap, c.encode_utf8(&mut [0; 4])),
+        }
+    }
+    if out.is_empty() {
+        folded.trim().to_owned()
+    } else {
+        out
+    }
+}
+
+pub struct Query(String);
+
+impl Query {
+    pub fn new(text: &str) -> Option<Self> {
+        let key = search_key(text.trim());
+        (!key.is_empty()).then_some(Self(key))
+    }
+
+    pub fn rank(&self, name: &str, guest: &str, about: &str) -> Option<u8> {
+        let mut own = false;
+        let mut all_in_name = true;
+        for word in self.0.split(' ') {
+            let in_name = name.contains(word);
+            all_in_name &= in_name;
+            let mine = in_name || guest.contains(word);
+            own |= mine;
+            if !mine && !about.contains(word) {
+                return None;
+            }
+        }
+        own.then(|| {
+            if name == self.0 {
+                0
+            } else if name.starts_with(&self.0) {
+                1
+            } else if all_in_name {
+                2
+            } else {
+                3
+            }
+        })
+    }
+}
+
 /// The sort key of a name: folded, with a leading "The " moved away ("The Beatles" sorts
 /// under B). `explicit` is a sort tag from the files, used as is (folded) when present.
 pub fn sort_key(name: &str, explicit: &str) -> String {
@@ -322,6 +390,21 @@ pub fn letter_rank(c: char) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_search_key_keeps_only_the_words() {
+        assert_eq!(search_key("Rock 'n' Roll #1 [Live]"), "rock n roll 1 live");
+        assert_eq!(search_key("M\u{fc}ller & S\u{f8}n"), "muller and son");
+        assert_eq!(search_key("A&B"), "a and b");
+        assert_eq!(search_key("\u{de}\u{f3}rsd\u{f3}ttir"), "thorsdottir");
+        assert_eq!(
+            search_key("Sen\u{303}ales  \u{2026} Don\u{2019}t"),
+            "senales dont"
+        );
+        assert_eq!(search_key("!!!"), "!!!");
+        assert_eq!(search_key("\u{6771}\u{4eac}"), "\u{6771}\u{4eac}");
+        assert!(Query::new("  ").is_none());
+    }
 
     #[test]
     fn folding_drops_case_and_accents() {

@@ -233,35 +233,37 @@ fn SearchResults() -> impl IntoView {
                 return waiting(conn).into_any();
             };
             let q = st.search.get();
-            let (artists, albums) = c.search(&q, HITS);
-            let artists: Vec<IndexArtist> = artists.into_iter().cloned().collect();
-            let albums: Vec<IndexAlbum> = albums.into_iter().cloned().collect();
-            let c2 = c.clone();
+            let (artists, albums) = c.search(&q, usize::MAX);
+            let artists: Vec<u32> = artists.iter().map(|a| a.id).collect();
+            let albums: Vec<u32> = albums.iter().map(|a| a.id).collect();
+            let no_names = artists.is_empty() && albums.is_empty();
+            let key = q.trim().to_owned();
+            let (c1, c2, c3) = (c.clone(), c.clone(), c.clone());
             view! {
                 {(!artists.is_empty())
                     .then(|| {
-                        view! {
-                            <section aria-labelledby="h-sa">
-                                <h2 class="gh" id="h-sa">"Artists"</h2>
-                                <ul class="list">{artists.iter().map(|a| artist_row(&c, a)).collect_view()}</ul>
-                            </section>
-                        }
+                        hits_section(
+                            0,
+                            ("h-sa", "Artists"),
+                            key.clone(),
+                            artists,
+                            move |id| c1.artist(id).map(|a| artist_row(&c1, a)),
+                        )
                     })}
                 {(!albums.is_empty())
                     .then(|| {
-                        view! {
-                            <section aria-labelledby="h-sb">
-                                <h2 class="gh" id="h-sb">"Albums"</h2>
-                                <ul class="list">
-                                    {albums.iter().map(|al| album_row(&c, al)).collect_view()}
-                                </ul>
-                            </section>
-                        }
+                        hits_section(
+                            1,
+                            ("h-sb", "Albums"),
+                            key,
+                            albums,
+                            move |id| c3.album(id).map(|al| album_row(&c3, al)),
+                        )
                     })}
                 {move || {
                     let (tq, hits) = tracks.get();
                     let current = tq == st.search.get().trim();
-                    let none = artists.is_empty() && albums.is_empty() && current && hits.is_empty();
+                    let none = no_names && current && hits.is_empty();
                     let rows = hits
                         .iter()
                         .filter_map(|h| {
@@ -294,6 +296,47 @@ fn SearchResults() -> impl IntoView {
                 </a>
             </li>
         </ul>
+    }
+}
+
+fn hits_section<V: IntoView + 'static>(
+    kind: usize,
+    (id, title): (&'static str, &'static str),
+    query: String,
+    found: Vec<u32>,
+    row: impl Fn(u32) -> Option<V> + Send + 'static,
+) -> impl IntoView {
+    let all = store().search_all;
+    let n = found.len();
+    let asked = query.clone();
+    let open = Memo::new(move |_| all.with(|a| a[kind] == asked));
+    view! {
+        <section aria-labelledby=id>
+            <h2 class="gh" id=id>{title}</h2>
+            <ul class="list">
+                {move || {
+                    let shown = if open.get() { n } else { HITS };
+                    found.iter().take(shown).filter_map(|&i| row(i)).collect_view()
+                }}
+            </ul>
+            {move || {
+                let query = query.clone();
+                (n > HITS && !open.get())
+                    .then(|| {
+                        view! {
+                            <div class="btns">
+                                <button
+                                    class="btn ghost sm"
+                                    type="button"
+                                    on:click=move |_| all.update(|a| a[kind] = query.clone())
+                                >
+                                    {format!("Show all ({n})")}
+                                </button>
+                            </div>
+                        }
+                    })
+            }}
+        </section>
     }
 }
 

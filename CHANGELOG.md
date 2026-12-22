@@ -19,6 +19,10 @@ means nothing has been released yet.
 
 ### Changed
 
+- **Library search finds more.** Words in any order across artist, album and title, including a
+  track's own artist on a compilation; punctuation, `&`, `þ` and separately typed accents no
+  longer get in the way; the best matches come first, and **Show all** lists every artist and
+  album that matches.
 - **Merging artist spellings no longer waits for the library.** A merge can be started while
   another is written; they run in order and the library is read again once, after the last.
 - A damaged state file is kept as `<name>.damaged` instead of being overwritten.

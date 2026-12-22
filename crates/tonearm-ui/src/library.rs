@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use leptos::prelude::*;
 use tonearm_proto::library::{
-    AlbumTracks, IndexAlbum, IndexArtist, LETTERS, LibraryIndex, TrackHits, bucket, fold,
-    letter_rank,
+    AlbumTracks, IndexAlbum, IndexArtist, LETTERS, LibraryIndex, Query, TrackHits, bucket, fold,
+    letter_rank, search_key,
 };
 use web_sys::RequestInit;
 
@@ -20,11 +20,29 @@ pub struct Catalog {
     album_at: HashMap<u32, usize>,
     artist_fold: Vec<String>,
     album_fold: Vec<String>,
+    artist_key: Vec<String>,
+    album_key: Vec<String>,
+    album_by: Vec<String>,
 }
 
 impl Catalog {
     pub fn new(idx: LibraryIndex) -> Self {
+        let artist_key: Vec<String> = idx.artists.iter().map(|a| search_key(&a.name)).collect();
+        let key_of: HashMap<u32, &String> =
+            idx.artists.iter().map(|a| a.id).zip(&artist_key).collect();
+        let album_by = idx
+            .albums
+            .iter()
+            .map(|a| {
+                key_of
+                    .get(&a.artist)
+                    .map_or_else(String::new, |k| (*k).clone())
+            })
+            .collect();
         Self {
+            album_by,
+            album_key: idx.albums.iter().map(|a| search_key(&a.title)).collect(),
+            artist_key,
             artist_at: idx
                 .artists
                 .iter()
@@ -123,32 +141,32 @@ impl Catalog {
     }
 
     pub fn search(&self, q: &str, limit: usize) -> (Vec<&IndexArtist>, Vec<&IndexAlbum>) {
-        let q = fold(q.trim());
-        if q.is_empty() {
+        let Some(q) = Query::new(q) else {
             return (Vec::new(), Vec::new());
-        }
-        fn pick<'a, T>(items: &'a [T], folded: &[String], q: &str, limit: usize) -> Vec<&'a T> {
-            let mut first: Vec<&T> = Vec::new();
-            let mut rest: Vec<&T> = Vec::new();
-            for (item, f) in items.iter().zip(folded) {
-                if f.starts_with(q) {
-                    first.push(item);
-                    if first.len() == limit {
-                        break;
-                    }
-                } else if rest.len() < limit && f.contains(q) {
-                    rest.push(item);
-                }
-            }
-            first.extend(rest);
-            first.truncate(limit);
-            first
-        }
+        };
         (
-            pick(&self.idx.artists, &self.artist_fold, &q, limit),
-            pick(&self.idx.albums, &self.album_fold, &q, limit),
+            best(&self.idx.artists, limit, |i| {
+                q.rank(&self.artist_key[i], "", "")
+            }),
+            best(&self.idx.albums, limit, |i| {
+                q.rank(&self.album_key[i], "", &self.album_by[i])
+            }),
         )
     }
+}
+
+fn best<T>(items: &[T], limit: usize, rank: impl Fn(usize) -> Option<u8>) -> Vec<&T> {
+    let mut found: Vec<(u8, &T)> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(i, item)| Some((rank(i)?, item)))
+        .collect();
+    found.sort_by_key(|(rank, _)| *rank);
+    found
+        .into_iter()
+        .take(limit)
+        .map(|(_, item)| item)
+        .collect()
 }
 
 #[derive(Clone, Copy)]
@@ -388,6 +406,84 @@ mod tests {
         assert!(c.search("  ", 5).0.is_empty());
         assert_eq!(c.albums_of(2)[0].title, "Abbey Road");
         assert_eq!(c.artist_name(99), "Unknown artist");
+    }
+
+    fn found(q: &str) -> (Vec<u32>, Vec<u32>) {
+        let c = Catalog::new(LibraryIndex {
+            hash: "ab".into(),
+            artists: vec![
+                artist(1, "Zo\u{eb} L\u{e9}v\u{ea}que", ""),
+                artist(2, "The Paper Lanterns", "paper lanterns"),
+                artist(3, "Caf\u{e9} M\u{fc}ller & S\u{f8}n", ""),
+                artist(4, "Sigr\u{fa}n \u{de}\u{f3}rsd\u{f3}ttir Trio", ""),
+                artist(5, "DJ \u{d1}and\u{fa}", ""),
+            ],
+            albums: vec![
+                album(10, "\u{c9}t\u{e9} Indien", 1),
+                album(20, "Glass Orchard", 2),
+                album(30, "Rock 'n' Roll #1 [Live]", 3),
+                album(40, "Nor\u{f0}ur", 4),
+                album(50, "Se\u{f1}ales", 5),
+            ],
+        });
+        let (ar, al) = c.search(q, 5);
+        (
+            ar.iter().map(|a| a.id).collect(),
+            al.iter().map(|a| a.id).collect(),
+        )
+    }
+
+    #[test]
+    fn an_artist_and_an_album_are_searched_together_in_any_order() {
+        assert_eq!(found("leveque ete indien").1, [10]);
+        assert_eq!(found("lanterns glass").1, [20]);
+        assert_eq!(found("indien  zoe").1, [10]);
+        assert_eq!(found("lanterns").1, Vec::<u32>::new());
+    }
+
+    #[test]
+    fn punctuation_ampersands_and_thorn_do_not_hide_a_name() {
+        assert_eq!(found("rock n roll").1, [30]);
+        assert_eq!(found("muller and son").0, [3]);
+        assert_eq!(found("m\u{fc}ller & s\u{f8}n").0, [3]);
+        assert_eq!(found("thorsdottir").0, [4]);
+    }
+
+    #[test]
+    fn accents_typed_as_separate_marks_are_found() {
+        assert_eq!(found("Sen\u{303}ales").1, [50]);
+        assert_eq!(found("Nan\u{303}du\u{301}").0, [5]);
+    }
+
+    #[test]
+    fn exact_then_prefix_then_the_rest_and_every_match_on_request() {
+        let titles = [
+            "Blue Road",
+            "Roadside",
+            "Road",
+            "A Road",
+            "Road Songs",
+            "Abroad",
+            "Roads",
+        ];
+        let c = Catalog::new(LibraryIndex {
+            hash: "ab".into(),
+            artists: vec![artist(1, "X", "")],
+            albums: titles
+                .iter()
+                .enumerate()
+                .map(|(i, t)| album(i as u32, t, 1))
+                .collect(),
+        });
+        let ids = |n| {
+            c.search("road", n)
+                .1
+                .iter()
+                .map(|a| a.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(usize::MAX), [2, 1, 4, 6, 0, 3, 5]);
+        assert_eq!(ids(2), [2, 1]);
     }
 
     #[test]
