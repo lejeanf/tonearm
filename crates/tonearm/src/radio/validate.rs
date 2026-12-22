@@ -1,6 +1,6 @@
 use tonearm_proto::StationDraft;
 
-use super::ssrf;
+use crate::net::ssrf;
 
 pub const MAX_NAME: usize = 100;
 pub const MAX_STREAMS: usize = 8;
@@ -26,7 +26,7 @@ fn optional_url(what: &str, raw: &str) -> Result<String, String> {
     if t.is_empty() {
         return Ok(String::new());
     }
-    ssrf::check_url(t).map_err(|e| format!("{what}: {e}"))?;
+    ssrf::check_url(t, true).map_err(|e| format!("{what}: {e}"))?;
     Ok(t.to_owned())
 }
 
@@ -41,7 +41,7 @@ pub fn clean(d: StationDraft) -> Result<StationDraft, String> {
     let mut streams: Vec<String> = Vec::new();
     for s in d.streams.iter().take(MAX_STREAMS + 1) {
         let s = s.trim();
-        ssrf::check_url(s).map_err(|e| format!("stream address: {e}"))?;
+        ssrf::check_url(s, true).map_err(|e| format!("stream address: {e}"))?;
         if !streams.iter().any(|x| same_stream(x, s)) {
             streams.push(s.to_owned());
         }

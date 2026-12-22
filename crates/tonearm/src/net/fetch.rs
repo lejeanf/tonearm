@@ -8,7 +8,8 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::Instant;
 
-use crate::radio::ssrf;
+use crate::net::http::Target;
+use crate::net::ssrf;
 
 pub const USER_AGENT: &str = concat!(
     "Tonearm/",
@@ -121,6 +122,10 @@ pub struct Fetched {
 }
 
 impl Fetched {
+    pub fn json<T: serde::de::DeserializeOwned>(&self) -> Result<T, String> {
+        serde_json::from_slice(&self.body).map_err(|_| "the answer is not valid JSON".to_owned())
+    }
+
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
@@ -159,10 +164,10 @@ impl Fetcher {
     }
 
     pub fn allows(&self, url: &str) -> bool {
-        ssrf::parse_url(url, true).is_ok_and(|p| self.host_allowed(&p).is_ok())
+        ssrf::check_url(url, true).is_ok_and(|p| self.host_allowed(&p).is_ok())
     }
 
-    fn host_allowed(&self, parsed: &ssrf::ParsedUrl) -> Result<(), String> {
+    fn host_allowed(&self, parsed: &Target) -> Result<(), String> {
         let Some(hosts) = self.hosts else {
             return Ok(());
         };
@@ -190,12 +195,16 @@ impl Fetcher {
         self.get(req).await
     }
 
+    pub async fn get_json_patiently(&self, req: &Request<'_>) -> Result<serde_json::Value, String> {
+        self.get_patiently(req).await?.json()
+    }
+
     pub async fn get(&self, req: &Request<'_>) -> Result<Fetched, String> {
         let mut url = req.url.trim().to_owned();
         let mut hops = 0u8;
         let redirects = if req.trusted { 0 } else { req.redirects };
         loop {
-            let parsed = ssrf::parse_url(&url, !req.trusted)?;
+            let parsed = ssrf::check_url(&url, !req.trusted)?;
             self.host_allowed(&parsed)?;
             if let Some(gap) = req.pace {
                 self.pace(&parsed.host, gap).await;
@@ -241,13 +250,12 @@ impl Fetcher {
         const STEP: Duration = Duration::from_secs(60);
         let mut url = url.trim().to_owned();
         for _ in 0..=5 {
-            let parsed = ssrf::parse_url(&url, true)?;
-            if !parsed.https && self.connect_to.is_none() {
+            let target = ssrf::check_url(&url, true)?;
+            if !target.https && self.connect_to.is_none() {
                 return Err("only https addresses are downloaded".into());
             }
-            self.host_allowed(&parsed)?;
-            let target = crate::net::http::Target::parse(&url)?;
-            let addr = self.resolve(&parsed.host, target.port(), false).await?;
+            self.host_allowed(&target)?;
+            let addr = self.resolve(&target.host, target.port(), false).await?;
             let (head, body) = tokio::time::timeout(
                 STEP,
                 crate::net::http::get(
@@ -286,18 +294,14 @@ impl Fetcher {
         }
     }
 
-    async fn hop(
-        &self,
-        url: &str,
-        parsed: &ssrf::ParsedUrl,
-        req: &Request<'_>,
-    ) -> Result<Hop, String> {
-        let port = parsed.port.unwrap_or(if parsed.https { 443 } else { 80 });
-        let target = self.resolve(&parsed.host, port, req.trusted).await?;
-        let tcp = TcpStream::connect(target)
+    async fn hop(&self, url: &str, parsed: &Target, req: &Request<'_>) -> Result<Hop, String> {
+        let addr = self
+            .resolve(&parsed.host, parsed.port(), req.trusted)
+            .await?;
+        let tcp = TcpStream::connect(addr)
             .await
             .map_err(|e| format!("cannot connect: {e}"))?;
-        let request = request_text(url, parsed, req)?;
+        let request = request_text(parsed, req)?;
         let raw = if parsed.https {
             let name = rustls::pki_types::ServerName::try_from(parsed.host.clone())
                 .map_err(|_| "the host name is not valid".to_owned())?;
@@ -341,16 +345,11 @@ struct Raw {
     body: Vec<u8>,
 }
 
-fn request_text(url: &str, parsed: &ssrf::ParsedUrl, req: &Request<'_>) -> Result<String, String> {
-    let host_header = match parsed.port {
-        Some(p) if parsed.host.contains(':') => format!("[{}]:{p}", parsed.host),
-        None if parsed.host.contains(':') => format!("[{}]", parsed.host),
-        Some(p) => format!("{}:{p}", parsed.host),
-        None => parsed.host.clone(),
-    };
+fn request_text(target: &Target, req: &Request<'_>) -> Result<String, String> {
     let mut text = format!(
-        "GET {} HTTP/1.0\r\nHost: {host_header}\r\nAccept: {}\r\nUser-Agent: {USER_AGENT}\r\n",
-        path_and_query(url),
+        "GET {} HTTP/1.0\r\nHost: {}\r\nAccept: {}\r\nUser-Agent: {USER_AGENT}\r\n",
+        target.path,
+        target.host_header(),
         req.accept
     );
     for (name, value) in req.headers {
@@ -362,19 +361,6 @@ fn request_text(url: &str, parsed: &ssrf::ParsedUrl, req: &Request<'_>) -> Resul
     }
     text.push_str("Connection: close\r\n\r\n");
     Ok(text)
-}
-
-pub fn path_and_query(url: &str) -> String {
-    let url = url.trim();
-    let after_scheme = url.find("://").map_or(0, |i| i + 3);
-    let rest = &url[after_scheme..];
-    let path = rest.find(['/', '?']).map_or("", |i| &rest[i..]);
-    let path = path.split('#').next().unwrap_or_default();
-    match path {
-        "" => "/".to_owned(),
-        p if p.starts_with('?') => format!("/{p}"),
-        p => p.to_owned(),
-    }
 }
 
 pub fn origin(url: &str) -> &str {
@@ -409,7 +395,7 @@ pub fn join_url(base: &str, location: &str) -> Result<String, String> {
     if loc.starts_with('/') {
         return Ok(format!("{origin}{loc}"));
     }
-    let path = path_and_query(base);
+    let path = Target::parse(base)?.path;
     let path = path.split('?').next().unwrap_or("/");
     let dir = &path[..path.rfind('/').map_or(0, |i| i + 1)];
     let dir = if dir.is_empty() { "/" } else { dir };
@@ -750,24 +736,6 @@ mod tests {
     }
 
     #[test]
-    fn the_request_path_keeps_the_query_and_drops_the_fragment() {
-        assert_eq!(path_and_query("https://img.example.com"), "/");
-        assert_eq!(
-            path_and_query("https://img.example.com/a/b.webp"),
-            "/a/b.webp"
-        );
-        assert_eq!(
-            path_and_query("https://img.example.com/a.png?x=1#f"),
-            "/a.png?x=1"
-        );
-        assert_eq!(path_and_query("https://img.example.com?x=1"), "/?x=1");
-        assert_eq!(
-            path_and_query("http://[2606:4700::1111]:80/l.png"),
-            "/l.png"
-        );
-    }
-
-    #[test]
     fn query_values_are_percent_encoded() {
         assert_eq!(encode("AC/DC & Co"), "AC%2FDC%20%26%20Co");
         assert_eq!(encode("é"), "%C3%A9");
@@ -776,14 +744,14 @@ mod tests {
 
     #[test]
     fn request_headers_cannot_inject_lines() {
-        let parsed = ssrf::check_url("https://api.example.com/x").unwrap();
+        let parsed = ssrf::check_url("https://api.example.com/x", true).unwrap();
         let mut req = Request::json("https://api.example.com/x", 10, Duration::from_secs(1));
-        let text = request_text("https://api.example.com/x", &parsed, &req).unwrap();
+        let text = request_text(&parsed, &req).unwrap();
         assert!(text.contains("User-Agent: Tonearm/"));
         assert!(text.starts_with("GET /x HTTP/1.0\r\nHost: api.example.com\r\n"));
         let evil = [("X-A", "1\r\nHost: evil.example")];
         req.headers = &evil;
-        assert!(request_text("https://api.example.com/x", &parsed, &req).is_err());
+        assert!(request_text(&parsed, &req).is_err());
     }
 
     #[test]
@@ -795,13 +763,19 @@ mod tests {
     #[tokio::test]
     async fn a_local_address_is_refused_before_any_connection() {
         let f = Fetcher::new(None);
-        for url in [
-            "http://localhost/a.png",
-            "http://127.0.0.1:1/a.png",
-            "https://tonearm.example.lan/a.png",
-        ] {
+        for url in ["http://localhost/a.png", "http://127.0.0.1:1/a.png"] {
             let req = Request::image(url, ALL, 10, Duration::from_secs(2));
-            assert!(f.get(&req).await.is_err(), "{url}");
+            assert_eq!(
+                f.get(&req).await.unwrap_err(),
+                "local network addresses are refused",
+                "{url}"
+            );
+            assert_eq!(
+                f.download(url, &mut Vec::new(), 10, |_, _| {}).await,
+                Err("local network addresses are refused".to_owned()),
+                "{url}"
+            );
+            assert!(!f.allows(url), "{url}");
         }
     }
 
@@ -844,11 +818,31 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_local_network_rule_can_only_be_lifted_for_a_configured_address() {
-        assert!(ssrf::parse_url("http://127.0.0.1:8080/x", false).is_ok());
-        assert!(ssrf::parse_url("http://127.0.0.1:8080/x", true).is_err());
-        assert!(ssrf::parse_url("ftp://127.0.0.1/x", false).is_err());
+    #[tokio::test]
+    async fn a_json_answer_is_waited_for_and_must_be_json() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            for answer in [
+                "HTTP/1.0 503 Busy\r\n\r\n",
+                "HTTP/1.0 200 OK\r\n\r\n{\"n\":1}",
+                "HTTP/1.0 200 OK\r\n\r\n<html>",
+            ] {
+                let (mut s, _) = listener.accept().await.unwrap();
+                let _ = s.read(&mut [0u8; 1024]).await;
+                let _ = s.write_all(answer.as_bytes()).await;
+            }
+        });
+        let f = Fetcher::new(Some(addr));
+        let req = Request::json("http://api.example.com/x", 100, Duration::from_secs(5));
+        assert_eq!(
+            f.get_json_patiently(&req).await,
+            Ok(serde_json::json!({"n": 1}))
+        );
+        assert_eq!(
+            f.get_json_patiently(&req).await,
+            Err("the answer is not valid JSON".to_owned())
+        );
     }
 
     #[tokio::test(start_paused = true)]

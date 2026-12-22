@@ -1,5 +1,7 @@
+mod api;
 pub mod client;
 mod complete;
+mod daily;
 pub mod discover;
 mod explore;
 mod mb;
@@ -16,7 +18,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::sync::{Notify, watch};
 use tonearm_proto::library::fold;
 use tonearm_proto::lidarr::{
@@ -26,12 +28,12 @@ use tonearm_proto::lidarr::{
 };
 use tonearm_proto::setting;
 
-use self::client::Client;
+use self::client::{Client, object};
 use self::model::{Album, Artist, SearchItem};
 use self::store::{Entry, Store};
 use self::unstick::Unstick;
 use crate::net::fetch::encode;
-use crate::secrets::{Secret, Secrets};
+use crate::secrets::{KeyError, KeySlot, Secret, Secrets};
 use crate::settings::Settings;
 use crate::tidy::journal::ArtistMove;
 
@@ -56,6 +58,17 @@ pub enum LidarrError {
 }
 
 impl LidarrError {
+    pub fn is_connection(&self) -> bool {
+        matches!(
+            self,
+            Self::Unreachable(_)
+                | Self::Slow
+                | Self::Unauthorized
+                | Self::Refused(_)
+                | Self::NotLidarr
+        )
+    }
+
     pub fn problem(&self) -> Problem {
         match self {
             Self::Unreachable(address) => Problem::Unreachable {
@@ -84,6 +97,20 @@ impl fmt::Display for LidarrError {
             | Self::Refused(_)
             | Self::NotLidarr => f.write_str(&self.problem().words()),
             Self::Invalid(m) | Self::Failed(m) => f.write_str(m),
+        }
+    }
+}
+
+impl From<KeyError> for LidarrError {
+    fn from(e: KeyError) -> Self {
+        match e {
+            KeyError::Invalid => {
+                Self::Invalid("the API key may only contain letters, digits and punctuation".into())
+            }
+            KeyError::Provisioned => {
+                Self::Invalid("the API key is set as a systemd credential: change it there".into())
+            }
+            KeyError::NotSaved => Self::Failed("the key could not be saved".into()),
         }
     }
 }
@@ -233,31 +260,7 @@ impl Lidarr {
     }
 
     pub fn set_key(&self, key: &str) -> Result<(), LidarrError> {
-        let key = key.trim();
-        if !crate::secrets::valid_key(key) {
-            return Err(LidarrError::Invalid(
-                "the API key may only contain letters, digits and punctuation".into(),
-            ));
-        }
-        match &self.inner.secrets {
-            Some(s) => {
-                let mut s = lock(s);
-                if s.is_provisioned(KEY_NAME) {
-                    return Err(LidarrError::Invalid(
-                        "the API key is set as a systemd credential: change it there".into(),
-                    ));
-                }
-                let result = if key.is_empty() {
-                    s.remove(KEY_NAME)
-                } else {
-                    s.set(KEY_NAME, Secret::new(key))
-                };
-                result.map_err(|_| LidarrError::Failed("the key could not be saved".into()))?;
-            }
-            None => {
-                *lock(&self.inner.memory_key) = (!key.is_empty()).then(|| Secret::new(key));
-            }
-        }
+        self.inner.key_slot().set(key)?;
         self.inner.publish();
         self.inner.kick.notify_one();
         Ok(())
@@ -304,16 +307,15 @@ impl Lidarr {
 
     pub async fn set_naming(&self, values: Vec<(&str, Value)>) -> Result<(), LidarrError> {
         let client = self.inner.client()?;
-        let mut naming: Value = client.get("/config/naming").await?;
-        let id = naming.get("id").and_then(Value::as_i64).unwrap_or(1);
-        let Some(object) = naming.as_object_mut() else {
-            return Err(LidarrError::Failed("unexpected answer from Lidarr".into()));
-        };
-        for (key, value) in values {
-            object.insert(key.to_owned(), value);
-        }
-        client.put(&format!("/config/naming/{id}"), &naming).await?;
-        Ok(())
+        client
+            .edit("/config/naming", |naming| {
+                let id = naming.get("id").and_then(Value::as_i64).unwrap_or(1);
+                for (key, value) in values {
+                    naming.insert(key.to_owned(), value);
+                }
+                format!("/config/naming/{id}")
+            })
+            .await
     }
 
     async fn artists_by_folder(
@@ -340,15 +342,12 @@ impl Lidarr {
     }
 
     async fn move_artist(&self, client: &Client, id: i64, path: &str) -> Result<(), LidarrError> {
-        let mut v: Value = client.get(&format!("/artist/{id}")).await?;
-        let Some(object) = v.as_object_mut() else {
-            return Err(LidarrError::Failed("unexpected answer from Lidarr".into()));
-        };
-        object.insert("path".into(), json!(path));
         client
-            .put(&format!("/artist/{id}?moveFiles=false"), &v)
-            .await?;
-        Ok(())
+            .edit(&format!("/artist/{id}"), |artist| {
+                artist.insert("path".into(), json!(path));
+                format!("/artist/{id}?moveFiles=false")
+            })
+            .await
     }
 
     async fn rescan_folders(client: &Client, folders: Vec<&str>) -> Result<(), LidarrError> {
@@ -414,9 +413,7 @@ impl Lidarr {
 
     pub async fn options(&self) -> Result<Options, LidarrError> {
         let client = self.inner.client()?;
-        let roots: Vec<model::RootFolder> = client.get("/rootfolder").await?;
-        let quality: Vec<model::Profile> = client.get("/qualityprofile").await?;
-        let metadata: Vec<model::Profile> = client.get("/metadataprofile").await?;
+        let (roots, quality, metadata) = lists(&client).await?;
         let profiles = |v: Vec<model::Profile>| {
             v.into_iter()
                 .map(|p| Profile {
@@ -780,14 +777,16 @@ impl Inner {
             .map(|_| ())
     }
 
-    fn key(&self) -> Option<Secret> {
-        match &self.secrets {
-            Some(s) => lock(s)
-                .get(KEY_NAME)
-                .filter(|k| !k.expose().is_empty())
-                .cloned(),
-            None => lock(&self.memory_key).clone(),
+    fn key_slot(&self) -> KeySlot<'_> {
+        KeySlot {
+            name: KEY_NAME,
+            secrets: self.secrets.as_deref(),
+            memory: &self.memory_key,
         }
+    }
+
+    fn key(&self) -> Option<Secret> {
+        self.key_slot().get()
     }
 
     fn client(&self) -> Result<Client, LidarrError> {
@@ -898,13 +897,8 @@ impl Inner {
         }
         let (root, quality, metadata) = self.defaults(client).await?;
         let mut body = lookup_artist(client, mbid).await?;
-        let Some(obj) = body.as_object_mut() else {
-            return Err(LidarrError::Failed("unexpected answer from Lidarr".into()));
-        };
-        obj.insert("qualityProfileId".into(), json!(quality));
-        obj.insert("metadataProfileId".into(), json!(metadata));
-        obj.insert("rootFolderPath".into(), json!(root));
-        obj.insert("monitored".into(), json!(true));
+        let obj = object(&mut body)?;
+        with_defaults(obj, &root, quality, metadata);
         obj.insert(
             "monitorNewItems".into(),
             json!(if future { "all" } else { "none" }),
@@ -928,32 +922,24 @@ impl Inner {
         id: i64,
         future: bool,
     ) -> Result<(), LidarrError> {
-        let mut v: Value = client.get(&format!("/artist/{id}")).await?;
-        let Some(obj) = v.as_object_mut() else {
-            return Err(LidarrError::Failed("unexpected answer from Lidarr".into()));
-        };
-        obj.insert("monitored".into(), json!(true));
-        if future {
-            obj.insert("monitorNewItems".into(), json!("all"));
-        }
         client
-            .put(&format!("/artist/{id}?moveFiles=false"), &v)
-            .await?;
-        Ok(())
+            .edit(&format!("/artist/{id}"), |artist| {
+                artist.insert("monitored".into(), json!(true));
+                if future {
+                    artist.insert("monitorNewItems".into(), json!("all"));
+                }
+                format!("/artist/{id}?moveFiles=false")
+            })
+            .await
     }
 
     async fn defaults(&self, client: &Client) -> Result<(String, i64, i64), LidarrError> {
-        let roots: Vec<model::RootFolder> = client.get("/rootfolder").await?;
-        let quality: Vec<model::Profile> = client.get("/qualityprofile").await?;
-        let metadata: Vec<model::Profile> = client.get("/metadataprofile").await?;
+        let (roots, quality, metadata) = lists(client).await?;
         let root = self.chosen_root(&roots).ok_or_else(|| {
             LidarrError::Invalid("Lidarr has no root folder: add one in Lidarr first".into())
         })?;
         let pick = |list: &[model::Profile], key: &str, what: &str| {
-            let want: Option<i64> = self.settings.get(key).parse().ok();
-            list.iter()
-                .find(|p| Some(p.id) == want)
-                .or_else(|| list.first())
+            self.pick_profile(list, key)
                 .map(|p| p.id)
                 .ok_or_else(|| LidarrError::Invalid(format!("Lidarr has no {what} profile")))
         };
@@ -962,6 +948,17 @@ impl Inner {
             pick(&quality, setting::LIDARR_QUALITY_PROFILE, "quality")?,
             pick(&metadata, setting::LIDARR_METADATA_PROFILE, "metadata")?,
         ))
+    }
+
+    fn pick_profile<'a>(
+        &self,
+        list: &'a [model::Profile],
+        key: &str,
+    ) -> Option<&'a model::Profile> {
+        let want: Option<i64> = self.settings.get(key).parse().ok();
+        list.iter()
+            .find(|p| Some(p.id) == want)
+            .or_else(|| list.first())
     }
 
     async fn cycle(self: &Arc<Self>) -> Option<Duration> {
@@ -1094,12 +1091,7 @@ impl Inner {
             }
         };
         let album: Album = client.get(&format!("/album/{album_id}")).await?;
-        client
-            .put(
-                "/album/monitor",
-                &json!({"albumIds": [album_id], "monitored": true}),
-            )
-            .await?;
+        self.monitor(client, &[album_id], true).await?;
         let artist: Value = client.get(&format!("/artist/{}", album.artist_id)).await?;
         if artist.get("monitored").and_then(Value::as_bool) == Some(false) {
             self.update_artist(client, album.artist_id, false).await?;
@@ -1146,19 +1138,14 @@ impl Inner {
                 .await;
             return Ok(None);
         };
-        let Some(obj) = body.as_object_mut() else {
-            return Err(LidarrError::Failed("unexpected answer from Lidarr".into()));
-        };
+        let obj = object(&mut body)?;
         obj.insert("monitored".into(), json!(true));
         obj.insert("addOptions".into(), json!({"searchForNewAlbum": true}));
         let artist = obj.entry("artist").or_insert_with(|| json!({}));
         if let Some(a) = artist.as_object_mut() {
             a.entry("foreignArtistId")
                 .or_insert_with(|| json!(e.artist_id));
-            a.insert("qualityProfileId".into(), json!(quality));
-            a.insert("metadataProfileId".into(), json!(metadata));
-            a.insert("rootFolderPath".into(), json!(root));
-            a.insert("monitored".into(), json!(true));
+            with_defaults(a, &root, quality, metadata);
         }
         match client.post("/album", &body).await {
             Ok(answer) => {
@@ -1183,15 +1170,8 @@ impl Inner {
     async fn give_up(&self, client: &Client, e: &Entry, said: &str) {
         let profiles: Vec<model::Profile> =
             client.get("/metadataprofile").await.unwrap_or_default();
-        let id: Option<i64> = self
-            .settings
-            .get(setting::LIDARR_METADATA_PROFILE)
-            .parse()
-            .ok();
-        let name = profiles
-            .iter()
-            .find(|p| Some(p.id) == id)
-            .or_else(|| profiles.first())
+        let name = self
+            .pick_profile(&profiles, setting::LIDARR_METADATA_PROFILE)
             .map(|p| clip(&p.name, 80));
         let mut note = match name {
             Some(n) => format!(
@@ -1270,6 +1250,29 @@ impl Inner {
             .or_else(|| roots.first())
             .map(|r| r.path.clone())
     }
+}
+
+async fn lists(
+    client: &Client,
+) -> Result<
+    (
+        Vec<model::RootFolder>,
+        Vec<model::Profile>,
+        Vec<model::Profile>,
+    ),
+    LidarrError,
+> {
+    let roots = client.get("/rootfolder").await?;
+    let quality = client.get("/qualityprofile").await?;
+    let metadata = client.get("/metadataprofile").await?;
+    Ok((roots, quality, metadata))
+}
+
+fn with_defaults(obj: &mut Map<String, Value>, root: &str, quality: i64, metadata: i64) {
+    obj.insert("qualityProfileId".into(), json!(quality));
+    obj.insert("metadataProfileId".into(), json!(metadata));
+    obj.insert("rootFolderPath".into(), json!(root));
+    obj.insert("monitored".into(), json!(true));
 }
 
 fn already_there(message: &str) -> bool {

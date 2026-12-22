@@ -11,7 +11,7 @@ use crate::net::Request;
 use crate::net::fetch::encode;
 use crate::util::{clip, lock, now_ms};
 
-const CACHE_FILE: &str = "musicbrainz-cache.json";
+pub(super) const CACHE_FILE: &str = "musicbrainz-cache.json";
 const KEEP_MS: u64 = 30 * 24 * 3600 * 1000;
 const KEPT: usize = 3000;
 const PACE: Duration = Duration::from_secs(1);
@@ -142,14 +142,7 @@ pub(super) fn compact(s: &str) -> String {
 
 impl Discover {
     fn with_cache<R>(&self, f: impl FnOnce(&mut Cache) -> R) -> R {
-        let mut c = lock(&self.mb_cache);
-        let cache = c.get_or_insert_with(|| {
-            self.state_dir
-                .as_ref()
-                .map(|s| crate::fsutil::load_json(&s.join(CACHE_FILE)))
-                .unwrap_or_default()
-        });
-        f(cache)
+        self.mb_cache.with(f)
     }
 
     pub(super) fn keep_cache(&self, budget: &mut Budget) {
@@ -180,10 +173,7 @@ impl Discover {
             trusted: self.mb_mirror,
             ..Request::json(&url, MAX_BODY, TIMEOUT)
         };
-        let fetched = self.mb.get_patiently(&req).await;
-        match fetched.and_then(|f| {
-            serde_json::from_slice::<Value>(&f.body).map_err(|_| "not valid JSON".to_owned())
-        }) {
+        match self.mb.get_json_patiently(&req).await {
             Ok(v) => {
                 budget.failures = 0;
                 Some(v)

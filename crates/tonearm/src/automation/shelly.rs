@@ -1,10 +1,9 @@
+use crate::net::http::{Target, Version, request};
 use crate::util::hex;
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use sha2::{Digest as _, Sha256};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
 
 const EXCHANGE_TIMEOUT: Duration = Duration::from_millis(2500);
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -52,19 +51,6 @@ impl Addr {
             return Err(bad());
         }
         Ok(Self { host, port })
-    }
-
-    fn host_header(&self) -> String {
-        let h = if self.host.contains(':') {
-            format!("[{}]", self.host)
-        } else {
-            self.host.clone()
-        };
-        if self.port == 80 {
-            h
-        } else {
-            format!("{h}:{}", self.port)
-        }
     }
 }
 
@@ -262,99 +248,37 @@ async fn exchange(
     path: &str,
     auth: Option<&str>,
 ) -> Result<Answer, ReadError> {
+    let url = Target {
+        https: false,
+        host: addr.host.clone(),
+        explicit_port: (addr.port != 80).then_some(addr.port),
+        path: path.to_owned(),
+    };
+    let mut headers = vec![("Accept", "application/json")];
+    if let Some(a) = auth {
+        headers.push(("Authorization", a));
+    }
     let run = async {
-        let mut stream = TcpStream::connect(target)
-            .await
-            .map_err(|e| format!("connect: {e}"))?;
-        let mut req = format!(
-            "GET {path} HTTP/1.1\r\nHost: {}\r\nUser-Agent: tonearm\r\nAccept: application/json\r\nConnection: close\r\n",
-            addr.host_header()
-        );
-        if let Some(a) = auth {
-            req.push_str("Authorization: ");
-            req.push_str(a);
-            req.push_str("\r\n");
+        let (head, response) =
+            request(*target, &url, "GET", Version::Http11, &headers, None).await?;
+        if head.status == 0 {
+            return Err("not an HTTP answer".to_owned());
         }
-        req.push_str("\r\n");
-        stream
-            .write_all(req.as_bytes())
-            .await
-            .map_err(|e| format!("send: {e}"))?;
-        let mut raw = Vec::new();
-        (&mut stream)
-            .take(MAX_ANSWER as u64 + 1)
-            .read_to_end(&mut raw)
-            .await
-            .map_err(|e| format!("read: {e}"))?;
-        if raw.len() > MAX_ANSWER {
-            return Err("answer too large".to_owned());
-        }
-        parse_answer(&raw)
+        let challenge = head
+            .all("www-authenticate")
+            .filter(|v| v.to_ascii_lowercase().starts_with("digest"))
+            .last()
+            .map(str::to_owned);
+        Ok(Answer {
+            code: head.status,
+            challenge,
+            body: response.read(MAX_ANSWER, |_| {}).await?,
+        })
     };
     tokio::time::timeout(EXCHANGE_TIMEOUT, run)
         .await
         .map_err(|_| ReadError::hidden("timed out"))?
         .map_err(ReadError::hidden)
-}
-
-fn parse_answer(raw: &[u8]) -> Result<Answer, String> {
-    let split = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or("not an HTTP answer")?;
-    let head = String::from_utf8_lossy(&raw[..split]);
-    let mut lines = head.lines();
-    let code: u16 = lines
-        .next()
-        .and_then(|l| l.split_whitespace().nth(1))
-        .and_then(|s| s.parse().ok())
-        .ok_or("not an HTTP answer")?;
-    let mut challenge = None;
-    let mut chunked = false;
-    for line in lines {
-        let Some((k, v)) = line.split_once(':') else {
-            continue;
-        };
-        let k = k.trim().to_ascii_lowercase();
-        if k == "www-authenticate" && v.trim().to_ascii_lowercase().starts_with("digest") {
-            challenge = Some(v.trim().to_owned());
-        } else if k == "transfer-encoding" && v.trim().eq_ignore_ascii_case("chunked") {
-            chunked = true;
-        }
-    }
-    let body = &raw[split + 4..];
-    let body = if chunked {
-        dechunk(body).ok_or("broken chunked answer")?
-    } else {
-        body.to_vec()
-    };
-    Ok(Answer {
-        code,
-        challenge,
-        body,
-    })
-}
-
-fn dechunk(mut body: &[u8]) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    loop {
-        let eol = body.windows(2).position(|w| w == b"\r\n")?;
-        let size = usize::from_str_radix(
-            std::str::from_utf8(&body[..eol])
-                .ok()?
-                .split(';')
-                .next()?
-                .trim(),
-            16,
-        )
-        .ok()?;
-        body = &body[eol + 2..];
-        if size == 0 {
-            return Some(out);
-        }
-        out.extend_from_slice(body.get(..size)?);
-        body = body.get(size + 2..)?;
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -580,17 +504,25 @@ mod tests {
         );
     }
 
-    #[test]
-    fn answers_are_parsed_with_and_without_chunks() {
-        let a = parse_answer(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}").unwrap();
-        assert_eq!((a.code, a.body.as_slice()), (200, &b"{}"[..]));
-        let a = parse_answer(
-            b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Digest realm=\"r\"\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n",
-        )
-        .unwrap();
-        assert_eq!(a.code, 401);
-        assert_eq!(a.body, b"ok");
-        assert!(a.challenge.unwrap().starts_with("Digest"));
+    async fn answer(reply: &'static [u8]) -> Result<Answer, ReadError> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let _ = s.read(&mut [0u8; 1024]).await;
+            let _ = s.write_all(reply).await;
+        });
+        let addr = Addr::parse("192.0.2.40").unwrap();
+        exchange(&target, &addr, "/rpc/Shelly.GetDeviceInfo", None).await
+    }
+
+    #[tokio::test]
+    async fn an_answer_without_a_status_is_an_error() {
+        let e = answer(b"HTTP/1.1 abc\r\n\r\n").await.err().unwrap();
+        assert_eq!(e, ReadError::hidden("not an HTTP answer"));
+        let e = answer(b"garbage").await.err().unwrap();
+        assert_eq!(e.user, UNREACHABLE);
     }
 
     #[test]

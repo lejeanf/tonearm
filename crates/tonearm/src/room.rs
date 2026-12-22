@@ -1,12 +1,12 @@
 use crate::util::seed;
 use std::collections::VecDeque;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::stream::SplitSink;
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
@@ -18,6 +18,7 @@ use tonearm_proto::validate::is_forbidden_ip;
 use tonearm_proto::{RoomChannel, RoomFade, RoomLevel, RoomState, setting};
 
 use crate::coalesce::{Coalescer, Outcome};
+use crate::net::http::{Target, Version, request};
 use crate::room_meters::{Hub, Tap, Watch};
 use crate::settings::{Settings, Values};
 
@@ -283,137 +284,62 @@ impl Mirror {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Target {
-    connect: String,
-    host_header: String,
+#[derive(Debug, Clone)]
+struct Cuemix {
+    url: Target,
     allow_local: bool,
 }
 
-fn target_of(url: &str, allow_local: bool) -> Option<Target> {
-    let authority = url.strip_prefix("http://")?;
-    let has_port = if authority.starts_with('[') {
-        authority.contains("]:")
-    } else {
-        authority.contains(':')
-    };
-    let connect = if has_port {
-        authority.to_owned()
-    } else {
-        format!("{authority}:80")
-    };
-    Some(Target {
-        connect,
-        host_header: authority.to_owned(),
-        allow_local,
-    })
-}
+impl Cuemix {
+    fn at(url: &str, allow_local: bool) -> Option<Self> {
+        let url = Target::parse(url).ok().filter(|t| !t.https)?;
+        Some(Self { url, allow_local })
+    }
 
-async fn connect_tcp(target: &Target) -> Result<TcpStream, String> {
-    let addrs = tokio::net::lookup_host(&target.connect)
-        .await
-        .map_err(|e| format!("can't resolve: {e}"))?;
-    let addr = addrs
-        .into_iter()
-        .find(|a| target.allow_local || !is_forbidden_ip(a.ip()))
-        .ok_or("the address is not allowed or does not resolve")?;
-    TcpStream::connect(addr)
-        .await
-        .map_err(|e| format!("can't connect: {e}"))
+    async fn resolve(&self) -> Result<SocketAddr, String> {
+        tokio::net::lookup_host((self.url.host.as_str(), self.url.port()))
+            .await
+            .map_err(|e| format!("can't resolve: {e}"))?
+            .find(|a| self.allow_local || !is_forbidden_ip(a.ip()))
+            .ok_or_else(|| "the address is not allowed or does not resolve".to_owned())
+    }
+
+    async fn connect(&self) -> Result<TcpStream, String> {
+        TcpStream::connect(self.resolve().await?)
+            .await
+            .map_err(|e| format!("can't connect: {e}"))
+    }
 }
 
 async fn http(
-    target: &Target,
+    room: &Cuemix,
     method: &str,
     path: &str,
     json_body: Option<&str>,
 ) -> Result<(u16, Vec<u8>), String> {
     let exchange = async {
-        let mut stream = connect_tcp(target).await?;
-        let mut req = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nAccept: application/json\r\nUser-Agent: tonearm\r\n",
-            target.host_header
-        );
-        if let Some(b) = json_body {
-            req.push_str(&format!(
-                "Content-Type: application/json\r\nContent-Length: {}\r\n",
-                b.len()
-            ));
+        let addr = room.resolve().await?;
+        let mut url = room.url.clone();
+        url.path = path.to_owned();
+        let mut headers = vec![("Accept", "application/json")];
+        if json_body.is_some() {
+            headers.push(("Content-Type", "application/json"));
         }
-        req.push_str("\r\n");
-        if let Some(b) = json_body {
-            req.push_str(b);
+        let body = json_body.map(str::as_bytes);
+        let (head, response) = request(addr, &url, method, Version::Http11, &headers, body).await?;
+        if head.status == 0 {
+            return Err("not an HTTP answer".to_owned());
         }
-        stream
-            .write_all(req.as_bytes())
-            .await
-            .map_err(|e| format!("can't send: {e}"))?;
-        let mut raw = Vec::new();
-        stream
-            .take(MAX_HTTP_BYTES as u64 + 1)
-            .read_to_end(&mut raw)
-            .await
-            .map_err(|e| format!("can't read the answer: {e}"))?;
-        if raw.len() > MAX_HTTP_BYTES {
-            return Err("the answer is too large".to_owned());
-        }
-        parse_http_response(&raw)
+        let bytes = response.read(MAX_HTTP_BYTES, |_| {}).await?;
+        Ok((head.status, bytes))
     };
     tokio::time::timeout(IO_TIMEOUT, exchange)
         .await
         .unwrap_or_else(|_| Err("timed out".to_owned()))
 }
 
-fn parse_http_response(raw: &[u8]) -> Result<(u16, Vec<u8>), String> {
-    let split = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or("not an HTTP answer")?;
-    let head = String::from_utf8_lossy(&raw[..split]);
-    let status: u16 = head
-        .lines()
-        .next()
-        .and_then(|l| l.split_whitespace().nth(1))
-        .and_then(|s| s.parse().ok())
-        .ok_or("not an HTTP answer")?;
-    let body = &raw[split + 4..];
-    let chunked = head
-        .lines()
-        .any(|l| l.to_ascii_lowercase().replace(' ', "") == "transfer-encoding:chunked");
-    Ok((
-        status,
-        if chunked {
-            dechunk(body).ok_or("a broken chunked answer")?
-        } else {
-            body.to_vec()
-        },
-    ))
-}
-
-fn dechunk(mut body: &[u8]) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    loop {
-        let eol = body.windows(2).position(|w| w == b"\r\n")?;
-        let size = usize::from_str_radix(
-            std::str::from_utf8(&body[..eol])
-                .ok()?
-                .split(';')
-                .next()?
-                .trim(),
-            16,
-        )
-        .ok()?;
-        body = &body[eol + 2..];
-        if size == 0 {
-            return Some(out);
-        }
-        out.extend_from_slice(body.get(..size)?);
-        body = body.get(size + 2..)?;
-    }
-}
-
-async fn post_command(target: &Target, body: serde_json::Value) -> Result<(), String> {
-    let (status, bytes) = http(target, "POST", "/api/v1/command", Some(&body.to_string())).await?;
+async fn post_command(room: &Cuemix, body: serde_json::Value) -> Result<(), String> {
+    let (status, bytes) = http(room, "POST", "/api/v1/command", Some(&body.to_string())).await?;
     let answer: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
     if status == 200 && answer["ok"] == true {
         return Ok(());
@@ -544,9 +470,7 @@ async fn run(
     loop {
         me.settings_rx.borrow_and_update();
         let url = me.url();
-        let Some(target) =
-            target_of(&url, me.settings.local_allowed(&url)).filter(|_| !url.is_empty())
-        else {
+        let Some(room) = Cuemix::at(&url, me.settings.local_allowed(&url)) else {
             me.publish(|s| *s = RoomState::default());
             attempt = 0;
             if !me.idle(None).await {
@@ -558,7 +482,7 @@ async fn run(
             s.configured = true;
             s.connected = false;
         });
-        match link(&mut me, &target).await {
+        match link(&mut me, &room).await {
             End::Settings => {
                 attempt = 0;
                 reported.clear();
@@ -586,9 +510,9 @@ async fn run(
     }
 }
 
-async fn probe(me: &mut Run, target: &Target) -> Result<Option<String>, End> {
+async fn probe(me: &mut Run, room: &Cuemix) -> Result<Option<String>, End> {
     let summary = tokio::select! {
-        r = http(target, "GET", "/api/v1/summary", None) => r,
+        r = http(room, "GET", "/api/v1/summary", None) => r,
         changed = me.settings_rx.changed() => return Err(on_settings(changed)),
     };
     match summary {
@@ -604,13 +528,13 @@ async fn probe(me: &mut Run, target: &Target) -> Result<Option<String>, End> {
     }
 }
 
-async fn connect(me: &mut Run, target: &Target) -> Result<WebSocketStream<TcpStream>, End> {
+async fn connect(me: &mut Run, room: &Cuemix) -> Result<WebSocketStream<TcpStream>, End> {
     let config = WebSocketConfig::default()
         .max_message_size(Some(MAX_BYTES))
         .max_frame_size(Some(MAX_BYTES));
-    let ws_url = format!("ws://{}/ws", target.host_header);
+    let ws_url = format!("ws://{}/ws", room.url.host_header());
     let connect = tokio::time::timeout(IO_TIMEOUT, async {
-        let stream = connect_tcp(target).await?;
+        let stream = room.connect().await?;
         tokio_tungstenite::client_async_with_config(ws_url, stream, Some(config))
             .await
             .map(|(ws, _)| ws)
@@ -663,15 +587,15 @@ async fn close(
     let _ = tokio::time::timeout(Duration::from_secs(1), sink.close()).await;
 }
 
-async fn link(me: &mut Run, target: &Target) -> End {
+async fn link(me: &mut Run, room: &Cuemix) -> End {
     let lost = |was_up, why: String| End::Lost { was_up, why };
 
-    let version = match probe(me, target).await {
+    let version = match probe(me, room).await {
         Ok(version) => version,
         Err(end) => return end,
     };
 
-    let ws = match connect(me, target).await {
+    let ws = match connect(me, room).await {
         Ok(ws) => ws,
         Err(end) => return end,
     };
@@ -744,8 +668,8 @@ async fn link(me: &mut Run, target: &Target) -> End {
             () = flush => {
                 for (key, value, waiters) in coalescer.due(Instant::now()) {
                     let mut post = |body: serde_json::Value, waiters: Vec<Reply>| {
-                        let target = target.clone();
-                        tasks.spawn(async move { (Some(key), post_command(&target, body).await, waiters) });
+                        let room = room.clone();
+                        tasks.spawn(async move { (Some(key), post_command(&room, body).await, waiters) });
                     };
                     match key {
                         Slotted::Level(ch) => post(level_body(ch, value), waiters),
@@ -905,40 +829,48 @@ mod tests {
 
     #[test]
     fn addresses_become_connect_targets() {
-        let t = |u: &str| target_of(u, false).map(|t| (t.connect, t.host_header));
-        assert_eq!(
-            t("http://192.0.2.9:8080"),
-            Some(("192.0.2.9:8080".into(), "192.0.2.9:8080".into()))
-        );
-        assert_eq!(
-            t("http://cuemix.example.lan"),
-            Some(("cuemix.example.lan:80".into(), "cuemix.example.lan".into()))
-        );
-        assert_eq!(
-            t("http://[::1]:9"),
-            Some(("[::1]:9".into(), "[::1]:9".into()))
-        );
-        assert_eq!(t("http://[::1]"), Some(("[::1]:80".into(), "[::1]".into())));
+        let t = |u: &str| {
+            Cuemix::at(u, false).map(|r| (r.url.host.clone(), r.url.port(), r.url.host_header()))
+        };
+        for (url, host, port, header) in [
+            ("http://192.0.2.9:8080", "192.0.2.9", 8080, "192.0.2.9:8080"),
+            (
+                "http://cuemix.example.lan",
+                "cuemix.example.lan",
+                80,
+                "cuemix.example.lan",
+            ),
+            ("http://[::1]:9", "::1", 9, "[::1]:9"),
+            ("http://[::1]", "::1", 80, "[::1]"),
+        ] {
+            assert_eq!(t(url), Some((host.into(), port, header.into())), "{url}");
+        }
         assert_eq!(t("https://x"), None);
+        assert_eq!(t(""), None);
     }
 
-    #[test]
-    fn http_answers_are_parsed_with_bodies_and_chunks() {
-        let ok = b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 11\r\n\r\n{\"ok\":true}";
+    #[tokio::test]
+    async fn this_machine_is_reached_only_for_the_operators_own_address() {
+        let saved = Cuemix::at("http://127.0.0.1:9", false).unwrap();
+        assert!(saved.resolve().await.is_err());
+        let own = Cuemix::at("http://127.0.0.1:9", true).unwrap();
+        assert_eq!(own.resolve().await.unwrap().port(), 9);
+    }
+
+    #[tokio::test]
+    async fn an_answer_without_a_status_is_an_error() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut s, _) = listener.accept().await.unwrap();
+            let _ = s.read(&mut [0u8; 1024]).await;
+            let _ = s.write_all(b"HTTP/1.1 abc\r\n\r\n").await;
+        });
+        let room = Cuemix::at(&url, true).unwrap();
         assert_eq!(
-            parse_http_response(ok),
-            Ok((200, b"{\"ok\":true}".to_vec()))
-        );
-        let chunked = b"HTTP/1.1 400 Bad Request\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n";
-        assert_eq!(
-            parse_http_response(chunked),
-            Ok((400, b"hello world".to_vec()))
-        );
-        assert!(parse_http_response(b"garbage").is_err());
-        assert!(parse_http_response(b"HTTP/1.1 abc\r\n\r\n").is_err());
-        assert!(
-            parse_http_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n")
-                .is_err()
+            http(&room, "GET", "/api/v1/summary", None).await,
+            Err("not an HTTP answer".to_owned())
         );
     }
 

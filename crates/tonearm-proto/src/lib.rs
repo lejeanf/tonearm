@@ -124,9 +124,6 @@ pub enum Command {
         id: u32,
     },
     QueueClear,
-    QueueSave {
-        name: String,
-    },
     /// Only the given options change.
     SetOptions {
         #[serde(default)]

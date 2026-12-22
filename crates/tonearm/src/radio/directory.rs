@@ -10,8 +10,8 @@ use tokio::sync::Semaphore;
 use tonearm_proto::radio::MAX_SEARCH_LIMIT;
 use tonearm_proto::{FilterValue, RadioFilters, RadioHit, RadioSearch};
 
-use super::ssrf;
 use crate::net::fetch::encode;
+use crate::net::ssrf;
 use crate::net::{Fetcher, Request};
 
 const SERVERS_URL: &str = "https://all.api.radio-browser.info/json/servers";
@@ -178,7 +178,7 @@ fn address_of(v: &Value, key: &str) -> String {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .trim();
-    if s.is_empty() || ssrf::check_url(s).is_err() {
+    if s.is_empty() || ssrf::check_url(s, true).is_err() {
         String::new()
     } else {
         s.to_owned()
@@ -315,7 +315,7 @@ pub fn parse_servers(body: &[u8]) -> Vec<String> {
         let name = text_of(item, "name", 100).to_ascii_lowercase();
         let ours = name == SERVER_SUFFIX || name.ends_with(&format!(".{SERVER_SUFFIX}"));
         let url = format!("https://{name}");
-        if ours && ssrf::check_url(&url).is_ok() && !out.contains(&url) {
+        if ours && ssrf::check_url(&url, true).is_ok() && !out.contains(&url) {
             out.push(url);
         }
     }
