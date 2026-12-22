@@ -1086,11 +1086,12 @@ and the comparison working.
   (or the log shows a tag edit), no other file was renamed to that name, and the file was last
   changed (`ctime`) between the start and the end of the last logged batch that touched it, give
   or take 10 minutes, which an import, a restore or a copy made by hand later is not. A batch
-  records its end (`ended_ms`). One without it ended when its file was written, but no later
-  than the next batch began or than 10 s for each change; a file written within a minute of one
-  of another run was saved again by a later job, so that batch counts as ended when it began. Anything else is unsure and gets no flag. What
-  moved and what was unsure goes to Activity. An empty music folder (not mounted) settles
-  nothing.
+  records its end (`ended_ms`). One without it (older versions) ended when its file was written,
+  unless a later job wrote that file again: after the next batch began, later than 1 s for each
+  rename and 3 s for each tag edit allow, or within a minute of a batch of another run. Then only
+  its start counts, which those versions took just before the batch's own files moved.
+  Anything else is unsure and gets no flag. What moved and what was unsure goes to Activity.
+  An empty music folder (not mounted) settles nothing.
 - **Set aside** moves spare copies, and only those, to the [trash](#trash), one entry per
   song, keeping their paths; after one `update` they leave the library. A copy moves only
   while it is still the file whose audio was compared (same size and time, `move_spare`) and
