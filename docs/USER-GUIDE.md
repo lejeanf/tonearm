@@ -709,6 +709,8 @@ fade, and the monitors go through their speaker-plug sequence. When a channel is
 its dial chooses the level its next **On** fades back to. An off channel is grey and keeps
 showing that level; it does not fall with the fade. Changes apply immediately; there are no
 Save buttons.
+A speaker plug switched at the wall shows on the **On** button within about 30 seconds, or at
+once when you come back to the page (with a cuemix-web newer than 0.10.0).
 
 The two thin bars right of each dial are the **level meter** (left and right), as on CueMix 5:
 green for normal levels, yellow and orange as it gets loud and red at the very top. They follow

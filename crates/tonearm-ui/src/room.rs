@@ -4,8 +4,6 @@ use tonearm_proto::{METER_SILENCE, RoomFade, RoomLevel, RoomMeters, RoomState, s
 use crate::perf;
 use crate::ws::Conn;
 
-/// An off channel (or one fading out) shows, and a drag sets, the level its next On returns
-/// to; `prev` is what the knob showed until now, kept when no level is remembered.
 pub fn shown_db(level: &RoomLevel, prev: i32) -> i32 {
     match (level.fading, level.on) {
         (Some(RoomFade::Out), _) => level.return_db.unwrap_or(prev),
@@ -15,7 +13,6 @@ pub fn shown_db(level: &RoomLevel, prev: i32) -> i32 {
     }
 }
 
-/// Where the channel is heading, not where the fade is.
 pub fn intent(level: &RoomLevel) -> bool {
     match level.fading {
         Some(RoomFade::In) => true,
@@ -55,24 +52,63 @@ pub fn status_short(room: &RoomState) -> &'static str {
     }
 }
 
-/// The server coalesces too.
 const EVERY_MS: f64 = 60.0;
 
-/// How long older echoes from the server are ignored after a dial was turned.
 const HOLD_MS: u64 = 800;
 
-/// Keeps a dial from being pulled back by older echoes while it is turned.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Grip {
+    down: bool,
+    unanswered: u32,
+    settling: bool,
+    change: u32,
+}
+
+impl Grip {
+    pub fn held(self) -> bool {
+        self.down || self.unanswered > 0 || self.settling
+    }
+
+    pub fn press(&mut self) {
+        self.down = true;
+    }
+
+    pub fn lift(&mut self) {
+        self.down = false;
+    }
+
+    pub fn sent(&mut self) {
+        self.unanswered += 1;
+    }
+
+    pub fn answered(&mut self) {
+        self.unanswered = self.unanswered.saturating_sub(1);
+    }
+
+    pub fn touched(&mut self) -> u32 {
+        self.settling = true;
+        self.change = self.change.wrapping_add(1);
+        self.change
+    }
+
+    pub fn settled(&mut self, change: u32) {
+        if change == self.change {
+            self.settling = false;
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Hold {
     held: RwSignal<bool>,
-    grip: StoredValue<u32>,
+    grip: StoredValue<Grip>,
 }
 
 impl Hold {
     pub fn new() -> Self {
         Self {
             held: RwSignal::new(false),
-            grip: StoredValue::new(0),
+            grip: StoredValue::new(Grip::default()),
         }
     }
 
@@ -80,45 +116,90 @@ impl Hold {
         self.held.get()
     }
 
-    /// The dial was turned: held until it has been left alone for a moment.
+    fn change<R>(self, f: impl FnOnce(&mut Grip) -> R) -> Option<R> {
+        let out = self.grip.try_update_value(f)?;
+        let held = self.grip.try_get_value()?.held();
+        if self.held.try_get_untracked()? != held {
+            self.held.try_set(held);
+        }
+        Some(out)
+    }
+
+    fn settle_later(self) {
+        if let Some(change) = self.change(Grip::touched) {
+            set_timeout(
+                move || {
+                    self.change(|g| g.settled(change));
+                },
+                std::time::Duration::from_millis(HOLD_MS),
+            );
+        }
+    }
+
     pub fn turned(self) {
-        self.held.set(true);
-        let n = self.grip.get_value().wrapping_add(1);
-        self.grip.set_value(n);
-        set_timeout(
-            move || {
-                if self.grip.try_get_value() == Some(n) {
-                    self.held.try_set(false);
-                }
-            },
-            std::time::Duration::from_millis(HOLD_MS),
-        );
+        self.settle_later();
+    }
+
+    pub fn grip(self, down: bool) {
+        if down {
+            self.change(Grip::press);
+        } else {
+            self.settle_later();
+            self.change(Grip::lift);
+        }
+    }
+
+    pub fn sent(self) {
+        self.change(Grip::sent);
+    }
+
+    pub fn answered(self) {
+        self.settle_later();
+        self.change(Grip::answered);
     }
 }
 
-/// Always ends on the last value.
 #[derive(Clone, Copy)]
 pub struct Throttle {
     last: StoredValue<f64>,
     pending: StoredValue<Option<i32>>,
     armed: StoredValue<bool>,
+    send: Callback<i32>,
 }
 
 impl Throttle {
-    pub fn new() -> Self {
-        Self {
+    pub fn new(send: Callback<i32>) -> Self {
+        let me = Self {
             last: StoredValue::new(f64::NEG_INFINITY),
             pending: StoredValue::new(None),
             armed: StoredValue::new(false),
+            send,
+        };
+        let hidden = window_event_listener_untyped("visibilitychange", move |_| {
+            if document().hidden() {
+                me.flush();
+            }
+        });
+        on_cleanup(move || {
+            me.flush();
+            hidden.remove();
+        });
+        me
+    }
+
+    pub fn flush(self) {
+        if let Some(v) = self.pending.try_update_value(Option::take).flatten() {
+            self.last.try_set_value(perf::now());
+            self.send.try_run(v);
         }
     }
 
-    pub fn push(self, v: i32, send: impl Fn(i32) + Copy + 'static) {
+    pub fn push(self, v: i32) {
         let wait = EVERY_MS - (perf::now() - self.last.get_value());
         if wait <= 0.0 {
             self.last.set_value(perf::now());
             self.pending.set_value(None);
-            send(v);
+            self.send.run(v);
             return;
         }
         self.pending.set_value(Some(v));
@@ -127,10 +208,7 @@ impl Throttle {
             set_timeout(
                 move || {
                     self.armed.try_set_value(false);
-                    if let Some(v) = self.pending.try_update_value(Option::take).flatten() {
-                        self.last.try_set_value(perf::now());
-                        send(v);
-                    }
+                    self.flush();
                 },
                 std::time::Duration::from_millis(wait.ceil() as u64),
             );
@@ -138,20 +216,15 @@ impl Throttle {
     }
 }
 
-/// The switch under Settings, Playback; on until the server says otherwise.
 pub fn headphones_shown(conn: Conn) -> bool {
     conn.settings
         .with(|s| s.get(setting::ROOM_HEADPHONES).is_none_or(|v| v != "off"))
 }
 
-/// What the top of Settings shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Card {
-    /// The server has not said yet.
     Waiting,
-    /// cuemix-web's two outputs, reachable or not: a hiccup does not change the page.
     Room,
-    /// No cuemix-web: MPD's own volume.
     Volume,
 }
 
@@ -165,14 +238,10 @@ pub fn card(known: bool, state: &RoomState) -> Card {
     }
 }
 
-/// The meter scale: -60 dBFS (empty) to 0, as in cuemix-web.
 const METER_FLOOR_DB: f64 = -60.0;
-/// How fast a bar falls, in scale units a second (instant attack).
 const DECAY_PER_S: f64 = 1.2;
-/// How long the peak mark stays before it falls.
 const PEAK_HOLD_MS: f64 = 1500.0;
 
-/// A meter byte (`-byte / 2` dBFS, 255 silence) as a position on the scale, 0..=1.
 pub fn meter_pos(byte: u8) -> f64 {
     match RoomMeters::db(byte) {
         Some(db) => ((f64::from(db) - METER_FLOOR_DB) / -METER_FLOOR_DB).clamp(0.0, 1.0),
@@ -180,15 +249,12 @@ pub fn meter_pos(byte: u8) -> f64 {
     }
 }
 
-/// The four bytes of a reading in the order main L/R, phones L/R.
 pub fn meter_bytes(m: &RoomMeters) -> [u8; 4] {
     [m.main[0], m.main[1], m.phones[0], m.phones[1]]
 }
 
-/// What a reading says while nothing is measured.
 pub const QUIET: [u8; 4] = [METER_SILENCE; 4];
 
-/// One bar: the shown level and its peak mark.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Bar {
     pub level: f64,
@@ -197,9 +263,6 @@ pub struct Bar {
 }
 
 impl Bar {
-    /// Moves the bar towards `target` (0..=1) after `dt_ms`: up at once, down smoothly, the
-    /// peak held for a while. `calm` (reduced motion) follows the target outright and shows
-    /// no peak mark. True when something to draw changed.
     pub fn step(&mut self, target: f64, now_ms: f64, dt_ms: f64, calm: bool) -> bool {
         let before = *self;
         if calm {
@@ -226,6 +289,32 @@ impl Bar {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dial_is_held_while_touched_or_unanswered_and_a_moment_after() {
+        let mut g = Grip::default();
+        assert!(!g.held());
+        g.press();
+        let first = g.touched();
+        g.settled(first);
+        assert!(g.held(), "a resting finger keeps it");
+        g.sent();
+        g.sent();
+        g.lift();
+        assert!(g.held(), "writes are on their way");
+        g.answered();
+        assert!(g.held());
+        g.answered();
+        assert!(!g.held());
+        let old = g.touched();
+        let last = g.touched();
+        g.settled(old);
+        assert!(g.held(), "an older timer does not release it");
+        g.settled(last);
+        assert!(!g.held());
+        g.answered();
+        assert!(!g.held());
+    }
 
     #[test]
     fn only_a_room_that_was_never_configured_gives_the_plain_volume() {
@@ -271,7 +360,6 @@ mod tests {
 
     #[test]
     fn a_fade_out_shows_the_return_level_and_is_already_grey() {
-        // The live level falls to the floor; the knob does not follow it down.
         for live in [-18, -40, -90] {
             let out = level(live, true, Some(RoomFade::Out), Some(-18));
             assert_eq!(shown_db(&out, -18), -18, "{live}");
@@ -279,7 +367,6 @@ mod tests {
             assert!(greyed(&out));
             assert!(drag_sets_return_level(&out));
         }
-        // The room controller sent no return level: the knob keeps what it showed.
         let out = level(-40, true, Some(RoomFade::Out), None);
         assert_eq!(shown_db(&out, -18), -18);
     }
@@ -290,13 +377,11 @@ mod tests {
         assert!(intent(&into));
         assert!(!greyed(&into));
         assert!(!drag_sets_return_level(&into));
-        // Nothing remembered by the room: hold what was shown until the live level passes it.
         assert_eq!(shown_db(&into, -18), -18);
         assert_eq!(
             shown_db(&level(-12, true, Some(RoomFade::In), None), -18),
             -12
         );
-        // Never remembered anything: follow the live level.
         assert_eq!(shown_db(&into, -100), -60);
         assert_eq!(
             shown_db(&level(-60, false, Some(RoomFade::In), Some(-24)), -100),
@@ -321,7 +406,6 @@ mod tests {
     fn meter_bytes_map_onto_the_cuemix_scale() {
         assert_eq!(meter_pos(METER_SILENCE), 0.0);
         assert_eq!(meter_pos(0), 1.0);
-        // -30 dBFS is half way up a -60..0 scale; below the floor is empty.
         assert!((meter_pos(60) - 0.5).abs() < 1e-9);
         assert_eq!(meter_pos(200), 0.0);
         let m = RoomMeters {
@@ -337,11 +421,9 @@ mod tests {
         let mut b = Bar::default();
         assert!(b.step(0.8, 0.0, 16.0, false));
         assert_eq!((b.level, b.peak), (0.8, 0.8));
-        // Silence: the bar falls 1.2 units a second, the peak stays.
         assert!(b.step(0.0, 100.0, 100.0, false));
         assert!((b.level - 0.68).abs() < 1e-9, "{}", b.level);
         assert_eq!(b.peak, 0.8);
-        // A frame after the hold, the peak falls too, never below the bar.
         assert!(b.step(0.0, 1700.0, 100.0, false));
         assert!(b.peak < 0.8 && b.peak >= b.level);
         let mut t = 1700.0;

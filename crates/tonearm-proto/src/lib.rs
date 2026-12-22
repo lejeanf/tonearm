@@ -142,6 +142,7 @@ pub enum Command {
         channel: RoomChannel,
         db: i32,
     },
+    RoomRefresh,
     RoomPower {
         channel: RoomChannel,
         on: bool,

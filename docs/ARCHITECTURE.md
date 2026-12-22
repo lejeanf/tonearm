@@ -326,6 +326,15 @@ down, why.
   cuemix-web's **real outcome**, in its own words when it refuses; the return level only
   exists on the WebSocket. A knob drag is **coalesced**: the last value wins, at most about 20
   writes a second per knob, and every command of the burst is acknowledged by that write.
+  The interface sends the last value of a turn when the finger lifts, when the page is hidden and
+  when the dial leaves the page, and keeps the dial where the finger put it while it is touched,
+  while a command is unanswered and for a moment after.
+- **Speaker switch:** a relay changed at the wall reaches Tonearm only when cuemix-web reads
+  it. The interface sends `RoomRefresh` when a meter comes on screen, when the window gets
+  focus and every 30 seconds while a meter is shown; the server answers it at once and asks
+  `GET /api/v1/summary?fresh=true`, one request at a time and at least 2 s apart. The result
+  comes back as the usual `power` event. cuemix-web 0.10.0 ignores the query and never reads
+  the relay.
 - **Meters:** the card draws a thin stereo bar right of each dial, like CueMix 5. cuemix-web
   relays the interface's meter bank as `meter_raw` frames (about 30 a second: one byte per
   point of the patch bus, level = −byte / 2 dBFS, 255 silence) and its patch table as `patch`.

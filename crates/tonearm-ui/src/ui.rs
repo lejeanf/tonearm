@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -95,8 +95,21 @@ impl Store {
     }
 }
 
+thread_local! {
+    static STORE: Cell<Option<Store>> = const { Cell::new(None) };
+}
+
+pub fn provide_store() -> Store {
+    let store = Store::new();
+    provide_context(store);
+    STORE.set(Some(store));
+    store
+}
+
 pub fn store() -> Store {
-    expect_context::<Store>()
+    use_context::<Store>()
+        .or_else(|| STORE.get())
+        .expect("the store is provided when the app starts")
 }
 
 pub fn go(route: Route) {
@@ -426,8 +439,14 @@ pub fn Knob(
     #[prop(optional, into)] grey: Signal<bool>,
     #[prop(optional)] scale: Scale,
     #[prop(optional)] on_input: Option<Callback<i32>>,
+    #[prop(optional)] on_grip: Option<Callback<bool>>,
 ) -> impl IntoView {
     let drag = StoredValue::new(None::<Drag>);
+    let grip = move |down: bool| {
+        if let Some(f) = on_grip {
+            f.run(down);
+        }
+    };
     let drag_norm = RwSignal::new(None::<f64>);
     let (min, max) = scale.range();
     let shown = move || drag_norm.get().unwrap_or_else(|| scale.norm(value.get()));
@@ -468,6 +487,7 @@ pub fn Knob(
                     axis: None,
                 }));
                 drag_norm.set(Some(start));
+                grip(true);
             }
             on:pointermove=move |e: PointerEvent| {
                 let Some(mut d) = drag.get_value() else { return };
@@ -493,10 +513,12 @@ pub fn Knob(
             on:pointerup=move |_| {
                 drag.set_value(None);
                 drag_norm.set(None);
+                grip(false);
             }
             on:pointercancel=move |_| {
                 drag.set_value(None);
                 drag_norm.set(None);
+                grip(false);
             }
             on:keydown=move |e: KeyboardEvent| {
                 if disabled.get_untracked() {

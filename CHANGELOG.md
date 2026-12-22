@@ -8,6 +8,16 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Fixed
+
+- A volume dial turned quickly sends its last value; before, it could be lost and the dial
+  jumped back. The dial also stays put while a finger rests on it or the room is slow to
+  answer.
+- A settings switch the server refuses now says why and goes back.
+- The room controls ask cuemix-web to read the speaker switch again when they are shown or
+  focused, and every 30 seconds, so a change at the wall reaches the button (with the
+  cuemix-web release after 0.10.0).
+
 ### Added
 
 - **Tags & names: Fix all spellings.** The Artists tab takes you through the artists spelled

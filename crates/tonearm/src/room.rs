@@ -8,7 +8,7 @@ use futures_util::stream::SplitSink;
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 use tokio_tungstenite::WebSocketStream;
@@ -26,6 +26,7 @@ pub const MIN_WRITE_INTERVAL: Duration = Duration::from_millis(50);
 const IO_TIMEOUT: Duration = Duration::from_secs(4);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 const PING_EVERY: Duration = Duration::from_secs(15);
+const FRESH_GAP: Duration = Duration::from_secs(2);
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 const MAX_HTTP_BYTES: usize = 256 * 1024;
 const MIN_DB: i32 = -100;
@@ -51,6 +52,7 @@ pub struct Room {
     state: watch::Receiver<RoomState>,
     requests: mpsc::Sender<Request>,
     meters: Arc<Hub>,
+    refresh: Arc<Notify>,
 }
 
 impl Room {
@@ -58,12 +60,18 @@ impl Room {
         let (state_tx, state) = watch::channel(RoomState::default());
         let (requests, rx) = mpsc::channel(1024);
         let meters = Hub::new();
-        tokio::spawn(run(settings, state_tx, rx, meters.clone()));
+        let refresh = Arc::new(Notify::new());
+        tokio::spawn(run(settings, state_tx, rx, meters.clone(), refresh.clone()));
         Self {
             state,
             requests,
             meters,
+            refresh,
         }
+    }
+
+    pub fn refresh(&self) {
+        self.refresh.notify_one();
     }
 
     pub fn watch_meters(&self) -> Watch {
@@ -413,6 +421,7 @@ struct Run {
     state: watch::Sender<RoomState>,
     requests: mpsc::Receiver<Request>,
     meters: Arc<Hub>,
+    refresh: Arc<Notify>,
 }
 
 impl Run {
@@ -456,6 +465,7 @@ async fn run(
     state: watch::Sender<RoomState>,
     requests: mpsc::Receiver<Request>,
     meters: Arc<Hub>,
+    refresh: Arc<Notify>,
 ) {
     let settings_rx = settings.subscribe();
     let mut me = Run {
@@ -464,6 +474,7 @@ async fn run(
         state,
         requests,
         meters,
+        refresh,
     };
     let mut attempt = 0u32;
     let mut reported = String::new();
@@ -587,6 +598,16 @@ async fn close(
     let _ = tokio::time::timeout(Duration::from_secs(1), sink.close()).await;
 }
 
+async fn keep_fresh(room: Cuemix, asked: Arc<Notify>) {
+    loop {
+        asked.notified().await;
+        if let Err(e) = http(&room, "GET", "/api/v1/summary?fresh=true", None).await {
+            tracing::debug!("the room switch was not read again: {e}");
+        }
+        tokio::time::sleep(FRESH_GAP).await;
+    }
+}
+
 async fn link(me: &mut Run, room: &Cuemix) -> End {
     let lost = |was_up, why: String| End::Lost { was_up, why };
 
@@ -602,6 +623,8 @@ async fn link(me: &mut Run, room: &Cuemix) -> End {
     let (mut sink, mut stream) = ws.split();
 
     let mut mirror = first_mirror(me, version);
+    let mut fresh = JoinSet::new();
+    fresh.spawn(keep_fresh(room.clone(), me.refresh.clone()));
 
     let mut coalescer: Coalescer<Slotted, Reply> =
         Coalescer::new(MIN_WRITE_INTERVAL).with_after(after);
