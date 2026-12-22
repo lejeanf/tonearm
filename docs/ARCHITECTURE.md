@@ -1072,11 +1072,21 @@ and the comparison working.
   same. A group always keeps one copy. **Not duplicates** takes a group off the list until its
   copies change (its id is a hash of their paths). Flags and dismissed groups are kept by path,
   so a rename or its undo in Tags & names carries them to the new paths
-  (`Duplicates::follow`, called by `Tidy::follow` before MPD rescans). A rename made outside
-  Tonearm does not. At start `orphans::search` follows flags whose file is gone through the
-  rename log (`tidy-journal/`, batches later than the flag, not undone) and takes the new name
-  only when its file has the flagged size or the log shows a tag edit; what it moved and what it
-  could not match goes to Activity.
+  (`Duplicates::follow`, called by `Tidy::follow` before MPD rescans). Batches are followed one
+  by one in the order of the rename log, each once: `followed` in `duplicates.json` is the last
+  one, saved together with the flags. A save that fails moves no flag, and that batch is settled
+  like the ones from before (below) at the next try. A flag set after a
+  batch stays, and a flag whose name another file takes over is dropped. A rename made outside
+  Tonearm is not followed.
+- **Renames from before** are settled once per start, before the first Tags & names job moves a
+  file (`settle_earlier`): `orphans::search` walks each flag through the batches later than the
+  flag and than `followed`. A file still under its name keeps its flag, unless the log shows
+  another file renamed to that name. The flag takes the new name only when that file has the flagged size
+  (or the log shows a tag edit), no other file was renamed to that name, and the file was last
+  changed (`ctime`) within 10 minutes of the last logged batch that touched it, which an import,
+  a restore or a copy made by hand later is not. Anything else is unsure and gets no flag. What
+  moved and what was unsure goes to Activity. An empty music folder (not mounted) settles
+  nothing.
 - **Set aside** moves spare copies, and only those, to the [trash](#trash), one entry per
   song, keeping their paths; after one `update` they leave the library. A copy moves only
   while it is still the file whose audio was compared (same size and time, `move_spare`) and

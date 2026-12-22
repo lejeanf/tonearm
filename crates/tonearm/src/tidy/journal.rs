@@ -270,9 +270,10 @@ impl Journal {
             .collect()
     }
 
-    pub fn all(&self) -> Vec<Batch> {
+    pub fn after(&self, id: u64) -> Vec<Batch> {
         self.ids()
             .into_iter()
+            .filter(|i| *i > id)
             .filter_map(|i| read(&self.path(i)))
             .collect()
     }

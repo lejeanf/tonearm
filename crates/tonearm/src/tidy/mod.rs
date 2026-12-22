@@ -72,6 +72,8 @@ pub struct Tidy {
     late: Arc<crate::fsutil::Late>,
     #[cfg(test)]
     stall: AtomicBool,
+    #[cfg(test)]
+    hold: Arc<AtomicBool>,
     again: Mutex<work::Again>,
     merges: Mutex<work::SpellQueue>,
     listed: journal::Listed,
@@ -134,6 +136,8 @@ impl Tidy {
             late: Arc::default(),
             #[cfg(test)]
             stall: AtomicBool::new(false),
+            #[cfg(test)]
+            hold: Arc::default(),
             again: Mutex::new(again),
             merges: Mutex::default(),
             cfg,
