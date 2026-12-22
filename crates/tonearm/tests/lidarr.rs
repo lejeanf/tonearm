@@ -948,7 +948,9 @@ async fn requests_wait_while_the_disk_is_nearly_full_and_start_once_there_is_roo
     let mut ws = connect(&r.web).await?;
     r.configure(&mut ws).await?;
     let ask = json!({"kind": "album", "artist": ARTIST, "album": ALBUM1});
-    assert_eq!(r.post("/api/lidarr/request", ask).await?.0, 202);
+    let (status, said) = r.post("/api/lidarr/request", ask).await?;
+    assert_eq!(status, 202);
+    assert_eq!(said["waiting"], true, "{said}");
     let st = wait_state(&mut ws, "held", |s| {
         item(s, ALBUM1)
             .is_some_and(|i| i["note"].as_str().is_some_and(|n| n.contains("free space")))

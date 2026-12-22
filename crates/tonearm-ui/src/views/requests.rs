@@ -8,7 +8,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use tonearm_proto::lidarr::{
     AlbumHit, ArtistDetail, LidarrState, Presence, ReleaseKind, RequestBody, RequestItem,
-    SearchResults, Stage,
+    SearchResults, Stage, WAITS_FOR_SPACE,
 };
 use tonearm_proto::setting;
 
@@ -55,6 +55,7 @@ fn since(ms: u64) -> String {
 
 fn stage_words(item: &RequestItem) -> String {
     match item.stage {
+        Stage::Requested if item.note == WAITS_FOR_SPACE => WAITS_FOR_SPACE.to_owned(),
         Stage::Requested => match item.last_search_ms {
             Some(t) => format!(
                 "No source found yet \u{b7} Lidarr keeps looking \u{b7} last search {}",
@@ -110,6 +111,9 @@ pub(super) async fn send_request(st: Store, body: &RequestBody) -> bool {
     let ok = answer.is_ok();
     match answer {
         Ok(t) if t.contains("\"requested\":0") => st.flash("Already in Lidarr"),
+        Ok(t) if t.contains("\"waiting\":true") => {
+            st.flash("Request saved: it starts once the disk has room");
+        }
         r => say_done(st, r, "Request sent to Lidarr"),
     }
     ok
@@ -182,7 +186,7 @@ fn Connected() -> impl IntoView {
         searching.set(true);
         set_timeout(
             move || {
-                if ticket.get_value() == mine {
+                if ticket.try_get_value() == Some(mine) {
                     slow.try_set(true);
                 }
             },
@@ -190,13 +194,13 @@ fn Connected() -> impl IntoView {
         );
         set_timeout(
             move || {
-                if ticket.get_value() != mine {
+                if ticket.try_get_value() != Some(mine) {
                     return;
                 }
                 spawn_local(async move {
                     let url = format!("/api/lidarr/search?q={}", http::seg(&q));
                     let r = http::get::<SearchResults>(&url).await.map_err(lidarr_words);
-                    if ticket.get_value() == mine {
+                    if ticket.try_get_value() == Some(mine) {
                         results.try_set(Some(r));
                         answered.try_set(q);
                         searching.try_set(false);
@@ -443,7 +447,7 @@ fn Progress(id: String) -> impl IntoView {
             {move || {
                 let note = item.get().map(|r| r.note).unwrap_or_default();
                 let said = stuck.with(|s| !s.queue.is_empty());
-                (!note.is_empty() && !said).then(|| view! { <p class="muted">{note}</p> })
+                (!note.is_empty() && note != WAITS_FOR_SPACE && !said).then(|| view! { <p class="muted">{note}</p> })
             }}
             {move || {
                 shown
@@ -1030,5 +1034,31 @@ fn Picker(
             </button>
         </div>
         <div class="reqpad" aria-hidden="true"></div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_request_waiting_for_space_does_not_claim_a_search() {
+        let mut item = RequestItem {
+            id: "a".into(),
+            artist: "A".into(),
+            title: "T".into(),
+            year: None,
+            stage: Stage::Requested,
+            pct: 0,
+            note: WAITS_FOR_SPACE.into(),
+            in_library: false,
+            last_search_ms: None,
+            at_ms: 1,
+            finished_ms: None,
+            removed_ms: None,
+        };
+        assert_eq!(stage_words(&item), WAITS_FOR_SPACE);
+        item.note.clear();
+        assert_eq!(stage_words(&item), "Looking for a source");
     }
 }

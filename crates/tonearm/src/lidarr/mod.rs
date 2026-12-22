@@ -25,7 +25,7 @@ use tonearm_proto::library::fold;
 use tonearm_proto::lidarr::{
     AlbumHit, ArtistDetail, ArtistHit, LidarrState, Options, Presence, Problem, Profile,
     RequestBody, RequestItem, RootFolder as RootFolderMsg, SearchResults, Stage, TestResult,
-    valid_mbid,
+    WAITS_FOR_SPACE, valid_mbid,
 };
 use tonearm_proto::setting;
 
@@ -604,6 +604,10 @@ impl Lidarr {
         }
     }
 
+    pub async fn waits_for_space(&self) -> bool {
+        self.inner.room.look().await.is_err()
+    }
+
     pub fn retry(&self, id: &str) -> Result<(), LidarrError> {
         {
             let mut store = lock(&self.inner.store);
@@ -875,7 +879,7 @@ impl Inner {
                 let note = match e.completes.as_ref().and_then(|c| c.done.as_ref()) {
                     Some(done) if s.stage == Stage::Imported && !done.is_empty() => done.clone(),
                     _ if waits(e) && s.stage == Stage::Requested && !paused.is_empty() => {
-                        "Waiting for free space on the disk".to_owned()
+                        WAITS_FOR_SPACE.to_owned()
                     }
                     _ => s.note,
                 };

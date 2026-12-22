@@ -18,6 +18,9 @@ pub enum Stage {
     Failed,
 }
 
+/// The note of a request that waits because the music disk is nearly full.
+pub const WAITS_FOR_SPACE: &str = "Waiting for free space on the disk";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestItem {
     /// The album's MusicBrainz release group id.
