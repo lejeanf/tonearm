@@ -1679,6 +1679,7 @@ mod tests {
             state_dir: None,
             library: None,
             music_root: std::path::PathBuf::new(),
+            disk: None,
             poll: Some(Duration::from_secs(3600)),
             connect_to,
             listenbrainz_url: Some("http://labs.api.listenbrainz.org".to_owned()),
