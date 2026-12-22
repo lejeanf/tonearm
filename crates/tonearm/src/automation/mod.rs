@@ -704,6 +704,119 @@ fn watch_for(r: &Rule, t: Timing) -> Watch {
     }
 }
 
+type ShellyRead = Result<shelly::Status, shelly::ReadError>;
+
+async fn read_devices(me: &Automations, devices: &[Device]) -> Vec<ShellyRead> {
+    futures_util::future::join_all(devices.iter().map(|d| {
+        let pw = me.password(d.id);
+        let policy = me.0.cfg.policy;
+        async move {
+            match shelly::Addr::parse(&d.addr) {
+                Ok(a) => shelly::status(&a, d.channel, pw.as_deref(), policy).await,
+                Err(e) => Err(shelly::ReadError {
+                    user: e.clone(),
+                    detail: e,
+                }),
+            }
+        }
+    }))
+    .await
+}
+
+async fn record_reading(
+    me: &Automations,
+    d: &Device,
+    read: &ShellyRead,
+    fails: &mut HashMap<u32, u32>,
+    history: &mut HashMap<u32, VecDeque<Option<u32>>>,
+) -> Reading {
+    let n = fails.entry(d.id).or_default();
+    let reading = match read {
+        Ok(s) => {
+            if *n >= OFFLINE_AFTER {
+                me.log(NewEntry::new(
+                    Severity::Info,
+                    Source::Shelly,
+                    "shelly.back",
+                    &format!("{} is answering again", d.name),
+                ))
+                .await;
+            }
+            *n = 0;
+            Reading {
+                id: d.id,
+                online: true,
+                watts: Some(watts(s.watts)),
+                output: s.output,
+            }
+        }
+        Err(e) => {
+            *n += 1;
+            if *n == OFFLINE_AFTER {
+                tracing::info!(device = d.id, detail = %e.detail, "device not answering");
+                me.log(
+                    NewEntry::new(
+                        Severity::Warn,
+                        Source::Shelly,
+                        "shelly.offline",
+                        &format!("{} isn't answering: {}", d.name, e.user),
+                    )
+                    .retriable(),
+                )
+                .await;
+            }
+            Reading {
+                id: d.id,
+                online: *n < OFFLINE_AFTER,
+                watts: None,
+                output: None,
+            }
+        }
+    };
+    let h = history.entry(d.id).or_default();
+    h.push_back(reading.watts);
+    while h.len() > HISTORY_LEN {
+        h.pop_front();
+    }
+    reading
+}
+
+fn feed_device_watches(
+    me: &Automations,
+    devices: &[Device],
+    d: &Device,
+    read: &ShellyRead,
+    reading: &Reading,
+    watches: &mut HashMap<u32, (Rule, Watch)>,
+    now: Instant,
+) {
+    for (rule, w) in watches.values_mut() {
+        let fired = match w {
+            Watch::Power(dev, pw) if *dev == d.id => {
+                pw.feed(read.as_ref().ok().map(|s| s.watts), now)
+            }
+            Watch::Switch(dev, sw) if *dev == d.id => {
+                sw.feed(read.as_ref().ok().and_then(|s| s.output))
+            }
+            _ => false,
+        };
+        if fired {
+            let what = reading
+                .watts
+                .map(|w| format!(" (reading {} W)", fmt_w(w)))
+                .unwrap_or_default();
+            let n = Names {
+                devices,
+                stations: &[],
+            };
+            let _ = me.0.fire.try_send(Fire {
+                rule: rule.id,
+                cause: format!("Trigger: {}{what}", trigger_text(&rule.trigger, &n)),
+            });
+        }
+    }
+}
+
 async fn poll(me: Automations) {
     let timing = me.0.cfg.timing;
     let mut tick = tokio::time::interval(timing.poll);
@@ -735,96 +848,12 @@ async fn poll(me: Automations) {
         if rules_rx.has_changed().unwrap_or(false) {
             continue;
         }
-        let reads = futures_util::future::join_all(devices.iter().map(|d| {
-            let pw = me.password(d.id);
-            let policy = me.0.cfg.policy;
-            async move {
-                match shelly::Addr::parse(&d.addr) {
-                    Ok(a) => shelly::status(&a, d.channel, pw.as_deref(), policy).await,
-                    Err(e) => Err(shelly::ReadError {
-                        user: e.clone(),
-                        detail: e,
-                    }),
-                }
-            }
-        }))
-        .await;
+        let reads = read_devices(&me, &devices).await;
         let now = Instant::now();
         let mut readings = Vec::with_capacity(devices.len());
         for (d, read) in devices.iter().zip(reads) {
-            let n = fails.entry(d.id).or_default();
-            let reading = match &read {
-                Ok(s) => {
-                    if *n >= OFFLINE_AFTER {
-                        me.log(NewEntry::new(
-                            Severity::Info,
-                            Source::Shelly,
-                            "shelly.back",
-                            &format!("{} is answering again", d.name),
-                        ))
-                        .await;
-                    }
-                    *n = 0;
-                    Reading {
-                        id: d.id,
-                        online: true,
-                        watts: Some(watts(s.watts)),
-                        output: s.output,
-                    }
-                }
-                Err(e) => {
-                    *n += 1;
-                    if *n == OFFLINE_AFTER {
-                        tracing::info!(device = d.id, detail = %e.detail, "device not answering");
-                        me.log(
-                            NewEntry::new(
-                                Severity::Warn,
-                                Source::Shelly,
-                                "shelly.offline",
-                                &format!("{} isn't answering: {}", d.name, e.user),
-                            )
-                            .retriable(),
-                        )
-                        .await;
-                    }
-                    Reading {
-                        id: d.id,
-                        online: *n < OFFLINE_AFTER,
-                        watts: None,
-                        output: None,
-                    }
-                }
-            };
-            let h = history.entry(d.id).or_default();
-            h.push_back(reading.watts);
-            while h.len() > HISTORY_LEN {
-                h.pop_front();
-            }
-            for (rule, w) in watches.values_mut() {
-                let fired = match w {
-                    Watch::Power(dev, pw) if *dev == d.id => {
-                        pw.feed(read.as_ref().ok().map(|s| s.watts), now)
-                    }
-                    Watch::Switch(dev, sw) if *dev == d.id => {
-                        sw.feed(read.as_ref().ok().and_then(|s| s.output))
-                    }
-                    _ => false,
-                };
-                if fired {
-                    let what = reading
-                        .watts
-                        .map(|w| format!(" (reading {} W)", fmt_w(w)))
-                        .unwrap_or_default();
-                    let n = Names {
-                        devices: &devices,
-                        stations: &[],
-                    };
-                    let _ = me.0.fire.try_send(Fire {
-                        rule: rule.id,
-                        cause: format!("Trigger: {}{what}", trigger_text(&rule.trigger, &n)),
-                    });
-                }
-            }
+            let reading = record_reading(&me, d, &read, &mut fails, &mut history).await;
+            feed_device_watches(&me, &devices, d, &read, &reading, &mut watches, now);
             readings.push(reading);
         }
         fails.retain(|id, _| devices.iter().any(|d| d.id == *id));
