@@ -715,6 +715,22 @@ MUTATIONS = [
         "",
     ),
     (
+        "a restart that forgets the last search",
+        "lidarr|a_restart_does_not_shorten",
+        "searched within five minutes",
+        "lidarr/mod.rs",
+        "                store.entries.iter().map(|e| e.searched_ms),",
+        "                std::iter::empty::<Option<u64>>(),",
+    ),
+    (
+        "the daily week counted from the request",
+        "lidarr|a_request_that_waited_to_be_set_up",
+        "no daily search after setup",
+        "lidarr/again.rs",
+        "let began = setup_ms.unwrap_or(at_ms);",
+        "let began = setup_ms.and(Some(at_ms)).unwrap_or(at_ms);",
+    ),
+    (
         "a search repeated on a nearly full disk",
         "lidarr|nothing_is_searched_again",
         "searched again on a nearly full disk",

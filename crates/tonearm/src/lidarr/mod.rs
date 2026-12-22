@@ -194,6 +194,7 @@ impl Lidarr {
     pub fn start(cfg: LidarrConfig) -> Self {
         let fast = cfg.poll.unwrap_or(FAST);
         let (state, _) = watch::channel(LidarrState::default());
+        let store = Store::open(cfg.state_dir.as_deref());
         let inner = Arc::new(Inner {
             settings: cfg.settings,
             secrets: cfg.secrets,
@@ -208,12 +209,15 @@ impl Lidarr {
             .unwrap_or(u64::MAX),
             room: room::Room::new(cfg.music_root.clone(), cfg.disk),
             music_root: cfg.music_root,
-            store: Mutex::new(Store::open(cfg.state_dir.as_deref())),
+            searched_again_ms: AtomicU64::new(again::last_sent_ms(
+                store.entries.iter().map(|e| e.searched_ms),
+                now_ms(),
+            )),
+            store: Mutex::new(store),
             seen: Mutex::new(HashMap::new()),
             error: Mutex::new(None),
             state,
             kick: Notify::new(),
-            searched_again_ms: AtomicU64::new(0),
             discover: discover::Discover::new(
                 cfg.state_dir.as_deref(),
                 cfg.connect_to,
@@ -1452,7 +1456,7 @@ fn again_due(e: &Entry, s: &Seen) -> Option<u64> {
     waiting.then(|| {
         let ours = e.searched_ms.or(e.setup_ms).unwrap_or(e.at_ms);
         let last = ours.max(s.last_search_ms.unwrap_or(0));
-        again::due_ms(&e.id, e.at_ms, last)
+        again::due_ms(&e.id, e.setup_ms, e.at_ms, last)
     })
 }
 

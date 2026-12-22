@@ -355,8 +355,8 @@ removed, and when). Nothing is replaced or deleted from here, except that an alb
 with **Find the rest** on an album page sets aside the lesser copy of each track you had
 before (see [Music](#music)); its row then says *Set aside 1 copy*.
 
-A request still waiting for a source is searched again without you: once a day for a week
-after you asked, then once a week, never more than one every five minutes, until it downloads
+A request still waiting for a source is searched again without you: once a day for the first week
+of searching, then once a week, never more than one every five minutes, until it downloads
 or you remove it. Its row says when the next search is due. Nothing is searched while the disk is
 almost full.
 

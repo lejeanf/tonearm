@@ -1660,12 +1660,57 @@ async fn nothing_is_searched_again_while_the_disk_is_nearly_full() -> TestResult
         "searched again on a nearly full disk"
     );
 
-    disk.send(disk_with(2 * GB))?;
+    disk.send(disk_with(3 * GB - 1))?;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert_eq!(
+        searches(&r),
+        Vec::<Value>::new(),
+        "searched again while the pause holds"
+    );
+
+    disk.send(disk_with(3 * GB))?;
     wait_state(&mut ws, "searched once there is room", |s| {
         item(s, ALBUM1).is_some_and(|i| i["next_search_ms"].as_u64().is_some())
     })
     .await?;
     tokio::time::sleep(Duration::from_millis(600)).await;
     assert_eq!(searches(&r), [json!([21])]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_restart_does_not_shorten_the_gap_between_searches() -> TestResult {
+    let just_sent = json!({"removed_ms": unix_ms(), "searched_ms": unix_ms() - 60_000});
+    let (r, mut ws) = following(vec![
+        waiting_since(ALBUM1, 21, 30, json!({})),
+        waiting_since(ALBUM2, 22, 30, json!({})),
+        waiting_since("22222222-aaaa-4bbb-8ccc-000000000003", 23, 40, just_sent),
+    ])
+    .await?;
+    wait_state(&mut ws, "followed", |s| {
+        item(s, ALBUM1).is_some_and(|i| i["next_search_ms"].as_u64().is_some())
+    })
+    .await?;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert_eq!(
+        searches(&r),
+        Vec::<Value>::new(),
+        "searched within five minutes of the last search"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_request_that_waited_to_be_set_up_still_gets_its_daily_week() -> TestResult {
+    let began = unix_ms() - 30 * HOUR_MS;
+    let waited =
+        json!({"at_ms": unix_ms() - 30 * 24 * HOUR_MS, "setup_ms": began, "searched_ms": began});
+    let (r, mut ws) = following(vec![waiting_since(ALBUM1, 21, 30, waited)]).await?;
+    wait_state(&mut ws, "searched within the day", |s| {
+        item(s, ALBUM1).is_some_and(|i| i["next_search_ms"].as_u64().is_some())
+    })
+    .await?;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert_eq!(searches(&r), [json!([21])], "no daily search after setup");
     Ok(())
 }
