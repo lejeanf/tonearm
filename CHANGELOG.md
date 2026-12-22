@@ -35,6 +35,8 @@ means nothing has been released yet.
 - Tags & names no longer waits for ever on a music folder that stops answering: the job
   stops at that file, and Undo covers a write that lands late. What you ask meanwhile waits
   under **Finishing earlier writes** and runs afterwards.
+- A rename stops at the first file the music folder does not answer for, instead of going on
+  through the rest. Undo covers a move that lands late.
 - **iPhone Home Screen app: the tab labels are no longer cut in half** at the bottom of the
   screen.
 
