@@ -1461,10 +1461,15 @@ impl Tidy {
         let limit = self.write_limit();
         #[cfg(test)]
         let stall = self.stall.load(std::sync::atomic::Ordering::SeqCst);
+        #[cfg(test)]
+        let hold = self.hold.clone();
         off_late(limit, &self.late, move || {
             #[cfg(test)]
             if stall {
                 std::thread::sleep(STALL);
+                while hold.load(std::sync::atomic::Ordering::SeqCst) {
+                    std::thread::sleep(STALL / 100);
+                }
             }
             files::file(&root, &uri).and_then(|p| tags::write(&p, &values))
         })
@@ -2036,6 +2041,7 @@ mod tests {
             let uri = &retitle(1)[0].file;
             let was = rig.title(uri);
             rig.tidy.stall.store(true, Ordering::SeqCst);
+            rig.tidy.hold.store(true, Ordering::SeqCst);
             rig.tidy.edit(retitle(3)).await.expect("starts");
             rig.ended().await;
             rig.tidy.stall.store(false, Ordering::SeqCst);
@@ -2046,6 +2052,13 @@ mod tests {
                 .on_publish(move |s| lock(&to).push((s.what.clone(), s.stoppable)));
             let batch = apart(|| rig.tidy.work()).batches.first().expect("kept").id;
             rig.tidy.undo(batch).await.expect("accepted");
+            for _ in 0..1000 {
+                if lock(&said).contains(&(WAITING.to_owned(), false)) {
+                    break;
+                }
+                tokio::time::sleep(STALL / 100).await;
+            }
+            rig.tidy.hold.store(false, Ordering::SeqCst);
             rig.ended().await;
             tokio::time::sleep(STALL * 2).await;
             assert_eq!(rig.title(uri), was, "the late write outlived the undo");
