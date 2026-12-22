@@ -24,26 +24,29 @@ impl Room {
             music,
             given,
             paused: Mutex::new(false),
-            held_ms: AtomicU64::new(0),
+            held_ms: AtomicU64::new(now_ms()),
         }
     }
 
-    async fn low(&self, dir: &Path) -> bool {
+    async fn disk(&self, dir: &Path) -> Option<Disk> {
         if let Some(given) = &self.given {
-            return given.borrow().is_low();
+            return Some(*given.borrow());
         }
         let dir = dir.to_owned();
         tokio::task::spawn_blocking(move || crate::space::disk(&dir))
             .await
             .ok()
             .flatten()
-            .is_some_and(Disk::is_low)
     }
 
     pub(super) async fn look(&self) -> Result<(), LidarrError> {
-        let low = self.low(&self.music).await;
-        *lock(&self.paused) = low;
-        if low {
+        let disk = self.disk(&self.music).await;
+        let held = {
+            let mut paused = lock(&self.paused);
+            *paused = disk.is_some_and(|d| if *paused { !d.is_roomy() } else { d.is_low() });
+            *paused
+        };
+        if held {
             self.held_ms.store(now_ms(), Ordering::Relaxed);
             return Err(LidarrError::Invalid(REFUSED.to_owned()));
         }
@@ -52,7 +55,7 @@ impl Room {
 
     pub(super) async fn look_at(&self, dir: &Path) -> Result<(), LidarrError> {
         self.look().await?;
-        if self.low(dir).await {
+        if self.disk(dir).await.is_some_and(Disk::is_low) {
             return Err(LidarrError::Invalid(REFUSED.to_owned()));
         }
         Ok(())

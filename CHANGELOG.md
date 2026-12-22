@@ -45,7 +45,7 @@ means nothing has been released yet.
 - **Tonearm stops before the disk is full.** Tag changes and covers are refused with
   the reason when less than 2 GB would stay free (a twentieth of a small disk).
 - **Requests wait while the disk is nearly full.** With less than 2 GB free (a twentieth of a
-  small disk), new requests are kept and start by themselves once there is room; searching
+  small disk), new requests are kept and start by themselves once 3 GB are free; searching
   again, grabbing a release and links are refused. The Requests page says why.
 - Leaving Requests within a few seconds of a search no longer freezes the app.
 - A request, a retry or a removal that cannot be saved is reported instead of lost at the next
