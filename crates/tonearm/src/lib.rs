@@ -15,6 +15,7 @@ pub mod config;
 pub mod covers;
 pub mod duplicates;
 pub mod engine;
+pub mod fileerror;
 pub mod fixes;
 mod fsutil;
 pub mod headphones;
@@ -34,6 +35,7 @@ pub mod room;
 pub mod room_meters;
 pub mod secrets;
 pub mod settings;
+pub mod space;
 #[cfg(test)]
 mod testing;
 pub mod tidy;

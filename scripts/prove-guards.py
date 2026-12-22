@@ -29,7 +29,7 @@ MUTATIONS = [
         "batch::",
         "did not move",
         "duplicates/mod.rs",
-        "let gave_up = r == Err(Refused::NoAnswer);",
+        "let gave_up = r == Err(FileError::NoAnswer);",
         "let gave_up = r.is_err();",
     ),
     (
@@ -38,13 +38,13 @@ MUTATIONS = [
         "a batch refused whole",
         "duplicates/mod.rs",
         'Err(why) => failed.push(format!("{path}: {why}")),',
-        "Err(why) => return Err(Refused::Other(why)),",
+        "Err(why) => return Err(FileError::Other(why)),",
     ),
     (
         "system wording in a failure",
         "batch::",
         "system wording reached the page",
-        "trash/mover.rs",
+        "fileerror.rs",
         'Self::ReadOnly => "it cannot be written: read-only, or no permission",',
         'Self::ReadOnly => "Permission denied (os error 13)",',
     ),
@@ -77,7 +77,7 @@ MUTATIONS = [
         "killed at",
         "trash/bin.rs",
         "let moved = write_info(&self.entry_dir(id), &entry)\n"
-        "            .map_err(Refused::from)\n"
+        "            .map_err(FileError::from)\n"
         "            .and_then(|()| match (entry.units.as_slice(), expect) {\n"
         "                ([unit], Some(_)) => {\n"
         "                    mover::move_path(&self.root, &source(unit), &self.at(id, unit), expect)\n"
@@ -90,7 +90,7 @@ MUTATIONS = [
         "            }\n"
         "            (units, _) => move_all(&self.root, units, &source, |u| self.at(id, u)),\n"
         "        }\n"
-        "        .and_then(|()| write_info(&self.entry_dir(id), &entry).map_err(Refused::from));",
+        "        .and_then(|()| write_info(&self.entry_dir(id), &entry).map_err(FileError::from));",
     ),
     (
         "ID3 frames the tag library drops are not put back",
@@ -159,16 +159,16 @@ MUTATIONS = [
         "tag_safety|a_file_with_wrong_bytes_never_loses_its_sound",
         "the written file does not parse",
         "tidy/tags.rs",
-        "        if !mpeg {\n            return Err(Skip::Unreadable);",
-        "        if !mpeg && false {\n            return Err(Skip::Unreadable);",
+        "        if !mpeg {\n            return Err(FileError::Unreadable);",
+        "        if !mpeg && false {\n            return Err(FileError::Unreadable);",
     ),
     (
         "a year that is not a year makes the file unreadable",
         "tag_quirks|an_id3_file_with_an_unknown_year_is_still_read",
         "Unreadable",
         "tidy/tags.rs",
-        "        Err(Skip::Unreadable) => {\n            Ok(pass_in(",
-        "        Err(Skip::Unreadable) if false => {\n            Ok(pass_in(",
+        "        Err(FileError::Unreadable) => {\n            Ok(pass_in(",
+        "        Err(FileError::Unreadable) if false => {\n            Ok(pass_in(",
     ),
     (
         "a restore that drops a copy that differs from the file at home",
@@ -407,6 +407,158 @@ MUTATIONS = [
         "fsutil.rs",
         'let tmp = sibling(path, "", &format!(".{}-{n}.tmp", std::process::id()));',
         'let _ = n;\n    let tmp = sibling(path, ".", ".tmp");\n    let _ = std::fs::remove_file(&tmp);',
+    ),
+    (
+        "an undo that does not wait for a write given up",
+        "lib|tidy::work::tests::jobs::an_undo_asked_at_once",
+        "the late write outlived the undo",
+        "tidy/work.rs",
+        "        self.late.ended().await;\n",
+        "",
+    ),
+    (
+        "a full disk taken for a read-only one",
+        "full::a_full_music_disk",
+        "a full disk is not read-only",
+        "tidy/files.rs",
+        "    may_write(root).map_err(of_folder)\n",
+        "    let probe = root.join(format!(\".tonearm-write-test-{}\", std::process::id()));\n"
+        "    may_write(root).map_err(of_folder)?;\n"
+        "    std::fs::File::create(&probe)?;\n"
+        "    let _ = std::fs::remove_file(&probe);\n"
+        "    Ok(())\n",
+    ),
+    (
+        "a flag called done that is not on disk",
+        "full::a_full_state_disk",
+        "was called done",
+        "duplicates/store.rs",
+        "            self.save(&next)?;\n",
+        "            let _ = self.save(&next);\n",
+    ),
+    (
+        "a flag left on the old name of a renamed file",
+        "tidy_changes|a_flagged_copy_stays_flagged",
+        "the flag stayed on the old name",
+        "tidy/work.rs",
+        "duplicates.map_or(Ok(()), |d| d.follow(&pairs))",
+        "duplicates.map_or(Ok(()), |_| Ok::<(), String>(drop(pairs)))",
+    ),
+    (
+        "a cover mark called done that is not on disk",
+        "lib|a_mark_that_cannot_be_saved",
+        "could not be saved",
+        "covers/store.rs",
+        "                format!(\"the mark could not be saved: {e}\")\n"
+        "            })?;\n",
+        "                format!(\"the mark could not be saved: {e}\")\n"
+        "            })\n"
+        "            .ok();\n",
+    ),
+    (
+        "an automation change kept though it was not saved",
+        "lib|a_change_that_cannot_be_saved_is_taken_back",
+        "assertion `left == right` failed",
+        "automation/store.rs",
+        "        self.save(&next)?;\n        self.data = next;\n",
+        "        self.data = next;\n        self.save(&self.data)?;\n",
+    ),
+    (
+        "an automation's run that could not be saved left unsaid",
+        "lib|a_run_that_cannot_be_saved",
+        "can't be saved",
+        "automation/store.rs",
+        "self.runs_unsaved = self.save(&self.data).err().unwrap_or_default();",
+        "let _ = self.save(&self.data);",
+    ),
+    (
+        "a restored album silent about its unsaved rating",
+        "ratings|an_album_comes_back",
+        "the lost rating was not said",
+        "trash/mod.rs",
+        "            done.warnings\n"
+        "                .push(format!(\"The album's rating could not be saved: {e}\"));\n",
+        "            drop(e);\n",
+    ),
+    (
+        "a trash emptied without freeing space, unsaid",
+        "full::a_full_music_disk",
+        "nothing says the space did not come back",
+        "trash/mod.rs",
+        "                bin.failed(why.to_owned());\n",
+        "                let _ = why;\n",
+    ),
+    (
+        "a song left in the trash by a failed move and on no list",
+        "lib|a_file_that_stays_in_the_trash",
+        "a song in the trash is on no list",
+        "trash/bin.rs",
+        "if moved.is_ok() || holds_more_than_info(&self.entry_dir(id)) {",
+        "if moved.is_ok() {",
+    ),
+    (
+        "a flag given to another file under the logged name",
+        "lib|another_size_counts_only",
+        "assertion `left == right` failed",
+        "duplicates/orphans.rs",
+        "size(now).is_some_and(|n| n == entry.bytes || edited)",
+        "size(now).is_some()",
+    ),
+    (
+        "a copy being written swept as a leftover",
+        "lib|a_copy_this_server_is_writing",
+        "a running copy was swept",
+        "tidy/files.rs",
+        " || from_this_run(name) {",
+        " {",
+    ),
+    (
+        "a list being saved swept as a leftover",
+        "lib|a_copy_this_server_is_writing",
+        "a running save was swept",
+        "tidy/files.rs",
+        "ours && !name.to_str().is_some_and(from_this_run);",
+        "ours;",
+    ),
+    (
+        "an ignore file cut short that is left empty",
+        "lib|an_ignore_file_cut_short",
+        "the library has to be read again",
+        "trash/bin.rs",
+        "if found.is_some() && (body.is_empty() || !cut_short) {",
+        "if found.is_some() {",
+    ),
+    (
+        "a request started on a nearly full disk",
+        "lidarr|requests_wait_while",
+        "a download was started on a nearly full disk",
+        "lidarr/mod.rs",
+        "            if self.room.look().await.is_err() {\n                break;\n            }\n",
+        "",
+    ),
+    (
+        "a link downloaded on a nearly full disk",
+        "lidarr|requests_wait_while",
+        "/api/lidarr/link",
+        "lidarr/unstick.rs",
+        "LinkRequest) -> Result<(), LidarrError> {\n        self.inner.room.look().await?;\n",
+        "LinkRequest) -> Result<(), LidarrError> {\n",
+    ),
+    (
+        "a request accepted though it was not saved",
+        "lidarr|a_request_that_cannot_be_saved",
+        "an unsaved request was accepted",
+        "lidarr/store.rs",
+        "            && let Err(e) = self.save()\n        {\n            self.entries = before;\n            return Err(e);\n        }\n",
+        "        {\n            let _ = self.save();\n        }\n",
+    ),
+    (
+        "an import folder swept of files Tonearm did not write",
+        "lib|only_tonearms_own_unfinished_downloads",
+        "assertion `left == right` failed",
+        "lidarr/unstick.rs",
+        "(earlier && valid_mbid(id))",
+        "(earlier && !id.is_empty())",
     ),
     (
         "the pasted-address cap applied to redirects",

@@ -43,6 +43,7 @@ async fn main() -> Result<()> {
         "garbled" => garbled_library(),
         "contact" => contact_library(),
         "scale" => generated_library(3000, 40_000),
+        size if size.starts_with("copies:") => copies_library(size[7..].parse()?),
         size => {
             let (titles, size) = match size.strip_prefix("titles:") {
                 Some(rest) => (true, rest),
@@ -124,6 +125,17 @@ fn duplicate_library() -> Vec<FakeSong> {
         .date("2011"),
     );
     out
+}
+
+fn copies_library(songs: u16) -> Vec<FakeSong> {
+    (1..=songs)
+        .flat_map(|n| {
+            ["", "Downloads/"].map(|top| {
+                let path = format!("{top}Ada Mono/Hundred/{n:04} Song {n}.flac");
+                FakeSong::new(&path, &format!("Song {n}"), "Ada Mono", "Hundred", 1).track(n)
+            })
+        })
+        .collect()
 }
 
 fn untagged_library() -> Vec<FakeSong> {

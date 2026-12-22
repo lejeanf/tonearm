@@ -24,6 +24,7 @@ means nothing has been released yet.
 - **Merging artist spellings no longer waits for the library.** A merge can be started while
   another is written; they run in order and the library is read again once, after the last.
 - A damaged state file is kept as `<name>.damaged` instead of being overwritten.
+- Failure reasons read the same in Tags & names, Duplicates and the trash.
 - A pasted address that is refused for being too long (over 2,048 characters), for holding
   spaces or for carrying a user name is reported as not valid.
 - A download over its size limit or cut short is reported in the same words as any other
@@ -38,6 +39,25 @@ means nothing has been released yet.
 
 ### Fixed
 
+- **A full disk no longer locks Duplicates and the trash.** Emptying the trash works, and so do
+  flagging and choosing the copy to keep. When exact copies cannot move, the page says why
+  beside the button and how much emptying the trash frees.
+- **Flagged duplicates no longer come back.** A flag follows its file when Tags & names renames
+  it, as does "Not duplicates", and a flag that could not be saved is reported instead of lost at the next restart.
+- **Tonearm stops before the disk is full.** Tag changes and covers are refused with
+  the reason when less than 2 GB would stay free (a twentieth of a small disk).
+- **Requests wait while the disk is nearly full.** With less than 2 GB free (a twentieth of a
+  small disk), new requests are kept and start by themselves once there is room; searching
+  again, grabbing a release and links are refused. The Requests page says why.
+- A request, a retry or a removal that cannot be saved is reported instead of lost at the next
+  restart, and unfinished downloads in the import folder are removed.
+- Cover marks and automations that cannot be saved are reported and taken back, and a restored
+  album says when its rating could not be saved.
+- Empty trash says when the disk got no space back, for example because a snapshot holds the files.
+- Unfinished files left by a crash or a full disk are removed at the next start.
+- Tags & names no longer waits for ever on a music folder that stops answering: the job
+  stops at that file, and Undo covers a write that lands late. What you ask meanwhile waits
+  under **Finishing earlier writes** and runs afterwards.
 - **iPhone Home Screen app: the tab labels are no longer cut in half** at the bottom of the
   screen.
 

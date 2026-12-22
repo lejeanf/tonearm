@@ -226,6 +226,7 @@ impl Automations {
                 rules: s.rules().to_vec(),
                 last_runs: s.last_runs().to_vec(),
                 time_zone: self.0.cfg.clock.zone(),
+                runs_unsaved: s.runs_unsaved().to_owned(),
             }
         };
         self.0.state.send_replace(st);

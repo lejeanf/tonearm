@@ -931,6 +931,96 @@ async fn a_failed_download_can_be_retried() -> TestResult {
     Ok(())
 }
 
+const GB: u64 = 1024 * 1024 * 1024;
+
+fn disk_with(free: u64) -> tonearm::space::Disk {
+    tonearm::space::Disk {
+        free,
+        total: 480 * GB,
+        out_of_files: false,
+    }
+}
+
+#[tokio::test]
+async fn requests_wait_while_the_disk_is_nearly_full_and_start_once_there_is_room() -> TestResult {
+    let (disk, given) = tokio::sync::watch::channel(disk_with(2 * GB - 1));
+    let r = rig_tuned(None, move |cfg| cfg.lidarr_disk = Some(given)).await?;
+    let mut ws = connect(&r.web).await?;
+    r.configure(&mut ws).await?;
+    let ask = json!({"kind": "album", "artist": ARTIST, "album": ALBUM1});
+    assert_eq!(r.post("/api/lidarr/request", ask).await?.0, 202);
+    let st = wait_state(&mut ws, "held", |s| {
+        item(s, ALBUM1)
+            .is_some_and(|i| i["note"].as_str().is_some_and(|n| n.contains("free space")))
+    })
+    .await?;
+    let why = st["paused"].as_str().unwrap_or_default();
+    assert!(why.contains("paused") && why.contains("2 GB"), "{why}");
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    let started = |r: &Rig| {
+        r.calls("POST", "/api/v1/command").len()
+            + r.calls("PUT", "/api/v1/album/monitor").len()
+            + r.calls("POST", "/api/v1/album").len()
+            + r.calls("POST", "/api/v1/release/push").len()
+    };
+    assert_eq!(
+        started(&r),
+        0,
+        "a download was started on a nearly full disk"
+    );
+
+    let refused = [
+        ("/api/lidarr/retry", json!({"id": ALBUM1})),
+        (
+            "/api/lidarr/grab",
+            json!({"id": ALBUM1, "guid": "x", "indexer_id": 1}),
+        ),
+        (
+            "/api/lidarr/link",
+            json!({"kind": "torrent", "id": ALBUM1, "format": "FLAC",
+                   "url": "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"}),
+        ),
+        (
+            "/api/lidarr/link",
+            json!({"kind": "soulseek", "id": ALBUM1, "user": "peer", "folder": "Music"}),
+        ),
+        (
+            "/api/lidarr/link",
+            json!({"kind": "file", "id": ALBUM1, "url": "https://files.example.com/a.flac"}),
+        ),
+    ];
+    for (path, body) in refused {
+        let (status, said) = r.post(path, body).await?;
+        assert_eq!(status, 422, "{path}: {said}");
+        let said = said.as_str().unwrap_or_default();
+        assert!(said.contains("almost full"), "{path}: {said}");
+    }
+    assert_eq!(started(&r), 0);
+
+    disk.send(disk_with(2 * GB))?;
+    wait_state(&mut ws, "started", |s| {
+        s["paused"].is_null() && item(s, ALBUM1).is_some_and(|i| i["note"].is_null())
+    })
+    .await?;
+    assert_eq!(r.calls("POST", "/api/v1/command").len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_request_that_cannot_be_saved_is_refused_and_not_listed() -> TestResult {
+    let r = rig(None).await?;
+    let mut ws = connect(&r.web).await?;
+    r.configure(&mut ws).await?;
+    std::fs::create_dir_all(r.dir.join("state/lidarr-requests.json/in-the-way"))?;
+    let ask = json!({"kind": "album", "artist": ARTIST, "album": ALBUM1});
+    let (status, said) = r.post("/api/lidarr/request", ask).await?;
+    assert!(status >= 400, "an unsaved request was accepted: {said}");
+    assert!(said.to_string().contains("could not be saved"), "{said}");
+    let state = r.get("/api/lidarr").await?.1;
+    assert!(item(&state, ALBUM1).is_none(), "{state}");
+    Ok(())
+}
+
 #[tokio::test]
 async fn requests_are_saved_privately_without_the_key() -> TestResult {
     let r = rig(None).await?;

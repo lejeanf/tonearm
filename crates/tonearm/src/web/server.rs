@@ -60,6 +60,8 @@ pub struct WebConfig {
     #[doc(hidden)]
     pub lidarr_poll: Option<Duration>,
     #[doc(hidden)]
+    pub lidarr_disk: Option<tokio::sync::watch::Receiver<crate::space::Disk>>,
+    #[doc(hidden)]
     pub lidarr_arrival_wait: Option<Duration>,
     pub lidarr_import: Option<(std::path::PathBuf, String)>,
     #[doc(hidden)]
@@ -106,6 +108,7 @@ impl Default for WebConfig {
             covers_connect_to: None,
             fetcher: None,
             lidarr_poll: None,
+            lidarr_disk: None,
             lidarr_arrival_wait: None,
             lidarr_import: None,
             discover_connect_to: None,
@@ -188,12 +191,20 @@ fn directory_config(cfg: &WebConfig) -> crate::radio::directory::DirectoryConfig
     }
 }
 
-fn sweep_copies(root: std::path::PathBuf) {
+const STATE_WRITE_LIMIT: Duration = Duration::from_secs(3600);
+
+fn sweep_unfinished(root: std::path::PathBuf, state: Option<std::path::PathBuf>) {
     let started = std::time::SystemTime::now();
     std::thread::spawn(move || {
+        if let Some(state) = state {
+            let gone = crate::tidy::files::sweep_state(&state, started - STATE_WRITE_LIMIT);
+            if gone > 0 {
+                tracing::info!("removed {gone} unfinished writes from the state folder");
+            }
+        }
         let (gone, kept) = crate::tidy::files::sweep(&root, started);
         if gone > 0 {
-            tracing::info!("removed {gone} unfinished tag copies from the music folder");
+            tracing::info!("removed {gone} unfinished files from the music folder");
         }
         const SHOWN: usize = 20;
         if kept.len() > SHOWN {
@@ -271,6 +282,7 @@ fn services(cfg: WebConfig, assets: &'static AssetSet) -> AppState {
         library: cfg.library.clone(),
         music_root: cfg.music_root.clone(),
         poll: cfg.lidarr_poll,
+        disk: cfg.lidarr_disk.clone(),
         connect_to: cfg.discover_connect_to,
         listenbrainz_url: cfg.listenbrainz_url.clone(),
         musicbrainz: fetcher.clone(),
@@ -324,8 +336,9 @@ fn services(cfg: WebConfig, assets: &'static AssetSet) -> AppState {
         online: cfg.cover_sources,
         lidarr: Some(lidarr.clone()),
         activity: cfg.player.clone(),
+        duplicates: Some(duplicates.clone()),
     });
-    sweep_copies(cfg.music_root.clone());
+    sweep_unfinished(cfg.music_root.clone(), cfg.state_dir.clone());
     let host = Arc::new(crate::host::Host::new(
         cfg.state_dir.clone(),
         cfg.music_root.clone(),

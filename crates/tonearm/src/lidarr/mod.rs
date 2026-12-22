@@ -8,6 +8,7 @@ mod explore;
 mod mb;
 pub mod model;
 mod related;
+mod room;
 mod slskd;
 pub mod store;
 mod unstick;
@@ -126,6 +127,8 @@ pub struct LidarrConfig {
     #[doc(hidden)]
     pub poll: Option<Duration>,
     #[doc(hidden)]
+    pub disk: Option<watch::Receiver<crate::space::Disk>>,
+    #[doc(hidden)]
     pub connect_to: Option<std::net::SocketAddr>,
     #[doc(hidden)]
     pub listenbrainz_url: Option<String>,
@@ -172,6 +175,7 @@ struct Inner {
     store: Mutex<Store>,
     seen: Mutex<HashMap<String, Seen>>,
     error: Mutex<Option<Problem>>,
+    room: room::Room,
     state: watch::Sender<LidarrState>,
     kick: Notify,
     searched_again_ms: AtomicU64,
@@ -202,6 +206,7 @@ impl Lidarr {
                     .as_millis(),
             )
             .unwrap_or(u64::MAX),
+            room: room::Room::new(cfg.music_root.clone(), cfg.disk),
             music_root: cfg.music_root,
             store: Mutex::new(Store::open(cfg.state_dir.as_deref())),
             seen: Mutex::new(HashMap::new()),
@@ -225,6 +230,14 @@ impl Lidarr {
             add_after: fast * 2,
         });
         inner.publish();
+        if let Some((import, _)) = inner.unstick.import.clone() {
+            std::thread::spawn(move || {
+                let gone = unstick::sweep(&import);
+                if gone > 0 {
+                    tracing::info!("removed {gone} unfinished downloads from the import folder");
+                }
+            });
+        }
         tokio::spawn(run(inner.clone()));
         Self { inner }
     }
@@ -549,7 +562,7 @@ impl Lidarr {
                 self.inner.ensure_artist(&client, &artist, false).await?;
                 let entry = entry_for(&a, &artist, &owner.artist_name, None);
                 let id = entry.id.clone();
-                self.inner.track(entry);
+                self.inner.track(entry)?;
                 if let Some(album) = completes {
                     self.inner.remember_completes(&id, album);
                 }
@@ -587,7 +600,7 @@ impl Lidarr {
                         continue;
                     }
                     self.inner
-                        .track(entry_for(a, &artist, &known.artist_name, Some(a.id)));
+                        .track(entry_for(a, &artist, &known.artist_name, Some(a.id)))?;
                     count += 1;
                 }
                 Ok(count)
@@ -598,13 +611,18 @@ impl Lidarr {
     pub fn retry(&self, id: &str) -> Result<(), LidarrError> {
         {
             let mut store = lock(&self.inner.store);
-            let e = store
-                .get_mut(id)
-                .ok_or_else(|| LidarrError::Invalid("that request is not followed".into()))?;
-            e.error = None;
-            e.setup = false;
-            e.added = false;
-            store.save();
+            if store.get(id).is_none() {
+                return Err(LidarrError::Invalid("that request is not followed".into()));
+            }
+            store
+                .edit(|s| {
+                    if let Some(e) = s.get_mut(id) {
+                        e.error = None;
+                        e.setup = false;
+                        e.added = false;
+                    }
+                })
+                .map_err(LidarrError::Failed)?;
         }
         self.inner.publish();
         self.inner.kick.notify_one();
@@ -614,18 +632,26 @@ impl Lidarr {
     pub fn dismiss(&self, id: &str) -> Result<(), LidarrError> {
         {
             let mut store = lock(&self.inner.store);
-            let e = store
-                .get_mut(id)
-                .filter(|e| e.removed_ms.is_none())
-                .ok_or_else(|| LidarrError::Invalid("that request is not followed".into()))?;
-            e.removed_ms = Some(now_ms());
-            store.save();
+            if store.get(id).is_none_or(|e| e.removed_ms.is_some()) {
+                return Err(LidarrError::Invalid("that request is not followed".into()));
+            }
+            store
+                .edit(|s| {
+                    if let Some(e) = s.get_mut(id) {
+                        e.removed_ms = Some(now_ms());
+                    }
+                })
+                .map_err(LidarrError::Failed)?;
         }
         lock(&self.inner.seen).remove(id);
         self.inner.unstick.forget(id);
         self.inner.publish();
         Ok(())
     }
+}
+
+fn waits(e: &Entry) -> bool {
+    !e.setup && e.error.is_none() && e.removed_ms.is_none()
 }
 
 fn check_mbid(s: &str) -> Result<(), LidarrError> {
@@ -812,7 +838,7 @@ impl Inner {
             .collect()
     }
 
-    fn track(&self, entry: Entry) {
+    fn track(&self, entry: Entry) -> Result<(), LidarrError> {
         {
             let mut store = lock(&self.store);
             store.prune(now_ms());
@@ -820,18 +846,19 @@ impl Inner {
                 .get(&entry.id)
                 .is_some_and(|e| e.error.is_none() && e.removed_ms.is_none())
             {
-                return;
+                return Ok(());
             }
-            store.put(entry);
-            store.save();
+            store.edit(|s| s.put(entry)).map_err(LidarrError::Failed)?;
         }
         self.publish();
         self.kick.notify_one();
+        Ok(())
     }
 
     fn publish(&self) {
         let seen = lock(&self.seen).clone();
         let index = self.library.as_ref().map(crate::library::Handle::index);
+        let paused = self.room.paused();
         let requests: Vec<RequestItem> = lock(&self.store)
             .entries
             .iter()
@@ -853,6 +880,9 @@ impl Inner {
                     };
                 let note = match e.completes.as_ref().and_then(|c| c.done.as_ref()) {
                     Some(done) if s.stage == Stage::Imported && !done.is_empty() => done.clone(),
+                    _ if waits(e) && s.stage == Stage::Requested && !paused.is_empty() => {
+                        "Waiting for free space on the disk".to_owned()
+                    }
                     _ => s.note,
                 };
                 RequestItem {
@@ -877,6 +907,7 @@ impl Inner {
             configured,
             key_set: self.key().is_some(),
             problem: lock(&self.error).clone().filter(|_| configured),
+            paused: if configured { paused } else { String::new() },
             requests: if configured { requests } else { Vec::new() },
             rev: self.unstick.rev(),
         };
@@ -975,6 +1006,7 @@ impl Inner {
             self.publish();
             return None;
         }
+        let held = self.room.look().await.is_err();
         let result = match self.client() {
             Ok(client) => self.reconcile(&client).await,
             Err(e) => Err(e),
@@ -991,7 +1023,11 @@ impl Inner {
             }
         };
         self.publish();
-        next
+        if held {
+            Some(next.map_or(self.slow, |n| n.min(self.slow)))
+        } else {
+            next
+        }
     }
 
     async fn reconcile(self: &Arc<Self>, client: &Client) -> Result<Option<Duration>, LidarrError> {
@@ -1002,10 +1038,13 @@ impl Inner {
         let pending: Vec<Entry> = lock(&self.store)
             .entries
             .iter()
-            .filter(|e| !e.setup && e.error.is_none() && e.removed_ms.is_none())
+            .filter(|e| waits(e))
             .cloned()
             .collect();
         for e in pending {
+            if self.room.look().await.is_err() {
+                break;
+            }
             self.set_up(client, e).await?;
         }
         let entries: Vec<Entry> = lock(&self.store)
@@ -1174,7 +1213,7 @@ impl Inner {
     }
 
     async fn add_unlisted(&self, client: &Client, e: &Entry) -> Result<Option<i64>, LidarrError> {
-        let age = now_ms().saturating_sub(e.at_ms);
+        let age = now_ms().saturating_sub(e.at_ms.max(self.room.held_ms()));
         if e.added {
             if listing_stalled(age) {
                 self.give_up(client, e, "").await;
@@ -1254,7 +1293,7 @@ impl Inner {
         let mut store = lock(&self.store);
         if let Some(e) = store.get_mut(id) {
             change(e);
-            store.save();
+            let _ = store.save();
         }
     }
 

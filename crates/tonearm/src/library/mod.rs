@@ -189,8 +189,9 @@ impl Handle {
         self.published().raw
     }
 
-    pub fn set_hidden(&self, hidden: Arc<HashSet<String>>) {
-        let _ = self.tx.try_send(Req::Hidden(hidden));
+    #[must_use]
+    pub fn set_hidden(&self, hidden: Arc<HashSet<String>>) -> bool {
+        self.tx.try_send(Req::Hidden(hidden)).is_ok()
     }
 
     pub fn covers(&self) -> Arc<HashMap<u32, CoverInfo>> {

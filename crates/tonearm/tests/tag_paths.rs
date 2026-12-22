@@ -52,7 +52,7 @@ const WRITES_NO_TAGS: [&str; 7] = [
 ];
 
 const WRITER_CALLS: [(&str, &str, usize); 4] = [
-    ("tidy/work.rs", "tags::write(", 2),
+    ("tidy/work.rs", "tags::write(", 1),
     ("tidy/tags.rs", ".save_to(", 1),
     ("tidy/id3.rs", ".dump_to(", 1),
     ("tidy/id3.rs", "file.write_all(", 1),

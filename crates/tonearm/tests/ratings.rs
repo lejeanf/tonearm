@@ -108,6 +108,7 @@ impl Rig {
             library: Some(self.library.clone()),
             music_root: self.root(),
             poll: None,
+            disk: None,
             connect_to: None,
             listenbrainz_url: None,
             musicbrainz: tonearm::net::Fetcher::new(None),
@@ -224,6 +225,27 @@ async fn an_album_goes_to_the_trash_with_its_folder_and_comes_back() -> TestResu
     assert!(
         !ratings.taste().album_disliked("A", "Own"),
         "rating put back"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_album_comes_back_and_says_its_rating_was_not_saved() -> TestResult {
+    let rig = Rig::start("unsaved").await?;
+    let ratings = rig.ratings();
+    let trash = rig.trash(&ratings);
+    let done = trash.remove(rig.album("Own"), false).await?;
+    assert_eq!(done.warnings, [""; 0]);
+
+    let file = rig.dir.join("state/ratings.json");
+    std::fs::remove_file(&file)?;
+    std::fs::create_dir_all(file.join("in the way"))?;
+    let back = trash.restore(done.id).await?;
+    assert!(rig.root().join("A/Own/02.flac").exists());
+    assert!(
+        back.warnings.iter().any(|w| w.contains("rating")),
+        "the lost rating was not said: {:?}",
+        back.warnings
     );
     Ok(())
 }

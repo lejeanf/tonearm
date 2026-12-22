@@ -38,6 +38,35 @@ pub struct Store {
     data: Mutex<Data>,
 }
 
+impl Data {
+    fn list(&mut self, list: List) -> &mut BTreeMap<String, Entry> {
+        match list {
+            List::Flagged => &mut self.flagged,
+            List::Aside => &mut self.aside,
+        }
+    }
+
+    fn add(&mut self, list: List, entries: Vec<(String, Entry)>) -> Result<usize, String> {
+        let map = self.list(list);
+        let new = entries.iter().filter(|(p, _)| !map.contains_key(p)).count();
+        if map.len() + new > MAX_ENTRIES {
+            return Err("too many copies in one list".to_owned());
+        }
+        for (p, e) in entries {
+            map.entry(p).or_insert(e);
+        }
+        Ok(new)
+    }
+
+    fn remove(&mut self, list: List, paths: &[String]) -> usize {
+        let map = self.list(list);
+        paths
+            .iter()
+            .filter(|p| map.remove(p.as_str()).is_some())
+            .count()
+    }
+}
+
 impl Store {
     pub fn open(dir: Option<&Path>) -> Self {
         let path = dir.map(|d| d.join(FILE_NAME));
@@ -67,36 +96,23 @@ impl Store {
         self.lock().dismissed.clone()
     }
 
+    fn edit<T>(&self, change: impl FnOnce(&mut Data) -> Result<T, String>) -> Result<T, String> {
+        let mut d = self.lock();
+        let mut next = d.clone();
+        let done = change(&mut next)?;
+        if next != *d {
+            self.save(&next)?;
+            *d = next;
+        }
+        Ok(done)
+    }
+
     pub fn add(&self, list: List, entries: Vec<(String, Entry)>) -> Result<usize, String> {
-        self.add_and(list, entries, true)
+        self.edit(|d| d.add(list, entries))
     }
 
     pub fn add_unsaved(&self, list: List, entries: Vec<(String, Entry)>) -> Result<usize, String> {
-        self.add_and(list, entries, false)
-    }
-
-    fn add_and(
-        &self,
-        list: List,
-        entries: Vec<(String, Entry)>,
-        save: bool,
-    ) -> Result<usize, String> {
-        let mut d = self.lock();
-        let map = match list {
-            List::Flagged => &mut d.flagged,
-            List::Aside => &mut d.aside,
-        };
-        let new = entries.iter().filter(|(p, _)| !map.contains_key(p)).count();
-        if map.len() + new > MAX_ENTRIES {
-            return Err("too many copies in one list".to_owned());
-        }
-        for (p, e) in entries {
-            map.entry(p).or_insert(e);
-        }
-        if save && new > 0 {
-            self.save(&d);
-        }
-        Ok(new)
+        self.lock().add(list, entries)
     }
 
     pub fn room(&self, list: List) -> usize {
@@ -108,56 +124,61 @@ impl Store {
         MAX_ENTRIES.saturating_sub(len)
     }
 
-    pub fn remove(&self, list: List, paths: &[String]) -> usize {
-        self.remove_and(list, paths, true)
+    pub fn remove(&self, list: List, paths: &[String]) -> Result<usize, String> {
+        self.edit(|d| Ok(d.remove(list, paths)))
     }
 
     pub fn remove_unsaved(&self, list: List, paths: &[String]) -> usize {
-        self.remove_and(list, paths, false)
+        self.lock().remove(list, paths)
     }
 
-    pub fn flush(&self) {
-        self.save(&self.lock());
+    pub fn flush(&self) -> Result<(), String> {
+        self.save(&self.lock())
     }
 
-    fn remove_and(&self, list: List, paths: &[String], save: bool) -> usize {
+    pub fn follow(
+        &self,
+        moves: &[(String, String)],
+        dismissed: Vec<String>,
+    ) -> Result<usize, String> {
         let mut d = self.lock();
-        let map = match list {
-            List::Flagged => &mut d.flagged,
-            List::Aside => &mut d.aside,
-        };
-        let n = paths
+        let moved: Vec<(String, Entry)> = moves
             .iter()
-            .filter(|p| map.remove(p.as_str()).is_some())
-            .count();
-        if save && n > 0 {
-            self.save(&d);
+            .filter_map(|(from, to)| Some((to.clone(), d.flagged.remove(from)?)))
+            .collect();
+        let n = moved.len();
+        d.flagged.extend(moved);
+        let known = d.dismissed.len();
+        d.dismissed.extend(dismissed);
+        if n > 0 || d.dismissed.len() > known {
+            self.save(&d)?;
         }
-        n
+        Ok(n)
     }
 
     pub fn dismiss(&self, id: &str) -> Result<(), String> {
-        let mut d = self.lock();
-        if d.dismissed.len() >= MAX_ENTRIES {
-            return Err("too many groups set aside as not duplicates".to_owned());
-        }
-        if d.dismissed.insert(id.to_owned()) {
-            self.save(&d);
-        }
-        Ok(())
+        self.edit(|d| {
+            if d.dismissed.len() >= MAX_ENTRIES {
+                return Err("too many groups set aside as not duplicates".to_owned());
+            }
+            d.dismissed.insert(id.to_owned());
+            Ok(())
+        })
     }
 
-    fn save(&self, d: &Data) {
-        let Some(path) = &self.path else { return };
-        crate::trash::mover::must_be_off();
-        match serde_json::to_vec_pretty(d) {
-            Ok(json) => {
-                if let Err(e) = crate::fsutil::write_private(path, &json) {
-                    tracing::warn!(error = %e, "cannot save duplicates.json");
-                }
-            }
-            Err(e) => tracing::warn!(error = %e, "cannot save duplicates.json"),
-        }
+    fn save(&self, d: &Data) -> Result<(), String> {
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        crate::fsutil::must_be_off();
+        serde_json::to_vec_pretty(d)
+            .map_err(std::io::Error::other)
+            .and_then(|json| crate::fsutil::write_atomic(path, &json, 0o600))
+            .map_err(|e| {
+                tracing::warn!(error = %e, "cannot save duplicates.json");
+                let why = crate::fileerror::FileError::from(e);
+                format!("the list of duplicates could not be saved: {why}")
+            })
     }
 }
 
@@ -200,7 +221,7 @@ mod tests {
         assert!(again.dismissed().contains("g1"));
         assert_eq!(
             again.remove(List::Flagged, &["a/1.mp3".into(), "nope".into()]),
-            1
+            Ok(1)
         );
         let third = Store::open(Some(&dir));
         assert_eq!(third.all(List::Flagged).len(), 1);
@@ -235,7 +256,7 @@ mod tests {
             ["a/1.mp3"],
             "the file still has what was saved"
         );
-        s.flush();
+        s.flush().unwrap();
         assert_eq!(
             Store::open(Some(&dir))
                 .all(List::Aside)
@@ -243,6 +264,49 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["a/2.mp3"]
         );
+    }
+
+    #[test]
+    fn a_change_that_cannot_be_saved_is_refused_and_taken_back() {
+        let dir = TempDir::new("dupunsaved");
+        let s = Store::open(Some(&dir));
+        s.add(List::Flagged, vec![("a/1.mp3".into(), entry("one"))])
+            .unwrap();
+        let file = dir.join(FILE_NAME);
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(file.join("in the way")).unwrap();
+        let added = s.add(List::Flagged, vec![("a/2.mp3".into(), entry("two"))]);
+        assert!(added.is_err_and(|e| e.contains("could not be saved")));
+        assert!(s.remove(List::Flagged, &["a/1.mp3".into()]).is_err());
+        assert!(s.dismiss("g1").is_err());
+        assert!(s.dismissed().is_empty());
+        assert_eq!(
+            s.all(List::Flagged).into_keys().collect::<Vec<_>>(),
+            ["a/1.mp3"],
+            "the page shows what is on disk"
+        );
+    }
+
+    #[test]
+    fn a_flag_follows_its_file_also_when_two_files_trade_names() {
+        let dir = TempDir::new("dupfollow");
+        let s = Store::open(Some(&dir));
+        let two = vec![
+            ("a".to_owned(), entry("one")),
+            ("b".to_owned(), entry("two")),
+        ];
+        s.add(List::Flagged, two).unwrap();
+        let trade =
+            [("a", "b"), ("b", "a"), ("x", "y")].map(|(from, to)| (from.to_owned(), to.to_owned()));
+        assert_eq!(s.follow(&trade, vec!["g2".into()]), Ok(2));
+        let again = Store::open(Some(&dir));
+        let flagged = again.all(List::Flagged);
+        assert_eq!(flagged.len(), 2);
+        assert_eq!(
+            (&flagged["a"], &flagged["b"]),
+            (&entry("two"), &entry("one"))
+        );
+        assert!(again.dismissed().contains("g2"));
     }
 
     #[test]

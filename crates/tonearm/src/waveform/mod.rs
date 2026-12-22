@@ -277,7 +277,9 @@ impl Shared {
         if std::fs::create_dir_all(dir).is_err() {
             return;
         }
-        if crate::fsutil::write_atomic(&path, bytes, 0o644).is_err() {
+        if !crate::space::cache_room(dir, bytes.len())
+            || crate::fsutil::write_atomic(&path, bytes, 0o644).is_err()
+        {
             return;
         }
         let prune = {

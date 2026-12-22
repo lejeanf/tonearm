@@ -12,6 +12,8 @@ use tonearm_proto::tidy::{
 
 use super::guard::{Gate, no_store};
 use super::server::AppState;
+use crate::fileerror::FileError;
+use crate::fsutil::off;
 use crate::tidy::TidyError;
 
 const MAX_PICKS: usize = 512 * 1024;
@@ -134,7 +136,7 @@ fn done(r: Result<(), TidyError>) -> Response {
 
 async fn work(State(app): State<AppState>) -> Response {
     let tidy = app.tidy.clone();
-    match tokio::task::spawn_blocking(move || tidy.work()).await {
+    match off(move || Ok::<_, FileError>(tidy.work())).await {
         Ok(w) => no_store(Json(w).into_response()),
         Err(e) => error(TidyError::Unavailable(e.to_string())),
     }
