@@ -546,7 +546,7 @@ fn emptying_stops_at_the_first_listed_item_that_does_not_answer() -> TestResult 
         }
         let busy = bin.writing.lock().await;
         trash.start_empty().await?;
-        let release = hold_the_blocking_thread();
+        let release = hold_the_blocking_thread().await;
         drop(busy);
         give_up_waiting_until(|| !bin.job().running).await;
         let job = bin.job();
@@ -568,13 +568,13 @@ fn emptying_stops_at_the_first_unlisted_folder_that_does_not_answer() -> TestRes
         }
         let busy = bin.writing.lock().await;
         trash.start_empty().await?;
-        let release = hold_the_blocking_thread();
+        let release = hold_the_blocking_thread().await;
         drop(busy);
         give_up_waiting_until(|| !bin.job().running).await;
         let job = bin.job();
         drop(release);
         assert_eq!((job.total, job.done, job.errors), (2, 1, 1), "{job:?}");
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        blocking_work_done().await;
         assert!(folders[1].exists(), "the second was never started");
         Ok(())
     })

@@ -2,10 +2,11 @@ mod support;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use support::{
-    flac_tagged, give_up_waiting_until, hold_the_blocking_thread, in_trash,
+    blocking_work_done, flac_tagged, give_up_waiting_until, hold_the_blocking_thread, in_trash,
     with_one_blocking_thread,
 };
 use tonearm::duplicates::{Config, Duplicates};
@@ -499,21 +500,30 @@ fn replaced_copies_are_set_aside_no_further_than_the_first_that_does_not_answer(
         let (d, bin) = rig.finder_and_bin(root.clone());
         let busy = bin.writing.lock().await;
         let finder = d.clone();
-        let run = tokio::spawn(async move {
+        let mut run = Box::pin(async move {
             finder
                 .set_aside_replaced(vec![REMASTER.into(), HEROES.into()])
                 .await
         });
-        tokio::task::yield_now().await;
-        let release = hold_the_blocking_thread();
+        let first = std::future::poll_fn(|cx| Poll::Ready(run.as_mut().poll(cx))).await;
+        assert!(
+            first.is_pending(),
+            "asked whether the folder can be written"
+        );
+        let release = hold_the_blocking_thread().await;
+        let run = tokio::spawn(run);
         drop(busy);
         give_up_waiting_until(|| run.is_finished()).await;
         drop(release);
         let done = run.await??;
         assert_eq!(done.done, 0, "{done:?}");
-        assert_eq!(done.failed.len(), 1, "{done:?}");
-        assert!(done.failed[0].starts_with(REMASTER), "{done:?}");
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(
+            done.failed,
+            [format!(
+                "{REMASTER}: the music folder did not answer in time; the change may still finish: check the trash"
+            )]
+        );
+        blocking_work_done().await;
         assert!(exists(&root, HEROES), "the second was never started");
         Ok(())
     })

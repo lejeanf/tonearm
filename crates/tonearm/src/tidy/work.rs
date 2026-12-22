@@ -2482,31 +2482,29 @@ mod tests {
             assert!(!rig.path("Band/Tide").exists());
         }
 
-        fn stall_the_first_move(tidy: &Tidy) -> Arc<Mutex<Option<std::sync::mpsc::Sender<()>>>> {
-            let release = Arc::new(Mutex::new(None));
-            let to = release.clone();
+        fn stall_the_first_move(
+            tidy: &Tidy,
+        ) -> tokio::sync::mpsc::UnboundedReceiver<std::sync::mpsc::Sender<()>> {
+            let (to, stalled) = tokio::sync::mpsc::unbounded_channel();
             let once = std::sync::atomic::AtomicBool::new(false);
             tidy.work.on_publish(move |s| {
                 if !s.current_to.is_empty() && !once.swap(true, Ordering::SeqCst) {
                     let (release, held) = std::sync::mpsc::channel::<()>();
                     drop(tokio::task::spawn_blocking(move || held.recv()));
-                    *lock(&to) = Some(release);
+                    let _ = to.send(release);
                 }
             });
-            release
+            stalled
         }
 
         async fn rename_with_a_stalled_first_move(library: Vec<FakeSong>) -> Rig {
             let rig = Rig::new(library);
-            let held = stall_the_first_move(&rig.tidy);
+            let mut stalled = stall_the_first_move(&rig.tidy);
             rig.tidy.rename(None).await.expect("starts");
-            for _ in 0..1000 {
-                if lock(&held).is_some() {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            let release = lock(&held).take().expect("a file being renamed");
+            let release = tokio::time::timeout(Duration::from_secs(120), stalled.recv())
+                .await
+                .expect("a file being renamed")
+                .expect("the hook");
             tokio::time::pause();
             tokio::time::advance(DEADLINE + Duration::from_secs(1)).await;
             while rig.tidy.work_status().borrow().errors == 0 {
