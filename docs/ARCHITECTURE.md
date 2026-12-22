@@ -1820,9 +1820,10 @@ for Proxmox VE. Day-to-day testing uses local instances ([DEVELOPMENT.md](DEVELO
 
 - **Alone on a machine** it installs `curl` and `minisign` if missing, downloads the release's
   binary and `tonearm-<tag>-installer.tar.gz` (config example, units, this script), checks both
-  against the release key it carries, and runs the installer from the bundle, so units and
-  binary always match. `scripts/package-release.sh` refuses to package when that key is not
-  `deploy/minisign.pub`.
+  against the release keys it carries (the key rule below), and runs the installer from the
+  bundle, so units and binary always match. `scripts/package-release.sh` refuses to package
+  when `RELEASE_KEY` is not `deploy/minisign.pub` or `RELEASE_KEY_NEXT` is not
+  `deploy/minisign-next.pub`.
 - **Questions** are asked on the terminal itself, so `curl ... | sudo bash` can still ask.
   Each starts from what is installed (settings saved from the interface win over
   `config.toml`), and an untouched answer leaves the file byte for byte. `--yes` takes the
@@ -1904,9 +1905,26 @@ inside the service and saving is refused.
   be local. Drafts, duplicates and tags that are not `vX.Y.Z[-pre]` are dropped, and a version
   with a pre-release part counts as one whatever the flag says.
 - `verify.rs` checks a release: minisign signatures (prehashed, trusted comment
-  `tonearm <file name>`) of the binary and `SHA256SUMS`, then the binary's sum. The key is
-  `deploy/minisign.pub`, compiled in; `/etc/tonearm/minisign.pub` only stands in for a
-  compiled-in key that does not parse.
+  `tonearm <file name>`) of the binary and `SHA256SUMS`, then the binary's sum. Two keys are
+  compiled in: the current key `deploy/minisign.pub` (`/etc/tonearm/minisign.pub` only stands
+  in for a current key that does not parse) and the next key `deploy/minisign-next.pub`.
+  - The next key is trusted for any version; the current key only for a release whose major
+    version is 0 (`1.0.0-rc.1` counts as major 1). The version is the one asked for, which
+    the asset name and the binary's trusted comment must both carry.
+  - Both files must verify with a key trusted for that version. A missing or unreadable next
+    key leaves the current key alone, still for major 0 only; an unparsable version trusts
+    the next key alone.
+  - `deploy/linux-setup.sh` (`RELEASE_KEY`, `RELEASE_KEY_NEXT`) and
+    `deploy/proxmox-setup.sh --version` apply the same rule to the release tag, and trust the
+    current key only while the installed Tonearm is `0.x` or absent: `tonearm --version` on
+    the machine, or in the running container for `--ctid`. A version they cannot read, a
+    stopped container, or a container that does not answer clearly whether Tonearm is
+    installed leaves the next key alone; only a clear "not installed" counts as absent. So an old checkout cannot bring a `0.x`
+    release signed with the old key back over `1.x`.
+  - That `--version` never runs as root: `setpriv` runs it as uid and gid 65534 with no
+    groups, no capabilities and `no_new_privs` (`runuser -u nobody` when `setpriv` is missing
+    on the machine), with an empty environment, no stdin and a 10 s limit. Without either
+    tool the version counts as unreadable.
 - `service.rs` (the unprivileged server) checks on the schedule in the settings
   (`update.check`, `update.interval_h`, `update.auto_install`), downloads and verifies, stages
   the files in `<state>/update-staged/` and writes `<state>/update-request`. It publishes an

@@ -5,6 +5,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 ENV_FILE="${SCRIPT_DIR}/proxmox.env"
 PUBKEY_FILE="${SCRIPT_DIR}/minisign.pub"
+PUBKEY_NEXT_FILE="${SCRIPT_DIR}/minisign-next.pub"
 RELEASE_BASE="https://github.com/lejeanf/tonearm/releases/download"
 ARCH_TARGET="x86_64-unknown-linux-musl"
 MARKER="tonearm-proxmox-setup"
@@ -223,11 +224,37 @@ load_settings() {
 
 BINARY_FILE=""
 
+major_zero() {
+  [[ "$1" =~ ^v?0\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]
+}
+
+installed_major_zero() {
+  [[ -n "${CTID}" ]] && ct_exists "${CTID}" || return 0
+  [[ "$(pct status "${CTID}" 2>/dev/null)" == "status: running" ]] || return 1
+  local present v
+  present="$(pct exec "${CTID}" -- sh -c 'if [ -e /usr/local/bin/tonearm ]; then echo yes; else echo no; fi' </dev/null 2>/dev/null)" || return 1
+  [[ "${present}" == no ]] && return 0
+  [[ "${present}" == yes ]] || return 1
+  v="$(pct exec "${CTID}" -- env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin setpriv --reuid=65534 --regid=65534 \
+    --clear-groups --inh-caps=-all --bounding-set=-all --no-new-privs -- \
+    timeout 10 /usr/local/bin/tonearm --version </dev/null 2>/dev/null | awk 'NR == 1 {print $2}')" || return 1
+  major_zero "${v}"
+}
+
+release_keys_for() {
+  release_pubkey "${PUBKEY_NEXT_FILE}" && echo
+  major_zero "$1" && installed_major_zero && release_pubkey "${PUBKEY_FILE}" && echo
+  return 0
+}
+
 verify_signature() {
-  local file="$1" name="$2" key comment
-  key="$(release_pubkey "${PUBKEY_FILE}")"
-  comment="$(minisign -V -P "${key}" -m "${file}" -x "${file}.minisig" -Q)" \
-    || die "signature check failed for ${name}: not signed by the release key"
+  local file="$1" name="$2" key comment=""
+  while IFS= read -r key; do
+    comment="$(minisign -V -P "${key}" -m "${file}" -x "${file}.minisig" -Q 2>/dev/null)" && break
+    comment=""
+  done < <(release_keys_for "${RELEASE_VERSION}")
+  [[ -n "${comment}" ]] \
+    || die "signature check failed for ${name}: not signed by a release key trusted for ${RELEASE_VERSION}"
   [[ "${comment}" == "tonearm ${name}" ]] || die "the signature of ${name} names another file ('${comment}'); refusing it"
   log_info "signature ok: ${name}"
 }
@@ -242,8 +269,8 @@ fetch_release() {
     BINARY_FILE="<tmp>/${asset}"
     return 0
   fi
-  release_pubkey "${PUBKEY_FILE}" >/dev/null \
-    || die "deploy/minisign.pub is not a release key: a download cannot be verified (use --binary with a binary you built)"
+  [[ -n "$(release_keys_for "${RELEASE_VERSION}")" ]] \
+    || die "no release key in deploy/ is trusted for ${RELEASE_VERSION}: a download cannot be verified (use --binary with a binary you built)"
   have minisign || die "minisign is not installed: a download cannot be verified. Install it (apt install minisign) and re-run."
   WORKDIR="$(mktemp -d)"
   curl -fsSL -o "${WORKDIR}/${asset}" "${base}/${asset}" \
