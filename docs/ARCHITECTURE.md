@@ -175,6 +175,133 @@ Details: [Updater](#updater) and [RELEASING.md](RELEASING.md).
   SSRF guard → confirmation sheet → `radio_add` → `radios.json`; MPD fetches the stream
   itself ([Station directory](#station-directory)).
 
+## Wire types
+
+What `tonearm-proto` means beyond its names. Each feature section below has the behaviour.
+
+### Socket (`lib.rs`)
+
+- JSON over one WebSocket (`/ws`). No message holds a secret: passwords and API keys travel
+  only from client to server.
+- `Welcome.beta` says what a beta build was made from (`scripts/beta-deploy.sh`) and is absent
+  on releases. `Welcome.ui_build` is the hash of the interface the server embeds: a page built
+  otherwise reloads.
+- `RadioMove.delta` below 0 moves up; `QueueMove.to` is a 0-based position. `SetOptions` changes only
+  the options given.
+- Room volumes are whole dB under the room controller's own JSON names, -100 is silence. The
+  server keeps the last value of a burst and acknowledges each. An off or fading-out channel
+  reports the dB the next On returns to; an on one is above the minimum or fading in.
+- `RoomMeters` is one byte per channel, the controller's unit: the level is `-byte / 2` dBFS
+  and 255 means silence; monitors are left and right. Meters go to the asking connection only
+  and stop with it.
+- Both volumes (MPD's and the second card's) are 0..=100. Setting one while muted sets the
+  level unmuting returns to. MPD's is `None` when no enabled output has a mixer.
+- `CheckUpdate` checks at most every 30 s; a click inside that window gets the last answer.
+- `PlayAlbum.from` starts at that track of the album. `Rate` takes a track or an album and
+  `None` clears the rating.
+- `DeviceSave` to `RuleDryRun` are admin actions when the admin token is on. `id` 0 adds.
+  `password: None` keeps the saved one and `Some("")` removes it; `DeviceTest` uses the saved
+  password of its `device` when `password` is `None`. A dry run changes nothing, needs no
+  saved rule and needs a track in the library.
+- `PlaylistAdd` skips tracks already present; `create` refuses a taken name, without it the
+  playlist must exist. `PlaylistRemove.uri` is what the client saw at `pos`: refused when the
+  playlist changed meanwhile. The last removal can be undone for a minute.
+- `Snapshot` leaves the player out while it is not running. A queue entry's id stays while it
+  is queued, unlike its position; its `uri` is relative to the music root or a stream URL, the
+  title falls back to the file name, and `name` is a stream's station name. The elapsed time
+  is as the server read it: the interface extrapolates while playing. The audio format is
+  MPD's (`44100:16:2`).
+- A queue `Delta` applies only to version `from`, otherwise the client asks for a new
+  snapshot; its length cuts the tail, entries are matched by id, and positions of new ones
+  cannot be guessed. The queue limit is far below MPD's million.
+- An Activity entry has a stable `code`; `items` is what it is about (`items_more` counts what
+  was not kept), `failed` what did not work, and identical consecutive entries merge. History
+  is oldest first.
+- Setting values (`on`/`off` are strings; the default is named first): the cuemix address is
+  `http://host[:port]` or empty; Headphones box on; history hours 24 (6, 12, 168); automatic
+  updates off; artist photos on (off: album covers only); crossfade 2 s (`CROSSFADES`);
+  ReplayGain off (`REPLAYGAINS`); no crossfade inside an album on; Lidarr
+  `http://host:8686` with an optional URL base, or empty; slskd's address, empty is off, and
+  its download folder as Lidarr sees it (for a Soulseek folder the user gives); Lidarr's
+  root folder and profiles by Lidarr's names, empty is the first; similar artists
+  (ListenBrainz) and related artists (MusicBrainz) on, both send MusicBrainz artist ids.
+
+### Library, playlists, covers (`library.rs`, `album_check.rs`, `playlist.rs`, `covers.rs`)
+
+- `ServerMsg::Library` follows `Welcome` and every change. Its hash keys the browser's copy of
+  the index and is empty while there is none; `updating` covers an MPD rescan and a rebuild;
+  `built` is Unix ms, 0 without an index.
+- The fixing pages' counts are made once on the server and shown by the Music chips and the
+  page headings; their revision moves when the library or a page's lists change.
+- Artist ids hash the folded name, album ids the MusicBrainz release id or album artist and
+  title. Artists are album artists only, in `sort_key` order; albums follow their artists,
+  then the year. Tracks are in disc and track order; disc is 1 when the files say nothing,
+  track number and length 0 when unknown. Search returns track titles only: artists and
+  albums are searched in the browser.
+- A sort key is the folded name with a leading "The " moved away; a sort tag from the files is
+  taken as written. A-Z rail letters end with `#`.
+- A cover under `LOW_RES_PX` on its short side is low-res.
+- Album check: `id` leads to the Tags & names album for tags and names, the album for
+  duplicates, nothing for a cover. `Tags` stands for tags and names, which one scan finds. A
+  check that could not run says why and is never a problem.
+- A playlist name becomes a file in MPD's playlist folder: no separators, controls or leading
+  dot; existing ones are accepted more loosely. A playlist id stays a hash of the name (bumped
+  on a clash) because routes and automations rely on it. Paths never come from the client:
+  they are checked against the index or MPD's queue. The revision moves on every
+  `stored_playlist` event, also for a reorder. A track outside the library is shown dimmed,
+  never dropped.
+- Cover finder: "nothing found" is re-checked weekly; candidates are best first, their size is
+  the one written after the re-encode, and a search's generation makes the client drop older
+  results. A bulk run takes `albums`, else every album in `states`, else every missing and
+  wanted (with `low_res`, low-res) one. Approving runs in the background. Saved keys are never
+  sent back; a given key field is set (empty clears), an absent one stays.
+
+### Duplicates, ratings and trash (`duplicates.rs`, `ratings.rs`)
+
+- Paths are relative to the music root, as MPD knows them.
+- Copies with the same non-zero `same` hold the same audio; 0 is no match or not checked yet.
+  `spare` is an exact copy of a kept one, movable without a choice. A group's id is stable
+  while its members stay; `keep` indexes `copies`; `wasted` is what the other open copies
+  take. Groups are ordered by confidence, wasted space, artist, title.
+- `ghosts` are items in the trash folder the list does not know (a removal cut short, or put
+  there by hand); `left_behind` counts files the one-time move left, tried again at each start.
+
+### Requests (`lidarr.rs`, `unstick.rs`)
+
+- A request's id is the MusicBrainz release group id; artists and labels use MusicBrainz ids,
+  which the server accepts as 36 characters of hex and dashes. Times are Unix ms. A request
+  removed from the list is kept as history.
+- The server classifies a failed Lidarr call: unreachable, timed out (a long search), 401
+  refused key, another refusal (a reverse proxy's 403), not Lidarr's API v1, or other text.
+- `complete`: the release is identified by the MusicBrainz id in the files, or by artist,
+  album and every track title.
+- The stuck-request types are read only by the Requests screen, over HTTP, so they stay out of
+  the first load.
+
+### Other (`automation.rs`, `radio.rs`, `update.rs`, `host.rs`, `validate.rs`)
+
+- Automation sentences live in the shared crate so editor, dry run and Activity log say the
+  same. Weekdays are 1 (Monday) to 7. Every `HH:MM` is read in the reported time zone (IANA or
+  `UTC`); a window includes `from`, excludes `to` and wraps past midnight. A device id 0 asks
+  the server to pick one; `switch` is 0, or 1 on a 2PM's second output. A suggested power
+  threshold sits under the measured peak so the rule fires reliably. `Password` is never
+  printed by `Debug`. The reading history comes only in a connection's first message.
+- Radio: empty text and bitrate 0 are unknown; station ids are never reused; the logo's `v`
+  changes with its address and is a cache key only. Two addresses are the same stream ignoring
+  scheme and host case, trailing slash and fragment (the query often picks the stream). A pasted
+  stream is validated again on arrival; its logo is fetched only once the station is added.
+- Updates: the server and the root helper both check a release. Versions are strict
+  `x.y.z[-pre]` (a leading `v` accepted, no build metadata). A release is installable when the
+  binary, checksums and both signatures are present. The first three update stages run in the
+  server, the rest in the helper; release dates are `YYYY-MM-DD`.
+- Host: a music folder is absolute, outside system and home folders, and free of characters
+  that mean something in `mpd.conf` or a systemd unit. A test that can read the folder allows
+  saving it; warnings do not stop a save. A second sound card applies to `alsa` only.
+- Addresses the server connects to: a saved cuemix address may not be loopback or link-local
+  (private LAN is fine, IPv4-mapped IPv6 counts as IPv4, names are checked after resolving);
+  the operator's own (`config.toml`, environment, installer) may name this machine. Lidarr's
+  may be loopback.
+
 ## Interface
 
 - **Shell:** three tabs (Radios, Music, Settings), a now-playing bar (previous, play/pause,
