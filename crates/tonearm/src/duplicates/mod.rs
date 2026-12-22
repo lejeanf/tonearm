@@ -42,6 +42,49 @@ pub struct Config {
     pub activity: Option<crate::engine::Handle>,
 }
 
+struct Seen {
+    copy: DupCopy,
+    facts: rank::Facts,
+    who: (String, String),
+    key: Option<String>,
+}
+
+fn pick(facts: &[rank::Facts], among: &[usize]) -> (usize, String) {
+    let of: Vec<rank::Facts> = among.iter().map(|&i| facts[i].clone()).collect();
+    let (best, why) = rank::choose(&of);
+    (among[best], why)
+}
+
+fn mark_identical(
+    copies: &mut [DupCopy],
+    keys: &[Option<String>],
+    open: &[usize],
+    keep: usize,
+    facts: &[rank::Facts],
+) {
+    let mut sets: Vec<(String, Vec<usize>)> = Vec::new();
+    for &i in open {
+        let Some(k) = &keys[i] else { continue };
+        match sets.iter_mut().find(|(key, _)| key == k) {
+            Some((_, members)) => members.push(i),
+            None => sets.push((k.clone(), vec![i])),
+        }
+    }
+    let mut n = 0;
+    for (_, members) in sets.iter().filter(|(_, m)| m.len() > 1) {
+        n += 1;
+        let kept = if members.contains(&keep) {
+            keep
+        } else {
+            pick(facts, members).0
+        };
+        for &i in members {
+            copies[i].same = n;
+            copies[i].spare = i != kept;
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Detected {
     index: Arc<Index>,
@@ -369,6 +412,53 @@ impl Duplicates {
         todo
     }
 
+    fn facts_of(
+        &self,
+        p: &str,
+        index: &Index,
+        flagged: &HashSet<String>,
+        audio: &audio::Cache,
+    ) -> Option<Seen> {
+        let (album, track) = index.track(p)?;
+        let (rate, bits) = rank::rate_bits(&track.fmt);
+        let lossless = rank::is_lossless(&rank::extension(p), bits);
+        let at = audio::stamp(&self.root.join(p));
+        let bytes = at.map_or(0, |s| s.1);
+        let kbps = if track.ms > 0 {
+            u32::try_from(bytes.saturating_mul(8) / u64::from(track.ms)).unwrap_or(u32::MAX)
+        } else {
+            0
+        };
+        let numbers: Vec<(u16, u16)> = album.tracks.iter().map(|t| (t.disc, t.no)).collect();
+        Some(Seen {
+            key: at.and_then(|at| audio.get(p, at)).map(str::to_owned),
+            copy: DupCopy {
+                path: p.to_owned(),
+                album: album.title.clone(),
+                album_id: album.id,
+                format: library::model::describe_format(p, &track.fmt),
+                lossless,
+                kbps,
+                ms: track.ms,
+                bytes,
+                flagged: flagged.contains(p),
+                same: 0,
+                spare: false,
+            },
+            facts: rank::Facts {
+                path: p.to_owned(),
+                lossless,
+                rate,
+                bits,
+                kbps,
+                album_complete: rank::is_complete(&numbers),
+                album_tracks: u16::try_from(album.tracks.len()).unwrap_or(u16::MAX),
+                primary: rank::is_primary(p),
+            },
+            who: (detect::effective_artist(album, track), track.title.clone()),
+        })
+    }
+
     fn view(
         &self,
         g: &RawGroup,
@@ -381,76 +471,18 @@ impl Duplicates {
         let mut who = Vec::with_capacity(g.paths.len());
         let mut keys = Vec::with_capacity(g.paths.len());
         for p in &g.paths {
-            let (album, track) = index.track(p)?;
-            let (rate, bits) = rank::rate_bits(&track.fmt);
-            let lossless = rank::is_lossless(&rank::extension(p), bits);
-            let at = audio::stamp(&self.root.join(p));
-            let bytes = at.map_or(0, |s| s.1);
-            let kbps = if track.ms > 0 {
-                u32::try_from(bytes.saturating_mul(8) / u64::from(track.ms)).unwrap_or(u32::MAX)
-            } else {
-                0
-            };
-            let numbers: Vec<(u16, u16)> = album.tracks.iter().map(|t| (t.disc, t.no)).collect();
-            let complete = rank::is_complete(&numbers);
-            let tracks = u16::try_from(album.tracks.len()).unwrap_or(u16::MAX);
-            keys.push(at.and_then(|at| audio.get(p, at)).map(str::to_owned));
-            copies.push(DupCopy {
-                path: p.clone(),
-                album: album.title.clone(),
-                album_id: album.id,
-                format: library::model::describe_format(p, &track.fmt),
-                lossless,
-                kbps,
-                ms: track.ms,
-                bytes,
-                flagged: flagged.contains(p),
-                same: 0,
-                spare: false,
-            });
-            facts.push(rank::Facts {
-                path: p.clone(),
-                lossless,
-                rate,
-                bits,
-                kbps,
-                album_complete: complete,
-                album_tracks: tracks,
-                primary: rank::is_primary(p),
-            });
-            who.push((detect::effective_artist(album, track), track.title.clone()));
+            let seen = self.facts_of(p, index, flagged, audio)?;
+            keys.push(seen.key);
+            copies.push(seen.copy);
+            facts.push(seen.facts);
+            who.push(seen.who);
         }
         let open: Vec<usize> = (0..copies.len()).filter(|&i| !copies[i].flagged).collect();
         if open.len() < 2 {
             return None;
         }
-        let pick = |among: &[usize]| {
-            let f: Vec<rank::Facts> = among.iter().map(|&i| facts[i].clone()).collect();
-            let (best, why) = rank::choose(&f);
-            (among[best], why)
-        };
-        let (keep, keep_why) = pick(&open);
-        let mut sets: Vec<(String, Vec<usize>)> = Vec::new();
-        for &i in &open {
-            let Some(k) = &keys[i] else { continue };
-            match sets.iter_mut().find(|(key, _)| key == k) {
-                Some((_, members)) => members.push(i),
-                None => sets.push((k.clone(), vec![i])),
-            }
-        }
-        let mut n = 0;
-        for (_, members) in sets.iter().filter(|(_, m)| m.len() > 1) {
-            n += 1;
-            let kept = if members.contains(&keep) {
-                keep
-            } else {
-                pick(members).0
-            };
-            for &i in members {
-                copies[i].same = n;
-                copies[i].spare = i != kept;
-            }
-        }
+        let (keep, keep_why) = pick(&facts, &open);
+        mark_identical(&mut copies, &keys, &open, keep, &facts);
         let wasted = open
             .iter()
             .filter(|&&i| i != keep)
