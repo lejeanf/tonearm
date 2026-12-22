@@ -31,6 +31,10 @@ means nothing has been released yet.
 
 ### Changed
 
+- **Library search finds more.** Words in any order across artist, album and title, including a
+  track's own artist on a compilation; punctuation, `&`, `þ` and separately typed accents no
+  longer get in the way; the best matches come first, and **Show all** lists every artist and
+  album that matches.
 - **Merging artist spellings no longer waits for the library.** A merge can be started while
   another is written; they run in order and the library is read again once, after the last.
 - A damaged state file is kept as `<name>.damaged` instead of being overwritten.
@@ -65,6 +69,7 @@ means nothing has been released yet.
 - Tags & names no longer waits for ever on a music folder that stops answering: the job
   stops at that file, and Undo covers a write that lands late. What you ask meanwhile waits
   under **Finishing earlier writes** and runs afterwards.
+- The search box's focus outline is no longer cut off at the top.
 - **iPhone Home Screen app: the tab labels are no longer cut in half** at the bottom of the
   screen.
 - **Back returns to the place you left**: in the artists list, an artist, playlists, search

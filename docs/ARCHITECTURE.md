@@ -470,6 +470,12 @@ the interface waits for MPD to answer a browsing question.
   immutable, so the HTTP cache keeps it across visits) and does A-Z and artist and album
   search in memory. An album's tracks (`/api/library/album/{id}`) and track search
   (`/api/library/search?q=`) come from the server.
+- **Search:** both sides use `tonearm_proto::library::search_key` (`fold`, then accents typed
+  as separate marks and apostrophes dropped, punctuation as spaces, `&` as "and", `þ` as
+  "th") and `Query::rank`: every word must be in the name, a track's guest artist or the
+  artist and album around it, at least one of them in the name or guest; exact, prefix, all
+  words in the name, the rest. `search_key` is for searching only: ids and grouping use
+  `fold`, so changing how search reads a name renumbers nothing.
 - **Playing:** `LibraryPlay` (an artist, album or track, in order or shuffled, optionally from
   one track) and `LibraryQueue` (append, or play next) turn into one MPD command list of
   `clear`/`add`/`play`. Only paths that are in the index are ever sent, at most 5,000.

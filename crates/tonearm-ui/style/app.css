@@ -39,7 +39,7 @@ a.btn{text-decoration:none}
 .chip[aria-pressed=true]{background:var(--accent-bg);color:var(--accent)}
 .chip[aria-pressed=true] .ic{color:var(--accent)}
 .search{display:flex;align-items:center;gap:8px;padding:0 12px;border-radius:var(--r2);background:var(--field);height:40px;margin-bottom:6px}
-.search:focus-within{box-shadow:0 0 0 2px var(--accent)}
+.search:focus-within{box-shadow:inset 0 0 0 2px var(--accent)}
 .search .ic{color:var(--dim)}
 ::placeholder{color:var(--dim);opacity:1}
 .seg{display:flex;gap:4px;background:var(--surface);position:relative;padding:2px;border-radius:9px}
