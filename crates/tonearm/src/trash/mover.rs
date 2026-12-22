@@ -184,8 +184,10 @@ fn recase(source: &Path, target: &Path) -> Result<(), FileError> {
     retried(|| std::fs::rename(source, &aside))?;
     retried(|| std::fs::rename(&aside, target)).map_err(|e| {
         let _ = std::fs::rename(&aside, source);
-        e.into()
-    })
+        FileError::from(e)
+    })?;
+    files::drop_second_name(&aside, target);
+    Ok(())
 }
 
 pub fn move_path(
@@ -299,9 +301,39 @@ mod tests {
         let root = TempDir::new("mover-one-file");
         write(&root, "a/1.flac", b"a");
         std::fs::hard_link(root.join("a/1.flac"), root.join("a/1.FLAC")).unwrap();
+        let names = || {
+            let mut names: Vec<String> = std::fs::read_dir(root.join("a"))
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        };
         assert_eq!(move_path(&root, "a/1.flac", "a/1.FLAC", None), Ok(()));
-        assert!(!root.join("a/1.flac").exists());
+        assert_eq!(names(), ["1.FLAC"], "no temporary name stays");
         assert_eq!(std::fs::read(root.join("a/1.FLAC")).unwrap(), b"a");
+        assert_eq!(move_path(&root, "a/1.FLAC", "a/1.flac", None), Ok(()));
+        assert_eq!(names(), ["1.flac"]);
+        assert_eq!(std::fs::read(root.join("a/1.flac")).unwrap(), b"a");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_name_is_removed_only_while_the_kept_one_is_the_same_file() {
+        let root = TempDir::new("mover-second-name");
+        let (name, kept) = (root.join("aside.tmp"), root.join("kept.flac"));
+        std::fs::write(&name, b"a").unwrap();
+        files::drop_second_name(&name, &kept);
+        assert!(name.exists(), "the other name is not there");
+        std::fs::write(&kept, b"a").unwrap();
+        files::drop_second_name(&name, &kept);
+        assert!(name.exists(), "another file with the same bytes");
+        std::fs::remove_file(&kept).unwrap();
+        std::fs::hard_link(&name, &kept).unwrap();
+        files::drop_second_name(&name, &kept);
+        assert!(!name.exists());
+        assert_eq!(std::fs::read(&kept).unwrap(), b"a");
     }
 
     #[test]

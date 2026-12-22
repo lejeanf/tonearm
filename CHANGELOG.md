@@ -37,6 +37,8 @@ means nothing has been released yet.
   under **Finishing earlier writes** and runs afterwards.
 - A rename stops at the first file the music folder does not answer for, instead of going on
   through the rest. Undo covers a move that lands late.
+- Renaming onto another name of the same file (a hard link) no longer leaves a hidden
+  temporary file beside the song.
 - **iPhone Home Screen app: the tab labels are no longer cut in half** at the bottom of the
   screen.
 

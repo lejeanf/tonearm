@@ -425,6 +425,14 @@ MUTATIONS = [
         "                            break;\n",
         "done.push(m);\n",
     ),
+    (
+        "a temporary name left by renaming onto a second name of the file",
+        "lib|a_second_name_of_the_same_file",
+        "no temporary name stays",
+        "trash/mover.rs",
+        "    files::drop_second_name(&aside, target);\n",
+        "",
+    ),
 ]
 
 

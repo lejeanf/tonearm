@@ -2447,6 +2447,30 @@ mod tests {
             told
         }
 
+        #[cfg(unix)]
+        #[tokio::test]
+        async fn a_rename_onto_a_second_name_of_the_file_leaves_no_temporary_name_and_is_undone() {
+            let rig = Rig::new(filed("Tide", 1));
+            let (old, new) = (rig.path("Band/Tide/001.flac"), rig.path(&named("Tide", 1)));
+            std::fs::create_dir_all(new.parent().expect("parent")).expect("dirs");
+            std::fs::hard_link(&old, &new).expect("second name");
+            let was = std::fs::read(&old).expect("song");
+            let names = |path: &Path| {
+                std::fs::read_dir(path.parent().expect("parent")).map_or(0, Iterator::count)
+            };
+            rig.tidy.rename(None).await.expect("starts");
+            rig.ended().await;
+            assert_eq!(std::fs::read(&new).expect("renamed"), was);
+            assert_eq!(names(&old), 0, "no temporary name stays");
+            assert_eq!(names(&new), 1);
+            let batch = apart(|| rig.tidy.work()).batches.remove(0).id;
+            rig.tidy.undo(batch).await.expect("undoes");
+            rig.ended().await;
+            assert_eq!(std::fs::read(&old).expect("back"), was);
+            assert_eq!(names(&old), 1);
+            assert!(!new.exists());
+        }
+
         #[tokio::test]
         async fn a_rename_takes_the_cover_along() {
             let rig = Rig::new(filed("Tide", 2));
