@@ -10,7 +10,8 @@ use super::tags::{Field, Values};
 use crate::library::model::parent;
 
 const SHOWN: usize = 30;
-const PER_CHANGE_MS: u64 = 10 * 1000;
+const PER_MOVE_MS: u64 = 1000;
+const PER_EDIT_MS: u64 = 3 * 1000;
 const TOGETHER_MS: u64 = 60 * 1000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -228,14 +229,16 @@ impl Journal {
         let rewritten = written
             .iter()
             .any(|&(id, w)| id != batch.id && w.abs_diff(at) <= TOGETHER_MS && other_run(id));
-        if rewritten {
+        let next = written.iter().map(|w| w.0).find(|id| *id > batch.id);
+        let longest =
+            batch.moves.len() as u64 * PER_MOVE_MS + batch.tags.len() as u64 * PER_EDIT_MS;
+        let latest = next
+            .unwrap_or(u64::MAX)
+            .min(batch.id.saturating_add(longest));
+        if rewritten || at > latest {
             return batch.id;
         }
-        let next = written.iter().map(|w| w.0).find(|id| *id > batch.id);
-        let changes = u64::try_from(batch.tags.len() + batch.moves.len()).unwrap_or(0);
-        at.min(next.unwrap_or(u64::MAX))
-            .min(batch.id.saturating_add(changes * PER_CHANGE_MS))
-            .max(batch.id)
+        at.max(batch.id)
     }
 
     pub fn save(&self, batch: &Batch) -> Result<(), String> {
@@ -409,13 +412,13 @@ mod tests {
     fn a_batch_without_an_end_ends_when_its_file_was_written() {
         let dir = TempDir::new("journal-end");
         let journal = Journal::new(&dir, &Listed::default());
-        written_at(&journal, &old(START, 200, 0), START + 20 * MINUTE);
+        written_at(&journal, &old(START, 2000, 0), START + 20 * MINUTE);
         assert_eq!(end(&journal, START), 20 * MINUTE);
-        let (first, second) = (START + 60 * MINUTE, START + 80 * MINUTE);
-        written_at(&journal, &old(first, 200, first), START + 100 * MINUTE);
-        written_at(&journal, &old(second, 200, first), START + 100 * MINUTE);
-        assert_eq!(end(&journal, first), 80 * MINUTE, "the next one began");
-        assert_eq!(end(&journal, second), 100 * MINUTE);
+        let (first, second) = (START + 60 * MINUTE, START + 70 * MINUTE);
+        written_at(&journal, &old(first, 2000, first), START + 90 * MINUTE);
+        written_at(&journal, &old(second, 2000, first), START + 90 * MINUTE);
+        assert_eq!(end(&journal, first), 60 * MINUTE, "the next one had begun");
+        assert_eq!(end(&journal, second), 90 * MINUTE);
     }
 
     #[test]
@@ -424,10 +427,10 @@ mod tests {
         let journal = Journal::new(&dir, &Listed::default());
         let days = 48 * 60 * MINUTE;
         written_at(&journal, &old(START, 1, 0), START + days);
-        assert_eq!(end(&journal, START), PER_CHANGE_MS, "ended days later");
+        assert_eq!(end(&journal, START), 0, "ended days later");
 
         let again = START + 10 * MINUTE;
-        written_at(&journal, &old(again, 200, 0), again + 25 * MINUTE);
+        written_at(&journal, &old(again, 2000, 0), again + 25 * MINUTE);
         let mut undone = old(START, 1, 0);
         undone.undone = true;
         written_at(&journal, &undone, again + 25 * MINUTE);
@@ -438,7 +441,7 @@ mod tests {
     fn saving_a_batch_again_keeps_its_end() {
         let dir = TempDir::new("journal-keeps");
         let journal = Journal::new(&dir, &Listed::default());
-        let mut batch = old(START, 200, 0);
+        let mut batch = old(START, 2000, 0);
         written_at(&journal, &batch, START + 20 * MINUTE);
         batch.synced = true;
         journal.save(&batch).unwrap();
