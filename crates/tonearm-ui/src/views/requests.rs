@@ -53,6 +53,17 @@ fn since(ms: u64) -> String {
     ago(ms / 1000).to_lowercase()
 }
 
+fn within(ms: u64) -> String {
+    let hours = (ms as f64 - js_sys::Date::now()).max(0.0) / 3_600_000.0;
+    if hours < 1.0 {
+        "within an hour".to_owned()
+    } else if hours < 48.0 {
+        format!("in {} h", hours.round())
+    } else {
+        format!("in {} days", (hours / 24.0).round())
+    }
+}
+
 fn stage_words(item: &RequestItem) -> String {
     match item.stage {
         Stage::Requested => match item.last_search_ms {
@@ -427,7 +438,16 @@ fn Progress(id: String) -> impl IntoView {
                 {move || (!importing.get()).then(|| why_button(open, &button_title))}
             </div>
             <p class="muted">
-                {move || item.get().map(|r| format!("Requested {}", since(r.at_ms)))}
+                {move || {
+                    item.get()
+                        .map(|r| {
+                            let next = r
+                                .next_search_ms
+                                .map(|t| format!(" \u{b7} searches again {}", within(t)))
+                                .unwrap_or_default();
+                            format!("Requested {}{next}", since(r.at_ms))
+                        })
+                }}
             </p>
             {move || {
                 let note = item.get().map(|r| r.note).unwrap_or_default();

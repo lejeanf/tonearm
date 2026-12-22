@@ -1,3 +1,4 @@
+mod again;
 mod api;
 pub mod client;
 mod complete;
@@ -15,6 +16,7 @@ mod unzip;
 use crate::util::{clip, lock, now_ms};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -172,6 +174,7 @@ struct Inner {
     error: Mutex<Option<Problem>>,
     state: watch::Sender<LidarrState>,
     kick: Notify,
+    searched_again_ms: AtomicU64,
     discover: discover::Discover,
     ratings: std::sync::OnceLock<Arc<crate::ratings::Ratings>>,
     unstick: Unstick,
@@ -205,6 +208,7 @@ impl Lidarr {
             error: Mutex::new(None),
             state,
             kick: Notify::new(),
+            searched_again_ms: AtomicU64::new(0),
             discover: discover::Discover::new(
                 cfg.state_dir.as_deref(),
                 cfg.connect_to,
@@ -642,6 +646,7 @@ fn entry_for(a: &Album, artist_id: &str, artist: &str, album_id: Option<i64>) ->
         album_id: album_id.or((a.id > 0).then_some(a.id)),
         added: false,
         setup: false,
+        searched_ms: None,
         at_ms: now_ms(),
         rescanned: false,
         library_dir: None,
@@ -840,6 +845,7 @@ impl Inner {
                         if e.setup { "" } else { "Adding to Lidarr" },
                     ),
                 };
+                let next_search_ms = again_due(e, &s);
                 let in_library = s.stage == Stage::Imported
                     && match (&index, &e.library_dir) {
                         (Some(i), Some(dir)) => i.albums.iter().any(|a| &a.dir == dir),
@@ -850,6 +856,7 @@ impl Inner {
                     _ => s.note,
                 };
                 RequestItem {
+                    next_search_ms,
                     id: e.id.clone(),
                     artist: e.artist.clone(),
                     title: e.title.clone(),
@@ -1028,6 +1035,8 @@ impl Inner {
         let stages: HashMap<String, Stage> =
             seen.iter().map(|(k, s)| (k.clone(), s.stage)).collect();
         self.follow_stuck(client, &entries, &queue, &stages).await;
+        self.search_the_most_overdue(client, &entries, &seen)
+            .await?;
         for e in entries
             .iter()
             .filter(|e| !e.rescanned && seen.get(&e.id).is_some_and(|s| s.stage == Stage::Imported))
@@ -1057,6 +1066,14 @@ impl Inner {
                     Stage::Requested => Some(Duration::from_millis(unstick::RECHECK_MS)),
                     _ => None,
                 },
+            };
+            let again = seen.get(&e.id).and_then(|s| again_due(e, s)).map(|due| {
+                let at = due.max(self.again_allowed_ms());
+                Duration::from_millis(at.saturating_sub(now)).max(self.fast)
+            });
+            let want = match (want, again) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
             };
             let want = if self.unstick.searching() {
                 Some(self.fast)
@@ -1096,18 +1113,63 @@ impl Inner {
         if artist.get("monitored").and_then(Value::as_bool) == Some(false) {
             self.update_artist(client, album.artist_id, false).await?;
         }
+        self.search_album(client, &e.id, album_id).await?;
+        self.update_entry(&e.id, |x| {
+            x.album_id = Some(album_id);
+            x.setup = true;
+            x.setup_ms = Some(now_ms());
+        });
+        Ok(())
+    }
+
+    async fn search_album(
+        &self,
+        client: &Client,
+        id: &str,
+        album_id: i64,
+    ) -> Result<(), LidarrError> {
         let command = client
             .post(
                 "/command",
                 &json!({"name": "AlbumSearch", "albumIds": [album_id]}),
             )
             .await?;
-        self.unstick.search_sent(&e.id, &command);
-        self.update_entry(&e.id, |x| {
-            x.album_id = Some(album_id);
-            x.setup = true;
-            x.setup_ms = Some(now_ms());
-        });
+        self.unstick.search_sent(id, &command);
+        self.update_entry(id, |x| x.searched_ms = Some(now_ms()));
+        Ok(())
+    }
+
+    fn again_allowed_ms(&self) -> u64 {
+        match self.searched_again_ms.load(Ordering::Relaxed) {
+            0 => 0,
+            last => last.saturating_add(again::APART_MS),
+        }
+    }
+
+    async fn search_the_most_overdue(
+        &self,
+        client: &Client,
+        entries: &[Entry],
+        seen: &HashMap<String, Seen>,
+    ) -> Result<(), LidarrError> {
+        let now = now_ms();
+        if now < self.again_allowed_ms() {
+            return Ok(());
+        }
+        let overdue = entries
+            .iter()
+            .filter_map(|e| {
+                let current = lock(&self.store).get(&e.id)?.clone();
+                let due = again_due(&current, seen.get(&e.id)?)?;
+                (due <= now).then_some((due, current.id, current.album_id?))
+            })
+            .min();
+        let Some((_, id, album_id)) = overdue else {
+            return Ok(());
+        };
+        self.search_album(client, &id, album_id).await?;
+        self.searched_again_ms.store(now, Ordering::Relaxed);
+        self.publish();
         Ok(())
     }
 
@@ -1333,6 +1395,20 @@ fn observe(e: &Entry, albums: &[Album], queue: &model::Queue, now: u64) -> Seen 
     seen
 }
 
+fn again_due(e: &Entry, s: &Seen) -> Option<u64> {
+    let waiting = e.setup
+        && e.album_id.is_some()
+        && e.error.is_none()
+        && e.removed_ms.is_none()
+        && e.soulseek.is_none()
+        && s.stage == Stage::Requested;
+    waiting.then(|| {
+        let ours = e.searched_ms.or(e.setup_ms).unwrap_or(e.at_ms);
+        let last = ours.max(s.last_search_ms.unwrap_or(0));
+        again::due_ms(&e.id, e.at_ms, last)
+    })
+}
+
 async fn next_library(
     rx: &mut Option<watch::Receiver<tonearm_proto::library::LibraryStatus>>,
 ) -> Result<(), watch::error::RecvError> {
@@ -1427,6 +1503,7 @@ mod tests {
             error: None,
             finished_ms: None,
             setup_ms: None,
+            searched_ms: None,
             removed_ms: None,
             soulseek: None,
             completes: None,

@@ -39,6 +39,9 @@ pub struct RequestItem {
     /// Unix time (ms) of Lidarr's last search for the album, while `Requested`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_search_ms: Option<u64>,
+    /// Unix time (ms) Tonearm next asks Lidarr to search, while the request waits for a source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_search_ms: Option<u64>,
     /// Unix time (ms) of the request.
     pub at_ms: u64,
     /// Unix time (ms) the import was seen.

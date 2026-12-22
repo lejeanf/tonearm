@@ -1534,6 +1534,12 @@ moves when `GET /api/lidarr/why` would answer differently.
   `statusMessages`, `status`), and slskd's transfers when set up. The interactive search is
   slow and asks every indexer, so it runs one at a time, after a search command ends, and again
   only after six hours or on demand. It is kept in memory.
+- **Searching again by itself** (`lidarr/again.rs`): a request that is set up, still
+  `Requested`, without a Soulseek fetch or an error, gets an `AlbumSearch` a day after its last
+  one during its first week and a week after it from then on (the later of Tonearm's own and
+  Lidarr's `lastSearchTime`), plus up to a twelfth of that, fixed per album, so requests made
+  together spread out. At most one goes every five minutes. `searched_ms` in the request store
+  keeps the time across restarts.
 - **Search again** (`POST /api/lidarr/retry`) repeats the `AlbumSearch` and follows the command
   (`GET /command/{id}`).
 - **Releases and grab.** `GET /api/lidarr/releases/{id}`; `POST /api/lidarr/grab` accepts only

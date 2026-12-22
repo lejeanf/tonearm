@@ -19,6 +19,8 @@ means nothing has been released yet.
 
 ### Changed
 
+- **A request still waiting is searched again by itself:** daily for a week, then weekly, one
+  search at a time, until it downloads or you remove it. The row says when.
 - **Merging artist spellings no longer waits for the library.** A merge can be started while
   another is written; they run in order and the library is read again once, after the last.
 - A damaged state file is kept as `<name>.damaged` instead of being overwritten.

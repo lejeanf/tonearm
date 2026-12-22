@@ -1392,3 +1392,110 @@ async fn the_earlier_copy_is_kept_when_the_music_folder_is_read_only() -> TestRe
     assert!(music.join(LANTERN).exists());
     Ok(())
 }
+
+const HOUR_MS: u64 = 3_600_000;
+
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+fn waiting_since(mbid: &str, album_id: i64, hours: u64, extra: Value) -> Value {
+    let at = unix_ms() - hours * HOUR_MS;
+    let mut entry = json!({
+        "id": mbid, "artist": "Example Artist", "artist_id": ARTIST, "title": "Kept",
+        "album_id": album_id, "setup": true, "at_ms": at, "setup_ms": at, "searched_ms": at
+    });
+    for (k, v) in extra.as_object().into_iter().flatten() {
+        entry[k] = v.clone();
+    }
+    entry
+}
+
+async fn following(entries: Vec<Value>) -> Result<(Rig, Ws), Box<dyn std::error::Error>> {
+    let r = rig_tuned(None, move |cfg| {
+        let file = cfg.state_dir.as_ref().unwrap().join("lidarr-requests.json");
+        std::fs::write(file, Value::Array(entries).to_string()).unwrap();
+    })
+    .await?;
+    {
+        let mut mock = r.mock.lock().unwrap();
+        mock.artist_added = true;
+        mock.artist_monitored = true;
+        for a in &mut mock.albums {
+            a.monitored = true;
+        }
+    }
+    let mut ws = connect(&r.web).await?;
+    r.configure(&mut ws).await?;
+    Ok((r, ws))
+}
+
+fn searches(r: &Rig) -> Vec<Value> {
+    r.calls("POST", "/api/v1/command")
+        .into_iter()
+        .filter(|c| c["name"] == "AlbumSearch")
+        .map(|c| c["albumIds"].clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_request_still_waiting_after_a_day_is_searched_again() -> TestResult {
+    let (r, mut ws) = following(vec![waiting_since(ALBUM1, 21, 30, json!({}))]).await?;
+    let before = unix_ms();
+    let st = wait_state(&mut ws, "searched again", |s| {
+        item(s, ALBUM1).is_some_and(|i| {
+            i["next_search_ms"]
+                .as_u64()
+                .is_some_and(|t| t > before + 20 * HOUR_MS)
+        })
+    })
+    .await?;
+    let next = item(&st, ALBUM1).unwrap()["next_search_ms"]
+        .as_u64()
+        .unwrap();
+    assert!(next < before + 27 * HOUR_MS, "{next}");
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(searches(&r), [json!([21])]);
+    let saved = std::fs::read_to_string(r.dir.join("state/lidarr-requests.json"))?;
+    let saved: Value = serde_json::from_str(&saved)?;
+    assert!(
+        saved[0]["searched_ms"]
+            .as_u64()
+            .is_some_and(|t| t + HOUR_MS > before)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_request_searched_today_or_ended_is_left_alone() -> TestResult {
+    let (r, mut ws) = following(vec![
+        waiting_since(ALBUM1, 21, 2, json!({})),
+        waiting_since(ALBUM2, 22, 40, json!({"removed_ms": unix_ms()})),
+    ])
+    .await?;
+    wait_state(&mut ws, "followed", |s| {
+        item(s, ALBUM1).is_some_and(|i| i["next_search_ms"].is_u64())
+    })
+    .await?;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(searches(&r).is_empty(), "{:?}", searches(&r));
+    Ok(())
+}
+
+#[tokio::test]
+async fn overdue_requests_are_not_all_searched_at_once() -> TestResult {
+    let (r, _ws) = following(vec![
+        waiting_since(ALBUM1, 21, 30, json!({})),
+        waiting_since(ALBUM2, 22, 50, json!({})),
+    ])
+    .await?;
+    let t0 = Instant::now();
+    while searches(&r).is_empty() && t0.elapsed() < Duration::from_secs(10) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(searches(&r), [json!([22])]);
+    Ok(())
+}

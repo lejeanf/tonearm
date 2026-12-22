@@ -32,6 +32,8 @@ pub struct Entry {
     pub finished_ms: Option<u64>,
     #[serde(default)]
     pub setup_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub searched_ms: Option<u64>,
     #[serde(default)]
     pub removed_ms: Option<u64>,
     #[serde(default)]
@@ -148,6 +150,7 @@ mod tests {
             error: None,
             finished_ms: None,
             setup_ms: None,
+            searched_ms: None,
             removed_ms: None,
             soulseek: None,
             completes: None,
