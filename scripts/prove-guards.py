@@ -707,6 +707,22 @@ MUTATIONS = [
         "",
     ),
     (
+        "a waiting request never searched again",
+        "lidarr|a_request_still_waiting_after_a_day",
+        "searched again",
+        "lidarr/mod.rs",
+        "        self.search_the_most_overdue(client, &entries, &seen)\n            .await?;\n",
+        "",
+    ),
+    (
+        "a search repeated on a nearly full disk",
+        "lidarr|nothing_is_searched_again",
+        "searched again on a nearly full disk",
+        "lidarr/mod.rs",
+        "        if self.room.look().await.is_err() {\n            return Ok(());\n        }\n",
+        "",
+    ),
+    (
         "a link downloaded on a nearly full disk",
         "lidarr|requests_wait_while",
         "/api/lidarr/link",

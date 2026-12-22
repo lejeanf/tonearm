@@ -1073,6 +1073,7 @@ mod tests {
             note: WAITS_FOR_SPACE.into(),
             in_library: false,
             last_search_ms: None,
+            next_search_ms: None,
             at_ms: 1,
             finished_ms: None,
             removed_ms: None,

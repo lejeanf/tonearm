@@ -1610,7 +1610,11 @@ async fn nothing_is_searched_again_while_the_disk_is_nearly_full() -> TestResult
     })
     .await?;
     tokio::time::sleep(Duration::from_millis(900)).await;
-    assert_eq!(searches(&r), Vec::<Value>::new());
+    assert_eq!(
+        searches(&r),
+        Vec::<Value>::new(),
+        "searched again on a nearly full disk"
+    );
 
     disk.send(disk_with(2 * GB))?;
     wait_state(&mut ws, "searched once there is room", |s| {
