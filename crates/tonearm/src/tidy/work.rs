@@ -2134,6 +2134,66 @@ mod tests {
             assert_eq!(rig.title("Band/Record/002.flac"), "Newer");
         }
 
+        struct LetGo(Arc<std::sync::atomic::AtomicBool>);
+
+        impl Drop for LetGo {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_tag_job_stops_at_the_first_write_with_no_answer_and_does_not_count_it() {
+            let rig = Rig::new(songs(2));
+            let second = &retitle(2)[1].file;
+            let was = rig.title(second);
+            let _let_go = LetGo(rig.tidy.hold.clone());
+            rig.tidy.stall.store(true, Ordering::SeqCst);
+            rig.tidy.hold.store(true, Ordering::SeqCst);
+            rig.tidy.edit(retitle(2)).await.expect("starts");
+            let end = rig.ended().await;
+            rig.tidy.stall.store(false, Ordering::SeqCst);
+            rig.tidy.hold.store(false, Ordering::SeqCst);
+            assert_eq!(
+                end.summary,
+                "0 of 2 tracks fixed, 1 failed, stopped before the other 1"
+            );
+            assert_eq!(rig.title(second), was);
+        }
+
+        #[cfg(unix)]
+        #[tokio::test]
+        async fn a_file_that_cannot_be_read_says_it_changed_only_when_it_did() {
+            let rig = Rig::new(songs(2));
+            let path = rig.path("Band/Record/002.flac");
+            std::fs::write(rig.path("Band/Record/001.flac"), b"not audio").expect("garbage");
+            mode(&path, 0o444);
+            rig.tidy.edit(retitle(2)).await.expect("starts");
+            let first = rig.ended().await;
+            let unread = first
+                .failed
+                .iter()
+                .find(|f| f.ends_with("Band/Record/001.flac"))
+                .expect("the unreadable file is named");
+            assert!(!unread.starts_with("It was changed"), "{unread}");
+
+            mode(&path, 0o644);
+            std::fs::write(&path, b"no longer audio").expect("another tool writes the file");
+            let tidy = rig.restarted();
+            tidy.retry().await.expect("retries");
+            let mut state = tidy.work_status();
+            let ended = state.wait_for(|s| !s.running);
+            let end = tokio::time::timeout(Duration::from_secs(120), ended)
+                .await
+                .expect("ends")
+                .expect("status")
+                .clone();
+            assert_eq!(
+                end.failed,
+                ["It was changed since this was planned: Band/Record/002.flac"]
+            );
+        }
+
         #[tokio::test]
         async fn an_edit_goes_on_without_a_file_that_left_the_library_or_changed() {
             let rig = Rig::new(songs(3));
@@ -2383,6 +2443,75 @@ mod tests {
             let to = told.clone();
             tidy.work.on_publish(move |s| lock(&to).push(s.clone()));
             told
+        }
+
+        #[tokio::test]
+        async fn a_rename_takes_the_cover_along() {
+            let rig = Rig::new(filed("Tide", 2));
+            std::fs::write(rig.path("Band/Tide/cover.jpg"), b"cover").expect("cover");
+            rig.tidy.rename(None).await.expect("starts");
+            rig.ended().await;
+            let cover = std::fs::read(rig.path("Band/2014 - Tide/cover.jpg"));
+            assert_eq!(cover.expect("moved"), b"cover");
+            assert!(!rig.path("Band/Tide").exists());
+        }
+
+        fn stall_the_first_move(tidy: &Tidy) -> Arc<Mutex<Option<std::sync::mpsc::Sender<()>>>> {
+            let release = Arc::new(Mutex::new(None));
+            let to = release.clone();
+            let once = std::sync::atomic::AtomicBool::new(false);
+            tidy.work.on_publish(move |s| {
+                if !s.current_to.is_empty() && !once.swap(true, Ordering::SeqCst) {
+                    let (release, held) = std::sync::mpsc::channel::<()>();
+                    drop(tokio::task::spawn_blocking(move || held.recv()));
+                    *lock(&to) = Some(release);
+                }
+            });
+            release
+        }
+
+        async fn rename_with_a_stalled_first_move() -> Rig {
+            let rig = Rig::new(filed("Tide", 2));
+            let held = stall_the_first_move(&rig.tidy);
+            rig.tidy.rename(None).await.expect("starts");
+            for _ in 0..1000 {
+                if lock(&held).is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let release = lock(&held).take().expect("a file being renamed");
+            tokio::time::pause();
+            tokio::time::advance(DEADLINE + Duration::from_secs(1)).await;
+            while rig.tidy.work_status().borrow().errors == 0 {
+                tokio::task::yield_now().await;
+            }
+            tokio::time::resume();
+            drop(release);
+            rig.ended().await;
+            rig
+        }
+
+        fn with_one_blocking_thread(work: impl Future<Output = ()>) {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .max_blocking_threads(1)
+                .build()
+                .expect("runtime")
+                .block_on(work);
+        }
+
+        #[test]
+        fn a_move_that_does_not_answer_can_still_be_undone() {
+            with_one_blocking_thread(async {
+                let rig = rename_with_a_stalled_first_move().await;
+                assert!(rig.path(&named("Tide", 1)).exists(), "it landed late");
+                let batch = apart(|| rig.tidy.work()).batches.first().expect("kept").id;
+                rig.tidy.undo(batch).await.expect("undoes");
+                rig.ended().await;
+                assert!(rig.path("Band/Tide/001.flac").exists());
+                assert!(rig.path("Band/Tide/002.flac").exists());
+            });
         }
 
         #[tokio::test]

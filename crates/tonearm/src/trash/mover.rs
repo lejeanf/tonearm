@@ -293,6 +293,17 @@ mod tests {
         assert_eq!(std::fs::read(root.join("a/1.FLAC")).unwrap(), b"a");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_second_name_of_the_same_file_is_taken_as_a_recasing_and_not_as_taken() {
+        let root = TempDir::new("mover-one-file");
+        write(&root, "a/1.flac", b"a");
+        std::fs::hard_link(root.join("a/1.flac"), root.join("a/1.FLAC")).unwrap();
+        assert_eq!(move_path(&root, "a/1.flac", "a/1.FLAC", None), Ok(()));
+        assert!(!root.join("a/1.flac").exists());
+        assert_eq!(std::fs::read(root.join("a/1.FLAC")).unwrap(), b"a");
+    }
+
     #[test]
     fn each_refusal_leaves_both_places_as_they_were() {
         let root = TempDir::new("mover-refuse");

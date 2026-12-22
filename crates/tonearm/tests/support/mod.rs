@@ -424,3 +424,29 @@ pub fn set_mode(path: &Path, mode: u32) {
 
 #[cfg(not(unix))]
 pub fn set_mode(_: &Path, _: u32) {}
+
+pub fn with_one_blocking_thread<T>(work: impl Future<Output = T>) -> T {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .expect("runtime")
+        .block_on(work)
+}
+
+pub fn hold_the_blocking_thread() -> std::sync::mpsc::Sender<()> {
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    drop(tokio::task::spawn_blocking(move || held.recv()));
+    release
+}
+
+pub async fn give_up_waiting_until(ended: impl Fn() -> bool) {
+    let started = Instant::now();
+    while !ended() {
+        assert!(started.elapsed() < Duration::from_secs(10), "never ended");
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(61)).await;
+        tokio::time::resume();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
