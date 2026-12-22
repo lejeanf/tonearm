@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 use tonearm_proto::Rating;
 use tonearm_proto::ratings::{TrashGhost, TrashItem, TrashKind, TrashList};
 use tonearm_proto::tidy::{WorkStatus, grouped};
@@ -414,6 +415,10 @@ impl Bin {
                 s.summary = summary;
             }
         });
+    }
+
+    pub fn job_status(&self) -> watch::Receiver<WorkStatus> {
+        self.job.subscribe()
     }
 
     pub fn job(&self) -> WorkStatus {

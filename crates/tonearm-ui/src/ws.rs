@@ -70,6 +70,7 @@ pub struct Conn {
     replies: StoredValue<HashMap<u32, AutomationReply>, LocalStorage>,
     pub lidarr: RwSignal<LidarrState>,
     tidy_job: RwSignal<WorkStatus>,
+    trash_job: RwSignal<WorkStatus>,
     socket: StoredValue<Option<WebSocket>, LocalStorage>,
     pending: StoredValue<Option<(u32, f64)>>,
     waiting: StoredValue<HashMap<u32, AckFn>, LocalStorage>,
@@ -96,6 +97,7 @@ impl Conn {
     pub fn job(self, of: JobOf) -> RwSignal<WorkStatus> {
         match of {
             JobOf::Tidy => self.tidy_job,
+            JobOf::Trash => self.trash_job,
         }
     }
 
@@ -130,6 +132,7 @@ impl Conn {
             replies: StoredValue::new_local(HashMap::new()),
             lidarr: RwSignal::new(LidarrState::default()),
             tidy_job: RwSignal::new(WorkStatus::default()),
+            trash_job: RwSignal::new(WorkStatus::default()),
             waiting: StoredValue::new_local(HashMap::new()),
             socket: StoredValue::new_local(None),
             pending: StoredValue::new(None),

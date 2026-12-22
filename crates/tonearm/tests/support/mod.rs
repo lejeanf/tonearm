@@ -161,6 +161,15 @@ pub async fn next_json(ws: &mut Ws) -> Result<Value, Box<dyn std::error::Error>>
     }
 }
 
+pub async fn next_besides_jobs(ws: &mut Ws) -> Result<Value, Box<dyn std::error::Error>> {
+    loop {
+        let msg = next_json(ws).await?;
+        if msg["type"] != "job" {
+            return Ok(msg);
+        }
+    }
+}
+
 pub struct TempDir(PathBuf);
 
 impl TempDir {

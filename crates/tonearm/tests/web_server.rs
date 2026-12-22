@@ -84,12 +84,17 @@ async fn ws_sends_welcome_then_acknowledges_pings() -> TestResult {
         (&"job".into(), &"tidy".into())
     );
     assert_eq!(work["status"]["running"], false);
+    let trash = next_json(&mut ws).await?;
+    assert_eq!(
+        (&trash["type"], &trash["of"]),
+        (&"job".into(), &"trash".into())
+    );
 
     ws.send(Message::text(
         r#"{"type":"command","id":7,"cmd":{"cmd":"ping"}}"#,
     ))
     .await?;
-    let ack = next_json(&mut ws).await?;
+    let ack = next_besides_jobs(&mut ws).await?;
     assert_eq!(ack["type"], "ack");
     assert_eq!(ack["id"], 7);
     assert!(ack.get("error").is_none(), "{ack}");
@@ -103,7 +108,7 @@ async fn ws_sends_welcome_then_acknowledges_pings() -> TestResult {
         ),
     ] {
         ws.send(Message::text(text)).await?;
-        let ack = next_json(&mut ws).await?;
+        let ack = next_besides_jobs(&mut ws).await?;
         assert_eq!(ack["type"], "ack", "{text:?}");
         assert_eq!(ack["id"], id, "{text:?}");
         assert!(ack["error"].is_string(), "{ack}");
@@ -112,7 +117,7 @@ async fn ws_sends_welcome_then_acknowledges_pings() -> TestResult {
         r#"{"type":"command","id":8,"cmd":{"cmd":"ping"}}"#,
     ))
     .await?;
-    assert_eq!(next_json(&mut ws).await?["id"], 8);
+    assert_eq!(next_besides_jobs(&mut ws).await?["id"], 8);
     Ok(())
 }
 
@@ -823,6 +828,34 @@ async fn trash_changes_need_a_paired_device() -> TestResult {
     let job_text = String::from_utf8_lossy(&job.body);
     assert!(job_text.contains(r#""total":5000"#), "{job_text}");
     Ok(())
+}
+
+#[tokio::test]
+async fn a_trash_job_is_pushed_over_the_socket() -> TestResult {
+    let dir = TempDir::new("trash-push")?;
+    let music = dir.to_path_buf();
+    let h = harness_tuned(None, fixture_assets(), |c| c.music_root = music).await?;
+    let mut ws = connect(&h).await?;
+    let paired = [("Content-Type", "application/json")];
+    let body = r#"{"ids":[1]}"#;
+    let r = http_request(
+        h.addr,
+        "POST",
+        "/api/trash/restore-many",
+        &paired,
+        Some(body),
+    )
+    .await?;
+    assert_eq!(r.status, 202);
+    loop {
+        let msg = next_json(&mut ws).await?;
+        let status = &msg["status"];
+        if msg["of"] == "trash" && status["total"] == 1 && status["running"] == false {
+            assert_eq!(msg["type"], "job");
+            assert_eq!((&status["done"], &status["retry"]), (&1.into(), &1.into()));
+            return Ok(());
+        }
+    }
 }
 
 #[tokio::test]

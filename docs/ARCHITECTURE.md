@@ -1180,6 +1180,9 @@ finder's walk, the music-folder probe).
   (`mover::carry`). In debug builds `fsutil::must_be_off` panics when file work runs on a
   thread that serves requests, which the tests rely on. Whether the folder can be written is
   asked of the disk every 10 s at most (`Bin::writable`).
+- **Job status on the socket.** The server sends `Job { of: Trash }` (`ServerMsg`) when a
+  client connects and as the job changes, as it does for Tags & names (at most one message
+  every 250 ms while only the counts move).
 - **One owner** (`trash/bin.rs`, `Bin`): the folder, the list and the one job. Album removals
   and restores (`trash/mod.rs`, `Trash`) and Duplicates both use it.
 - **Two kinds of entry.** An album moves all or nothing: what moved goes back when a file

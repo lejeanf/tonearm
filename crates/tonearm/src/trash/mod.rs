@@ -5,6 +5,8 @@ mod plan;
 
 use std::sync::Arc;
 
+use tokio::sync::watch;
+
 use tonearm_proto::duplicates::fmt_bytes;
 use tonearm_proto::library::LibItem;
 use tonearm_proto::ratings::{RemovePreview, TrashDone, TrashList};
@@ -111,6 +113,10 @@ impl Trash {
                 ..self.cfg.bin.list()
             },
         }
+    }
+
+    pub fn job_status(&self) -> watch::Receiver<WorkStatus> {
+        self.cfg.bin.job_status()
     }
 
     pub fn stop(&self) {
