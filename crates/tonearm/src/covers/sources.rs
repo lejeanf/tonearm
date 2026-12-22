@@ -119,8 +119,7 @@ impl Sources {
             headers,
             ..Request::json(url, MAX_JSON, TIMEOUT)
         };
-        let fetched = self.http.get_patiently(&req).await?;
-        serde_json::from_slice(&fetched.body).map_err(|_| "the answer is not valid JSON".to_owned())
+        self.http.get_json_patiently(&req).await
     }
 
     pub async fn by_id(&self, q: &Query) -> StepResult {

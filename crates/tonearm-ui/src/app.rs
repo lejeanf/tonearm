@@ -17,7 +17,7 @@ use crate::place;
 use crate::route::{Route, Section, Tab};
 use crate::station;
 use crate::trail::Trail;
-use crate::ui::{Ic, Logo, Store, go};
+use crate::ui::{Ic, Logo, go, provide_store};
 use crate::views::add_to_playlist::AddToPlaylist;
 use crate::views::seek::{Peaks, Scrub, SeekBar, use_waveform};
 use crate::ws::{Conn, Status};
@@ -200,8 +200,7 @@ pub fn App() -> impl IntoView {
     let live = conn.live;
     library::install(conn);
 
-    let store = Store::new();
-    provide_context(store);
+    let store = provide_store();
     Effect::new(move |_| {
         if let Some(msg) = conn.refused.get() {
             store.flash(&msg);

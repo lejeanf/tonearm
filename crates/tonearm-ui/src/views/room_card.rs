@@ -1,5 +1,3 @@
-//! The room card of a cuemix-web setup: Monitors and, unless switched off, Headphones.
-
 use leptos::prelude::*;
 use tonearm_proto::{Command, RoomChannel};
 
@@ -30,7 +28,6 @@ pub fn RoomCard() -> impl IntoView {
     }
 }
 
-/// An off channel is grey and keeps showing the level its next On returns to.
 #[component]
 fn Level(name: &'static str, icon: &'static str, channel: RoomChannel) -> impl IntoView {
     let conn = expect_context::<Conn>();
@@ -49,18 +46,19 @@ fn Level(name: &'static str, icon: &'static str, channel: RoomChannel) -> impl I
             value.set(room::shown_db(&l, value.get_untracked()));
         }
     });
-    let throttle = room::Throttle::new();
     let send = move |db: i32| {
         let cmd = if room::drag_sets_return_level(&level.get_untracked()) {
             Command::RoomReturnLevel { channel, db }
         } else {
             Command::RoomSet { channel, db }
         };
-        conn.send_toast(cmd);
+        hold.sent();
+        conn.send_toast_then(cmd, move || hold.answered());
     };
+    let throttle = room::Throttle::new(Callback::new(send));
     let on_input = Callback::new(move |db: i32| {
         hold.turned();
-        throttle.push(db, send);
+        throttle.push(db);
     });
     let on = Memo::new(move |_| room::intent(&level.get()));
     let grey = Memo::new(move |_| room::greyed(&level.get()));
@@ -73,6 +71,12 @@ fn Level(name: &'static str, icon: &'static str, channel: RoomChannel) -> impl I
                 disabled=Signal::derive(move || !connected.get())
                 grey=Signal::derive(move || grey.get())
                 on_input=on_input
+                on_grip=Callback::new(move |down: bool| {
+                    if !down {
+                        throttle.flush();
+                    }
+                    hold.grip(down);
+                })
             />
             <Meter first=first/>
             <div class="dbv">{move || fmt_db(value.get())}</div>

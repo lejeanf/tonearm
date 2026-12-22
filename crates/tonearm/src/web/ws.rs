@@ -139,7 +139,6 @@ fn is_player_command(cmd: &Command) -> bool {
             | Command::QueueMove { .. }
             | Command::QueueRemove { .. }
             | Command::QueueClear
-            | Command::QueueSave { .. }
             | Command::SetOptions { .. }
             | Command::SetVolume { .. }
             | Command::SetMute { .. }
@@ -291,6 +290,10 @@ fn start_command(app: &AppState, admin: bool, cmd: Command) -> Outcome {
         Command::Ping => Outcome::Now(Ok(())),
         Command::RoomSet { channel, db } => room(RoomCmd::Set { channel, db }),
         Command::RoomPower { channel, on } => room(RoomCmd::Power { channel, on }),
+        Command::RoomRefresh => {
+            app.room.refresh();
+            Outcome::Now(Ok(()))
+        }
         Command::RoomReturnLevel { channel, db } => room(RoomCmd::ReturnLevel { channel, db }),
         Command::HeadphonesSet { .. } | Command::HeadphonesMute { .. }
             if app.cfg.admin_token.is_some() && !admin =>

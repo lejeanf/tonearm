@@ -8,6 +8,18 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Fixed
+
+- A volume dial turned quickly sends its last value; before, it could be lost and the dial
+  jumped back. The dial also stays put while a finger rests on it or the room is slow to
+  answer.
+- A dial or power button whose command is never answered says so after ten seconds and shows
+  the real value again.
+- A settings switch the server refuses now says why and goes back.
+- The room controls ask cuemix-web to read the speaker switch again when they are shown or
+  focused, and every 30 seconds, so a change at the wall reaches the button (with the
+  cuemix-web release after 0.10.0).
+
 ### Added
 
 - **Tags & names: Fix all spellings.** The Artists tab takes you through the artists spelled
@@ -23,11 +35,16 @@ means nothing has been released yet.
   another is written; they run in order and the library is read again once, after the last.
 - A damaged state file is kept as `<name>.damaged` instead of being overwritten.
 - Failure reasons read the same in Tags & names, Duplicates and the trash.
+- A pasted address that is refused for being too long (over 2,048 characters), for holding
+  spaces or for carrying a user name is reported as not valid.
+- A download over its size limit or cut short is reported in the same words as any other
+  answer that is too big or cut short.
 - Loading and error messages look and read the same on every page, and a screen reader
   announces an error when it appears.
 
 ### Removed
 
+- The unused `QueueSave` socket command.
 - Settings > Security, which showed sample devices, and the **Preview** pill.
 
 ### Fixed

@@ -123,7 +123,7 @@ list stays short, and each group of entries has its reason here:
 | Entries | Reason |
 |---|---|
 | `web/server.rs` | A test that the server refuses an IPv6 link-local `Host` header. |
-| `radio/ssrf.rs` | Test vectors of the SSRF guard: reserved ranges and made-up local names it must refuse. |
+| `net/ssrf.rs` | Test vectors of the SSRF guard: reserved ranges and made-up local names it must refuse. |
 | `tonearm-proto/src/validate.rs`, `settings.rs`, `docs/ARCHITECTURE.md` | Tests and documentation of the rule that refuses link-local and similar addresses as a room address. |
 | `scripts/test-cuemix-url.sh` | The same rule, for the installer. |
 

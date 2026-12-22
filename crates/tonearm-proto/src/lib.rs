@@ -124,9 +124,6 @@ pub enum Command {
         id: u32,
     },
     QueueClear,
-    QueueSave {
-        name: String,
-    },
     /// Only the given options change.
     SetOptions {
         #[serde(default)]
@@ -145,6 +142,7 @@ pub enum Command {
         channel: RoomChannel,
         db: i32,
     },
+    RoomRefresh,
     RoomPower {
         channel: RoomChannel,
         on: bool,

@@ -77,8 +77,8 @@ Planned work is in [ROADMAP.md](ROADMAP.md).
 | `library/` | `scan` reads MPD, `model` groups albums and artists, `snapshot` saves the index, `art` makes thumbnails, `photos` finds artist photos ([Artist images](#artist-images)), `play` turns library items into MPD commands. |
 | `playlists/` | Stored playlists: the watched list (`mod`) and the MPD command planning (`plan`). |
 | `covers/` | Cover finder. `mod` holds `Covers` (overview, keys, saving, undo, marks); its other methods are in `search` (one album: ask the sources, keep, pick the best), `bulk` (many albums, approval, the weekly re-check, the job file) and `saved` (`cover-suggestions.json`). `candidates` keeps the pictures, `sources` asks the online sources, `image` decodes, `write` writes `cover.jpg` safely, `store` keeps the marks, `album` is the library trait, `custom` the admin's sources. |
-| `radio/` | `store` of favourites, `validate`, `import` and `cli`, `directory` (radio-browser), `resolve` (pasted address), `logo` proxy, `ssrf` address rules. |
-| `lidarr/` | HTTP `client`, JSON `model`, request `store`, the request follower (`mod`); `unstick` ([Stuck requests](#stuck-requests)), its `slskd` client and `unzip`; `discover` and `related` (suggestions), `explore` (projects and labels), `mb` (the cached MusicBrainz reads). |
+| `radio/` | `store` of favourites, `validate`, `import` and `cli`, `directory` (radio-browser), `resolve` (pasted address), `logo` proxy. |
+| `lidarr/` | `api` (the keyed request on `net::http`), HTTP `client`, JSON `model`, request `store`, the request follower (`mod`); `unstick` ([Stuck requests](#stuck-requests)), its `slskd` client and `unzip`; `discover` and `related` (suggestions), `explore` (projects and labels), `mb` (the cached MusicBrainz reads), `daily` (a value kept in a file and refreshed in the background). |
 | `tidy/` | [Tags and names](#tags-and-names): `analyze` and `naming` (pure), `suggest`, `tags` and `files` (writing), `sound` (what a tag write must not change), `work` (fixes, renames, undo, retry), `journal`, `sync` (MPD follows renamed files). |
 | `duplicates/` | [Duplicates](#duplicates): `detect` and `norm` (grouping), `audio` (exact copies), `rank` (the copy to keep), `store`, the work (`mod`). |
 | `ratings/` | [Ratings](#ratings): `store` (`ratings.json`), `resolve` (finds rated music after renames), `taste` (the weights, pure), `skip` (random mode). |
@@ -91,7 +91,7 @@ Planned work is in [ROADMAP.md](ROADMAP.md).
 | `coalesce.rs` | A reply that comes later, and the last-value-wins write of a knob (the room's and the second card's). |
 | `headphones.rs`, `mixer.rs` | The second sound card's volume, and `tonearm mixer`, the process that turns it. |
 | `automation/` | Runner (`mod`), pure trigger and condition `logic`, `shelly` devices, `store`. |
-| `net/` | `fetch` is the guarded client for third-party fetches; `http` the small status-aware client of the updater and Lidarr; `cidr` the address ranges of `[web] trusted_proxies`, read by the configuration and the web server. |
+| `net/` | `fetch` is the guarded client for third-party fetches; `http` the one wire client for the updater, Lidarr, slskd, the room and Shelly devices; `ssrf` the address rules and `check_url`; `cidr` the address ranges of `[web] trusted_proxies`, read by the configuration and the web server. |
 | `update/` | `github`, `verify`, `service` (unprivileged), `apply` (root helper). |
 | `host/` | [Host helper](#host-helper): the server's side (`mod`), `apply` (root), `probe` (a look at a folder), `files` (the text of `mpd.conf` and the drop-ins), `setup` (the installer's commands). |
 | `web/` | `server` (router, host and origin checks, headers, timeouts), `ws` (the socket), `admin` (pairing token), `guard` (the same-origin check, the pairing gate of changing routes with their JSON body, `no-store`: every `*_api` file uses these and writes none of its own), the `body` helper, and one `*_api` file per HTTP area (`library`, `playlist`, `radio`, `covers`, `lidarr`, `tidy`, `duplicates`, `ratings` with the trash, `waveform`, `host`) plus `automation_ws`. |
@@ -332,6 +332,16 @@ down, why.
   cuemix-web's **real outcome**, in its own words when it refuses; the return level only
   exists on the WebSocket. A knob drag is **coalesced**: the last value wins, at most about 20
   writes a second per knob, and every command of the burst is acknowledged by that write.
+  The interface sends the last value of a turn when the finger lifts, when the page is hidden and
+  when the dial leaves the page, and keeps the dial where the finger put it while it is touched,
+  while a command is unanswered and for a moment after. A command with no answer after 10 s is
+  given up: the dial shows the server's value again, with an error.
+- **Speaker switch:** a relay changed at the wall reaches Tonearm only when cuemix-web reads
+  it. The interface sends `RoomRefresh` when a meter comes on screen, when the window gets
+  focus and every 30 seconds while a meter is shown; the server answers it at once and asks
+  `GET /api/v1/summary?fresh=true`, one request at a time and at least 2 s apart. The result
+  comes back as the usual `power` event. cuemix-web 0.10.0 ignores the query and never reads
+  the relay.
 - **Meters:** the card draws a thin stereo bar right of each dial, like CueMix 5. cuemix-web
   relays the interface's meter bank as `meter_raw` frames (about 30 a second: one byte per
   point of the patch bus, level = −byte / 2 dBFS, 255 silence) and its patch table as `patch`.
@@ -365,7 +375,8 @@ down, why.
   clients) from an allowed `Host` (an IP address always is), so no service token is needed.
   Room commands are open to every Tonearm client, like cuemix-web's own; changing the
   address is a setting and needs a paired device when the admin token is on.
-- **Outbound traffic** goes to the configured address only: no redirects are followed, every
+- **Outbound traffic** goes to the configured address only, through `net::http` and one
+  WebSocket: no redirects are followed, every
   step has a time-out, responses are size-capped, and the address is validated before it is
   saved (`http://host[:port]`, no path, query or credentials; plain http only). An address saved from the interface may not name this machine
   (loopback, `localhost`), the unspecified address, link-local (169.254/16, fe80::/10) or
@@ -577,7 +588,7 @@ a revision the page refetches on) and `cover_search` (candidates as they arrive)
   time limit so the answer fits in the request's.
 - **Fetching.** `net::Fetcher` is the client for every third-party fetch (the updater has
   its own, see Updater): every hop is checked by the SSRF guard
-  (`radio/ssrf.rs`), the connection goes to the checked address, redirects are re-checked
+  (`net/ssrf.rs`), the connection goes to the checked address, redirects are re-checked
   (and https never drops to http), bodies are capped, images are judged by their first bytes.
   Requests carry a generic `User-Agent` (product, version, project address; nothing about the
   user) and are paced per host: one a second; a 503 or 429 is
@@ -1434,7 +1445,8 @@ version can extend.
   returns it, only `key_set` is public. An empty root folder or profile means the first one
   Lidarr lists (`GET /api/lidarr/options`); a chosen one that Lidarr no longer has also falls
   back to the first.
-- **Outbound client** (`lidarr/client.rs`, on `net::http`). Only the saved address is
+- **Outbound client** (`lidarr/client.rs`; `lidarr/api.rs` is the keyed request it shares with
+  the slskd client, on `net::http`). Only the saved address is
   contacted: `http` or `https`, an optional URL base, no credentials, query or fragment. The
   host may be on the local network or this machine (Lidarr usually is), but a link-local,
   multicast or unspecified address is refused, and a name is refused when any of its
@@ -2000,9 +2012,11 @@ inside the service and saving is refused.
   file carries `helper: 1`, which tells the server the helper is set up: run without a request,
   the helper only writes that file.
 
-`net/http.rs` is the updater's GET client: it returns the status and headers (`304` with the
-ETag, rate limits), reads chunked bodies and large capped downloads with progress, and uses
-the TLS configuration and `User-Agent` of `net::Fetcher`, which accepts only a `200`.
+`net/http.rs` is the one HTTP client for servers whose status matters (the updater, Lidarr,
+slskd, the room and Shelly devices): it returns the status and every header (`304` with the
+ETag, rate limits), reads bodies by length, by chunks or until the close through one capped
+decoder, and uses the TLS configuration and `User-Agent` of `net::Fetcher`, which accepts
+only a `200`.
 
 ## Key choices
 
@@ -2394,7 +2408,7 @@ mixing, so both sides of a fade keep their own level.
 | What a like or dislike weighs | `ratings/taste.rs`, `lidarr/discover.rs` | `e2e/ratings.spec.ts`, [Ratings](#ratings) |
 | What removing an album moves | `trash/plan.rs`, `trash/mod.rs` | `tests/ratings.rs`, [Trash](#trash) |
 | The naming convention of Tags & names | `tidy/naming.rs` | `e2e/tidy.spec.ts`, [The naming convention](#the-naming-convention) |
-| Where the server may connect | `radio/ssrf.rs`, `net/fetch.rs`, `net/http.rs` | [Security model](#security-model) |
+| Where the server may connect | `net/ssrf.rs`, `net/fetch.rs`, `net/http.rs` | [Security model](#security-model) |
 | The sandbox | `deploy/tonearm.service`, `deploy/tonearm-update.service`, `deploy/tonearm-host.service` | `deploy/linux-setup.sh` |
 | What the installer asks or writes | `deploy/linux-setup.sh`, `host/files.rs`, `host/setup.rs` | [INSTALL.md](INSTALL.md), `deploy/proxmox-setup.sh` |
 | The look or behaviour of a screen | `views/`, `style/app.css` | [DESIGN-GUIDELINES.md](DESIGN-GUIDELINES.md) |
@@ -2467,7 +2481,7 @@ The file is `--config`, else `$TONEARM_CONFIG`, else `/etc/tonearm/config.toml`.
 
 `net/fetch.rs` is the client for third-party addresses. The first address and every redirect target pass the SSRF text checks, every resolved address must be public, and the connection goes to a checked address. HTTPS uses rustls with the compiled-in Mozilla roots; an https to http redirect is refused. Requests are HTTP/1.0, so no content encodings or chunked bodies. Head and body are size-capped and each hop is timed. Redirects only as many as the caller allows. `truncate` keeps the start of a long (live) body, or what arrived within 3 s; `trusted` is for an administrator-configured address, which may be local, and follows no redirect. Images need both an accepted `Content-Type` and matching magic bytes, and the sniffed type counts. Optional per-host pacing. The user agent names the app and project page only. MusicBrainz asks for a name, a version and a way to learn about the application. A server that answers 503 or 429 can be asked again after 2, 5 and 15 s; a timeout is not retried. A TLS peer that closes without `close_notify` is tolerated, and what arrived is judged by its bytes. A fetcher may be restricted to listed host names and their sub-domains, over `https`, on every hop. Covers, artist photos, Discover and Tags & names share one, so its pacing holds across them. The `ring` provider is deprecated in rustls for lacking post-quantum key exchange; that does not matter for public pictures and metadata, and `aws-lc-rs` needs a bigger C toolchain.
 
-The address rules (`radio/ssrf.rs`): only public unicast addresses pass, not loopback, private, link-local, shared (CGNAT, which Tailscale uses), multicast, reserved or documentation space, and IPv4 carried in IPv6 (mapped, compatible, NAT64, 6to4) is judged as IPv4. Host names must be ASCII (punycode). A last label that looks numeric is refused outright, because `inet_aton` reads `2130706433`, `0x7f.1` or `0177.0.0.1` as IPv4 although Rust's parser does not. Every address a name resolves to must pass, since one private answer among public ones is how DNS rebinding hides.
+The server reads every URL with `net::http::Target::parse` (at most 4,096 characters, `http` or `https`, no user name or password). `check_url` reads pasted and remote addresses: it holds them to 2,048 characters and adds the address rules unless the address is one the configuration trusts. The address rules (`net/ssrf.rs`): only public unicast addresses pass, not loopback, private, link-local, shared (CGNAT, which Tailscale uses), multicast, reserved or documentation space, and IPv4 carried in IPv6 (mapped, compatible, NAT64, 6to4) is judged as IPv4. Host names must be ASCII (punycode). A last label that looks numeric is refused outright, because `inet_aton` reads `2130706433`, `0x7f.1` or `0177.0.0.1` as IPv4 although Rust's parser does not. Every address a name resolves to must pass, since one private answer among public ones is how DNS rebinding hides.
 
 ### Updater HTTP client
 

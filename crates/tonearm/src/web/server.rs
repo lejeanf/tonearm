@@ -50,7 +50,6 @@ pub struct WebConfig {
     pub cover_sources: bool,
     pub custom_cover_sources: Vec<crate::covers::custom::CustomSource>,
     pub mpd: Option<crate::mpd::Client>,
-    pub albums: Option<crate::covers::Library>,
     pub secrets: Option<Arc<std::sync::Mutex<crate::secrets::Secrets>>>,
     #[doc(hidden)]
     pub cover_urls: crate::covers::sources::SourceUrls,
@@ -101,7 +100,6 @@ impl Default for WebConfig {
             cover_sources: true,
             custom_cover_sources: Vec::new(),
             mpd: None,
-            albums: None,
             secrets: None,
             cover_urls: crate::covers::sources::SourceUrls::default(),
             musicbrainz_mirror: String::new(),
@@ -228,10 +226,9 @@ fn services(cfg: WebConfig, assets: &'static AssetSet) -> AppState {
     let logos = crate::radio::logo::Logos::new(cfg.state_dir.as_deref(), cfg.logo_connect_to);
     let directory = crate::radio::directory::Directory::new(directory_config(&cfg));
     let room = Room::start(cfg.settings.clone());
-    let library: Arc<dyn crate::covers::AlbumSource> = match (&cfg.albums, &cfg.library) {
-        (Some(l), _) => l.0.clone(),
-        (None, Some(lib)) => Arc::new(crate::covers::LibrarySource(lib.clone())),
-        (None, None) => Arc::new(crate::covers::ScanSource(crate::covers::FolderScan::start(
+    let library: Arc<dyn crate::covers::AlbumSource> = match &cfg.library {
+        Some(lib) => Arc::new(crate::covers::LibrarySource(lib.clone())),
+        None => Arc::new(crate::covers::ScanSource(crate::covers::FolderScan::start(
             cfg.music_root.clone(),
         ))),
     };
