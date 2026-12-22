@@ -201,6 +201,73 @@ mod tests {
         assert_eq!(after.unsure, ["p"]);
     }
 
+    const MIN: u64 = 60 * 1000;
+    const RUN: u64 = 1_700_000_000_000;
+
+    fn logged(dir: &std::path::Path, batches: &[Batch], written_ms: u64) -> Vec<Batch> {
+        let journal = crate::tidy::journal::Journal::new(dir, &Default::default());
+        for b in batches {
+            journal.save(b).unwrap();
+        }
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_millis(written_ms);
+        for b in batches {
+            let file = dir.join("tidy-journal").join(format!("{}.json", b.id));
+            let file = std::fs::File::options().write(true).open(file).unwrap();
+            file.set_modified(at).unwrap();
+        }
+        journal.after(0)
+    }
+
+    fn moving(id: u64, run: u64, files: std::ops::Range<u64>) -> Batch {
+        let names: Vec<_> = files
+            .map(|n| (format!("old/{n}"), format!("new/{n}")))
+            .collect();
+        let pairs: Vec<_> = names
+            .iter()
+            .map(|(from, to)| (from.as_str(), to.as_str()))
+            .collect();
+        Batch {
+            run,
+            ..batch(id, &pairs, &[])
+        }
+    }
+
+    #[test]
+    fn a_long_run_by_an_older_version_gives_every_flag_back() {
+        let dir = crate::testing::TempDir::new("orphans-run");
+        let batches: Vec<Batch> = (0..40)
+            .map(|n| moving(RUN + n * MIN, RUN, n * 50..(n + 1) * 50))
+            .collect();
+        let renames = logged(&dir, &batches, RUN + 45 * MIN);
+        let names: Vec<String> = (0..2000).map(|n| format!("old/{n}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let found = search(&flags(&names), &renames, |p| {
+            let n: u64 = p.strip_prefix("new/")?.parse().ok()?;
+            Some(Look {
+                bytes: 7,
+                changed_ms: RUN + n * MIN / 50,
+            })
+        });
+        assert_eq!(found.unsure, [""; 0], "flags lost in a long run");
+        assert_eq!(found.moved.len(), 2000);
+    }
+
+    #[test]
+    fn an_old_batch_saved_again_later_gives_no_flag_to_a_replaced_file() {
+        let dir = crate::testing::TempDir::new("orphans-again");
+        let renames = logged(&dir, &[moving(RUN, 0, 0..2000)], RUN + 180 * MIN);
+        for minute in [120, 40] {
+            let found = search(&flags(&["old/7"]), &renames, |p| {
+                (p == "new/7").then_some(Look {
+                    bytes: 7,
+                    changed_ms: RUN + minute * MIN,
+                })
+            });
+            assert_eq!(found.moved, [], "a file put there later got the flag");
+            assert_eq!(found.unsure, ["old/7"]);
+        }
+    }
+
     #[test]
     fn a_flag_is_taken_off_a_file_that_came_under_its_name() {
         let came = [batch(200, &[("q", "p")], &[])];
