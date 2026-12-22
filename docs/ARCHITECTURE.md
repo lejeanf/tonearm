@@ -1729,8 +1729,8 @@ page is replaced, `app.rs` stores the place of the page being left with its hist
 from the top. Arriving on an entry that has a place restores it (`place.rs`); a new entry has none,
 so a tab or a link opens at the top.
 
-A restore is applied again every frame for 5 s, because lists
-fill after the page is drawn. The link wins over the offset, so rows added or removed above it
+Lists fill after the page is drawn, so for 5 s a restore is applied again each time `#main`
+changes height (a `ResizeObserver`); nothing runs while the page sits still. The link wins over the offset, so rows added or removed above it
 (a catalog that changed meanwhile) do not move what is on screen; without the link the offset is
 used. The artists list draws its chunks up to the link's artist at once. A touch, click, wheel or
 key press ends the restore. A state that decides which rows exist (the search text, an opened

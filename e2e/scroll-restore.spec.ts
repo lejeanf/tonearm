@@ -186,4 +186,80 @@ test.describe("scroll position on Back", () => {
     await page.goBack();
     await expectPlace(page, lists, "playlists after the browser's Back");
   });
+
+  const inputs: [string, (page: Page) => Promise<unknown>][] = [
+    ["a click or tap", (page) => page.mouse.click(200, 30)],
+    ["the wheel", async (page) => {
+      await page.mouse.move(200, 300);
+      await page.mouse.wheel(0, -100);
+    }],
+    ["a touch", (page) => page.evaluate(() => document.body.dispatchEvent(new Event("touchstart", { bubbles: true })))],
+    ["a key", (page) => page.keyboard.press("Shift")],
+  ];
+
+  async function backBeforeTheTracks(page: Page) {
+    await openArtists(page);
+    await page.getByRole("searchbox").fill("an");
+    await expect(page.getByRole("heading", { name: "Tracks" })).toBeVisible();
+    await scrollDown(page, 1_200);
+    await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Settings" }).click();
+    await opened(page, /#\/settings$/);
+    let release = () => {};
+    const held = new Promise<void>((r) => (release = r));
+    await page.route("**/api/library/search*", async (route) => {
+      await held;
+      await route.continue();
+    });
+    const asked = page.waitForRequest("**/api/library/search*");
+    await page.goBack();
+    await asked;
+    await page.waitForTimeout(300);
+    return async () => {
+      release();
+      await expect(page.getByRole("heading", { name: "Tracks" })).toBeVisible();
+      await page.waitForTimeout(500);
+      return scrollTop(page);
+    };
+  }
+
+  test("search results that arrive late are still returned to", async ({ page }) => {
+    const arrive = await backBeforeTheTracks(page);
+    expect(await arrive()).toBe(1_200);
+  });
+
+  for (const [name, input] of inputs) {
+    test(`${name} ends the return to the old place`, async ({ page }) => {
+      const arrive = await backBeforeTheTracks(page);
+      await input(page);
+      await page.waitForTimeout(200);
+      const mine = await scrollTop(page);
+      expect(mine, "still short of the old place").toBeLessThan(600);
+      expect(await arrive(), "the page stays where the person has it").toBe(mine);
+    });
+  }
+
+  test("a return that is complete costs nothing while the page sits still", async ({ page }) => {
+    await openArtists(page);
+    await scrollDown(page, 9_000);
+    const list = await place(page);
+    await follow(page, list.href);
+    await opened(page, /#\/music\/artist\/\d+$/);
+    await page.goBack();
+    await expectPlace(page, list, "artists list");
+    await page.waitForTimeout(600);
+    const touched = await page.evaluate(async () => {
+      const shell = document.querySelector(".shell")!;
+      const real = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop")!;
+      let n = 0;
+      Object.defineProperty(shell, "scrollTop", {
+        configurable: true,
+        get: () => (n++, real.get!.call(shell)),
+        set: (v: number) => (n++, real.set!.call(shell, v)),
+      });
+      await new Promise((r) => setTimeout(r, 2_000));
+      return n;
+    });
+    console.log("scrollTop reads and writes in 2 s after the return:", touched);
+    expect(touched, "nothing runs once the place is reached").toBeLessThan(5);
+  });
 });

@@ -1,18 +1,25 @@
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
+use std::time::Duration;
 
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
-use web_sys::{Element, HtmlElement};
+use wasm_bindgen::closure::Closure;
+use web_sys::{Element, HtmlElement, ResizeObserver};
 
-use crate::perf;
 use crate::trail::{Anchor, Place};
 
-const HOLD_MS: f64 = 5_000.0;
+const HOLD: Duration = Duration::from_secs(5);
 const PROBE_STEP: f64 = 24.0;
 
+struct Restore {
+    place: Place,
+    observer: ResizeObserver,
+    end: Option<TimeoutHandle>,
+    _on_resize: Closure<dyn FnMut()>,
+}
+
 thread_local! {
-    static RUN: Cell<u32> = const { Cell::new(0) };
-    static PENDING: RefCell<Option<Place>> = const { RefCell::new(None) };
+    static RESTORE: RefCell<Option<Restore>> = const { RefCell::new(None) };
 }
 
 fn shell() -> Option<HtmlElement> {
@@ -64,18 +71,36 @@ pub fn read() -> Option<Place> {
 }
 
 pub fn pending() -> Option<Place> {
-    PENDING.with_borrow(Clone::clone)
+    RESTORE.with_borrow(|r| r.as_ref().map(|r| r.place.clone()))
 }
 
 pub fn cancel() {
-    RUN.set(RUN.get().wrapping_add(1));
-    PENDING.set(None);
+    if let Some(restore) = RESTORE.take() {
+        restore.observer.disconnect();
+        if let Some(end) = restore.end {
+            end.clear();
+        }
+    }
 }
 
 pub fn restore(place: Place) {
     cancel();
-    PENDING.set(Some(place.clone()));
-    step(place, RUN.get(), perf::now());
+    let Some(main) = document().get_element_by_id("main") else {
+        return;
+    };
+    let target = place.clone();
+    let on_resize = Closure::<dyn FnMut()>::new(move || apply(&target));
+    let Ok(observer) = ResizeObserver::new(on_resize.as_ref().unchecked_ref()) else {
+        return;
+    };
+    observer.observe(&main);
+    let end = set_timeout_with_handle(cancel, HOLD).ok();
+    RESTORE.set(Some(Restore {
+        place,
+        observer,
+        end,
+        _on_resize: on_resize,
+    }));
 }
 
 pub fn stop_on_input() {
@@ -103,34 +128,24 @@ fn drawn(shell: &HtmlElement, anchor: &Anchor, y: i32) -> Option<Element> {
         .min_by(|a, b| far(a).total_cmp(&far(b)))
 }
 
-fn step(place: Place, run: u32, since: f64) {
-    request_animation_frame(move || {
-        if RUN.get() != run {
-            return;
+fn apply(place: &Place) {
+    let Some(shell) = shell() else {
+        return;
+    };
+    let link = place
+        .anchor
+        .as_ref()
+        .and_then(|a| drawn(&shell, a, place.y));
+    let target = match (&link, &place.anchor) {
+        (Some(link), Some(a)) => {
+            let off = link.get_bounding_client_rect().top()
+                - shell.get_bounding_client_rect().top()
+                - a.top;
+            shell.scroll_top() + off.round() as i32
         }
-        let Some(shell) = shell() else {
-            return;
-        };
-        let link = place
-            .anchor
-            .as_ref()
-            .and_then(|a| drawn(&shell, a, place.y));
-        let target = match (&link, &place.anchor) {
-            (Some(link), Some(a)) => {
-                let off = link.get_bounding_client_rect().top()
-                    - shell.get_bounding_client_rect().top()
-                    - a.top;
-                shell.scroll_top() + off.round() as i32
-            }
-            _ => place.y,
-        };
-        if shell.scroll_top() != target {
-            shell.set_scroll_top(target);
-        }
-        if perf::now() - since > HOLD_MS {
-            PENDING.set(None);
-            return;
-        }
-        step(place, run, since);
-    });
+        _ => place.y,
+    };
+    if shell.scroll_top() != target {
+        shell.set_scroll_top(target);
+    }
 }
