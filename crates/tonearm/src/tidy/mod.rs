@@ -71,6 +71,8 @@ pub struct Tidy {
     late: Arc<crate::fsutil::Late>,
     #[cfg(test)]
     stall: AtomicBool,
+    #[cfg(test)]
+    hold: Arc<AtomicBool>,
     again: Mutex<work::Again>,
     listed: journal::Listed,
     run_log: Mutex<log::Log>,
@@ -132,6 +134,8 @@ impl Tidy {
             late: Arc::default(),
             #[cfg(test)]
             stall: AtomicBool::new(false),
+            #[cfg(test)]
+            hold: Arc::default(),
             again: Mutex::new(again),
             cfg,
             scan: tokio::sync::Mutex::new(None),
