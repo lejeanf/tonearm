@@ -1375,6 +1375,7 @@ async fn run(inner: Arc<Inner>) {
 mod tests {
     use super::*;
     use crate::lidarr::model::{Stats, parse};
+    use crate::testing::FakeHttp;
 
     #[test]
     fn the_posters_are_lidarrs_artist_by_musicbrainz_id_or_its_namesakes() {
@@ -1536,5 +1537,132 @@ mod tests {
         assert_eq!(p(&done, &none), Some(Presence::InLibrary));
         a.foreign_album_id = "not-an-id".into();
         assert_eq!(p(&a, &none), None);
+    }
+
+    pub(super) const KEY: &str = "0123456789abcdef0123456789abcdef";
+
+    pub(super) fn lidarr(
+        settings: Arc<Settings>,
+        connect_to: Option<std::net::SocketAddr>,
+    ) -> Lidarr {
+        let lidarr = Lidarr::start(LidarrConfig {
+            settings,
+            secrets: None,
+            state_dir: None,
+            library: None,
+            music_root: std::path::PathBuf::new(),
+            poll: Some(Duration::from_secs(3600)),
+            connect_to,
+            listenbrainz_url: Some("http://labs.api.listenbrainz.org".to_owned()),
+            musicbrainz: crate::net::Fetcher::new(connect_to),
+            musicbrainz_url: "http://musicbrainz.org".to_owned(),
+            musicbrainz_mirror: false,
+            activity: None,
+            import: None,
+            duplicates: None,
+            arrival_wait: None,
+        });
+        lidarr.set_key(KEY).expect("key");
+        lidarr
+    }
+
+    async fn pointed_at(fake: &FakeHttp) -> Lidarr {
+        let settings = Settings::in_memory(Default::default());
+        settings
+            .set(setting::LIDARR_URL, &format!("http://{}", fake.addr))
+            .expect("address");
+        lidarr(settings, None)
+    }
+
+    fn writes(fake: &FakeHttp) -> Vec<(String, Value)> {
+        fake.requests()
+            .iter()
+            .filter(|r| r.starts_with("PUT "))
+            .map(|r| {
+                let line = r.lines().next().unwrap_or_default().to_owned();
+                let body = r.split_once("\r\n\r\n").expect("body").1;
+                (line, serde_json::from_str(body).expect("json"))
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn the_naming_is_sent_to_lidarr_and_its_refusal_is_returned() {
+        for (status, accepted) in [(202, true), (500, false)] {
+            let fake = FakeHttp::serve(move |method, _| match method {
+                "GET" => (200, r#"{"id": 3, "renameTracks": false}"#.to_owned()),
+                _ => (status, "{}".to_owned()),
+            })
+            .await;
+            let done = pointed_at(&fake)
+                .await
+                .set_naming(vec![("renameTracks", json!(true))])
+                .await;
+            assert_eq!(done.is_ok(), accepted, "{done:?}");
+            assert_eq!(
+                writes(&fake),
+                [(
+                    "PUT /api/v1/config/naming/3 HTTP/1.1".to_owned(),
+                    json!({"id": 3, "renameTracks": true})
+                )]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_restored_folder_is_sent_to_lidarr_and_its_refusal_is_returned() {
+        for (status, accepted) in [(202, true), (500, false)] {
+            let fake = FakeHttp::serve(move |method, _| match method {
+                "GET" => (200, r#"{"id": 7, "path": "/music/New"}"#.to_owned()),
+                "PUT" => (status, "{}".to_owned()),
+                _ => (200, "{}".to_owned()),
+            })
+            .await;
+            let moved = ArtistMove {
+                id: 7,
+                from: "/music/Old".into(),
+                to: "/music/New".into(),
+            };
+            let done = pointed_at(&fake).await.restore_folders(&[moved]).await;
+            assert_eq!(done.is_ok(), accepted, "{done:?}");
+            assert_eq!(
+                writes(&fake),
+                [(
+                    "PUT /api/v1/artist/7?moveFiles=false HTTP/1.1".to_owned(),
+                    json!({"id": 7, "path": "/music/Old"})
+                )]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_chosen_profile_is_used_and_the_first_one_without_a_choice() {
+        let settings = Settings::in_memory(Default::default());
+        let lidarr = lidarr(settings.clone(), None);
+        let profiles: Vec<model::Profile> =
+            parse(br#"[{"id": 1, "name": "a"}, {"id": 2, "name": "b"}, {"id": 3, "name": "c"}]"#)
+                .unwrap();
+        let picked = || {
+            lidarr
+                .inner
+                .pick_profile(&profiles, setting::LIDARR_QUALITY_PROFILE)
+                .map(|p| p.id)
+        };
+        assert_eq!(picked(), Some(1));
+        settings.set(setting::LIDARR_QUALITY_PROFILE, "2").unwrap();
+        assert_eq!(picked(), Some(2));
+    }
+
+    #[tokio::test]
+    async fn a_saved_slskd_key_is_what_slskd_is_asked_with() {
+        let settings = Settings::in_memory(Default::default());
+        settings
+            .set(setting::SLSKD_URL, "http://127.0.0.1:9")
+            .unwrap();
+        let lidarr = lidarr(settings, None);
+        assert!(!lidarr.why().await.slskd);
+        lidarr.set_slskd_key(KEY).unwrap();
+        let why = lidarr.why().await;
+        assert!(why.slskd && why.slskd_key_set);
     }
 }

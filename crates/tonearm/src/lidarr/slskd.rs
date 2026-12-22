@@ -216,6 +216,7 @@ pub fn words(user: &str, d: &Directory, offline: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::FakeHttp;
 
     fn dir(path: &str, states: &[&str]) -> Directory {
         Directory {
@@ -253,5 +254,30 @@ mod tests {
         assert!(words("p", &busy, false).ends_with("40 %"));
         assert!(finished(&dir("x", &["Completed, Succeeded"])));
         assert!(words("p", &dir("x", &["Completed, Errored"]), false).contains("failed"));
+    }
+
+    async fn answered(status: u16, body: &'static str) -> Result<Vec<UserTransfers>, Error> {
+        let fake = FakeHttp::serve(move |_, _| (status, body.to_owned())).await;
+        let key = Secret::new("0123456789abcdef".to_owned());
+        Client::new(&format!("http://{}", fake.addr), &key)
+            .expect("client")
+            .downloads()
+            .await
+    }
+
+    #[tokio::test]
+    async fn downloads_are_read_from_slskds_answer_and_refusals_are_told_apart() {
+        let got = answered(200, r#"[{"username": "peer", "directories": []}]"#)
+            .await
+            .expect("downloads");
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].username, "peer");
+        for (status, error) in [
+            (401, Error::Unauthorized),
+            (403, Error::Forbidden),
+            (500, Error::Failed(500)),
+        ] {
+            assert_eq!(answered(status, "[]").await.unwrap_err(), error);
+        }
     }
 }
