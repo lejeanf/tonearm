@@ -8,13 +8,14 @@ use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use futures_util::{Sink, SinkExt};
+use futures_util::stream::{self, BoxStream, SelectAll};
+use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use tokio::sync::{Semaphore, broadcast, mpsc, watch};
 use tokio::time::Instant;
 use tonearm_proto::library::LibItem;
 use tonearm_proto::tidy::WorkStatus;
 use tonearm_proto::{
-    Ack, ClientMsg, Command, JobOf, PROTOCOL_VERSION, RadioList, RoomMeters, ServerMsg,
+    Ack, ClientMsg, Command, JobOf, PROTOCOL_VERSION, RadioList, Readings, RoomMeters, ServerMsg,
     Settings as SettingsMsg, Welcome,
 };
 
@@ -436,24 +437,6 @@ async fn next_patch(
     }
 }
 
-async fn next_library(
-    rx: &mut Option<tokio::sync::watch::Receiver<tonearm_proto::library::LibraryStatus>>,
-) -> Result<(), tokio::sync::watch::error::RecvError> {
-    match rx {
-        Some(rx) => rx.changed().await,
-        None => std::future::pending().await,
-    }
-}
-
-async fn next_playlists(
-    rx: &mut Option<tokio::sync::watch::Receiver<tonearm_proto::playlist::PlaylistList>>,
-) -> Result<(), tokio::sync::watch::error::RecvError> {
-    match rx {
-        Some(rx) => rx.changed().await,
-        None => std::future::pending().await,
-    }
-}
-
 async fn next_meters(watch: &mut Option<crate::room_meters::Watch>) -> Option<RoomMeters> {
     match watch {
         Some(w) => {
@@ -482,16 +465,110 @@ async fn resync(
     }
 }
 
-async fn next_update(
-    rx: &mut Option<tokio::sync::watch::Receiver<tonearm_proto::UpdateState>>,
-) -> Option<tonearm_proto::UpdateState> {
-    match rx {
-        Some(rx) => {
-            rx.changed().await.ok()?;
-            Some(rx.borrow_and_update().clone())
-        }
-        None => std::future::pending().await,
+struct Feed {
+    first: Option<ServerMsg>,
+    later: BoxStream<'static, Option<ServerMsg>>,
+}
+
+fn changes<T: Send + Sync + 'static>(
+    rx: watch::Receiver<T>,
+    msg: fn(&T) -> ServerMsg,
+) -> impl Stream<Item = Option<ServerMsg>> + Send {
+    stream::unfold(rx, move |mut rx| async move {
+        rx.changed().await.ok()?;
+        let next = msg(&rx.borrow_and_update());
+        Some((Some(next), rx))
+    })
+}
+
+impl Feed {
+    fn new<T: Send + Sync + 'static>(rx: watch::Receiver<T>, msg: fn(&T) -> ServerMsg) -> Self {
+        Self::starting_with(rx, |value| Some(msg(value)), msg)
     }
+
+    fn starting_with<T: Send + Sync + 'static>(
+        mut rx: watch::Receiver<T>,
+        first: impl FnOnce(&T) -> Option<ServerMsg>,
+        later: fn(&T) -> ServerMsg,
+    ) -> Self {
+        let first = first(&rx.borrow_and_update());
+        let later = changes(rx, later).chain(stream::iter([None])).boxed();
+        Self { first, later }
+    }
+
+    fn optional<T: Send + Sync + 'static>(
+        mut rx: watch::Receiver<T>,
+        msg: fn(&T) -> ServerMsg,
+    ) -> Self {
+        let first = Some(msg(&rx.borrow_and_update()));
+        let later = changes(rx, msg).boxed();
+        Self { first, later }
+    }
+}
+
+fn feeds(app: &AppState) -> Vec<Feed> {
+    let radios = app.radios.subscribe();
+    let stations = app.radios.list();
+    [
+        Some(Feed::starting_with(
+            radios,
+            |_| Some(radios_msg(stations)),
+            |stations| radios_msg(stations.to_vec()),
+        )),
+        app.cfg
+            .updater
+            .as_ref()
+            .map(|u| Feed::new(u.subscribe(), |state| ServerMsg::Update(state.clone()))),
+        Some(Feed::new(app.room.subscribe(), |room| {
+            ServerMsg::Room(room.clone())
+        })),
+        Some(Feed::new(app.headphones.subscribe(), |state| {
+            ServerMsg::Headphones(*state)
+        })),
+        Some(Feed::new(app.cfg.settings.subscribe(), |values| {
+            ServerMsg::Settings(SettingsMsg {
+                values: values.clone(),
+            })
+        })),
+        Some(Feed::new(app.covers.subscribe_status(), |status| {
+            ServerMsg::CoverStatus(status.clone())
+        })),
+        Some(Feed::new(app.lidarr.subscribe(), |state| {
+            ServerMsg::Lidarr(state.clone())
+        })),
+        Some(Feed::new(app.fixes.subscribe(), |counts| {
+            ServerMsg::Fixes(*counts)
+        })),
+        app.cfg
+            .library
+            .as_ref()
+            .map(|l| Feed::optional(l.subscribe(), |status| ServerMsg::Library(status.clone()))),
+        app.cfg
+            .playlists
+            .as_ref()
+            .map(|p| Feed::optional(p.subscribe(), |list| ServerMsg::Playlists(list.clone()))),
+        Some(Feed::new(app.automations.subscribe(), |state| {
+            ServerMsg::Automations(state.clone())
+        })),
+        Some(Feed::starting_with(
+            app.automations.subscribe_live(),
+            |live| Some(ServerMsg::Readings(live.with_history())),
+            |live| {
+                ServerMsg::Readings(Readings {
+                    readings: live.readings.clone(),
+                    history: Vec::new(),
+                })
+            },
+        )),
+        Some(Feed::starting_with(
+            app.ratings.subscribe(),
+            |list| (!list.is_empty()).then(|| ServerMsg::Ratings { list: list.clone() }),
+            |list| ServerMsg::Ratings { list: list.clone() },
+        )),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
@@ -513,83 +590,14 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
     {
         return;
     }
-    let mut radio_changes = app.radios.subscribe();
-    let first_radios = radios_msg(app.radios.list());
-    if send_server(&mut socket, &first_radios).await.is_err() {
-        return;
-    }
-    radio_changes.borrow_and_update();
-    let mut room = app.room.subscribe();
-    let mut headphones = app.headphones.subscribe();
-    let mut settings = app.cfg.settings.subscribe();
-    let mut updates = app.cfg.updater.as_ref().map(|u| u.subscribe());
-    if let Some(rx) = &mut updates {
-        let msg = ServerMsg::Update(rx.borrow_and_update().clone());
+    let mut feeds = feeds(&app);
+    for msg in feeds.iter_mut().filter_map(|f| f.first.take()) {
         if send_server(&mut socket, &msg).await.is_err() {
             return;
         }
     }
-    let mut cover_status = app.covers.subscribe_status();
+    let mut updates: SelectAll<_> = feeds.into_iter().map(|f| f.later).collect();
     let mut cover_searches = app.covers.subscribe_searches();
-    let mut lidarr = app.lidarr.subscribe();
-    let mut fixes = app.fixes.subscribe();
-    let first = [
-        ServerMsg::Room(room.borrow_and_update().clone()),
-        ServerMsg::Headphones(*headphones.borrow_and_update()),
-        ServerMsg::Settings(SettingsMsg {
-            values: settings.borrow_and_update().clone(),
-        }),
-        ServerMsg::CoverStatus(cover_status.borrow_and_update().clone()),
-        ServerMsg::Lidarr(lidarr.borrow_and_update().clone()),
-        ServerMsg::Fixes(*fixes.borrow_and_update()),
-    ];
-    for msg in &first {
-        if send_server(&mut socket, msg).await.is_err() {
-            return;
-        }
-    }
-    let mut library = app
-        .cfg
-        .library
-        .as_ref()
-        .map(crate::library::Handle::subscribe);
-    if let Some(l) = library.as_mut() {
-        let msg = ServerMsg::Library(l.borrow_and_update().clone());
-        if send_server(&mut socket, &msg).await.is_err() {
-            return;
-        }
-    }
-    let mut playlists = app
-        .cfg
-        .playlists
-        .as_ref()
-        .map(crate::playlists::Handle::subscribe);
-    if let Some(p) = playlists.as_mut() {
-        let msg = ServerMsg::Playlists(p.borrow_and_update().clone());
-        if send_server(&mut socket, &msg).await.is_err() {
-            return;
-        }
-    }
-    let mut automations = app.automations.subscribe();
-    let mut live = app.automations.subscribe_live();
-    let first = [
-        ServerMsg::Automations(automations.borrow_and_update().clone()),
-        ServerMsg::Readings(live.borrow_and_update().with_history()),
-    ];
-    for msg in &first {
-        if send_server(&mut socket, msg).await.is_err() {
-            return;
-        }
-    }
-    let mut ratings = app.ratings.subscribe();
-    let first = ratings.borrow_and_update().clone();
-    if !first.is_empty()
-        && send_server(&mut socket, &ServerMsg::Ratings { list: first })
-            .await
-            .is_err()
-    {
-        return;
-    }
     let mut tidying = PushedJob::new(JobOf::Tidy, app.tidy.work_status());
     let mut trashing = PushedJob::new(JobOf::Trash, app.trash.job_status());
     for job in [&mut tidying, &mut trashing] {
@@ -734,12 +742,9 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
                     break;
                 }
             }
-            changed = radio_changes.changed() => {
-                if changed.is_err() {
-                    break;
-                }
-                let stations = radio_changes.borrow_and_update().as_ref().clone();
-                if send_server(&mut socket, &radios_msg(stations)).await.is_err() {
+            Some(update) = updates.next() => {
+                let Some(msg) = update else { break };
+                if send_server(&mut socket, &msg).await.is_err() {
                     break;
                 }
             }
@@ -769,86 +774,12 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
                     break;
                 }
             }
-            changed = ratings.changed() => {
-                if changed.is_err() {
-                    break;
-                }
-                let list = ratings.borrow_and_update().clone();
-                let msg = ServerMsg::Ratings { list };
-                if send_server(&mut socket, &msg).await.is_err() {
-                    break;
-                }
-            }
-            changed = automations.changed() => {
-                if changed.is_err() {
-                    break;
-                }
-                let msg = ServerMsg::Automations(automations.borrow_and_update().clone());
-                if send_server(&mut socket, &msg).await.is_err() {
-                    break;
-                }
-            }
-            changed = live.changed() => {
-                if changed.is_err() {
-                    break;
-                }
-                let readings = live.borrow_and_update().readings.clone();
-                let msg = ServerMsg::Readings(tonearm_proto::Readings { readings, history: Vec::new() });
-                if send_server(&mut socket, &msg).await.is_err() {
-                    break;
-                }
-            }
-            changed = room.changed() => {
-                if changed.is_err() {
-                    break;
-                }
-                let msg = ServerMsg::Room(room.borrow_and_update().clone());
-                if send_server(&mut socket, &msg).await.is_err() {
-                    break;
-                }
-            }
-            changed = headphones.changed() => {
-                if changed.is_err() {
-                    break;
-                }
-                let msg = ServerMsg::Headphones(*headphones.borrow_and_update());
-                if send_server(&mut socket, &msg).await.is_err() {
-                    break;
-                }
-            }
             reading = next_meters(&mut meters) => {
                 let Some(reading) = reading else {
                     meters = None;
                     continue;
                 };
                 if send_server(&mut socket, &ServerMsg::RoomMeters(reading)).await.is_err() {
-                    break;
-                }
-            }
-            changed = cover_status.changed() => {
-                if changed.is_err() {
-                    break;
-                }
-                let msg = ServerMsg::CoverStatus(cover_status.borrow_and_update().clone());
-                if send_server(&mut socket, &msg).await.is_err() {
-                    break;
-                }
-            }
-            changed = fixes.changed() => {
-                if changed.is_err() {
-                    break;
-                }
-                let msg = ServerMsg::Fixes(*fixes.borrow_and_update());
-                if send_server(&mut socket, &msg).await.is_err() {
-                    break;
-                }
-            }
-            changed = lidarr.changed() => {
-                if changed.is_err() {
-                    break;
-                }
-                let msg = ServerMsg::Lidarr(lidarr.borrow_and_update().clone());
-                if send_server(&mut socket, &msg).await.is_err() {
                     break;
                 }
             }
@@ -859,45 +790,6 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
                     Err(broadcast::error::RecvError::Closed) => break,
                 };
                 if send_server(&mut socket, &msg).await.is_err() {
-                    break;
-                }
-            }
-            changed = next_library(&mut library) => {
-                if changed.is_err() {
-                    library = None;
-                    continue;
-                }
-                let Some(l) = library.as_mut() else { continue };
-                let msg = ServerMsg::Library(l.borrow_and_update().clone());
-                if send_server(&mut socket, &msg).await.is_err() {
-                    break;
-                }
-            }
-            changed = next_playlists(&mut playlists) => {
-                if changed.is_err() {
-                    playlists = None;
-                    continue;
-                }
-                let Some(p) = playlists.as_mut() else { continue };
-                let msg = ServerMsg::Playlists(p.borrow_and_update().clone());
-                if send_server(&mut socket, &msg).await.is_err() {
-                    break;
-                }
-            }
-            changed = settings.changed() => {
-                if changed.is_err() {
-                    break;
-                }
-                let msg = ServerMsg::Settings(SettingsMsg {
-                    values: settings.borrow_and_update().clone(),
-                });
-                if send_server(&mut socket, &msg).await.is_err() {
-                    break;
-                }
-            }
-            changed = next_update(&mut updates) => {
-                let Some(state) = changed else { break };
-                if send_server(&mut socket, &ServerMsg::Update(state)).await.is_err() {
                     break;
                 }
             }

@@ -137,9 +137,14 @@ Outside `src/`: `index.html` (critical CSS and skeleton), `style/app.css`,
    updates its mirror and broadcasts a `Patch`.
 3. A new WebSocket calls `engine::Handle::subscribe` and gets a `Snapshot` plus the patches
    after it, with no gap. A client more than 128 messages behind gets a new snapshot.
-4. `web/ws.rs` also forwards the other features' state, each from its own watch or
-   broadcast channel (library, playlists, favourites, settings, room, covers, Lidarr,
-   automations, readings, updates).
+4. `web/ws.rs` also forwards the other features' state. `feeds` is the table of watched
+   sources: each row subscribes, reads the current value and then follows the changes. A new
+   client gets `Welcome` and `Snapshot`, then each row's first value in table order (radios,
+   updates, room, headphones, settings, cover status, Lidarr, fix counts, library,
+   playlists, automations, readings, ratings unless empty), then the tidy and trash jobs.
+   Later changes go out as they come. A closed source ends the connection, except the library
+   and playlists, which only stop reporting. Player patches, cover searches, job progress
+   and room meters have their own arms.
 5. In the browser `ws.rs` dispatches each message into signals; `live.rs` applies patches.
 6. A tap sends a `Command` and may show its effect at once. The server runs it on the pool,
    outside the actor, and answers `Ack`; MPD's idle event then produces the real patch. A
@@ -2577,7 +2582,7 @@ mixing, so both sides of a fade keep their own level.
 | To change | Start in | Also |
 |---|---|---|
 | A player command | `Command` in `tonearm-proto/src/lib.rs`, `plan` in `engine/mod.rs` | `web/ws.rs` (routing, admin gating), `live.rs` (optimistic effect), `mpd/fake.rs`, `tests/player.rs` |
-| A message pushed to clients | `ServerMsg` in `tonearm-proto` | `web/ws.rs` (initial send and change arm), `ws.rs` in the UI |
+| A message pushed to clients | `ServerMsg` in `tonearm-proto` | a row of `feeds` in `web/ws.rs`, `ws.rs` in the UI |
 | An HTTP route | `routes` in `web/server.rs` or the feature's `web/*_api.rs` | body limit, admin and origin checks (`web/guard.rs`: one `Gate` per area) |
 | A setting | key and check in `tonearm-proto`, `settings.rs` | the page in `views/` |
 | A config key | `config.rs` | `config.example.toml`, [DEPLOYMENT.md](DEPLOYMENT.md) |
