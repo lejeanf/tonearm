@@ -1364,7 +1364,9 @@ taken out when the player stopped or the queue changed in between. A refused son
 skipped, one at a time because a failing command list hides the ids that were added before it.
 
 **Commands before the player's answer.** The mirror lags behind an edit, so nothing is judged
-until its queue version reaches the edit's. *Undo* keeps the songs it owes until then and adds
+until its queue version reaches the edit's. Every edit asks for `status` first: when MPD plays
+another song or holds another queue than the mirror, nothing is changed and the edit is made again
+once the mirror has caught up, so a song that has just started is never removed. *Undo* keeps the songs it owes until then and adds
 only those that are not in the queue any more. A short song counts as one that did not play only
 when no command of the listener accounts for the change: each command heard accounts for one,
 and the count starts anew once a song has played. However many *Next* commands arrive before
