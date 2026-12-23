@@ -7,7 +7,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use support::*;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tonearm::library::{self, LibraryConfig};
 use tonearm::lidarr::{Lidarr, LidarrConfig};
 use tonearm::mpd::fake::{FakeMpd, FakeSong, Server};
@@ -81,31 +80,20 @@ impl Rig {
     }
 
     fn trash(&self, ratings: &Arc<Ratings>) -> Arc<Trash> {
-        self.trash_with(ratings, Values::new(), None)
+        self.trash_and_bin(ratings).0
     }
 
     fn trash_and_bin(&self, ratings: &Arc<Ratings>) -> (Arc<Trash>, Arc<Bin>) {
         let bin = Bin::open(self.root(), Some(&self.dir.join("state")));
-        (self.build(ratings, Values::new(), None, bin.clone()), bin)
+        (self.build(ratings, bin.clone()), bin)
     }
 
-    fn trash_with(&self, ratings: &Arc<Ratings>, values: Values, key: Option<&str>) -> Arc<Trash> {
-        let bin = Bin::open(self.root(), Some(&self.dir.join("state")));
-        self.build(ratings, values, key, bin)
-    }
-
-    fn build(
-        &self,
-        ratings: &Arc<Ratings>,
-        values: Values,
-        key: Option<&str>,
-        bin: Arc<Bin>,
-    ) -> Arc<Trash> {
+    fn build(&self, ratings: &Arc<Ratings>, bin: Arc<Bin>) -> Arc<Trash> {
         let lidarr = Lidarr::start(LidarrConfig {
-            settings: Settings::in_memory(values),
+            settings: Settings::in_memory(Values::new()),
             secrets: None,
             state_dir: None,
-            library: Some(self.library.clone()),
+            library: None,
             music_root: self.root(),
             poll: None,
             disk: None,
@@ -120,9 +108,6 @@ impl Rig {
             turn_limits: None,
             import: None,
         });
-        if let Some(key) = key {
-            lidarr.set_key(key).expect("key");
-        }
         Trash::new(Config {
             library: Some(self.library.clone()),
             bin,
@@ -384,138 +369,6 @@ async fn a_single_change_is_refused_while_a_job_runs() -> TestResult {
     assert!(trash.start_empty().await.is_err());
     drop(running);
     trash.restore(id).await?;
-    Ok(())
-}
-
-#[derive(Default)]
-struct Lid {
-    monitored: bool,
-    down: bool,
-    puts: Vec<String>,
-}
-
-async fn mock_lidarr(state: Arc<std::sync::Mutex<Lid>>) -> std::net::SocketAddr {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        loop {
-            let Ok((mut s, _)) = listener.accept().await else {
-                return;
-            };
-            let state = state.clone();
-            tokio::spawn(async move {
-                let mut raw = Vec::new();
-                let mut buf = [0u8; 4096];
-                let (head, body) = loop {
-                    if let Some(i) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-                        let head = String::from_utf8_lossy(&raw[..i]).into_owned();
-                        let len: usize = head
-                            .lines()
-                            .find_map(|l| {
-                                l.to_ascii_lowercase()
-                                    .strip_prefix("content-length:")
-                                    .map(|v| v.trim().parse().unwrap_or(0))
-                            })
-                            .unwrap_or(0);
-                        if raw.len() >= i + 4 + len {
-                            break (
-                                head,
-                                String::from_utf8_lossy(&raw[i + 4..i + 4 + len]).into_owned(),
-                            );
-                        }
-                    }
-                    match s.read(&mut buf).await {
-                        Ok(0) | Err(_) => return,
-                        Ok(n) => raw.extend_from_slice(&buf[..n]),
-                    }
-                };
-                let mut first = head.lines().next().unwrap_or_default().split_whitespace();
-                let (method, target) = (
-                    first.next().unwrap_or_default(),
-                    first.next().unwrap_or_default(),
-                );
-                let (status, out) = {
-                    let mut l = state.lock().unwrap();
-                    if l.down {
-                        (500, "{}".to_owned())
-                    } else if target.starts_with("/api/v1/artist") {
-                        (200, r#"[{"id":7,"artistName":"A"}]"#.to_owned())
-                    } else if target.starts_with("/api/v1/album/monitor") && method == "PUT" {
-                        l.monitored = body.contains("\"monitored\":true");
-                        l.puts.push(body);
-                        (200, "[]".to_owned())
-                    } else if target.starts_with("/api/v1/album") {
-                        (
-                            200,
-                            format!(r#"[{{"id":21,"title":"Own","monitored":{}}}]"#, l.monitored),
-                        )
-                    } else {
-                        (404, "{}".to_owned())
-                    }
-                };
-                let reply = format!(
-                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}",
-                    out.len()
-                );
-                let _ = s.write_all(reply.as_bytes()).await;
-            });
-        }
-    });
-    addr
-}
-
-fn lidarr_values(addr: std::net::SocketAddr) -> Values {
-    Values::from([("lidarr.url".to_owned(), format!("http://{addr}"))])
-}
-
-#[tokio::test]
-async fn lidarr_is_told_to_stop_and_again_to_monitor_on_restore() -> TestResult {
-    let rig = Rig::start("lidarr").await?;
-    let state = Arc::new(std::sync::Mutex::new(Lid {
-        monitored: true,
-        ..Lid::default()
-    }));
-    let addr = mock_lidarr(state.clone()).await;
-    let ratings = rig.ratings();
-    let trash = rig.trash_with(
-        &ratings,
-        lidarr_values(addr),
-        Some("0123456789abcdef0123456789abcdef"),
-    );
-    let own = rig.album("Own");
-
-    assert!(trash.preview(own).await.lidarr);
-    let done = trash.remove(own, true).await?;
-    assert!(!state.lock().unwrap().monitored);
-    assert!(!rig.root().join("A/Own/01.flac").exists());
-
-    trash.restore(done.id).await?;
-    assert!(state.lock().unwrap().monitored, "monitored again");
-    assert_eq!(state.lock().unwrap().puts.len(), 2);
-    Ok(())
-}
-
-#[tokio::test]
-async fn nothing_moves_when_lidarr_cannot_be_told() -> TestResult {
-    let rig = Rig::start("lidarr-down").await?;
-    let state = Arc::new(std::sync::Mutex::new(Lid {
-        monitored: true,
-        down: true,
-        ..Lid::default()
-    }));
-    let addr = mock_lidarr(state).await;
-    let ratings = rig.ratings();
-    let trash = rig.trash_with(
-        &ratings,
-        lidarr_values(addr),
-        Some("0123456789abcdef0123456789abcdef"),
-    );
-
-    let err = trash.remove(rig.album("Own"), true).await.err();
-    assert!(err.is_some_and(|e| e.contains("Lidarr")));
-    assert!(rig.root().join("A/Own/01.flac").exists());
-    assert!(trash.list().items.is_empty());
-    assert!(ratings.list().albums.is_empty(), "the rating is as before");
     Ok(())
 }
 

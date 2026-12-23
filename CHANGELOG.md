@@ -8,6 +8,15 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+### Changed
+
+- **A removed album stays removed.** Lidarr stops monitoring it even when it does not answer at
+  that moment: the files move at once and Tonearm tells Lidarr later, also after a restart. The
+  album is matched by its files or release id instead of its name, an open request for it is
+  closed, and Lidarr keeps monitoring it when another copy stays. Setting aside Lidarr's whole
+  copy in Duplicates stops it too. Restore turns monitoring on again only if Tonearm turned it
+  off.
+
 ## [0.1.13] - 2026-12-23
 
 ### Added

@@ -55,6 +55,8 @@ pub struct Artist {
     #[serde(default, deserialize_with = "nz")]
     pub disambiguation: String,
     #[serde(default, deserialize_with = "nz")]
+    pub path: String,
+    #[serde(default, deserialize_with = "nz")]
     pub monitored: bool,
     #[serde(default, deserialize_with = "nz")]
     pub monitor_new_items: String,
@@ -115,6 +117,15 @@ pub struct Album {
     pub last_search_time: Option<String>,
     #[serde(default, deserialize_with = "nz")]
     pub images: Vec<Image>,
+    #[serde(default, deserialize_with = "nz")]
+    pub releases: Vec<AlbumRelease>,
+}
+
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlbumRelease {
+    #[serde(default, deserialize_with = "nz")]
+    pub foreign_release_id: String,
 }
 
 #[derive(Debug, Default, Clone, Deserialize)]
@@ -127,6 +138,14 @@ pub struct Image {
 }
 
 impl Album {
+    pub fn has_release(&self, mbid: &str) -> bool {
+        !mbid.is_empty()
+            && self
+                .releases
+                .iter()
+                .any(|r| r.foreign_release_id.eq_ignore_ascii_case(mbid))
+    }
+
     pub fn year(&self) -> Option<u16> {
         let y = self.release_date.as_deref()?.get(..4)?;
         y.parse().ok().filter(|y| *y > 0)
@@ -244,6 +263,8 @@ pub struct Command {
 
 #[derive(Debug, Default, Deserialize)]
 pub struct TrackFile {
+    #[serde(default, deserialize_with = "nz", rename = "albumId")]
+    pub album_id: i64,
     #[serde(default, deserialize_with = "nz")]
     pub path: String,
 }

@@ -1417,11 +1417,11 @@ finder's walk, the music-folder probe).
   back, the user moves it out of the folder.
 - **Removing an album** (`trash/plan.rs` says what moves): the album's folder, with its covers
   and booklets, when no other music is in it; else only its own files. A CUE sheet that shares
-  its folder is refused. Lidarr first, when asked to stop monitoring the album (if that fails,
-  nothing moves); then the album is marked disliked, the files move, empty folders are pruned
-  and MPD rescans.
-- **Restoring** (`Bin::restore`) puts an entry back: an album with its earlier rating and
-  Lidarr monitoring. It is refused, and the entry stays, when something is at an old path
+  its folder is refused. The album is marked disliked, the files move, empty folders are pruned
+  and MPD rescans. Lidarr is told after the move ([below](#what-lidarr-stops-monitoring)) and
+  never holds it up.
+- **Restoring** (`Bin::restore`) puts an entry back: an album with its earlier rating, and
+  Lidarr monitoring if Tonearm had turned it off. It is refused, and the entry stays, when something is at an old path
   again. An entry whose files are gone leaves the list. A song comes back in Duplicates' To
   review.
 - **Emptying** deletes every entry and every numbered folder not in the list; other unlisted
@@ -1439,6 +1439,8 @@ finder's walk, the music-folder probe).
   ends it after the item it is on. A single removal or restore is refused (409, "wait for
   it, or stop it") while a job runs rather than waiting behind it (`Bin::single`). A task
   that ends any other way still clears `running` (`Running`).
+- **Lidarr** hears of a removal only after the files have moved; see
+  [What Lidarr stops monitoring](#what-lidarr-stops-monitoring).
 - **Locks.** `Bin.writing` is held by every change. Duplicates takes its own `writing` lock
   first, then the Bin's, never the other way round; album paths take only the Bin's. No lock
   is held across a call into the music folder on a request thread.
@@ -1743,10 +1745,40 @@ read-only); The ten-minute wait is shortened there through `WebConfig::lidarr_ar
 took into the album's own folder are left alone. If an earlier Tonearm request's album lived in
 that folder, Lidarr stops monitoring it (`PUT /album/monitor`), so it is not downloaded again.
 When an earlier copy is kept and the new one set aside, Lidarr stops monitoring the requested
-album too (`Inner::monitor`, shared with `Lidarr::set_monitored`), so it does not fetch the
+album too (`Inner::monitor`, shared with `lidarr/monitoring.rs`), so it does not fetch the
 missing track again.
 What was done becomes the request's note once imported. The Lidarr follower holds the
 `Duplicates` handle, so `web/server.rs` starts Duplicates first.
+
+#### What Lidarr stops monitoring
+
+`lidarr/monitoring.rs` turns monitoring off for an album whose files left the library, so
+Lidarr does not download it again, and on again when they are restored.
+
+- **When.** Remove album (unless the box is unticked), and Duplicates once every file Lidarr
+  lists for the album is in the trash. Nothing changes while one of Lidarr's files is still on
+  the disk, and for Remove while another copy or edition stays in the library (same artist and
+  title, or a release id of the same Lidarr album). An album that was not monitored is never
+  recorded, so Restore leaves it off.
+- **Which album.** The Lidarr id of the request that brought the folder; else the album whose
+  files Lidarr lists at those paths (`GET /trackfile?artistId=`); else, for Remove, the album
+  with a `releases[].foreignReleaseId` equal to the MusicBrainz release id in the tags. Never
+  the name. With none or several, nothing is changed; the sheet says so when Lidarr monitors an
+  album of that name.
+- **State.** `lidarr-monitoring.json` holds `gone` (paths that left and still have to be
+  matched) and `stops` (album, paths, `stopping`, `stopped` or `starting`). It is written before
+  the files move and before Lidarr is told. One lock serialises everything sent. Remove and
+  Restore wait 5 s at most; a loop keeps trying, every one to five minutes, also after a
+  restart or an emptied trash. A waiting entry shows "Lidarr not told yet, trying again".
+- **What cancels a stop.** Restoring all of its files, files back at those paths, or a newer
+  request for the album: monitoring is then turned on, since an earlier try may have reached
+  Lidarr without its answer coming back. A 404 for the album drops the record.
+- **Requests.** The album's requests older than the removal move to Removed. A download already
+  running in Lidarr is not cancelled.
+- **An unmounted music folder** looks like removed files, so nothing is decided when no file is
+  found and the trash folder is missing too.
+- If Lidarr rescans its folders before it could be told, it no longer lists the files; a set of
+  duplicates then matches nothing and stays monitored.
 
 - **Free space** (`lidarr/room.rs`). Before a request is set up, and before a search again, a
   grab or a link, the music folder's disk (`space::disk`) must hold the reserve of `space.rs`.
@@ -2555,6 +2587,7 @@ State directory (`/var/lib/tonearm/`, mode 0700 under systemd):
 | `library.json.gz`, `thumbs/`, `waveform/` | Index snapshot, thumbnail and waveform caches; all rebuildable. Artist photos and `artist-photos.json` are in `thumbs/` too. |
 | `covers.json`, `cover-suggestions.json`, `cover-search-job.json`, `cover-candidates/`, `cover-backups/` | Cover marks, suggestions waiting for review, the running bulk search, their pictures, replaced covers. |
 | `lidarr-requests.json` | Followed requests. |
+| `lidarr-monitoring.json` | Albums Tonearm stopped in Lidarr, and what Lidarr has still to be told. |
 | `musicbrainz-cache.json`, `musicbrainz-related.json`, `listenbrainz-similar.json`, `lidarr-covers/` | Rebuildable caches of Requests and Discover. |
 | `tidy-journal/`, `tidy-lookups.json`, `tidy-retry.json` | Tags & names: the undo log, cached lookups, and the tag changes a job has not written (unreached or failed). |
 | `duplicates.json`, `duplicates-followed.json`, `duplicates-audio.json` | Duplicates: flagged and set-aside copies, groups that are not duplicates; the last rename batch the flags followed; the rebuildable audio keys. |
@@ -2613,6 +2646,7 @@ mixing, so both sides of a fade keep their own level.
 | How duplicates are grouped or kept | `duplicates/detect.rs`, `duplicates/rank.rs` | `tests/duplicates.rs`, [Duplicates](#duplicates) |
 | What a like or dislike weighs | `ratings/taste.rs`, `lidarr/discover.rs` | `e2e/ratings.spec.ts`, [Ratings](#ratings) |
 | What removing an album moves | `trash/plan.rs`, `trash/mod.rs` | `tests/ratings.rs`, [Trash](#trash) |
+| When Lidarr stops or starts monitoring an album | `lidarr/monitoring.rs` | `tests/monitoring.rs`, [What Lidarr stops monitoring](#what-lidarr-stops-monitoring) |
 | The naming convention of Tags & names | `tidy/naming.rs` | `e2e/tidy.spec.ts`, [The naming convention](#the-naming-convention) |
 | Where the server may connect | `net/ssrf.rs`, `net/fetch.rs`, `net/http.rs` | [Security model](#security-model) |
 | The sandbox | `deploy/tonearm.service`, `deploy/tonearm-update.service`, `deploy/tonearm-host.service` | `deploy/linux-setup.sh` |
