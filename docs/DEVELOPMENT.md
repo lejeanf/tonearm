@@ -386,8 +386,9 @@ CI finds tests by pattern, so a new file needs no registration: `cargo test --lo
 covers every crate, `npm --prefix e2e test` runs every `e2e/*.spec.ts` except the `@budget` tests
 (`npm --prefix e2e run budgets`), and a loop runs every `scripts/test-*.sh`.
 
-`scripts/check-no-comments.sh` fails on a code comment in a tracked or new file and prints what
-it examined. What stays is what a tool reads: shebangs, `# shellcheck` directives, `// SAFETY:`
+`scripts/check-no-comments.sh` fails on a code comment, on its own line or after code, in a
+tracked or new file and prints what it examined. Run from WSL in a Windows worktree, it
+examines 0 files and fails. What stays is what a tool reads: shebangs, `# shellcheck` directives, `// SAFETY:`
 blocks, the version after a SHA-pinned `uses:`, the Lucide licence line, text inside heredocs
 and strings, and the two operator templates (`config.example.toml`,
 `deploy/proxmox.env.example`).
