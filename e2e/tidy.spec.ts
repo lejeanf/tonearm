@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { startServer } from "./start-server.mjs";
 import { doneOf, titlesAudio, trackFile } from "./tag-jobs.mjs";
-import { expectNoSeriousAxe, gotoReady, useServer } from "./helpers";
+import { expectNoSeriousAxe, gotoReady, ready, useServer } from "./helpers";
 
 const FILE = "Sample Quartet/Night Trains/01 Platform.flac";
 
@@ -751,7 +751,8 @@ test("Stop on a lookup says Stopping at once and shows the server's state after 
   expect(sent).toEqual([{ action: "cancel" }]);
 
   job.stopping = true;
-  await open(page);
+  await page.reload();
+  await ready(page);
   await expect(progress).toContainText("Stopping…");
   await expect(stopping).toBeDisabled();
 });

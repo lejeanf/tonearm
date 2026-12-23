@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { gotoReady, useServer } from "./helpers";
+import { gotoReady, ready, useServer } from "./helpers";
 
 const target = useServer({ env: { TONEARM_COVER_SOURCES: "false" } }, { needs: "player" });
 
@@ -69,7 +69,8 @@ test("Stop says Stopping at once, cannot be pressed twice, and shows the server'
   expect(sent).toEqual([{ action: "cancel" }]);
 
   job.stopping = true;
-  await open(page);
+  await page.reload();
+  await ready(page);
   await expect(bar.getByRole("status")).toHaveText("Stopping…");
   await expect(stopping).toBeDisabled();
   expect(sent).toHaveLength(1);
