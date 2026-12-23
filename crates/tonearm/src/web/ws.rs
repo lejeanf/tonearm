@@ -428,6 +428,41 @@ async fn play_station(app: &AppState, player: Option<&Player>, id: u32) -> Resul
     player.play_stream(url).await
 }
 
+fn is_awaited(cmd: &Command) -> bool {
+    is_player_command(cmd)
+        || is_library_command(cmd)
+        || is_playlist_command(cmd)
+        || matches!(cmd, Command::RadioPlay { .. })
+}
+
+async fn run_command(
+    app: &AppState,
+    admin: bool,
+    player: Option<&Player>,
+    cmd: Command,
+) -> (Option<String>, Option<String>) {
+    if let Command::RadioPlay { id } = cmd {
+        return (play_station(app, player, id).await.err(), None);
+    }
+    if is_player_command(&cmd) {
+        if let Command::PlayFrom { id } = cmd {
+            app.ratings.chose_id(id);
+        }
+        let error = match player {
+            Some(p) => p.command(&cmd).await.err(),
+            None => Some("The player is not available".to_owned()),
+        };
+        return (error, None);
+    }
+    if is_library_command(&cmd) {
+        return (library_command(app, admin, player, cmd).await.err(), None);
+    }
+    match playlist_command(app, cmd).await {
+        Ok(note) => (None, note),
+        Err(e) => (Some(e), None),
+    }
+}
+
 async fn next_patch(
     rx: &mut Option<broadcast::Receiver<ServerMsg>>,
 ) -> Result<ServerMsg, broadcast::error::RecvError> {
@@ -571,6 +606,17 @@ fn feeds(app: &AppState) -> Vec<Feed> {
     .collect()
 }
 
+async fn send_all<I>(socket: &mut WebSocket, msgs: I) -> Result<(), SendFailed>
+where
+    I: IntoIterator<Item = ServerMsg>,
+    I::IntoIter: Send,
+{
+    for msg in msgs {
+        send_server(socket, &msg).await?;
+    }
+    Ok(())
+}
+
 async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
     let welcome = ServerMsg::Welcome(Welcome {
         version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -608,6 +654,13 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
     let (ack_tx, mut acks) = mpsc::channel::<Ack>(MAX_IN_FLIGHT);
     let (reply_tx, mut replies) = mpsc::channel::<Vec<ServerMsg>>(MAX_IN_FLIGHT);
     let in_flight = Arc::new(Semaphore::new(MAX_IN_FLIGHT));
+    let slot = |id| {
+        in_flight.clone().try_acquire_owned().map_err(|_| Ack {
+            id,
+            error: Some("Too many requests at once".into()),
+            note: None,
+        })
+    };
     let mut ping = tokio::time::interval_at(Instant::now() + PING_EVERY, PING_EVERY);
     let mut meters: Option<crate::room_meters::Watch> = None;
     loop {
@@ -615,114 +668,68 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
             incoming = socket.recv() => {
                 let Some(Ok(msg)) = incoming else { break };
                 match msg {
-                    Message::Text(text) => match classify(text.as_str()) {
-                        Action::Done(ack) => {
-                            if send_server(&mut socket, &ServerMsg::Ack(ack)).await.is_err() {
-                                break;
-                            }
-                        }
-                        Action::Hello => {
-                            if resync(&mut socket, player.as_ref(), &mut patches).await.is_err() {
-                                break;
-                            }
-                        }
-                        Action::Run { id, cmd } if is_player_command(&cmd) => {
-                            if let Command::PlayFrom { id } = cmd {
-                                app.ratings.chose_id(id);
-                            }
-                            let error = match &player {
-                                Some(p) => p.command(&cmd).await.err(),
-                                None => Some("The player is not available".to_owned()),
-                            };
-                            if send_server(&mut socket, &ServerMsg::Ack(Ack { id, error, note: None })).await.is_err() {
-                                break;
-                            }
-                        }
-                        Action::Run { id, cmd } if is_library_command(&cmd) => {
-                            let error = library_command(&app, admin, player.as_ref(), cmd).await.err();
-                            if send_server(&mut socket, &ServerMsg::Ack(Ack { id, error, note: None })).await.is_err() {
-                                break;
-                            }
-                        }
-                        Action::Run { id, cmd } if is_playlist_command(&cmd) => {
-                            let (error, note) = match playlist_command(&app, cmd).await {
-                                Ok(note) => (None, note),
-                                Err(e) => (Some(e), None),
-                            };
-                            if send_server(&mut socket, &ServerMsg::Ack(Ack { id, error, note })).await.is_err() {
-                                break;
-                            }
-                        }
-                        Action::Run { id, cmd: Command::RadioPlay { id: station } } => {
-                            let error = play_station(&app, player.as_ref(), station).await.err();
-                            if send_server(&mut socket, &ServerMsg::Ack(Ack { id, error, note: None })).await.is_err() {
-                                break;
-                            }
-                        }
-                        Action::Run { id, cmd } if super::automation_ws::is_automation_command(&cmd) => {
-                            let Ok(permit) = in_flight.clone().try_acquire_owned() else {
-                                let ack = Ack { id, error: Some("Too many requests at once".into()), note: None };
-                                if send_server(&mut socket, &ServerMsg::Ack(ack)).await.is_err() {
+                    Message::Text(text) => {
+                        let mut first_reading = None;
+                        let ack = match classify(text.as_str()) {
+                            Action::Done(ack) => Some(ack),
+                            Action::Hello => {
+                                if resync(&mut socket, player.as_ref(), &mut patches).await.is_err() {
                                     break;
                                 }
-                                continue;
-                            };
-                            let (app, reply_tx) = (app.clone(), reply_tx.clone());
-                            tokio::spawn(async move {
-                                let msgs = super::automation_ws::run(app, admin, id, cmd).await;
-                                let _ = reply_tx.send(msgs).await;
-                                drop(permit);
-                            });
-                        }
-                        Action::Run { id, cmd: Command::RoomMeters { on } } => {
-                            let first = if !on {
-                                meters = None;
                                 None
-                            } else if meters.is_none() {
-                                let mut w = app.room.watch_meters();
-                                let now = *w.rx.borrow_and_update();
-                                meters = Some(w);
-                                Some(now)
-                            } else {
-                                None
-                            };
-                            let ack = ServerMsg::Ack(Ack { id, error: None, note: None });
-                            if send_server(&mut socket, &ack).await.is_err() {
-                                break;
                             }
-                            if let Some(now) = first
-                                && send_server(&mut socket, &ServerMsg::RoomMeters(now)).await.is_err()
-                            {
-                                break;
+                            Action::Run { id, cmd } if is_awaited(&cmd) => {
+                                let (error, note) = run_command(&app, admin, player.as_ref(), cmd).await;
+                                Some(Ack { id, error, note })
                             }
-                        }
-                        Action::Run { id, cmd } => {
-                            let Ok(permit) = in_flight.clone().try_acquire_owned() else {
-                                let ack = Ack { id, error: Some("Too many requests at once".into()), note: None };
-                                if send_server(&mut socket, &ServerMsg::Ack(ack)).await.is_err() {
-                                    break;
-                                }
-                                continue;
-                            };
-                            match start_command(&app, admin, cmd) {
-                                Outcome::Now(result) => {
-                                    drop(permit);
-                                    let ack = ServerMsg::Ack(ack_of(id, result));
-                                    if send_server(&mut socket, &ack).await.is_err() {
-                                        break;
+                            Action::Run { id, cmd } if super::automation_ws::is_automation_command(&cmd) => {
+                                match slot(id) {
+                                    Ok(permit) => {
+                                        let (app, reply_tx) = (app.clone(), reply_tx.clone());
+                                        tokio::spawn(async move {
+                                            let msgs = super::automation_ws::run(app, admin, id, cmd).await;
+                                            let _ = reply_tx.send(msgs).await;
+                                            drop(permit);
+                                        });
+                                        None
                                     }
-                                }
-                                Outcome::Later(pending) => {
-                                    let ack_tx = ack_tx.clone();
-                                    tokio::spawn(async move {
-                                        let ack = ack_of(id, pending.wait().await);
-                                        let _ = ack_tx.send(ack).await;
-                                        drop(permit);
-                                    });
+                                    Err(busy) => Some(busy),
                                 }
                             }
+                            Action::Run { id, cmd: Command::RoomMeters { on } } => {
+                                if !on {
+                                    meters = None;
+                                } else if meters.is_none() {
+                                    let mut w = app.room.watch_meters();
+                                    first_reading = Some(ServerMsg::RoomMeters(*w.rx.borrow_and_update()));
+                                    meters = Some(w);
+                                }
+                                Some(ack_of(id, Ok(())))
+                            }
+                            Action::Run { id, cmd } => match slot(id) {
+                                Ok(permit) => match start_command(&app, admin, cmd) {
+                                    Outcome::Now(result) => {
+                                        drop(permit);
+                                        Some(ack_of(id, result))
+                                    }
+                                    Outcome::Later(pending) => {
+                                        let ack_tx = ack_tx.clone();
+                                        tokio::spawn(async move {
+                                            let ack = ack_of(id, pending.wait().await);
+                                            let _ = ack_tx.send(ack).await;
+                                            drop(permit);
+                                        });
+                                        None
+                                    }
+                                },
+                                Err(busy) => Some(busy),
+                            },
+                        };
+                        let answer = ack.map(ServerMsg::Ack).into_iter().chain(first_reading);
+                        if send_all(&mut socket, answer).await.is_err() {
+                            break;
                         }
-                    },
+                    }
                     Message::Close(_) => break,
                     Message::Binary(_) | Message::Ping(_) | Message::Pong(_) => {}
                 }
@@ -754,11 +761,7 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
                 }
             }
             Some(msgs) = replies.recv() => {
-                let mut failed = false;
-                for msg in &msgs {
-                    failed = failed || send_server(&mut socket, msg).await.is_err();
-                }
-                if failed {
+                if send_all(&mut socket, msgs).await.is_err() {
                     break;
                 }
             }
