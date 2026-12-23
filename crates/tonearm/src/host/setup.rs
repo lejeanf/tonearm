@@ -1,6 +1,3 @@
-//! `tonearm setup …`: what the installer asks of the binary, so that the checks and the file
-//! contents are the same as the ones Settings uses. Secrets come in on stdin only.
-
 use std::io::Read as _;
 use std::path::Path;
 
@@ -25,7 +22,6 @@ tonearm setup set <key> <value>           save a setting (lidarr.url, room.cuemi
 tonearm setup has-secret <name>           exit 0 when the secret is set
 tonearm setup set-secret <name>           save a secret read from stdin";
 
-/// The settings and secrets the installer may write.
 const SETTINGS: [&str; 2] = [setting::LIDARR_URL, setting::ROOM_CUEMIX_URL];
 const SECRETS: [&str; 5] = [
     crate::lidarr::KEY_NAME,
@@ -78,7 +74,6 @@ fn known<'a>(list: &[&str], name: &'a str) -> Result<&'a str> {
     }
 }
 
-/// Whether the command reads or writes the state directory the configuration names.
 pub fn needs_config(args: &[String]) -> bool {
     matches!(
         args.first().map(String::as_str),
@@ -86,7 +81,6 @@ pub fn needs_config(args: &[String]) -> bool {
     )
 }
 
-/// Runs one `setup` command: what to print and the exit code.
 pub fn run(args: &[String], config: &Config) -> Result<(String, i32)> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let state_dir = &config.storage.state_dir;
@@ -189,14 +183,13 @@ pub fn run(args: &[String], config: &Config) -> Result<(String, i32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TempDir;
 
-    fn config(tag: &str) -> Config {
-        let d = std::env::temp_dir().join(format!("tonearm-setup-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
+    fn config(tag: &str) -> (TempDir, Config) {
+        let d = TempDir::new(&format!("setup-{tag}"));
         let mut c = Config::default();
-        c.storage.state_dir = d;
-        c
+        c.storage.state_dir = d.to_path_buf();
+        (d, c)
     }
 
     fn call(c: &Config, args: &[&str]) -> Result<(String, i32)> {
@@ -206,7 +199,7 @@ mod tests {
 
     #[test]
     fn settings_are_saved_where_the_server_reads_them() {
-        let c = config("settings");
+        let (_dir, c) = config("settings");
         call(&c, &["set", "lidarr.url", "http://192.0.2.4:8686"]).unwrap();
         assert_eq!(
             call(&c, &["get", "lidarr.url"]).unwrap().0,
@@ -216,12 +209,11 @@ mod tests {
         assert!(call(&c, &["set", "update.auto_install", "on"]).is_err());
         assert_eq!(call(&c, &["has-secret", "lidarr_api_key"]).unwrap().1, 3);
         assert!(call(&c, &["has-secret", "admin_token"]).is_err());
-        let _ = std::fs::remove_dir_all(&c.storage.state_dir);
     }
 
     #[test]
     fn outputs_go_round_through_mpd_conf() {
-        let c = config("output");
+        let (_dir, c) = config("output");
         let block = call(&c, &["render-output", "alsa:hw:1,0", "--keep-card"])
             .unwrap()
             .0;
@@ -232,6 +224,5 @@ mod tests {
         for bad in ["alsa:", "httpd:80", "pulse"] {
             assert!(call(&c, &["render-output", bad]).is_err(), "{bad}");
         }
-        let _ = std::fs::remove_dir_all(&c.storage.state_dir);
     }
 }

@@ -2572,6 +2572,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-tungstenite 0.30.0",
  "toml",
+ "tonearm",
  "tonearm-proto",
  "tower",
  "tracing",

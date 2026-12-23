@@ -3,28 +3,17 @@ mod audio;
 #[path = "support/tag_inspect.rs"]
 mod inspect;
 
-use std::path::PathBuf;
-
-use audio::{Folder, Kind, Meta, atom, data};
+use audio::{Folder, Kind, Meta, all_pass, atom, data, folder_with};
 use inspect::{key, parts};
-use tonearm::tidy::tags::{self, Field, Skip, Values};
+use tonearm::fileerror::FileError;
+use tonearm::tidy::tags::{self, Field, Values};
 
 fn title(value: &str) -> Values {
     vec![(Field::Title, vec![value.to_owned()])]
 }
 
-fn all_pass(failures: &[String]) {
-    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
-}
-
-fn folder_with(kind: Kind, bytes: &[u8]) -> (Folder, PathBuf) {
-    let folder = Folder::new("quirk");
-    let path = folder.put(kind.file(), bytes);
-    (folder, path)
-}
-
 fn takes_a_title(name: &str, kind: Kind, bytes: &[u8], failures: &mut Vec<String>) {
-    let (folder, path) = folder_with(kind, bytes);
+    let (folder, path) = folder_with("quirk", kind, bytes);
     let before = parts(kind, bytes).unwrap_or_else(|| panic!("{name}: fixture"));
     match tags::write(&path, &title("A new title")) {
         Ok(()) => {
@@ -92,7 +81,7 @@ fn a_track_number_written_with_its_total_keeps_both() {
     let mut list = audio::vorbis_list();
     list.retain(|(k, _)| k != "TRACKNUMBER" && k != "TRACKTOTAL");
     list.push(("TRACKNUMBER".to_owned(), "03/12".to_owned()));
-    let (_folder, path) = folder_with(Kind::Flac, &audio::flac(&list, 1500));
+    let (_folder, path) = folder_with("quirk", Kind::Flac, &audio::flac(&list, 1500));
     assert_eq!(tags::write(&path, &title("A new title")), Ok(()));
     let after = parts(Kind::Flac, &std::fs::read(&path).expect("read")).expect("parses");
     assert_eq!(after.of("TRACKNUMBER"), ["3"]);
@@ -156,7 +145,7 @@ fn a_numbered_genre_keeps_its_meaning() {
         (Kind::Wav, audio::wav(Some(&tag), 1500)),
         (Kind::Aiff, audio::aiff(Some(&tag), 1500)),
     ] {
-        let (_folder, path) = folder_with(kind, &bytes);
+        let (_folder, path) = folder_with("quirk", kind, &bytes);
         assert_eq!(
             tags::write(&path, &title("A new title")),
             Ok(()),
@@ -244,7 +233,11 @@ fn ordinary_untidy_m4a_atoms_do_not_stop_a_write() {
 
 #[test]
 fn a_tempo_keeps_its_value() {
-    let (_folder, path) = folder_with(Kind::M4a, &m4a_with(atom(b"tmpo", &data(21, &[0, 120]))));
+    let (_folder, path) = folder_with(
+        "quirk",
+        Kind::M4a,
+        &m4a_with(atom(b"tmpo", &data(21, &[0, 120]))),
+    );
     assert_eq!(tags::write(&path, &title("A new title")), Ok(()));
     let after = parts(Kind::M4a, &std::fs::read(&path).expect("read")).expect("parses");
     let held = after.items.iter().find(|i| i.0 == "tmpo").expect("tempo");
@@ -252,7 +245,7 @@ fn a_tempo_keeps_its_value() {
 }
 
 fn m4a_takes_a_title(bytes: &[u8]) {
-    let (_folder, path) = folder_with(Kind::M4a, bytes);
+    let (_folder, path) = folder_with("quirk", Kind::M4a, bytes);
     assert_eq!(tags::write(&path, &title("A new title")), Ok(()));
 }
 
@@ -286,7 +279,7 @@ fn an_m4a_with_an_empty_text_takes_a_title() {
 fn an_m4a_with_its_tags_directly_under_moov_keeps_them() {
     let mut failures = Vec::new();
     let bytes = audio::m4a_of(1500, false, false, Meta::Moov(audio::ilst()));
-    let (_folder, path) = folder_with(Kind::M4a, &bytes);
+    let (_folder, path) = folder_with("quirk", Kind::M4a, &bytes);
     let done = tags::write(&path, &title("A new title"));
     let after = std::fs::read(&path).expect("read");
     match done {
@@ -323,7 +316,7 @@ fn an_m4a_item_lofty_would_drop_is_never_dropped_without_a_word() {
     let mut failures = Vec::new();
     for (name, extra) in cases {
         let bytes = m4a_with(extra.clone());
-        let (_folder, path) = folder_with(Kind::M4a, &bytes);
+        let (_folder, path) = folder_with("quirk", Kind::M4a, &bytes);
         let done = tags::write(&path, &title("A new title"));
         let after = std::fs::read(&path).expect("read");
         match done {
@@ -379,7 +372,7 @@ fn legal_id3_layouts_are_written() {
         ("v2.3 no padding", tag(3, 0, frames.clone())),
     ] {
         let bytes = [head, audio::mpeg(1500)].concat();
-        let (_folder, path) = folder_with(Kind::Mp3V23, &bytes);
+        let (_folder, path) = folder_with("quirk", Kind::Mp3V23, &bytes);
         match tags::write(&path, &title("A new title")) {
             Ok(()) => {
                 let held = tags::read(&path, &[Field::Title, Field::Album]).expect("read");
@@ -410,7 +403,7 @@ fn an_id3_extended_header_does_not_stop_a_write() {
         bytes.extend(audio::synchsafe(body.len()));
         bytes.extend(body);
         bytes.extend(audio::mpeg(1500));
-        let (_folder, path) = folder_with(Kind::Mp3V23, &bytes);
+        let (_folder, path) = folder_with("quirk", Kind::Mp3V23, &bytes);
         if let Err(e) = tags::write(&path, &title("A new title")) {
             failures.push(format!("v2.{major}: {e:?}"));
         }
@@ -428,10 +421,10 @@ fn an_id3_tag_that_cannot_be_walked_to_its_end_is_refused() {
     for (name, broken) in [("overrun", overrun), ("odd id", odd_id)] {
         let frames = [&good[..], &broken, &late].concat();
         let bytes = [audio::id3v2(3, &frames), audio::mpeg(1500)].concat();
-        let (folder, path) = folder_with(Kind::Mp3V23, &bytes);
+        let (folder, path) = folder_with("quirk", Kind::Mp3V23, &bytes);
         let done = tags::write(&path, &title("A new title"));
         assert!(
-            matches!(done, Err(Skip::OthersLost(_) | Skip::Unreadable)),
+            matches!(done, Err(FileError::OthersLost(_) | FileError::Unreadable)),
             "{name}: {done:?}"
         );
         assert_eq!(std::fs::read(&path).expect("read"), bytes, "{name}");
@@ -446,10 +439,13 @@ fn a_link_is_refused_as_a_link_and_read_through() {
     let target = folder.put("target.flac", &Kind::Flac.bytes());
     let link = folder.path().join("a.flac");
     std::os::unix::fs::symlink(&target, &link).expect("link");
-    assert_eq!(tags::write(&link, &title("X")), Err(Skip::Link));
+    assert_eq!(tags::write(&link, &title("X")), Err(FileError::Link));
     assert_eq!(tags::read(&link, &[Field::Title]), Ok(title("Old title")));
-    assert_eq!(Skip::Link.words(), "it is a link to a file, not a file");
-    assert!(!Skip::Link.worth_retrying());
+    assert_eq!(
+        FileError::Link.to_string(),
+        "it is a link, not a file: left alone"
+    );
+    assert!(!FileError::Link.worth_retrying());
 }
 
 #[cfg(unix)]
@@ -461,16 +457,16 @@ fn a_file_without_read_permission_is_said_to_be_so() {
         println!("skipped: root reads anything");
         return;
     }
-    let (folder, path) = folder_with(Kind::Flac, &Kind::Flac.bytes());
+    let (folder, path) = folder_with("quirk", Kind::Flac, &Kind::Flac.bytes());
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o200)).expect("mode");
-    assert_eq!(tags::read(&path, &[Field::Title]), Err(Skip::NoAccess));
-    assert_eq!(tags::write(&path, &title("X")), Err(Skip::NoAccess));
+    assert_eq!(tags::read(&path, &[Field::Title]), Err(FileError::NoAccess));
+    assert_eq!(tags::write(&path, &title("X")), Err(FileError::NoAccess));
     assert_eq!(folder.names(), ["a.flac"]);
     assert_eq!(
-        Skip::NoAccess.words(),
+        FileError::NoAccess.to_string(),
         "the server has no permission to read the file"
     );
-    assert!(Skip::NoAccess.worth_retrying());
+    assert!(FileError::NoAccess.worth_retrying());
 }
 
 #[cfg(unix)]
@@ -483,13 +479,16 @@ fn a_folder_that_may_not_be_entered_is_not_called_read_only() {
         println!("skipped: root enters anything");
         return;
     }
-    let (folder, path) = folder_with(Kind::Flac, &Kind::Flac.bytes());
+    let (folder, path) = folder_with("quirk", Kind::Flac, &Kind::Flac.bytes());
     std::fs::set_permissions(folder.path(), std::fs::Permissions::from_mode(0o600)).expect("mode");
     let read = tags::read(&path, &[Field::Title]);
     let written = tags::write(&path, &title("X"));
     std::fs::set_permissions(folder.path(), std::fs::Permissions::from_mode(0o755)).expect("mode");
     assert_eq!(std::fs::read(&path).expect("read"), Kind::Flac.bytes());
-    assert_eq!((read, written), (Err(Skip::NoAccess), Err(Skip::NoAccess)));
+    assert_eq!(
+        (read, written),
+        (Err(FileError::NoAccess), Err(FileError::NoAccess))
+    );
 }
 
 fn renamed(mut bytes: Vec<u8>, from: &[u8], to: &[u8]) -> Vec<u8> {
@@ -508,7 +507,7 @@ fn an_m4a_without_udta_never_gains_a_second_tag_list() {
         b"udta",
         b"free",
     );
-    let (_folder, path) = folder_with(Kind::M4a, &bytes);
+    let (_folder, path) = folder_with("quirk", Kind::M4a, &bytes);
     let done = tags::write(&path, &title("A new title"));
     let after = std::fs::read(&path).expect("read");
     match done {
@@ -525,7 +524,7 @@ fn an_m4a_without_udta_never_gains_a_second_tag_list() {
 #[ignore = "defect: tags under moov/meta beside a udta are not read; a write is refused"]
 fn an_m4a_with_its_tags_under_moov_beside_udta_shows_them() {
     let bytes = audio::m4a_of(1500, false, false, Meta::Moov(audio::ilst()));
-    let (_folder, path) = folder_with(Kind::M4a, &bytes);
+    let (_folder, path) = folder_with("quirk", Kind::M4a, &bytes);
     assert_eq!(
         tags::read(&path, &[Field::Album]),
         Ok(vec![(Field::Album, vec!["Old album".to_owned()])])
@@ -535,9 +534,9 @@ fn an_m4a_with_its_tags_under_moov_beside_udta_shows_them() {
 #[test]
 fn an_m4a_with_its_tags_under_moov_beside_udta_is_not_given_a_second_list() {
     let bytes = audio::m4a_of(1500, false, false, Meta::Moov(audio::ilst()));
-    let (_folder, path) = folder_with(Kind::M4a, &bytes);
+    let (_folder, path) = folder_with("quirk", Kind::M4a, &bytes);
     let done = tags::write(&path, &title("A new title"));
-    assert!(matches!(done, Err(Skip::OthersLost(_))), "{done:?}");
+    assert!(matches!(done, Err(FileError::OthersLost(_))), "{done:?}");
     assert_eq!(std::fs::read(&path).expect("file"), bytes);
 }
 
@@ -548,7 +547,7 @@ fn a_flac_that_cannot_be_written_is_still_read() {
     let after_stream_info = 4 + 4 + 34;
     let tiny_picture = audio::flac_block(6, false, &[0; 4]);
     bytes.splice(after_stream_info..after_stream_info, tiny_picture);
-    let (_folder, path) = folder_with(Kind::Flac, &bytes);
+    let (_folder, path) = folder_with("quirk", Kind::Flac, &bytes);
     assert!(tags::write(&path, &title("A new title")).is_err());
     assert_eq!(
         tags::read(&path, &[Field::Title]),
@@ -565,7 +564,7 @@ fn an_id3_file_with_an_unknown_year_is_still_read() {
         (Kind::Wav, audio::wav(Some(&tag), 1500)),
         (Kind::Aiff, audio::aiff(Some(&tag), 1500)),
     ] {
-        let (_folder, path) = folder_with(kind, &bytes);
+        let (_folder, path) = folder_with("quirk", kind, &bytes);
         let read = tags::read(&path, &[Field::Title]);
         if read != Ok(vec![(Field::Title, vec!["Old title".to_owned()])]) {
             failures.push(format!("{kind:?}: {read:?}"));
@@ -582,7 +581,7 @@ fn an_m4a_whose_sound_cannot_be_found_is_left_alone() {
         .position(|w| w == b"mdat")
         .expect("sound atom");
     bytes[at..at + 4].copy_from_slice(b"skip");
-    let (_folder, path) = folder_with(Kind::M4a, &bytes);
+    let (_folder, path) = folder_with("quirk", Kind::M4a, &bytes);
     let done = tags::write(&path, &title("A new title"));
     assert!(done.is_err(), "reported done with no sound to compare");
     assert_eq!(std::fs::read(&path).expect("read"), bytes);

@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use crate::ui::{LOADING, failed, loading};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::json;
@@ -9,8 +10,10 @@ use tonearm_proto::tidy::{
     Pick, SpellingGroup, Sure, TagRow, Tags, TagsOf, TidyAlbum, grouped,
 };
 
+use super::job_card::StopSearch;
 use super::tidy::{Ask, POLL, Writes, plural};
 use super::tidy_diff::{detail, mixed, mixed_changes};
+use super::tidy_spell::FixSpellings;
 use crate::http;
 use crate::ui::{Ic, Store, store};
 
@@ -160,13 +163,13 @@ impl Scanned {
 
     fn waiting(self, state: u8) -> AnyView {
         if state == 0 {
-            view! { <p class="muted" role="status">"Reading the tags…"</p> }.into_any()
+            loading("Reading the tags\u{2026}")
         } else {
             let e = self.data.with_untracked(|d| match d {
                 Some(Err(e)) => e.clone(),
                 _ => String::new(),
             });
-            view! { <p class="err-msg" role="alert">{e}</p> }.into_any()
+            failed(e)
         }
     }
 
@@ -463,8 +466,8 @@ impl Row {
                 <Show when=move || open.get()>
                     <div class="c-more">
                         {move || match fix.get() {
-                            None => view! { <p role="status">"Loading…"</p> }.into_any(),
-                            Some(Err(e)) => view! { <p class="err-msg" role="alert">{e}</p> }.into_any(),
+                            None => loading(LOADING),
+                            Some(Err(e)) => failed(e),
                             Some(Ok(f)) => detail(f, tags, chosen, unticked, self.online.get(), search),
                         }}
                     </div>
@@ -611,12 +614,21 @@ pub fn Albums(w: Writes, tab: RwSignal<usize>) -> impl IntoView {
             view! {
                 <div class="sect-h">
                     <p role="status">
-                        {move || s.read(|o| format!("Looked up {} of {}", o.job.done, o.job.total))}
+                        {move || {
+                            s.read(|o| {
+                                if o.job.stopping {
+                                    "Stopping\u{2026}".to_owned()
+                                } else {
+                                    format!("Looked up {} of {}", o.job.done, o.job.total)
+                                }
+                            })
+                        }}
                         <small>{move || s.read(|o| o.job.current.clone())}</small>
                     </p>
-                    <button class="btn ghost" type="button" on:click=move |_| s.lookup(st, BulkAction::Cancel)>
-                        "Stop"
-                    </button>
+                    <StopSearch
+                        stopping=Signal::derive(move || s.read(|o| o.job.stopping))
+                        on_stop=move || s.lookup(st, BulkAction::Cancel)
+                    />
                 </div>
             }
         })
@@ -857,10 +869,79 @@ pub fn Albums(w: Writes, tab: RwSignal<usize>) -> impl IntoView {
     }
 }
 
-fn artist_row(w: Writes, writable: Memo<bool>, g: SpellingGroup) -> impl IntoView {
+type Picks = RwSignal<BTreeMap<String, String>>;
+
+fn group_key(g: &SpellingGroup) -> String {
+    g.names
+        .iter()
+        .map(|n| format!("{}={};", n.name, n.tracks))
+        .collect()
+}
+
+fn tied(g: &SpellingGroup) -> bool {
+    matches!(g.names.as_slice(), [a, b, ..] if a.tracks == b.tracks)
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct MergeAll {
+    names: Vec<String>,
+    tracks: u32,
+    tied: usize,
+}
+
+fn merge_all(groups: &[SpellingGroup], picks: &BTreeMap<String, String>) -> MergeAll {
+    let mut all = MergeAll::default();
+    for g in groups {
+        let picked = picks
+            .get(&group_key(g))
+            .filter(|p| g.names.iter().any(|n| n.name == **p));
+        let keep = match picked {
+            Some(p) => p.clone(),
+            None if tied(g) => {
+                all.tied += 1;
+                continue;
+            }
+            None => match g.names.first() {
+                Some(n) => n.name.clone(),
+                None => continue,
+            },
+        };
+        all.tracks += g
+            .names
+            .iter()
+            .filter(|n| n.name != keep)
+            .map(|n| n.tracks)
+            .sum::<u32>();
+        all.names.push(keep);
+    }
+    all
+}
+
+fn merge_all_words(all: &MergeAll) -> String {
+    let left = match all.tied {
+        0 => String::new(),
+        1 => " 1 artist has no most used spelling and is left alone: choose one in the list."
+            .to_owned(),
+        n => format!(
+            " {n} artists have no most used spelling and are left alone: choose one in the list."
+        ),
+    };
+    format!(
+        "Change {} across {}? It can be undone.{left}",
+        plural(all.tracks, "track"),
+        plural(u32::try_from(all.names.len()).unwrap_or(u32::MAX), "artist"),
+    )
+}
+
+fn artist_row(w: Writes, writable: Memo<bool>, picks: Picks, g: SpellingGroup) -> impl IntoView {
     let first = g.names.first().map(|n| n.name.clone()).unwrap_or_default();
     let group = StoredValue::new(format!("keep-{first}"));
-    let keep = RwSignal::new(first);
+    let key = StoredValue::new(group_key(&g));
+    let keep = RwSignal::new(
+        picks
+            .with_untracked(|p| p.get(&key.get_value()).cloned())
+            .unwrap_or(first),
+    );
     let open = RwSignal::new(false);
     let names = StoredValue::new(g.names);
     let toggle = move |_| open.update(|v| *v = !*v);
@@ -952,7 +1033,12 @@ fn artist_row(w: Writes, writable: Memo<bool>, g: SpellingGroup) -> impl IntoVie
                                             type="radio"
                                             name=group.get_value()
                                             prop:checked=move || name.with_value(|v| *v == keep.get())
-                                            on:change=move |_| keep.set(name.get_value())
+                                            on:change=move |_| {
+                                                keep.set(name.get_value());
+                                                picks.update(|p| {
+                                                    p.insert(key.get_value(), name.get_value());
+                                                });
+                                            }
                                         />
                                         {format!("{} · {}", n.name, plural(n.tracks, "track"))}
                                     </label>
@@ -972,10 +1058,25 @@ pub fn Artists(w: Writes) -> impl IntoView {
     let writable = Memo::new(move |_| w.work.with(|o| o.as_ref().is_some_and(|o| o.writable)));
     let groups = Memo::new(move |_| s.read(|o| o.spellings.clone()));
     let state = s.state();
+    let walking = RwSignal::new(false);
+    let picks: Picks = RwSignal::new(BTreeMap::new());
+    let all = Memo::new(move |_| groups.with(|g| picks.with(|p| merge_all(g, p))));
+    let ask_all = move |_| {
+        let all = all.get_untracked();
+        w.ask.set(Some(Ask {
+            text: merge_all_words(&all),
+            button: "Write tags",
+            url: "/api/tidy/spellings".into(),
+            body: Some(json!({ "names": all.names })),
+        }));
+    };
     view! {
         {move || match state.get() {
+            _ if walking.get() => {
+                view! { <FixSpellings w=w on=walking groups=groups.get_untracked()/> }.into_any()
+            }
             2 => view! {
-                <div class="sect-h">
+                <div class="sect-h sp-head">
                     <h2>
                         {move || match groups.with(Vec::len) {
                             0 => "Every artist is spelled one way".to_owned(),
@@ -986,19 +1087,95 @@ pub fn Artists(w: Writes) -> impl IntoView {
                             <small>"Check each one. Unfold a row to keep another spelling."</small>
                         </Show>
                     </h2>
+                    <Show when=move || writable.get() && !groups.with(Vec::is_empty)>
+                        <button
+                            class="btn ghost"
+                            type="button"
+                            disabled=move || !w.open() || all.with(|a| a.names.is_empty())
+                            on:click=ask_all
+                        >
+                            {move || format!("Merge all ({})", all.with(|a| a.names.len()))}
+                        </button>
+                        <button class="btn" type="button" on:click=move |_| walking.set(true)>
+                            "Fix all spellings"
+                        </button>
+                    </Show>
                 </div>
                 <ul class="ctbl" aria-label="Artists spelled several ways">
                     <For
                         each=move || groups.get()
-                        key=|g| {
-                            g.names.iter().map(|n| format!("{}={};", n.name, n.tracks)).collect::<String>()
-                        }
-                        children=move |g| artist_row(w, writable, g)
+                        key=group_key
+                        children=move |g| artist_row(w, writable, picks, g)
                     />
                 </ul>
             }
                 .into_any(),
             other => s.waiting(other),
         }}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tonearm_proto::tidy::Spelling;
+
+    fn group(names: &[(&str, u32)]) -> SpellingGroup {
+        SpellingGroup {
+            names: names
+                .iter()
+                .map(|(name, tracks)| Spelling {
+                    name: (*name).to_owned(),
+                    tracks: *tracks,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn merge_all_keeps_the_most_used_spelling_or_the_chosen_one() {
+        let groups = [
+            group(&[("Salt & Cedar", 46), ("Salt and Cedar", 9)]),
+            group(&[("Nova", 12), ("NOVA", 3), ("N\u{f3}va", 1)]),
+        ];
+        let all = merge_all(&groups, &BTreeMap::new());
+        assert_eq!(
+            all.names,
+            ["Salt & Cedar", "Nova"],
+            "the most used spelling is kept"
+        );
+        assert_eq!(all.tracks, 13);
+        let picks = BTreeMap::from([(group_key(&groups[0]), "Salt and Cedar".to_owned())]);
+        let all = merge_all(&groups, &picks);
+        assert_eq!(
+            all.names,
+            ["Salt and Cedar", "Nova"],
+            "a chosen spelling wins"
+        );
+        assert_eq!(all.tracks, 50);
+    }
+
+    #[test]
+    fn merge_all_leaves_a_tie_alone_until_a_spelling_is_chosen() {
+        let groups = [
+            group(&[("EBB", 4), ("Ebb", 4)]),
+            group(&[("Nova", 2), ("NOVA", 1)]),
+        ];
+        let all = merge_all(&groups, &BTreeMap::new());
+        assert_eq!(all.names, ["Nova"], "a tie is not guessed");
+        assert_eq!(all.tied, 1);
+        assert_eq!(
+            merge_all_words(&all),
+            "Change 1 track across 1 artist? It can be undone. 1 artist has no most used spelling and is left alone: choose one in the list."
+        );
+        let picks = BTreeMap::from([(group_key(&groups[0]), "Ebb".to_owned())]);
+        let all = merge_all(&groups, &picks);
+        assert_eq!((all.names.len(), all.tied, all.tracks), (2, 0, 5));
+        let gone = BTreeMap::from([(group_key(&groups[0]), "Nobody".to_owned())]);
+        assert_eq!(
+            merge_all(&groups, &gone).tied,
+            1,
+            "a choice that is not a spelling is ignored"
+        );
     }
 }

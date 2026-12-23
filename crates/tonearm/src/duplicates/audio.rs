@@ -1,5 +1,4 @@
-//! Which copies hold exactly the same audio, tags aside; see docs/ARCHITECTURE.md, "Duplicates".
-
+use crate::util::hex;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -12,7 +11,6 @@ use sha2::{Digest, Sha256};
 pub const CACHE_FILE: &str = "duplicates-audio.json";
 pub const MAX_CACHED: usize = 50_000;
 
-/// The file as it was when its key was computed: modification time (ms) and size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Stamp(pub u64, pub u64);
 
@@ -25,10 +23,6 @@ pub fn stamp(path: &Path) -> Option<Stamp> {
         .ok()
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
     Some(Stamp(ms, m.len()))
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn hash_range(f: &mut File, start: u64, end: u64) -> std::io::Result<String> {
@@ -48,8 +42,6 @@ fn hash_range(f: &mut File, start: u64, end: u64) -> std::io::Result<String> {
     Ok(hex(&h.finalize()))
 }
 
-/// The STREAMINFO MD5, or where the audio frames start when it is zero; `None` when the file
-/// is not FLAC.
 fn flac(f: &mut File) -> std::io::Result<Option<Result<String, u64>>> {
     let mut magic = [0u8; 4];
     f.read_exact(&mut magic)?;
@@ -81,7 +73,6 @@ fn flac(f: &mut File) -> std::io::Result<Option<Result<String, u64>>> {
     Ok(Some(md5.ok_or(pos)))
 }
 
-/// Where the audio of an MP3 starts and ends, its tags left out.
 fn mp3_bounds(f: &mut File, size: u64) -> std::io::Result<(u64, u64)> {
     let mut start = 0u64;
     let mut head = [0u8; 10];
@@ -115,7 +106,6 @@ fn mp3_bounds(f: &mut File, size: u64) -> std::io::Result<(u64, u64)> {
     Ok((start, end))
 }
 
-/// What the audio of the file at `path` is, tags aside (see the module documentation).
 pub fn key(path: &Path) -> std::io::Result<String> {
     let ext = path
         .extension()
@@ -139,20 +129,17 @@ pub fn key(path: &Path) -> std::io::Result<String> {
     Ok(format!("{ext}:{sum}"))
 }
 
-/// Keys already computed, by path, kept while the file is unchanged.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Cache(HashMap<String, (Stamp, String)>);
 
 impl Cache {
     pub fn load(dir: Option<&Path>) -> Self {
-        dir.and_then(|d| std::fs::read(d.join(CACHE_FILE)).ok())
-            .and_then(|b| serde_json::from_slice(&b).ok())
+        dir.map(|d| crate::fsutil::load_json(&d.join(CACHE_FILE)))
             .unwrap_or_default()
     }
 
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
-        let json = serde_json::to_vec(self).map_err(std::io::Error::other)?;
-        crate::library::write_atomic(&dir.join(CACHE_FILE), &json)
+        crate::fsutil::save_json(&dir.join(CACHE_FILE), self, 0o640)
     }
 
     pub fn get(&self, path: &str, at: Stamp) -> Option<&str> {
@@ -169,7 +156,6 @@ impl Cache {
         self.0.insert(path, (at, key));
     }
 
-    /// Forgets the paths `keep` says no to.
     pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
         self.0.retain(|p, _| keep(p));
     }
@@ -178,16 +164,8 @@ impl Cache {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TempDir;
 
-    fn dir(name: &str) -> std::path::PathBuf {
-        let d =
-            std::env::temp_dir().join(format!("tonearm-dupaudio-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
-    }
-
-    /// A FLAC with STREAMINFO (MD5 `sum`), a comment block `comment`, and audio frames.
     fn flac_file(sum: u8, comment: &[u8], frames: &[u8]) -> Vec<u8> {
         let mut v = b"fLaC".to_vec();
         v.extend([0x00, 0, 0, 34]);
@@ -217,7 +195,7 @@ mod tests {
 
     #[test]
     fn copies_that_differ_only_in_tags_share_a_key_and_other_audio_does_not() {
-        let d = dir("tags");
+        let d = TempDir::new("dupaudio-tags");
         let w = |name: &str, bytes: Vec<u8>| {
             let p = d.join(name);
             std::fs::write(&p, bytes).unwrap();
@@ -228,7 +206,6 @@ mod tests {
         let c = w("c.flac", flac_file(8, b"TITLE=One", b"frames"));
         assert_eq!(a, b);
         assert_ne!(a, c);
-        // Without the MD5, the frames are compared.
         let z1 = w("z1.flac", flac_file(0, b"A", b"same frames"));
         let z2 = w("z2.flac", flac_file(0, b"Longer tag", b"same frames"));
         let z3 = w("z3.flac", flac_file(0, b"A", b"other frames"));
@@ -242,13 +219,19 @@ mod tests {
         let m3 = w("m3.mp3", mp3_file(b"tag one", b"other audio", true));
         assert_eq!(m1, m2);
         assert_ne!(m1, m3);
-        // Other formats match only byte for byte.
         let o1 = w("o1.ogg", b"OggS same".to_vec());
         let o2 = w("o2.ogg", b"OggS same".to_vec());
         let o3 = w("o3.m4a", b"OggS same".to_vec());
         assert_eq!(o1, o2);
         assert_ne!(o1, o3, "another extension never matches");
-        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_damaged_key_cache_is_kept_aside() {
+        let d = TempDir::new("dupaudio-damaged");
+        std::fs::write(d.join(CACHE_FILE), "{broken").unwrap();
+        assert!(Cache::load(Some(&d)).0.is_empty());
+        assert!(d.join(format!("{CACHE_FILE}.damaged")).exists());
     }
 
     #[test]

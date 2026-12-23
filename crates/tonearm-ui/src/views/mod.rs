@@ -1,3 +1,4 @@
+pub mod add_to_playlist;
 pub mod album_check;
 pub mod artist_pictures;
 pub mod automations;
@@ -29,7 +30,9 @@ mod tidy_diff;
 mod tidy_fix;
 mod tidy_names;
 mod tidy_run;
+mod tidy_spell;
 pub mod trash;
 pub mod unstick;
 pub mod updates;
 pub mod volume;
+mod walk;

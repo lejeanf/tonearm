@@ -22,10 +22,40 @@ a literal colour.
 | `--line`, `--line2` | Separators; the quiet part of a chart or waveform |
 | `--text`, `--dim`, `--dim2` | Text; secondary text; a pinned table header (5:1 on `--bg`) |
 | `--accent` (amber), `--accent-bg`, `--ink` | The one action of a row or page, links, what is selected or playing; the text on amber |
-| `--ok`, `--warn`, `--err` (and their `-bg`) | State: done, needs attention (and the **Preview** pill), failed or destructive |
+| `--ok`, `--warn`, `--err` (and their `-bg`) | State: done, needs attention, failed or destructive |
 | `--r1`, `--r2`, `--r3` | Corner radii |
 
 Numbers that are compared or that change (times, levels, counts, progress) use tabular figures.
+
+The shell frame is in the critical CSS of `index.html`; everything else is in `style/app.css`,
+where a later rule overrides an earlier one.
+
+## Layout
+
+- A heading over a card starts where the card's text does; over a flat list it stays at the
+  edge, like the rows.
+- A detail header has the cover or avatar beside the title, and its buttons in one row
+  underneath.
+- A long back label is cut short instead of running under the centred title.
+- The player has one gap between its groups (`--pg`); auto margins centre them in what is left.
+- An upload button is a label around a hidden file input, so the whole button is the target and
+  keyboard focus works.
+- The seek background of the now-playing bar sits behind its cover, title and buttons
+  (`z-index: -1`).
+- From 700 px, a `.ctbl.cols` list shares one column grid between its rows, their head and the
+  table in an unfolded row. An unfolded album shows the sources, then Before and After, with the
+  After column at the same x in both tables. File names (`.paths`) line up as artist folder,
+  album folder and file name, grouped by artist.
+
+## Icons
+
+`icons/icon-app.svg` is the app icon: a full-bleed opaque square with no rounded corners or
+transparency, because iOS, Android and the lock screen apply their own mask. It is drawn on a
+512 grid and keeps clear of the corners iOS rounds off (record centre 224 300, pivot 400 134;
+the arm is swung 21° onto the record, the headshell offset about 22° towards the spindle).
+`public/icon.svg`, the favicon and the manifest's `any` icon, is a copy of it.
+`icons/icon-maskable.svg` is the same glyph scaled to 76 % about its centre, inside the maskable
+safe zone (a centred circle of radius 40 %). Change the three together.
 
 ## Lists and tables
 
@@ -62,6 +92,11 @@ as *Add to playlist* or adding a station.
   page, and end with what happened and why anything failed.
 - Show the effect of a tap at once and let the server's answer correct it. A refusal says why
   in plain words.
+
+- A bottom sheet builds its content when it opens, so it starts fresh every time; a tap on the
+  backdrop closes it.
+- A toast is cleared only by its own timer: a newer toast restarts the time.
+- A control that is not a stored setting shows no **Saved** tick.
 
 ## Touch, pointer and keyboard
 

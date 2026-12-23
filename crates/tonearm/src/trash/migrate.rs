@@ -3,9 +3,10 @@ use std::sync::Arc;
 
 use tonearm_proto::{Severity, Source};
 
-use super::{Bin, Refused, Song};
+use super::{Bin, Song};
 use crate::duplicates::{ASIDE_DIR, Duplicates};
 use crate::engine::activity::NewEntry;
+use crate::fileerror::FileError;
 
 const MAX_DEPTH: usize = 16;
 
@@ -80,14 +81,14 @@ pub fn migrate_now(bin: &Bin, dups: &Duplicates) -> Report {
                 e.bytes
             },
             since_ms: if e.since_ms == 0 {
-                crate::lidarr::now_ms()
+                crate::util::now_ms()
             } else {
                 e.since_ms
             },
             from: "duplicates",
         };
         let moved = bin.move_song(&format!("{ASIDE_DIR}/{p}"), p, song, None);
-        bin.stepped(p, p, moved.clone().map(|_| true).map_err(String::from));
+        bin.stepped(p, p, moved.clone().map(|_| true));
         match moved {
             Ok(_) => {
                 report.moved += 1;
@@ -155,7 +156,7 @@ pub async fn run(bin: Arc<Bin>, dups: Arc<Duplicates>, log: Option<crate::engine
             } else {
                 Report::default()
             };
-            Ok::<_, Refused>((started, moved))
+            Ok::<_, FileError>((started, moved))
         })
         .await
     };

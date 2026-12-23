@@ -1,7 +1,6 @@
-//! Suggested tag values, from MusicBrainz or from the path.
-
 use std::collections::BTreeSet;
 use std::time::Duration;
+use tonearm_proto::lidarr::valid_mbid;
 
 use serde_json::Value;
 use tonearm_proto::library::fold;
@@ -9,7 +8,7 @@ use tonearm_proto::tidy::{Change, FixCandidate, Issue, ReleaseInfo};
 
 use super::analyze::{Group, is_placeholder, known_artist, spelling_key};
 use super::parse::{embedded, parse_file_name, parse_folder_name, unscrambled};
-use crate::covers::sources::{PACE, is_mbid, lucene_escape, search_names};
+use crate::covers::sources::{PACE, lucene_escape, search_names};
 use crate::library::model::DbSong;
 use crate::library::names::without_contact;
 use crate::net::Fetcher;
@@ -24,7 +23,6 @@ const BY_CONTACT: &str = "The folder and file names, without the contact info";
 const MAX_JSON: usize = 4 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(20);
 const DETAILS: usize = 3;
-/// A track length this close (in seconds) is the same recording.
 const SAME_MS: u32 = 3_000;
 
 #[derive(Debug, Clone, Default)]
@@ -92,7 +90,6 @@ fn top_genre(v: &Value) -> Option<String> {
         .filter(|s: &String| !s.is_empty())
 }
 
-/// "CD", "2×CD", "CD + DVD".
 fn formats(media: &[Value]) -> String {
     let mut seen: Vec<(&str, usize)> = Vec::new();
     for f in media
@@ -116,7 +113,7 @@ fn formats(media: &[Value]) -> String {
 
 pub fn parse_release(v: &Value) -> Option<MbRelease> {
     let id = text(v, "id");
-    if !is_mbid(id) {
+    if !valid_mbid(id) {
         return None;
     }
     let group = v.get("release-group").cloned().unwrap_or_default();
@@ -185,7 +182,6 @@ fn close(a: u32, b: u32, within: u32) -> bool {
     a > 0 && b > 0 && a.abs_diff(b) <= within
 }
 
-/// The release track a file is: by recording id, then by number, title or a unique length.
 fn match_track<'a>(s: &DbSong, r: &'a MbRelease) -> Option<&'a MbTrack> {
     if !s.mb_track.is_empty()
         && let Some(t) = r.tracks.iter().find(|t| t.recording == s.mb_track)
@@ -248,7 +244,6 @@ fn num(n: u16) -> String {
     if n == 0 { String::new() } else { n.to_string() }
 }
 
-/// What a release would fill in or make consistent. Good values already there are kept.
 pub fn candidate(g: &Group, r: &MbRelease, source: &str) -> FixCandidate {
     let mut out = Changes(Vec::new());
     let mut exact = !g.songs.is_empty();
@@ -310,7 +305,6 @@ pub fn candidate(g: &Group, r: &MbRelease, source: &str) -> FixCandidate {
     }
 }
 
-/// Releases that agree with the files but not with each other are for the user to choose.
 pub fn settle(candidates: &mut [FixCandidate]) {
     candidates.sort_by_key(|c| !c.confident);
     let visible = |c: &FixCandidate| {
@@ -338,8 +332,7 @@ async fn json(http: &Fetcher, url: &str) -> Result<Value, String> {
         pace: Some(PACE),
         ..Request::json(url, MAX_JSON, TIMEOUT)
     };
-    let fetched = http.get_patiently(&req).await?;
-    serde_json::from_slice(&fetched.body).map_err(|_| "the answer is not valid JSON".to_owned())
+    http.get_json_patiently(&req).await
 }
 
 async fn release(http: &Fetcher, base: &str, id: &str) -> Result<Option<MbRelease>, String> {
@@ -375,7 +368,7 @@ async fn search(http: &Fetcher, base: &str, g: &Group) -> Result<Vec<String>, St
         let found = json(http, &url).await?;
         let ids: Vec<String> = list(&found, "releases")
             .iter()
-            .filter(|r| number(r, "score") >= 80 && is_mbid(text(r, "id")))
+            .filter(|r| number(r, "score") >= 80 && valid_mbid(text(r, "id")))
             .take(DETAILS)
             .map(|r| text(r, "id").to_owned())
             .collect();
@@ -391,7 +384,7 @@ pub async fn online(http: &Fetcher, base: &str, g: &Group) -> Result<Vec<FixCand
         .songs
         .iter()
         .map(|s| s.mb_album.as_str())
-        .find(|id| is_mbid(id));
+        .find(|id| valid_mbid(id));
     if let Some(id) = tagged
         && let Some(r) = release(http, base, id).await?
     {
@@ -407,7 +400,6 @@ pub async fn online(http: &Fetcher, base: &str, g: &Group) -> Result<Vec<FixCand
     Ok(out)
 }
 
-/// Folders that sort files rather than name an artist.
 const SORTING_FOLDERS: [&str; 9] = [
     "downloads",
     "incoming",
@@ -420,9 +412,6 @@ const SORTING_FOLDERS: [&str; 9] = [
     "unsorted",
 ];
 
-/// Titles that repeat the track number and the artist, taken apart. Certain, so offered only
-/// when every track has them, each artist is one its tags or folders know, and the numbers
-/// neither repeat nor contradict the track tags.
 pub fn from_titles(g: &Group) -> Option<FixCandidate> {
     let mut numbers = BTreeSet::new();
     let mut parts = Vec::new();
@@ -459,7 +448,6 @@ pub fn from_titles(g: &Group) -> Option<FixCandidate> {
     })
 }
 
-/// Text read in the wrong byte order, read back. Confident when all of it can be.
 pub fn from_garbled(g: &Group) -> Option<FixCandidate> {
     let mut out = Changes(Vec::new());
     let mut whole = true;
@@ -487,8 +475,6 @@ pub fn from_garbled(g: &Group) -> Option<FixCandidate> {
     })
 }
 
-/// What the path says, for the tags that are missing. Never confident.
-/// The artist, album and year the folder names say.
 fn folder_names(g: &Group) -> (String, String, Option<u16>) {
     let mut parts = g.dir.rsplit('/');
     let folder = parts.next().unwrap_or_default();
@@ -507,8 +493,6 @@ fn folder_names(g: &Group) -> (String, String, Option<u16>) {
     (artist, album, year)
 }
 
-/// Names for the tags that hold contact or promo text: what is left of them without it, else
-/// what the folder or file is called. Never certain.
 pub fn from_contact(g: &Group) -> Option<FixCandidate> {
     let (artist, album, _) = folder_names(g);
     let mut out = Changes(Vec::new());
@@ -786,5 +770,14 @@ mod tests {
                 .iter()
                 .all(|c| c.field == "Album" && c.new == "Night Train")
         );
+    }
+
+    #[tokio::test]
+    async fn the_answer_of_musicbrainz_is_handed_on_as_it_came() {
+        let fake =
+            crate::testing::FakeHttp::serve(|_, _| (200, r#"{"id":"kept"}"#.to_owned())).await;
+        let http = Fetcher::new(Some(fake.addr));
+        let got = super::json(&http, "http://musicbrainz.org/ws/2/release/x").await;
+        assert_eq!(got, Ok(serde_json::json!({"id": "kept"})));
     }
 }

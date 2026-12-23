@@ -1,13 +1,8 @@
 name: Security
 
-# Vulnerability (CVE), licence, secret and static-analysis scans.
-# Runs inside every CI run (ci.yml calls it, so a PR or a merge shows one run, not two),
-# the weekly one included, and on demand. CodeQL for Rust skips pull requests: it takes
-# longer than the rest of CI.
 on:
   workflow_call:
     inputs:
-      # Named so that an absent input (a manual run) skips nothing.
       skip_javascript:
         type: boolean
         default: false
@@ -27,8 +22,6 @@ jobs:
       - uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2
         with:
           tool: cargo-audit
-      # Fails on any known vulnerability in Cargo.lock; "unmaintained" and
-      # "yanked" advisories are reported as warnings.
       - run: cargo audit
 
   cargo-deny:
@@ -42,7 +35,6 @@ jobs:
         with:
           tool: cargo-deny
       - run: cargo deny --locked check
-      # The notices embedded in the binary and attached to a release match Cargo.lock.
       - run: scripts/third-party-licenses.py --check
 
   npm-audit:
@@ -55,7 +47,6 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
-      # e2e/ is development-only tooling and never shipped, but it runs on CI.
       - name: npm audit (high and critical)
         working-directory: e2e
         run: npm audit --audit-level=high
@@ -115,7 +106,6 @@ jobs:
       - name: Install gitleaks (pinned release)
         env:
           GITLEAKS_VERSION: 8.21.2
-          # From gitleaks_8.21.2_checksums.txt; change both together.
           GITLEAKS_SHA256: 5bc41815076e6ed6ef8fbecc9d9b75bcae31f39029ceb55da08086315316e3ba
         run: |
           set -euo pipefail

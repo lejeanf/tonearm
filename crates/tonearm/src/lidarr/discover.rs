@@ -1,11 +1,6 @@
-//! Discover, on the Requests page: new releases by your artists, adding the library's other
-//! artists to Lidarr (unmonitored), "you might like", and the album cover proxy. See "Discover"
-//! in docs/ARCHITECTURE.md.
-
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -18,21 +13,19 @@ use tonearm_proto::lidarr::{
 use tonearm_proto::setting;
 
 use super::client::Client;
+use super::daily::Daily;
 use super::model::{Album, Artist};
 use super::related::{self, Related};
-use super::{Inner, Lidarr, LidarrError, already_there, clip, lock, now_ms};
+use super::{Inner, Lidarr, LidarrError, already_there};
 use crate::net::fetch::encode;
 use crate::net::{Fetcher, Kind, Request};
 use crate::ratings::Taste;
+use crate::util::{clip, lock, now_ms};
 
-/// How long what was read from Lidarr is used before it is read again.
 const SNAPSHOT_TTL: Duration = Duration::from_secs(6 * 3600);
-/// Releases from this long ago are listed.
 const RECENT_DAYS: i64 = 365;
 const MAX_RELEASES: usize = 60;
-/// The answer allowed for the two big reads (every artist; a year each way of releases).
 pub(super) const BIG_ANSWER: usize = 48 * 1024 * 1024;
-/// The pause between two artists added.
 const ADD_PAUSE: Duration = Duration::from_millis(300);
 
 pub const LISTENBRAINZ_HOST: &str = "labs.api.listenbrainz.org";
@@ -48,13 +41,9 @@ const LB_MAX_BODY: usize = 512 * 1024;
 const LB_TIMEOUT: Duration = Duration::from_secs(20);
 const SIMILAR_FILE: &str = "listenbrainz-similar.json";
 const RELATED_FILE: &str = "musicbrainz-related.json";
-/// Related artists kept from a walk (before what the user has is left out).
 const RELATED_KEPT: usize = 200;
-/// A suggestion reached from a liked artist counts this much more.
 const FROM_LIKED: f64 = 1.5;
 
-/// Where covers are fetched from: the Cover Art Archive and the Internet Archive it
-/// redirects to, fanart.tv and Lidarr's own image cache.
 pub const COVER_HOSTS: &[&str] = &[
     "coverartarchive.org",
     "archive.org",
@@ -84,19 +73,16 @@ struct Candidate {
     similar_to: Vec<String>,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 struct SimilarCache {
     at_ms: u64,
     candidates: Vec<Candidate>,
 }
 
-/// What the related walk finds changes with this number: a ranking kept by an older walk is
-/// redone at once, not served for the rest of its day.
 const RELATED_VERSION: u32 = 3;
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 struct RelatedCache {
-    /// [`RELATED_VERSION`] of the walk that made it; absent (0) before versions.
     #[serde(default)]
     version: u32,
     at_ms: u64,
@@ -113,25 +99,18 @@ pub struct Discover {
     covers: Arc<Fetcher>,
     lb: Arc<Fetcher>,
     lb_url: String,
-    /// Tests only: plain http is fetched (the fetchers connect to a fake server).
     plain_ok: bool,
-    /// The fetcher shared with the cover finder: every MusicBrainz request goes through it.
     pub(super) mb: Arc<Fetcher>,
     pub(super) mb_url: String,
-    /// `mb_url` is the administrator's own mirror, which may be on the local network.
     pub(super) mb_mirror: bool,
     pub(super) state_dir: Option<PathBuf>,
-    /// What was read from MusicBrainz (see [`super::mb`]), loaded from disk on first use.
-    pub(super) mb_cache: Mutex<Option<super::mb::Cache>>,
-    /// Held while the MusicBrainz cache file is written.
+    pub(super) mb_cache: Daily<super::mb::Cache>,
     pub(super) cache_file: Mutex<()>,
     pub(super) label_searches: Mutex<super::mb::LabelSearches>,
-    related: Mutex<Option<RelatedCache>>,
-    related_busy: AtomicBool,
+    related: Arc<Daily<Option<RelatedCache>>>,
     snapshot: Mutex<Option<Arc<Snapshot>>>,
     job: Mutex<AddJob>,
-    similar: Mutex<Option<SimilarCache>>,
-    similar_busy: AtomicBool,
+    similar: Arc<Daily<Option<SimilarCache>>>,
     cover_failed: Mutex<HashMap<String, Instant>>,
 }
 
@@ -153,15 +132,13 @@ impl Discover {
             mb_url: mb_url.trim_end_matches('/').to_owned(),
             mb_mirror,
             state_dir: state_dir.map(Path::to_path_buf),
-            mb_cache: Mutex::new(None),
+            mb_cache: Daily::new(state_dir.map(|d| d.join(super::mb::CACHE_FILE))),
             cache_file: Mutex::new(()),
             label_searches: Mutex::new(super::mb::LabelSearches::default()),
-            related: Mutex::new(None),
-            related_busy: AtomicBool::new(false),
+            related: Arc::new(Daily::new(state_dir.map(|d| d.join(RELATED_FILE)))),
             snapshot: Mutex::new(None),
             job: Mutex::new(AddJob::default()),
-            similar: Mutex::new(None),
-            similar_busy: AtomicBool::new(false),
+            similar: Arc::new(Daily::new(state_dir.map(|d| d.join(SIMILAR_FILE)))),
             cover_failed: Mutex::new(HashMap::new()),
         }
     }
@@ -172,7 +149,6 @@ pub(super) struct LibArtist {
     albums: usize,
 }
 
-/// The library's album artists (compilations' "Various Artists" left out), by folded name.
 pub(super) fn library_artists(index: &crate::library::model::Index) -> HashMap<String, LibArtist> {
     let mut out = HashMap::new();
     for a in &index.artists {
@@ -343,7 +319,6 @@ impl Lidarr {
         })
     }
 
-    /// Starts adding the library's other artists to Lidarr, unmonitored.
     pub async fn add_library_artists(&self) -> Result<AddJob, LidarrError> {
         let client = self.inner.client()?;
         if lock(&self.inner.discover.job).running {
@@ -397,8 +372,6 @@ impl Lidarr {
         Ok(job)
     }
 
-    /// The cover of an album: from the disk cache, else fetched from the address Lidarr
-    /// gives for it. `None` when there is none, or it cannot be had.
     pub async fn cover(&self, id: &str) -> Option<(Kind, Vec<u8>)> {
         if !valid_mbid(id) {
             return None;
@@ -492,7 +465,6 @@ impl Lidarr {
     }
 }
 
-/// The host of an address, for the log (never the path or the query).
 fn host_of(url: &str) -> String {
     url.split("://")
         .nth(1)
@@ -503,7 +475,6 @@ fn host_of(url: &str) -> String {
         .collect()
 }
 
-/// `http://` becomes `https://` (the hosts covers come from all serve https).
 fn upgrade_https(url: &str) -> String {
     match url.get(..7) {
         Some(p) if p.eq_ignore_ascii_case("http://") => format!("https://{}", &url[7..]),
@@ -511,14 +482,12 @@ fn upgrade_https(url: &str) -> String {
     }
 }
 
-/// Keeps a cover on disk, and the folder under [`COVER_DISK_CAP`] by dropping the oldest.
 async fn keep_cover(path: &Path, bytes: &[u8]) {
     let Some(dir) = path.parent() else { return };
     let result = async {
         tokio::fs::create_dir_all(dir).await?;
-        // Several covers are fetched at once: each write has its own temporary file.
         let (to, data) = (path.to_path_buf(), bytes.to_vec());
-        tokio::task::spawn_blocking(move || crate::library::write_atomic(&to, &data))
+        tokio::task::spawn_blocking(move || crate::fsutil::write_atomic(&to, &data, 0o640))
             .await
             .map_err(std::io::Error::other)??;
         let mut files = Vec::new();
@@ -549,7 +518,6 @@ async fn keep_cover(path: &Path, bytes: &[u8]) {
 }
 
 impl Inner {
-    /// Lidarr's artists and albums, read at most every [`SNAPSHOT_TTL`] unless `refresh`.
     pub(super) async fn snapshot(
         &self,
         client: &Client,
@@ -583,7 +551,6 @@ impl Inner {
         Ok(snap)
     }
 
-    /// Adds each name found by Lidarr's lookup, one at a time.
     async fn add_all(
         &self,
         client: &Client,
@@ -612,7 +579,6 @@ impl Inner {
         *lock(&self.discover.snapshot) = None;
     }
 
-    /// Counts one step of the job; `Some` (the reason) when the job must stop.
     fn record(&self, name: &str, step: Result<Added, LidarrError>) -> Option<String> {
         let mut j = lock(&self.discover.job);
         j.done += 1;
@@ -620,13 +586,7 @@ impl Inner {
             Ok(Added::New) => j.added += 1,
             Ok(Added::Already) => j.already += 1,
             Ok(Added::NoMatch) => j.not_matched.push(clip(name, 120)),
-            Err(
-                e @ (LidarrError::Unreachable(_)
-                | LidarrError::Slow
-                | LidarrError::Unauthorized
-                | LidarrError::Refused(_)
-                | LidarrError::NotLidarr),
-            ) => return Some(e.to_string()),
+            Err(e) if e.is_connection() => return Some(e.to_string()),
             Err(e) => {
                 tracing::debug!(error = %e, "Lidarr: an artist was not added");
                 j.not_matched.push(clip(name, 120));
@@ -687,93 +647,46 @@ impl Inner {
         }
     }
 
-    /// The ListenBrainz suggestions kept; starts a refresh when they are older than a day.
     fn similar(self: &Arc<Self>, seeds: Vec<(String, String)>) -> Vec<Candidate> {
-        let d = &self.discover;
         let now = now_ms();
-        let mut cache = lock(&d.similar);
-        if cache.is_none() {
-            *cache = d
-                .state_dir
-                .as_ref()
-                .and_then(|s| std::fs::read(s.join(SIMILAR_FILE)).ok())
-                .and_then(|b| serde_json::from_slice(&b).ok());
-        }
-        let stale = cache
-            .as_ref()
-            .is_none_or(|c| now.saturating_sub(c.at_ms) > SUGGESTIONS_TTL_MS);
-        if stale
-            && !seeds.is_empty()
-            && d.similar_busy
-                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-                .is_ok()
-        {
-            let inner = self.clone();
-            tokio::spawn(async move {
-                let found = inner.fetch_similar(&seeds).await;
-                if let Some(c) = found {
-                    if let Some(dir) = &inner.discover.state_dir
-                        && let Ok(b) = serde_json::to_vec(&c)
-                    {
-                        let _ = std::fs::write(dir.join(SIMILAR_FILE), b);
-                    }
-                    *lock(&inner.discover.similar) = Some(c);
-                }
-                inner.discover.similar_busy.store(false, Ordering::SeqCst);
-            });
-        }
-        cache
-            .as_ref()
-            .map(|c| c.candidates.clone())
+        let inner = self.clone();
+        let wanted = !seeds.is_empty();
+        self.discover
+            .similar
+            .get_or_refresh(
+                |c| {
+                    wanted
+                        && c.as_ref()
+                            .is_none_or(|c| now.saturating_sub(c.at_ms) > SUGGESTIONS_TTL_MS)
+                },
+                || async move { inner.fetch_similar(&seeds).await.map(Some) },
+            )
+            .map(|c| c.candidates)
             .unwrap_or_default()
     }
 
-    /// The MusicBrainz related artists kept; starts a walk when they are older than a day.
     fn related(self: &Arc<Self>, seeds: Vec<(String, String)>) -> Vec<Related> {
-        let d = &self.discover;
         let now = now_ms();
-        let mut cache = lock(&d.related);
-        if cache.is_none() {
-            *cache = d
-                .state_dir
-                .as_ref()
-                .and_then(|s| std::fs::read(s.join(RELATED_FILE)).ok())
-                .and_then(|b| serde_json::from_slice(&b).ok());
-        }
-        let stale = cache.as_ref().is_none_or(|c| c.stale(now));
-        if stale
-            && !seeds.is_empty()
-            && d.related_busy
-                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-                .is_ok()
-        {
-            let inner = self.clone();
-            tokio::spawn(async move {
-                if let Some(mut candidates) = related::walk(&inner.discover, &seeds).await {
+        let inner = self.clone();
+        let wanted = !seeds.is_empty();
+        self.discover
+            .related
+            .get_or_refresh(
+                |c| wanted && c.as_ref().is_none_or(|c| c.stale(now)),
+                || async move {
+                    let mut candidates = related::walk(&inner.discover, &seeds).await?;
                     candidates.truncate(RELATED_KEPT);
-                    let c = RelatedCache {
+                    Some(Some(RelatedCache {
                         version: RELATED_VERSION,
                         at_ms: now_ms(),
                         candidates,
-                    };
-                    if let Some(dir) = &inner.discover.state_dir
-                        && let Ok(b) = serde_json::to_vec(&c)
-                    {
-                        let _ = std::fs::write(dir.join(RELATED_FILE), b);
-                    }
-                    *lock(&inner.discover.related) = Some(c);
-                }
-                inner.discover.related_busy.store(false, Ordering::SeqCst);
-            });
-        }
-        cache
-            .as_ref()
-            .map(|c| c.candidates.clone())
+                    }))
+                },
+            )
+            .map(|c| c.candidates)
             .unwrap_or_default()
     }
 
-    /// Asks ListenBrainz about each seed (one request a second) and adds the scores up.
-    /// `None` when nothing could be read: nothing is shown and nothing is kept.
     async fn fetch_similar(&self, seeds: &[(String, String)]) -> Option<SimilarCache> {
         let mut total: HashMap<String, Candidate> = HashMap::new();
         let mut failures = 0;
@@ -787,18 +700,9 @@ impl Inner {
                 pace: Some(Duration::from_secs(1)),
                 ..Request::json(&url, LB_MAX_BODY, LB_TIMEOUT)
             };
-            let list: Vec<Value> = match self.discover.lb.get(&req).await {
-                Ok(f) => match serde_json::from_slice(&f.body) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        tracing::warn!(error = %e, "ListenBrainz: unexpected answer");
-                        failures += 1;
-                        if failures >= 2 {
-                            break;
-                        }
-                        continue;
-                    }
-                },
+            let answer = self.discover.lb.get(&req).await;
+            let list: Vec<Value> = match answer.and_then(|f| f.json()) {
+                Ok(v) => v,
                 Err(why) => {
                     tracing::warn!(%why, "ListenBrainz: no suggestions");
                     failures += 1;
@@ -856,7 +760,6 @@ impl Inner {
     }
 }
 
-/// Added to an artist that both MusicBrainz and ListenBrainz suggest.
 const BOTH_SOURCES: f64 = 0.5;
 
 fn merge(
@@ -890,7 +793,6 @@ fn merge(
                 comment: c.comment.clone(),
                 ..Related::default()
             });
-        // Found on MusicBrainz too: one more kind of path.
         if e.score > 0.0 {
             e.score += BOTH_SOURCES;
         }
@@ -942,7 +844,6 @@ enum Added {
     NoMatch,
 }
 
-/// Days since 1970-01-01 to (year, month, day), proleptic Gregorian.
 fn civil(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -969,7 +870,6 @@ fn today_iso() -> String {
     iso_of_days(today_days())
 }
 
-/// Tests only.
 #[doc(hidden)]
 pub fn days_ago_iso(n: i64) -> String {
     iso_of_days(today_days() - n)
@@ -978,12 +878,11 @@ pub fn days_ago_iso(n: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TempDir;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn covers_kept_at_the_same_time_each_keep_their_own_picture() {
-        let dir =
-            std::env::temp_dir().join(format!("tonearm-lidarr-covers-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TempDir::new("lidarr-covers");
         let albums: Vec<(PathBuf, Vec<u8>)> = (0..64u8)
             .map(|i| (dir.join(format!("album-{i}")), vec![i; 64 * 1024]))
             .collect();
@@ -999,7 +898,6 @@ mod tests {
             let got = std::fs::read(p).unwrap_or_default();
             assert!(got == *b, "{} holds another album's picture", p.display());
         }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1061,5 +959,112 @@ mod tests {
         assert!(!ok("https://archive.org.evil.example/x.jpg"));
         assert!(!ok("https://example.com/x.jpg"));
         assert!(!ok("http://coverartarchive.org/x.jpg"));
+    }
+
+    use crate::settings::Settings;
+
+    fn started() -> (crate::lidarr::Lidarr, Arc<Settings>) {
+        let settings = Settings::in_memory(Default::default());
+        (
+            crate::lidarr::tests::lidarr(settings.clone(), None),
+            settings,
+        )
+    }
+
+    #[tokio::test]
+    async fn only_a_lost_connection_ends_adding_the_library() {
+        let (lidarr, _) = started();
+        let inner = &lidarr.inner;
+        let refused = inner.record("One", Err(LidarrError::Failed("Lidarr: no".into())));
+        assert_eq!(refused, None);
+        let lost = LidarrError::Unauthorized;
+        let said = lost.to_string();
+        assert_eq!(inner.record("Two", Err(lost)), Some(said));
+        let job = lock(&inner.discover.job);
+        assert_eq!(job.not_matched, ["One"]);
+        assert_eq!(job.done, 2);
+    }
+
+    async fn suggesting() -> (crate::testing::FakeHttp, crate::lidarr::Lidarr) {
+        let fake = crate::testing::FakeHttp::serve(|_, t| {
+            if t.starts_with("/similar-artists/") {
+                (200, "[]".to_owned())
+            } else {
+                (404, "{}".to_owned())
+            }
+        })
+        .await;
+        let settings = Settings::in_memory(Default::default());
+        let lidarr = crate::lidarr::tests::lidarr(settings, Some(fake.addr));
+        (fake, lidarr)
+    }
+
+    fn seeds() -> Vec<(String, String)> {
+        vec![(
+            "11111111-aaaa-4bbb-8ccc-000000000001".to_owned(),
+            "Band".to_owned(),
+        )]
+    }
+
+    async fn asked(fake: &crate::testing::FakeHttp, expected: bool) -> bool {
+        let t0 = Instant::now();
+        let limit = Duration::from_millis(if expected { 10_000 } else { 500 });
+        while fake.requests().is_empty() && t0.elapsed() < limit {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        !fake.requests().is_empty()
+    }
+
+    fn similar_cached_at(inner: &Inner, at_ms: u64) {
+        inner.discover.similar.with(|c| {
+            *c = Some(SimilarCache {
+                at_ms,
+                candidates: Vec::new(),
+            });
+        });
+    }
+
+    #[tokio::test]
+    async fn listenbrainz_is_asked_again_only_past_the_time_an_answer_is_kept() {
+        for (age, expected) in [
+            (0, false),
+            (SUGGESTIONS_TTL_MS - 60_000, false),
+            (SUGGESTIONS_TTL_MS + 60_000, true),
+        ] {
+            let (fake, lidarr) = suggesting().await;
+            similar_cached_at(&lidarr.inner, now_ms() - age);
+            lidarr.inner.similar(seeds());
+            assert_eq!(asked(&fake, expected).await, expected, "age {age}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_answer_exactly_as_old_as_it_is_kept_for_is_still_kept() {
+        loop {
+            let (fake, lidarr) = suggesting().await;
+            let before = now_ms();
+            similar_cached_at(&lidarr.inner, before - SUGGESTIONS_TTL_MS);
+            lidarr.inner.similar(seeds());
+            if now_ms() == before {
+                assert!(!asked(&fake, false).await);
+                break;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn musicbrainz_is_walked_again_only_for_an_old_ranking() {
+        for (age, expected) in [(0, false), (SUGGESTIONS_TTL_MS + 60_000, true)] {
+            let (fake, lidarr) = suggesting().await;
+            lidarr.inner.discover.related.with(|c| {
+                *c = Some(RelatedCache {
+                    version: RELATED_VERSION,
+                    at_ms: now_ms() - age,
+                    candidates: Vec::new(),
+                });
+            });
+            lidarr.inner.related(seeds());
+            assert_eq!(asked(&fake, expected).await, expected, "age {age}");
+        }
     }
 }

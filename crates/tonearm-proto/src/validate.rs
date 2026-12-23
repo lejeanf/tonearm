@@ -1,4 +1,3 @@
-/// A saved address makes the server connect there: no loopback or link-local; private LAN is fine.
 pub fn cuemix_url(raw: &str) -> Result<String, &'static str> {
     let url = cuemix_url_syntax(raw)?;
     let rest = url.strip_prefix("http://").unwrap_or_default();
@@ -9,7 +8,6 @@ pub fn cuemix_url(raw: &str) -> Result<String, &'static str> {
     Ok(url)
 }
 
-/// IPv4-mapped IPv6 counts as the IPv4 address.
 pub fn is_forbidden_ip(ip: std::net::IpAddr) -> bool {
     use std::net::IpAddr;
     match ip {
@@ -32,7 +30,6 @@ pub fn is_forbidden_ip(ip: std::net::IpAddr) -> bool {
     }
 }
 
-/// Other names are checked after they resolve.
 pub fn host_is_forbidden(host: &str) -> bool {
     let h = host.trim_start_matches('[').trim_end_matches(']');
     if h.eq_ignore_ascii_case("localhost") || h.to_ascii_lowercase().ends_with(".localhost") {
@@ -41,9 +38,6 @@ pub fn host_is_forbidden(host: &str) -> bool {
     h.parse::<std::net::IpAddr>().is_ok_and(is_forbidden_ip)
 }
 
-/// Only `http://host[:port]`, normalised; empty means none.
-/// This is all that is asked of the operator's address (`config.toml`, environment,
-/// installer), which may name this machine; what users save is held to [`cuemix_url`].
 pub fn cuemix_url_syntax(raw: &str) -> Result<String, &'static str> {
     let Some(v) = typed(raw)? else {
         return Ok(String::new());
@@ -76,7 +70,6 @@ pub fn cuemix_url_syntax(raw: &str) -> Result<String, &'static str> {
     })
 }
 
-/// The address as typed, trimmed; `None` when empty.
 fn typed(raw: &str) -> Result<Option<&str>, &'static str> {
     let v = raw.trim();
     if v.len() > 255 || v.chars().any(|c| c.is_control() || c.is_whitespace()) {
@@ -103,7 +96,6 @@ fn host_is_well_formed(host: &str) -> bool {
     ok_name || ok_v6
 }
 
-/// Unlike [`is_forbidden_ip`], loopback is allowed: Lidarr often runs on the same machine.
 pub fn is_forbidden_lidarr_ip(ip: std::net::IpAddr) -> bool {
     use std::net::IpAddr;
     match ip {
@@ -114,7 +106,6 @@ pub fn is_forbidden_lidarr_ip(ip: std::net::IpAddr) -> bool {
     }
 }
 
-/// `http(s)://host[:port][/base]` without trailing slash; empty means not set.
 pub fn lidarr_url(raw: &str) -> Result<String, &'static str> {
     let Some(v) = typed(raw)? else {
         return Ok(String::new());
@@ -162,7 +153,6 @@ pub fn lidarr_url(raw: &str) -> Result<String, &'static str> {
     })
 }
 
-/// IPv6 literals are bracketed.
 fn split_host_port(s: &str) -> Result<(&str, Option<u16>), &'static str> {
     let (host, port) = if let Some(end) = s.find(']') {
         match s[end + 1..].strip_prefix(':') {

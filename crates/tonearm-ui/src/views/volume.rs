@@ -1,6 +1,3 @@
-//! The volume without cuemix-web: the player's own, and a second sound card's, in the boxes
-//! the room's outputs use.
-
 use leptos::prelude::*;
 use tonearm_proto::Command;
 
@@ -8,8 +5,6 @@ use crate::room;
 use crate::ui::{Ic, Knob, Scale};
 use crate::ws::{Conn, Status};
 
-/// One dial with its level and mute button. `level` is the server's: while muted, the level
-/// unmuting returns to.
 #[component]
 fn Dial(
     label: &'static str,
@@ -17,11 +12,11 @@ fn Dial(
     level: Signal<i32>,
     muted: Signal<bool>,
     disabled: Signal<bool>,
-    /// No control to turn: the level shows a dash.
     fixed: Signal<bool>,
-    on_set: Callback<u8>,
+    command: fn(u8) -> Command,
     on_mute: Callback<bool>,
 ) -> impl IntoView {
+    let conn = expect_context::<Conn>();
     let value = RwSignal::new(level.get_untracked());
     let hold = room::Hold::new();
     Effect::new(move |_| {
@@ -30,11 +25,15 @@ fn Dial(
             value.set(v);
         }
     });
-    let throttle = room::Throttle::new();
-    let send = move |v: i32| on_set.run(u8::try_from(v.clamp(0, 100)).unwrap_or(0));
+    let send = move |v: i32| {
+        let percent = u8::try_from(v.clamp(0, 100)).unwrap_or(0);
+        hold.sent();
+        conn.send_toast_then(command(percent), move || hold.answered());
+    };
+    let throttle = room::Throttle::new(Callback::new(send));
     let on_input = Callback::new(move |v: i32| {
         hold.turned();
-        throttle.push(v, send);
+        throttle.push(v);
     });
     view! {
         <div class="lvl" class:off=move || muted.get()>
@@ -45,6 +44,12 @@ fn Dial(
                 disabled=disabled
                 grey=Signal::derive(move || muted.get())
                 on_input=on_input
+                on_grip=Callback::new(move |down: bool| {
+                    if !down {
+                        throttle.flush();
+                    }
+                    hold.grip(down);
+                })
             />
             <div class="dbv">
                 {move || {
@@ -93,7 +98,7 @@ pub fn Volume() -> impl IntoView {
                 muted=Signal::derive(move || live.audio.with(|a| a.volume == Some(0)))
                 disabled=Signal::derive(move || !up.get() || fixed.get())
                 fixed=fixed.into()
-                on_set=Callback::new(move |percent| conn.send_toast(Command::SetVolume { percent }))
+                command=|percent| Command::SetVolume { percent }
                 on_mute=Callback::new(move |on| conn.send_toast(Command::SetMute { on }))
             />
             {move || {
@@ -108,9 +113,7 @@ pub fn Volume() -> impl IntoView {
                                 muted=Signal::derive(move || conn.headphones.with(|h| h.muted))
                                 disabled=Signal::derive(move || !card_up.get())
                                 fixed=Signal::derive(|| false)
-                                on_set=Callback::new(move |percent| {
-                                    conn.send_toast(Command::HeadphonesSet { percent })
-                                })
+                                command=|percent| Command::HeadphonesSet { percent }
                                 on_mute=Callback::new(move |on| {
                                     conn.send_toast(Command::HeadphonesMute { on })
                                 })

@@ -3,7 +3,7 @@
 
 Start the fake first, then run this from the repository root:
 
-    cargo run -p tonearm --example fake_mpd -- --tcp 127.0.0.1:6601 &
+    cargo run -p tonearm --features fake-mpd --example fake_mpd -- --tcp 127.0.0.1:6601 &
     python3 fuzz/seeds/capture.py 127.0.0.1:6601
 
 Each seed is the raw reply bytes, exactly as the client reads them. The fake's library is
@@ -65,7 +65,6 @@ def main():
         ("status-options", "status"),
     ]:
         seeds[name] = c.reply(cmd)
-    # An idle reply: one connection waits, the other changes something.
     idle = Conn(addr)
     idle.line()
     idle.sock.sendall(b"idle\n")

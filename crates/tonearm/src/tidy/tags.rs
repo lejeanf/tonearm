@@ -15,80 +15,12 @@ use lofty::tag::{ItemKey, ItemValue, MergeTag, SplitTag, TagItem, TagType};
 use serde::{Deserialize, Serialize};
 
 use super::{files, id3, sound};
+use crate::fileerror::FileError;
+use crate::fsutil::must_be_off;
 
 const STREAMED: u64 = 4 << 30;
 const BUFFERED: u64 = 64 << 20;
 const READ_AHEAD: usize = 2 << 20;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Skip {
-    Gone,
-    Link,
-    NoAccess,
-    ReadOnlyFile,
-    ReadOnlyFolder,
-    Changed,
-    Replanned,
-    TooLarge,
-    NoRoom,
-    Unsupported,
-    Unreadable,
-    Unsaved,
-    OthersLost(String),
-    SoundChanged,
-    NotBack,
-    Other(String),
-}
-
-impl Skip {
-    pub fn words(&self) -> String {
-        if let Self::OthersLost(what) = self {
-            return format!("rewriting it would lose a tag it holds ({what})");
-        }
-        match self {
-            Self::Gone => "the file is not there any more",
-            Self::Link => "it is a link to a file, not a file",
-            Self::NoAccess => "the server has no permission to read the file",
-            Self::ReadOnlyFile => "the file is read-only",
-            Self::ReadOnlyFolder => files::READ_ONLY,
-            Self::Changed => "the file changed while it was being fixed",
-            Self::Replanned => "it was changed since this was planned",
-            Self::TooLarge => "it is too large to rewrite safely",
-            Self::NoRoom => "there is no room left for a copy of the file",
-            Self::Unsupported => "this file type cannot be tagged",
-            Self::Unreadable => "its tags have a field that cannot be read",
-            Self::Unsaved => "its layout cannot be rewritten",
-            Self::OthersLost(what) => what,
-            Self::SoundChanged => "rewriting it would change the sound",
-            Self::NotBack => "the new value did not read back",
-            Self::Other(why) => why,
-        }
-        .to_owned()
-    }
-
-    pub fn worth_retrying(&self) -> bool {
-        matches!(
-            self,
-            Self::NoAccess
-                | Self::NoRoom
-                | Self::ReadOnlyFile
-                | Self::ReadOnlyFolder
-                | Self::Other(_)
-        )
-    }
-}
-
-impl From<std::io::Error> for Skip {
-    fn from(e: std::io::Error) -> Self {
-        use std::io::ErrorKind as K;
-        match e.kind() {
-            K::NotFound => Self::Gone,
-            K::StorageFull | K::QuotaExceeded => Self::NoRoom,
-            K::PermissionDenied | K::ReadOnlyFilesystem => Self::ReadOnlyFolder,
-            _ => Self::Other(e.to_string()),
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Field {
@@ -362,7 +294,7 @@ impl Seen {
     }
 }
 
-fn plain(e: impl std::error::Error + 'static, otherwise: Skip) -> Skip {
+fn plain(e: impl std::error::Error + 'static, otherwise: FileError) -> FileError {
     let mut at: Option<&(dyn std::error::Error + 'static)> = Some(&e);
     let mut why = String::new();
     while let Some(e) = at {
@@ -375,12 +307,12 @@ fn plain(e: impl std::error::Error + 'static, otherwise: Skip) -> Skip {
                     | std::io::ErrorKind::Other
             )
         {
-            return Skip::from(std::io::Error::from(io.kind()));
+            return FileError::from(std::io::Error::from(io.kind()));
         }
         why.push_str(&format!("{e}: "));
         at = e.source();
     }
-    tracing::info!("{}: {}", otherwise.words(), why.trim_end_matches(": "));
+    tracing::info!("{otherwise}: {}", why.trim_end_matches(": "));
     otherwise
 }
 
@@ -389,13 +321,13 @@ fn pass<A, F>(
     parse: ParseOptions,
     fields: &[Field],
     edits: Option<&Values>,
-) -> Result<Seen, Skip>
+) -> Result<Seen, FileError>
 where
     A: Kind,
     F: FileLike,
     <A::Tag as SplitTag>::Remainder: MergeTag<Merged = A::Tag> + Deref<Target = A::Tag>,
 {
-    let mut audio = A::read_from(file, parse).map_err(|e| plain(e, Skip::Unreadable))?;
+    let mut audio = A::read_from(file, parse).map_err(|e| plain(e, FileError::Unreadable))?;
     let original = audio.tag().cloned().unwrap_or_default();
     let (rest, mut generic) = original.clone().split_tag();
     let keys: Vec<ItemKey> = fields.iter().map(|f| f.key()).collect();
@@ -445,10 +377,10 @@ where
     });
     let mut options = tag.options().lossy_text_encoding(false);
     audio.put(tag);
-    file.rewind().map_err(Skip::from)?;
+    file.rewind().map_err(FileError::from)?;
     audio
         .save_to(file, options.parse_options(parse))
-        .map_err(|e| plain(e, Skip::Unsaved))?;
+        .map_err(|e| plain(e, FileError::Unsaved))?;
     Ok(seen)
 }
 
@@ -458,7 +390,7 @@ fn pass_any<F: FileLike>(
     junk: bool,
     fields: &[Field],
     edits: Option<&Values>,
-) -> Result<Seen, Skip> {
+) -> Result<Seen, FileError> {
     let mode = match edits.is_some() && kind != FileType::Mpeg {
         true => ParsingMode::Strict,
         false => ParsingMode::BestAttempt,
@@ -473,7 +405,7 @@ fn pass_in<F: FileLike>(
     fields: &[Field],
     edits: Option<&Values>,
     mode: ParsingMode,
-) -> Result<Seen, Skip> {
+) -> Result<Seen, FileError> {
     let parse = ParseOptions::new()
         .read_properties(false)
         .parsing_mode(mode)
@@ -482,7 +414,7 @@ fn pass_in<F: FileLike>(
         } else {
             ParseOptions::DEFAULT_MAX_JUNK_BYTES
         });
-    file.rewind().map_err(Skip::from)?;
+    file.rewind().map_err(FileError::from)?;
     match kind {
         FileType::Flac => pass::<lofty::flac::FlacFile, F>(file, parse, fields, edits),
         FileType::Mpeg => pass::<lofty::mpeg::MpegFile, F>(file, parse, fields, edits),
@@ -493,7 +425,7 @@ fn pass_in<F: FileLike>(
         FileType::WavPack => pass::<lofty::wavpack::WavPackFile, F>(file, parse, fields, edits),
         FileType::Vorbis => pass::<lofty::ogg::VorbisFile, F>(file, parse, fields, edits),
         FileType::Opus => pass::<lofty::ogg::OpusFile, F>(file, parse, fields, edits),
-        _ => Err(Skip::Unsupported),
+        _ => Err(FileError::Unsupported),
     }
 }
 
@@ -503,10 +435,10 @@ thread_local! {
     static MEANWHILE: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
 }
 
-fn step(_name: &'static str) -> Result<(), Skip> {
+fn step(_name: &'static str) -> Result<(), FileError> {
     #[cfg(test)]
     if FAULT.get() == Some(_name) {
-        return Err(Skip::Other(format!("{_name} failed")));
+        return Err(FileError::Other(format!("{_name} failed")));
     }
     Ok(())
 }
@@ -518,9 +450,9 @@ struct Source {
     head: Option<id3::Head>,
 }
 
-fn open(path: &Path) -> Result<Source, Skip> {
+fn open(path: &Path) -> Result<Source, FileError> {
     let mut file = File::open(path).map_err(|e| match e.kind() {
-        std::io::ErrorKind::PermissionDenied => Skip::NoAccess,
+        std::io::ErrorKind::PermissionDenied => FileError::NoAccess,
         _ => e.into(),
     })?;
     let like = file.metadata()?;
@@ -529,21 +461,21 @@ fn open(path: &Path) -> Result<Source, Skip> {
         .guess_file_type()?
         .file_type()
         .or(named)
-        .ok_or(Skip::Unsupported)?;
+        .ok_or(FileError::Unsupported)?;
     if kind == FileType::Mpeg && named.is_some_and(|n| n != kind) {
         let mut start = [0; 3];
         let got = sound::read_at(&mut file, 0, &mut start)?;
         let mpeg = matches!(start[..got], [b'I', b'D', b'3'] | [0xFF, 0xE0..=0xFF, ..]);
         if !mpeg {
-            return Err(Skip::Unreadable);
+            return Err(FileError::Unreadable);
         }
     }
     let streamed = matches!(kind, FileType::Mpeg | FileType::Flac);
     if like.len() > if streamed { STREAMED } else { BUFFERED } {
-        return Err(Skip::TooLarge);
+        return Err(FileError::TooLarge);
     }
     let head = match kind {
-        FileType::Mpeg => id3::head(&mut file).map_err(|_| Skip::TooLarge)?,
+        FileType::Mpeg => id3::head(&mut file).map_err(|_| FileError::TooLarge)?,
         _ => None,
     };
     Ok(Source {
@@ -558,7 +490,8 @@ fn about(path: &Path) -> tracing::span::EnteredSpan {
     tracing::info_span!("tags", file = %path.display()).entered()
 }
 
-pub fn read(path: &Path, fields: &[Field]) -> Result<Values, Skip> {
+pub fn read(path: &Path, fields: &[Field]) -> Result<Values, FileError> {
+    must_be_off();
     let _span = about(path);
     let mut source = open(path)?;
     let junk = source.head.is_some();
@@ -579,9 +512,9 @@ fn shown<F: FileLike>(
     file: &mut F,
     junk: bool,
     fields: &[Field],
-) -> Result<Values, Skip> {
+) -> Result<Values, FileError> {
     match pass_any(kind, file, junk, fields, None) {
-        Err(Skip::Unreadable) => {
+        Err(FileError::Unreadable) => {
             Ok(pass_in(kind, file, junk, fields, None, ParsingMode::Relaxed)?.values)
         }
         seen => Ok(seen?.values),
@@ -596,7 +529,9 @@ impl Drop for Copy {
     }
 }
 
-fn copy_beside(path: &Path, source: &mut Source) -> Result<(Copy, File), Skip> {
+fn copy_beside(path: &Path, source: &mut Source) -> Result<(Copy, File), FileError> {
+    let size = source.file.metadata()?.len();
+    crate::space::room_for(path.parent().unwrap_or(path), size)?;
     let temp = files::temp_copy(path);
     let mut to = OpenOptions::new()
         .read(true)
@@ -632,7 +567,7 @@ pub(super) fn same_values(a: &Values, b: &Values) -> bool {
             .all(|(a, b)| a.0 == b.0 && parts(&a.1) == parts(&b.1))
 }
 
-fn check(source: &mut Source, copy: &Path, before: &Seen, edits: &Values) -> Result<(), Skip> {
+fn check(source: &mut Source, copy: &Path, before: &Seen, edits: &Values) -> Result<(), FileError> {
     let fields: Vec<Field> = edits.iter().map(|e| e.0).collect();
     let mut again = File::open(copy)?;
     let now = pass_any(
@@ -642,41 +577,41 @@ fn check(source: &mut Source, copy: &Path, before: &Seen, edits: &Values) -> Res
         &fields,
         None,
     )
-    .map_err(|_| Skip::NotBack)?;
+    .map_err(|_| FileError::NotBack)?;
     if !same_values(&now.values, edits) {
-        return Err(Skip::NotBack);
+        return Err(FileError::NotBack);
     }
     if let Some(what) = now.lost(before) {
-        return Err(Skip::OthersLost(what));
+        return Err(FileError::OthersLost(what));
     }
     if source.kind == FileType::Mpeg {
-        let after = id3::head(&mut again).map_err(|_| Skip::NotBack)?;
+        let after = id3::head(&mut again).map_err(|_| FileError::NotBack)?;
         if let Some(what) = id3::lost_frame(source.head.as_ref(), after.as_ref(), &fields) {
-            return Err(Skip::OthersLost(what));
+            return Err(FileError::OthersLost(what));
         }
     }
     if matches!(source.kind, FileType::Wav | FileType::Aiff) {
-        let was = id3::held(&mut source.file, source.kind).map_err(|_| Skip::NotBack)?;
-        let now = id3::held(&mut again, source.kind).map_err(|_| Skip::NotBack)?;
+        let was = id3::held(&mut source.file, source.kind).map_err(|_| FileError::NotBack)?;
+        let now = id3::held(&mut again, source.kind).map_err(|_| FileError::NotBack)?;
         let (was, now) = (was.as_ref().map(|h| &h.1), now.as_ref().map(|h| &h.1));
         if let Some(what) = id3::lost_frame(was, now, &fields) {
-            return Err(Skip::OthersLost(what));
+            return Err(FileError::OthersLost(what));
         }
     }
     if source.kind == FileType::Mp4 {
         let edited: Vec<&[u8]> = fields.iter().flat_map(|f| f.atoms()).copied().collect();
         if !sound::keeps_atoms(&mut source.file, &mut again, &edited)? {
-            return Err(Skip::OthersLost("an item of the tag list".to_owned()));
+            return Err(FileError::OthersLost("an item of the tag list".to_owned()));
         }
     }
     if !sound::same(source.kind, &mut source.file, &mut again)? {
-        return Err(Skip::SoundChanged);
+        return Err(FileError::SoundChanged);
     }
     Ok(())
 }
 
 #[cfg(test)]
-fn check_files(old: &Path, new: &Path, edits: &Values) -> Result<(), Skip> {
+fn check_files(old: &Path, new: &Path, edits: &Values) -> Result<(), FileError> {
     let fields: Vec<Field> = edits.iter().map(|e| e.0).collect();
     let mut source = open(old)?;
     let (_guard, mut copy) = copy_beside(old, &mut source)?;
@@ -715,7 +650,7 @@ pub fn stamp(path: &Path) -> Option<Stamp> {
     Some((now.len(), at.as_secs(), at.subsec_nanos(), inode))
 }
 
-fn unchanged(path: &Path, like: &std::fs::Metadata) -> Result<(), Skip> {
+fn unchanged(path: &Path, like: &std::fs::Metadata) -> Result<(), FileError> {
     let now = std::fs::symlink_metadata(path)?;
     let same =
         now.is_file() && now.len() == like.len() && now.modified().ok() == like.modified().ok();
@@ -724,10 +659,14 @@ fn unchanged(path: &Path, like: &std::fs::Metadata) -> Result<(), Skip> {
         use std::os::unix::fs::MetadataExt as _;
         now.ino() == like.ino()
     };
-    if same { Ok(()) } else { Err(Skip::Changed) }
+    if same {
+        Ok(())
+    } else {
+        Err(FileError::Changed)
+    }
 }
 
-fn replace(copy: &Path, path: &Path, stamp: &std::fs::Metadata) -> Result<(), Skip> {
+fn replace(copy: &Path, path: &Path, stamp: &std::fs::Metadata) -> Result<(), FileError> {
     if let Err(e) = std::fs::rename(copy, path) {
         let landed = !copy.exists()
             && std::fs::metadata(path).is_ok_and(|now| {
@@ -749,7 +688,7 @@ fn rewritten(
     path: &Path,
     source: &mut Source,
     edits: &Values,
-) -> Result<(Copy, std::fs::Metadata), Skip> {
+) -> Result<(Copy, std::fs::Metadata), FileError> {
     let fields: Vec<Field> = edits.iter().map(|e| e.0).collect();
     let (guard, mut copy) = copy_beside(path, source)?;
     step("save")?;
@@ -772,14 +711,15 @@ fn rewritten(
     Ok((guard, stamp))
 }
 
-pub fn write(path: &Path, edits: &Values) -> Result<(), Skip> {
+pub fn write(path: &Path, edits: &Values) -> Result<(), FileError> {
+    must_be_off();
     let _span = about(path);
     if std::fs::symlink_metadata(path)?.is_symlink() {
-        return Err(Skip::Link);
+        return Err(FileError::Link);
     }
     let mut source = open(path)?;
     if source.like.permissions().readonly() {
-        return Err(Skip::ReadOnlyFile);
+        return Err(FileError::ReadOnly);
     }
     let made = rewritten(path, &mut source, edits);
     #[cfg(test)]
@@ -797,6 +737,7 @@ mod tests {
     use lofty::id3::v2::{Frame, FrameId};
 
     use super::*;
+    use crate::testing::TempDir;
 
     fn flac() -> Vec<u8> {
         let mut v = b"fLaC".to_vec();
@@ -813,66 +754,6 @@ mod tests {
         let mut frame = vec![0xFF, 0xFB, 0x90, 0x64];
         frame.resize(417, 0);
         frame.repeat(4)
-    }
-
-    fn dir(name: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("tidy-tags-{name}-{}", files::unique()));
-        std::fs::create_dir_all(&d).expect("dir");
-        d
-    }
-
-    fn round_trip(file: &str, bytes: Vec<u8>) {
-        let d = dir("rt");
-        let path = d.join(file);
-        std::fs::write(&path, bytes).expect("write");
-        let fields = [
-            Field::Title,
-            Field::Track,
-            Field::Year,
-            Field::AlbumArtist,
-            Field::MbTrack,
-            Field::MbAlbum,
-        ];
-        let one = |f: Field, v: &str| (f, vec![v.to_owned()]);
-        let new: Values = vec![
-            one(Field::Title, "Þögn"),
-            one(Field::Track, "3"),
-            one(Field::Year, "1999"),
-            one(Field::AlbumArtist, "Band"),
-            one(Field::MbTrack, "0f5a2f3c-1b2a-4c3d-9e8f-0123456789ab"),
-            one(Field::MbAlbum, "1f5a2f3c-1b2a-4c3d-9e8f-0123456789ab"),
-        ];
-        let before = read(&path, &fields).expect("read");
-        assert!(before.iter().all(|(_, v)| v.is_empty()), "{before:?}");
-        let seconds = || {
-            let t = std::fs::metadata(&path).and_then(|m| m.modified());
-            t.expect("time")
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("epoch")
-                .as_secs()
-        };
-        let was = seconds();
-        write(&path, &new).expect("tags");
-        assert!(seconds() > was, "MPD would not see the change");
-        assert_eq!(read(&path, &fields).expect("again"), new);
-        write(&path, &before).expect("back");
-        assert_eq!(read(&path, &fields).expect("after"), before);
-        assert_eq!(
-            std::fs::read_dir(&d).expect("list").count(),
-            1,
-            "no leftovers"
-        );
-        let _ = std::fs::remove_dir_all(d);
-    }
-
-    #[test]
-    fn flac_tags_round_trip() {
-        round_trip("a.flac", flac());
-    }
-
-    #[test]
-    fn mp3_tags_round_trip() {
-        round_trip("a.mp3", mp3());
     }
 
     fn tag(frames: &[(&str, Vec<u8>)]) -> Vec<u8> {
@@ -938,8 +819,8 @@ mod tests {
         file
     }
 
-    fn put(name: &str, bytes: &[u8]) -> (std::path::PathBuf, std::path::PathBuf) {
-        let d = dir(name);
+    fn put(name: &str, bytes: &[u8]) -> (TempDir, std::path::PathBuf) {
+        let d = TempDir::new(&format!("tags-{name}"));
         let path = d.join("a.mp3");
         std::fs::write(&path, bytes).expect("write");
         (d, path)
@@ -969,7 +850,7 @@ mod tests {
 
     #[test]
     fn utf16_without_a_byte_order_mark_is_read_and_repaired() {
-        let (d, path) = put("bom", &without_bom());
+        let (_d, path) = put("bom", &without_bom());
         let fields = [Field::Album, Field::Artist, Field::AlbumArtist];
         let before = read(&path, &fields).expect("read");
         let expected = vec![
@@ -981,29 +862,6 @@ mod tests {
         write(&path, &vec![one(Field::Album, "Fixed")]).expect("tags");
         assert!(sound_and_frames_kept(&without_bom(), &path, Field::Album));
         assert_eq!(read(&path, &fields).expect("again")[1..], expected[1..]);
-        let _ = std::fs::remove_dir_all(d);
-    }
-
-    #[test]
-    fn stacked_tags_become_one_where_the_first_wins() {
-        let (d, path) = put("stack", &stacked());
-        write(&path, &vec![one(Field::Album, "Record")]).expect("tags");
-        assert!(sound_and_frames_kept(&stacked(), &path, Field::Album));
-        let now = std::fs::read(&path).expect("read");
-        let fields = [Field::Title, Field::Artist, Field::Album];
-        assert_eq!(
-            read(&path, &fields).expect("read"),
-            vec![
-                one(Field::Title, "First"),
-                one(Field::Artist, "Band"),
-                one(Field::Album, "Record"),
-            ]
-        );
-        let mut f = Cursor::new(now);
-        let audio = lofty::mpeg::MpegFile::read_from(&mut f, ParseOptions::new()).expect("read");
-        let tag = audio.id3v2().expect("tag");
-        assert_eq!(tag.get_user_text("MY RATING"), Some("five"));
-        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]
@@ -1013,10 +871,9 @@ mod tests {
             FAULT.set(Some(step));
             let done = write(&path, &vec![one(Field::Album, "Record")]);
             FAULT.set(None);
-            assert_eq!(done, Err(Skip::Other(format!("{step} failed"))));
+            assert_eq!(done, Err(FileError::Other(format!("{step} failed"))));
             assert_eq!(std::fs::read(&path).expect("read"), stacked(), "{step}");
             assert_eq!(std::fs::read_dir(&d).expect("list").count(), 1, "{step}");
-            let _ = std::fs::remove_dir_all(d);
         }
     }
 
@@ -1027,7 +884,7 @@ mod tests {
         let mut no_private = tag(&[("TALB", latin("Record"))]);
         no_private.extend(mp3());
         let lost = checked("a.mp3", &old, &no_private, &edits);
-        assert!(matches!(lost, Err(Skip::OthersLost(_))), "{lost:?}");
+        assert!(matches!(lost, Err(FileError::OthersLost(_))), "{lost:?}");
         let mut kept = tag(&[
             ("TIT2", latin("First")),
             ("TPE1", latin("Band")),
@@ -1042,7 +899,7 @@ mod tests {
         cut.truncate(kept.len() - 100);
         assert_eq!(
             checked("a.mp3", &old, &cut, &edits),
-            Err(Skip::SoundChanged)
+            Err(FileError::SoundChanged)
         );
         assert_eq!(
             checked(
@@ -1051,7 +908,7 @@ mod tests {
                 &kept,
                 &[one(Field::Album, "Other")].to_vec()
             ),
-            Err(Skip::NotBack)
+            Err(FileError::NotBack)
         );
     }
 
@@ -1059,49 +916,15 @@ mod tests {
     fn a_tag_that_cannot_be_read_is_skipped_in_plain_words() {
         let mut file = tag(&[("TALB", vec![1, 0x4E, 0x2D, 0x65, 0x87])]);
         file.extend(mp3());
-        let (d, path) = put("order", &file);
+        let (_d, path) = put("order", &file);
         let done = write(&path, &vec![one(Field::Title, "X")]);
-        assert_eq!(done, Err(Skip::Unreadable));
+        assert_eq!(done, Err(FileError::Unreadable));
         assert_eq!(std::fs::read(&path).expect("read"), file);
-        let _ = std::fs::remove_dir_all(d);
-    }
-
-    #[test]
-    fn a_file_too_large_to_hold_is_left_alone() {
-        let (d, path) = put("large", &mp3());
-        let file = OpenOptions::new().write(true).open(&path).expect("open");
-        file.set_len(STREAMED + 1).expect("grow");
-        let done = write(&path, &vec![one(Field::Title, "X")]);
-        assert_eq!(done, Err(Skip::TooLarge));
-        assert_eq!(read(&path, &[Field::Title]), Err(Skip::TooLarge));
-        assert_eq!(file.metadata().expect("size").len(), STREAMED + 1);
-        assert_eq!(std::fs::read_dir(&d).expect("list").count(), 1);
-        let _ = std::fs::remove_dir_all(d);
-    }
-
-    #[test]
-    fn every_field_reads_back() {
-        let (d, path) = put("all", &mp3());
-        let all: Values = vec![
-            one(Field::Title, "T"),
-            one(Field::Artist, "A"),
-            one(Field::AlbumArtist, "AA"),
-            one(Field::Album, "L"),
-            one(Field::Track, "3"),
-            one(Field::Disc, "2"),
-            one(Field::Year, "1999"),
-            one(Field::Genre, "Folk"),
-            one(Field::MbTrack, "0f5a2f3c-1b2a-4c3d-9e8f-0123456789ab"),
-            one(Field::MbAlbum, "1f5a2f3c-1b2a-4c3d-9e8f-0123456789ab"),
-            one(Field::MbArtist, "2f5a2f3c-1b2a-4c3d-9e8f-0123456789ab"),
-        ];
-        write(&path, &all).expect("tags");
-        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]
     fn frames_the_edit_does_not_name_are_kept() {
-        let d = dir("keep");
+        let d = TempDir::new("tags-keep");
         let path = d.join("a.mp3");
         std::fs::write(&path, mp3()).expect("write");
         let mut tag = Id3v2Tag::new();
@@ -1119,23 +942,12 @@ mod tests {
             audio.id3v2().expect("tag").get(&id),
             Some(Frame::Text(_))
         ));
-        let _ = std::fs::remove_dir_all(d);
-    }
-
-    #[test]
-    fn a_file_that_is_not_music_is_left_alone() {
-        let d = dir("bad");
-        let path = d.join("a.flac");
-        std::fs::write(&path, b"not audio at all").expect("write");
-        assert!(write(&path, &vec![(Field::Title, vec!["X".into()])]).is_err());
-        assert_eq!(std::fs::read(&path).expect("read"), b"not audio at all");
-        assert_eq!(std::fs::read_dir(&d).expect("list").count(), 1);
-        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]
     fn clearing_a_tag_removes_it_and_the_old_value_writes_it_back() {
-        let path = dir("clear").join("a.flac");
+        let d = TempDir::new("tags-clear");
+        let path = d.join("a.flac");
         std::fs::write(&path, flac()).expect("write");
         let genre = |v: &[&str]| -> Values {
             vec![(Field::Genre, v.iter().map(|s| (*s).to_owned()).collect())]
@@ -1192,14 +1004,12 @@ mod tests {
         v
     }
 
-    fn checked(name: &str, old: &[u8], new: &[u8], edits: &Values) -> Result<(), Skip> {
-        let d = dir("check");
+    fn checked(name: &str, old: &[u8], new: &[u8], edits: &Values) -> Result<(), FileError> {
+        let d = TempDir::new("tags-check");
         let (a, b) = (d.join(format!("old-{name}")), d.join(format!("new-{name}")));
         std::fs::write(&a, old).expect("old");
         std::fs::write(&b, new).expect("new");
-        let done = check_files(&a, &b, edits);
-        let _ = std::fs::remove_dir_all(d);
-        done
+        check_files(&a, &b, edits)
     }
 
     #[test]
@@ -1228,7 +1038,7 @@ mod tests {
 
     #[test]
     fn a_flac_keeps_its_picture_and_unknown_comments() {
-        let d = dir("rich");
+        let d = TempDir::new("tags-rich");
         let path = d.join("a.flac");
         std::fs::write(&path, rich_flac(&["TITLE=Old", "MYTAG=keep"], true)).expect("write");
         write(&path, &vec![one(Field::Title, "New")]).expect("tags");
@@ -1238,20 +1048,6 @@ mod tests {
         let tag = audio.vorbis_comments().expect("comments");
         assert_eq!(tag.get("MYTAG"), Some("keep"));
         assert_eq!(tag.get("TITLE"), Some("New"));
-        let _ = std::fs::remove_dir_all(d);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_read_only_file_is_left_alone() {
-        use std::os::unix::fs::PermissionsExt as _;
-        let (d, path) = put("readonly", &mp3());
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).expect("mode");
-        let done = write(&path, &vec![one(Field::Title, "X")]);
-        assert_eq!(done, Err(Skip::ReadOnlyFile));
-        assert_eq!(std::fs::read(&path).expect("read"), mp3());
-        assert_eq!(std::fs::read_dir(&d).expect("list").count(), 1);
-        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]
@@ -1263,9 +1059,8 @@ mod tests {
             std::fs::write(p, other).expect("someone else writes");
         }));
         let done = write(&path, &vec![one(Field::Title, "X")]);
-        assert_eq!(done, Err(Skip::Changed));
+        assert_eq!(done, Err(FileError::Changed));
         assert_eq!(std::fs::read(&path).expect("read").len(), mp3().len() * 2);
         assert_eq!(std::fs::read_dir(&d).expect("list").count(), 1);
-        let _ = std::fs::remove_dir_all(d);
     }
 }

@@ -1,10 +1,9 @@
-//! Likes and dislikes, end to end. See docs/ARCHITECTURE.md, "Ratings".
-
 mod resolve;
 mod skip;
 mod store;
 mod taste;
 
+use crate::util::lock;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -25,7 +24,6 @@ struct Inner {
     data: Data,
     found: resolve::Found,
     taste: Arc<Taste>,
-    /// The index `found` and `taste` were made from.
     index: Arc<Index>,
 }
 
@@ -38,7 +36,6 @@ pub struct Ratings {
 }
 
 impl Ratings {
-    /// Loads the ratings and follows the library. Needs a Tokio runtime.
     pub fn start(library: Option<library::Handle>, state_dir: Option<PathBuf>) -> Arc<Self> {
         let me = Self::new(library, state_dir);
         if let Some(mut rx) = me.library.as_ref().map(library::Handle::subscribe) {
@@ -75,9 +72,8 @@ impl Ratings {
         self.view.subscribe()
     }
 
-    /// The lock, with everything matched against the library as it is now.
     fn current(&self) -> std::sync::MutexGuard<'_, Inner> {
-        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let mut inner = lock(&self.inner);
         if let Some(index) = self.library.as_ref().map(library::Handle::raw_index)
             && index.built_ms > 0
             && !Arc::ptr_eq(&index, &inner.index)
@@ -139,12 +135,11 @@ impl Ratings {
             .map(|&i| inner.data.albums[i].rating)
     }
 
-    /// Rates a track or an album; `None` clears it.
     pub fn rate(&self, item: &LibItem, rating: Option<Rating>) -> Result<(), String> {
         let mut inner = self.current();
         let index = inner.index.clone();
         let mut data = inner.data.clone();
-        let at_ms = crate::lidarr::now_ms();
+        let at_ms = crate::util::now_ms();
         match item {
             LibItem::Track { uri } => {
                 let (al, t) = index
@@ -190,14 +185,17 @@ impl Ratings {
         Ok(())
     }
 
-    /// Sets the rating of an album that is not in the library any more (a restore from the
-    /// trash puts back what it had).
-    pub fn set_gone_album(&self, artist: &str, title: &str, rating: Option<Rating>) {
+    pub fn set_gone_album(
+        &self,
+        artist: &str,
+        title: &str,
+        rating: Option<Rating>,
+    ) -> Result<(), String> {
         let mut inner = self.current();
         let wanted = (fold(artist), fold(title));
         let same = |k: &AlbumKey| (fold(&k.artist), fold(&k.title)) == wanted;
         let Some(i) = inner.data.albums.iter().position(|a| same(&a.key)) else {
-            return;
+            return Ok(());
         };
         match rating {
             Some(r) => inner.data.albums[i].rating = r,
@@ -205,13 +203,11 @@ impl Ratings {
                 inner.data.albums.remove(i);
             }
         }
-        if let Err(e) = store::save(self.path.as_ref(), &inner.data) {
-            tracing::warn!(error = %e, "cannot save ratings.json");
-        }
+        let saved = store::save(self.path.as_ref(), &inner.data);
         self.rematch(&mut inner);
+        saved
     }
 
-    /// What is rated and in the library, newest first.
     pub fn list(&self) -> RatedList {
         let inner = self.current();
         let index = &inner.index;
@@ -258,25 +254,19 @@ impl Ratings {
         }
     }
 
-    /// The whole of `ratings.json`, for the download in the interface.
     pub fn export(&self) -> Vec<u8> {
         serde_json::to_vec_pretty(&self.current().data).unwrap_or_default()
     }
 
-    /// The user picked this one: it plays even if disliked.
     pub fn chose_id(&self, id: u32) {
-        *self.chosen.lock().unwrap_or_else(|p| p.into_inner()) = Some(skip::Chosen::Id(id));
+        *lock(&self.chosen) = Some(skip::Chosen::Id(id));
     }
 
     pub fn chose_uri(&self, uri: &str) {
-        *self.chosen.lock().unwrap_or_else(|p| p.into_inner()) =
-            Some(skip::Chosen::Uri(uri.to_owned()));
+        *lock(&self.chosen) = Some(skip::Chosen::Uri(uri.to_owned()));
     }
 
     fn chosen(&self) -> Option<skip::Chosen> {
-        self.chosen
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()
+        lock(&self.chosen).clone()
     }
 }

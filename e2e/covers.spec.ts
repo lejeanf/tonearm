@@ -1,34 +1,14 @@
-/**
- * The cover finder's review flow on a real server and a temporary music folder: an album
- * without a cover is listed in the table, its row unfolds, a photo is uploaded and framed,
- * the candidate is written as cover.jpg, and Undo takes it away again.
- *
- * The library is the fake MPD's demo library, whose "Night Trains" has no picture; its folder
- * exists in the temporary music root, so the finder writes there and the library re-reads it.
- * Online sources are turned off (TONEARM_COVER_SOURCES=false): the test never contacts
- * MusicBrainz or any other site. Needs the Tonearm binary (TONEARM_BIN) and the fake MPD
- * (TONEARM_FAKE_MPD).
- */
 import { expect, test, type Page } from "@playwright/test";
-import { deflateSync } from "node:zlib";
-import { startServer } from "./start-server.mjs";
+import { gotoReady, useServer } from "./helpers";
+import { png } from "./png";
 
 const ALBUM = "Sample Quartet/Night Trains";
 
-let target: Awaited<ReturnType<typeof startServer>>;
-test.beforeAll(async () => {
-  target = await startServer({
-    music: [`${ALBUM}/01 Platform.flac`, `${ALBUM}/02 Signal.flac`],
-    env: { TONEARM_COVER_SOURCES: "false" },
-    library: "demo",
-  });
-});
-test.afterAll(async () => {
-  await target?.stop();
-});
-test.beforeEach(() => {
-  test.skip(!target.hasPlayer, "needs the Tonearm server and the fake MPD (TONEARM_BIN, TONEARM_FAKE_MPD)");
-});
+const target = useServer({
+  music: [`${ALBUM}/01 Platform.flac`, `${ALBUM}/02 Signal.flac`],
+  env: { TONEARM_COVER_SOURCES: "false" },
+  library: "demo",
+}, { needs: "player" });
 
 const row = (page: Page) => page.getByRole("button", { name: "Search a cover for Night Trains" });
 
@@ -37,49 +17,7 @@ const fold = (page: Page) => page.locator("ul.ctbl > li.open");
 const count = (page: Page, name: string | RegExp) => page.locator(".sumbar").getByRole("button", { name });
 
 async function open(page: Page, hash: string) {
-  await page.goto(`${target.url}/${hash}`);
-  await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
-}
-
-function png(w: number, h: number): Buffer {
-  const table = Array.from({ length: 256 }, (_, n) => {
-    let c = n;
-    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    return c >>> 0;
-  });
-  const crc = (b: Buffer) => {
-    let c = 0xffffffff;
-    for (const x of b) c = table[(c ^ x) & 0xff] ^ (c >>> 8);
-    return (c ^ 0xffffffff) >>> 0;
-  };
-  const chunk = (type: string, data: Buffer) => {
-    const len = Buffer.alloc(4);
-    len.writeUInt32BE(data.length);
-    const td = Buffer.concat([Buffer.from(type, "ascii"), data]);
-    const sum = Buffer.alloc(4);
-    sum.writeUInt32BE(crc(td));
-    return Buffer.concat([len, td, sum]);
-  };
-  const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(w, 0);
-  ihdr.writeUInt32BE(h, 4);
-  ihdr[8] = 8;
-  ihdr[9] = 2;
-  const raw = Buffer.alloc((w * 3 + 1) * h);
-  for (let y = 0; y < h; y++) {
-    const row = y * (w * 3 + 1);
-    for (let x = 0; x < w; x++) {
-      raw[row + 1 + x * 3] = (x * 255) / w;
-      raw[row + 2 + x * 3] = (y * 255) / h;
-      raw[row + 3 + x * 3] = 128;
-    }
-  }
-  return Buffer.concat([
-    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-    chunk("IHDR", ihdr),
-    chunk("IDAT", deflateSync(raw)),
-    chunk("IEND", Buffer.alloc(0)),
-  ]);
+  await gotoReady(page, `${target.url}/${hash}`);
 }
 
 test("on a phone the row says what was found under the album", async ({ page }) => {
@@ -114,7 +52,6 @@ test("an uploaded photo is framed, written as cover.jpg and undone", async ({ pa
   await expect(page.getByText("cover.jpg written, 400 × 400")).toBeVisible();
   expect(target.musicFile(`${ALBUM}/cover.jpg`)).toBe(true);
   await expect(count(page, /missing/)).toHaveCount(0);
-  // The table follows, without reloading the page: 400 px is under 500, so the album is low-res now.
   await expect(page.getByText("Sample Quartet · 400 px")).toBeVisible();
   await expect.poll(() => page.locator("ul.ctbl > li", { hasText: "Night Trains" }).locator(".c-now img").evaluate((i: HTMLImageElement) => i.naturalWidth)).toBeGreaterThan(0);
 
@@ -130,7 +67,6 @@ test("a picture that is not an image is refused before anything is written", asy
   await row(page).click();
   const sheet = fold(page);
   await sheet.getByRole("button", { name: "Upload", exact: true }).click();
-  // Named and typed as a PNG, but it is text: the server looks at the bytes.
   await sheet.getByLabel(/Image file/).setInputFiles({ name: "fake.png", mimeType: "image/png", buffer: Buffer.from("not a picture at all") });
   await sheet.getByRole("button", { name: "Add to candidates" }).click();
   await expect(sheet.getByRole("alert")).toBeVisible();

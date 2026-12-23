@@ -1,15 +1,5 @@
-// A fake Lidarr (API v1, the few calls Tonearm makes) for the Requests tests: one artist that
-// Lidarr already holds, eight albums and two singles, and "The Example Band" (also in the demo
-// library) with a fresh and an upcoming release for Discover; "Sample Quartet" is in the demo
-// library but not in Lidarr, and Lidarr's lookup knows it (artists added are kept in `posted`). Nothing is ever downloaded: a requested
-// album is monitored and searched for, and stays "requested". `slowSearch(ms)` makes searches
-// and lookups take that long, like a Lidarr asking its metadata server about a new term.
-// The indexers offer three releases of "Studio Album 2", all rejected; one that is grabbed sits
-// stalled in the queue until it is removed. `holdSearch(true)` keeps search commands running.
-// It also plays MusicBrainz (`/ws/2/`, the server's `TONEARM_MUSICBRAINZ_URL`): Example Artist
-// has a duo and an alias, and the label "Sunday Tapes" releases the duo, Sample Quartet
-// ("Night Trains", in the demo library) and Example Artist ("Studio Album 1").
 import http from "node:http";
+import { listen } from "./fake-server.mjs";
 
 export const ARTIST = "11111111-aaaa-4bbb-8ccc-000000000001";
 export const BAND = "11111111-aaaa-4bbb-8ccc-000000000002";
@@ -26,7 +16,6 @@ const release = (rg, ...artists) => ({
   "artist-credit": artists.map(([id, name]) => ({ artist: { id, name } })),
 });
 
-// MusicBrainz's answers, or null.
 function musicbrainz(p, q) {
   if (p === `/ws/2/artist/${ARTIST}`) {
     return {
@@ -36,7 +25,6 @@ function musicbrainz(p, q) {
   if (p.startsWith("/ws/2/artist/")) return { relations: [] };
   if (p === "/ws/2/label/" || p === "/ws/2/label") {
     const asked = (q.get("query") ?? "").toLowerCase();
-    // MusicBrainz having a bad moment.
     if (asked.includes("outage")) return null;
     return { labels: asked.includes("sunday") ? [{ id: LABEL, name: "Sunday Tapes", score: 100 }] : [] };
   }
@@ -88,7 +76,6 @@ const band = {
   images: [],
 };
 
-// `folders`: artists with a folder under the root. `naming`: Lidarr's naming settings.
 export function launchFakeLidarr({ folders = [], naming } = {}) {
   const posted = [];
   const extra = [band, ...folders.map((f, i) => ({ ...artist(60 + i), artistName: f, path: `/music/${f}` }))];
@@ -248,30 +235,22 @@ export function launchFakeLidarr({ folders = [], naming } = {}) {
       }, slow);
     });
   });
-  return new Promise((resolve) => {
-    server.listen(0, "127.0.0.1", () => {
-      const { port } = server.address();
-      resolve({
-        url: `http://127.0.0.1:${port}`,
-        albums,
-        posted,
-        forbid: (on = true) => {
-          state.forbidden = on;
-        },
-        commands,
-        grabbed,
-        blocklisted,
-        holdSearch: (on) => {
-          state.holdSearch = on;
-        },
-        slowSearch: (ms) => {
-          state.slowMs = ms;
-        },
-        stop: async () => {
-          server.closeAllConnections();
-          server.close();
-        },
-      });
-    });
-  });
+  return listen(server).then(({ url, stop }) => ({
+    url,
+    albums,
+    posted,
+    forbid: (on = true) => {
+      state.forbidden = on;
+    },
+    commands,
+    grabbed,
+    blocklisted,
+    holdSearch: (on) => {
+      state.holdSearch = on;
+    },
+    slowSearch: (ms) => {
+      state.slowMs = ms;
+    },
+    stop,
+  }));
 }

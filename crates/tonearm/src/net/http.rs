@@ -1,30 +1,28 @@
-//! The small HTTP(S) client of the updater and Lidarr. See docs/ARCHITECTURE.md, "Updater HTTP client".
-
 use std::net::SocketAddr;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 const MAX_HEAD: usize = 16 * 1024;
+const MAX_CHUNK_LINE: usize = 1024;
+const READ_IDLE: std::time::Duration = std::time::Duration::from_secs(300);
+const MAX_TARGET_LEN: usize = 4096;
 
-/// A checked `http`/`https` address, split for the request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
     pub https: bool,
-    /// Lowercase; IPv6 literals without brackets.
     pub host: String,
-    /// The port given in the address, if any.
     pub explicit_port: Option<u16>,
-    /// Everything after the authority, without the fragment; `/` when there is nothing.
     pub path: String,
 }
 
 impl Target {
-    /// Splits an `http(s)://host[:port]/path?query` address. Refuses user names, spaces and
-    /// control characters; says nothing about *where* the host is (the caller's job).
     pub fn parse(url: &str) -> Result<Self, String> {
         let url = url.trim();
-        if url.len() > 4096 || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        if url.is_empty() {
+            return Err("the address is empty".into());
+        }
+        if url.len() > MAX_TARGET_LEN || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
             return Err("the address is not valid".into());
         }
         let (https, rest) = if let Some(r) = strip_prefix_ci(url, "https://") {
@@ -76,8 +74,9 @@ impl Target {
 }
 
 fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
-    (s.len() >= prefix.len() && s[..prefix.len()].eq_ignore_ascii_case(prefix))
-        .then(|| &s[prefix.len()..])
+    s.get(..prefix.len())
+        .filter(|start| start.eq_ignore_ascii_case(prefix))
+        .map(|_| &s[prefix.len()..])
 }
 
 fn split_host_port(authority: &str) -> Result<(String, Option<u16>), String> {
@@ -101,7 +100,6 @@ fn split_host_port(authority: &str) -> Result<(String, Option<u16>), String> {
     }
 }
 
-/// The request line's protocol. HTTP/1.0 makes servers send a plain body (no chunks).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Version {
     Http10,
@@ -110,7 +108,6 @@ pub enum Version {
 
 #[derive(Debug, Clone)]
 pub struct Head {
-    /// The whole head as received (status line and headers), without the blank line.
     pub raw: String,
     pub status: u16,
     pub headers: Vec<(String, String)>,
@@ -135,11 +132,14 @@ impl Head {
         }
     }
 
-    /// The first value of a header (`name` in lowercase).
     pub fn get(&self, name: &str) -> Option<&str> {
+        self.all(name).next()
+    }
+
+    pub fn all(&self, name: &str) -> impl Iterator<Item = &str> {
         self.headers
             .iter()
-            .find(|(k, _)| k == name)
+            .filter(move |(k, _)| k == name)
             .map(|(_, v)| v.as_str())
     }
 
@@ -155,17 +155,13 @@ impl Head {
 
 type Stream = Box<dyn AsyncRead + Unpin + Send>;
 
-/// The rest of a response after its head.
 pub struct Body {
     stream: Stream,
-    /// Bytes read past the head.
     buffered: Vec<u8>,
     chunked: bool,
     length: Option<u64>,
 }
 
-/// Connects to `addr`, sends `GET target.path` with `headers` (besides `Host`, `User-Agent`,
-/// `Accept-Encoding: identity` and `Connection: close`) and reads the response head.
 pub async fn get(
     addr: SocketAddr,
     target: &Target,
@@ -175,13 +171,10 @@ pub async fn get(
     request(addr, target, "GET", version, headers, None).await
 }
 
-/// How long [`request`] waits for the TCP connection.
 const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Start of the error [`request`] returns when the TCP connection cannot be made.
 pub const CANNOT_CONNECT: &str = "cannot connect";
 
-/// [`get`] with another method and an optional body (`Content-Length` is added for it).
 pub async fn request(
     addr: SocketAddr,
     target: &Target,
@@ -277,50 +270,13 @@ async fn read_head(mut stream: Stream) -> Result<(Head, Body), String> {
 }
 
 impl Body {
-    /// Reads the whole body, refusing more than `max` bytes. `progress` gets the bytes read
-    /// so far after every read.
-    pub async fn read(
-        mut self,
-        max: usize,
-        mut progress: impl FnMut(u64),
-    ) -> Result<Vec<u8>, String> {
-        if self.length.is_some_and(|n| n > max as u64) {
-            return Err("the response is too big".into());
-        }
-        if self.chunked {
-            return self.read_chunked(max, progress).await;
-        }
-        let mut body = std::mem::take(&mut self.buffered);
-        let mut buf = vec![0u8; 64 * 1024];
-        loop {
-            if body.len() > max {
-                return Err("the response is too big".into());
-            }
-            progress(body.len() as u64);
-            if self.length.is_some_and(|n| body.len() as u64 >= n) {
-                break;
-            }
-            let n = match self.stream.read(&mut buf).await {
-                Ok(0) => break,
-                Ok(n) => n,
-                // TLS peers that close without close_notify: the length check below decides.
-                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
-                Err(e) => return Err(format!("cannot read the body: {e}")),
-            };
-            body.extend_from_slice(&buf[..n]);
-        }
-        if let Some(n) = self.length {
-            if (body.len() as u64) < n {
-                return Err("the connection closed before the end of the body".into());
-            }
-            body.truncate(usize::try_from(n).unwrap_or(usize::MAX));
-        }
+    pub async fn read(self, max: usize, mut progress: impl FnMut(u64)) -> Result<Vec<u8>, String> {
+        let mut body = Vec::new();
+        self.copy_to(&mut body, max as u64, READ_IDLE, |n, _| progress(n))
+            .await?;
         Ok(body)
     }
 
-    /// Writes the body to `out` as it arrives, refusing more than `max` bytes. A read that
-    /// gets nothing for `idle` ends it. `progress` gets the bytes written and the length the
-    /// server announced.
     pub async fn copy_to<W: AsyncWrite + Unpin>(
         mut self,
         out: &mut W,
@@ -328,48 +284,38 @@ impl Body {
         idle: std::time::Duration,
         mut progress: impl FnMut(u64, Option<u64>),
     ) -> Result<u64, String> {
-        let too_big = || "the file is bigger than Tonearm accepts".to_owned();
-        let cut = || "the connection closed before the end of the file".to_owned();
+        let too_big = || "the response is too big".to_owned();
         if self.length.is_some_and(|n| n > max) {
             return Err(too_big());
         }
+        let length = self.length.filter(|_| !self.chunked);
         let mut written = 0u64;
-        // Chunked bodies: bytes left of the current chunk.
         let mut left = 0u64;
-        loop {
+        while length.is_none_or(|n| written < n) {
             if self.chunked && left == 0 {
-                let line_end = loop {
-                    if let Some(i) = self.buffered.windows(2).position(|w| w == b"\r\n") {
-                        break i;
-                    }
-                    if self.buffered.len() > 1024 || !self.fill_within(idle).await? {
-                        return Err(cut());
-                    }
-                };
-                let line = String::from_utf8_lossy(&self.buffered[..line_end]).into_owned();
-                self.buffered.drain(..line_end + 2);
-                if line.is_empty() {
-                    continue;
-                }
-                let size = line.split(';').next().unwrap_or_default().trim();
-                left = u64::from_str_radix(size, 16).map_err(|_| "invalid chunk size")?;
+                left = self.chunk_size(idle).await?;
                 if left == 0 {
                     break;
                 }
+                if written.saturating_add(left) > max {
+                    return Err(too_big());
+                }
             }
             if self.buffered.is_empty() && !self.fill_within(idle).await? {
-                if self.chunked {
+                if self.chunked || length.is_some() {
                     return Err(cut());
                 }
                 break;
             }
-            let mut take = self.buffered.len();
-            if self.chunked {
-                take = take.min(usize::try_from(left).unwrap_or(usize::MAX));
-                left -= take as u64;
-            } else if let Some(n) = self.length {
-                take = take.min(usize::try_from(n - written).unwrap_or(usize::MAX));
-            }
+            let wanted = if self.chunked {
+                left
+            } else {
+                length.map_or(u64::MAX, |n| n - written)
+            };
+            let take = self
+                .buffered
+                .len()
+                .min(usize::try_from(wanted).unwrap_or(usize::MAX));
             written += take as u64;
             if written > max {
                 return Err(too_big());
@@ -378,18 +324,51 @@ impl Body {
                 .await
                 .map_err(|e| format!("cannot write the file: {e}"))?;
             self.buffered.drain(..take);
-            progress(written, self.length);
-            if !self.chunked && self.length.is_some_and(|n| written >= n) {
-                break;
+            progress(written, length);
+            if self.chunked {
+                left -= take as u64;
+                if left == 0 {
+                    self.chunk_end(idle).await?;
+                }
             }
-        }
-        if self.length.is_some_and(|n| written < n) {
-            return Err(cut());
         }
         out.flush()
             .await
             .map_err(|e| format!("cannot write the file: {e}"))?;
         Ok(written)
+    }
+
+    async fn chunk_size(&mut self, idle: std::time::Duration) -> Result<u64, String> {
+        let invalid = || "invalid chunk size".to_owned();
+        let line_end = loop {
+            if let Some(i) = self.buffered.windows(2).position(|w| w == b"\r\n") {
+                break i;
+            }
+            if self.buffered.len() > MAX_CHUNK_LINE {
+                return Err(invalid());
+            }
+            if !self.fill_within(idle).await? {
+                return Err(cut());
+            }
+        };
+        let line = String::from_utf8_lossy(&self.buffered[..line_end]);
+        let size = line.split(';').next().unwrap_or_default().trim();
+        let size = u64::from_str_radix(size, 16).map_err(|_| invalid())?;
+        self.buffered.drain(..line_end + 2);
+        Ok(size)
+    }
+
+    async fn chunk_end(&mut self, idle: std::time::Duration) -> Result<(), String> {
+        while self.buffered.len() < 2 {
+            if !self.fill_within(idle).await? {
+                return Err(cut());
+            }
+        }
+        if !self.buffered.starts_with(b"\r\n") {
+            return Err("invalid chunk".into());
+        }
+        self.buffered.drain(..2);
+        Ok(())
     }
 
     async fn fill_within(&mut self, idle: std::time::Duration) -> Result<bool, String> {
@@ -398,7 +377,6 @@ impl Body {
             .map_err(|_| "the server stopped sending".to_owned())?
     }
 
-    /// More bytes into `self.buffered`; `false` at the end of the stream.
     async fn fill(&mut self) -> Result<bool, String> {
         let mut buf = [0u8; 16 * 1024];
         match self.stream.read(&mut buf).await {
@@ -411,51 +389,10 @@ impl Body {
             Err(e) => Err(format!("cannot read the body: {e}")),
         }
     }
+}
 
-    async fn read_chunked(
-        mut self,
-        max: usize,
-        mut progress: impl FnMut(u64),
-    ) -> Result<Vec<u8>, String> {
-        let truncated = || "the connection closed inside a chunk".to_owned();
-        let mut body = Vec::new();
-        loop {
-            let line_end = loop {
-                if let Some(i) = self.buffered.windows(2).position(|w| w == b"\r\n") {
-                    break i;
-                }
-                if self.buffered.len() > 1024 {
-                    return Err("invalid chunk size".into());
-                }
-                if !self.fill().await? {
-                    return Err(truncated());
-                }
-            };
-            let line = String::from_utf8_lossy(&self.buffered[..line_end]).into_owned();
-            let size_text = line.split(';').next().unwrap_or_default().trim();
-            let size = usize::from_str_radix(size_text, 16)
-                .map_err(|_| "invalid chunk size".to_owned())?;
-            self.buffered.drain(..line_end + 2);
-            if size == 0 {
-                // Trailers are not used; whatever follows is ignored.
-                return Ok(body);
-            }
-            if body.len().saturating_add(size) > max {
-                return Err("the response is too big".into());
-            }
-            while self.buffered.len() < size + 2 {
-                if !self.fill().await? {
-                    return Err(truncated());
-                }
-            }
-            body.extend_from_slice(&self.buffered[..size]);
-            if &self.buffered[size..size + 2] != b"\r\n" {
-                return Err("invalid chunk".into());
-            }
-            self.buffered.drain(..size + 2);
-            progress(body.len() as u64);
-        }
-    }
+fn cut() -> String {
+    "the connection closed before the end of the answer".to_owned()
 }
 
 #[cfg(test)]
@@ -490,6 +427,31 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_request_path_keeps_the_query_and_drops_the_fragment() {
+        for (url, path) in [
+            ("https://img.example.com", "/"),
+            ("https://img.example.com/a/b.webp", "/a/b.webp"),
+            ("https://img.example.com/a.png?x=1#f", "/a.png?x=1"),
+            ("https://img.example.com?x=1", "/?x=1"),
+            ("https://img.example.com#/x", "/"),
+            ("http://[2606:4700::1111]:80/l.png", "/l.png"),
+        ] {
+            assert_eq!(Target::parse(url).unwrap().path, path, "{url}");
+        }
+    }
+
+    #[test]
+    fn the_server_parser_bounds_names_and_never_panics() {
+        for odd in ["abcdefé", "abcdefgé", "éééééééé"] {
+            assert!(Target::parse(odd).is_err(), "{odd}");
+        }
+        let url = |n: usize| format!("https://example.com/{}", "a".repeat(n - 20));
+        assert!(Target::parse(&url(MAX_TARGET_LEN)).is_ok());
+        assert!(Target::parse(&url(MAX_TARGET_LEN + 1)).is_err());
+        assert_eq!(Target::parse("  ").unwrap_err(), "the address is empty");
+    }
+
     async fn serve_once(response: &'static [u8]) -> SocketAddr {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap();
@@ -508,6 +470,17 @@ mod tests {
         let (head, body) = get(addr, &t, Version::Http11, &[("Accept", "*/*")]).await?;
         assert_eq!(head.status, 200);
         body.read(max, |_| {}).await
+    }
+
+    async fn copy(response: &'static [u8], max: u64) -> (Vec<u8>, Result<u64, String>) {
+        let addr = serve_once(response).await;
+        let t = Target::parse(&format!("http://{addr}/x")).unwrap();
+        let (_, body) = get(addr, &t, Version::Http11, &[]).await.unwrap();
+        let mut out = Vec::new();
+        let done = body
+            .copy_to(&mut out, max, std::time::Duration::from_secs(5), |_, _| {})
+            .await;
+        (out, done)
     }
 
     #[tokio::test]
@@ -530,45 +503,87 @@ mod tests {
 
     #[tokio::test]
     async fn short_big_and_broken_bodies_are_errors() {
-        assert!(
-            fetch(b"HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\nshort", 100)
+        for short in [
+            &b"HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\nshort"[..],
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhel",
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n",
+        ] {
+            let e = fetch(short, 100).await.unwrap_err();
+            assert!(e.contains("closed before the end"), "{e}");
+        }
+        for (big, max) in [
+            (&b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n0123456789a"[..], 10),
+            (b"HTTP/1.0 200 OK\r\n\r\n0123456789", 5),
+            (
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nb\r\n0123456789a\r\n0\r\n\r\n",
+                10,
+            ),
+        ] {
+            assert_eq!(fetch(big, max).await.unwrap_err(), "the response is too big");
+            let (mut out, to_file) = copy(big, max as u64).await;
+            assert_eq!(to_file.unwrap_err(), "the response is too big");
+            out.truncate(max);
+            assert!(out.len() <= max);
+        }
+        for bad in [
+            &b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n"[..],
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
+        ] {
+            assert_eq!(fetch(bad, 100).await.unwrap_err(), "invalid chunk size");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_chunk_not_followed_by_a_line_break_is_refused() {
+        for bad in [
+            &b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello0\r\n\r\n"[..],
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhelloXX0\r\n\r\n",
+        ] {
+            assert_eq!(fetch(bad, 100).await.unwrap_err(), "invalid chunk");
+            assert_eq!(copy(bad, 100).await.1.unwrap_err(), "invalid chunk");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_chunked_body_fed_one_byte_at_a_time_arrives_whole() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            s.set_nodelay(true).unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = s.read(&mut buf).await;
+            for byte in b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5;x=y\r\nhello\r\n6\r\n world\r\n0\r\n\r\n" {
+                s.write_all(&[*byte]).await.unwrap();
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+        });
+        let t = Target::parse(&format!("http://{addr}/x")).unwrap();
+        let (_, body) = get(addr, &t, Version::Http11, &[]).await.unwrap();
+        let mut seen = Vec::new();
+        let body = body.read(100, |n| seen.push(n)).await.unwrap();
+        assert_eq!(body, b"hello world");
+        assert!(seen.is_sorted(), "{seen:?}");
+        assert_eq!(seen.last(), Some(&11));
+    }
+
+    #[tokio::test]
+    async fn an_empty_body_does_not_wait_for_the_server_to_close() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = s.read(&mut buf).await;
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
                 .await
-                .is_err()
-        );
-        assert!(
-            fetch(b"HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\n", 100)
-                .await
-                .is_err()
-        );
-        assert!(
-            fetch(b"HTTP/1.0 200 OK\r\n\r\n0123456789", 5)
-                .await
-                .is_err()
-        );
-        assert!(
-            fetch(
-                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n",
-                100
-            )
-            .await
-            .is_err()
-        );
-        assert!(
-            fetch(
-                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhel",
-                100
-            )
-            .await
-            .is_err()
-        );
-        assert!(
-            fetch(
-                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n64\r\n",
-                10
-            )
-            .await
-            .is_err()
-        );
+                .unwrap();
+            std::future::pending::<()>().await;
+        });
+        let t = Target::parse(&format!("http://{addr}/x")).unwrap();
+        let (_, body) = get(addr, &t, Version::Http11, &[]).await.unwrap();
+        let read = tokio::time::timeout(std::time::Duration::from_secs(5), body.read(100, |_| {}));
+        assert_eq!(read.await.expect("waited for the close").unwrap(), b"");
     }
 
     #[tokio::test]
@@ -580,5 +595,103 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn a_chunk_announcing_more_than_the_limit_is_refused_before_anything_is_written() {
+        let (out, done) = copy(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nb\r\n0123",
+            10,
+        )
+        .await;
+        assert_eq!(done, Err("the response is too big".to_owned()));
+        assert_eq!(out, b"");
+        let (out, done) = copy(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nb\r\n0123456789a\r\n0\r\n\r\n",
+            11,
+        )
+        .await;
+        assert_eq!(done, Ok(11));
+        assert_eq!(out, b"0123456789a");
+    }
+
+    async fn paced(first: Vec<u8>, then: Vec<u8>, go: tokio::sync::oneshot::Receiver<()>) -> Body {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = s.read(&mut buf).await;
+            s.write_all(&first).await.unwrap();
+            let _ = go.await;
+            let _ = s.write_all(&then).await;
+        });
+        let t = Target::parse(&format!("http://{addr}/x")).unwrap();
+        get(addr, &t, Version::Http11, &[]).await.unwrap().1
+    }
+
+    #[tokio::test]
+    async fn bytes_past_the_announced_length_are_not_written() {
+        let (release, go) = tokio::sync::oneshot::channel();
+        let body = paced(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhe".to_vec(),
+            b"lloEXTRA".to_vec(),
+            go,
+        )
+        .await;
+        let mut release = Some(release);
+        let mut out = Vec::new();
+        let done = body
+            .copy_to(&mut out, 100, std::time::Duration::from_secs(5), |_, _| {
+                if let Some(r) = release.take() {
+                    let _ = r.send(());
+                }
+            })
+            .await;
+        assert_eq!(done, Ok(5));
+        assert_eq!(out, b"hello");
+    }
+
+    #[tokio::test]
+    async fn a_chunk_size_line_that_never_ends_is_refused_while_it_is_still_coming() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = s.read(&mut buf).await;
+            s.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+                .await
+                .unwrap();
+            while s.write_all(&[b'1'; MAX_CHUNK_LINE + 1]).await.is_ok() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        });
+        let t = Target::parse(&format!("http://{addr}/x")).unwrap();
+        let (_, body) = get(addr, &t, Version::Http11, &[]).await.unwrap();
+        let read = tokio::time::timeout(std::time::Duration::from_secs(5), body.read(100, |_| {}));
+        assert_eq!(
+            read.await.expect("still reading the line"),
+            Err("invalid chunk size".to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_chunk_size_line_of_exactly_the_limit_is_read() {
+        let mut first = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5;".to_vec();
+        first.resize(first.len() + MAX_CHUNK_LINE - 2, b'x');
+        let (release, go) = tokio::sync::oneshot::channel();
+        let body = paced(first, b"\r\nhello\r\n0\r\n\r\n".to_vec(), go).await;
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            let _ = release.send(());
+        });
+        assert_eq!(body.read(100, |_| {}).await, Ok(b"hello".to_vec()));
+    }
+
+    #[tokio::test]
+    async fn a_wrong_chunk_ending_is_named_even_when_nothing_follows_it() {
+        let bad = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhelloXX";
+        assert_eq!(fetch(bad, 100).await, Err("invalid chunk".to_owned()));
     }
 }

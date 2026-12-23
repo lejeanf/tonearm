@@ -1,7 +1,3 @@
-//! Automations end to end: a fake Shelly (with Digest login), the scripted MPD and a fake
-//! cuemix-web. The coffee rule turns the monitors on and plays "Morning" once; a second brew
-//! the same day is skipped, and the Activity log says why.
-
 mod support;
 
 use std::net::SocketAddr;
@@ -15,31 +11,35 @@ use support::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::tungstenite::Message;
+use tonearm::automation::shelly::{self, Addr, Policy};
 use tonearm::automation::{FixedClock, Timing};
 use tonearm::engine::{self, EngineConfig};
 use tonearm::mpd::fake::{FakeMpd, Server, demo_library};
-use tonearm::mpd::{Client, Endpoint};
 use tonearm::secrets::Secrets;
 use tonearm::settings::{Settings, Values};
 use tonearm_proto::automation::{
-    Action, AutomationReply, Condition, Device, Outcome, Password, Rule, Trigger, template,
+    Action, AutomationReply, Condition, Device, HISTORY_LEN, Outcome, Password, Readings, Rule,
+    Trigger, template,
 };
 use tonearm_proto::setting::ROOM_CUEMIX_URL;
 use tonearm_proto::{ClientMsg, Command, ServerMsg, Source};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-/// 2026-12-07 (a Monday) at `h:m` UTC, in milliseconds.
 fn at(h: u64, m: u64) -> u64 {
-    let day = 20_429; // days from 1970-01-01 to 2026-12-07
+    let day = 20_429;
     (day * 86_400 + h * 3600 + m * 60) * 1000
 }
 
 #[derive(Default)]
 struct Plug {
+    basic_first: bool,
     watts: f64,
     password: Option<String>,
-    requests: usize,
+    missed: usize,
+    hold_after: Option<usize>,
+    down: bool,
+    off: bool,
 }
 
 struct FakeShelly {
@@ -54,7 +54,7 @@ impl FakeShelly {
         let plug = Arc::new(Mutex::new(Plug {
             watts: 2.0,
             password: password.map(str::to_owned),
-            requests: 0,
+            ..Plug::default()
         }));
         let p = plug.clone();
         tokio::spawn(async move {
@@ -67,6 +67,22 @@ impl FakeShelly {
 
     fn set_watts(&self, w: f64) {
         self.plug.lock().unwrap().watts = w;
+    }
+
+    fn set_down(&self, down: bool) {
+        self.plug.lock().unwrap().down = down;
+    }
+
+    fn set_output(&self, on: bool) {
+        self.plug.lock().unwrap().off = !on;
+    }
+
+    fn missed(&self) -> usize {
+        self.plug.lock().unwrap().missed
+    }
+
+    fn hold_after(&self, misses: Option<usize>) {
+        self.plug.lock().unwrap().hold_after = misses;
     }
 }
 
@@ -87,6 +103,11 @@ fn param<'a>(header: &'a str, name: &str) -> Option<&'a str> {
     }
 }
 
+fn held(plug: &Mutex<Plug>) -> bool {
+    let p = plug.lock().unwrap();
+    p.down && p.hold_after == Some(p.missed)
+}
+
 async fn shelly_answer(mut s: TcpStream, plug: Arc<Mutex<Plug>>) {
     let mut raw = Vec::new();
     let mut buf = [0u8; 2048];
@@ -102,10 +123,16 @@ async fn shelly_answer(mut s: TcpStream, plug: Arc<Mutex<Plug>>) {
         .nth(1)
         .unwrap_or_default()
         .to_owned();
-    let (watts, password) = {
+    while held(&plug) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let (watts, password, output, basic_first) = {
         let mut p = plug.lock().unwrap();
-        p.requests += 1;
-        (p.watts, p.password.clone())
+        if p.down {
+            p.missed += 1;
+            return;
+        }
+        (p.watts, p.password.clone(), !p.off, p.basic_first)
     };
     if let Some(pw) = password {
         let auth = head
@@ -123,16 +150,22 @@ async fn shelly_answer(mut s: TcpStream, plug: Arc<Mutex<Plug>>) {
             resp == want && param(auth, "uri") == Some(path.as_str())
         });
         if !ok {
+            let basic = if basic_first {
+                "WWW-Authenticate: Basic realm=\"shelly-test\"\r\n"
+            } else {
+                ""
+            };
             let _ = s
                 .write_all(
-                    b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Digest qop=\"auth\", realm=\"shelly-test\", nonce=\"abc123\", algorithm=SHA-256\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    format!("HTTP/1.1 401 Unauthorized\r\n{basic}WWW-Authenticate: Digest qop=\"auth\", realm=\"shelly-test\", nonce=\"abc123\", algorithm=SHA-256\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .as_bytes(),
                 )
                 .await;
             return;
         }
     }
     let body = if path.starts_with("/rpc/Switch.GetStatus?id=0") {
-        json!({"id":0,"source":"init","output":true,"apower":watts,"voltage":230.1})
+        json!({"id":0,"source":"init","output":output,"apower":watts,"voltage":230.1})
     } else if path == "/rpc/Shelly.GetDeviceInfo" {
         json!({"id":"shellyplugsg3-test","model":"S3PL-00112EU","gen":3,"app":"PlugSG3"})
     } else {
@@ -150,8 +183,6 @@ async fn shelly_answer(mut s: TcpStream, plug: Arc<Mutex<Plug>>) {
         .await;
 }
 
-/// Just enough of cuemix-web 0.10 for the room link: monitors start off; a power command is
-/// recorded, accepted and broadcast.
 struct FakeRoom {
     addr: SocketAddr,
     posts: Arc<Mutex<Vec<Value>>>,
@@ -274,14 +305,19 @@ struct Rig {
 
 impl Rig {
     async fn start(room_url: Option<String>) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::polling(room_url, Duration::from_millis(50)).await
+    }
+
+    async fn polling(
+        room_url: Option<String>,
+        poll: Duration,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let dir = TempDir::new("auto")?;
-        let socket = dir.join("mpd.sock");
         let lib = demo_library();
         let songs: Vec<&str> = lib.iter().take(3).map(|s| s.uri.as_str()).collect();
         let mpd = FakeMpd::new(demo_library());
         mpd.add_stored_playlist("Morning", &songs);
-        let server = mpd.serve_unix(&socket)?;
-        let client = Client::new(Endpoint::Unix(socket), None);
+        let (server, client) = serve_fake(&mpd, &dir)?;
         let player = engine::spawn(EngineConfig {
             client: client.clone(),
             state_dir: Some(dir.to_path_buf()),
@@ -314,7 +350,7 @@ impl Rig {
             cfg.shelly_allow_loopback = true;
             cfg.automation_clock = Some(tonearm::automation::ClockRef(c));
             cfg.automation_timing = Timing {
-                poll: Duration::from_millis(50),
+                poll,
                 rearm: Duration::from_millis(200),
             };
         })
@@ -332,7 +368,6 @@ impl Rig {
 struct Client2 {
     ws: Ws,
     next: u32,
-    /// What arrived while the latest command waited for its `Ack`.
     early: std::collections::VecDeque<ServerMsg>,
 }
 
@@ -345,7 +380,6 @@ impl Client2 {
         })
     }
 
-    /// The next message; a power trigger's hold time can pass with nothing on the socket.
     async fn msg(&mut self) -> Result<ServerMsg, Box<dyn std::error::Error>> {
         loop {
             let frame = tokio::time::timeout(Duration::from_secs(10), self.ws.next())
@@ -357,7 +391,6 @@ impl Client2 {
         }
     }
 
-    /// Sends a command; returns its reply (if any) and the `Ack` error.
     async fn send(
         &mut self,
         cmd: Command,
@@ -454,7 +487,6 @@ async fn coffee_turns_the_monitors_on_and_plays_morning_once_a_day() -> TestResu
         reply,
         Some(AutomationReply::Saved { saved: 1, .. })
     ));
-    // Idle long enough to arm, then a brew.
     tokio::time::sleep(Duration::from_millis(400)).await;
     shelly.set_watts(1342.0);
     let ran = c.log_entry("automation.ran").await?;
@@ -475,13 +507,11 @@ async fn coffee_turns_the_monitors_on_and_plays_morning_once_a_day() -> TestResu
     );
     assert!(played.iter().any(|l| l.starts_with("play")), "{log:?}");
 
-    // The machine pauses, then a second brew the same day (after the music stopped).
     shelly.set_watts(2.0);
     c.send(Command::Pause).await?;
     tokio::time::sleep(Duration::from_millis(400)).await;
     rig.clock.set(at(9, 10));
     shelly.set_watts(1400.0);
-    // The log entry and the new last run arrive in either order.
     let (mut skipped, mut reason) = (None, None);
     while skipped.is_none() || reason.is_none() {
         match c.msg().await? {
@@ -538,7 +568,6 @@ async fn a_dry_run_reports_without_acting() -> TestResult {
     let shelly = FakeShelly::start(None).await;
     let mut c = Client2::open(&rig).await?;
     let dev = c.add_device(shelly.addr, None).await?;
-    // Wait for a first reading so the trigger line can quote it.
     c.until(|m| match m {
         ServerMsg::Readings(r) if r.readings.iter().any(|x| x.watts == Some(2)) => Some(()),
         _ => None,
@@ -601,7 +630,6 @@ async fn devices_are_tested_and_passwords_never_leave_the_server() -> TestResult
         .await?;
     assert!(state.devices[0].has_password);
     assert!(!serde_json::to_string(&state)?.contains("s3cret"));
-    // The saved password is used by the poller.
     c.until(|m| match m {
         ServerMsg::Readings(r)
             if r.readings
@@ -619,11 +647,26 @@ async fn devices_are_tested_and_passwords_never_leave_the_server() -> TestResult
 }
 
 #[tokio::test]
+async fn a_digest_challenge_after_a_basic_one_still_logs_in() -> TestResult {
+    let shelly = FakeShelly::start(Some("s3cret")).await;
+    shelly.plug.lock().unwrap().basic_first = true;
+    let addr = Addr::parse(&shelly.addr.to_string())?;
+    let policy = Policy {
+        allow_loopback: true,
+    };
+    assert_eq!(
+        shelly::model(&addr, Some("s3cret"), policy)
+            .await
+            .map_err(|e| e.detail)?,
+        "Shelly PlugSG3"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn public_and_metadata_addresses_are_refused() -> TestResult {
     let rig = Rig::start(None).await?;
     let mut c = Client2::open(&rig).await?;
-    // The cloud metadata address and a LAN address with a scheme, built rather than written
-    // out (the repository's leak checks refuse private-range literals).
     let metadata = std::net::Ipv4Addr::new(169, 254, 169, 254).to_string();
     let with_scheme = format!("http://{}/rpc", std::net::Ipv4Addr::new(192, 168, 1, 5));
     for addr in [metadata.as_str(), "8.8.8.8:80", with_scheme.as_str()] {
@@ -695,5 +738,173 @@ async fn a_brew_while_music_plays_is_skipped() -> TestResult {
         skipped.ends_with("skipped: something is already playing"),
         "{skipped}"
     );
+    Ok(())
+}
+
+fn readings_of(m: &ServerMsg) -> Option<&Readings> {
+    match m {
+        ServerMsg::Readings(r) => Some(r),
+        _ => None,
+    }
+}
+
+#[tokio::test]
+async fn a_plug_that_stops_answering_is_offline_after_three_misses_and_logged_once() -> TestResult {
+    let rig = Rig::polling(None, Duration::from_millis(250)).await?;
+    let shelly = FakeShelly::start(None).await;
+    let mut c = Client2::open(&rig).await?;
+    c.add_device(shelly.addr, None).await?;
+    c.until(|m| {
+        readings_of(m)?
+            .readings
+            .iter()
+            .any(|x| x.online && x.watts == Some(2))
+            .then_some(())
+    })
+    .await?;
+
+    shelly.hold_after(Some(3));
+    shelly.set_down(true);
+    let mut codes = Vec::new();
+    let mut note = |m: &ServerMsg| {
+        if let ServerMsg::Patch(p) = m {
+            codes.extend(
+                p.activity
+                    .iter()
+                    .filter(|e| e.code.starts_with("shelly."))
+                    .map(|e| e.code.clone()),
+            );
+        }
+    };
+    let first_miss = c
+        .until(|m| {
+            note(m);
+            let r = readings_of(m)?.readings.first()?;
+            r.watts.is_none().then_some(r.online)
+        })
+        .await?;
+    assert!(first_miss, "one miss is not yet offline");
+    c.until(|m| {
+        note(m);
+        let r = readings_of(m)?.readings.first()?;
+        (!r.online).then_some(())
+    })
+    .await?;
+    assert_eq!(shelly.missed(), 3);
+    shelly.hold_after(None);
+
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    shelly.set_down(false);
+    let (mut online, mut back) = (false, false);
+    c.until(|m| {
+        note(m);
+        back |=
+            matches!(m, ServerMsg::Patch(p) if p.activity.iter().any(|e| e.code == "shelly.back"));
+        online |= readings_of(m).is_some_and(|r| r.readings[0].online);
+        (online && back).then_some(())
+    })
+    .await?;
+    assert_eq!(codes, ["shelly.offline", "shelly.back"]);
+
+    let quiet = tokio::time::timeout(Duration::from_millis(800), async {
+        loop {
+            if let Ok(ServerMsg::Readings(r)) = c.msg().await {
+                return r;
+            }
+        }
+    })
+    .await;
+    assert!(quiet.is_err(), "unchanged readings are not sent again");
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_power_history_of_a_plug_stops_growing_at_its_limit() -> TestResult {
+    let rig = Rig::polling(None, Duration::from_millis(10)).await?;
+    let shelly = FakeShelly::start(None).await;
+    let mut c = Client2::open(&rig).await?;
+    c.add_device(shelly.addr, None).await?;
+    let began = std::time::Instant::now();
+    let mut full = 0;
+    while full < 2 {
+        assert!(began.elapsed() < Duration::from_secs(40), "never filled");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let mut late = Client2::open(&rig).await?;
+        let len = late
+            .until(|m| readings_of(m)?.history.first().map(Vec::len))
+            .await?;
+        assert!(len <= HISTORY_LEN, "{len}");
+        if len == HISTORY_LEN {
+            full += 1;
+        }
+    }
+    Ok(())
+}
+
+fn ran_when(id: u32, name: &str, trigger: Trigger) -> Rule {
+    Rule {
+        id,
+        name: name.into(),
+        trigger,
+        conditions: Vec::new(),
+        actions: vec![Action::Stop],
+        ..coffee(0)
+    }
+}
+
+impl Client2 {
+    async fn save_rule(&mut self, rule: Rule) -> Result<u32, Box<dyn std::error::Error>> {
+        let (reply, err) = self.send(Command::RuleSave { rule }).await?;
+        assert_eq!(err, None);
+        let Some(AutomationReply::Saved { saved, .. }) = reply else {
+            return Err("no Saved reply".into());
+        };
+        Ok(saved)
+    }
+
+    async fn nothing_ran(&mut self) -> TestResult {
+        let ran = tokio::time::timeout(Duration::from_millis(600), async {
+            loop {
+                if let Ok(ServerMsg::Patch(p)) = self.msg().await
+                    && let Some(e) = p.activity.iter().find(|e| e.code == "automation.ran")
+                {
+                    return e.message.clone();
+                }
+            }
+        })
+        .await;
+        match ran {
+            Ok(message) => Err(format!("a rule ran: {message}").into()),
+            Err(_) => Ok(()),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_rule_watches_only_its_own_plug_and_an_edit_replaces_what_it_watches() -> TestResult {
+    let rig = Rig::start(None).await?;
+    let (busy, idle) = (FakeShelly::start(None).await, FakeShelly::start(None).await);
+    busy.set_watts(1000.0);
+    idle.set_output(false);
+    let mut c = Client2::open(&rig).await?;
+    c.add_device(busy.addr, None).await?;
+    let device = c.add_device(idle.addr, None).await?;
+
+    let above = |watts| Trigger::PowerAbove {
+        device,
+        watts,
+        secs: 0,
+    };
+    let power = c.save_rule(ran_when(0, "Power", above(5000))).await?;
+    c.save_rule(ran_when(0, "Switch", Trigger::SwitchOn { device }))
+        .await?;
+    c.nothing_ran().await?;
+    c.save_rule(ran_when(power, "Power", above(300))).await?;
+    c.nothing_ran().await?;
+
+    idle.set_output(true);
+    assert!(c.log_entry("automation.ran").await?.contains("Switch"));
+    idle.set_watts(900.0);
+    assert!(c.log_entry("automation.ran").await?.contains("Power"));
     Ok(())
 }

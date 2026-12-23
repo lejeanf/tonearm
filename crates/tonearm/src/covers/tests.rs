@@ -1,7 +1,16 @@
 use super::bulk::RECHECK_BATCH;
 use super::search::{label_names, sort};
 use super::*;
-use tonearm_proto::covers::Candidate;
+use crate::testing::TempDir;
+use tonearm_proto::covers::{BulkRequest, Candidate};
+
+#[test]
+fn a_damaged_suggestions_file_is_kept_aside() {
+    let dir = TempDir::new("cover-suggestions-damaged");
+    std::fs::write(dir.join(SUGGESTIONS_FILE), "{broken").unwrap();
+    assert!(load_suggestions(Some(&dir)).is_empty());
+    assert!(dir.join("cover-suggestions.json.damaged").exists());
+}
 
 #[test]
 fn ids_are_checked() {
@@ -29,7 +38,6 @@ fn labels_name_the_exact_album_or_not() {
     assert!(!label_names("", "Discovery"));
 }
 
-/// A library that only answers from a list.
 struct Listed(Vec<AlbumInfo>);
 
 impl AlbumSource for Listed {
@@ -60,8 +68,6 @@ fn listed(id: &str, cover: CoverFlag) -> AlbumInfo {
 
 #[tokio::test]
 async fn the_weekly_recheck_drops_albums_that_got_a_cover_and_reaches_the_others() {
-    // More Wanted albums that got a cover some other way than one batch holds, one that
-    // left the library, and one still missing: all due.
     let mut albums: Vec<AlbumInfo> = (0..RECHECK_BATCH + 10)
         .map(|i| listed(&format!("c{i}"), CoverFlag::Present { px: 600 }))
         .collect();
@@ -212,12 +218,10 @@ async fn suggestions_for_albums_that_have_a_cover_now_are_stale() {
 
 #[tokio::test]
 async fn a_bulk_search_takes_the_albums_asked_for_and_resumes_after_a_restart() {
-    let dir = std::env::temp_dir().join(format!("tonearm-job-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::new("job");
     let cfg = || CoversConfig {
         music_root: std::env::temp_dir(),
-        state_dir: Some(dir.clone()),
+        state_dir: Some(dir.to_path_buf()),
         library: Arc::new(Listed(vec![
             listed("a", CoverFlag::Missing),
             listed("b", CoverFlag::Missing),
@@ -242,7 +246,6 @@ async fn a_bulk_search_takes_the_albums_asked_for_and_resumes_after_a_restart() 
     assert_eq!(c.job_albums(true, &[], &[]), ["a", "b", "c"]);
     drop(c);
 
-    // Stopped by a restart after "a": "b" and "c" are left.
     std::fs::write(
         dir.join(JOB_FILE),
         r#"{"queue":["b","c"],"total":3,"done":1,"found":0,"not_found":1,"nothing":["a"]}"#,
@@ -265,16 +268,14 @@ async fn a_bulk_search_takes_the_albums_asked_for_and_resumes_after_a_restart() 
     assert_eq!(job.nothing, ["a", "b", "c"]);
     assert!(load_job(Some(&dir)).queue.is_empty());
     assert_eq!(load_job(Some(&dir)).nothing, ["a", "b", "c"]);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
 async fn suggestions_and_their_pictures_survive_a_restart() {
-    let dir = std::env::temp_dir().join(format!("tonearm-sugg-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = TempDir::new("sugg");
     let cfg = || CoversConfig {
         music_root: std::env::temp_dir(),
-        state_dir: Some(dir.clone()),
+        state_dir: Some(dir.to_path_buf()),
         library: Arc::new(Listed(vec![listed("a", CoverFlag::Missing)])),
         http: Fetcher::new(None),
         urls: SourceUrls::default(),
@@ -322,7 +323,6 @@ async fn suggestions_and_their_pictures_survive_a_restart() {
             .join(format!("{}.jpg", other.id))
             .exists()
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -374,7 +374,6 @@ async fn the_same_artwork_from_two_sources_is_one_choice() {
         }
     };
     let art = |side: u32| {
-        // One artwork at any size: a soft diagonal, darker towards the bottom right.
         let img = ::image::RgbImage::from_fn(side, side, |x, y| {
             let (fx, fy) = (x as f32 / side as f32, y as f32 / side as f32);
             let v = (255.0 * (1.0 - (fx * fx + fy) / 2.0)) as u8;
@@ -437,7 +436,7 @@ fn candidates_sort_by_id_match_then_size() {
 
 #[test]
 fn keys_are_saved_together_or_not_at_all() {
-    let dir = std::env::temp_dir().join(format!("tonearm-cover-keys-{}", std::process::id()));
+    let dir = TempDir::new("cover-keys");
     let creds = dir.join("credentials");
     std::fs::create_dir_all(&creds).unwrap();
     std::fs::write(creds.join(KEY_DISCOGS), "from-systemd").unwrap();
@@ -477,5 +476,83 @@ fn keys_are_saved_together_or_not_at_all() {
         on_disk.get(KEY_FANART).map(Secret::expose),
         Some("fanart-key")
     );
-    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn stop_gives_up_a_search_whose_source_does_not_answer() {
+    let dir = TempDir::new("stop");
+    let deaf = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = deaf.local_addr().unwrap().port();
+    let c = Covers::new(CoversConfig {
+        music_root: std::env::temp_dir(),
+        state_dir: Some(dir.to_path_buf()),
+        library: Arc::new(Listed(vec![
+            listed("a", CoverFlag::Missing),
+            listed("b", CoverFlag::Missing),
+        ])),
+        http: Fetcher::new(Some(deaf.local_addr().unwrap())),
+        urls: SourceUrls {
+            musicbrainz: format!("http://musicbrainz.example.com:{port}"),
+            caa: format!("http://caa.example.com:{port}"),
+            fanart: format!("http://fanart.example.com:{port}"),
+            discogs: format!("http://discogs.example.com:{port}"),
+            lastfm: format!("http://lastfm.example.com:{port}"),
+        },
+        custom: Vec::new(),
+        online: true,
+        secrets: None,
+        activity: None,
+    });
+    let start = || BulkRequest::Start {
+        low_res: false,
+        states: Vec::new(),
+        albums: Vec::new(),
+    };
+    c.bulk(start()).await.expect("starts");
+    let mut rx = c.subscribe_status();
+    let job = |rx: &tokio::sync::watch::Receiver<CoverStatus>| rx.borrow().bulk.clone();
+    let searching = async {
+        while job(&rx).current_id.is_none() {
+            rx.changed().await.unwrap();
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), searching)
+        .await
+        .expect("the search reaches its first album");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let asked = std::time::Instant::now();
+    c.bulk(BulkRequest::Cancel).await.expect("stops");
+    let at_once = job(&rx);
+    assert!(
+        at_once.stopping || !at_once.running,
+        "Stop is shown as soon as it is asked"
+    );
+    let ended = async {
+        while job(&rx).running {
+            rx.changed().await.unwrap();
+        }
+    };
+    let ended = tokio::time::timeout(Duration::from_secs(1), ended).await;
+    assert!(
+        ended.is_ok(),
+        "the search in progress is given up, not waited for: still running after {:?}",
+        asked.elapsed()
+    );
+    let after = job(&rx);
+    assert!(!after.stopping, "a search that ended is not stopping");
+    assert_eq!(
+        (after.done, after.found, after.not_found),
+        (0, 0, 0),
+        "the album given up counts as not searched"
+    );
+    assert_eq!(after.nothing, Vec::<String>::new());
+    assert_eq!(after.suggestions, Vec::new());
+    assert!(load_job(Some(&dir)).queue.is_empty());
+    assert_eq!(
+        c.bulk(start()).await,
+        Ok(()),
+        "a new search starts right after"
+    );
+    c.bulk(BulkRequest::Cancel).await.expect("stops");
 }

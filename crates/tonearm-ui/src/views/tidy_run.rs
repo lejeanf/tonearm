@@ -18,6 +18,7 @@ pub(super) fn head(s: &WorkStatus) -> String {
         ("", _) => "Starting\u{2026}".to_owned(),
         (what, 0) => format!("{what}\u{2026}"),
         ("Preparing", _) => "Preparing\u{2026}".to_owned(),
+        ("Finishing earlier writes", _) => "Finishing earlier writes\u{2026}".to_owned(),
         ("Renaming", t) => format!(
             "Renaming \u{b7} {}%",
             u64::from(s.done) * 100 / u64::from(t)
@@ -131,6 +132,21 @@ pub(super) fn Run(w: Writes) -> impl IntoView {
                 <Log w=w/>
             </Show>
         </div>
+    }
+}
+
+#[component]
+pub(super) fn Earlier(w: Writes) -> impl IntoView {
+    let open = RwSignal::new(false);
+    view! {
+        <section class="run-earlier" aria-label="Earlier changes">
+            <button class="link" type="button" aria-expanded=move || open.get().to_string() on:click=move |_| open.update(|o| *o = !*o)>
+                {move || if open.get() { "Hide log" } else { "Show log" }}
+            </button>
+            <Show when=move || open.get()>
+                <Log w=w/>
+            </Show>
+        </section>
     }
 }
 
@@ -278,6 +294,14 @@ mod tests {
             current_album: "A \u{b7} B".into(),
             ..WorkStatus::default()
         }
+    }
+
+    #[test]
+    fn a_job_that_waits_for_earlier_writes_says_so_without_a_count() {
+        assert_eq!(
+            head(&at("Finishing earlier writes", 0, 4)),
+            "Finishing earlier writes\u{2026}"
+        );
     }
 
     #[test]

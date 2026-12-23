@@ -1,5 +1,3 @@
-//! Test server and tiny clients shared by the integration tests.
-
 #![allow(dead_code)]
 
 use std::io::Write as _;
@@ -16,7 +14,12 @@ use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use tonearm::assets::{Asset, AssetSet};
+use tonearm::engine::{self, EngineConfig};
 use tonearm::inline_hashes::inline_hashes;
+use tonearm::library::{self, LibraryConfig, PhotosConfig};
+use tonearm::mpd::fake::{FakeMpd, Server};
+use tonearm::mpd::{Client, Endpoint};
+use tonearm::trash::TRASH_DIR;
 use tonearm::web::admin::AdminToken;
 use tonearm::web::server::{WebConfig, serve};
 use tonearm_proto::{ClientMsg, Command, ServerMsg};
@@ -31,8 +34,6 @@ pub const INDEX_HTML: &str = "<!doctype html><html><head><style>html{background:
 
 pub const APP_JS: &str = "export default function init() { console.log('tonearm'); }\n";
 
-/// A realistic mini interface: hashed bundle, shell, manifest, service worker. Variants are
-/// really compressed (the bundle is repetitive, so both are smaller than the original).
 pub fn fixture_assets() -> &'static AssetSet {
     fn leak(bytes: Vec<u8>) -> &'static [u8] {
         Box::leak(bytes.into_boxed_slice())
@@ -99,11 +100,8 @@ pub async fn harness_with(
     harness_tuned(admin_token, assets, |_| {}).await
 }
 
-/// Request timeout of the test server (short, so the slow-body test is quick).
 pub const TEST_REQUEST_TIMEOUT: Duration = Duration::from_millis(800);
 
-/// Like [`harness_with`], then `tune` may change the web config. By default the loopback
-/// address is the trusted proxy, so the tests can send forwarded headers.
 pub async fn harness_tuned(
     admin_token: Option<AdminToken>,
     assets: &'static AssetSet,
@@ -135,7 +133,6 @@ pub async fn connect(h: &Harness) -> Result<Ws, Box<dyn std::error::Error>> {
     Ok(ws)
 }
 
-/// Connect with an optional `Origin` header; returns the handshake status.
 pub async fn connect_with_origin(
     h: &Harness,
     origin: Option<&str>,
@@ -153,7 +150,6 @@ pub async fn connect_with_origin(
     }
 }
 
-/// Next JSON text frame (pings etc. skipped).
 pub async fn next_json(ws: &mut Ws) -> Result<Value, Box<dyn std::error::Error>> {
     loop {
         let msg = tokio::time::timeout(T, ws.next())
@@ -165,11 +161,18 @@ pub async fn next_json(ws: &mut Ws) -> Result<Value, Box<dyn std::error::Error>>
     }
 }
 
-/// A fresh temporary directory, removed when dropped.
+pub async fn next_besides_jobs(ws: &mut Ws) -> Result<Value, Box<dyn std::error::Error>> {
+    loop {
+        let msg = next_json(ws).await?;
+        if msg["type"] != "job" {
+            return Ok(msg);
+        }
+    }
+}
+
 pub struct TempDir(PathBuf);
 
 impl TempDir {
-    /// `tonearm-<tag>-<pid>-<n>` under the system temp directory, created empty.
     pub fn new(tag: &str) -> std::io::Result<Self> {
         static N: AtomicU32 = AtomicU32::new(0);
         let n = N.fetch_add(1, Ordering::Relaxed);
@@ -194,12 +197,10 @@ impl Drop for TempDir {
     }
 }
 
-/// Next message from the server, parsed.
 pub async fn next_msg(ws: &mut Ws) -> Result<ServerMsg, Box<dyn std::error::Error>> {
     Ok(serde_json::from_value(next_json(ws).await?)?)
 }
 
-/// Sends a command and waits for its `Ack`; the error it carries, if any.
 pub async fn send(
     ws: &mut Ws,
     id: u32,
@@ -217,7 +218,6 @@ pub async fn send(
     Err("no ack".into())
 }
 
-/// Reads messages until `pick` returns something.
 pub async fn until<T>(
     ws: &mut Ws,
     mut pick: impl FnMut(&ServerMsg) -> Option<T>,
@@ -231,7 +231,6 @@ pub async fn until<T>(
     Err("the message never came".into())
 }
 
-/// Polls every 20 ms until `ok` holds; an error naming `what` after `limit`.
 pub async fn eventually(
     what: &str,
     limit: Duration,
@@ -281,7 +280,6 @@ pub async fn http_request(
     http_request_bytes(addr, method, path, headers, body.map(str::as_bytes)).await
 }
 
-/// [`http_request`] with a binary body.
 pub async fn http_request_bytes(
     addr: SocketAddr,
     method: &str,
@@ -292,7 +290,6 @@ pub async fn http_request_bytes(
     http_request_within(T, addr, method, path, headers, body).await
 }
 
-/// [`http_request_bytes`] for a server that may take up to `limit` to answer.
 pub async fn http_request_within(
     limit: Duration,
     addr: SocketAddr,
@@ -303,7 +300,6 @@ pub async fn http_request_within(
 ) -> Result<HttpResp, Box<dyn std::error::Error>> {
     let mut s = TcpStream::connect(addr).await?;
     let mut req = format!("{method} {path} HTTP/1.1\r\nConnection: close\r\n");
-    // `Host: localhost` unless the test names its own.
     if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("host")) {
         req.push_str("Host: localhost\r\n");
     }
@@ -331,8 +327,6 @@ pub async fn http_request_within(
         .parse()?;
     let headers = head.lines().skip(1).collect::<Vec<_>>().join("\n");
     let mut body = raw[split + 4..].to_vec();
-    // Connection: close with a chunked body would need decoding; the bodies under test have a
-    // content-length, so the raw tail is the body.
     if headers
         .to_ascii_lowercase()
         .contains("transfer-encoding: chunked")
@@ -344,4 +338,135 @@ pub async fn http_request_within(
         headers,
         body,
     })
+}
+
+pub fn serve_fake(mpd: &FakeMpd, dir: &Path) -> std::io::Result<(Server, Client)> {
+    let socket = dir.join("mpd.sock");
+    let server = mpd.serve_unix(&socket)?;
+    Ok((server, Client::new(Endpoint::Unix(socket), None)))
+}
+
+pub struct MpdRig {
+    pub mpd: FakeMpd,
+    pub server: Server,
+    pub player: engine::Handle,
+    pub library: library::Handle,
+    pub client: Client,
+}
+
+pub fn mpd_rig(mpd: FakeMpd, dir: &Path, photos: Option<PhotosConfig>) -> std::io::Result<MpdRig> {
+    let state = dir.join("state");
+    std::fs::create_dir_all(&state)?;
+    let (server, client) = serve_fake(&mpd, dir)?;
+    let player = engine::spawn(EngineConfig {
+        client: client.clone(),
+        state_dir: None,
+    });
+    let library = library::spawn(LibraryConfig {
+        client: client.clone(),
+        state_dir: Some(state),
+        music_root: None,
+        photos,
+    });
+    Ok(MpdRig {
+        mpd,
+        server,
+        player,
+        library,
+        client,
+    })
+}
+
+pub async fn http_json(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+) -> Result<(u16, Value), Box<dyn std::error::Error>> {
+    let text = body.map(Value::to_string);
+    let headers: &[(&str, &str)] = match body {
+        Some(_) => &[("Content-Type", "application/json")],
+        None => &[],
+    };
+    let r = http_request(addr, method, path, headers, text.as_deref()).await?;
+    let value = serde_json::from_slice(&r.body)
+        .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&r.body).into_owned()));
+    Ok((r.status, value))
+}
+
+pub fn flac_tagged(sum: u8, tag: &str) -> Vec<u8> {
+    let mut v = b"fLaC".to_vec();
+    v.extend([0x00, 0, 0, 34]);
+    let mut info = [0u8; 34];
+    info[18..34].fill(sum);
+    v.extend(info);
+    v.extend([0x84, 0, 0, u8::try_from(tag.len()).unwrap_or(0)]);
+    v.extend(tag.as_bytes());
+    v.extend(b"frames");
+    v
+}
+
+pub fn flac_of(size: usize) -> Vec<u8> {
+    let mut v = b"fLaC".to_vec();
+    v.extend([0x80, 0, 0, 34]);
+    v.extend([0x10, 0, 0x10, 0, 0, 0, 0, 0, 0, 0]);
+    v.extend([0x01, 0xF4, 0x00, 0xF0, 0, 0, 0, 0]);
+    v.extend([0; 16]);
+    v.extend([0xFF, 0xF8, 0xC4, 0x08]);
+    v.resize(size, 0x55);
+    v
+}
+
+pub fn in_trash(root: &Path, p: &str) -> bool {
+    std::fs::read_dir(root.join(TRASH_DIR))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|e| e.path().join(p).exists())
+}
+
+#[cfg(unix)]
+pub fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("mode");
+}
+
+#[cfg(not(unix))]
+pub fn set_mode(_: &Path, _: u32) {}
+
+pub fn with_one_blocking_thread<T>(work: impl Future<Output = T>) -> T {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .expect("runtime")
+        .block_on(work)
+}
+
+pub async fn hold_the_blocking_thread() -> std::sync::mpsc::Sender<()> {
+    let (started, running) = tokio::sync::oneshot::channel();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    drop(tokio::task::spawn_blocking(move || {
+        let _ = started.send(());
+        held.recv()
+    }));
+    running.await.expect("the blocking thread is held");
+    release
+}
+
+pub async fn blocking_work_done() {
+    tokio::task::spawn_blocking(|| ())
+        .await
+        .expect("the blocking thread is free");
+}
+
+pub async fn give_up_waiting_until(ended: impl Fn() -> bool) {
+    let started = Instant::now();
+    while !ended() {
+        assert!(started.elapsed() < Duration::from_secs(60), "never ended");
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(61)).await;
+        tokio::time::resume();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }

@@ -17,6 +17,13 @@ path = "src/lib.rs"
 name = "tonearm"
 path = "src/main.rs"
 
+[features]
+fake-mpd = []
+
+[[example]]
+name = "fake_mpd"
+required-features = ["fake-mpd"]
+
 [dependencies]
 tonearm-proto.workspace = true
 serde.workspace = true
@@ -24,54 +31,38 @@ serde_json.workspace = true
 tokio = { version = "1.38", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal", "io-util", "fs"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"] }
-# The accept loop itself (axum::serve has no header-read timeout): already used by axum.
 hyper = { version = "1", default-features = false, features = ["server", "http1"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio", "service"] }
 tower = { version = "0.5", default-features = false, features = ["util"] }
-# The WebSocket client to the room controller (plain ws only, no TLS).
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect"] }
 getrandom = "0.4"
 toml = "1.2"
 anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
-# CSP hashes of the inline scripts and styles (shared with build.rs).
 sha2 = "0.11"
 base64 = "0.23"
 rmpv = { version = "1", default-features = false }
-# Outbound HTTPS (src/net/).
-# rustls with the `ring` provider (C and assembly, built by the same `cc` the musl-tools
-# package provides) and the Mozilla root list compiled in (the container has no CA bundle to
-# rely on).
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 webpki-roots = "1"
-# The updater: minisign signature checks (pure Rust, no dependencies of its own).
 minisign-verify = "0.3"
-# The library: the index snapshot and its browser copy are gzipped (pure Rust, miniz_oxide).
 flate2 = "1"
-# Thumbnails, cover candidates and uploads, station logos: decode JPEG, PNG, WebP and ICO
-# and re-encode (pure Rust decoders, no rayon).
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp", "ico"] }
-# Automations: local time in the system time zone (/etc/localtime and /usr/share/zoneinfo).
 jiff = { version = "1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
-# MPL-2.0: per-crate exception in deny.toml.
 symphonia = { version = "0.6", default-features = false, features = ["flac", "mp3", "aac", "isomp4", "alac", "vorbis", "ogg", "wav", "pcm", "id3v2"] }
 lofty = "0.26"
 
-# The cover writer opens album folders without following a last-component symlink and checks
-# where the open folder really is (O_NOFOLLOW, O_DIRECTORY): already in the tree through tokio.
-# The updater's root helper reads its request and staged files with O_NOFOLLOW / O_NONBLOCK.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [build-dependencies]
-# Precompression of the embedded interface; both are pure Rust (musl, no C toolchain).
 brotli = "9"
 flate2 = "1"
 sha2 = "0.11"
 base64 = "0.23"
 
 [dev-dependencies]
+tonearm = { path = ".", features = ["fake-mpd"] }
 tokio = { version = "1.38", features = ["test-util"] }
 brotli = "9"

@@ -105,9 +105,17 @@ several artists are filed under **Various Artists**. A line at the top tells you
 albums have no cover; tap it to open the cover overview.
 
 The **search** box finds artists and albums as you type, from the copy of the library your
-browser keeps, so it answers at once; tracks whose title matches follow a moment later.
-Searching ignores case and accents ("bjork" finds Björk). Tap a track to play its album from
-that track.
+browser keeps, so it answers at once; tracks follow a moment later.
+
+- Type the words in any order, whole or in part: an artist's name and an album's find that
+  album, and an artist, album and title find that track. At least one word has to be in the
+  name of what is listed (or, for a track, in its own artist on a compilation).
+- Case, accents and punctuation are ignored ("rock n roll" finds *Rock 'n' Roll*), `&` is
+  "and", and "th" finds þ.
+- Exact names come first, then names that start with what you typed, then the rest. Artists and
+  albums show five each; **Show all** lists every match. Tracks show the best thirty.
+
+Tap a track to play its album from that track.
 
 An **artist** page lists the albums, oldest first. **Play all** plays every album in order,
 **Shuffle** mixes all their tracks.
@@ -208,7 +216,8 @@ covers for just those albums. If a cover cannot be written, the reason shows on 
 **Search all** in the bar above the table looks for a cover for every album listed (only the
 count you tapped, when one is selected). It runs on the server: the bar says "Searching 42 of
 104… · 12 found" with **Stop**, rows fill in as results arrive, and you can close the page or
-the app meanwhile. If Tonearm restarts, the search carries on where it was. **Fix all found**
+the app meanwhile. **Stop** gives up the album being searched at once, without waiting for the
+sources: the bar says "Stopping…" for a moment and that album stays not searched. If Tonearm restarts, the search carries on where it was. **Fix all found**
 writes every cover found in the list; nothing is written before you tap it or **Fix**.
 
 Below the table, **Find covers** looks for every missing album (tick **Also look for low-res
@@ -355,6 +364,16 @@ removed, and when). Nothing is replaced or deleted from here, except that an alb
 with **Find the rest** on an album page sets aside the lesser copy of each track you had
 before (see [Music](#music)); its row then says *Set aside 1 copy*.
 
+A request still waiting for a source is searched again without you: once a day for the first week
+of searching, then once a week, never more than one every five minutes, until it downloads
+or you remove it. Its row says when the next search is due. Nothing is searched while the disk is
+almost full.
+
+After a full disk, the requests that waited start one after another, oldest first; the others say
+*Waiting for its turn*. The next one starts when the one before is imported, failed or removed,
+after 10 minutes without a source, or after 30 minutes without download progress. Requests made
+meanwhile, and **Search again**, join the end, and the daily searches wait until the line is empty.
+
 #### When a request is stuck
 
 **Why and options** on a row says what is known: how many releases the indexers offered and why
@@ -428,7 +447,8 @@ Fix the tags first, then rename: files with missing tags are not renamed.
     **Look up** an album not asked about yet, or **Review** what there is. Filter it by problem
     or search it. Albums whose only gap is a MusicBrainz id are folded at the bottom.
 
-  **Look up N** asks MusicBrainz about every album not asked about yet, one a second. Tap an
+  **Look up N** asks MusicBrainz about every album not asked about yet, one a second; **Stop**
+  gives up the album being asked about at once and leaves it not asked about. Tap an
   album to unfold it: choose where the values come from (the file and folder names, or a
   release), and read **Before** and **After** side by side. What every track shares (album,
   album artist, year, genre) is said once, then one line per track in number order; changed
@@ -440,6 +460,17 @@ Fix the tags first, then rename: files with missing tags are not renamed.
   artists whose titles and artists you want, then **Write**.
 - **Artists** lists each artist spelled several ways. **Merge** writes the most used spelling
   over the others; unfold the row first to keep another one.
+
+  **Fix all spellings** shows them one at a time, with the spellings to choose from. **Merge
+  and next** starts the merge and opens the next artist at once, **Skip** passes and **Back**
+  returns. Keys: Enter merges, 1 to 9 choose a spelling, S or the right arrow skips, the left
+  arrow goes back, Esc leaves. **Merge all (N)** asks once and merges every artist into its
+  most used spelling, or the one you chose in the list. An artist whose two top spellings are
+  on as many tracks is left alone until you choose one.
+
+  Merges do not wait for one another: one started while another is written queues behind it,
+  and the library is read again once, a moment after the last one. Until then a merged artist
+  is off the list. Each merge is its own line in **Changes**.
 - **File names** previews one convention for the whole library:
   `Album Artist/Year - Album/01 - Title`, with `1-01` for several discs and
   `01 - Artist - Title` in compilations. Albums are listed by artist, with what changes in the
@@ -469,13 +500,14 @@ the card above the tabs is there again. A fix of several albums says which album
 how many tracks are written. A rename shows the share done, the files renamed, moved and
 failed, about how long is left, and the file being moved; **Rename all** and the lists of
 files come back when it ends. **Show log** lists each file with its result, newest first, and
-the earlier changes below (**Older** for more); click one to see what it changed. The log of the files is kept until the next
-change or a restart of the server. **Stop** finishes the current file (a rename: the current
+the earlier changes below (**Older** for more); click one to see what it changed. While nothing
+runs, **Show log** at the bottom of **File names** opens the same list. The log of the files is
+kept until the next change or a restart of the server. **Stop** finishes the current file (a rename: the current
 album) and halts; what is done stays in **Changes**.
 
 A change does not stop at the first problem. At the end it says what happened, for tags
 "12 of 14 tracks fixed, 2 failed", and lists each problem with its reason (the file is
-read-only, it changed while it was being fixed, a name already taken) naming the first files.
+read-only, it changed on disk while Tonearm was working on it, a name already taken) naming the first files.
 **Retry failed** tries again the files that can succeed once you have dealt with the reason,
 and the ones a Stop or a restart of the server left. A file that was changed in the meantime,
 by you or another program, is left alone and named instead of being written over. An album
@@ -528,6 +560,9 @@ whose music is read-only the page says so and only previews.
   set aside and, where the copies differ, the copy chosen in each row is kept (the suggested
   one where you did not change it) and the others are flagged. Nothing is deleted:
   **Flagged** and the trash undo it.
+- **When a button is grey**, the reason is beside it: another job is running, the folder is
+  read-only, Tonearm has no permission, or the disk is full. On a full disk you can still choose
+  and flag copies; only exact copies wait, with a link to the trash and the space it frees.
 - **Set aside N exact copies** moves the extra exact copies, after you confirm, to the
   [trash](#the-trash); they leave the library. The copy that is kept is never moved. It runs on
   the server, so you can leave the page: a card shows how far it is ("Setting aside 412 of
@@ -604,7 +639,12 @@ with where it goes back, its size and when it was trashed.
   **Stop** as Duplicates.
 - **Empty trash** deletes everything in it after a confirmation that says how many albums,
   songs and unlisted folders, and their size. Only then is the space freed, and it cannot be
-  undone.
+  undone. It works on a full disk. If the space does not come back, Tonearm says so: a snapshot
+  on your storage, or another link to the same files, still holds it.
+- **Free space is kept.** Tonearm refuses tag changes and covers that would leave less than 2 GB
+  free on the music disk (a twentieth of a disk under 40 GB), and says so. New requests wait too:
+  they stay in the list and start by themselves once 3 GB are free (7.5 % of a small disk). Lidarr can still download
+  on its own what it already monitors.
 - **Not in the list** shows what the trash folder holds but does not list: put there by
   hand, or left by an older version. Each can be deleted; to get one back, move it out of
   the folder yourself.
@@ -697,6 +737,8 @@ fade, and the monitors go through their speaker-plug sequence. When a channel is
 its dial chooses the level its next **On** fades back to. An off channel is grey and keeps
 showing that level; it does not fall with the fade. Changes apply immediately; there are no
 Save buttons.
+A speaker plug switched at the wall shows on the **On** button within about 30 seconds, or at
+once when you come back to the page (with a cuemix-web newer than 0.10.0).
 
 The two thin bars right of each dial are the **level meter** (left and right), as on CueMix 5:
 green for normal levels, yellow and orange as it gets loud and red at the very top. They follow
@@ -727,9 +769,8 @@ turns the second card's own volume, the first one turns the player's. Only cards
 volume control are offered. **Show headphones** hides the box.
 
 **Advanced settings** opens a list of pages for everything else: Playback, Library,
-cuemix-web, Requests (Lidarr), Cover sources, Radios, Devices, Automations, Activity log, Updates,
-Security and About. An orange **Preview** pill marks a page that still shows sample data in
-all or part. A few worth knowing:
+cuemix-web, Requests (Lidarr), Cover sources, Radios, Devices, Automations, Activity log, Updates
+and About. A few worth knowing:
 
 - **Playback**: **Crossfade** (Off, 2, 4 or 8 s; **2 s** unless you choose otherwise),
   **ReplayGain** (Off, Track or Album; Off by default), **Gapless albums** and
@@ -799,7 +840,6 @@ all or part. A few worth knowing:
   headings, newest first, with a filter by source. Warnings and errors are coloured. It lists
   player errors, automation runs, cover searches and writes, what was done about requests, and
   renames.
-- **Security** is still a **preview**.
 
 ![Updates](images/settings-updates.png)
 

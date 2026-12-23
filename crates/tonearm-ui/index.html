@@ -7,16 +7,14 @@
 <meta name="color-scheme" content="dark">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
 <meta name="apple-mobile-web-app-title" content="Tonearm">
 <title>Tonearm</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link data-trunk rel="icon" type="image/svg+xml" href="public/icon.svg">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
-<!-- The lock screen's picture when no station logo applies (src/media.rs). The build adds ?v=. -->
 <meta name="ta-artwork" content="/icon-512.png">
 
-<!-- Critical CSS for the skeleton; app.rs relies on the same classes and fixed boxes. -->
 <style>
 *{box-sizing:border-box}
 :root{color-scheme:dark;--bg:#121212;--surface:#1c1c1c;--field:#262626;--raised:#2f2f2f;--line:#2c2c2c;--line2:#4d4d4d;--text:#e8e6e1;--dim:#9c9a96;--dim2:#85837f;
@@ -157,7 +155,6 @@ a:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline-off
   requestAnimationFrame(function () {
     requestAnimationFrame(function () { performance.mark("ta:skeleton"); });
   });
-  // False when a reload for this version was already tried.
   window.taRefresh = function (version) {
     if (window.taFor === version) return true;
     try {

@@ -1,6 +1,3 @@
-//! Serves the embedded interface; variants are precompressed by `build.rs`.
-// See docs/ARCHITECTURE.md, "Embedded assets".
-
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -11,15 +8,12 @@ pub struct Asset {
     pub identity: &'static [u8],
     pub brotli: Option<&'static [u8]>,
     pub gzip: Option<&'static [u8]>,
-    /// Hex digest of the identity bytes; the variants add `-br` / `-gzip` to it.
     pub digest: &'static str,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct AssetSet {
-    /// Sorted by `path`.
     pub files: &'static [Asset],
-    /// `sha256-…` without quotes.
     pub script_hashes: &'static [&'static str],
     pub style_hashes: &'static [&'static str],
 }
@@ -64,7 +58,6 @@ impl Encoding {
     }
 }
 
-/// `q=0` refuses a coding; `*` stands for the codings not named.
 pub fn negotiate(accept_encoding: Option<&str>, asset: &Asset) -> Encoding {
     let Some(header) = accept_encoding else {
         return Encoding::Identity;
@@ -98,11 +91,9 @@ pub fn negotiate(accept_encoding: Option<&str>, asset: &Asset) -> Encoding {
     }
 }
 
-/// Matches trunk's `-<16+ lowercase hex>[_suffix].ext`: such a name is never reused.
 pub fn is_content_hashed(name: &str) -> bool {
     let file = name.rsplit('/').next().unwrap_or(name);
     let stem = file.split('.').next().unwrap_or_default();
-    // `file` must have an extension: a bare `x-<hash>` is not a build artefact.
     if stem.len() == file.len() {
         return false;
     }
@@ -146,7 +137,6 @@ pub fn content_type(path: &str) -> &'static str {
     }
 }
 
-/// Weak comparison, as RFC 9110 requires for `If-None-Match`.
 fn none_match(value: &str, etag: &str) -> bool {
     value.split(',').map(str::trim).any(|candidate| {
         candidate == "*" || candidate.strip_prefix("W/").unwrap_or(candidate) == etag

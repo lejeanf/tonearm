@@ -1,4 +1,3 @@
-//! Ratings and the album trash, over a real folder and the fake MPD.
 #![cfg(unix)]
 
 mod support;
@@ -30,7 +29,6 @@ struct Rig {
     dir: TempDir,
 }
 
-/// An album in its own folder (with a cover), and two albums sharing one folder.
 const SONGS: [(&str, &str, &str, &str); 4] = [
     ("A/Own/01.flac", "A", "Own", "First"),
     ("A/Own/02.flac", "A", "Own", "Second"),
@@ -110,6 +108,7 @@ impl Rig {
             library: Some(self.library.clone()),
             music_root: self.root(),
             poll: None,
+            disk: None,
             connect_to: None,
             listenbrainz_url: None,
             musicbrainz: tonearm::net::Fetcher::new(None),
@@ -118,6 +117,7 @@ impl Rig {
             activity: None,
             duplicates: None,
             arrival_wait: None,
+            turn_limits: None,
             import: None,
         });
         if let Some(key) = key {
@@ -142,7 +142,6 @@ impl Rig {
             .map_or(0, |a| a.id)
     }
 
-    /// What MPD lists after a rescan of what is left.
     async fn rescanned(&self, list: &[(&str, &str, &str, &str)]) -> TestResult {
         self.mpd.set_library(songs(list));
         eventually("the rescan", Duration::from_secs(10), || {
@@ -232,6 +231,27 @@ async fn an_album_goes_to_the_trash_with_its_folder_and_comes_back() -> TestResu
 }
 
 #[tokio::test]
+async fn an_album_comes_back_and_says_its_rating_was_not_saved() -> TestResult {
+    let rig = Rig::start("unsaved").await?;
+    let ratings = rig.ratings();
+    let trash = rig.trash(&ratings);
+    let done = trash.remove(rig.album("Own"), false).await?;
+    assert_eq!(done.warnings, [""; 0]);
+
+    let file = rig.dir.join("state/ratings.json");
+    std::fs::remove_file(&file)?;
+    std::fs::create_dir_all(file.join("in the way"))?;
+    let back = trash.restore(done.id).await?;
+    assert!(rig.root().join("A/Own/02.flac").exists());
+    assert!(
+        back.warnings.iter().any(|w| w.contains("rating")),
+        "the lost rating was not said: {:?}",
+        back.warnings
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn only_its_own_files_leave_a_shared_folder_and_emptying_deletes_them() -> TestResult {
     let rig = Rig::start("shared").await?;
     let ratings = rig.ratings();
@@ -315,7 +335,7 @@ async fn albums_and_songs_share_the_list_go_back_together_and_empty_together() -
     let job = finished(&trash).await?;
     assert_eq!(job.summary, "2 of 3 restored, 1 failed");
     assert_eq!(job.failed, ["999: not in the trash any more"]);
-    assert!(trash.list().retry, "what failed can be tried again");
+    assert!(trash.list().job.retry > 0, "what failed can be tried again");
     assert!(root.join("B/mixed/one.flac").exists() && root.join("B/mixed/two.flac").exists());
     assert!(trash.list().items.is_empty());
     assert!(trash.restore_many(Vec::new()).await.is_err());
@@ -515,5 +535,111 @@ async fn a_damaged_trash_file_is_kept_and_the_trash_starts_empty() -> TestResult
     trash.remove(rig.album("Own"), false).await?;
     assert!(rig.dir.join("state/trash.json.damaged").exists());
     assert!(file.exists());
+    Ok(())
+}
+
+fn numbered_folders(root: &std::path::Path) -> Vec<PathBuf> {
+    ["7", "8"]
+        .map(|n| root.join(TRASH_DIR).join(n))
+        .into_iter()
+        .collect()
+}
+
+#[test]
+fn emptying_stops_at_the_first_listed_item_that_does_not_answer() -> TestResult {
+    with_one_blocking_thread(async {
+        let rig = Rig::start("stalled-items").await?;
+        let ratings = rig.ratings();
+        let (trash, bin) = rig.trash_and_bin(&ratings);
+        for path in ["A/Own/01.flac", "A/Own/02.flac"] {
+            let moving = bin.clone();
+            bin.off(move || {
+                let song = Song {
+                    title: path.to_owned(),
+                    artist: "A".to_owned(),
+                    album: "Own".to_owned(),
+                    bytes: 5,
+                    since_ms: 1,
+                    from: "duplicates",
+                };
+                moving.move_song(path, path, song, None)
+            })
+            .await
+            .map_err(String::from)?;
+        }
+        let busy = bin.writing.lock().await;
+        trash.start_empty().await?;
+        let release = hold_the_blocking_thread().await;
+        drop(busy);
+        give_up_waiting_until(|| !bin.job().running).await;
+        let job = bin.job();
+        drop(release);
+        assert_eq!((job.total, job.done, job.errors), (2, 1, 1), "{job:?}");
+        Ok(())
+    })
+}
+
+#[test]
+fn emptying_stops_at_the_first_unlisted_folder_that_does_not_answer() -> TestResult {
+    with_one_blocking_thread(async {
+        let rig = Rig::start("stalled-folders").await?;
+        let ratings = rig.ratings();
+        let (trash, bin) = rig.trash_and_bin(&ratings);
+        let folders = numbered_folders(&rig.root());
+        for folder in &folders {
+            std::fs::create_dir_all(folder)?;
+        }
+        let busy = bin.writing.lock().await;
+        trash.start_empty().await?;
+        let release = hold_the_blocking_thread().await;
+        drop(busy);
+        give_up_waiting_until(|| !bin.job().running).await;
+        let job = bin.job();
+        drop(release);
+        assert_eq!((job.total, job.done, job.errors), (2, 1, 1), "{job:?}");
+        blocking_work_done().await;
+        assert!(folders[1].exists(), "the second was never started");
+        Ok(())
+    })
+}
+
+#[tokio::test]
+async fn a_preview_names_the_album_and_its_artist() -> TestResult {
+    let rig = Rig::start("preview-names").await?;
+    let trash = rig.trash(&rig.ratings());
+    let preview = trash.preview(rig.album("Own")).await;
+    assert_eq!(
+        (preview.title.as_str(), preview.artist.as_str()),
+        ("Own", "A")
+    );
+    assert_eq!((preview.files, preview.bytes), (3, 15));
+    assert_eq!(preview.blocked, "");
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unlisted_folder_of_the_trash_is_deleted_for_good() -> TestResult {
+    let rig = Rig::start("ghost").await?;
+    let trash = rig.trash(&rig.ratings());
+    let ghost = rig.root().join(TRASH_DIR).join("left over");
+    std::fs::create_dir_all(&ghost)?;
+    std::fs::write(ghost.join("a.flac"), b"12345")?;
+    trash.delete_ghost("left over".to_owned()).await?;
+    assert!(!ghost.exists());
+    assert!(trash.delete_ghost("left over".to_owned()).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_restored_item_is_gone_from_the_saved_list() -> TestResult {
+    let rig = Rig::start("restore-saved").await?;
+    let ratings = rig.ratings();
+    let (trash, bin) = rig.trash_and_bin(&ratings);
+    let done = trash.remove(rig.album("Own"), false).await?;
+    let saved = || Bin::open(rig.root(), Some(&rig.dir.join("state"))).list();
+    assert_eq!(saved().items.len(), 1);
+    trash.restore(done.id).await?;
+    assert!(bin.list().items.is_empty());
+    assert!(saved().items.is_empty(), "{:?}", saved().items);
     Ok(())
 }

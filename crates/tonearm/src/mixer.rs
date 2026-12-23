@@ -1,19 +1,4 @@
-//! A sound card's volume control, turned by a process of its own.
-//!
-//! The server has no access to the sound cards (`PrivateDevices=yes`). `tonearm-mixer.socket`
-//! starts `tonearm mixer` for each connection: a process that alone may open the ALSA control
-//! devices and speaks a line protocol on its standard input and output:
-//!
-//! ```text
-//! get CARD            ->  ok LEVEL on|off|none     (the mute switch, when the card has one)
-//! probe CARD          ->  ok switch|none CONTROL   (the control that is turned)
-//! set CARD PERCENT    ->  ok
-//! switch CARD on|off  ->  ok
-//! ```
-//!
-//! Any other line, a card that does not exist or a value out of range is answered `err …`.
-//! `CARD` is an ALSA card number or id (`1`, `DAC`), never a path.
-
+use crate::util::lock;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -26,22 +11,18 @@ use crate::host::playback_control;
 const MAX_LINE: u64 = 64;
 const IO_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// What a card says: its level, and whether its mute switch is on (`None`: it has none).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Level {
     pub percent: u8,
     pub on: Option<bool>,
 }
 
-/// The side of the server: asks the mixer process.
 pub trait Card: Send + Sync {
     fn level(&self, card: &str) -> Result<Level, String>;
     fn set(&self, card: &str, percent: u8) -> Result<(), String>;
     fn switch(&self, card: &str, on: bool) -> Result<(), String>;
 }
 
-/// The connection to `tonearm-mixer.socket`, kept between requests and made again when it
-/// breaks.
 pub struct Socket {
     path: PathBuf,
     conn: Mutex<Option<BufReader<UnixStream>>>,
@@ -77,10 +58,8 @@ impl Socket {
         Ok(answer.trim_end().to_owned())
     }
 
-    /// One request; a connection that went away is made again once. It waits on the socket with
-    /// the lock held: never call it from async code.
     fn ask(&self, line: &str) -> Result<String, String> {
-        let mut slot = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let mut slot = lock(&self.conn);
         for attempt in 0..2 {
             let mut conn = match slot.take() {
                 Some(c) => c,
@@ -103,9 +82,6 @@ impl Socket {
 }
 
 impl Socket {
-    /// The control that is turned on a card, for the root helper, which asks instead of
-    /// opening the card. The name is written into `mpd.conf`, so it is checked here, not
-    /// trusted: 1 to 64 characters, none of them a quote, a backslash or a control character.
     pub fn probe(&self, card: &str) -> Result<String, String> {
         let answer = self.ask(&format!("probe {card}"))?;
         let name = answer.splitn(3, ' ').nth(2).unwrap_or_default();
@@ -144,20 +120,14 @@ impl Card for Socket {
     }
 }
 
-/// Runs `amixer` with the arguments; `None` when it fails.
 pub type Run<'a> = &'a dyn Fn(&[&str]) -> Option<String>;
 
-/// The mixer process's side.
 pub struct Service<'a> {
     run: Run<'a>,
-    /// Whether the card exists, by its number or id.
     exists: &'a dyn Fn(&str) -> bool,
-    /// The control to turn and whether it has a mute switch, by card: `amixer` is asked once,
-    /// and again after a write it refused, since the card may have changed under its name.
     controls: HashMap<String, (String, bool)>,
 }
 
-/// The control to turn, from `amixer scontents`, and whether it has a mute switch.
 fn find_control(contents: &str) -> Option<(String, bool)> {
     let name = playback_control(contents)?;
     let switch = contents
@@ -167,7 +137,6 @@ fn find_control(contents: &str) -> Option<(String, bool)> {
     Some((name, switch))
 }
 
-/// The level and switch of the first channel in `amixer sget`.
 fn parse_level(text: &str) -> Option<Level> {
     let line = text.lines().find(|l| l.contains("%]"))?;
     let end = line.find("%]")?;
@@ -264,7 +233,6 @@ impl<'a> Service<'a> {
         }
     }
 
-    /// The answer to one line.
     pub fn answer(&mut self, line: &str) -> String {
         match self.command(line) {
             Ok(ok) => ok,
@@ -273,7 +241,6 @@ impl<'a> Service<'a> {
     }
 }
 
-/// Serves one connection until it closes.
 pub fn serve(input: impl Read, mut output: impl Write, service: &mut Service) {
     let mut input = BufReader::new(input);
     loop {
@@ -296,7 +263,6 @@ pub fn serve(input: impl Read, mut output: impl Write, service: &mut Service) {
     }
 }
 
-/// `tonearm mixer`: the process behind a connection to `tonearm-mixer.socket`.
 pub fn run() {
     let amixer = |args: &[&str]| {
         let out = std::process::Command::new("amixer")
@@ -324,11 +290,11 @@ mod tests {
     use std::cell::RefCell;
 
     use super::*;
+    use crate::testing::TempDir;
 
     const SCONTENTS: &str = "Simple mixer control 'PCM',0\n  Capabilities: pvolume pswitch\n";
     const NO_SWITCH: &str = "Simple mixer control 'PCM',0\n  Capabilities: pvolume\n";
 
-    /// A card of the given contents; `sset` calls are recorded.
     fn card(
         contents: &'static str,
         calls: &RefCell<Vec<String>>,
@@ -424,10 +390,7 @@ mod tests {
     }
 
     fn probe_answered(answer: &str) -> Result<String, String> {
-        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("tonearm-probe-{}-{n}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("mixer");
         let path = dir.join("mixer.sock");
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
         let answer = answer.to_owned();
@@ -441,7 +404,6 @@ mod tests {
         });
         let probed = Socket::new(path).probe("1");
         server.join().unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
         probed
     }
 

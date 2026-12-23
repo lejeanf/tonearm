@@ -1,12 +1,8 @@
-//! Radio favourites, the station directory, the pasted-address resolver and the logo proxy.
-//! Streams themselves are fetched by MPD.
-
 pub mod cli;
 pub mod directory;
 pub mod import;
 pub mod logo;
 pub mod resolve;
-pub mod ssrf;
 pub mod store;
 pub mod validate;
 
@@ -14,8 +10,6 @@ pub use store::{RadioError, RadioStore};
 
 use tonearm_proto::Command;
 
-/// Runs a radio command; `None` when `cmd` is not one of them. The error text is what the
-/// client's `Ack` carries.
 pub fn handle(cmd: &Command, store: &RadioStore) -> Option<Result<(), String>> {
     let result = match cmd {
         Command::RadioAdd { station } => store.add((**station).clone()).map(|_| ()),
@@ -23,7 +17,6 @@ pub fn handle(cmd: &Command, store: &RadioStore) -> Option<Result<(), String>> {
         Command::RadioRemove { id } => store.remove(*id),
         Command::RadioPlay { id } => match store.get(*id) {
             None => Err(RadioError::NotFound),
-            // The WebSocket session plays stations itself; this only answers callers with no player.
             Some(_) => return Some(Err("the player is not available yet".to_owned())),
         },
         _ => return None,

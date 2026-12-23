@@ -3,6 +3,7 @@ use leptos::task::spawn_local;
 use tonearm_proto::tidy::{Blocked, WorkStatus, grouped};
 
 use crate::http;
+use crate::route::Route;
 use crate::ui::store;
 
 #[component]
@@ -16,6 +17,7 @@ pub fn JobCard(
     #[prop(optional)] body: Option<Callback<(), AnyView>>,
     #[prop(optional)] stopping: Option<fn(&WorkStatus) -> &'static str>,
     #[prop(optional)] held: Option<Callback<Blocked, AnyView>>,
+    #[prop(optional)] trash_link: bool,
 ) -> impl IntoView {
     let line = line.unwrap_or(current_and_failed);
     let stopping_words = stopping.unwrap_or(after_this_file);
@@ -70,7 +72,23 @@ pub fn JobCard(
             fallback=move || {
                 move || {
                     let text = summary.get();
-                    (!text.is_empty()).then(|| view! { <p class="job-end" role="status">{text}</p> })
+                    (!text.is_empty())
+                        .then(|| {
+                            view! {
+                                <p class="job-end" role="status">
+                                    {text}
+                                    {trash_link
+                                        .then(|| {
+                                            view! {
+                                                " "
+                                                <a class="link" href=Route::Trash.href()>
+                                                    "Open the trash"
+                                                </a>
+                                            }
+                                        })}
+                                </p>
+                            }
+                        })
                 }
             }
         >
@@ -147,4 +165,26 @@ fn current_and_failed(s: &WorkStatus) -> String {
 
 fn after_this_file(_: &WorkStatus) -> &'static str {
     "Stopping after this file\u{2026}"
+}
+
+#[component]
+pub fn StopSearch(
+    #[prop(into)] stopping: Signal<bool>,
+    on_stop: impl Fn() + 'static,
+) -> impl IntoView {
+    let asked = RwSignal::new(false);
+    let ending = move || asked.get() || stopping.get();
+    view! {
+        <button
+            class="btn ghost"
+            type="button"
+            disabled=ending
+            on:click=move |_| {
+                asked.set(true);
+                on_stop();
+            }
+        >
+            {move || if ending() { "Stopping\u{2026}" } else { "Stop" }}
+        </button>
+    }
 }

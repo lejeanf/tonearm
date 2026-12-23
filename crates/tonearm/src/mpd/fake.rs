@@ -1,5 +1,3 @@
-//! Stateful stand-in MPD for tests and demos; only the commands Tonearm uses exist.
-
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
@@ -108,7 +106,6 @@ impl FakeSong {
     }
 }
 
-/// Two five-track albums (folder picture, none), then a two-disc set with a small embedded one.
 pub fn demo_library() -> Vec<FakeSong> {
     let mut out = Vec::new();
     for (album, artist, titles) in [
@@ -177,84 +174,6 @@ pub fn demo_library() -> Vec<FakeSong> {
     out
 }
 
-/// [`demo_library`] with duplicates: a second copy of one song in a downloads folder (the
-/// same file, for the duplicate finder), and a remastered MP3 of another on a compilation.
-pub fn duplicate_library() -> Vec<FakeSong> {
-    let mut out = demo_library();
-    out.push(
-        FakeSong::new(
-            "Downloads/The Example Band/First Light/01 Opening.flac",
-            "Opening",
-            "The Example Band",
-            "First Light",
-            200,
-        )
-        .track(1)
-        .date("2001"),
-    );
-    out.push(
-        FakeSong::new(
-            "The Example Band/Best Of/03 Paper Moon.mp3",
-            "Paper Moon (Remastered 2011)",
-            "The Example Band",
-            "Best Of",
-            235,
-        )
-        .track(3)
-        .date("2011"),
-    );
-    out
-}
-
-/// [`demo_library`] with a folder of files that have no album tag.
-pub fn untagged_library() -> Vec<FakeSong> {
-    let mut out = demo_library();
-    for (no, title) in [(1, "Statued"), (2, "Launch Yourself")] {
-        out.push(
-            FakeSong::new(
-                &format!("Loose/Home Recordings/{no:02} {title}.flac"),
-                title,
-                "Ada Mono",
-                "",
-                216,
-            )
-            .track(no),
-        );
-    }
-    out
-}
-
-/// An artist folder to be renamed (tagged "Renamed Artist") that holds a track without a
-/// number, beside an album that only needs its files renamed.
-pub fn managed_library() -> Vec<FakeSong> {
-    let song = |uri: &str, title: &str, artist: &str, album: &str| {
-        FakeSong::new(uri, title, artist, album, 200).date("2001")
-    };
-    vec![
-        song(
-            "Old Name/Winter Songs/01 Frost.flac",
-            "Frost",
-            "Renamed Artist",
-            "Winter Songs",
-        )
-        .track(1),
-        song(
-            "Old Name/Loose Tracks/Thaw.flac",
-            "Thaw",
-            "Renamed Artist",
-            "Loose Tracks",
-        ),
-        song(
-            "Sample Quartet/Night Trains/01 Platform.flac",
-            "Platform",
-            "Sample Quartet",
-            "Night Trains",
-        )
-        .track(1),
-    ]
-}
-
-/// A download whose titles repeat the number and artist, with no album name.
 pub fn titles_library() -> Vec<FakeSong> {
     ["Warning Call", "Statued"]
         .iter()
@@ -272,81 +191,12 @@ pub fn titles_library() -> Vec<FakeSong> {
         .collect()
 }
 
-pub fn numbered_titles_library(albums: usize, tracks: usize) -> Vec<FakeSong> {
-    (1..=albums)
-        .flat_map(|a| {
-            (1..=tracks / albums).map(move |n| {
-                FakeSong::new(
-                    &format!("Adem/Set {a:02}/{n:02}.flac"),
-                    &format!("{n:02} - ADEM - Song {n}"),
-                    "Adem",
-                    &format!("Set {a:02}"),
-                    200,
-                )
-            })
-        })
-        .collect()
-}
-
-/// `s` as a tagger shows it when UTF-16 text is read in the wrong byte order; a swap that is not
-/// a character becomes U+FFFD.
 pub fn wrong_byte_order(s: &str) -> String {
     s.encode_utf16()
         .map(|u| char::from_u32(u32::from(u.swap_bytes())).unwrap_or('\u{fffd}'))
         .collect()
 }
 
-/// Tags that are UTF-16 read in the wrong byte order: one album that reads back, one that does not.
-pub fn garbled_library() -> Vec<FakeSong> {
-    let (artist, album) = (
-        wrong_byte_order("Piet Stevens"),
-        wrong_byte_order("Warm Rooms"),
-    );
-    let lost =
-        "\u{7dcb}\u{6978}\u{7400}\u{2000}\u{5300}\u{7400}\u{6500}\u{7600}\u{6500}\u{6e00}\u{7300}";
-    let mut out = Vec::new();
-    for (dir, artist, album) in [
-        ("Piet Stevens/Warm Rooms", artist.as_str(), album.as_str()),
-        ("Unknown/Half Gone", lost, "Half Gone"),
-    ] {
-        for (i, title) in ["First", "Second"].iter().enumerate() {
-            let n = i + 1;
-            out.push(
-                FakeSong::new(&format!("{dir}/{n:02}.flac"), title, artist, album, 200)
-                    .album_artist(artist),
-            );
-        }
-    }
-    out
-}
-
-/// Albums named with an email address and a telephone number instead of a name.
-pub fn contact_library() -> Vec<FakeSong> {
-    let mut out = Vec::new();
-    for (dir, artist, album) in [
-        (
-            "Sample Quartet/Night Train",
-            "Sample Quartet",
-            "booking@example.com",
-        ),
-        (
-            "Sample Band/Station Mix",
-            "Sample Band",
-            "Booking: +1 555 0100",
-        ),
-    ] {
-        for (i, title) in ["First", "Second"].iter().enumerate() {
-            let n = i + 1;
-            out.push(
-                FakeSong::new(&format!("{dir}/{n:02}.flac"), title, artist, album, 200)
-                    .album_artist(artist),
-            );
-        }
-    }
-    out
-}
-
-/// Made-up library for scale tests; few albums have a picture, so the cover pass stays cheap.
 pub fn generated_library(albums: usize, tracks: usize) -> Vec<FakeSong> {
     const A: [&str; 16] = [
         "Amber", "Blue", "Cedar", "Distant", "Ember", "Fable", "Glass", "Hollow", "Ivory",
@@ -413,11 +263,9 @@ enum State {
 struct Entry {
     id: u32,
     song: usize,
-    /// Queue version at which this entry last changed (what `plchanges` compares).
     version: u32,
 }
 
-/// A stored playlist: its entries are paths, whether or not the library has them.
 #[derive(Debug, Clone)]
 struct StoredPl {
     name: String,
@@ -440,13 +288,13 @@ struct Model {
     consume: bool,
     single: &'static str,
     xfade: u32,
-    /// `None`: no output has a mixer.
     volume: Option<u8>,
     password: Option<String>,
     playlists: Vec<StoredPl>,
-    /// Ticks once per playlist change: the fake's clock for `Last-Modified`.
     pl_clock: u32,
     error: Option<String>,
+    holds_updates: bool,
+    updating: bool,
     seen: Vec<String>,
     db_update: u64,
     pictures: HashMap<(String, bool), std::sync::Arc<Vec<u8>>>,
@@ -580,7 +428,6 @@ impl Model {
         }
     }
 
-    /// `Last-Modified` of a playlist: a made-up clock, one second per change.
     fn pl_modified(stamp: u32) -> String {
         format!(
             "2021-01-01T{:02}:{:02}:{:02}Z",
@@ -640,7 +487,6 @@ impl Model {
         };
         let _ = writeln!(out, "file: {}", s.uri);
         let _ = writeln!(out, "Last-Modified: 2020-01-02T03:04:05Z");
-        // A stream (added by address) has no tags until the station sends some, and no length.
         for (tag, value) in [
             ("Artist", &s.artist),
             ("Title", &s.title),
@@ -664,6 +510,9 @@ impl Model {
 
     fn status(&self) -> String {
         let mut o = String::new();
+        if self.updating {
+            let _ = writeln!(o, "updating_db: 1");
+        }
         if let Some(v) = self.volume {
             let _ = writeln!(o, "volume: {v}");
         }
@@ -735,6 +584,8 @@ impl FakeMpd {
                 playlists: Vec::new(),
                 pl_clock: 0,
                 error: None,
+                holds_updates: false,
+                updating: false,
                 seen: Vec::new(),
                 db_update: 1_600_000_000,
                 pictures: HashMap::new(),
@@ -748,7 +599,6 @@ impl FakeMpd {
         self
     }
 
-    /// As with `mixer_type "none"`.
     pub fn without_mixer(self) -> Self {
         self.lock().volume = None;
         self
@@ -764,7 +614,6 @@ impl FakeMpd {
         }
     }
 
-    /// Put the first `n` library songs into the queue (no events: a starting state).
     pub fn preload(&self, n: usize) {
         let mut m = self.lock();
         for i in 0..n.min(m.library.len()) {
@@ -800,7 +649,6 @@ impl FakeMpd {
             .collect()
     }
 
-    /// Entries may name files the library does not have.
     pub fn add_stored_playlist(&self, name: &str, uris: &[&str]) {
         {
             let mut m = self.lock();
@@ -816,6 +664,12 @@ impl FakeMpd {
         self.emit(&["stored_playlist"]);
     }
 
+    pub fn hold_updates(&self, hold: bool) {
+        let mut m = self.lock();
+        m.holds_updates = hold;
+        m.updating &= hold;
+    }
+
     pub fn set_error(&self, err: Option<&str>) {
         self.lock().error = err.map(str::to_owned);
         self.emit(&["player"]);
@@ -824,7 +678,6 @@ impl FakeMpd {
     pub fn set_library(&self, library: Vec<FakeSong>) {
         {
             let mut m = self.lock();
-            // Queue entries point into the library: keep the songs they use reachable.
             let queued: Vec<FakeSong> = m
                 .queue
                 .iter()
@@ -841,15 +694,6 @@ impl FakeMpd {
             m.pictures.clear();
         }
         self.emit(&["database"]);
-    }
-
-    /// Songs in the database (streams added to the queue excluded).
-    pub fn library_len(&self) -> usize {
-        self.lock()
-            .library
-            .iter()
-            .filter(|s| !s.uri.contains("://"))
-            .count()
     }
 
     fn picture(&self, uri: &str, embedded: bool) -> Option<std::sync::Arc<Vec<u8>>> {
@@ -879,7 +723,6 @@ impl FakeMpd {
         Some(png)
     }
 
-    /// `albumart` / `readpicture` as MPD answers them: 8 KiB chunks of binary data.
     fn binary_reply(&self, name: &str, args: &[String]) -> Vec<u8> {
         const CHUNK: usize = 8192;
         let (Some(uri), Some(offset)) = (
@@ -925,7 +768,6 @@ impl FakeMpd {
         added
     }
 
-    /// Stopping closes the socket and connections but keeps the state, like a daemon restart.
     #[cfg(unix)]
     pub fn serve_unix(&self, path: &Path) -> std::io::Result<Server> {
         let _ = std::fs::remove_file(path);
@@ -1003,7 +845,6 @@ impl FakeMpd {
         W: AsyncWrite + Unpin,
     {
         let mut rd = BufReader::new(r);
-        // Events are collected from the moment the connection exists, as in MPD.
         let mut sub = self.events.subscribe();
         let mut pending: HashSet<&'static str> = HashSet::new();
         let mut authed = self.lock().password.is_none();
@@ -1137,7 +978,6 @@ impl FakeMpd {
         out
     }
 
-    /// Run one command; `Err((code, message))` becomes an `ACK`.
     fn execute(&self, cmd: &str, authed: &mut bool) -> Result<String, Failure> {
         let words = split_args(cmd).map_err(|e| (5, e))?;
         let name = words.first().map_or("", String::as_str);
@@ -1179,7 +1019,7 @@ impl FakeMpd {
                 let _ = writeln!(out, "db_update: {}", m.db_update);
             }
             "update" | "rescan" => {
-                // A scan that finds nothing new: it starts and ends at once.
+                m.updating = m.holds_updates;
                 let _ = writeln!(out, "updating_db: 1");
                 events.push("update");
             }
@@ -1336,14 +1176,12 @@ impl FakeMpd {
                     .map(|(i, _)| i)
                     .collect();
                 if matches.is_empty() && uri.contains("://") {
-                    // A stream address: MPD queues it as is.
                     m.library.push(FakeSong::new(uri, "", "", "", 0));
                     matches.push(m.library.len() - 1);
                 }
                 if matches.is_empty() {
                     return Err((50, "No such directory".into()));
                 }
-                // A position, or one relative to the current song (`+0` = right after it).
                 let at: Option<usize> = match args.get(1).map(String::as_str) {
                     Some(p) if p.starts_with('+') || p.starts_with('-') => {
                         let cur = m.current.ok_or((2, "No current song".to_owned()))?;
@@ -1496,13 +1334,11 @@ impl FakeMpd {
             "playlistadd" => {
                 let n = args.first().map_or("", String::as_str);
                 let uri = args.get(1).ok_or((2, "URI expected".to_owned()))?.clone();
-                // A file must be in the database; a stream is taken as it is.
                 if !uri.contains("://") && !m.library.iter().any(|s| s.uri == uri) {
                     return Err((50, "No such song".into()));
                 }
                 let i = match m.pl_find(n) {
                     Ok(i) => i,
-                    // MPD makes the playlist when it does not exist.
                     Err(_) => {
                         m.playlists.push(StoredPl {
                             name: n.to_owned(),
@@ -1570,7 +1406,6 @@ impl FakeMpd {
             "load" => {
                 let i = m.pl_find(args.first().map_or("", String::as_str))?;
                 let uris = m.playlists[i].uris.clone();
-                // Like MPD, one file it does not have stops the load (earlier ones stay).
                 for u in uris {
                     let song = m.song_for(&u).ok_or((50, "No such song".to_owned()))?;
                     m.add(song, None);
@@ -1585,7 +1420,6 @@ impl FakeMpd {
     }
 }
 
-/// `3`, `2:5` (end exclusive) or `2:` to the end.
 fn parse_range(a: &str, len: usize) -> Result<(usize, usize), Failure> {
     let bad = || (2, "Integer or range expected".to_owned());
     match a.split_once(':') {
@@ -1605,7 +1439,6 @@ fn parse_range(a: &str, len: usize) -> Result<(usize, usize), Failure> {
     }
 }
 
-/// Split a command line into words, with MPD's quoting (`"..."`, `\"` and `\\`).
 pub fn split_args(line: &str) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     let mut chars = line.chars().peekable();

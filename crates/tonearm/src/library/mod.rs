@@ -1,7 +1,3 @@
-//! The music library: an index of MPD's database in server memory, with its disk snapshot,
-//! browser copy and cover pass (docs/ARCHITECTURE.md, "Library"). [`Handle::rescan`] exists
-//! because MPD cannot see changes other machines make on a network share.
-
 pub mod art;
 pub mod files;
 pub mod model;
@@ -11,12 +7,13 @@ pub mod play;
 pub mod scan;
 pub mod snapshot;
 
+use crate::util::now_ms;
 use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
@@ -34,23 +31,14 @@ pub use self::photos::{PhotoInfo, PhotosConfig};
 use crate::mpd::protocol::Subsystem;
 use crate::mpd::{Client, IdleEvent, MpdError, spawn_idle};
 
-/// Cover results are applied (and the browser copy remade) at most this often.
 const COVER_PUBLISH_EVERY: Duration = Duration::from_secs(3);
-/// Reads that met a database change halfway are retried this many times.
 const READ_ATTEMPTS: usize = 3;
-/// Artist photos found by a running pass are applied (and the browser copy remade) this often,
-/// so the index is not fetched again by every device for each single photo.
 const PHOTO_PUBLISH_EVERY: Duration = Duration::from_secs(60);
 
 pub struct LibraryConfig {
     pub client: Client,
-    /// Where the snapshot and the thumbnails live; `None` keeps everything in memory and
-    /// skips covers (tests).
     pub state_dir: Option<PathBuf>,
-    /// The music folder as the server sees it (for folder images); `None` or a folder that
-    /// does not exist leaves covers to MPD.
     pub music_root: Option<PathBuf>,
-    /// Artist photos from the internet; `None` leaves artists with their album covers.
     pub photos: Option<PhotosConfig>,
 }
 
@@ -58,21 +46,16 @@ pub struct LibraryConfig {
 pub struct BrowserCopy {
     pub hash: String,
     pub gzip: Vec<u8>,
-    /// Size of the JSON before compression.
     pub json_len: usize,
 }
 
-/// The thumbnail versions an artist's record holds: its photo and its namesakes' choices.
 fn photo_versions(info: &PhotoInfo) -> impl Iterator<Item = &str> {
     std::iter::once(info.v.as_str()).chain(info.choices.iter().map(|c| c.v.as_str()))
 }
 
-/// The index, the covers and the browser copy, always replaced together.
 #[derive(Clone, Default)]
 struct Published {
-    /// What is served: the library without the hidden tracks.
     index: Arc<Index>,
-    /// Everything MPD has (the duplicate finder reads this).
     raw: Arc<Index>,
     covers: Arc<HashMap<u32, CoverInfo>>,
     photos: Arc<HashMap<u32, PhotoInfo>>,
@@ -83,9 +66,7 @@ struct Shared {
     published: RwLock<Published>,
     status: watch::Sender<LibraryStatus>,
     store: Option<art::Store>,
-    /// Photos are configured and switched on: they are in the browser copy and served.
     photos_on: AtomicBool,
-    /// Where Lidarr's artist pictures plug in (once Lidarr is started).
     lidarr_images: Option<Arc<std::sync::OnceLock<Arc<dyn photos::ArtistImages>>>>,
 }
 
@@ -106,36 +87,6 @@ impl std::fmt::Debug for Handle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("library::Handle").finish_non_exhaustive()
     }
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
-
-/// Writes `data` next to `path` and renames it into place (mode 0640). Each call has its own
-/// temporary file: a cover pass that was restarted can still be writing the same thumbnail.
-pub(crate) fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(format!(".{}-{n}.tmp", std::process::id()));
-    let tmp = PathBuf::from(tmp);
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        opts.mode(0o640);
-    }
-    let mut file = opts.open(&tmp)?;
-    file.write_all(data)?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&tmp, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })
 }
 
 fn make_browser_copy(
@@ -230,23 +181,19 @@ impl Handle {
             .clone()
     }
 
-    /// The current index (empty until the first build or snapshot).
     pub fn index(&self) -> Arc<Index> {
         self.published().index
     }
 
-    /// The whole library, hidden tracks included.
     pub fn raw_index(&self) -> Arc<Index> {
         self.published().raw
     }
 
-    /// Keeps these paths out of what is served (browsing, search, play). The index is
-    /// filtered again at once; nothing is read from MPD.
-    pub fn set_hidden(&self, hidden: Arc<HashSet<String>>) {
-        let _ = self.tx.try_send(Req::Hidden(hidden));
+    #[must_use]
+    pub fn set_hidden(&self, hidden: Arc<HashSet<String>>) -> bool {
+        self.tx.try_send(Req::Hidden(hidden)).is_ok()
     }
 
-    /// Every album's cover state found so far (albums not looked at yet are absent).
     pub fn covers(&self) -> Arc<HashMap<u32, CoverInfo>> {
         self.published().covers
     }
@@ -267,7 +214,6 @@ impl Handle {
         self.shared.status.borrow().clone()
     }
 
-    /// A thumbnail: the album's current picture version `v` at one of [`art::SIZES`].
     pub fn thumb(&self, album: u32, size: u32, v: &str) -> Option<(axum::body::Bytes, bool)> {
         let store = self.shared.store.as_ref()?;
         let info = self.cover(album)?;
@@ -277,8 +223,6 @@ impl Handle {
         store.read(v, size)
     }
 
-    /// An artist's photo thumbnail: the current photo version `v` at one of [`art::SIZES`].
-    /// Nothing while artist photos are switched off.
     pub fn artist_thumb(
         &self,
         artist: u32,
@@ -298,8 +242,6 @@ impl Handle {
         store.read(v, size)
     }
 
-    /// The artists without a photo: those with namesakes to choose from first, then those
-    /// showing an album cover.
     pub fn artist_pictures(&self) -> ArtistPictures {
         let p = self.published();
         let mut out = ArtistPictures {
@@ -344,7 +286,6 @@ impl Handle {
         out
     }
 
-    /// Use an album cover for an artist from now on, or look for a photo again.
     pub async fn artist_image(&self, id: u32, image: ArtistImage) -> Result<(), String> {
         let (tx, rx) = oneshot::channel();
         self.tx
@@ -355,8 +296,6 @@ impl Handle {
             .map_err(|_| "The library is not running".to_owned())?
     }
 
-    /// Ask MPD to rescan the music folder; the index follows when MPD reports a change.
-    /// Albums without a cover (or with a small one) are looked at again afterwards.
     pub async fn rescan(&self) -> Result<(), String> {
         let (tx, rx) = oneshot::channel();
         self.tx
@@ -367,14 +306,12 @@ impl Handle {
             .map_err(|_| "The library is not running".to_owned())?
     }
 
-    /// Lidarr's artist pictures, for the photo passes from now on.
     pub fn use_artist_images(&self, images: Arc<dyn photos::ArtistImages>) {
         if let Some(slot) = &self.shared.lidarr_images {
             let _ = slot.set(images);
         }
     }
 
-    /// Look at one album's cover again (after a `cover.jpg` was written for it).
     pub fn recheck_cover(&self, album: u32) {
         let _ = self.tx.try_send(Req::Recheck(album));
     }
@@ -390,25 +327,18 @@ struct Actor {
     client: Client,
     state_dir: Option<PathBuf>,
     music_root: Option<PathBuf>,
-    /// Paths left out of the served index (flagged duplicates).
     hidden: Arc<HashSet<String>>,
-    /// MPD says it is scanning (`updating_db`).
     mpd_updating: bool,
     building: Option<JoinHandle<Result<Index, String>>>,
-    /// Another build is wanted after the running one.
     dirty: bool,
     covering: Option<(JoinHandle<()>, mpsc::Receiver<CoverMsg>)>,
-    /// After the next scan, look again at albums without a good cover.
     recheck_missing: bool,
     error: Option<String>,
-    /// The `db_update` of the last successful read (or of the snapshot).
     db_update_seen: Option<u64>,
     photos: Option<PhotosConfig>,
     settings_rx: Option<watch::Receiver<crate::settings::Values>>,
     photo_job: Option<(JoinHandle<()>, mpsc::Receiver<photos::PhotoMsg>)>,
-    /// Found by the running pass, not yet in the browser copy.
     photo_pending: HashMap<u32, PhotoInfo>,
-    /// An artist the user asked for: its result is applied at once.
     photo_priority: Option<u32>,
 }
 
@@ -741,7 +671,6 @@ impl Actor {
                         .map(|r| scan::is_updating(&r))
                         .unwrap_or(false);
                     if was && !self.mpd_updating && self.recheck_missing {
-                        // The scan finished: pictures added with it can be found now.
                         self.recheck_missing = false;
                         self.forget_missing();
                         if self.building.is_none() && !subs.contains(&Subsystem::Database) {
@@ -803,7 +732,6 @@ impl Actor {
         }
     }
 
-    /// The artist photo setting changed (or another setting did): follow it.
     fn on_photo_setting(&mut self) {
         let want = self
             .photos
@@ -821,7 +749,6 @@ impl Actor {
         self.publish_all(p.raw, p.covers, p.photos);
     }
 
-    /// Users' choice for one artist: an album cover for good, or a fresh look for a photo.
     fn set_artist_image(&mut self, id: u32, image: ArtistImage) -> Result<(), String> {
         let p = self.published();
         let Some(artist) = p.index.artist(id) else {
@@ -894,8 +821,6 @@ impl Actor {
         }
     }
 
-    /// Deletes the thumbnails of the versions in `gone` that no artist photo, namesake choice
-    /// or album cover uses any more.
     fn sweep_thumbs(
         &self,
         gone: HashSet<String>,
@@ -942,8 +867,6 @@ impl Actor {
         self.save_photos(photos);
     }
 
-    /// Look for the photos of artists not decided yet (a background pass, after the covers),
-    /// `first` before the others and without waiting.
     fn start_photos(&mut self, first: Option<u32>) {
         if let Some((h, _)) = self.photo_job.take() {
             h.abort();
@@ -997,7 +920,6 @@ impl Actor {
         self.photo_job = Some((handle, rx));
     }
 
-    /// Forget the albums without a good cover, so the next pass looks at them again.
     fn forget_missing(&mut self) {
         let p = self.published();
         let covers: HashMap<u32, CoverInfo> = p
@@ -1026,7 +948,6 @@ impl Actor {
         }
     }
 
-    /// Look at the covers of albums not checked yet (or whose files changed).
     fn start_covers(&mut self) {
         if let Some((h, _)) = self.covering.take() {
             h.abort();
@@ -1091,30 +1012,6 @@ impl Actor {
 mod tests {
     use super::model::DbSong;
     use super::*;
-
-    #[test]
-    fn concurrent_writes_of_one_file_all_succeed() {
-        let dir = std::env::temp_dir().join(format!("tonearm-atomic-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("thumb.jpg");
-        let writers: Vec<_> = (0..8)
-            .map(|_| {
-                let path = path.clone();
-                std::thread::spawn(move || {
-                    (0..50).all(|_| write_atomic(&path, &[7u8; 4096]).is_ok())
-                })
-            })
-            .collect();
-        assert!(writers.into_iter().all(|w| w.join().unwrap()));
-        assert_eq!(std::fs::read(&path).unwrap(), vec![7u8; 4096]);
-        assert_eq!(
-            std::fs::read_dir(&dir).unwrap().count(),
-            1,
-            "no temporary file is left"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 
     #[test]
     fn the_browser_copy_hash_follows_content_and_covers() {

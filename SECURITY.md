@@ -101,3 +101,33 @@ asks the internet is set in Lidarr.
   (advisories, licences, sources), CodeQL, dependency review and gitleaks, weekly as well
   (CodeQL for Rust on `main` and weekly, not on pull requests).
 - `Cargo.lock` is committed and builds use `--locked`.
+
+## Checks on the repository
+
+`scripts/check-private-ips.sh` (needs bash, git and GNU `grep -P`) fails on a private network
+detail in a tracked or new file:
+
+- an IPv4 address in the private, CGNAT (Tailscale) or link-local ranges, or an IPv6 link-local
+  or unique-local address;
+- an internal host name (`.lan`, `.internal`, `.home.arpa` and the like; `.local` names are not
+  checked, as they cannot be told from code);
+- a user's home directory, except generic names and placeholders;
+- a Proxmox container or VM id.
+
+Documentation addresses (`192.0.2.x`, `198.51.100.x`, `203.0.113.x`), loopback, `0.0.0.0` and
+names with an `example` label pass.
+
+False positives go in `.private-ip-allowlist`, one `<path-glob>|<exact match>` per line. The
+list stays short, and each group of entries has its reason here:
+
+| Entries | Reason |
+|---|---|
+| `web/server.rs` | A test that the server refuses an IPv6 link-local `Host` header. |
+| `net/ssrf.rs` | Test vectors of the SSRF guard: reserved ranges and made-up local names it must refuse. |
+| `tonearm-proto/src/validate.rs`, `settings.rs`, `docs/ARCHITECTURE.md` | Tests and documentation of the rule that refuses link-local and similar addresses as a room address. |
+| `scripts/test-cuemix-url.sh` | The same rule, for the installer. |
+
+`.gitleaks.toml` keeps gitleaks' own secret rules and adds one for private IPv4 addresses. It
+allows the release public key (`generic-api-key` flags it for its entropy), and relaxes only the
+address rule for the test files that need real private-range literals; every secret rule still
+scans them. Keep that list in step with `.private-ip-allowlist`.

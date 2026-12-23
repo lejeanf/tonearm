@@ -1,34 +1,19 @@
-/**
- * Duplicates actions in the Activity log, on a real server: setting a copy aside and restoring
- * it from the trash each leave one entry, whose files unfold.
- *
- * Needs TONEARM_BIN and TONEARM_FAKE_MPD.
- */
 import { expect, test } from "@playwright/test";
-import { startServer } from "./start-server.mjs";
+import { useServer } from "./helpers";
 
 const MAIN = "The Example Band/First Light/01 Opening.flac";
 const DOWNLOAD = "Downloads/The Example Band/First Light/01 Opening.flac";
 
-let target: Awaited<ReturnType<typeof startServer>>;
-test.beforeAll(async () => {
-  target = await startServer({
-    library: "duplicates",
-    env: { TONEARM_COVER_SOURCES: "false" },
-    audio: {
-      [MAIN]: Buffer.from("same audio"),
-      [DOWNLOAD]: Buffer.from("same audio"),
-      "The Example Band/First Light/03 Paper Moon.flac": Buffer.from("the original"),
-      "The Example Band/Best Of/03 Paper Moon.mp3": Buffer.from("a remaster"),
-    },
-  });
-});
-test.afterAll(async () => {
-  await target?.stop();
-});
-test.beforeEach(() => {
-  test.skip(!target.hasPlayer, "needs the Tonearm server and the fake MPD (TONEARM_BIN, TONEARM_FAKE_MPD)");
-});
+const target = useServer({
+  library: "duplicates",
+  env: { TONEARM_COVER_SOURCES: "false" },
+  audio: {
+    [MAIN]: Buffer.from("same audio"),
+    [DOWNLOAD]: Buffer.from("same audio"),
+    "The Example Band/First Light/03 Paper Moon.flac": Buffer.from("the original"),
+    "The Example Band/Best Of/03 Paper Moon.mp3": Buffer.from("a remaster"),
+  },
+}, { needs: "player" });
 
 test("set aside and a restore from the trash are logged with their files", async ({ page }) => {
   await page.goto(`${target.url}/#/music/duplicates`);

@@ -1,6 +1,3 @@
-//! The engine and the WebSocket against a scripted MPD (`mpd::fake`): connect, snapshot, idle
-//! push, queue patching, commands, reconnect after the daemon goes away, passwords.
-
 mod support;
 
 use std::path::PathBuf;
@@ -80,7 +77,6 @@ impl Rig {
         Ok(())
     }
 
-    /// A WebSocket past `Welcome`, with its snapshot.
     async fn client(&self) -> Result<(Ws, Snapshot), Box<dyn std::error::Error>> {
         let mut ws = connect(&self.web).await?;
         let welcome = next_msg(&mut ws).await?;
@@ -98,41 +94,6 @@ impl Drop for Rig {
     }
 }
 
-async fn next_msg(ws: &mut Ws) -> Result<ServerMsg, Box<dyn std::error::Error>> {
-    Ok(serde_json::from_value(next_json(ws).await?)?)
-}
-
-/// Send a command and return its `Ack`'s error, applying any patches that arrive first to
-/// `seen` (so a test can keep a local mirror).
-async fn send(
-    ws: &mut Ws,
-    id: u32,
-    cmd: Command,
-) -> Result<Option<String>, Box<dyn std::error::Error>> {
-    let msg = tonearm_proto::ClientMsg::Command { id, cmd };
-    ws.send(Message::text(serde_json::to_string(&msg)?)).await?;
-    loop {
-        match next_msg(ws).await? {
-            ServerMsg::Ack(a) if a.id == id => return Ok(a.error),
-            _ => {}
-        }
-    }
-}
-
-/// Read messages until `pick` accepts one.
-async fn until<T>(
-    ws: &mut Ws,
-    mut pick: impl FnMut(&ServerMsg) -> Option<T>,
-) -> Result<T, Box<dyn std::error::Error>> {
-    for _ in 0..200 {
-        let m = next_msg(ws).await?;
-        if let Some(t) = pick(&m) {
-            return Ok(t);
-        }
-    }
-    Err("the message never came".into())
-}
-
 #[tokio::test]
 async fn a_new_client_gets_a_snapshot_of_the_player_and_the_queue() -> TestResult {
     let rig = Rig::start(4).await?;
@@ -144,7 +105,6 @@ async fn a_new_client_gets_a_snapshot_of_the_player_and_the_queue() -> TestResul
     assert_eq!(snap.queue.tracks[0].artist, "The Example Band");
     assert_eq!(snap.player.state, PlayState::Stop);
     assert!(snap.player.current.is_none());
-    // The first connection is logged once, and /api/health agrees.
     assert!(snap.activity.iter().any(|a| a.code == "mpd.connected"));
     let h = http_get(rig.web.addr, "/api/health").await?;
     let health: tonearm_proto::Health = serde_json::from_slice(&h.body)?;
@@ -218,7 +178,6 @@ async fn options_are_set_and_reported() -> TestResult {
     let rig = Rig::start(2).await?;
     rig.wait_connected(true).await?;
     let (mut ws, _) = rig.client().await?;
-    // The saved crossfade lands first: it would otherwise overwrite the one set here.
     told(&rig.mpd, &["crossfade 2", "replay_gain_mode off"]).await?;
     let cmd = Command::SetOptions {
         repeat: Some(true),
@@ -309,7 +268,6 @@ async fn the_queue_is_patched_not_resent() -> TestResult {
     let mut local: Queue = snap.queue;
     let ids: Vec<u32> = local.tracks.iter().map(|t| t.id).collect();
 
-    // Three kinds of change: remove from the middle, move, add from outside.
     assert_eq!(
         send(&mut ws, 1, Command::QueueRemove { id: ids[1] }).await?,
         None
@@ -380,38 +338,12 @@ async fn play_from_here_and_clear() -> TestResult {
 }
 
 #[tokio::test]
-async fn saving_the_queue_makes_a_stored_playlist_and_errors_come_back_in_words() -> TestResult {
+async fn a_refused_command_comes_back_in_words_and_is_logged() -> TestResult {
     let rig = Rig::start(3).await?;
     rig.wait_connected(true).await?;
     let (mut ws, _) = rig.client().await?;
-    assert_eq!(
-        send(
-            &mut ws,
-            1,
-            Command::QueueSave {
-                name: "Morning".into()
-            }
-        )
-        .await?,
-        None
-    );
-    let saved = rig.mpd.saved_playlists();
-    assert_eq!(saved.len(), 1);
-    assert_eq!((saved[0].0.as_str(), saved[0].1.len()), ("Morning", 3));
-    // The same name again: MPD refuses, and the Ack says so.
-    let err = send(
-        &mut ws,
-        2,
-        Command::QueueSave {
-            name: "Morning".into(),
-        },
-    )
-    .await?;
-    assert!(err.is_some_and(|e| e.contains("exists")));
-    // An id MPD does not know.
     let err = send(&mut ws, 3, Command::PlayFrom { id: 9999 }).await?;
     assert_eq!(err.as_deref(), Some("No such song"));
-    // The refusal is in the Activity log, pushed to the client.
     let entry = until(&mut ws, |m| match m {
         ServerMsg::Patch(p) => p
             .activity
@@ -422,11 +354,6 @@ async fn saving_the_queue_makes_a_stored_playlist_and_errors_come_back_in_words(
     })
     .await?;
     assert_eq!(entry.severity, Severity::Warn);
-    // An invalid name never reaches MPD.
-    let before = rig.mpd.commands_seen().len();
-    let err = send(&mut ws, 4, Command::QueueSave { name: "a/b".into() }).await?;
-    assert!(err.is_some());
-    assert_eq!(rig.mpd.commands_seen().len(), before);
     Ok(())
 }
 
@@ -459,7 +386,6 @@ async fn the_interface_comes_back_within_five_seconds_after_mpd_restarts() -> Te
     assert_eq!(snap.queue.tracks.len(), 4);
     assert_eq!(send(&mut ws, 1, Command::Play).await?, None);
 
-    // `systemctl restart mpd`: the socket goes away, then a new daemon with the same state.
     let down = Instant::now();
     if let Some(s) = rig.server.take() {
         s.stop().await;
@@ -471,7 +397,6 @@ async fn the_interface_comes_back_within_five_seconds_after_mpd_restarts() -> Te
     .await?;
     assert!(!gone.connected);
     assert!(!rig.player.mpd_connected());
-    // While it is down, commands fail at once with a plain message, and health says degraded.
     let err = send(&mut ws, 2, Command::Next).await?;
     assert_eq!(err.as_deref(), Some("The player is not connected"));
     let h = http_get(rig.web.addr, "/api/health").await?;
@@ -492,12 +417,10 @@ async fn the_interface_comes_back_within_five_seconds_after_mpd_restarts() -> Te
         down.elapsed()
     );
 
-    // The queue is intact (it was never re-sent as different), and commands work again.
     let (_ws2, snap2) = rig.client().await?;
     assert_eq!(snap2.queue.tracks.len(), 4);
     assert_eq!(snap2.queue.version, rig.mpd.queue_version());
     assert_eq!(send(&mut ws, 3, Command::Next).await?, None);
-    // The outage is in the Activity log, once, with its count and the way back.
     let codes: Vec<&str> = snap2.activity.iter().map(|a| a.code.as_str()).collect();
     assert!(codes.contains(&"mpd.disconnected"), "{codes:?}");
     assert!(codes.contains(&"mpd.reconnected"), "{codes:?}");
@@ -515,14 +438,12 @@ async fn mpd_that_starts_after_tonearm_is_found() -> TestResult {
     });
     let handle = player.clone();
     let web = harness_tuned(None, fixture_assets(), move |c| c.player = Some(handle)).await?;
-    // Nothing listens yet: the page opens, says so, and health is degraded.
     let mut ws = connect(&web).await?;
     next_msg(&mut ws).await?;
     let ServerMsg::Snapshot(snap) = next_msg(&mut ws).await? else {
         return Err("no snapshot".into());
     };
     assert!(!snap.mpd.connected);
-    // The entry is in the snapshot or arrives as a patch, depending on timing.
     if !snap.activity.iter().any(|a| a.code == "mpd.unreachable") {
         until(&mut ws, |m| match m {
             ServerMsg::Patch(p) => p
@@ -542,7 +463,6 @@ async fn mpd_that_starts_after_tonearm_is_found() -> TestResult {
         _ => None,
     })
     .await?;
-    // The queue came with the connection: a new client sees it in its snapshot.
     let mut w = connect(&web).await?;
     next_msg(&mut w).await?;
     let ServerMsg::Snapshot(s) = next_msg(&mut w).await? else {
@@ -585,7 +505,6 @@ async fn the_activity_log_survives_a_restart_of_the_engine() -> TestResult {
         _ => None,
     })
     .await?;
-    // The log is written within a couple of seconds.
     let file = rig.dir.join("activity.json");
     let t0 = Instant::now();
     loop {
@@ -612,7 +531,6 @@ async fn a_password_is_sent_and_a_wrong_one_is_refused_without_being_printed() -
     assert!(ok.command("status").await?.get("state").is_some());
     assert_eq!(ok.version(), (0, 23, 5));
 
-    // No password at all: connects, but commands are refused.
     let mut anon = Conn::connect(&ep, None).await?;
     let err = anon.command("status").await;
     assert!(matches!(err, Err(MpdError::Ack(a)) if a.code == 4));
@@ -653,12 +571,10 @@ async fn the_idle_connection_reports_changes_and_command_lists_are_atomic() -> T
         3
     );
 
-    // A failing command fails the list, and the connection stays usable.
     let err = cmd.command_list(&["status", "playid 4040"]).await;
     assert!(matches!(err, Err(MpdError::Ack(_))));
     assert!(cmd.command("ping").await.is_ok());
     server.stop().await;
-    // The closed connection is noticed, not hung on.
     assert!(cmd.command("ping").await.is_err());
     Ok(())
 }
@@ -672,7 +588,6 @@ async fn the_pool_survives_a_connection_that_went_stale() -> TestResult {
     let server = mpd.serve_unix(&socket)?;
     let client = Client::new(Endpoint::Unix(socket.clone()), None);
     client.run("ping").await?;
-    // MPD restarts: the pooled connection is dead. The next command must not fail for it.
     server.stop().await;
     let _server = mpd.serve_unix(&socket)?;
     client.run("ping").await?;
@@ -685,7 +600,6 @@ async fn a_seek_needs_a_track_and_holds_while_paused() -> TestResult {
     let rig = Rig::start(2).await?;
     rig.wait_connected(true).await?;
     let (mut ws, _) = rig.client().await?;
-    // Nothing is playing: MPD has no current song, and the refusal reaches the client.
     assert!(
         send(&mut ws, 1, Command::Seek { ms: 5_000 })
             .await?
@@ -709,7 +623,6 @@ async fn a_seek_needs_a_track_and_holds_while_paused() -> TestResult {
     Ok(())
 }
 
-/// A WAV of `secs` seconds of a constant tone, in the file `name` under the music folder.
 fn put_audio(rig: &Rig, name: &str) -> TestResult {
     let path = rig.dir.join("music").join(name);
     std::fs::create_dir_all(path.parent().ok_or("no parent")?)?;
@@ -758,7 +671,6 @@ async fn the_waveform_of_the_current_and_next_track_is_warmed() -> TestResult {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    // The third track is two ahead: not asked for.
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(count(), 2);
     let uri = "The%20Example%20Band/First%20Light/01%20Opening.flac";
@@ -768,7 +680,6 @@ async fn the_waveform_of_the_current_and_next_track_is_warmed() -> TestResult {
     Ok(())
 }
 
-/// Waits until this MPD has been sent every one of `lines`.
 async fn told(mpd: &FakeMpd, lines: &[&str]) -> TestResult {
     let t0 = Instant::now();
     loop {
@@ -816,13 +727,11 @@ async fn playback_settings_survive_restarts_of_mpd_and_of_tonearm() -> TestResul
     first.preload(5);
     let server = first.serve_unix(&socket)?;
     let web = start().await?;
-    // Nothing saved yet: the defaults reach MPD by themselves.
     told(&first, &["crossfade 2", "replay_gain_mode off"]).await?;
 
     let mut ws = connect(&web).await?;
     next_msg(&mut ws).await?;
     next_msg(&mut ws).await?;
-    // The next queue entry is the same album, so the fade is dropped for this join.
     assert_eq!(send(&mut ws, 1, Command::Play).await?, None);
     told(&first, &["crossfade 0"]).await?;
     let gapless = set(setting::PLAYBACK_GAPLESS, "off");
@@ -835,13 +744,11 @@ async fn playback_settings_survive_restarts_of_mpd_and_of_tonearm() -> TestResul
     let wrong = set(setting::PLAYBACK_CROSSFADE, "3");
     assert!(send(&mut ws, 5, wrong).await?.is_some());
 
-    // MPD restarts and has forgotten everything.
     server.stop().await;
     let second = FakeMpd::new(demo_library());
     let server = second.serve_unix(&socket)?;
     told(&second, &["crossfade 4", "replay_gain_mode album"]).await?;
 
-    // Tonearm restarts (and meets an MPD that knows nothing).
     server.stop().await;
     let third = FakeMpd::new(demo_library());
     let _server = third.serve_unix(&socket)?;

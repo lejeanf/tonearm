@@ -3,7 +3,6 @@ use serde::{Deserialize, Serialize};
 pub const MAX_NAME_CHARS: usize = 100;
 pub const MAX_TRACKS: usize = 5000;
 
-/// The name becomes a file in MPD's playlist folder: no separators, controls or leading dot.
 pub fn clean_name(raw: &str) -> Result<String, &'static str> {
     let name = raw.trim();
     if name.is_empty() {
@@ -24,14 +23,12 @@ pub fn clean_name(raw: &str) -> Result<String, &'static str> {
     Ok(name.to_owned())
 }
 
-/// Looser than [`clean_name`]: existing playlists may have been made elsewhere.
 pub fn existing_name_ok(name: &str) -> bool {
     !name.is_empty()
         && name.chars().count() <= 255
         && !name.chars().any(|c| c.is_control() || c == '/')
 }
 
-/// Routes and automations rely on it staying a hash of the name.
 pub fn playlist_id(name: &str) -> u32 {
     let mut h: u32 = 0x811c_9dc5;
     for b in name.bytes() {
@@ -45,7 +42,6 @@ pub fn is_stream(uri: &str) -> bool {
     uri.contains("://")
 }
 
-/// Paths never come from the client: they are checked against the index or MPD's queue.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "from", rename_all = "snake_case")]
 pub enum AddSource {
@@ -56,20 +52,16 @@ pub enum AddSource {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlaylistInfo {
-    /// [`playlist_id`] of the name, bumped on a clash.
     pub id: u32,
     pub name: String,
     pub tracks: u32,
-    /// Known lengths only, in seconds.
     pub secs: u32,
-    /// Unix seconds; 0 when MPD did not say.
     pub modified: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct PlaylistList {
     pub loaded: bool,
-    /// Moves on every `stored_playlist` event, even for a reorder that leaves the summary equal.
     pub rev: u32,
     pub playlists: Vec<PlaylistInfo>,
 }
@@ -86,11 +78,9 @@ pub struct PlaylistTrack {
     pub title: String,
     pub artist: String,
     pub album: String,
-    /// 0 when unknown.
     pub ms: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub album_id: Option<u32>,
-    /// Not in the library: shown dimmed, never dropped.
     #[serde(default, skip_serializing_if = "is_false")]
     pub missing: bool,
 }

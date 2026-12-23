@@ -1,18 +1,13 @@
-//! Reading MPD's database in windows, on a connection of its own (docs/ARCHITECTURE.md,
-//! "Library"). Needs MPD 0.21 or later.
-
-use super::model::DbSong;
+use super::model::{DbSong, is_own};
 use crate::mpd::Conn;
 use crate::mpd::MpdError;
 use crate::mpd::protocol::{ProtoError, Response, quote};
 
 pub const WINDOW: usize = 1000;
-/// A library larger than this is refused (memory guard).
 pub const MAX_SONGS: usize = 500_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct DbStats {
-    /// Unix time of the last database update.
     pub db_update: u64,
     pub songs: u64,
 }
@@ -29,7 +24,6 @@ pub fn is_updating(r: &Response) -> bool {
     r.get("updating_db").is_some()
 }
 
-/// The leading number of a tag such as `3/12`, `03` or `2001-05-01`.
 fn leading_number(v: &str) -> Option<u32> {
     let digits: String = v
         .trim()
@@ -69,17 +63,12 @@ fn first(slot: &mut String, v: &str) {
     }
 }
 
-/// The songs of a database reply (`find`, `listallinfo`, `lsinfo`). A song starts at its
-/// `file` line; `directory` and `playlist` entries and their attributes are skipped. Tag
-/// values are read leniently (a track number of `A1` is 0): one odd file must not stop the
-/// whole library from loading.
 pub fn parse_db_songs(r: &Response) -> Vec<DbSong> {
     let mut out: Vec<DbSong> = Vec::new();
     let mut in_song = false;
     let mut original_year: Option<u16> = None;
     let finish = |out: &mut Vec<DbSong>, oy: &mut Option<u16>| {
         if let (Some(s), Some(y)) = (out.last_mut(), oy.take()) {
-            // The original release year is what people file albums by.
             s.year = Some(y);
         }
     };
@@ -144,13 +133,10 @@ pub fn parse_db_songs(r: &Response) -> Vec<DbSong> {
 }
 
 pub fn window_command(start: usize) -> String {
-    // The filter is a constant: quoting cannot fail.
     let filter = quote("(modified-since '0')").unwrap_or_default();
     format!("find {filter} window {start}:{}", start + WINDOW)
 }
 
-/// Every song, a window at a time, on `conn`. `stats` is read before and after: when the
-/// database changed in between the read is incoherent and is retried by the caller.
 pub async fn read_all(conn: &mut Conn) -> Result<(Vec<DbSong>, DbStats), MpdError> {
     let before = parse_stats(&conn.command("stats").await?);
     let mut out = Vec::with_capacity(usize::try_from(before.songs).unwrap_or(0).min(MAX_SONGS));
@@ -159,7 +145,7 @@ pub async fn read_all(conn: &mut Conn) -> Result<(Vec<DbSong>, DbStats), MpdErro
         let r = conn.command(&window_command(start)).await?;
         let songs = parse_db_songs(&r);
         let n = songs.len();
-        out.extend(songs);
+        out.extend(songs.into_iter().filter(|s| !is_own(&s.uri)));
         if out.len() > MAX_SONGS {
             return Err(MpdError::Proto(ProtoError::Unexpected(format!(
                 "the library has more than {MAX_SONGS} songs"
@@ -169,7 +155,6 @@ pub async fn read_all(conn: &mut Conn) -> Result<(Vec<DbSong>, DbStats), MpdErro
             break;
         }
         start += WINDOW;
-        // Let the player's tasks run between windows.
         tokio::task::yield_now().await;
     }
     let after = parse_stats(&conn.command("stats").await?);

@@ -1,6 +1,3 @@
-//! Image sources an admin adds as JSON definitions in `cover-sources/` (docs/ARCHITECTURE.md,
-//! "Custom cover sources"). Data only, fetched through the guarded client like the built-ins.
-
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -51,13 +48,12 @@ impl CustomSource {
         if !self.search.contains("{album}") && !self.search.contains("{artist}") {
             return Err("search: use {album} or {artist}".into());
         }
-        // The guard checks every request again; refusing here makes the mistake visible at start.
         let sample = self.url(&Query {
             artist: "a".into(),
             album: "b".into(),
             ..Query::default()
         });
-        crate::radio::ssrf::check_url(&sample).map_err(|e| format!("search: {e}"))?;
+        crate::net::ssrf::check_url(&sample, true).map_err(|e| format!("search: {e}"))?;
         let pointer = |p: &str| p.is_empty() || p.starts_with('/');
         let all = [Some(&self.results), Some(&self.image)]
             .into_iter()
@@ -116,7 +112,6 @@ impl CustomSource {
     }
 }
 
-/// A missing folder is the default (no source), not a warning.
 pub fn load(dir: &Path) -> (Vec<CustomSource>, Vec<String>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return (Vec::new(), Vec::new());
@@ -164,6 +159,7 @@ pub fn load(dir: &Path) -> (Vec<CustomSource>, Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TempDir;
     use serde_json::json;
 
     fn def() -> CustomSource {
@@ -226,12 +222,7 @@ mod tests {
 
     #[test]
     fn definitions_are_read_checked_and_capped() {
-        let dir = std::env::temp_dir().join(format!(
-            "tonearm-custom-sources-{}-{:?}",
-            std::process::id(),
-            std::time::SystemTime::now()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("custom-sources");
         assert_eq!(load(&dir.join("missing")), (Vec::new(), Vec::new()));
         let good = serde_json::to_string(&json!({
             "name": "Example Images",
@@ -239,37 +230,31 @@ mod tests {
             "image": "/url"
         }))
         .unwrap();
-        std::fs::write(dir.as_path().join("a.json"), &good).unwrap();
-        std::fs::write(dir.as_path().join("b.json"), &good).unwrap();
+        std::fs::write(dir.join("a.json"), &good).unwrap();
+        std::fs::write(dir.join("b.json"), &good).unwrap();
         std::fs::write(
-            dir.as_path().join("c.json"),
+            dir.join("c.json"),
             r#"{"name":"X","search":"ftp://x/{album}","image":"/u"}"#,
         )
         .unwrap();
         std::fs::write(
-            dir.as_path().join("d.json"),
+            dir.join("d.json"),
             r#"{"name":"Y","search":"https://x/{album}","image":"/u","run":"rm -rf /"}"#,
         )
         .unwrap();
-        std::fs::write(dir.as_path().join("e.txt"), &good).unwrap();
-        let (sources, warnings) = load(dir.as_path());
+        std::fs::write(dir.join("e.txt"), &good).unwrap();
+        let (sources, warnings) = load(&dir);
         assert_eq!(sources.len(), 1);
         assert_eq!(sources[0].name, "Example Images");
         assert_eq!(warnings.len(), 3, "{warnings:?}");
         assert!(warnings[0].contains("is taken"));
         assert!(warnings[1].contains("search"));
         assert!(warnings[2].contains("unknown field"));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn private_search_addresses_and_broken_files_are_refused_with_a_reason() {
-        let dir = std::env::temp_dir().join(format!(
-            "tonearm-custom-ssrf-{}-{:?}",
-            std::process::id(),
-            std::time::SystemTime::now()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("custom-ssrf");
         let hosts = [
             "127.0.0.1",
             "localhost",
@@ -299,6 +284,5 @@ mod tests {
         );
         assert!(warnings[5].contains("b.json"), "{warnings:?}");
         assert!(warnings[6].contains("pointers"), "{warnings:?}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

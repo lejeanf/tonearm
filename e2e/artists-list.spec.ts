@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { catalogFinal, CHANGEABLE, changeLibrary, newCatalog } from "./library-change";
 import { startServer } from "./start-server.mjs";
 
 const ARTISTS = 500;
@@ -20,14 +21,6 @@ async function openArtists(page: Page, url = target.url) {
   await page.goto(`${url}/#/music`);
   await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
   await expect(page.locator(".al a.row").first()).toBeVisible();
-}
-
-async function catalogReplaced(page: Page) {
-  const marks = () => page.evaluate(() => performance.getEntriesByName("ta:library").length);
-  await expect
-    .poll(marks, { timeout: 20_000, message: "the server republished the index (cover check) while the list was open" })
-    .toBeGreaterThanOrEqual(2);
-  console.log("catalogs loaded while the list was open:", await marks());
 }
 
 async function scrollToEnd(page: Page) {
@@ -53,10 +46,12 @@ const rows = (page: Page) =>
 
 test.describe("artists list end", () => {
   test("the list stops at its last artist and says so, also after the library changes", async ({ page }) => {
-    const fresh = await startServer(LIBRARY);
+    const fresh = await startServer({ ...LIBRARY, music: CHANGEABLE });
     try {
       await openArtists(page, fresh.url);
-      await catalogReplaced(page);
+      const drawn = await catalogFinal(page, fresh.url);
+      await changeLibrary(fresh.url);
+      await newCatalog(page, drawn);
       await scrollToEnd(page);
     const seen = await rows(page);
     console.log("rows after scrolling to the end:", JSON.stringify(seen));
@@ -73,10 +68,10 @@ test.describe("artists list end", () => {
   });
 
   test("a library change while scrolled deep keeps the place in the list", async ({ page }) => {
-    const fresh = await startServer(LIBRARY);
+    const fresh = await startServer({ ...LIBRARY, music: CHANGEABLE });
     try {
       await openArtists(page, fresh.url);
-      const marks = () => page.evaluate(() => performance.getEntriesByName("ta:library").length);
+      const drawn = await catalogFinal(page, fresh.url);
       let y = 0;
       while (y < 15_000) {
         y = await page.evaluate(() => {
@@ -95,13 +90,12 @@ test.describe("artists list end", () => {
           return { y: s.scrollTop, row: row?.id ?? "", index: row ? all.indexOf(row) : -1, rows: all.length, height: s.scrollHeight };
         });
       const before = await place();
-      const seen = await marks();
-      console.log("scrolled deep before the republish:", JSON.stringify(before), "catalogs so far:", seen);
-      expect(seen, "the scroll finished before the server republished the index").toBe(1);
-      await expect.poll(marks, { timeout: 20_000, message: "the server republished the index" }).toBeGreaterThanOrEqual(2);
+      console.log("scrolled deep before the change:", JSON.stringify(before));
+      await changeLibrary(fresh.url);
+      await newCatalog(page, drawn);
       await page.waitForTimeout(600);
       const after = await place();
-      console.log("after the republish:", JSON.stringify(after));
+      console.log("after the change:", JSON.stringify(after));
       expect(Math.abs(after.y - before.y), "scroll position kept across the redraw").toBeLessThanOrEqual(60);
       expect(after.row, "same first artist on screen").toBe(before.row);
     } finally {
@@ -110,16 +104,16 @@ test.describe("artists list end", () => {
   });
 
   test("a rail drag held while the library changes keeps the rail still", async ({ page }) => {
-    const fresh = await startServer(LIBRARY);
+    const fresh = await startServer({ ...LIBRARY, music: CHANGEABLE });
     try {
       await openArtists(page, fresh.url);
-      const marks = () => page.evaluate(() => performance.getEntriesByName("ta:library").length);
+      const drawn = await catalogFinal(page, fresh.url);
       const r = (await page.locator(".rail").boundingBox())!;
       const at = (i: number) => r.y + (r.height * (i + 0.5)) / 27;
       await page.mouse.move(r.x + r.width / 2, at(3));
       await page.mouse.down();
-      expect(await marks(), "the press came before the server republished the index").toBe(1);
-      await expect.poll(marks, { timeout: 20_000, message: "the server republished the index" }).toBeGreaterThanOrEqual(2);
+      await changeLibrary(fresh.url);
+      await newCatalog(page, drawn);
       await page.waitForTimeout(300);
       await page.evaluate(() => {
         const w = window as any;
@@ -147,7 +141,7 @@ test.describe("artists list end", () => {
         return [[...(window as any).__letters], (window as any).__boxes];
       });
       await page.mouse.up();
-      console.log("held through the republish, then lit", letters.join(""), "boxes", boxes.length);
+      console.log("held through the change, then lit", letters.join(""), "boxes", boxes.length);
       const moved = boxes.filter(([t, h]) => Math.abs(t - r.y) > 1 || Math.abs(h - r.height) > 1);
       expect(moved, "rail kept its box while the library changed").toEqual([]);
       expect([..."EFGHI"].filter((l) => !letters.includes(l)), "letters the drag never lit").toEqual([]);
@@ -322,6 +316,7 @@ const insets = [
   { name: "phone, no inset", viewport: { width: 390, height: 844 }, top: 0, bottom: 0, standalone: false },
   { name: "iPhone 14, browser", viewport: { width: 390, height: 844 }, top: 47, bottom: 34, standalone: false },
   { name: "iPhone 14, Home Screen app (standalone)", viewport: { width: 390, height: 844 }, top: 47, bottom: 34, standalone: true },
+  { name: "iPhone 14, Home Screen app, WebKit's layout viewport a status bar short", viewport: { width: 390, height: 844 }, top: 47, bottom: 34, standalone: true, short: 47 },
   { name: "desktop", viewport: { width: 1280, height: 800 }, top: 0, bottom: 0, standalone: false },
   { name: "desktop, standalone", viewport: { width: 1280, height: 800 }, top: 0, bottom: 0, standalone: true },
 ];
@@ -335,20 +330,6 @@ for (const c of insets) {
       await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { top: c.top, bottom: c.bottom } });
       await openArtists(page);
       if (c.standalone) {
-        const placed = await page.evaluate(() => {
-          const from = new Set<string>();
-          for (const sheet of Array.from(document.styleSheets)) {
-            for (const r of Array.from(sheet.cssRules)) {
-              if (r instanceof CSSMediaRule && /display-mode:\s*standalone/.test(r.media.mediaText) && !/min-width/.test(r.media.mediaText)) {
-                for (const s of Array.from(r.cssRules)) {
-                  if (s instanceof CSSStyleRule && s.style.bottom === "auto" && /100lvh/.test(s.style.top + s.style.height)) from.add(s.selectorText);
-                }
-              }
-            }
-          }
-          return [...from].sort();
-        });
-        expect(placed, "standalone bars placed from the large viewport").toEqual([".np", ".shell", ".tabs"]);
         const switched = await page.evaluate(() => {
           let n = 0;
           const walk = (rules: CSSRuleList) => {
@@ -365,8 +346,35 @@ for (const c of insets) {
         console.log(c.name, "standalone rules found:", switched);
         expect(switched, "standalone rules found").toBeGreaterThan(0);
       }
+      if (c.short) {
+        await page.evaluate((short) => {
+          const b = document.body.style;
+          b.transform = "translateZ(0)";
+          b.height = `calc(100lvh - ${short}px)`;
+          b.overflow = "hidden";
+        }, c.short);
+      }
       const m = await page.evaluate(() => {
         const r = (s: string) => document.querySelector(s)!.getBoundingClientRect();
+        const shown = (e: Element) => {
+          let top = 0;
+          let bottom = window.innerHeight;
+          const cut = (a: Element) => {
+            const b = a.getBoundingClientRect();
+            top = Math.max(top, b.top);
+            bottom = Math.min(bottom, b.bottom);
+          };
+          for (let a = e.parentElement; a && !a.classList.contains("shell"); a = a.parentElement) {
+            if (getComputedStyle(a).overflow !== "visible") cut(a);
+          }
+          if (getComputedStyle(document.body).transform !== "none") cut(document.body);
+          return { top, bottom };
+        };
+        const parts = [...document.querySelectorAll(".tabs .tab .ic, .tabs .tab span")].map((e) => {
+          const b = e.getBoundingClientRect();
+          const clip = shown(e);
+          return { what: e.tagName.toLowerCase() === "span" ? e.textContent : "icon", top: b.top, bottom: b.bottom, left: b.left, right: b.right, clipTop: clip.top, clipBottom: clip.bottom };
+        });
         const tabs = document.querySelector(".tabs")!;
         const wide = getComputedStyle(tabs).flexDirection === "column";
         return {
@@ -375,9 +383,25 @@ for (const c of insets) {
           tabs: { top: r(".tabs").top, bottom: r(".tabs").bottom, pad: parseFloat(getComputedStyle(tabs).paddingBottom) },
           np: { top: r(".np").top, bottom: r(".np").bottom },
           shell: { top: r(".shell").top, bottom: r(".shell").bottom },
+          parts,
+          vw: window.innerWidth,
+          floor: document.body.getBoundingClientRect().bottom,
         };
       });
       console.log(c.name, JSON.stringify(m));
+      expect(m.parts.length, "tab icons and labels found").toBe(6);
+      for (const p of m.parts) {
+        expect(p.left, `${p.what} inside the screen`).toBeGreaterThanOrEqual(0);
+        expect(p.right, `${p.what} inside the screen`).toBeLessThanOrEqual(m.vw);
+        expect(p.top, `${p.what} not clipped`).toBeGreaterThanOrEqual(p.clipTop);
+        expect(p.bottom, `${p.what} not clipped`).toBeLessThanOrEqual(p.clipBottom);
+        expect(p.bottom, `${p.what} ends above the bottom inset`).toBeLessThanOrEqual(m.vh - c.bottom);
+      }
+      if (c.short) {
+        expect(m.tabs.bottom, "the tab bar ends on the short layout viewport's bottom").toBe(m.floor);
+        expect(m.np.bottom).toBe(m.tabs.top);
+        return;
+      }
       expect(m.shell.bottom).toBe(m.vh);
       if (m.wide) {
         expect(m.np.bottom).toBe(m.vh);
@@ -385,7 +409,7 @@ for (const c of insets) {
         expect(m.tabs.bottom).toBe(m.vh);
       } else {
         expect(m.tabs.bottom).toBe(m.vh);
-        expect(m.tabs.pad).toBe(c.bottom);
+        if (!c.standalone) expect(m.tabs.pad).toBe(c.bottom);
         expect(m.np.bottom).toBe(m.tabs.top);
       }
     });

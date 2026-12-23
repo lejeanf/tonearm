@@ -1,32 +1,23 @@
-//! The index built from MPD's song list. Pure (no I/O). Grouping, id and sort rules:
-//! docs/ARCHITECTURE.md, "Library".
-
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 use tonearm_proto::library::{
-    AlbumTracks, CoverFlag, IndexAlbum, IndexArtist, LibTrack, LibraryIndex, bucket, fold,
-    letter_rank, sort_key,
+    AlbumTracks, CoverFlag, IndexAlbum, IndexArtist, LibTrack, LibraryIndex, Query, bucket, fold,
+    letter_rank, search_key, sort_key,
 };
 
-/// Bumped when the snapshot's shape or the grouping rules change: an older snapshot is
-/// rebuilt instead of loaded.
 pub const FORMAT: u32 = 5;
 
-/// Top-level folders of the music folder that start with this are Tonearm's own and are not
-/// part of the library.
 pub const OWN_PREFIX: &str = ".tonearm-";
 
 pub fn is_own(rel: &str) -> bool {
     let top = rel.split('/').next().unwrap_or(rel);
     top.starts_with(OWN_PREFIX) || top == crate::trash::TRASH_DIR
 }
-/// The album artist of a compilation without an `AlbumArtist` tag.
 pub const VARIOUS: &str = "Various Artists";
 pub const UNKNOWN_ARTIST: &str = "Unknown artist";
 pub const UNKNOWN_ALBUM: &str = "Unknown album";
 
-/// One file of MPD's database, with the tags the index uses.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DbSong {
     pub uri: String,
@@ -40,15 +31,12 @@ pub struct DbSong {
     pub disc: u16,
     pub year: Option<u16>,
     pub duration_ms: u32,
-    /// MPD's `Format`: `44100:16:2`.
     pub format: String,
     pub mb_album: String,
     pub mb_track: String,
     pub genre: String,
-    /// `MUSICBRAINZ_ALBUMARTISTID` and `MUSICBRAINZ_ARTISTID`.
     pub mb_album_artist: String,
     pub mb_artist: String,
-    /// `Last-Modified` as MPD writes it (ISO 8601).
     pub modified: String,
 }
 
@@ -56,14 +44,12 @@ pub struct DbSong {
 pub struct Track {
     pub uri: String,
     pub title: String,
-    /// The track's artist (may differ from the album artist).
     pub artist: String,
     pub disc: u16,
     pub no: u16,
     pub ms: u32,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mb_track: String,
-    /// MPD's `Format` (`44100:16:2`), for the duplicate finder's quality ranking.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub fmt: String,
 }
@@ -75,21 +61,16 @@ pub struct Album {
     pub artist: u32,
     pub artist_name: String,
     pub year: Option<u16>,
-    /// The album's folder (relative to the music root; the parent of disc folders).
     pub dir: String,
-    /// The folder of its first track (where an embedded or folder picture is looked for first).
     pub first_dir: String,
     pub compilation: bool,
     pub discs: u16,
     pub format: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mb_album: String,
-    /// The most common `Genre` tag of its files.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub genre: String,
-    /// Latest `Last-Modified` of its files (what the cover cache is keyed by).
     pub modified: String,
-    /// In disc and track order.
     pub tracks: Vec<Track>,
 }
 
@@ -104,44 +85,41 @@ impl Album {
 pub struct Artist {
     pub id: u32,
     pub name: String,
-    /// Sort key ([`sort_key`]); the A-Z order.
     pub sort: String,
-    /// Oldest first.
     pub albums: Vec<u32>,
-    /// The artist's MusicBrainz id when the files carry one.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mb: String,
 }
 
-/// The whole library. Serialised as the disk snapshot.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Index {
     pub format: u32,
-    /// MPD's `db_update` (`stats`) when it was built: unchanged means the snapshot is current.
     pub db_update: u64,
-    /// Unix time in ms.
     pub built_ms: u64,
     pub build_ms: u32,
-    /// In A-Z order.
     pub artists: Vec<Artist>,
-    /// In artist order, then oldest first.
     pub albums: Vec<Album>,
     #[serde(skip)]
     lookup: Lookup,
 }
 
-/// Lookups rebuilt after loading (never saved).
 #[derive(Debug, Clone, Default)]
 struct Lookup {
     album: HashMap<u32, usize>,
     artist: HashMap<u32, usize>,
-    /// uri -> (album index, track index)
     track: HashMap<String, (usize, usize)>,
-    /// Folded track titles, in (album, track) order, for search.
-    titles: Vec<(usize, usize, String)>,
+    titles: Vec<Title>,
+    about: Vec<String>,
 }
 
-/// 32-bit FNV-1a: small, stable, and the same on every platform.
+#[derive(Debug, Clone, Default)]
+struct Title {
+    album: usize,
+    track: usize,
+    key: String,
+    guest: String,
+}
+
 pub fn fnv(s: &str) -> u32 {
     let mut h: u32 = 0x811c_9dc5;
     for b in s.bytes() {
@@ -151,20 +129,15 @@ pub fn fnv(s: &str) -> u32 {
     h
 }
 
-/// The folder of a path (`""` for a file at the root).
 pub fn parent(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(d, _)| d)
 }
 
-/// Files MPD opens as a folder of tracks: a CUE sheet (`Album.cue/track0001`), a cue sheet
-/// embedded in the audio file (`Album.flac/track0001`), game music.
 const CONTAINERS: [&str; 15] = [
     "cue", "flac", "ape", "wv", "wav", "tta", "m4a", "mp3", "ogg", "opus", "iso", "sid", "nsf",
     "gbs", "spc",
 ];
 
-/// The folder a song's file is in. A track of a CUE sheet (or of a cue sheet embedded in the
-/// file) is listed under the sheet as if it were a folder: its folder is the sheet's.
 pub fn song_dir(uri: &str) -> &str {
     let dir = parent(uri);
     let last = dir.rsplit('/').next().unwrap_or(dir);
@@ -174,7 +147,6 @@ pub fn song_dir(uri: &str) -> &str {
     if container { parent(dir) } else { dir }
 }
 
-/// `CD2`, `cd 1`, `Disc 2`, `Disk03`, `disc_1`: a disc folder inside an album folder.
 fn is_disc_folder(name: &str) -> bool {
     let n = name.trim().to_ascii_lowercase();
     let rest = ["cd", "disc", "disk"]
@@ -190,7 +162,6 @@ fn is_disc_folder(name: &str) -> bool {
     }
 }
 
-/// An album's folder: the folder of its files, or the parent of a disc folder.
 pub fn album_dir(file_dir: &str) -> &str {
     let last = file_dir.rsplit('/').next().unwrap_or(file_dir);
     if is_disc_folder(last) {
@@ -207,7 +178,6 @@ fn is_various(name: &str) -> bool {
     )
 }
 
-/// "FLAC · 44.1 kHz · 16-bit" from an extension and MPD's `Format`.
 pub fn describe_format(uri: &str, format: &str) -> String {
     let ext = uri
         .rsplit_once('.')
@@ -236,7 +206,6 @@ pub fn describe_format(uri: &str, format: &str) -> String {
     parts.join(" \u{b7} ")
 }
 
-/// The most common non-empty value (the first seen wins a tie).
 fn most_common<'a>(values: impl Iterator<Item = &'a str>) -> Option<&'a str> {
     let mut counts: Vec<(&str, usize)> = Vec::new();
     for v in values.filter(|v| !v.trim().is_empty()) {
@@ -258,248 +227,256 @@ fn claim(want: u32, taken: &mut HashMap<u32, ()>) -> u32 {
     id
 }
 
+fn group_songs(songs: Vec<DbSong>) -> Vec<Vec<DbSong>> {
+    let mut groups: Vec<Vec<DbSong>> = Vec::new();
+    let mut by_key: HashMap<String, usize> = HashMap::new();
+    for s in songs {
+        if s.uri.contains("://") || is_own(&s.uri) {
+            continue;
+        }
+        let dir = song_dir(&s.uri);
+        let key = if !s.mb_album.trim().is_empty() {
+            format!("mb\0{}", s.mb_album.trim().to_ascii_lowercase())
+        } else if !s.album.trim().is_empty() {
+            format!("t\0{}\0{}", fold(s.album.trim()), album_dir(dir))
+        } else {
+            format!("d\0{dir}")
+        };
+        let i = *by_key.entry(key).or_insert_with(|| {
+            groups.push(Vec::new());
+            groups.len() - 1
+        });
+        groups[i].push(s);
+    }
+    groups
+}
+
+struct Draft {
+    base: u32,
+    base_text: String,
+    album: Album,
+    artist_sort_tag: String,
+    artist_mb: String,
+}
+
+fn draft_album(mut g: Vec<DbSong>) -> Draft {
+    g.sort_by(|a, b| (a.disc.max(1), a.track, &a.uri).cmp(&(b.disc.max(1), b.track, &b.uri)));
+    let first_dir = song_dir(&g[0].uri).to_owned();
+    let dir = album_dir(&first_dir).to_owned();
+    let tagged_aa = most_common(g.iter().map(|s| s.album_artist.as_str()));
+    let artists: Vec<&str> = g
+        .iter()
+        .map(|s| s.artist.trim())
+        .filter(|a| !a.is_empty())
+        .collect();
+    let one_artist = artists
+        .first()
+        .filter(|f| artists.iter().all(|a| fold(a) == fold(f)))
+        .copied();
+    let artist_mb = match (tagged_aa, one_artist) {
+        (Some(_), _) => most_common(g.iter().map(|s| s.mb_album_artist.as_str())),
+        (None, Some(_)) => most_common(g.iter().map(|s| s.mb_artist.as_str())),
+        (None, None) => None,
+    }
+    .map(|m| m.trim().to_ascii_lowercase())
+    .unwrap_or_default();
+    let (artist_name, mut compilation, sort_tag) = match (tagged_aa, one_artist) {
+        (Some(aa), _) => (
+            aa.trim().to_owned(),
+            false,
+            most_common(g.iter().map(|s| s.album_artist_sort.as_str()))
+                .unwrap_or("")
+                .to_owned(),
+        ),
+        (None, Some(a)) => (
+            a.to_owned(),
+            false,
+            most_common(g.iter().map(|s| s.artist_sort.as_str()))
+                .unwrap_or("")
+                .to_owned(),
+        ),
+        (None, None) if artists.is_empty() => (UNKNOWN_ARTIST.to_owned(), false, String::new()),
+        (None, None) => (VARIOUS.to_owned(), true, String::new()),
+    };
+    if is_various(&artist_name) {
+        compilation = true;
+    }
+    let title = most_common(g.iter().map(|s| s.album.as_str()))
+        .map(|t| t.trim().to_owned())
+        .unwrap_or_else(|| match dir.rsplit('/').next() {
+            Some(name) if !name.is_empty() => name.to_owned(),
+            _ => UNKNOWN_ALBUM.to_owned(),
+        });
+    let mb_album = g[0].mb_album.trim().to_owned();
+    let year = g.iter().filter_map(|s| s.year).min();
+    let discs = g.iter().map(|s| s.disc.max(1)).max().unwrap_or(1);
+    let format = most_common(g.iter().map(|s| s.format.as_str()))
+        .map(|f| describe_format(&g[0].uri, f))
+        .unwrap_or_else(|| describe_format(&g[0].uri, ""));
+    let genre = most_common(g.iter().map(|s| s.genre.as_str()))
+        .map(|v| v.trim().to_owned())
+        .unwrap_or_default();
+    let modified = g
+        .iter()
+        .map(|s| s.modified.as_str())
+        .max()
+        .unwrap_or("")
+        .to_owned();
+    let base_text = if mb_album.is_empty() {
+        format!("a\0{}\0{}", fold(&artist_name), fold(&title))
+    } else {
+        format!("mb\0{}", mb_album.to_ascii_lowercase())
+    };
+    let tracks = g
+        .into_iter()
+        .map(|s| Track {
+            title: if s.title.trim().is_empty() {
+                file_stem(&s.uri).to_owned()
+            } else {
+                s.title
+            },
+            artist: s.artist,
+            disc: s.disc.max(1),
+            no: s.track,
+            ms: s.duration_ms,
+            mb_track: s.mb_track,
+            fmt: s.format,
+            uri: s.uri,
+        })
+        .collect();
+    Draft {
+        base: fnv(&base_text),
+        base_text,
+        album: Album {
+            id: 0,
+            title,
+            artist: 0,
+            artist_name,
+            year,
+            dir,
+            first_dir,
+            compilation,
+            discs,
+            format,
+            mb_album,
+            genre,
+            modified,
+            tracks,
+        },
+        artist_sort_tag: sort_tag,
+        artist_mb,
+    }
+}
+
+fn assign_album_ids(drafts: &mut [Draft]) {
+    drafts.sort_by(|a, b| (&a.base_text, &a.album.dir).cmp(&(&b.base_text, &b.album.dir)));
+    let mut taken = HashMap::new();
+    let mut prev_text: Option<String> = None;
+    for d in drafts {
+        let want = if prev_text.as_deref() == Some(d.base_text.as_str()) {
+            fnv(&format!("{}\0{}", d.base_text, d.album.dir))
+        } else {
+            d.base
+        };
+        prev_text = Some(d.base_text.clone());
+        d.album.id = claim(want, &mut taken);
+    }
+}
+
+fn derive_artists(drafts: &[Draft]) -> (Vec<Artist>, HashMap<String, usize>) {
+    let mut artists: Vec<Artist> = Vec::new();
+    let mut artist_of: HashMap<String, usize> = HashMap::new();
+    let mut taken = HashMap::new();
+    let mut spellings: HashMap<String, HashMap<(String, String), usize>> = HashMap::new();
+    let mut mbs: HashMap<String, Vec<&str>> = HashMap::new();
+    for d in drafts {
+        let folded = fold(&d.album.artist_name);
+        mbs.entry(folded.clone()).or_default().push(&d.artist_mb);
+        *spellings
+            .entry(folded)
+            .or_default()
+            .entry((d.album.artist_name.clone(), d.artist_sort_tag.clone()))
+            .or_default() += 1;
+    }
+    let mbs: HashMap<String, String> = mbs
+        .into_iter()
+        .filter_map(|(k, v)| {
+            let mb = most_common(v.into_iter())?;
+            Some((k, mb.to_owned()))
+        })
+        .collect();
+    let mut names: Vec<(String, String, String)> = spellings
+        .into_iter()
+        .filter_map(|(folded, v)| {
+            let ((name, sort), _) = v.into_iter().max_by(|(a, na), (b, nb)| {
+                na.cmp(nb).then(a.0.len().cmp(&b.0.len())).then(b.cmp(a))
+            })?;
+            Some((folded, name, sort))
+        })
+        .collect();
+    names.sort();
+    for (folded, name, sort_tag) in names {
+        let id = claim(fnv(&format!("ar\0{folded}")), &mut taken);
+        let mb = mbs.get(&folded).cloned().unwrap_or_default();
+        artist_of.insert(folded, artists.len());
+        artists.push(Artist {
+            id,
+            sort: sort_key(&name, &sort_tag),
+            name,
+            albums: Vec::new(),
+            mb,
+        });
+    }
+    (artists, artist_of)
+}
+
+fn order(
+    drafts: Vec<Draft>,
+    mut artists: Vec<Artist>,
+    artist_of: &HashMap<String, usize>,
+) -> (Vec<Artist>, Vec<Album>) {
+    let mut albums: Vec<Album> = drafts
+        .into_iter()
+        .map(|mut d| {
+            if let Some(&i) = artist_of.get(&fold(&d.album.artist_name)) {
+                d.album.artist = artists[i].id;
+                d.album.artist_name = artists[i].name.clone();
+            }
+            d.album
+        })
+        .collect();
+
+    artists.sort_by_cached_key(|a| {
+        (
+            letter_rank(bucket(&a.sort)),
+            a.sort.clone(),
+            a.name.clone(),
+            a.id,
+        )
+    });
+    let rank: HashMap<u32, usize> = artists.iter().enumerate().map(|(i, a)| (a.id, i)).collect();
+    albums.sort_by_cached_key(|a| {
+        (
+            rank.get(&a.artist).copied().unwrap_or(usize::MAX),
+            a.year.unwrap_or(u16::MAX),
+            fold(&a.title),
+            a.id,
+        )
+    });
+    for al in &albums {
+        if let Some(&i) = rank.get(&al.artist) {
+            artists[i].albums.push(al.id);
+        }
+    }
+    (artists, albums)
+}
+
 impl Index {
-    /// Build the index from MPD's songs (any order).
     pub fn build(songs: Vec<DbSong>, db_update: u64, built_ms: u64) -> Self {
-        let mut groups: Vec<Vec<DbSong>> = Vec::new();
-        let mut by_key: HashMap<String, usize> = HashMap::new();
-        for s in songs {
-            if s.uri.contains("://") || is_own(&s.uri) {
-                continue;
-            }
-            let dir = song_dir(&s.uri);
-            let key = if !s.mb_album.trim().is_empty() {
-                format!("mb\0{}", s.mb_album.trim().to_ascii_lowercase())
-            } else if !s.album.trim().is_empty() {
-                format!("t\0{}\0{}", fold(s.album.trim()), album_dir(dir))
-            } else {
-                format!("d\0{dir}")
-            };
-            let i = *by_key.entry(key).or_insert_with(|| {
-                groups.push(Vec::new());
-                groups.len() - 1
-            });
-            groups[i].push(s);
-        }
-
-        struct Draft {
-            base: u32,
-            base_text: String,
-            album: Album,
-            artist_sort_tag: String,
-            artist_mb: String,
-        }
-        let mut drafts: Vec<Draft> = groups
-            .into_iter()
-            .map(|mut g| {
-                g.sort_by(|a, b| {
-                    (a.disc.max(1), a.track, &a.uri).cmp(&(b.disc.max(1), b.track, &b.uri))
-                });
-                let first_dir = song_dir(&g[0].uri).to_owned();
-                let dir = album_dir(&first_dir).to_owned();
-                let tagged_aa = most_common(g.iter().map(|s| s.album_artist.as_str()));
-                let artists: Vec<&str> = g
-                    .iter()
-                    .map(|s| s.artist.trim())
-                    .filter(|a| !a.is_empty())
-                    .collect();
-                let one_artist = artists
-                    .first()
-                    .filter(|f| artists.iter().all(|a| fold(a) == fold(f)))
-                    .copied();
-                let artist_mb = match (tagged_aa, one_artist) {
-                    (Some(_), _) => most_common(g.iter().map(|s| s.mb_album_artist.as_str())),
-                    (None, Some(_)) => most_common(g.iter().map(|s| s.mb_artist.as_str())),
-                    (None, None) => None,
-                }
-                .map(|m| m.trim().to_ascii_lowercase())
-                .unwrap_or_default();
-                let (artist_name, mut compilation, sort_tag) = match (tagged_aa, one_artist) {
-                    (Some(aa), _) => (
-                        aa.trim().to_owned(),
-                        false,
-                        most_common(g.iter().map(|s| s.album_artist_sort.as_str()))
-                            .unwrap_or("")
-                            .to_owned(),
-                    ),
-                    (None, Some(a)) => (
-                        a.to_owned(),
-                        false,
-                        most_common(g.iter().map(|s| s.artist_sort.as_str()))
-                            .unwrap_or("")
-                            .to_owned(),
-                    ),
-                    (None, None) if artists.is_empty() => {
-                        (UNKNOWN_ARTIST.to_owned(), false, String::new())
-                    }
-                    (None, None) => (VARIOUS.to_owned(), true, String::new()),
-                };
-                if is_various(&artist_name) {
-                    compilation = true;
-                }
-                let title = most_common(g.iter().map(|s| s.album.as_str()))
-                    .map(|t| t.trim().to_owned())
-                    .unwrap_or_else(|| match dir.rsplit('/').next() {
-                        Some(name) if !name.is_empty() => name.to_owned(),
-                        _ => UNKNOWN_ALBUM.to_owned(),
-                    });
-                let mb_album = g[0].mb_album.trim().to_owned();
-                let year = g.iter().filter_map(|s| s.year).min();
-                let discs = g.iter().map(|s| s.disc.max(1)).max().unwrap_or(1);
-                let format = most_common(g.iter().map(|s| s.format.as_str()))
-                    .map(|f| describe_format(&g[0].uri, f))
-                    .unwrap_or_else(|| describe_format(&g[0].uri, ""));
-                let genre = most_common(g.iter().map(|s| s.genre.as_str()))
-                    .map(|v| v.trim().to_owned())
-                    .unwrap_or_default();
-                let modified = g
-                    .iter()
-                    .map(|s| s.modified.as_str())
-                    .max()
-                    .unwrap_or("")
-                    .to_owned();
-                let base_text = if mb_album.is_empty() {
-                    format!("a\0{}\0{}", fold(&artist_name), fold(&title))
-                } else {
-                    format!("mb\0{}", mb_album.to_ascii_lowercase())
-                };
-                let tracks = g
-                    .into_iter()
-                    .map(|s| Track {
-                        title: if s.title.trim().is_empty() {
-                            file_stem(&s.uri).to_owned()
-                        } else {
-                            s.title
-                        },
-                        artist: s.artist,
-                        disc: s.disc.max(1),
-                        no: s.track,
-                        ms: s.duration_ms,
-                        mb_track: s.mb_track,
-                        fmt: s.format,
-                        uri: s.uri,
-                    })
-                    .collect();
-                Draft {
-                    base: fnv(&base_text),
-                    base_text,
-                    album: Album {
-                        id: 0,
-                        title,
-                        artist: 0,
-                        artist_name,
-                        year,
-                        dir,
-                        first_dir,
-                        compilation,
-                        discs,
-                        format,
-                        mb_album,
-                        genre,
-                        modified,
-                        tracks,
-                    },
-                    artist_sort_tag: sort_tag,
-                    artist_mb,
-                }
-            })
-            .collect();
-
-        // A fixed order, so the same library always gets the same ids.
-        drafts.sort_by(|a, b| (&a.base_text, &a.album.dir).cmp(&(&b.base_text, &b.album.dir)));
-        let mut taken = HashMap::new();
-        let mut prev_text: Option<String> = None;
-        for d in &mut drafts {
-            let want = if prev_text.as_deref() == Some(d.base_text.as_str()) {
-                // Same artist and title as the album before: the folder tells them apart.
-                fnv(&format!("{}\0{}", d.base_text, d.album.dir))
-            } else {
-                d.base
-            };
-            prev_text = Some(d.base_text.clone());
-            d.album.id = claim(want, &mut taken);
-        }
-
-        let mut artists: Vec<Artist> = Vec::new();
-        let mut artist_of: HashMap<String, usize> = HashMap::new();
-        let mut taken = HashMap::new();
-        // Spellings of one folded name: the most used wins, then the one with accents
-        // ("Björk" over "Bjork"), then the first in byte order. A fixed order for the ids too.
-        let mut spellings: HashMap<String, HashMap<(String, String), usize>> = HashMap::new();
-        let mut mbs: HashMap<String, Vec<&str>> = HashMap::new();
-        for d in &drafts {
-            let folded = fold(&d.album.artist_name);
-            mbs.entry(folded.clone()).or_default().push(&d.artist_mb);
-            *spellings
-                .entry(folded)
-                .or_default()
-                .entry((d.album.artist_name.clone(), d.artist_sort_tag.clone()))
-                .or_default() += 1;
-        }
-        let mbs: HashMap<String, String> = mbs
-            .into_iter()
-            .filter_map(|(k, v)| {
-                let mb = most_common(v.into_iter())?;
-                Some((k, mb.to_owned()))
-            })
-            .collect();
-        let mut names: Vec<(String, String, String)> = spellings
-            .into_iter()
-            .filter_map(|(folded, v)| {
-                let ((name, sort), _) = v.into_iter().max_by(|(a, na), (b, nb)| {
-                    na.cmp(nb).then(a.0.len().cmp(&b.0.len())).then(b.cmp(a))
-                })?;
-                Some((folded, name, sort))
-            })
-            .collect();
-        names.sort();
-        for (folded, name, sort_tag) in names {
-            let id = claim(fnv(&format!("ar\0{folded}")), &mut taken);
-            let mb = mbs.get(&folded).cloned().unwrap_or_default();
-            artist_of.insert(folded, artists.len());
-            artists.push(Artist {
-                id,
-                sort: sort_key(&name, &sort_tag),
-                name,
-                albums: Vec::new(),
-                mb,
-            });
-        }
-        let mut albums: Vec<Album> = drafts
-            .into_iter()
-            .map(|mut d| {
-                if let Some(&i) = artist_of.get(&fold(&d.album.artist_name)) {
-                    d.album.artist = artists[i].id;
-                    d.album.artist_name = artists[i].name.clone();
-                }
-                d.album
-            })
-            .collect();
-
-        // Rail order: names that do not start with a letter go last, under `#`.
-        artists.sort_by_cached_key(|a| {
-            (
-                letter_rank(bucket(&a.sort)),
-                a.sort.clone(),
-                a.name.clone(),
-                a.id,
-            )
-        });
-        let rank: HashMap<u32, usize> =
-            artists.iter().enumerate().map(|(i, a)| (a.id, i)).collect();
-        albums.sort_by_cached_key(|a| {
-            (
-                rank.get(&a.artist).copied().unwrap_or(usize::MAX),
-                a.year.unwrap_or(u16::MAX),
-                fold(&a.title),
-                a.id,
-            )
-        });
-        for al in &albums {
-            if let Some(&i) = rank.get(&al.artist) {
-                artists[i].albums.push(al.id);
-            }
-        }
+        let mut drafts: Vec<Draft> = group_songs(songs).into_iter().map(draft_album).collect();
+        assign_album_ids(&mut drafts);
+        let (artists, artist_of) = derive_artists(&drafts);
+        let (artists, albums) = order(drafts, artists, &artist_of);
         let mut idx = Index {
             format: FORMAT,
             db_update,
@@ -513,14 +490,20 @@ impl Index {
         idx
     }
 
-    /// Rebuild the lookups (after [`Self::build`] or loading a snapshot).
     pub fn relink(&mut self) {
         let mut l = Lookup::default();
         for (i, a) in self.albums.iter().enumerate() {
             l.album.insert(a.id, i);
+            l.about
+                .push(search_key(&format!("{} {}", a.artist_name, a.title)));
             for (j, t) in a.tracks.iter().enumerate() {
                 l.track.insert(t.uri.clone(), (i, j));
-                l.titles.push((i, j, fold(&t.title)));
+                l.titles.push(Title {
+                    album: i,
+                    track: j,
+                    key: search_key(&t.title),
+                    guest: guest(a, t).map(search_key).unwrap_or_default(),
+                });
             }
         }
         for (i, a) in self.artists.iter().enumerate() {
@@ -543,8 +526,6 @@ impl Index {
         Some((al, &al.tracks[j]))
     }
 
-    /// The index without the tracks at `hidden` paths: albums left empty and artists left
-    /// without albums go too. Ids stay what they were.
     pub fn without(&self, hidden: &std::collections::HashSet<String>) -> Index {
         let albums: Vec<Album> = self
             .albums
@@ -605,24 +586,29 @@ impl Index {
     }
 
     pub fn search_tracks(&self, q: &str, limit: usize) -> Vec<(u32, LibTrack)> {
-        let q = fold(q.trim());
-        if q.is_empty() {
+        let Some(q) = Query::new(q) else {
             return Vec::new();
-        }
-        self.lookup
+        };
+        let mut found: Vec<(u8, &Title)> = self
+            .lookup
             .titles
             .iter()
-            .filter(|(_, _, t)| t.contains(&q))
+            .filter_map(|t| {
+                let rank = q.rank(&t.key, &t.guest, &self.lookup.about[t.album])?;
+                Some((rank, t))
+            })
+            .collect();
+        found.sort_by_key(|(rank, _)| *rank);
+        found
+            .into_iter()
             .take(limit)
-            .map(|&(i, j, _)| {
-                let al = &self.albums[i];
-                (al.id, lib_track(al, &al.tracks[j]))
+            .map(|(_, t)| {
+                let al = &self.albums[t.album];
+                (al.id, lib_track(al, &al.tracks[t.track]))
             })
             .collect()
     }
 
-    /// The browser copy (no tracks); `cover` gives each album's cover state and version,
-    /// `photo` each artist's photo version (empty for none).
     pub fn browser_copy(
         &self,
         cover: impl Fn(u32) -> (CoverFlag, String),
@@ -681,13 +667,15 @@ impl Index {
     }
 }
 
-/// The album whose cover stands in for an artist's photo, from `(id, year, tracks)` of the
-/// albums that have a picture: the newest by year (an album without a year is the oldest),
-/// ties by most tracks, then by the lower id so the choice never flips.
 pub fn fallback_album(albums: impl Iterator<Item = (u32, Option<u16>, usize)>) -> Option<u32> {
     albums
         .max_by_key(|&(id, year, tracks)| (year.unwrap_or(0), tracks, std::cmp::Reverse(id)))
         .map(|(id, _, _)| id)
+}
+
+fn guest<'a>(al: &Album, t: &'a Track) -> Option<&'a str> {
+    let other = !t.artist.is_empty() && fold(&t.artist) != fold(&al.artist_name);
+    other.then_some(t.artist.as_str())
 }
 
 fn lib_track(al: &Album, t: &Track) -> LibTrack {
@@ -697,11 +685,7 @@ fn lib_track(al: &Album, t: &Track) -> LibTrack {
         disc: t.disc,
         no: t.no,
         ms: t.ms,
-        artist: if t.artist.is_empty() || fold(&t.artist) == fold(&al.artist_name) {
-            String::new()
-        } else {
-            t.artist.clone()
-        },
+        artist: guest(al, t).unwrap_or_default().to_owned(),
     }
 }
 
@@ -748,6 +732,21 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn an_artist_takes_the_spelling_most_albums_use() {
+        let index = Index::build(
+            vec![
+                song("a/1/01.flac", "abc", "One", 1),
+                song("a/2/01.flac", "abc", "Two", 1),
+                song("a/3/01.flac", "ABC", "Three", 1),
+            ],
+            0,
+            0,
+        );
+        let names: Vec<&str> = index.artists.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["abc"]);
+    }
+
     fn song(uri: &str, artist: &str, album: &str, track: u16) -> DbSong {
         DbSong {
             uri: uri.into(),
@@ -783,8 +782,6 @@ mod tests {
         assert_eq!(al.tracks[1].disc, 2);
     }
 
-    /// MPD lists the tracks of a CUE sheet under the sheet, as if it were a folder (seen on a
-    /// real library: `Album/CD 1/Album (1).cue/track0001`).
     #[test]
     fn cue_sheet_tracks_belong_to_the_sheets_folder() {
         assert_eq!(song_dir("A/Big/CD 1/Big (1).cue/track0001"), "A/Big/CD 1");
@@ -1054,6 +1051,104 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].1.uri, "a/02.flac");
         assert!(back.search_tracks("  ", 10).is_empty());
+    }
+
+    fn titled(uri: &str, artist: &str, album_artist: &str, album: &str, title: &str) -> DbSong {
+        DbSong {
+            title: title.into(),
+            album_artist: album_artist.into(),
+            ..song(uri, artist, album, 1)
+        }
+    }
+
+    fn hits(idx: &Index, q: &str) -> Vec<String> {
+        idx.search_tracks(q, 30)
+            .into_iter()
+            .map(|(_, t)| t.title)
+            .collect()
+    }
+
+    fn searchable() -> Index {
+        let z = "Zo\u{eb} L\u{e9}v\u{ea}que";
+        Index::build(
+            vec![
+                titled("a/1.flac", z, z, "\u{c9}t\u{e9} Indien", "Harbour Road"),
+                titled(
+                    "b/1.flac",
+                    "Mixer 2",
+                    "Various Artists",
+                    "Mixed Up",
+                    "Mixed 2",
+                ),
+                titled(
+                    "b/2.flac",
+                    "Mixer 0",
+                    "Various Artists",
+                    "Mixed Up",
+                    "Mixed 3",
+                ),
+                titled("c/1.flac", "DJ", "DJ", "Se\u{f1}ales", "Ma\u{f1}ana Road"),
+                titled("d/1.flac", "R", "R", "Live", "Rock 'n' Roll & Co."),
+            ],
+            1,
+            0,
+        )
+    }
+
+    #[test]
+    fn track_words_match_in_any_order_and_spacing() {
+        let idx = searchable();
+        assert_eq!(hits(&idx, "road harbour"), ["Harbour Road"]);
+        assert_eq!(hits(&idx, "harbour  road"), ["Harbour Road"]);
+        assert_eq!(hits(&idx, "leveque harbour"), ["Harbour Road"]);
+        assert_eq!(hits(&idx, "ete indien road"), ["Harbour Road"]);
+        assert!(hits(&idx, "leveque").is_empty());
+        assert!(hits(&idx, "ete indien").is_empty());
+    }
+
+    #[test]
+    fn a_guest_artist_finds_the_track() {
+        let idx = searchable();
+        assert_eq!(hits(&idx, "mixer 2"), ["Mixed 2"]);
+        assert_eq!(hits(&idx, "mixer"), ["Mixed 2", "Mixed 3"]);
+    }
+
+    #[test]
+    fn track_punctuation_and_separate_accent_marks_do_not_matter() {
+        let idx = searchable();
+        assert_eq!(hits(&idx, "rock n roll and co"), ["Rock 'n' Roll & Co."]);
+        assert_eq!(hits(&idx, "Man\u{303}ana Road"), ["Ma\u{f1}ana Road"]);
+    }
+
+    #[test]
+    fn the_best_tracks_survive_the_limit() {
+        let titles = ["Blue Road", "Roadside", "Road", "A Road"];
+        let songs = titles
+            .iter()
+            .enumerate()
+            .map(|(i, t)| titled(&format!("a/{i}.flac"), "X", "X", "Y", t))
+            .collect();
+        let idx = Index::build(songs, 1, 0);
+        let got: Vec<String> = idx
+            .search_tracks("road", 2)
+            .into_iter()
+            .map(|(_, t)| t.title)
+            .collect();
+        assert_eq!(got, ["Road", "Roadside"]);
+    }
+
+    #[test]
+    fn ids_do_not_depend_on_how_search_reads_a_name() {
+        let z = "Sigr\u{fa}n \u{de}\u{f3}rsd\u{f3}ttir & S\u{f8}n";
+        let idx = Index::build(
+            vec![titled("a/1.flac", z, z, "Rock 'n' Roll #1 [Live]", "T")],
+            1,
+            0,
+        );
+        assert_eq!(
+            (idx.artists[0].id, idx.albums[0].id),
+            (3_534_992_609, 200_596_971)
+        );
     }
 
     #[test]

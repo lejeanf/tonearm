@@ -1,5 +1,3 @@
-// See docs/ARCHITECTURE.md, "Web request guards".
-
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,101 +17,61 @@ use crate::net::cidr::Cidr;
 use crate::room::Room;
 use crate::settings::{Settings, Values};
 
-/// Also how long an idle keep-alive connection stays open.
 pub const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
-/// WebSocket upgrades are exempt.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
-/// Time a `/api/lidarr/*` request may take once its body is read: longer than two of the
-/// Lidarr client's long calls (45 s each: an artist and an album lookup in one request).
 pub const LIDARR_REQUEST_TIMEOUT: Duration = Duration::from_secs(100);
-/// HTTP connections served at once (WebSockets are counted separately once upgraded).
 pub const MAX_CONNECTIONS: usize = 256;
 pub const MAX_WS_TOTAL: usize = 64;
 pub const MAX_WS_PER_IP: usize = 16;
 
 #[derive(Debug, Clone)]
 pub struct WebConfig {
-    /// Trust `X-Forwarded-For` / `X-Forwarded-Host` / `X-Forwarded-Proto` (behind a proxy), from
-    /// peers in [`Self::trusted_proxies`] only.
     pub trust_forwarded_headers: bool,
-    /// The proxies whose forwarded headers are believed; empty = none, whatever the flag says.
     pub trusted_proxies: Vec<Cidr>,
-    /// See [`REQUEST_TIMEOUT`] (a field so tests can shorten it).
     pub request_timeout: Duration,
-    /// See [`LIDARR_REQUEST_TIMEOUT`] (a field so tests can shorten it).
     pub lidarr_request_timeout: Duration,
-    /// Extra origins (`scheme://host[:port]`) allowed to open `/ws`.
     pub allowed_origins: Vec<String>,
     pub allowed_hosts: Vec<String>,
-    /// `[web] hostname` (accepted bare and as `<name>.local`).
     pub hostname: String,
-    /// The admin token when it is on (see [`super::admin`]); `None` = off.
     pub admin_token: Option<super::admin::AdminToken>,
-    /// Where `radios.json` lives; `None` keeps the favourites in memory only (tests).
     pub state_dir: Option<std::path::PathBuf>,
-    /// The mixer service's socket (see [`crate::mixer`]).
     pub mixer_socket: std::path::PathBuf,
-    /// Tests only: logo fetches connect here (the guard refuses loopback); URL still checked.
     #[doc(hidden)]
     pub logo_connect_to: Option<SocketAddr>,
-    /// `[radio] directory_url`: a radio-browser mirror of the administrator's choice (a
-    /// private address is allowed); empty uses radio-browser's own servers.
     pub directory_url: String,
-    /// Tests only: the directory's servers, checked like any other address, and where every
-    /// connection of the directory and the address resolver goes.
     #[doc(hidden)]
     pub directory_servers: Vec<String>,
     #[doc(hidden)]
     pub directory_connect_to: Option<SocketAddr>,
-    /// `None` in tests that do not need one.
     pub player: Option<crate::engine::Handle>,
-    /// `None` in tests that do not need one.
     pub library: Option<crate::library::Handle>,
-    /// `None` in tests that do not need them.
     pub playlists: Option<crate::playlists::Handle>,
-    /// `[library] music_root`: the only place `cover.jpg` is ever written.
     pub music_root: std::path::PathBuf,
     pub cover_sources: bool,
     pub custom_cover_sources: Vec<crate::covers::custom::CustomSource>,
-    /// The player, for the tag scan, which reads its database.
     pub mpd: Option<crate::mpd::Client>,
-    /// Tests: the album source the cover finder works on, in place of `library` (with neither,
-    /// it scans the folders of `music_root`).
-    pub albums: Option<crate::covers::Library>,
-    /// Where the optional cover-source keys are kept; `None` keeps them in memory (tests).
     pub secrets: Option<Arc<std::sync::Mutex<crate::secrets::Secrets>>>,
-    /// Tests only: where the cover sources answer, and the address every cover fetch
-    /// connects to (like [`Self::logo_connect_to`]).
     #[doc(hidden)]
     pub cover_urls: crate::covers::sources::SourceUrls,
-    /// `[library] musicbrainz_url`: a MusicBrainz mirror for Requests; empty: musicbrainz.org.
     pub musicbrainz_mirror: String,
     #[doc(hidden)]
     pub covers_connect_to: Option<SocketAddr>,
-    /// Shared by covers, artist photos, Discover and Tags & names, so its per-host pacing holds
-    /// across all of them. Unset: one made here.
     pub fetcher: Option<Arc<crate::net::Fetcher>>,
-    /// Tests only: how often Lidarr is polled while a download is in flight.
     #[doc(hidden)]
     pub lidarr_poll: Option<Duration>,
-    /// Tests only: how long an imported album may take to show before its earlier copies are
-    /// kept ("Find the rest of an album").
+    #[doc(hidden)]
+    pub lidarr_disk: Option<tokio::sync::watch::Receiver<crate::space::Disk>>,
     #[doc(hidden)]
     pub lidarr_arrival_wait: Option<Duration>,
-    /// `[lidarr] import_dir` and the same folder as Lidarr sees it.
+    #[doc(hidden)]
+    pub lidarr_turn_limits: Option<crate::lidarr::TurnLimits>,
     pub lidarr_import: Option<(std::path::PathBuf, String)>,
-    /// Tests only: the cover and ListenBrainz fetches connect here; ListenBrainz's address.
     #[doc(hidden)]
     pub discover_connect_to: Option<SocketAddr>,
     #[doc(hidden)]
     pub listenbrainz_url: Option<String>,
-    /// Settings changed from the interface (and the room link that follows them).
     pub settings: Arc<Settings>,
-    /// The updater; `None` in tests that do not need one (the interface then shows the
-    /// running version only).
     pub updater: Option<Arc<crate::update::Updater>>,
-    /// Tests only: accept devices on the loopback address (a fake Shelly), the clock rules
-    /// are checked against, and faster polling.
     #[doc(hidden)]
     pub shelly_allow_loopback: bool,
     #[doc(hidden)]
@@ -146,14 +104,15 @@ impl Default for WebConfig {
             cover_sources: true,
             custom_cover_sources: Vec::new(),
             mpd: None,
-            albums: None,
             secrets: None,
             cover_urls: crate::covers::sources::SourceUrls::default(),
             musicbrainz_mirror: String::new(),
             covers_connect_to: None,
             fetcher: None,
             lidarr_poll: None,
+            lidarr_disk: None,
             lidarr_arrival_wait: None,
+            lidarr_turn_limits: None,
             lidarr_import: None,
             discover_connect_to: None,
             listenbrainz_url: None,
@@ -167,7 +126,6 @@ impl Default for WebConfig {
 }
 
 impl WebConfig {
-    /// The settings of `cfg`; the token is loaded by `main` (it may have to create it).
     pub fn from_config(
         cfg: &Config,
         admin_token: Option<super::admin::AdminToken>,
@@ -176,41 +134,19 @@ impl WebConfig {
         Ok(Self {
             trust_forwarded_headers: cfg.web.trust_forwarded_headers,
             trusted_proxies: cfg.web.parse_trusted_proxies()?,
-            request_timeout: REQUEST_TIMEOUT,
-            lidarr_request_timeout: LIDARR_REQUEST_TIMEOUT,
             allowed_origins: cfg.web.allowed_origins.clone(),
             allowed_hosts: cfg.web.allowed_hosts.clone(),
             hostname: cfg.web.hostname.clone(),
             admin_token,
             state_dir: Some(cfg.storage.state_dir.clone()),
             mixer_socket: cfg.mpd.mixer_socket.clone(),
-            logo_connect_to: None,
             directory_url: cfg.radio.directory_url.trim().to_owned(),
-            directory_servers: Vec::new(),
-            directory_connect_to: None,
-            player: None,
-            library: None,
-            playlists: None,
             music_root: cfg.library.music_root.clone(),
             cover_sources: cfg.library.cover_sources,
-            custom_cover_sources: Vec::new(),
-            mpd: None,
-            albums: None,
-            secrets: None,
-            cover_urls: crate::covers::sources::SourceUrls::default(),
             musicbrainz_mirror: cfg.library.musicbrainz_url.trim().to_owned(),
-            covers_connect_to: None,
-            fetcher: None,
-            lidarr_poll: None,
-            lidarr_arrival_wait: None,
             lidarr_import: cfg.lidarr.import(),
-            discover_connect_to: None,
-            listenbrainz_url: None,
             settings,
-            updater: None,
-            shelly_allow_loopback: false,
-            automation_clock: None,
-            automation_timing: crate::automation::Timing::default(),
+            ..Self::default()
         })
     }
 
@@ -258,13 +194,20 @@ fn directory_config(cfg: &WebConfig) -> crate::radio::directory::DirectoryConfig
     }
 }
 
-/// Removes the copies a tag write was making when the server last stopped.
-fn sweep_copies(root: std::path::PathBuf) {
+const STATE_WRITE_LIMIT: Duration = Duration::from_secs(3600);
+
+fn sweep_unfinished(root: std::path::PathBuf, state: Option<std::path::PathBuf>) {
     let started = std::time::SystemTime::now();
     std::thread::spawn(move || {
+        if let Some(state) = state {
+            let gone = crate::tidy::files::sweep_state(&state, started - STATE_WRITE_LIMIT);
+            if gone > 0 {
+                tracing::info!("removed {gone} unfinished writes from the state folder");
+            }
+        }
         let (gone, kept) = crate::tidy::files::sweep(&root, started);
         if gone > 0 {
-            tracing::info!("removed {gone} unfinished tag copies from the music folder");
+            tracing::info!("removed {gone} unfinished files from the music folder");
         }
         const SHOWN: usize = 20;
         if kept.len() > SHOWN {
@@ -280,16 +223,18 @@ fn sweep_copies(root: std::path::PathBuf) {
     });
 }
 
-/// Build the router (HTTP + WebSocket). Starts the room link, so it needs a Tokio runtime.
 pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
+    routes(services(cfg, assets))
+}
+
+fn services(cfg: WebConfig, assets: &'static AssetSet) -> AppState {
     let radios = crate::radio::RadioStore::open(cfg.state_dir.as_deref());
     let logos = crate::radio::logo::Logos::new(cfg.state_dir.as_deref(), cfg.logo_connect_to);
     let directory = crate::radio::directory::Directory::new(directory_config(&cfg));
     let room = Room::start(cfg.settings.clone());
-    let library: Arc<dyn crate::covers::AlbumSource> = match (&cfg.albums, &cfg.library) {
-        (Some(l), _) => l.0.clone(),
-        (None, Some(lib)) => Arc::new(crate::covers::LibrarySource(lib.clone())),
-        (None, None) => Arc::new(crate::covers::ScanSource(crate::covers::FolderScan::start(
+    let library: Arc<dyn crate::covers::AlbumSource> = match &cfg.library {
+        Some(lib) => Arc::new(crate::covers::LibrarySource(lib.clone())),
+        None => Arc::new(crate::covers::ScanSource(crate::covers::FolderScan::start(
             cfg.music_root.clone(),
         ))),
     };
@@ -340,6 +285,7 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         library: cfg.library.clone(),
         music_root: cfg.music_root.clone(),
         poll: cfg.lidarr_poll,
+        disk: cfg.lidarr_disk.clone(),
         connect_to: cfg.discover_connect_to,
         listenbrainz_url: cfg.listenbrainz_url.clone(),
         musicbrainz: fetcher.clone(),
@@ -353,6 +299,7 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         import: cfg.lidarr_import.clone(),
         duplicates: Some(duplicates.clone()),
         arrival_wait: cfg.lidarr_arrival_wait,
+        turn_limits: cfg.lidarr_turn_limits,
     });
     let waveforms =
         crate::waveform::Waveforms::new(cfg.music_root.clone(), cfg.state_dir.as_deref());
@@ -393,8 +340,9 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         online: cfg.cover_sources,
         lidarr: Some(lidarr.clone()),
         activity: cfg.player.clone(),
+        duplicates: Some(duplicates.clone()),
     });
-    sweep_copies(cfg.music_root.clone());
+    sweep_unfinished(cfg.music_root.clone(), cfg.state_dir.clone());
     let host = Arc::new(crate::host::Host::new(
         cfg.state_dir.clone(),
         cfg.music_root.clone(),
@@ -405,7 +353,7 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         duplicates: duplicates.clone(),
         library: cfg.library.clone(),
     });
-    let state = AppState {
+    AppState {
         fixes,
         headphones: crate::headphones::Headphones::start(host.clone(), cfg.mixer_socket.clone()),
         host,
@@ -426,7 +374,10 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         radios,
         logos,
         directory,
-    };
+    }
+}
+
+fn routes(state: AppState) -> Router {
     Router::new()
         .route("/ws", get(super::ws::handler))
         .route("/api/health", get(health))
@@ -477,9 +428,9 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         .merge(super::tidy_api::routes())
         .merge(super::duplicates_api::routes())
         .merge(super::ratings_api::routes())
+        .merge(super::trash_api::routes())
         .merge(super::host_api::routes())
         .fallback(get(static_handler))
-        // Inside the host guard, so a 408 carries the security headers too.
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             request_timeout,
@@ -491,8 +442,6 @@ pub fn router(cfg: WebConfig, assets: &'static AssetSet) -> Router {
         .with_state(state)
 }
 
-/// Serve until `shutdown` completes, then let open requests finish (upgraded WebSockets are
-/// not waited for).
 pub async fn serve(
     listener: tokio::net::TcpListener,
     cfg: WebConfig,
@@ -512,7 +461,6 @@ pub async fn serve(
             accepted = listener.accept() => match accepted {
                 Ok(pair) => pair,
                 Err(e) => {
-                    // Out of file descriptors and the like: back off instead of spinning.
                     tracing::warn!(error = %e, "cannot accept a connection");
                     tokio::time::sleep(Duration::from_millis(100)).await;
                     continue;
@@ -577,12 +525,6 @@ async fn serve_connection(
     }
 }
 
-/// Gives a request [`WebConfig::request_timeout`] (body read included: handlers read the body
-/// inside `next`). On expiry: 408 and a closed connection, so a trickled body frees its slot.
-/// Only a WebSocket upgrade on `GET /ws` is exempt: any other `Upgrade` header must not
-/// switch the timeout off, or a trickled body could hold a connection slot for ever.
-/// `/api/lidarr/*` reads its body within that time, then gets
-/// [`WebConfig::lidarr_request_timeout`] to answer (Lidarr asks its metadata server).
 async fn request_timeout(State(app): State<AppState>, req: Request, next: Next) -> Response {
     if is_websocket_upgrade(req.method(), req.uri().path(), req.headers()) {
         return next.run(req).await;
@@ -619,8 +561,6 @@ fn timed_out() -> Response {
     resp
 }
 
-/// A WebSocket handshake: `GET /ws` with `Upgrade: websocket`. The WebSocket itself is
-/// bounded by its own limits ([`super::ws`]); nothing else escapes the request timeout.
 fn is_websocket_upgrade(method: &Method, path: &str, headers: &HeaderMap) -> bool {
     method == Method::GET
         && path == "/ws"
@@ -640,8 +580,6 @@ async fn outputs(State(app): State<AppState>) -> Json<Vec<String>> {
 async fn health(State(app): State<AppState>) -> Json<Health> {
     let mpd_connected = app.cfg.player.as_ref().map(|p| p.mpd_connected());
     Json(Health {
-        // MPD being away is a degraded state, not a failure: the interface still works and
-        // the updater reads this field to decide about a rollback.
         status: if mpd_connected == Some(false) {
             HealthStatus::Degraded
         } else {
@@ -654,9 +592,6 @@ async fn health(State(app): State<AppState>) -> Json<Health> {
     })
 }
 
-/// The host part of a `Host` / `X-Forwarded-Host` value (`name`, `name:port`, `[v6]:port`),
-/// lowercase, without a trailing dot. IPv6 literals keep their brackets. `None` when the value
-/// is not a plain authority.
 pub(super) fn host_part(raw: &str) -> Option<String> {
     let raw = raw.trim();
     if raw.is_empty()
@@ -687,7 +622,6 @@ pub(super) fn host_part(raw: &str) -> Option<String> {
     (!host.is_empty()).then_some(host)
 }
 
-/// DNS-rebinding guard: only names an outside attacker cannot own are accepted.
 pub(super) fn host_allowed(host: &str, cfg: &WebConfig) -> bool {
     if host.starts_with('[') || host.parse::<Ipv4Addr>().is_ok() || host == "localhost" {
         return true;
@@ -711,12 +645,10 @@ fn extra_hosts(cfg: &WebConfig) -> impl Iterator<Item = String> + '_ {
     )
 }
 
-/// The rightmost entry is the one our proxy appended.
 pub(super) fn last_value(v: &str) -> &str {
     v.rsplit(',').next().unwrap_or(v).trim()
 }
 
-/// A header that is not text comes back as `"\0"`, which [`host_part`] refuses.
 fn requested_host<'a>(headers: &'a HeaderMap, uri: &'a Uri, trusted: bool) -> Option<&'a str> {
     let forwarded = trusted.then(|| headers.get("x-forwarded-host")).flatten();
     match forwarded.or_else(|| headers.get(header::HOST)) {
@@ -740,7 +672,6 @@ fn accepted_hosts(cfg: &WebConfig) -> String {
     names.join(", ")
 }
 
-/// `host` passed [`host_guard`]; listed since older Safari does not count `ws:` as `'self'`.
 pub(super) fn content_security_policy(host: Option<&str>, assets: &AssetSet) -> String {
     let ws = host
         .filter(|h| {
@@ -777,7 +708,6 @@ pub(super) fn security_headers(headers: &mut HeaderMap, host: Option<&str>, asse
         HeaderName::from_static("cross-origin-opener-policy"),
         HeaderValue::from_static("same-origin"),
     );
-    // Other sites may not embed our files (no-cors `<img>`, `<script>`): same-origin only.
     headers.insert(
         HeaderName::from_static("cross-origin-resource-policy"),
         HeaderValue::from_static("same-origin"),
@@ -795,7 +725,6 @@ async fn host_guard(
     if let Some(raw) = &raw
         && !host_part(raw).is_some_and(|h| host_allowed(&h, &app.cfg))
     {
-        // Untrusted text: cut and escaped before it reaches the log.
         let shown: String = raw
             .chars()
             .take(64)
@@ -821,8 +750,6 @@ async fn static_handler(State(app): State<AppState>, uri: Uri, headers: HeaderMa
     if let Some(asset) = app.assets.get(path) {
         return assets::respond(asset, &headers);
     }
-    // A client-side route: only a browser navigation gets the shell, and never under /api or
-    // /ws (a missing API path must stay a 404 for scripts and for the service worker).
     let reserved = ["api", "ws"]
         .iter()
         .any(|p| path == *p || path.strip_prefix(p).is_some_and(|r| r.starts_with('/')));
@@ -886,10 +813,9 @@ fn parse_origin(raw: &str) -> Option<(String, String, u16)> {
     Some((scheme, host, port))
 }
 
-/// `trusted`: the request came through a trusted proxy ([`WebConfig::trusts_forwarded_from`]).
 pub(super) fn origin_allowed(headers: &HeaderMap, cfg: &WebConfig, trusted: bool) -> bool {
     let Some(origin) = headers.get(header::ORIGIN) else {
-        return true; // non-browser client
+        return true;
     };
     let Some(parsed) = origin.to_str().ok().and_then(parse_origin) else {
         return false;
@@ -903,7 +829,6 @@ pub(super) fn origin_allowed(headers: &HeaderMap, cfg: &WebConfig, trusted: bool
         headers.get(header::HOST)
     }
     .and_then(|v| v.to_str().ok())
-    // Only the rightmost forwarded host (appended by our proxy) counts.
     .map(|h| last_value(h).to_ascii_lowercase());
     if let Some(h) = request_host {
         let default_port = matches!((scheme.as_str(), *port), ("http", 80) | ("https", 443));
@@ -926,6 +851,48 @@ mod tests {
         script_hashes: &["sha256-AAAA", "sha256-BBBB"],
         style_hashes: &["sha256-CCCC"],
     };
+
+    #[test]
+    fn from_config_carries_every_configured_field() {
+        let mut cfg = Config::default();
+        cfg.web.trust_forwarded_headers = true;
+        cfg.web.trusted_proxies = vec!["192.0.2.0/24".into()];
+        cfg.web.allowed_origins = vec!["http://origin.example".into()];
+        cfg.web.allowed_hosts = vec!["host.example".into()];
+        cfg.web.hostname = "deck".into();
+        cfg.storage.state_dir = "/tmp/state".into();
+        cfg.mpd.mixer_socket = "/tmp/mixer.sock".into();
+        cfg.radio.directory_url = " http://192.0.2.9 ".into();
+        cfg.library.music_root = "/tmp/music".into();
+        cfg.library.cover_sources = false;
+        cfg.library.musicbrainz_url = " http://192.0.2.10 ".into();
+        cfg.lidarr.import_dir = std::env::temp_dir();
+        cfg.lidarr.import_dir_in_lidarr = "/downloads".into();
+        let token = super::super::admin::AdminToken::parse(&"a".repeat(64)).unwrap();
+        let settings = Settings::in_memory(Values::new());
+
+        let web = WebConfig::from_config(&cfg, Some(token), settings.clone()).unwrap();
+
+        assert!(web.trust_forwarded_headers);
+        assert!(web.trusts_forwarded_from("192.0.2.7".parse().unwrap()));
+        assert_eq!(web.allowed_origins, ["http://origin.example"]);
+        assert_eq!(web.allowed_hosts, ["host.example"]);
+        assert_eq!(web.hostname, "deck");
+        assert!(web.admin_token.is_some());
+        assert_eq!(web.state_dir, Some("/tmp/state".into()));
+        assert_eq!(web.mixer_socket, std::path::Path::new("/tmp/mixer.sock"));
+        assert_eq!(web.directory_url, "http://192.0.2.9");
+        assert_eq!(web.music_root, std::path::Path::new("/tmp/music"));
+        assert!(!web.cover_sources);
+        assert_eq!(web.musicbrainz_mirror, "http://192.0.2.10");
+        assert_eq!(
+            web.lidarr_import,
+            Some((std::env::temp_dir(), "/downloads".to_owned()))
+        );
+        assert!(Arc::ptr_eq(&web.settings, &settings));
+        assert_eq!(web.request_timeout, REQUEST_TIMEOUT);
+        assert_eq!(web.lidarr_request_timeout, LIDARR_REQUEST_TIMEOUT);
+    }
 
     #[test]
     fn only_a_websocket_handshake_on_ws_escapes_the_request_timeout() {

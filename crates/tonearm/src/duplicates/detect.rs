@@ -1,5 +1,3 @@
-//! Groups of tracks that look like one song; see docs/ARCHITECTURE.md, "Duplicates".
-
 use std::collections::{BTreeSet, HashMap};
 
 use tonearm_proto::duplicates::Confidence;
@@ -8,12 +6,10 @@ use tonearm_proto::library::fold;
 use super::norm;
 use crate::library::model::{Album, Index, Track, VARIOUS};
 
-/// Durations this close (milliseconds) are the same length.
 pub const DURATION_TOLERANCE_MS: u32 = 2000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RawGroup {
-    /// Sorted.
     pub paths: Vec<String>,
     pub confidence: Confidence,
     pub reasons: Vec<String>,
@@ -32,8 +28,6 @@ struct Cluster {
     reason: String,
 }
 
-/// The artist a track is filed under: its own, else the album's unless that is a
-/// compilation or unknown.
 pub fn effective_artist(album: &Album, track: &Track) -> String {
     if !track.artist.trim().is_empty() {
         return track.artist.trim().to_owned();
@@ -46,8 +40,6 @@ pub fn effective_artist(album: &Album, track: &Track) -> String {
     }
 }
 
-/// Groups of `members` (indexes into `ms`) whose durations lie within the tolerance of the
-/// shortest in the group; groups of one are dropped.
 fn by_duration(members: &[usize], ms: impl Fn(usize) -> u32) -> Vec<Vec<usize>> {
     let mut sorted: Vec<usize> = members.to_vec();
     sorted.sort_by_key(|&i| (ms(i), i));
@@ -85,8 +77,7 @@ fn version_label(v: &BTreeSet<String>) -> String {
         .join(" + ")
 }
 
-/// Every group of two or more tracks that look like one recording, in no particular order.
-pub fn detect(index: &Index) -> Vec<RawGroup> {
+fn build_items(index: &Index) -> Vec<Item<'_>> {
     let mut items: Vec<Item> = Vec::new();
     for album in &index.albums {
         for track in &album.tracks {
@@ -98,6 +89,11 @@ pub fn detect(index: &Index) -> Vec<RawGroup> {
             });
         }
     }
+    items
+}
+
+pub fn detect(index: &Index) -> Vec<RawGroup> {
+    let items = build_items(index);
     let ms = |i: usize| items[i].track.ms;
     let mut clusters: Vec<Cluster> = Vec::new();
 
@@ -210,7 +206,6 @@ fn find(parent: &mut [usize], mut x: usize) -> usize {
     x
 }
 
-/// Joins clusters that share a track into groups.
 fn merge(items: &[Item], mut clusters: Vec<Cluster>) -> Vec<RawGroup> {
     clusters.sort_by(|a, b| {
         b.confidence
@@ -218,7 +213,6 @@ fn merge(items: &[Item], mut clusters: Vec<Cluster>) -> Vec<RawGroup> {
             .then(b.members.len().cmp(&a.members.len()))
     });
     let mut parent: Vec<usize> = (0..items.len()).collect();
-    // Clusters that stand on their own (not wholly inside a stronger one).
     let mut kept: Vec<usize> = Vec::new();
     let mut kept_of: HashMap<usize, Vec<usize>> = HashMap::new();
     for (ci, c) in clusters.iter().enumerate() {
@@ -440,7 +434,6 @@ mod tests {
 
     #[test]
     fn a_weak_link_lowers_the_whole_group() {
-        // a and b are the same album and length (high); c is the live one (low).
         let g = groups(vec![
             song("lib/A/S/01.flac", "A", "Song", "S", 200),
             song("dl/A/S/01.mp3", "A", "Song", "S", 200),

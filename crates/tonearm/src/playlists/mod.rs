@@ -1,7 +1,6 @@
-//! MPD's stored playlists, end to end. See docs/ARCHITECTURE.md, "Playlists".
-
 pub mod plan;
 
+use crate::util::seed;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -22,13 +21,10 @@ use crate::mpd::protocol::{
 };
 use crate::mpd::{Client, IdleEvent, Lease, MpdError, spawn_idle};
 
-/// Most playlists listed (each costs one MPD command).
 const MAX_PLAYLISTS: usize = 1000;
 const CHUNK: usize = 50;
-/// Reads of the list tried before it waits for the next event.
 const READ_TRIES: u32 = 3;
 const READ_RETRY: Duration = Duration::from_millis(500);
-/// How long a removed entry can be put back.
 const UNDO_FOR: Duration = Duration::from_secs(60);
 
 #[derive(Debug, PartialEq, Eq)]
@@ -37,7 +33,6 @@ pub enum TracksError {
     Unavailable(String),
 }
 
-/// The last entry taken out of a playlist, for Undo.
 struct Removed {
     name: String,
     pos: u32,
@@ -47,17 +42,14 @@ struct Removed {
 
 struct Shared {
     list: watch::Sender<PlaylistList>,
-    /// One read of the list at a time, so an older read cannot overwrite a newer one.
     reading: tokio::sync::Mutex<()>,
     removed: Mutex<Option<Removed>>,
-    /// Plugged in once the ratings are loaded.
     ratings: std::sync::OnceLock<Arc<crate::ratings::Ratings>>,
 }
 
 pub struct PlaylistsConfig {
     pub client: Client,
     pub player: engine::Handle,
-    /// Paths are checked against its index; `None` in tests that need no library.
     pub library: Option<library::Handle>,
 }
 
@@ -115,7 +107,6 @@ pub fn spawn(cfg: PlaylistsConfig) -> Handle {
     handle
 }
 
-/// Names in the order they are listed: case-insensitive, then exact.
 fn sorted(mut v: Vec<StoredPlaylist>) -> Vec<StoredPlaylist> {
     v.sort_by(|a, b| (fold(&a.name), &a.name).cmp(&(fold(&b.name), &b.name)));
     v
@@ -133,7 +124,6 @@ fn summary(songs: &[Song]) -> (u32, u32) {
     )
 }
 
-/// Ids by name, bumped past a clash so each is unique.
 fn assign_ids(names: &[&str]) -> Vec<u32> {
     let mut used = std::collections::HashSet::new();
     names
@@ -164,7 +154,6 @@ async fn read_list(client: &Client) -> Result<Vec<PlaylistInfo>, MpdError> {
         let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
         let replies: Vec<Option<Response>> = match lease.command_list(&refs).await {
             Ok(r) => r.into_iter().map(Some).collect(),
-            // One playlist vanished between the two reads: ask one by one and skip it.
             Err(MpdError::Ack(_)) => single_replies(&mut lease, &refs).await?,
             Err(e) => return Err(e),
         };
@@ -183,7 +172,6 @@ async fn read_list(client: &Client) -> Result<Vec<PlaylistInfo>, MpdError> {
     Ok(out)
 }
 
-/// The commands one at a time; a refused one gives `None`.
 async fn single_replies(
     lease: &mut Lease,
     lines: &[&str],
@@ -199,8 +187,6 @@ async fn single_replies(
     Ok(out)
 }
 
-/// One entry as the interface shows it: from the index when it knows the file, else from
-/// what MPD said. A file with no tags and no length that the index lacks is gone.
 fn to_track(song: &Song, index: &Index) -> PlaylistTrack {
     if let Some((al, t)) = index.track(&song.uri) {
         return PlaylistTrack {
@@ -244,14 +230,7 @@ fn no_such_playlist(e: &MpdError) -> bool {
     matches!(e, MpdError::Ack(a) if a.code == 50)
 }
 
-fn seed() -> u64 {
-    let mut b = [0u8; 8];
-    let _ = getrandom::fill(&mut b);
-    u64::from_le_bytes(b)
-}
-
 impl Handle {
-    /// Ratings, for shuffled plays from now on.
     pub fn use_ratings(&self, ratings: Arc<crate::ratings::Ratings>) {
         let _ = self.shared.ratings.set(ratings);
     }
@@ -264,7 +243,6 @@ impl Handle {
         self.shared.list.borrow().clone()
     }
 
-    /// Read the list from MPD and publish it (the revision moves even when nothing differs).
     pub async fn refresh(&self) -> Result<(), MpdError> {
         let _one_at_a_time = self.shared.reading.lock().await;
         let playlists = read_list(&self.client).await?;
@@ -302,7 +280,6 @@ impl Handle {
             .collect())
     }
 
-    /// The library index paths are checked against (empty without a library).
     pub fn index(&self) -> Arc<Index> {
         self.library
             .as_ref()
@@ -310,9 +287,6 @@ impl Handle {
             .unwrap_or_default()
     }
 
-    /// Replace the queue with the playlist `name` and play it, shuffled or from the entry at
-    /// `from`. Refused, with the queue untouched, when the playlist is missing or has nothing
-    /// playable. The error text is for the user.
     pub async fn play(&self, name: &str, shuffle: bool, from: Option<u32>) -> Result<(), String> {
         let tracks = self.tracks_of(name, &self.index()).await?;
         let taste = self
@@ -325,8 +299,6 @@ impl Handle {
         self.player.run_list(&lines).await.map_err(user)
     }
 
-    /// Run a playlist command; `Ok` may carry a note for the user. The error text is for the
-    /// user.
     pub async fn run(&self, cmd: &Command) -> Result<Option<String>, String> {
         let (edited, note) = self.run_inner(cmd, &self.index()).await?;
         if edited && let Err(e) = self.refresh().await {
@@ -343,66 +315,12 @@ impl Handle {
         let done = |edited: bool| Ok((edited, None));
         match cmd {
             Command::PlaylistCreate { name } => {
-                let name = plan::new_name(name)?;
-                let seed_uri = index
-                    .albums
-                    .iter()
-                    .find_map(|a| a.tracks.first())
-                    .map(|t| t.uri.clone())
-                    .ok_or("Add music to the library before making a playlist")?;
-                let lines = plan::create_lines(&name, &seed_uri)?;
-                let mut lease = self.client.lease().await;
-                if Self::names(&mut lease).await.map_err(user)?.contains(&name) {
-                    return Err("A playlist with that name already exists".into());
-                }
-                self.send(&mut lease, &lines).await?;
+                self.create(name, index).await?;
                 done(true)
             }
-            Command::PlaylistAdd { name, create, add } => {
-                let name = if *create {
-                    plan::new_name(name)?
-                } else {
-                    plan::existing_name(name)?.to_owned()
-                };
-                let wanted = match add {
-                    AddSource::Library { item } => plan::library_uris(index, item)?,
-                    AddSource::Queue | AddSource::QueueEntry { .. } => Vec::new(),
-                };
-                let mut lease = self.client.lease().await;
-                let wanted = match add {
-                    AddSource::Library { .. } => wanted,
-                    AddSource::Queue => Self::queue_uris(&mut lease, "playlistinfo").await?,
-                    AddSource::QueueEntry { id } => {
-                        Self::queue_uris(&mut lease, &format!("playlistid {id}")).await?
-                    }
-                };
-                let exists = Self::names(&mut lease).await.map_err(user)?.contains(&name);
-                let existing = match (*create, exists) {
-                    (true, true) => return Err("A playlist with that name already exists".into()),
-                    (false, false) => return Err("That playlist does not exist any more".into()),
-                    (true, false) => Vec::new(),
-                    (false, true) => Self::entries(&mut lease, &name).await?,
-                };
-                let (new, skipped) = plan::fresh(&existing, wanted)?;
-                if !new.is_empty() {
-                    self.send(&mut lease, &plan::add_lines(&name, &new)?)
-                        .await?;
-                }
-                Ok((!new.is_empty(), Some(plan::add_note(new.len(), skipped))))
-            }
+            Command::PlaylistAdd { name, create, add } => self.add(name, *create, add, index).await,
             Command::PlaylistRename { name, to } => {
-                let name = plan::existing_name(name)?;
-                let to = plan::new_name(to)?;
-                let line = plan::rename_line(name, &to)?;
-                let mut lease = self.client.lease().await;
-                let names = Self::names(&mut lease).await.map_err(user)?;
-                if !names.iter().any(|n| n == name) {
-                    return Err("That playlist does not exist any more".into());
-                }
-                if names.contains(&to) {
-                    return Err("A playlist with that name already exists".into());
-                }
-                self.send(&mut lease, &[line]).await?;
+                self.rename(name, to).await?;
                 done(true)
             }
             Command::PlaylistDelete { name } => {
@@ -426,16 +344,7 @@ impl Handle {
                 done(true)
             }
             Command::PlaylistRestore { name } => {
-                let name = plan::existing_name(name)?;
-                let r = self
-                    .removed()
-                    .take_if(|r| r.name == name && r.at.elapsed() < UNDO_FOR)
-                    .ok_or("There is nothing to put back")?;
-                let mut lease = self.client.lease().await;
-                let len = Self::entries(&mut lease, name).await?.len();
-                let pos = (usize::try_from(r.pos).unwrap_or(usize::MAX) < len).then_some(r.pos);
-                self.send(&mut lease, &[plan::restore_line(name, &r.uri, pos)?])
-                    .await?;
+                self.restore(name).await?;
                 done(true)
             }
             Command::PlaylistMove {
@@ -460,22 +369,112 @@ impl Handle {
                 done(false)
             }
             Command::PlaylistQueue { name, next } => {
-                let tracks = self.tracks_of(name, index).await?;
-                let lines = plan::queue_lines(&tracks, *next)?;
-                match self.player.run_list(&lines).await {
-                    Ok(()) => {}
-                    // Nothing is playing (or MPD is older than 0.23.3): "next" is the end.
-                    Err(MpdError::Ack(_)) if *next => self
-                        .player
-                        .run_list(&plan::queue_lines(&tracks, false)?)
-                        .await
-                        .map_err(user)?,
-                    Err(e) => return Err(user(e)),
-                }
+                self.queue(name, *next, index).await?;
                 done(false)
             }
             _ => Err("Not a playlist command".to_owned()),
         }
+    }
+
+    async fn create(&self, name: &str, index: &Index) -> Result<(), String> {
+        let name = plan::new_name(name)?;
+        let seed_uri = index
+            .albums
+            .iter()
+            .find_map(|a| a.tracks.first())
+            .map(|t| t.uri.clone())
+            .ok_or("Add music to the library before making a playlist")?;
+        let lines = plan::create_lines(&name, &seed_uri)?;
+        let mut lease = self.client.lease().await;
+        if Self::names(&mut lease).await.map_err(user)?.contains(&name) {
+            return Err("A playlist with that name already exists".into());
+        }
+        self.send(&mut lease, &lines).await?;
+        Ok(())
+    }
+
+    async fn add(
+        &self,
+        name: &str,
+        create: bool,
+        add: &AddSource,
+        index: &Index,
+    ) -> Result<(bool, Option<String>), String> {
+        let name = if create {
+            plan::new_name(name)?
+        } else {
+            plan::existing_name(name)?.to_owned()
+        };
+        let wanted = match add {
+            AddSource::Library { item } => plan::library_uris(index, item)?,
+            AddSource::Queue | AddSource::QueueEntry { .. } => Vec::new(),
+        };
+        let mut lease = self.client.lease().await;
+        let wanted = match add {
+            AddSource::Library { .. } => wanted,
+            AddSource::Queue => Self::queue_uris(&mut lease, "playlistinfo").await?,
+            AddSource::QueueEntry { id } => {
+                Self::queue_uris(&mut lease, &format!("playlistid {id}")).await?
+            }
+        };
+        let exists = Self::names(&mut lease).await.map_err(user)?.contains(&name);
+        let existing = match (create, exists) {
+            (true, true) => return Err("A playlist with that name already exists".into()),
+            (false, false) => return Err("That playlist does not exist any more".into()),
+            (true, false) => Vec::new(),
+            (false, true) => Self::entries(&mut lease, &name).await?,
+        };
+        let (new, skipped) = plan::fresh(&existing, wanted)?;
+        if !new.is_empty() {
+            self.send(&mut lease, &plan::add_lines(&name, &new)?)
+                .await?;
+        }
+        Ok((!new.is_empty(), Some(plan::add_note(new.len(), skipped))))
+    }
+
+    async fn rename(&self, name: &str, to: &str) -> Result<(), String> {
+        let name = plan::existing_name(name)?;
+        let to = plan::new_name(to)?;
+        let line = plan::rename_line(name, &to)?;
+        let mut lease = self.client.lease().await;
+        let names = Self::names(&mut lease).await.map_err(user)?;
+        if !names.iter().any(|n| n == name) {
+            return Err("That playlist does not exist any more".into());
+        }
+        if names.contains(&to) {
+            return Err("A playlist with that name already exists".into());
+        }
+        self.send(&mut lease, &[line]).await?;
+        Ok(())
+    }
+
+    async fn restore(&self, name: &str) -> Result<(), String> {
+        let name = plan::existing_name(name)?;
+        let r = self
+            .removed()
+            .take_if(|r| r.name == name && r.at.elapsed() < UNDO_FOR)
+            .ok_or("There is nothing to put back")?;
+        let mut lease = self.client.lease().await;
+        let len = Self::entries(&mut lease, name).await?.len();
+        let pos = (usize::try_from(r.pos).unwrap_or(usize::MAX) < len).then_some(r.pos);
+        self.send(&mut lease, &[plan::restore_line(name, &r.uri, pos)?])
+            .await?;
+        Ok(())
+    }
+
+    async fn queue(&self, name: &str, next: bool, index: &Index) -> Result<(), String> {
+        let tracks = self.tracks_of(name, index).await?;
+        let lines = plan::queue_lines(&tracks, next)?;
+        match self.player.run_list(&lines).await {
+            Ok(()) => {}
+            Err(MpdError::Ack(_)) if next => self
+                .player
+                .run_list(&plan::queue_lines(&tracks, false)?)
+                .await
+                .map_err(user)?,
+            Err(e) => return Err(user(e)),
+        }
+        Ok(())
     }
 
     fn removed(&self) -> std::sync::MutexGuard<'_, Option<Removed>> {
@@ -533,7 +532,6 @@ impl Handle {
             })
     }
 
-    /// The entry at `pos` must still be `uri` (the client may be looking at an old copy).
     async fn check_entry(lease: &mut Lease, name: &str, pos: u32, uri: &str) -> Result<(), String> {
         let files = Self::entries(lease, name).await?;
         if files.get(pos as usize).map(String::as_str) == Some(uri) {

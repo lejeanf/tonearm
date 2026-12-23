@@ -1,27 +1,8 @@
-//! A stand-in MPD for the browser tests and for trying the interface without a sound card.
-//!
-//!   cargo run -p tonearm --example fake_mpd -- --socket /tmp/fake-mpd.sock
-//!   TONEARM_MPD_SOCKET=/tmp/fake-mpd.sock cargo run -p tonearm
-//!
-//! It serves a made-up library, with `--preload N` of its tracks already in the queue
-//! (default 8), and plays by counting time: nothing is decoded, nothing is heard.
-//! `--library demo` (default) is three small albums; `--library duplicates` adds two copies to
-//! them (for the duplicate finder); `--library untagged` adds an album of untagged files;
-//! `--library managed` is for renaming with Lidarr; `--library titles` is an album whose titles
-//! repeat the number and artist, for the tag editor; `--library garbled` has tags that are UTF-16
-//! read in the wrong byte order; `--library contact` has albums named with contact text;
-//! `--library scale` is the generated library of the scale budgets
-//! (3,000 albums, 40,000 tracks); `--library 300x4000` any other size.
-//! `--no-mixer` leaves it without a volume. `--password PW` makes it ask for a password.
-//! `--playlist "NAME=URI|URI"` (repeatable) starts it with that stored playlist. It stops on
-//! SIGINT/SIGTERM.
-
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use tonearm::mpd::fake::{
-    FakeMpd, contact_library, demo_library, duplicate_library, garbled_library, generated_library,
-    managed_library, numbered_titles_library, titles_library, untagged_library,
+    FakeMpd, FakeSong, demo_library, generated_library, titles_library, wrong_byte_order,
 };
 
 #[tokio::main]
@@ -62,6 +43,7 @@ async fn main() -> Result<()> {
         "garbled" => garbled_library(),
         "contact" => contact_library(),
         "scale" => generated_library(3000, 40_000),
+        size if size.starts_with("copies:") => copies_library(size[7..].parse()?),
         size => {
             let (titles, size) = match size.strip_prefix("titles:") {
                 Some(rest) => (true, rest),
@@ -116,4 +98,151 @@ async fn wait_for_signal() {
         }
     }
     let _ = tokio::signal::ctrl_c().await;
+}
+
+fn duplicate_library() -> Vec<FakeSong> {
+    let mut out = demo_library();
+    out.push(
+        FakeSong::new(
+            "Downloads/The Example Band/First Light/01 Opening.flac",
+            "Opening",
+            "The Example Band",
+            "First Light",
+            200,
+        )
+        .track(1)
+        .date("2001"),
+    );
+    out.push(
+        FakeSong::new(
+            "The Example Band/Best Of/03 Paper Moon.mp3",
+            "Paper Moon (Remastered 2011)",
+            "The Example Band",
+            "Best Of",
+            235,
+        )
+        .track(3)
+        .date("2011"),
+    );
+    out
+}
+
+fn copies_library(songs: u16) -> Vec<FakeSong> {
+    (1..=songs)
+        .flat_map(|n| {
+            ["", "Downloads/"].map(|top| {
+                let path = format!("{top}Ada Mono/Hundred/{n:04} Song {n}.flac");
+                FakeSong::new(&path, &format!("Song {n}"), "Ada Mono", "Hundred", 1).track(n)
+            })
+        })
+        .collect()
+}
+
+fn untagged_library() -> Vec<FakeSong> {
+    let mut out = demo_library();
+    for (no, title) in [(1, "Statued"), (2, "Launch Yourself")] {
+        out.push(
+            FakeSong::new(
+                &format!("Loose/Home Recordings/{no:02} {title}.flac"),
+                title,
+                "Ada Mono",
+                "",
+                216,
+            )
+            .track(no),
+        );
+    }
+    out
+}
+
+fn managed_library() -> Vec<FakeSong> {
+    let song = |uri: &str, title: &str, artist: &str, album: &str| {
+        FakeSong::new(uri, title, artist, album, 200).date("2001")
+    };
+    vec![
+        song(
+            "Old Name/Winter Songs/01 Frost.flac",
+            "Frost",
+            "Renamed Artist",
+            "Winter Songs",
+        )
+        .track(1),
+        song(
+            "Old Name/Loose Tracks/Thaw.flac",
+            "Thaw",
+            "Renamed Artist",
+            "Loose Tracks",
+        ),
+        song(
+            "Sample Quartet/Night Trains/01 Platform.flac",
+            "Platform",
+            "Sample Quartet",
+            "Night Trains",
+        )
+        .track(1),
+    ]
+}
+
+fn numbered_titles_library(albums: usize, tracks: usize) -> Vec<FakeSong> {
+    (1..=albums)
+        .flat_map(|a| {
+            (1..=tracks / albums).map(move |n| {
+                FakeSong::new(
+                    &format!("Adem/Set {a:02}/{n:02}.flac"),
+                    &format!("{n:02} - ADEM - Song {n}"),
+                    "Adem",
+                    &format!("Set {a:02}"),
+                    200,
+                )
+            })
+        })
+        .collect()
+}
+
+fn garbled_library() -> Vec<FakeSong> {
+    let (artist, album) = (
+        wrong_byte_order("Piet Stevens"),
+        wrong_byte_order("Warm Rooms"),
+    );
+    let lost =
+        "\u{7dcb}\u{6978}\u{7400}\u{2000}\u{5300}\u{7400}\u{6500}\u{7600}\u{6500}\u{6e00}\u{7300}";
+    let mut out = Vec::new();
+    for (dir, artist, album) in [
+        ("Piet Stevens/Warm Rooms", artist.as_str(), album.as_str()),
+        ("Unknown/Half Gone", lost, "Half Gone"),
+    ] {
+        for (i, title) in ["First", "Second"].iter().enumerate() {
+            let n = i + 1;
+            out.push(
+                FakeSong::new(&format!("{dir}/{n:02}.flac"), title, artist, album, 200)
+                    .album_artist(artist),
+            );
+        }
+    }
+    out
+}
+
+fn contact_library() -> Vec<FakeSong> {
+    let mut out = Vec::new();
+    for (dir, artist, album) in [
+        (
+            "Sample Quartet/Night Train",
+            "Sample Quartet",
+            "booking@example.com",
+        ),
+        (
+            "Sample Band/Station Mix",
+            "Sample Band",
+            "Booking: +1 555 0100",
+        ),
+    ] {
+        for (i, title) in ["First", "Second"].iter().enumerate() {
+            let n = i + 1;
+            out.push(
+                FakeSong::new(&format!("{dir}/{n:02}.flac"), title, artist, album, 200)
+                    .album_artist(artist),
+            );
+        }
+    }
+    out
 }

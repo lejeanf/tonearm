@@ -1,5 +1,3 @@
-//! The server and the root installer helper both check a release before it is installed.
-
 use std::cmp::Ordering;
 
 use serde::{Deserialize, Serialize};
@@ -9,10 +7,8 @@ pub struct UpdateState {
     pub current: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous: Option<String>,
-    /// Newest first, pre-releases included.
     #[serde(default)]
     pub releases: Vec<Release>,
-    /// Unix seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checked_at: Option<u64>,
     #[serde(default)]
@@ -21,21 +17,17 @@ pub struct UpdateState {
     pub error: Option<String>,
     #[serde(default)]
     pub helper: bool,
-    /// Or the outcome of the last one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job: Option<Job>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Release {
-    /// Without the `v`.
     pub version: String,
-    /// `YYYY-MM-DD`.
     pub date: String,
     pub prerelease: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub notes: String,
-    /// Binary, checksums and both signatures are all present.
     pub installable: bool,
 }
 
@@ -63,7 +55,6 @@ pub enum JobAction {
     Rollback,
 }
 
-/// The first three run in the server, the rest in the helper.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Stage {
@@ -84,7 +75,6 @@ impl Stage {
     }
 }
 
-/// Build metadata is not supported.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Version<'a> {
     pub core: [u64; 3],
@@ -92,7 +82,6 @@ pub struct Version<'a> {
 }
 
 impl<'a> Version<'a> {
-    /// A leading `v` is accepted; otherwise strict.
     pub fn parse(text: &'a str) -> Option<Self> {
         let text = text.strip_prefix('v').unwrap_or(text);
         if text.len() > 64 {
@@ -160,7 +149,6 @@ impl<'a> Version<'a> {
     }
 }
 
-/// `None` when either is not a version.
 pub fn compare(a: &str, b: &str) -> Option<Ordering> {
     Some(Version::parse(a)?.precedence(&Version::parse(b)?))
 }

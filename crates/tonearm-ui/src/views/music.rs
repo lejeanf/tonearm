@@ -1,8 +1,8 @@
-//! Music tab: search, the segments, and the artist and album pages.
-
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::live::plural;
+use crate::ui::{failed, loading};
 use leptos::prelude::*;
 use tonearm_proto::covers::CoverAlbum;
 use tonearm_proto::library::{
@@ -10,6 +10,7 @@ use tonearm_proto::library::{
     TrackHit, fold,
 };
 use tonearm_proto::playlist::AddSource;
+use tonearm_proto::tidy::grouped;
 use tonearm_proto::{Command, Rating, setting};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
@@ -19,22 +20,19 @@ use super::playlists::Playlists;
 use super::rate::{IN_MUSIC, rate_button};
 use crate::http;
 use crate::lazy::{Screen, on_demand};
-use crate::library::{self, Catalog, RAIL, cover_url, fmt_ms, fmt_total, lib};
-use crate::live::plural;
-use crate::preview::{self, CoverState};
+use crate::library::{self, Catalog, RAIL, cover_url, fmt_total, lib};
+use crate::live::fmt_ms;
+use crate::perf;
+use crate::place;
 use crate::route::Route;
 use crate::ui::{AddTarget, Avatar, CoverArt, Ic, Store, store};
+use crate::ui::{CoverState, hue, initials};
 use crate::ws::Conn;
 
-/// Artist rows per chunk of the A-Z list: each is one `ul`, added in one animation frame and
-/// skipped by layout while off screen.
 const CHUNK_ROWS: usize = 40;
-/// Rows in the Artists list's first frame: enough to fill a tall screen.
 const FIRST_PAINT: usize = 20;
 const HITS: usize = 5;
 
-/// The three pages behind the segmented control share this frame: one search field
-/// (first, so it never moves) and the segments. The field's meaning follows the segment.
 #[component]
 pub fn Home(route: RwSignal<Route>) -> impl IntoView {
     let st = store();
@@ -82,8 +80,6 @@ pub fn Home(route: RwSignal<Route>) -> impl IntoView {
         {move || match route.get() {
             Route::Playlists => view! { <Playlists/> }.into_any(),
             Route::Requests => on_demand(Screen::Requests),
-            // The artist list stays mounted (hidden) while searching: tearing down and
-            // redrawing a thousand rows would cost more than the search itself.
             _ => {
                 view! {
                     <div hidden=move || searching.get()>
@@ -128,7 +124,6 @@ pub(super) fn album_cover(al: &IndexAlbum, small: bool, badge: bool) -> impl Int
     }
 }
 
-/// Send a library command; `ok` is said when it worked (empty: nothing to say).
 fn run(conn: Conn, st: Store, cmd: Command, ok: &'static str) {
     conn.send(cmd, move |r| match r {
         Ok(()) if !ok.is_empty() => st.flash(ok),
@@ -159,7 +154,6 @@ pub fn ib(icon: &'static str, label: String, on: impl Fn() + 'static) -> AnyView
     ib_off(icon, label, false, Box::new(on))
 }
 
-/// [`ib`] that may be disabled. Not generic, so every icon button shares one copy.
 pub fn ib_off(icon: &'static str, label: String, off: bool, on: Box<dyn Fn()>) -> AnyView {
     view! {
         <button class="ib" type="button" aria-label=label.clone() title=label disabled=off on:click=move |_| on()>
@@ -209,7 +203,6 @@ fn SearchResults() -> impl IntoView {
     let st = store();
     let conn = expect_context::<Conn>();
     let lib = lib();
-    // Track hits come from the server, a moment after typing stops: (query, hits).
     let tracks = RwSignal::new((String::new(), Vec::<TrackHit>::new()));
     Effect::new(move |_| {
         let q = st.search.get().trim().to_owned();
@@ -241,35 +234,37 @@ fn SearchResults() -> impl IntoView {
                 return waiting(conn).into_any();
             };
             let q = st.search.get();
-            let (artists, albums) = c.search(&q, HITS);
-            let artists: Vec<IndexArtist> = artists.into_iter().cloned().collect();
-            let albums: Vec<IndexAlbum> = albums.into_iter().cloned().collect();
-            let c2 = c.clone();
+            let (artists, albums) = c.search(&q, usize::MAX);
+            let artists: Vec<u32> = artists.iter().map(|a| a.id).collect();
+            let albums: Vec<u32> = albums.iter().map(|a| a.id).collect();
+            let no_names = artists.is_empty() && albums.is_empty();
+            let key = q.trim().to_owned();
+            let (c1, c2, c3) = (c.clone(), c.clone(), c.clone());
             view! {
                 {(!artists.is_empty())
                     .then(|| {
-                        view! {
-                            <section aria-labelledby="h-sa">
-                                <h2 class="gh" id="h-sa">"Artists"</h2>
-                                <ul class="list">{artists.iter().map(|a| artist_row(&c, a)).collect_view()}</ul>
-                            </section>
-                        }
+                        hits_section(
+                            0,
+                            ("h-sa", "Artists"),
+                            key.clone(),
+                            artists,
+                            move |id| c1.artist(id).map(|a| artist_row(&c1, a)),
+                        )
                     })}
                 {(!albums.is_empty())
                     .then(|| {
-                        view! {
-                            <section aria-labelledby="h-sb">
-                                <h2 class="gh" id="h-sb">"Albums"</h2>
-                                <ul class="list">
-                                    {albums.iter().map(|al| album_row(&c, al)).collect_view()}
-                                </ul>
-                            </section>
-                        }
+                        hits_section(
+                            1,
+                            ("h-sb", "Albums"),
+                            key,
+                            albums,
+                            move |id| c3.album(id).map(|al| album_row(&c3, al)),
+                        )
                     })}
                 {move || {
                     let (tq, hits) = tracks.get();
                     let current = tq == st.search.get().trim();
-                    let none = artists.is_empty() && albums.is_empty() && current && hits.is_empty();
+                    let none = no_names && current && hits.is_empty();
                     let rows = hits
                         .iter()
                         .filter_map(|h| {
@@ -302,6 +297,47 @@ fn SearchResults() -> impl IntoView {
                 </a>
             </li>
         </ul>
+    }
+}
+
+fn hits_section<V: IntoView + 'static>(
+    kind: usize,
+    (id, title): (&'static str, &'static str),
+    query: String,
+    found: Vec<u32>,
+    row: impl Fn(u32) -> Option<V> + Send + 'static,
+) -> impl IntoView {
+    let all = store().search_all;
+    let n = found.len();
+    let asked = query.clone();
+    let open = Memo::new(move |_| all.with(|a| a[kind] == asked));
+    view! {
+        <section aria-labelledby=id>
+            <h2 class="gh" id=id>{title}</h2>
+            <ul class="list">
+                {move || {
+                    let shown = if open.get() { n } else { HITS };
+                    found.iter().take(shown).filter_map(|&i| row(i)).collect_view()
+                }}
+            </ul>
+            {move || {
+                let query = query.clone();
+                (n > HITS && !open.get())
+                    .then(|| {
+                        view! {
+                            <div class="btns">
+                                <button
+                                    class="btn ghost sm"
+                                    type="button"
+                                    on:click=move |_| all.update(|a| a[kind] = query.clone())
+                                >
+                                    {format!("Show all ({n})")}
+                                </button>
+                            </div>
+                        }
+                    })
+            }}
+        </section>
     }
 }
 
@@ -369,11 +405,9 @@ fn album_row(c: &Catalog, al: &IndexAlbum) -> impl IntoView + use<> {
     }
 }
 
-/// Pictures preloaded ahead of a fling: the rows it covers in this many frames.
 const PRELOAD_FRAMES: f64 = 30.0;
 const UNDRAWN_TRIES: u8 = 8;
 const MAX_PRELOAD: usize = 48;
-/// Pictures preloaded for each rail letter ahead of the finger.
 const PER_LETTER: usize = 8;
 
 fn shell() -> Option<HtmlElement> {
@@ -388,7 +422,6 @@ fn thumb_of(c: &Catalog, row: usize) -> Option<String> {
     c.idx.artists.get(row).map(|a| c.artist_pic(a, THUMB_SMALL))
 }
 
-/// What the artist page opens with: its album covers.
 fn warm_artist(c: &Catalog, id: u32) {
     crate::preload::predict(
         c.albums_of(id)
@@ -412,8 +445,6 @@ fn escape(text: &str, out: &mut String) {
     }
 }
 
-/// Rows of the A-Z list as HTML, with nothing that reacts: the playing artist and loaded
-/// pictures are marked by the list itself, so a thousand rows are quick to build and to drop.
 fn artist_rows(c: &Catalog, artists: &[IndexArtist]) -> String {
     use std::fmt::Write;
     let mut out = String::with_capacity(artists.len() * 420);
@@ -424,9 +455,9 @@ fn artist_rows(c: &Catalog, artists: &[IndexArtist]) -> String {
             r#"<li><a class="row" id="ar-{}" href="{}" draggable="false"><span class="av h{}" aria-hidden="true">"#,
             a.id,
             Route::Artist(a.id).href(),
-            preview::hue(&a.name) / 15,
+            hue(&a.name) / 15,
         );
-        escape(&preview::initials(&a.name), &mut out);
+        escape(&initials(&a.name), &mut out);
         if !pic.is_empty() {
             out.push_str(r#"<img class="logo" alt="" loading="lazy" decoding="async" draggable="false" src=""#);
             escape(&pic, &mut out);
@@ -443,7 +474,6 @@ fn artist_rows(c: &Catalog, artists: &[IndexArtist]) -> String {
     out
 }
 
-/// The artist id of the A-Z row `el` is in.
 fn artist_id(el: &web_sys::Element) -> Option<u32> {
     el.closest("a[id^='ar-']")
         .ok()
@@ -454,7 +484,6 @@ fn artist_id(el: &web_sys::Element) -> Option<u32> {
         .ok()
 }
 
-/// Marks the playing artist's row, or unmarks a row that no longer is.
 fn mark(id: u32, on: bool) {
     if let Some(el) = row_el(id) {
         let _ = el.class_list().toggle_with_force("now", on);
@@ -470,7 +499,6 @@ fn row_el(id: u32) -> Option<web_sys::Element> {
     document().get_element_by_id(&format!("ar-{id}"))
 }
 
-/// Where a jumped-to row's top goes: just under the sticky search and tabs.
 fn under_header() -> f64 {
     document()
         .query_selector(".msticky")
@@ -480,8 +508,6 @@ fn under_header() -> f64 {
         + 8.0
 }
 
-/// Scrolls an artist's row under the header, then corrects for a few frames while the
-/// chunks it passed are drawn at their real height.
 fn land(id: u32, st: StoredValue<Pane>, tries: u8) {
     if st.try_get_value().and_then(|s| s.target).is_some() {
         return;
@@ -571,7 +597,6 @@ fn place_rail(rail: &HtmlElement, fit: RailBox, scrolled: f64, extent: f64) {
         .toggle_with_force("short", height < RAIL.len() as f64 * RAIL_LETTER);
 }
 
-/// A mouse press on the artist list, which becomes a drag once it moves a few pixels.
 #[derive(Clone, Copy, Default)]
 struct Grab {
     id: i32,
@@ -581,7 +606,6 @@ struct Grab {
     moved: bool,
 }
 
-/// What the Artists list remembers between events.
 #[derive(Clone, Copy, Default)]
 struct Pane {
     last: (f64, f64),
@@ -604,8 +628,6 @@ fn part_chunk(rows: usize) -> String {
     }
 }
 
-/// Appends the list's rows up to row `upto` as plain HTML, one `ul` per 40-row chunk (the
-/// first chunk is drawn in two parts).
 fn add_rows(st: StoredValue<Pane>, c: &Catalog, list: &web_sys::Element, upto: usize) {
     let Some(mut from) = st.try_get_value().map(|s| s.built) else {
         return;
@@ -634,22 +656,15 @@ fn add_rows(st: StoredValue<Pane>, c: &Catalog, list: &web_sys::Element, upto: u
     }
 }
 
-/// How far a press moves before it scrolls instead of clicking.
 const GRAB_SLOP: f64 = 6.0;
-/// The share of the glide's speed kept after each millisecond.
 const GLIDE_KEEP: f64 = 0.997;
 
-fn now_ms() -> f64 {
-    window().performance().map_or(0.0, |p| p.now())
-}
-
-/// Keeps scrolling after a mouse drag, slowing down, until another press or a wheel turn.
 fn glide(shell: HtmlElement, speed: f64, t: f64, st: StoredValue<Pane>, mine: u32) {
     request_animation_frame(move || {
         if st.try_get_value().map(|s| s.run) != Some(mine) {
             return;
         }
-        let now = now_ms();
+        let now = perf::now();
         let dt = (now - t).clamp(1.0, 50.0);
         let speed = speed * GLIDE_KEEP.powf(dt);
         if speed.abs() < 0.02 {
@@ -701,6 +716,23 @@ fn Artists() -> impl IntoView {
                 mark(id, true);
             }
             let catalog = lib.catalog;
+            let left = place::pending().and_then(|p| p.anchor).and_then(|a| {
+                a.href
+                    .rsplit('/')
+                    .next()?
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|_| a.href.contains("/artist/"))
+            });
+            if let (Some(id), Some(el)) = (left, list.get_untracked()) {
+                catalog.with_untracked(|c| {
+                    if let Some(c) = c
+                        && let Some(row) = c.row_of(id)
+                    {
+                        add_rows(st, c, &el, (row / CHUNK_ROWS + 2) * CHUNK_ROWS);
+                    }
+                });
+            }
             set_timeout(move || grow(st, catalog, list), Duration::from_millis(80));
         }
     });
@@ -757,7 +789,7 @@ fn Artists() -> impl IntoView {
         }
         if let Some(shell) = shell() {
             let y = f64::from(shell.scroll_top());
-            let now = now_ms();
+            let now = perf::now();
             let (ly, lt) = st.get_value().last;
             st.update_value(|s| s.last = (y, now));
             let px_per_frame = if now > lt && now - lt < 300.0 {
@@ -980,7 +1012,7 @@ fn Artists() -> impl IntoView {
                 s.grab = Some(Grab {
                     id: e.pointer_id(),
                     y: f64::from(e.client_y()),
-                    t: now_ms(),
+                    t: perf::now(),
                     ..Grab::default()
                 })
             });
@@ -1008,7 +1040,7 @@ fn Artists() -> impl IntoView {
                 let _ = el.class_list().add_1("grabbing");
             }
         }
-        let now = now_ms();
+        let now = perf::now();
         let dy = y - g.y;
         if let Some(shell) = shell() {
             shell.set_scroll_top(shell.scroll_top() - dy.round() as i32);
@@ -1056,10 +1088,10 @@ fn Artists() -> impl IntoView {
             },
             Duration::from_millis(50),
         );
-        let still = now_ms() - g.t > 80.0;
+        let still = perf::now() - g.t > 80.0;
         if let Some(shell) = shell().filter(|_| !still) {
             let mine = st.get_value().run;
-            glide(shell, g.speed, now_ms(), st, mine);
+            glide(shell, g.speed, perf::now(), st, mine);
         }
     };
     let warm = move |e: &PointerEvent| {
@@ -1133,7 +1165,7 @@ fn Artists() -> impl IntoView {
     let n = |n: u32, one: &str, many: &str| {
         (n > 0).then(|| {
             let unit = if n == 1 { one } else { many };
-            format!(" \u{b7} {} {unit}", tonearm_proto::tidy::grouped(n))
+            format!(" \u{b7} {} {unit}", grouped(n))
         })
     };
     view! {
@@ -1159,7 +1191,7 @@ fn Artists() -> impl IntoView {
                     view! {
                         <a class="chip" href=Route::Covers.href()>
                             <Ic n="image"/>
-                            {tonearm_proto::tidy::grouped(covers)}
+                            {grouped(covers)}
                             {if covers == 1 { " cover to fix" } else { " covers to fix" }}
                         </a>
                     }
@@ -1352,7 +1384,6 @@ pub fn AlbumPage(id: u32) -> impl IntoView {
     let remove_wanted = Memo::new(move |prev: Option<&bool>| {
         prev.copied().unwrap_or(false) || removing.with(Option::is_some)
     });
-    // The finder's chunk is fetched on first use; the sheet then stays, to close like any other.
     let wanted = Memo::new(move |prev: Option<&bool>| {
         prev.copied().unwrap_or(false) || finding.with(Option::is_some)
     });
@@ -1370,7 +1401,6 @@ pub fn AlbumPage(id: u32) -> impl IntoView {
     let check_cover = Callback::new(move |()| find_cover());
     let editing = RwSignal::new(None::<Vec<String>>);
     let editor = Memo::new(move |_| editing.with(Option::is_some));
-    // The tracks of this album for the index in hand: (hash, result).
     let tracks = RwSignal::new(None::<(String, Result<Vec<LibTrack>, String>)>);
     Effect::new(move |_| {
         let Some(hash) = lib.catalog.with(|c| {
@@ -1511,8 +1541,8 @@ pub fn AlbumPage(id: u32) -> impl IntoView {
             {move || checking.get().then(|| on_demand(Screen::AlbumCheck(id, checking, check_cover)))}
             {move || match tracks.get().map(|(_, r)| r) {
                 _ if editor.get() => ().into_any(),
-                None => view! { <p class="muted pad" role="status">"Loading tracks\u{2026}"</p> }.into_any(),
-                Some(Err(e)) => view! { <p class="muted pad" role="status">{format!("Could not load the tracks: {e}")}</p> }.into_any(),
+                None => loading("Loading tracks\u{2026}"),
+                Some(Err(e)) => failed(format!("Could not load the tracks: {e}")),
                 Some(Ok(list)) => track_list(conn, st, id, &list).into_any(),
             }}
         }
@@ -1526,8 +1556,6 @@ pub fn AlbumPage(id: u32) -> impl IntoView {
     }
 }
 
-/// What says an album lacks tracks: gaps in the track numbers of a disc, or a single track
-/// whose tags say there is more (a track number above 1, or an album title of its own).
 fn partial(list: &[LibTrack], album: &str) -> Option<&'static str> {
     if let [one] = list {
         let same = |a: &str, b: &str| {

@@ -1,6 +1,9 @@
+mod support;
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use support::flac_of;
 use tonearm::tidy::tags::{self, Field};
 
 struct Counting;
@@ -41,17 +44,6 @@ static ALLOCATOR: Counting = Counting;
 
 const SIZE: usize = 48 << 20;
 
-fn flac() -> Vec<u8> {
-    let mut v = b"fLaC".to_vec();
-    v.extend([0x80, 0, 0, 34]);
-    v.extend([0x10, 0, 0x10, 0, 0, 0, 0, 0, 0, 0]);
-    v.extend([0x01, 0xF4, 0x00, 0xF0, 0, 0, 0, 0]);
-    v.extend([0; 16]);
-    v.extend([0xFF, 0xF8, 0xC4, 0x08]);
-    v.resize(SIZE, 0x55);
-    v
-}
-
 fn mp3() -> Vec<u8> {
     let mut frame = vec![0xFF, 0xFB, 0x90, 0x64];
     frame.resize(417, 0x55);
@@ -76,7 +68,7 @@ fn peak_of(name: &str, bytes: Vec<u8>) -> usize {
 
 #[test]
 fn a_write_holds_a_small_part_of_the_file_in_memory() {
-    for (name, bytes) in [("a.flac", flac()), ("a.mp3", mp3())] {
+    for (name, bytes) in [("a.flac", flac_of(SIZE)), ("a.mp3", mp3())] {
         let peak = peak_of(name, bytes);
         assert!(
             peak < SIZE / 8,

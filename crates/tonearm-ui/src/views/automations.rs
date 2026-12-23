@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use crate::ui::{LOADING, failed, loading};
 use leptos::prelude::*;
 use tonearm_proto::Command;
 use tonearm_proto::automation::{
@@ -261,7 +262,7 @@ fn AddFlow(open: RwSignal<bool>) -> impl IntoView {
                         }
                             .into_any()
                     }
-                    Some(Err(e)) => view! { <p class="err-msg">{e}</p> }.into_any(),
+                    Some(Err(e)) => failed(e),
                     None => ().into_any(),
                 }}
             </div>
@@ -290,7 +291,7 @@ fn AddFlow(open: RwSignal<bool>) -> impl IntoView {
                         }
                     })
             }}
-            {move || error.get().map(|e| view! { <p class="err-msg" role="alert">{e}</p> })}
+            {move || error.get().map(failed)}
         </div>
     }
 }
@@ -319,7 +320,7 @@ pub fn DevicePage(id: u32) -> impl IntoView {
         if exists.get() {
             view! { <DeviceBody id=id/> }.into_any()
         } else if !auto.loaded.get() {
-            view! { <p class="muted pad" role="status">"Loading\u{2026}"</p> }.into_any()
+            loading(LOADING)
         } else {
             view! { <p class="muted pad">"Device not found."</p> }.into_any()
         }
@@ -489,7 +490,7 @@ fn DeviceBody(id: u32) -> impl IntoView {
         <div role="status">
             {move || match tested.get() {
                 Some(Ok(t)) => view! { <p class="ok-msg pad"><Ic n="check"/>{tested_text(&t)}</p> }.into_any(),
-                Some(Err(e)) => view! { <p class="err-msg pad">{e}</p> }.into_any(),
+                Some(Err(e)) => failed(e),
                 None => ().into_any(),
             }}
         </div>
@@ -578,7 +579,7 @@ fn PasswordForm(id: u32, open: RwSignal<bool>) -> impl IntoView {
             <button class="btn" type="button" disabled=move || pass.with(String::is_empty) on:click=go_save>
                 "Save password"
             </button>
-            {move || error.get().map(|e| view! { <p class="err-msg" role="alert">{e}</p> })}
+            {move || error.get().map(failed)}
         </div>
     }
 }
@@ -654,6 +655,18 @@ pub fn Automations() -> impl IntoView {
                 })
                 .collect_view()
                 .into_any()
+        }}
+        {move || {
+            let why = auto.runs_unsaved.get();
+            (!why.is_empty())
+                .then(|| {
+                    view! {
+                        <p class="warn" role="alert">
+                            {why}
+                            ". The last runs shown are lost at a restart, and an automation can then run a second time the same day."
+                        </p>
+                    }
+                })
         }}
         {move || {
             let tz = auto.time_zone.get();
@@ -780,7 +793,6 @@ fn days_of(s: &str) -> Days {
     Days::ALL[s.parse::<usize>().unwrap_or(0).min(2)]
 }
 
-/// A device the rule names that is gone shows as "Choose a device".
 fn device_options(auto: Autos, current: u32) -> Vec<(String, String)> {
     auto.devices.with(|v| {
         let mut o: Vec<(String, String)> = v
@@ -798,7 +810,6 @@ fn id_of(s: &str) -> u32 {
     s.parse().unwrap_or(0)
 }
 
-// The index is the kind.
 const TRIGGER_KINDS: [(&str, &str); 7] = [
     (
         "Device power goes above\u{2026}",
@@ -1335,7 +1346,7 @@ pub fn AutomationEditor(id: u32) -> impl IntoView {
                 .unwrap_or_else(|| template(3, 0, ""));
             view! { <Editor orig=rule/> }.into_any()
         } else if !auto.loaded.get() {
-            view! { <p class="muted pad" role="status">"Loading\u{2026}"</p> }.into_any()
+            loading(LOADING)
         } else {
             view! { <p class="muted pad">"Automation not found."</p> }.into_any()
         }
@@ -1606,7 +1617,7 @@ fn Editor(orig: Rule) -> impl IntoView {
                     .collect_view()
             }}
         </datalist>
-        {move || error.get().map(|e| view! { <p class="err-msg pad" role="alert">{e}</p> })}
+        {move || error.get().map(failed)}
         <div class="btns">
             <button class="btn ghost" type="button" on:click=dry_run>"Test now (dry run)"</button>
             <button class="btn" type="button" disabled=move || saving.get() on:click=save>
@@ -1672,8 +1683,8 @@ fn Editor(orig: Rule) -> impl IntoView {
         </Sheet>
         <Sheet open=dry title="Dry run">
             {move || match dry_res.get() {
-                None => view! { <p class="muted" role="status">"Checking\u{2026}"</p> }.into_any(),
-                Some(Err(e)) => view! { <p class="err-msg" role="alert">{e}</p> }.into_any(),
+                None => loading("Checking\u{2026}"),
+                Some(Err(e)) => failed(e),
                 Some(Ok(r)) => dry_report(r).into_any(),
             }}
         </Sheet>

@@ -1,6 +1,4 @@
-//! The guarded HTTP client for third-party addresses.
-//! See docs/ARCHITECTURE.md, "Guarded fetcher".
-
+use crate::util::{clip, lock};
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -10,19 +8,16 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::Instant;
 
-use crate::radio::ssrf;
+use crate::net::http::Target;
+use crate::net::ssrf;
 
-/// What the server calls itself. MusicBrainz asks for an application name, a version and a
-/// way to learn about the application: the public project page, never a person.
 pub const USER_AGENT: &str = concat!(
     "Tonearm/",
     env!("CARGO_PKG_VERSION"),
     " ( https://github.com/lejeanf/tonearm )"
 );
 const MAX_HEAD: usize = 16 * 1024;
-/// How long a [`Request::truncate`] fetch waits for the body to fill up.
 const TRUNCATE_PATIENCE: Duration = Duration::from_secs(3);
-/// How long pacing entries are remembered once their slot has passed.
 const PACE_FORGET: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,7 +26,6 @@ pub enum Kind {
     Jpeg,
     Webp,
     Gif,
-    /// A Windows icon (`favicon.ico`). Never served as it is: the logo proxy turns it into a PNG.
     Ico,
 }
 
@@ -46,7 +40,6 @@ impl Kind {
         }
     }
 
-    /// By magic bytes; `None` for anything else (SVG, HTML, ...).
     pub fn sniff(bytes: &[u8]) -> Option<Self> {
         if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
             Some(Self::Png)
@@ -63,7 +56,6 @@ impl Kind {
         }
     }
 
-    /// The format a `Content-Type` value names, when it is one of these.
     pub fn from_header(value: &str) -> Option<Self> {
         let essence = value.split(';').next().unwrap_or_default().trim();
         if essence.eq_ignore_ascii_case("image/vnd.microsoft.icon") {
@@ -79,28 +71,17 @@ impl Kind {
 pub struct Request<'a> {
     pub url: &'a str,
     pub accept: &'a str,
-    /// Largest body accepted (the `Content-Length` and the bytes read).
     pub max_bytes: usize,
-    /// Redirects followed; 0 refuses any.
     pub redirects: u8,
-    /// `Some`: the answer must be an image of one of these kinds, by header and by bytes.
     pub images: Option<&'a [Kind]>,
-    /// Connecting, the TLS handshake, the request and the body of one hop.
     pub timeout: Duration,
-    /// Wait this long between two requests to the same host name (`None`: no pacing).
     pub pace: Option<Duration>,
-    /// Extra request headers (name, value); values must be plain ASCII without line breaks.
     pub headers: &'a [(&'a str, &'a str)],
-    /// Read at most `max_bytes` of the body and answer with what arrived (or with what came
-    /// in a few seconds), instead of refusing a longer one. For looking into a live stream.
     pub truncate: bool,
-    /// The address was chosen by the administrator (a private directory mirror): the
-    /// local-network rule is skipped for it, and no redirect is followed.
     pub trusted: bool,
 }
 
 impl<'a> Request<'a> {
-    /// An image fetch: no redirects, no pacing.
     pub fn image(url: &'a str, kinds: &'a [Kind], max_bytes: usize, timeout: Duration) -> Self {
         Self {
             url,
@@ -116,7 +97,6 @@ impl<'a> Request<'a> {
         }
     }
 
-    /// A JSON API call: no redirects, no pacing.
     pub fn json(url: &'a str, max_bytes: usize, timeout: Duration) -> Self {
         Self {
             url,
@@ -135,16 +115,17 @@ impl<'a> Request<'a> {
 
 #[derive(Debug, Clone)]
 pub struct Fetched {
-    /// The address that answered (after redirects).
     pub url: String,
-    /// The sniffed image kind for an image request.
     pub kind: Option<Kind>,
-    /// Response headers, names in lowercase.
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
 }
 
 impl Fetched {
+    pub fn json<T: serde::de::DeserializeOwned>(&self) -> Result<T, String> {
+        serde_json::from_slice(&self.body).map_err(|_| "the answer is not valid JSON".to_owned())
+    }
+
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
@@ -153,15 +134,9 @@ impl Fetched {
     }
 }
 
-/// The client. Cheap to share; holds only the pacing table.
 pub struct Fetcher {
-    /// Connect here whatever a name resolves to. Tests only: the address text is still
-    /// checked, but a fake server on the loopback address could never pass the public check.
     connect_to: Option<SocketAddr>,
-    /// Host name -> the earliest time the next request may start.
     next_slot: Mutex<HashMap<String, Instant>>,
-    /// `Some`: only these host names (and their sub-domains) are contacted, on every hop,
-    /// and only over `https` (unless `connect_to` is set, in tests).
     hosts: Option<&'static [&'static str]>,
 }
 
@@ -180,8 +155,6 @@ impl Fetcher {
         })
     }
 
-    /// A fetcher that contacts only `hosts` (and their sub-domains), over `https`, on the
-    /// first request and on every redirect.
     pub fn restricted(connect_to: Option<SocketAddr>, hosts: &'static [&'static str]) -> Arc<Self> {
         Arc::new(Self {
             connect_to,
@@ -190,12 +163,11 @@ impl Fetcher {
         })
     }
 
-    /// Whether a restricted fetcher would contact `url` (its text only).
     pub fn allows(&self, url: &str) -> bool {
-        ssrf::parse_url(url, true).is_ok_and(|p| self.host_allowed(&p).is_ok())
+        ssrf::check_url(url, true).is_ok_and(|p| self.host_allowed(&p).is_ok())
     }
 
-    fn host_allowed(&self, parsed: &ssrf::ParsedUrl) -> Result<(), String> {
+    fn host_allowed(&self, parsed: &Target) -> Result<(), String> {
         let Some(hosts) = self.hosts else {
             return Ok(());
         };
@@ -213,8 +185,6 @@ impl Fetcher {
         }
     }
 
-    /// [`Self::get`], asking a server that said to wait (503, 429) again after 2, 5 and
-    /// 15 seconds. A timeout is not retried: it has already cost its wait.
     pub async fn get_patiently(&self, req: &Request<'_>) -> Result<Fetched, String> {
         for wait in BACKOFF {
             match self.get(req).await {
@@ -225,14 +195,16 @@ impl Fetcher {
         self.get(req).await
     }
 
-    /// Fetches `req.url`, following at most `req.redirects` redirects. The `Err` text says
-    /// what went wrong, for logs and for the user.
+    pub async fn get_json_patiently(&self, req: &Request<'_>) -> Result<serde_json::Value, String> {
+        self.get_patiently(req).await?.json()
+    }
+
     pub async fn get(&self, req: &Request<'_>) -> Result<Fetched, String> {
         let mut url = req.url.trim().to_owned();
         let mut hops = 0u8;
         let redirects = if req.trusted { 0 } else { req.redirects };
         loop {
-            let parsed = ssrf::parse_url(&url, !req.trusted)?;
+            let parsed = ssrf::check_url(&url, !req.trusted)?;
             self.host_allowed(&parsed)?;
             if let Some(gap) = req.pace {
                 self.pace(&parsed.host, gap).await;
@@ -268,8 +240,6 @@ impl Fetcher {
         }
     }
 
-    /// Streams a big file from a public `https` address into `out`: the same address rules as
-    /// [`Self::get`] on every hop, at most `max` bytes, and no name but the address's own.
     pub async fn download<W: AsyncWrite + Unpin>(
         &self,
         url: &str,
@@ -280,13 +250,12 @@ impl Fetcher {
         const STEP: Duration = Duration::from_secs(60);
         let mut url = url.trim().to_owned();
         for _ in 0..=5 {
-            let parsed = ssrf::parse_url(&url, true)?;
-            if !parsed.https && self.connect_to.is_none() {
+            let target = ssrf::check_url(&url, true)?;
+            if !target.https && self.connect_to.is_none() {
                 return Err("only https addresses are downloaded".into());
             }
-            self.host_allowed(&parsed)?;
-            let target = crate::net::http::Target::parse(&url)?;
-            let addr = self.resolve(&parsed.host, target.port(), false).await?;
+            self.host_allowed(&target)?;
+            let addr = self.resolve(&target.host, target.port(), false).await?;
             let (head, body) = tokio::time::timeout(
                 STEP,
                 crate::net::http::get(
@@ -311,7 +280,7 @@ impl Fetcher {
 
     async fn pace(&self, host: &str, gap: Duration) {
         let wait = {
-            let mut slots = self.next_slot.lock().unwrap_or_else(|e| e.into_inner());
+            let mut slots = lock(&self.next_slot);
             let now = Instant::now();
             if slots.len() > 256 {
                 slots.retain(|_, t| *t + PACE_FORGET > now);
@@ -325,18 +294,14 @@ impl Fetcher {
         }
     }
 
-    async fn hop(
-        &self,
-        url: &str,
-        parsed: &ssrf::ParsedUrl,
-        req: &Request<'_>,
-    ) -> Result<Hop, String> {
-        let port = parsed.port.unwrap_or(if parsed.https { 443 } else { 80 });
-        let target = self.resolve(&parsed.host, port, req.trusted).await?;
-        let tcp = TcpStream::connect(target)
+    async fn hop(&self, url: &str, parsed: &Target, req: &Request<'_>) -> Result<Hop, String> {
+        let addr = self
+            .resolve(&parsed.host, parsed.port(), req.trusted)
+            .await?;
+        let tcp = TcpStream::connect(addr)
             .await
             .map_err(|e| format!("cannot connect: {e}"))?;
-        let request = request_text(url, parsed, req)?;
+        let request = request_text(parsed, req)?;
         let raw = if parsed.https {
             let name = rustls::pki_types::ServerName::try_from(parsed.host.clone())
                 .map_err(|_| "the host name is not valid".to_owned())?;
@@ -351,7 +316,6 @@ impl Fetcher {
         judge(url, raw, req)
     }
 
-    /// The address to connect to: one the name resolves to, after every answer was checked.
     async fn resolve(&self, host: &str, port: u16, trusted: bool) -> Result<SocketAddr, String> {
         if let Some(addr) = self.connect_to {
             return Ok(addr);
@@ -381,16 +345,11 @@ struct Raw {
     body: Vec<u8>,
 }
 
-fn request_text(url: &str, parsed: &ssrf::ParsedUrl, req: &Request<'_>) -> Result<String, String> {
-    let host_header = match parsed.port {
-        Some(p) if parsed.host.contains(':') => format!("[{}]:{p}", parsed.host),
-        None if parsed.host.contains(':') => format!("[{}]", parsed.host),
-        Some(p) => format!("{}:{p}", parsed.host),
-        None => parsed.host.clone(),
-    };
+fn request_text(target: &Target, req: &Request<'_>) -> Result<String, String> {
     let mut text = format!(
-        "GET {} HTTP/1.0\r\nHost: {host_header}\r\nAccept: {}\r\nUser-Agent: {USER_AGENT}\r\n",
-        path_and_query(url),
+        "GET {} HTTP/1.0\r\nHost: {}\r\nAccept: {}\r\nUser-Agent: {USER_AGENT}\r\n",
+        target.path,
+        target.host_header(),
         req.accept
     );
     for (name, value) in req.headers {
@@ -404,20 +363,6 @@ fn request_text(url: &str, parsed: &ssrf::ParsedUrl, req: &Request<'_>) -> Resul
     Ok(text)
 }
 
-pub fn path_and_query(url: &str) -> String {
-    let url = url.trim();
-    let after_scheme = url.find("://").map_or(0, |i| i + 3);
-    let rest = &url[after_scheme..];
-    let path = rest.find(['/', '?']).map_or("", |i| &rest[i..]);
-    let path = path.split('#').next().unwrap_or_default();
-    match path {
-        "" => "/".to_owned(),
-        p if p.starts_with('?') => format!("/{p}"),
-        p => p.to_owned(),
-    }
-}
-
-/// `scheme://authority` of an absolute address.
 pub fn origin(url: &str) -> &str {
     let after_scheme = url.find("://").map_or(0, |i| i + 3);
     let end = url[after_scheme..]
@@ -426,7 +371,6 @@ pub fn origin(url: &str) -> &str {
     &url[..end]
 }
 
-/// A `Location` value made absolute against the address that sent it.
 pub fn join_url(base: &str, location: &str) -> Result<String, String> {
     let loc = location.trim();
     if loc.is_empty() {
@@ -451,8 +395,7 @@ pub fn join_url(base: &str, location: &str) -> Result<String, String> {
     if loc.starts_with('/') {
         return Ok(format!("{origin}{loc}"));
     }
-    // Relative to the base's directory.
-    let path = path_and_query(base);
+    let path = Target::parse(base)?.path;
     let path = path.split('?').next().unwrap_or("/");
     let dir = &path[..path.rfind('/').map_or(0, |i| i + 1)];
     let dir = if dir.is_empty() { "/" } else { dir };
@@ -466,20 +409,16 @@ pub(crate) fn tls_config() -> Arc<rustls::ClientConfig> {
             let roots = rustls::RootCertStore {
                 roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
             };
-            // Deprecated for lacking post-quantum key exchange; irrelevant for fetching public
-            // pictures and metadata, and the alternative (aws-lc-rs) needs a bigger C toolchain.
             #[allow(deprecated)]
             let provider = Arc::new(rustls::crypto::ring::default_provider());
             let config = rustls::ClientConfig::builder_with_provider(provider)
                 .with_safe_default_protocol_versions()
                 .map(|b| b.with_root_certificates(roots).with_no_client_auth());
-            // The default provider supports the default protocol versions; this cannot fail.
             Arc::new(config.unwrap_or_else(|e| panic!("TLS configuration: {e}")))
         })
         .clone()
 }
 
-/// Sends `request` and reads the head and at most `max + 1` body bytes.
 async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     mut stream: S,
     request: &str,
@@ -509,7 +448,6 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
         raw.extend_from_slice(&buf[..n]);
     };
     let head = String::from_utf8_lossy(&raw[..head_end]).into_owned();
-    // Refuse early what the head already rules out, before reading a big body.
     check_head(&head, if req.truncate { usize::MAX } else { max })?;
     let mut body = raw[head_end + 4..].to_vec();
     let status = status_of(&head);
@@ -532,7 +470,6 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
         let n = match read {
             Ok(0) => break,
             Ok(n) => n,
-            // TLS peers that close without close_notify: what was read is judged by its bytes.
             Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
             Err(e) => return Err(format!("cannot read the body: {e}")),
         };
@@ -548,19 +485,16 @@ const ANSWERED: &str = "the server answered with error ";
 
 const TOO_LONG: &str = "the server took too long to answer";
 
-/// Pauses before a busy server is asked again.
 const BACKOFF: &[u64] = if cfg!(test) { &[0] } else { &[2, 5, 15] };
 
 fn asked_to_wait(error: &str) -> bool {
     matches!(status_in(error), Some(503 | 429))
 }
 
-/// Whether a server asked to wait or did not answer in time: said as "busy".
 pub fn is_busy(error: &str) -> bool {
     asked_to_wait(error) || error == TOO_LONG
 }
 
-/// What to show for `source`'s failure: a busy server is said as such.
 pub fn plain(source: &str, error: &str) -> String {
     if is_busy(error) {
         format!("{source}{BUSY}: try again in a moment")
@@ -569,11 +503,8 @@ pub fn plain(source: &str, error: &str) -> String {
     }
 }
 
-/// In the line [`plain`] makes for a busy server.
 pub const BUSY: &str = " is busy";
 
-/// The HTTP status of an error [`Fetcher::get`] returned for an answer other than 200; `None`
-/// for any other failure (no connection, too big, wrong type, ...).
 pub fn status_in(error: &str) -> Option<u16> {
     error
         .strip_prefix(ANSWERED)?
@@ -653,11 +584,6 @@ fn judge(url: &str, raw: Raw, req: &Request<'_>) -> Result<Hop, String> {
     }))
 }
 
-fn clip(s: &str, n: usize) -> String {
-    s.chars().filter(|c| !c.is_control()).take(n).collect()
-}
-
-/// Percent-encodes a query value (RFC 3986 unreserved characters stay as they are).
 pub fn encode(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for b in value.bytes() {
@@ -748,7 +674,6 @@ mod tests {
         assert!(judge("u", raw(ok, b"<svg onload=alert(1)>"), &image_req(100)).is_err());
         let svg = "HTTP/1.0 200 OK\r\nContent-Type: image/svg+xml";
         assert!(judge("u", raw(svg, PNG), &image_req(100)).is_err());
-        // Header and bytes disagree: the bytes are what is served.
         let jpeg_header = "HTTP/1.0 200 OK\r\nContent-Type: image/jpeg";
         match judge("u", raw(jpeg_header, PNG), &image_req(100)) {
             Ok(Hop::Done(f)) => assert_eq!(f.kind, Some(Kind::Png)),
@@ -811,24 +736,6 @@ mod tests {
     }
 
     #[test]
-    fn the_request_path_keeps_the_query_and_drops_the_fragment() {
-        assert_eq!(path_and_query("https://img.example.com"), "/");
-        assert_eq!(
-            path_and_query("https://img.example.com/a/b.webp"),
-            "/a/b.webp"
-        );
-        assert_eq!(
-            path_and_query("https://img.example.com/a.png?x=1#f"),
-            "/a.png?x=1"
-        );
-        assert_eq!(path_and_query("https://img.example.com?x=1"), "/?x=1");
-        assert_eq!(
-            path_and_query("http://[2606:4700::1111]:80/l.png"),
-            "/l.png"
-        );
-    }
-
-    #[test]
     fn query_values_are_percent_encoded() {
         assert_eq!(encode("AC/DC & Co"), "AC%2FDC%20%26%20Co");
         assert_eq!(encode("é"), "%C3%A9");
@@ -837,14 +744,14 @@ mod tests {
 
     #[test]
     fn request_headers_cannot_inject_lines() {
-        let parsed = ssrf::check_url("https://api.example.com/x").unwrap();
+        let parsed = ssrf::check_url("https://api.example.com/x", true).unwrap();
         let mut req = Request::json("https://api.example.com/x", 10, Duration::from_secs(1));
-        let text = request_text("https://api.example.com/x", &parsed, &req).unwrap();
+        let text = request_text(&parsed, &req).unwrap();
         assert!(text.contains("User-Agent: Tonearm/"));
         assert!(text.starts_with("GET /x HTTP/1.0\r\nHost: api.example.com\r\n"));
         let evil = [("X-A", "1\r\nHost: evil.example")];
         req.headers = &evil;
-        assert!(request_text("https://api.example.com/x", &parsed, &req).is_err());
+        assert!(request_text(&parsed, &req).is_err());
     }
 
     #[test]
@@ -856,13 +763,19 @@ mod tests {
     #[tokio::test]
     async fn a_local_address_is_refused_before_any_connection() {
         let f = Fetcher::new(None);
-        for url in [
-            "http://localhost/a.png",
-            "http://127.0.0.1:1/a.png",
-            "https://tonearm.example.lan/a.png",
-        ] {
+        for url in ["http://localhost/a.png", "http://127.0.0.1:1/a.png"] {
             let req = Request::image(url, ALL, 10, Duration::from_secs(2));
-            assert!(f.get(&req).await.is_err(), "{url}");
+            assert_eq!(
+                f.get(&req).await.unwrap_err(),
+                "local network addresses are refused",
+                "{url}"
+            );
+            assert_eq!(
+                f.download(url, &mut Vec::new(), 10, |_, _| {}).await,
+                Err("local network addresses are refused".to_owned()),
+                "{url}"
+            );
+            assert!(!f.allows(url), "{url}");
         }
     }
 
@@ -905,11 +818,31 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_local_network_rule_can_only_be_lifted_for_a_configured_address() {
-        assert!(ssrf::parse_url("http://127.0.0.1:8080/x", false).is_ok());
-        assert!(ssrf::parse_url("http://127.0.0.1:8080/x", true).is_err());
-        assert!(ssrf::parse_url("ftp://127.0.0.1/x", false).is_err());
+    #[tokio::test]
+    async fn a_json_answer_is_waited_for_and_must_be_json() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            for answer in [
+                "HTTP/1.0 503 Busy\r\n\r\n",
+                "HTTP/1.0 200 OK\r\n\r\n{\"n\":1}",
+                "HTTP/1.0 200 OK\r\n\r\n<html>",
+            ] {
+                let (mut s, _) = listener.accept().await.unwrap();
+                let _ = s.read(&mut [0u8; 1024]).await;
+                let _ = s.write_all(answer.as_bytes()).await;
+            }
+        });
+        let f = Fetcher::new(Some(addr));
+        let req = Request::json("http://api.example.com/x", 100, Duration::from_secs(5));
+        assert_eq!(
+            f.get_json_patiently(&req).await,
+            Ok(serde_json::json!({"n": 1}))
+        );
+        assert_eq!(
+            f.get_json_patiently(&req).await,
+            Err("the answer is not valid JSON".to_owned())
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -921,5 +854,14 @@ mod tests {
         f.pace("coverartarchive.org", Duration::from_secs(1)).await;
         f.pace("musicbrainz.org", Duration::from_secs(1)).await;
         assert_eq!(t0.elapsed(), Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn a_download_over_plain_http_is_refused_before_the_host_is_looked_up() {
+        let mut out = Vec::new();
+        let got = Fetcher::new(None)
+            .download("http://example.invalid/x", &mut out, 100, |_, _| {})
+            .await;
+        assert_eq!(got, Err("only https addresses are downloaded".to_owned()));
     }
 }

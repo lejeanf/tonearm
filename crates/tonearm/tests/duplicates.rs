@@ -1,7 +1,14 @@
+mod support;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
+use support::{
+    blocking_work_done, flac_tagged, give_up_waiting_until, hold_the_blocking_thread, in_trash,
+    with_one_blocking_thread,
+};
 use tonearm::duplicates::{Config, Duplicates};
 use tonearm::library::{self, LibraryConfig};
 use tonearm::mpd::fake::{FakeMpd, FakeSong, Server};
@@ -48,18 +55,6 @@ impl Rig {
     }
 }
 
-fn flac(sum: u8, tag: &str) -> Vec<u8> {
-    let mut v = b"fLaC".to_vec();
-    v.extend([0x00, 0, 0, 34]);
-    let mut info = [0u8; 34];
-    info[18..34].fill(sum);
-    v.extend(info);
-    v.extend([0x84, 0, 0, u8::try_from(tag.len()).unwrap_or(0)]);
-    v.extend(tag.as_bytes());
-    v.extend(b"frames");
-    v
-}
-
 const MAIN: &str = "X/One/01 Song.flac";
 const DOWNLOAD: &str = "Downloads/X/One/01 Song.flac";
 const HEROES: &str = "Y/Original/01 Heroes.flac";
@@ -70,12 +65,12 @@ async fn start(tag: &str) -> Result<Rig, Box<dyn std::error::Error>> {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("state"))?;
     let files: [(&str, Vec<u8>); 6] = [
-        (MAIN, flac(1, "TITLE=Song")),
-        (DOWNLOAD, flac(1, "TITLE=Song, with other tags")),
-        (HEROES, flac(2, "TITLE=Heroes")),
+        (MAIN, flac_tagged(1, "TITLE=Song")),
+        (DOWNLOAD, flac_tagged(1, "TITLE=Song, with other tags")),
+        (HEROES, flac_tagged(2, "TITLE=Heroes")),
         (REMASTER, b"ID3 not really, other audio".to_vec()),
-        ("Z/Studio/01 Tune.flac", flac(3, "")),
-        ("Z/Live/01 Tune.flac", flac(4, "")),
+        ("Z/Studio/01 Tune.flac", flac_tagged(3, "")),
+        ("Z/Live/01 Tune.flac", flac_tagged(4, "")),
     ];
     for (p, bytes) in &files {
         let f = dir.join("music").join(p);
@@ -142,14 +137,6 @@ fn group<'a>(o: &'a DupOverview, title: &str) -> &'a tonearm_proto::duplicates::
 
 fn exists(root: &Path, p: &str) -> bool {
     root.join(p).exists()
-}
-
-fn in_trash(root: &Path, p: &str) -> bool {
-    std::fs::read_dir(root.join(TRASH_DIR))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .any(|e| e.path().join(p).exists())
 }
 
 fn trash_folders(root: &Path) -> usize {
@@ -435,7 +422,7 @@ async fn fix_flags_and_sets_aside_in_one_job_and_what_failed_can_be_tried_again(
     assert!(exists(&root, DOWNLOAD), "never the last copy");
     assert_eq!(d.flagged().items.len(), 1, "the good one was flagged");
     let o = d.overview().await;
-    assert!(o.retry, "{o:?}");
+    assert!(o.job.retry > 0, "{o:?}");
 
     std::fs::rename(root.join("held.flac"), root.join(MAIN))?;
     let again = bin.retry().await?;
@@ -480,4 +467,64 @@ async fn a_fix_that_would_leave_a_song_without_a_copy_is_refused_for_that_song_o
     assert!(d.flagged().items.is_empty(), "neither copy of Heroes");
     assert!(in_trash(&root, DOWNLOAD), "the other song was fixed");
     Ok(())
+}
+
+#[tokio::test]
+async fn a_path_that_leaves_the_music_folder_is_refused_and_nothing_moves() -> TestResult {
+    let rig = start("outside").await?;
+    let root = rig.root();
+    let d = rig.finder(root.clone());
+    d.refresh().await;
+    let outside = rig.dir.join("outside.flac");
+    std::fs::write(&outside, b"mine")?;
+    let absolute = outside.to_str().ok_or("not text")?.to_owned();
+    for bad in ["../outside.flac", &absolute] {
+        d.set_aside(vec![bad.to_owned()]).await?;
+        let job = finished(&d).await?;
+        assert_eq!((job.moved, job.errors), (0, 1), "{job:?}");
+        assert_eq!(
+            job.failed,
+            [format!("{bad}: not a path in the music folder")]
+        );
+        assert_eq!(std::fs::read(&outside)?, b"mine");
+    }
+    assert_eq!(trash_folders(&root), 0);
+    Ok(())
+}
+
+#[test]
+fn replaced_copies_are_set_aside_no_further_than_the_first_that_does_not_answer() -> TestResult {
+    with_one_blocking_thread(async {
+        let rig = start("stalled").await?;
+        let root = rig.root();
+        let (d, bin) = rig.finder_and_bin(root.clone());
+        let busy = bin.writing.lock().await;
+        let finder = d.clone();
+        let mut run = Box::pin(async move {
+            finder
+                .set_aside_replaced(vec![REMASTER.into(), HEROES.into()])
+                .await
+        });
+        let first = std::future::poll_fn(|cx| Poll::Ready(run.as_mut().poll(cx))).await;
+        assert!(
+            first.is_pending(),
+            "asked whether the folder can be written"
+        );
+        let release = hold_the_blocking_thread().await;
+        let run = tokio::spawn(run);
+        drop(busy);
+        give_up_waiting_until(|| run.is_finished()).await;
+        drop(release);
+        let done = run.await??;
+        assert_eq!(done.done, 0, "{done:?}");
+        assert_eq!(
+            done.failed,
+            [format!(
+                "{REMASTER}: the music folder did not answer in time; the change may still finish: check the trash"
+            )]
+        );
+        blocking_work_done().await;
+        assert!(exists(&root, HEROES), "the second was never started");
+        Ok(())
+    })
 }

@@ -1,3 +1,4 @@
+use crate::dates::{MONTHS_SHORT, civil};
 use std::collections::BTreeMap;
 
 use leptos::prelude::*;
@@ -12,10 +13,9 @@ pub struct Autos {
     pub rules: RwSignal<Vec<Rule>>,
     pub last_runs: RwSignal<Vec<LastRun>>,
     pub time_zone: RwSignal<String>,
+    pub runs_unsaved: RwSignal<String>,
     pub readings: RwSignal<Vec<Reading>>,
-    /// Power per device, oldest first, at most [`HISTORY_LEN`] samples.
     pub history: RwSignal<BTreeMap<u32, Vec<Option<u32>>>>,
-    /// An unsaved automation that exists only in this page (route id 0).
     pub draft: RwSignal<Option<Rule>>,
 }
 
@@ -27,6 +27,7 @@ impl Autos {
             rules: RwSignal::new(Vec::new()),
             last_runs: RwSignal::new(Vec::new()),
             time_zone: RwSignal::new(String::new()),
+            runs_unsaved: RwSignal::new(String::new()),
             readings: RwSignal::new(Vec::new()),
             history: RwSignal::new(BTreeMap::new()),
             draft: RwSignal::new(None),
@@ -38,6 +39,7 @@ impl Autos {
         self.rules.set(s.rules);
         self.last_runs.set(s.last_runs);
         self.time_zone.set(s.time_zone);
+        self.runs_unsaved.set(s.runs_unsaved);
         self.loaded.set(true);
     }
 
@@ -61,7 +63,6 @@ impl Autos {
     }
 }
 
-/// The first message of a connection carries the history; later ones add one sample per device.
 pub fn apply_readings(map: &mut BTreeMap<u32, Vec<Option<u32>>>, r: &Readings) {
     let first = !r.history.is_empty();
     for (i, rd) in r.readings.iter().enumerate() {
@@ -78,23 +79,6 @@ pub fn apply_readings(map: &mut BTreeMap<u32, Vec<Option<u32>>>, r: &Readings) {
     map.retain(|id, _| r.readings.iter().any(|x| x.id == *id));
 }
 
-fn civil(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (yoe + era * 400 + i64::from(m <= 2), m, d)
-}
-
-const MONTHS: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
-
-/// The offsets are minutes east of UTC at `ts_ms` and at `now_ms`.
 pub fn when_text(ts_ms: u64, now_ms: u64, ts_off: i32, now_off: i32) -> String {
     const DAY: i64 = 86_400_000;
     let local = ts_ms as i64 + i64::from(ts_off) * 60_000;
@@ -107,8 +91,8 @@ pub fn when_text(ts_ms: u64, now_ms: u64, ts_off: i32, now_off: i32) -> String {
     match today - day {
         0 => format!("Today {hm}"),
         1 => format!("Yesterday {hm}"),
-        _ if y == this_year => format!("{d} {} {hm}", MONTHS[m as usize - 1]),
-        _ => format!("{d} {} {y} {hm}", MONTHS[m as usize - 1]),
+        _ if y == this_year => format!("{d} {} {hm}", MONTHS_SHORT[m as usize - 1]),
+        _ => format!("{d} {} {y} {hm}", MONTHS_SHORT[m as usize - 1]),
     }
 }
 
@@ -128,7 +112,6 @@ pub fn last_run_line(run: Option<&LastRun>, now_ms: u64, ts_off: i32, now_off: i
     }
 }
 
-/// Minutes east of UTC.
 pub fn browser_offset(ms: u64) -> i32 {
     let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(ms as f64));
     -(d.get_timezone_offset() as i32)
@@ -242,7 +225,6 @@ mod tests {
 
     #[test]
     fn midnight_depends_on_the_offset() {
-        // 23:30 UTC the day before is already today at UTC+1.
         let ts = NOW - 9 * H - H / 2;
         assert_eq!(when_text(ts, NOW, 0, 0), "Yesterday 23:30");
         assert_eq!(when_text(ts, NOW, 60, 60), "Today 00:30");

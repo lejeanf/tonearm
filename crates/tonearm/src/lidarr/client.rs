@@ -1,61 +1,41 @@
-//! The one outbound client for Lidarr. Talks only to the configured address, which may be on
-//! the local network (or this machine) but never link-local or multicast, and sends the API
-//! key only as an `X-Api-Key` header.
-//!
-//! Redirects are never followed (the key must not leave for another host), every call has a
-//! time limit and the answer is capped.
-
-use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
-use serde_json::Value;
-use tonearm_proto::validate::is_forbidden_lidarr_ip;
+use serde_json::{Map, Value};
 
 use super::LidarrError;
+use super::api::{ApiClient, Fault};
 use super::model;
-use crate::net::http::{CANNOT_CONNECT, Target, Version, request};
 use crate::secrets::Secret;
 
-/// The whole call once connected: send, read. (Connecting has its own, shorter limit.)
 pub const TIMEOUT: Duration = Duration::from_secs(15);
-/// For searches and lookups, where Lidarr asks MusicBrainz.
 pub const LONG_TIMEOUT: Duration = Duration::from_secs(45);
-/// The largest answer read (a big artist's albums with their releases).
 pub const MAX_RESPONSE: usize = 16 * 1024 * 1024;
 
 pub struct Client {
-    target: Target,
-    /// The URL base (`/lidarr`) without a trailing slash, or empty.
-    base: String,
-    key: Secret,
-    /// The saved address as shown to the user.
+    api: ApiClient,
     address: String,
     timeout: Duration,
     long_timeout: Duration,
 }
 
 impl Client {
-    /// `url` is the saved address (already checked when it was saved, and checked again).
     pub fn new(url: &str, key: &Secret) -> Result<Self, LidarrError> {
         let checked = tonearm_proto::validate::lidarr_url(url)
             .map_err(|e| LidarrError::Invalid(e.to_owned()))?;
         if checked.is_empty() {
             return Err(LidarrError::NotConfigured);
         }
-        let target = Target::parse(&checked).map_err(LidarrError::Invalid)?;
-        let base = target.path.trim_end_matches('/').to_owned();
+        let api =
+            ApiClient::new(&checked, key, "X-Api-Key", "/api/v1").map_err(LidarrError::Invalid)?;
         Ok(Self {
-            target,
-            base,
-            key: key.clone(),
+            api,
             address: checked.trim_end_matches('/').to_owned(),
             timeout: TIMEOUT,
             long_timeout: LONG_TIMEOUT,
         })
     }
 
-    /// Tests only: both whole-call limits.
     #[doc(hidden)]
     pub fn with_timeout(mut self, limit: Duration) -> Self {
         self.timeout = limit;
@@ -67,7 +47,6 @@ impl Client {
         self.get_max(path, MAX_RESPONSE).await
     }
 
-    /// [`Self::get`] with a larger answer allowed for this one call.
     pub async fn get_max<T: DeserializeOwned>(
         &self,
         path: &str,
@@ -77,7 +56,6 @@ impl Client {
         model::parse(&body).map_err(|_| LidarrError::NotLidarr)
     }
 
-    /// The raw answer (a picture).
     pub async fn get_bytes(&self, path: &str) -> Result<Vec<u8>, LidarrError> {
         self.call("GET", path, None, MAX_RESPONSE).await
     }
@@ -95,6 +73,17 @@ impl Client {
         Ok(())
     }
 
+    pub async fn edit(
+        &self,
+        get_path: &str,
+        change: impl FnOnce(&mut Map<String, Value>) -> String,
+    ) -> Result<(), LidarrError> {
+        let mut v: Value = self.get(get_path).await?;
+        let put_path = change(object(&mut v)?);
+        self.put(&put_path, &v).await?;
+        Ok(())
+    }
+
     async fn call(
         &self,
         method: &str,
@@ -109,7 +98,6 @@ impl Client {
             None => None,
         };
         let limit = if path.starts_with("/release") {
-            // An interactive search asks every indexer.
             self.long_timeout * 2
         } else if path.starts_with("/search")
             || path.starts_with("/album/lookup")
@@ -124,6 +112,18 @@ impl Client {
             .map_err(|_| LidarrError::Slow)?
     }
 
+    fn fault(&self, fault: Fault) -> LidarrError {
+        match fault {
+            Fault::Unreachable => self.unreachable(),
+            Fault::NotAllowed => LidarrError::Invalid(
+                "that address is not allowed: \
+                 use your Lidarr server's address on the network"
+                    .into(),
+            ),
+            Fault::Broken(e) => LidarrError::Failed(format!("Lidarr: {e}")),
+        }
+    }
+
     async fn exchange(
         &self,
         method: &str,
@@ -131,26 +131,8 @@ impl Client {
         body: Option<&[u8]>,
         max: usize,
     ) -> Result<Vec<u8>, LidarrError> {
-        let mut target = self.target.clone();
-        target.path = format!("{}/api/v1{path}", self.base);
-        let addr = self.resolve().await?;
-        let mut headers = vec![
-            ("X-Api-Key", self.key.expose()),
-            ("Accept", "application/json"),
-        ];
-        if body.is_some() {
-            headers.push(("Content-Type", "application/json"));
-        }
-        let (head, response) = request(addr, &target, method, Version::Http11, &headers, body)
-            .await
-            .map_err(|e| {
-                if e.starts_with(CANNOT_CONNECT) {
-                    self.unreachable()
-                } else {
-                    LidarrError::Failed(format!("Lidarr: {e}"))
-                }
-            })?;
-        let status = head.status;
+        let answer = self.api.send(method, path, body).await;
+        let (status, response) = answer.map_err(|fault| self.fault(fault))?;
         let bytes = response
             .read(max, |_| {})
             .await
@@ -181,28 +163,14 @@ impl Client {
         }
     }
 
-    /// The address to connect to; every answer of a name must be acceptable.
-    async fn resolve(&self) -> Result<SocketAddr, LidarrError> {
-        let port = self.target.port();
-        let addrs: Vec<SocketAddr> = match self.target.host.parse::<IpAddr>() {
-            Ok(ip) => vec![SocketAddr::new(ip, port)],
-            Err(_) => tokio::net::lookup_host((self.target.host.as_str(), port))
-                .await
-                .map_err(|_| self.unreachable())?
-                .collect(),
-        };
-        if addrs.iter().any(|a| is_forbidden_lidarr_ip(a.ip())) {
-            return Err(LidarrError::Invalid(
-                "that address is not allowed: use your Lidarr server's address on the network"
-                    .into(),
-            ));
-        }
-        addrs.first().copied().ok_or_else(|| self.unreachable())
-    }
-
     fn unreachable(&self) -> LidarrError {
         LidarrError::Unreachable(self.address.clone())
     }
+}
+
+pub fn object(v: &mut Value) -> Result<&mut Map<String, Value>, LidarrError> {
+    v.as_object_mut()
+        .ok_or_else(|| LidarrError::Failed("unexpected answer from Lidarr".into()))
 }
 
 #[cfg(test)]

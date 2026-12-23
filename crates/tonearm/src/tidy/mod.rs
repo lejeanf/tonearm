@@ -12,9 +12,13 @@ pub mod sync;
 pub mod tags;
 mod work;
 
+use crate::fileerror::FileError;
+use crate::fsutil::{WHOLE_FILE, off_within};
+use crate::util::{count, lock};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(test)]
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -25,9 +29,10 @@ use tonearm_proto::tidy::{
 
 use self::analyze::Group;
 use crate::library::model::{DbSong, fnv};
-use crate::library::{scan, write_atomic};
+use crate::library::scan;
 use crate::mpd::Client;
 use crate::net::Fetcher;
+use crate::stop::Stop;
 
 const LOOKUPS_FILE: &str = "tidy-lookups.json";
 const SAVE_EVERY: u32 = 10;
@@ -40,6 +45,7 @@ pub struct Config {
     pub online: bool,
     pub lidarr: Option<crate::lidarr::Lidarr>,
     pub activity: Option<crate::engine::Handle>,
+    pub duplicates: Option<Arc<crate::duplicates::Duplicates>>,
 }
 
 struct Scan {
@@ -63,8 +69,13 @@ pub struct Tidy {
     last: Mutex<Option<Arc<Scan>>>,
     found: Mutex<HashMap<String, Found>>,
     job: Mutex<Job>,
-    cancel: AtomicBool,
-    work: crate::jobs::Job,
+    cancel: Stop,
+    work: Arc<work::TidyJob>,
+    late: Arc<crate::fsutil::Late>,
+    #[cfg(test)]
+    stall: AtomicBool,
+    #[cfg(test)]
+    hold: Arc<AtomicBool>,
     again: Mutex<work::Again>,
     listed: journal::Listed,
     run_log: Mutex<log::Log>,
@@ -90,15 +101,7 @@ impl std::fmt::Display for TidyError {
     }
 }
 
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|p| p.into_inner())
-}
-
 pub type AlbumFixes = (Vec<TidyAlbum>, Vec<(String, u32)>);
-
-fn count(n: usize) -> u32 {
-    u32::try_from(n).unwrap_or(u32::MAX)
-}
 
 fn tags_of(g: &Group) -> u32 {
     let mut all = String::new();
@@ -126,12 +129,16 @@ impl Tidy {
         let found = cfg
             .state_dir
             .as_ref()
-            .and_then(|d| std::fs::read(d.join(LOOKUPS_FILE)).ok())
-            .and_then(|b| serde_json::from_slice(&b).ok())
+            .map(|d| crate::fsutil::load_json(&d.join(LOOKUPS_FILE)))
             .unwrap_or_default();
         let again = work::Again::load(cfg.state_dir.as_ref());
         Arc::new(Self {
-            work: crate::jobs::Job::resumed(again.status()),
+            work: Arc::new(work::TidyJob::resumed(again.status())),
+            late: Arc::default(),
+            #[cfg(test)]
+            stall: AtomicBool::new(false),
+            #[cfg(test)]
+            hold: Arc::default(),
             again: Mutex::new(again),
             cfg,
             scan: tokio::sync::Mutex::new(None),
@@ -139,7 +146,7 @@ impl Tidy {
             found: Mutex::new(found),
             run_log: Mutex::default(),
             job: Mutex::new(Job::default()),
-            cancel: AtomicBool::new(false),
+            cancel: Stop::default(),
             listed: journal::Listed::default(),
             bell: crate::fixes::Bell::default(),
         })
@@ -225,10 +232,9 @@ impl Tidy {
         {
             return Ok(s.clone());
         }
-        let (mut songs, stats) = scan::read_all(&mut conn)
+        let (songs, stats) = scan::read_all(&mut conn)
             .await
             .map_err(|e| unavailable(&e))?;
-        songs.retain(|s| !crate::library::model::is_own(&s.uri));
         let tracks = count(songs.len());
         let (groups, spellings) = tokio::task::spawn_blocking(move || analyze::analyze(songs))
             .await
@@ -242,6 +248,16 @@ impl Tidy {
         *kept = Some(s.clone());
         *lock(&self.last) = Some(s.clone());
         Ok(s)
+    }
+
+    fn spellings_left(&self, s: &Scan) -> Vec<SpellingGroup> {
+        let merges = self.work.line();
+        let left = s.spellings.iter().filter(|g| {
+            g.names
+                .first()
+                .is_none_or(|n| !merges.hides(&analyze::spelling_key(&n.name)))
+        });
+        left.cloned().collect()
     }
 
     async fn forget_scan(&self) {
@@ -358,7 +374,7 @@ impl Tidy {
                 .map(|(issue, albums)| IssueCount { issue, albums })
                 .collect(),
             albums,
-            spellings: s.spellings.clone(),
+            spellings: self.spellings_left(&s),
             job: lock(&self.job).clone(),
             online: self.cfg.online,
         })
@@ -431,7 +447,7 @@ impl Tidy {
         let mut found = lock(&self.found).clone();
         found.retain(|_, f| !matches!(f.state, Lookup::Searching | Lookup::Not));
         if let Ok(json) = serde_json::to_vec(&found)
-            && let Err(e) = write_atomic(&dir.join(LOOKUPS_FILE), &json)
+            && let Err(e) = crate::fsutil::write_atomic(&dir.join(LOOKUPS_FILE), &json, 0o640)
         {
             tracing::warn!(error = %e, "cannot save the tag suggestions");
         }
@@ -479,23 +495,27 @@ impl Tidy {
             if job.running {
                 return Err(TidyError::Busy("the lookup is already running"));
             }
+            self.cancel.reset();
             *job = Job {
                 running: true,
+                stopping: false,
                 done: 0,
                 total: count(todo.len()),
                 current: String::new(),
             };
         }
-        self.cancel.store(false, Ordering::SeqCst);
         let this = self.clone();
         tokio::spawn(async move {
             for (n, i) in todo.into_iter().enumerate() {
-                if this.cancel.load(Ordering::SeqCst) {
+                if this.cancel.asked() {
                     break;
                 }
                 let g = &s.groups[i];
                 lock(&this.job).current = format!("{} · {}", g.filing_artist(), g.album);
-                this.look_up(g).await;
+                if this.cancel.unless(this.look_up(g)).await.is_none() {
+                    lock(&this.found).remove(&g.id);
+                    break;
+                }
                 let done = count(n + 1);
                 lock(&this.job).done = done;
                 if done.is_multiple_of(SAVE_EVERY) {
@@ -506,6 +526,7 @@ impl Tidy {
             {
                 let mut job = lock(&this.job);
                 job.running = false;
+                job.stopping = false;
                 job.current.clear();
             }
             this.bell.ring();
@@ -514,15 +535,20 @@ impl Tidy {
     }
 
     pub fn cancel_all(&self) {
-        self.cancel.store(true, Ordering::SeqCst);
+        {
+            let mut job = lock(&self.job);
+            self.cancel.ask();
+            job.stopping = job.running;
+        }
+        self.bell.ring();
     }
 
     pub async fn names(&self) -> Result<NamePlan, TidyError> {
         let s = self.scan().await?;
         let root = self.cfg.music_root.clone();
-        tokio::task::spawn_blocking(move || {
+        off_within(WHOLE_FILE, move || {
             let plan = naming::plan(&s.groups);
-            NamePlan {
+            Ok::<_, FileError>(NamePlan {
                 renames: count(plan.renames.len()),
                 ok: plan.ok,
                 blocked: plan.blocked_files(),
@@ -530,7 +556,7 @@ impl Tidy {
                 folders: count(plan.folders()),
                 albums: renamed_albums(&s.groups, &plan),
                 blocked_items: plan.blocked,
-            }
+            })
         })
         .await
         .map_err(|e| TidyError::Unavailable(e.to_string()))
@@ -607,6 +633,7 @@ mod tests {
             online: false,
             lidarr: None,
             activity: None,
+            duplicates: None,
         });
         let files: std::collections::HashSet<String> = ["A/B/01.flac".to_owned()].into();
         assert!(

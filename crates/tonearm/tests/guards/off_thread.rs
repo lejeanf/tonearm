@@ -47,6 +47,7 @@ const NOT_RUN: &[&str] = &[
     "/api/tidy/lookup",
     "/api/tidy/run/{id}/undo",
     "/api/tidy/spelling",
+    "/api/tidy/spellings",
     "/api/tidy/stop",
 ];
 
@@ -83,7 +84,6 @@ async fn scenario(dir: &std::path::Path) -> Result<(), Error> {
     s.get("/api/duplicates").await?;
     s.get("/api/duplicates/flagged").await?;
     s.get("/api/trash").await?;
-    s.get("/api/trash/job").await?;
     s.get("/api/covers").await?;
     s.get("/api/tidy").await?;
     s.get("/api/tidy/work").await?;

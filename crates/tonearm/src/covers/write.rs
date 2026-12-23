@@ -1,7 +1,3 @@
-//! Writing `cover.jpg`, the cover finder's write into the music library. The path, symlink and
-//! atomicity rules: docs/ARCHITECTURE.md, "Security model". An existing cover is replaced only
-//! when confirmed, and is kept outside the library for undo.
-
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -12,20 +8,14 @@ pub const FILE_NAME: &str = "cover.jpg";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WriteError {
-    /// The folder is not inside the music root (or it is the root itself).
     Outside,
-    /// The folder does not exist or is not a folder.
     NotAFolder,
-    /// A `cover.jpg` is there and replacing it was not confirmed.
     Exists,
-    /// `cover.jpg` is a link, a folder or something else than a plain file.
     NotAFile,
-    /// The bytes are not a JPEG Tonearm made, or too big.
     BadImage,
-    /// Undo: the cover changed since it was written.
     Changed,
-    /// The music folder cannot be written (a read-only mount, or no permission).
     ReadOnly,
+    NoSpace,
     Io(String),
 }
 
@@ -41,6 +31,7 @@ impl std::fmt::Display for WriteError {
             Self::ReadOnly => {
                 "the music folder is read-only on this server: Tonearm cannot write cover.jpg"
             }
+            Self::NoSpace => "the disk is almost full, and the last 2 GB (5 % of a smaller disk) are kept free: empty the trash to free some space",
             Self::Io(e) => return write!(f, "the cover could not be written: {e}"),
         })
     }
@@ -53,18 +44,16 @@ fn io(e: std::io::Error) -> WriteError {
         std::io::ErrorKind::ReadOnlyFilesystem | std::io::ErrorKind::PermissionDenied => {
             WriteError::ReadOnly
         }
+        std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded => WriteError::NoSpace,
         kind => WriteError::Io(kind.to_string()),
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Written {
-    /// The cover that was replaced, when there was one (to keep for undo).
     pub previous: Option<Vec<u8>>,
 }
 
-/// The canonical album folder: `dir` (absolute, or relative to `root`) with every link
-/// resolved, strictly under the canonical `root`.
 pub fn album_folder(root: &Path, dir: &Path) -> Result<PathBuf, WriteError> {
     let root = root.canonicalize().map_err(|_| WriteError::NotAFolder)?;
     if dir.is_relative()
@@ -72,7 +61,6 @@ pub fn album_folder(root: &Path, dir: &Path) -> Result<PathBuf, WriteError> {
             .components()
             .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
     {
-        // `..`, a drive prefix, or a root inside a relative path: never needed, always refused.
         return Err(WriteError::Outside);
     }
     let joined = if dir.is_absolute() {
@@ -90,11 +78,8 @@ pub fn album_folder(root: &Path, dir: &Path) -> Result<PathBuf, WriteError> {
     Ok(real)
 }
 
-/// An album folder, open, and checked to be the one we meant.
 struct OpenFolder {
-    /// Kept open: `/proc/self/fd/N` points at it as long as it lives.
     _dir: File,
-    /// The path every file operation goes through (`/proc/self/fd/N` on Linux).
     base: PathBuf,
 }
 
@@ -117,8 +102,6 @@ impl OpenFolder {
         })
     }
 
-    /// On Linux: the open folder's `/proc/self/fd` path, after checking that it really is
-    /// `real` (inside the root). Elsewhere: `real` itself.
     #[cfg(target_os = "linux")]
     fn verified_base(dir: &File, real: &Path, root: &Path) -> Result<PathBuf, WriteError> {
         use std::os::fd::AsRawFd as _;
@@ -130,7 +113,6 @@ impl OpenFolder {
                 }
                 Ok(fd_path)
             }
-            // No /proc (an unusual sandbox): the canonical path, already checked.
             Err(_) => Ok(real.to_path_buf()),
         }
     }
@@ -144,7 +126,6 @@ impl OpenFolder {
         self.base.join(FILE_NAME)
     }
 
-    /// The current cover: `None` when there is none; refused when it is not a plain file.
     fn read_cover(&self) -> Result<Option<Vec<u8>>, WriteError> {
         let path = self.cover();
         match std::fs::symlink_metadata(&path) {
@@ -172,8 +153,8 @@ impl OpenFolder {
         Ok(Some(bytes))
     }
 
-    /// Temporary file, `fsync`, rename over `cover.jpg`, `fsync` of the folder.
     fn replace_cover(&self, jpeg: &[u8]) -> Result<(), WriteError> {
+        crate::space::room_for(&self.base, jpeg.len() as u64).map_err(|_| WriteError::NoSpace)?;
         let tmp = self.base.join(format!(
             ".{FILE_NAME}.tonearm-{}-{:x}",
             std::process::id(),
@@ -190,8 +171,6 @@ impl OpenFolder {
         }
         let result = (|| {
             let mut file = options.open(&tmp)?;
-            // The service runs with `UMask=0077`; MPD and file shares must still read the
-            // cover, so the mode is set on the open file, past the umask.
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt as _;
@@ -206,7 +185,6 @@ impl OpenFolder {
             let _ = std::fs::remove_file(&tmp);
             return Err(io(e));
         }
-        // The rename is durable once the folder is synced; a failure here is not fatal.
         if let Ok(d) = File::open(&self.base) {
             let _ = d.sync_all();
         }
@@ -230,7 +208,6 @@ fn check_jpeg(jpeg: &[u8]) -> Result<(), WriteError> {
     Ok(())
 }
 
-/// Writes `jpeg` as `cover.jpg` in the album folder `dir` under `root`. Blocking.
 pub fn write_cover(
     root: &Path,
     dir: &Path,
@@ -247,8 +224,6 @@ pub fn write_cover(
     Ok(Written { previous })
 }
 
-/// Puts back what was there before Tonearm wrote `written`: the `previous` cover, or no
-/// cover at all. Refused when `cover.jpg` is no longer what Tonearm wrote. Blocking.
 pub fn undo(
     root: &Path,
     dir: &Path,
@@ -261,8 +236,6 @@ pub fn undo(
         _ => return Err(WriteError::Changed),
     }
     match previous {
-        // The old file was a cover someone else made: it is put back byte for byte, but only
-        // if it still looks like an image.
         Some(old) => {
             if old.len() > super::image::MAX_INPUT_BYTES
                 || Kind::sniff(old).is_none_or(|k| k == Kind::Ico)
@@ -279,16 +252,7 @@ pub fn undo(
 mod tests {
     use super::*;
     use crate::covers::image::{make, sample};
-
-    fn temp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!(
-            "tonearm-cover-{name}-{}-{:x}",
-            std::process::id(),
-            nonce()
-        ));
-        std::fs::create_dir_all(&d).unwrap();
-        d
-    }
+    use crate::testing::TempDir;
 
     fn jpeg() -> Vec<u8> {
         make(&sample(32, 32, ::image::ImageFormat::Png), None)
@@ -307,7 +271,7 @@ mod tests {
 
     #[test]
     fn a_cover_is_written_atomically_with_nothing_left_behind() {
-        let root = temp("write");
+        let root = TempDir::new("cover-write");
         std::fs::create_dir_all(root.join("Artist/Album")).unwrap();
         let w = write_cover(&root, Path::new("Artist/Album"), &jpeg(), false).unwrap();
         assert_eq!(w.previous, None);
@@ -317,17 +281,17 @@ mod tests {
             jpeg()
         );
         write_cover(&root, &root.join("Artist/Album"), &jpeg(), true).unwrap();
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
     fn a_folder_that_cannot_be_written_says_so() {
         use std::os::unix::fs::PermissionsExt as _;
+        // SAFETY: geteuid takes no arguments, touches no memory and cannot fail.
         if unsafe { libc::geteuid() } == 0 {
             return;
         }
-        let root = temp("readonly");
+        let root = TempDir::new("cover-readonly");
         let album = root.join("Artist/Album");
         std::fs::create_dir_all(&album).unwrap();
         std::fs::set_permissions(&album, std::fs::Permissions::from_mode(0o555)).unwrap();
@@ -336,12 +300,11 @@ mod tests {
         assert_eq!(r.unwrap_err(), WriteError::ReadOnly);
         assert!(WriteError::ReadOnly.to_string().contains("read-only"));
         assert!(files(&album).is_empty());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn an_existing_cover_needs_confirmation_and_is_kept_for_undo() {
-        let root = temp("exists");
+        let root = TempDir::new("cover-exists");
         let album = root.join("A");
         std::fs::create_dir_all(&album).unwrap();
         std::fs::write(album.join("cover.jpg"), b"\xff\xd8\xffold").unwrap();
@@ -367,12 +330,11 @@ mod tests {
         std::fs::write(album.join("cover.jpg"), &new).unwrap();
         undo(&root, Path::new("A"), &new, None).unwrap();
         assert!(files(&album).is_empty());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn path_traversal_is_refused() {
-        let base = temp("trav");
+        let base = TempDir::new("cover-trav");
         let root = base.join("music");
         std::fs::create_dir_all(root.join("A")).unwrap();
         std::fs::create_dir_all(base.join("elsewhere")).unwrap();
@@ -392,12 +354,11 @@ mod tests {
             Err(WriteError::NotAFolder)
         );
         assert!(files(&base.join("elsewhere")).is_empty());
-        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
     fn only_our_own_jpeg_is_written() {
-        let root = temp("bytes");
+        let root = TempDir::new("cover-bytes");
         std::fs::create_dir_all(root.join("A")).unwrap();
         for bad in [
             &b"<svg/>"[..],
@@ -416,31 +377,27 @@ mod tests {
             Err(WriteError::BadImage)
         );
         assert!(files(&root.join("A")).is_empty());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
     fn symlinks_never_lead_out_of_the_root() {
         use std::os::unix::fs::symlink;
-        let base = temp("link");
+        let base = TempDir::new("cover-link");
         let root = base.join("music");
         let outside = base.join("outside");
         std::fs::create_dir_all(root.join("Real")).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
-        // An album folder that is a link to a folder outside the root.
         symlink(&outside, root.join("Escape")).unwrap();
         assert_eq!(
             write_cover(&root, Path::new("Escape"), &jpeg(), true),
             Err(WriteError::Outside)
         );
-        // A parent component that is a link out of the root.
         std::fs::create_dir_all(outside.join("Sub")).unwrap();
         assert_eq!(
             write_cover(&root, Path::new("Escape/Sub"), &jpeg(), true),
             Err(WriteError::Outside)
         );
-        // cover.jpg itself a link to a file outside: refused, and the target is untouched.
         std::fs::write(outside.join("secret.jpg"), b"keep").unwrap();
         symlink(outside.join("secret.jpg"), root.join("Real/cover.jpg")).unwrap();
         assert_eq!(
@@ -448,30 +405,26 @@ mod tests {
             Err(WriteError::NotAFile)
         );
         assert_eq!(std::fs::read(outside.join("secret.jpg")).unwrap(), b"keep");
-        // A link inside the root to another album inside the root is fine.
         symlink(root.join("Real"), root.join("Alias")).unwrap();
         std::fs::remove_file(root.join("Real/cover.jpg")).unwrap();
         write_cover(&root, Path::new("Alias"), &jpeg(), false).unwrap();
         assert!(root.join("Real/cover.jpg").is_file());
-        // A link to the root itself is the root: refused.
         symlink(&root, root.join("Up")).unwrap();
         assert_eq!(
             write_cover(&root, Path::new("Up"), &jpeg(), true),
             Err(WriteError::Outside)
         );
         assert_eq!(files(&outside), vec!["Sub", "secret.jpg"]);
-        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
     fn a_folder_cover_jpg_is_not_replaced() {
-        let root = temp("dir");
+        let root = TempDir::new("cover-dir");
         std::fs::create_dir_all(root.join("A/cover.jpg")).unwrap();
         assert_eq!(
             write_cover(&root, Path::new("A"), &jpeg(), true),
             Err(WriteError::NotAFile)
         );
-        std::fs::remove_dir_all(root).unwrap();
     }
 }

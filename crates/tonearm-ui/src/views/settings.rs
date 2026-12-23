@@ -4,6 +4,7 @@ use tonearm_proto::{ActivityEntry, Command, Severity, Source, setting};
 
 use super::updates::{bound_choice, bound_switch};
 
+use crate::dates::MONTHS_SHORT;
 use crate::room;
 use crate::route::{Route, Section};
 use crate::ui::{Choice, Field, Ic, Info, Submit, Toggle, store};
@@ -90,7 +91,6 @@ pub fn SectionPage(section: Section) -> impl IntoView {
         Section::Radios => view! { <RadiosPage/> }.into_any(),
         Section::Activity => view! { <Activity/> }.into_any(),
         Section::Updates => view! { <super::updates::Updates/> }.into_any(),
-        Section::Security => view! { <Security/> }.into_any(),
         Section::About => view! { <About/> }.into_any(),
         Section::Devices | Section::Automations => ().into_any(),
     }
@@ -350,9 +350,6 @@ fn date(ms: u64) -> js_sys::Date {
 }
 
 pub(super) fn day_name(ms: u64) -> String {
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
     let d = date(ms);
     let day = d.to_date_string();
     let now = crate::auto::now_ms();
@@ -361,7 +358,11 @@ pub(super) fn day_name(ms: u64) -> String {
     } else if day == date(now.saturating_sub(86_400_000)).to_date_string() {
         "Yesterday".to_owned()
     } else {
-        format!("{} {}", d.get_date(), MONTHS[d.get_month() as usize % 12])
+        format!(
+            "{} {}",
+            d.get_date(),
+            MONTHS_SHORT[d.get_month() as usize % 12]
+        )
     }
 }
 
@@ -468,48 +469,6 @@ fn log_row(e: &ActivityEntry) -> impl IntoView {
                 </span>
             </div>
         </li>
-    }
-}
-
-#[component]
-fn Security() -> impl IntoView {
-    let st = store();
-    let link = RwSignal::new(false);
-    view! {
-        <Group title="Admin access">
-            <Toggle label="Require the admin token" on=RwSignal::new(true) hint="For changing settings"/>
-            <div class="setrow col">
-                <button class="btn ghost" type="button" on:click=move |_| link.update(|v| *v = !*v)>
-                    {move || if link.get() { "Hide pairing link" } else { "Show pairing link" }}
-                </button>
-                {move || {
-                    link.get()
-                        .then(|| view! { <code class="code">"https://tonearm.example.lan/#pair=sample-only"</code> })
-                }}
-            </div>
-        </Group>
-        <Group title="Paired devices">
-            <ul class="plain">
-                {[("Phone", "today"), ("Kitchen tablet", "2 days ago"), ("Laptop", "3 weeks ago")]
-                    .into_iter()
-                    .map(|(name, seen)| {
-                        view! {
-                            <li class="setrow">
-                                <span class="grow">{name}<small>"Last seen " {seen}</small></span>
-                                <button
-                                    class="btn ghost sm"
-                                    type="button"
-                                    aria-label=format!("Revoke {name}")
-                                    on:click=move |_| st.say("Device revoked")
-                                >
-                                    "Revoke"
-                                </button>
-                            </li>
-                        }
-                    })
-                    .collect_view()}
-            </ul>
-        </Group>
     }
 }
 

@@ -1,62 +1,39 @@
 import { expect, test } from "@playwright/test";
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
-import http from "node:http";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { startStatic } from "./static-server.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const dist = path.resolve(here, process.env.TONEARM_DIST ?? process.env.TONEARM_UI_DIST ?? "../crates/tonearm-ui/dist");
-const TYPES: Record<string, string> = {
-  ".html": "text/html; charset=utf-8",
-  ".js": "text/javascript; charset=utf-8",
-  ".css": "text/css; charset=utf-8",
-  ".wasm": "application/wasm",
-  ".webmanifest": "application/manifest+json",
-  ".svg": "image/svg+xml",
-  ".png": "image/png",
-};
-
 let dir: string;
-let server: http.Server;
-let url: string;
+let site: Awaited<ReturnType<typeof startStatic>>;
 
 test.beforeAll(async () => {
   dir = mkdtempSync(path.join(os.tmpdir(), "tonearm-update-"));
   cpSync(dist, dir, { recursive: true });
-  server = http.createServer((req, res) => {
-    const p = new URL(req.url ?? "/", "http://x").pathname;
-    const file = path.join(dir, p === "/" ? "index.html" : p);
-    if (!file.startsWith(dir) || !existsSync(file)) {
-      res.writeHead(404).end();
-      return;
-    }
-    res.writeHead(200, { "content-type": TYPES[path.extname(file)] ?? "application/octet-stream", "cache-control": "no-cache" });
-    res.end(readFileSync(file));
-  });
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  site = await startStatic(dir, { cache: false });
 });
 
-test.afterAll(() => {
-  server?.closeAllConnections();
-  server?.close();
+test.afterAll(async () => {
+  await site?.stop();
   if (dir) rmSync(dir, { recursive: true, force: true });
 });
 
 test("favicon and touch icon URLs change with their content", async ({ page }) => {
-  await page.goto(url);
+  await page.goto(site.url);
   const icon = await page.locator('link[rel="icon"]').getAttribute("href");
   expect(icon).toMatch(/^\/icon-[0-9a-f]{16}\.svg$/);
   expect(await page.locator('link[rel="apple-touch-icon"]').getAttribute("href")).toMatch(/\?v=[0-9a-f]{10}$/);
-  const manifest = await (await page.request.get(`${url}/manifest.webmanifest`)).text();
+  const manifest = await (await page.request.get(`${site.url}/manifest.webmanifest`)).text();
   expect(manifest).toContain(icon!);
   expect(manifest).toMatch(/icon-192\.png\?v=[0-9a-f]{10}/);
   await expect(page.locator('link[rel="icon"][href="/icon.svg"]')).toHaveCount(0);
 });
 
 test("a rebuild shows on the next reload, and the shell still loads offline", async ({ page, context }) => {
-  await page.goto(url);
+  await page.goto(site.url);
   await page.evaluate(() => navigator.serviceWorker.ready.then(() => true));
   await page.reload();
   await page.waitForFunction(() => !!navigator.serviceWorker.controller);

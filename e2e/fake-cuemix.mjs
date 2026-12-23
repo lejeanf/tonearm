@@ -1,22 +1,12 @@
-/**
- * A stand-in for cuemix-web, enough for the room card: levels, On/Off and moving meters.
- *
- *   node fake-cuemix.mjs [port]     # then start Tonearm with TONEARM_CUEMIX_URL=http://127.0.0.1:<port>
- *
- * `startFakeCuemix()` is the same server for tests and screenshots; `room.meters` picks
- * "music" (default), "still" (fixed levels) or "silent".
- */
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { pathToFileURL } from "node:url";
 
 const SILENCE = 255;
-/** Frame points of Main L/R and Phones L/R on an UltraLite-mk5 with the Phones on their own mix. */
 const POINTS = [46, 47, 64, 65];
 const PATCH = Array.from({ length: 46 }, () => SILENCE);
 [PATCH[38], PATCH[39], PATCH[42], PATCH[43]] = POINTS;
 
-/** One text frame, server to client (unmasked). */
 function frame(text) {
   const body = Buffer.from(text);
   const n = body.length;
@@ -24,7 +14,6 @@ function frame(text) {
   return Buffer.concat([head, body]);
 }
 
-/** The opcode and payload of each whole client frame in `buf`, and what is left over. */
 function parse(buf) {
   const frames = [];
   for (;;) {
@@ -47,7 +36,10 @@ function parse(buf) {
   return { frames, rest: buf };
 }
 
-export async function startFakeCuemix(port = 0) {
+export async function startFakeCuemix(port = 0, { delay = 0 } = {}) {
+  const received = [];
+  const refreshes = [];
+  const load = { now: 0, peak: 0, delay, refusal: null };
   const room = {
     meters: "music",
     main: { db: -33, return_db: null },
@@ -94,10 +86,23 @@ export async function startFakeCuemix(port = 0) {
         res.writeHead(status, { "content-type": "application/json" });
         res.end(JSON.stringify(value));
       };
+      if (req.url === "/api/v1/summary?fresh=true") {
+        refreshes.push(Date.now());
+        send(power());
+        return json(200, { version: "0.10.0" });
+      }
       if (req.url === "/api/v1/summary") return json(200, { version: "0.10.0" });
       if (req.url === "/api/v1/command" && req.method === "POST") {
-        command(JSON.parse(body));
-        return json(200, { ok: true });
+        const cmd = JSON.parse(body);
+        received.push({ v: cmd.db, t: Date.now() });
+        load.peak = Math.max(load.peak, ++load.now);
+        setTimeout(() => {
+          load.now -= 1;
+          if (load.refusal) return json(400, { ok: false, error: load.refusal });
+          command(cmd);
+          json(200, { ok: true });
+        }, load.delay);
+        return;
       }
       return json(404, {});
     });
@@ -135,7 +140,6 @@ export async function startFakeCuemix(port = 0) {
     for (const event of hello) socket.write(frame(JSON.stringify(event)));
   });
 
-  // Levels in dBFS for Main L/R and Phones L/R, sent as the interface does: -byte / 2.
   let tick = 0;
   const timer = setInterval(() => {
     tick += 1;
@@ -156,6 +160,17 @@ export async function startFakeCuemix(port = 0) {
     url: `http://127.0.0.1:${server.address().port}`,
     room,
     command,
+    received,
+    refreshes,
+    set refusal(message) {
+      load.refusal = message;
+    },
+    set delay(ms) {
+      load.delay = ms;
+    },
+    get peak() {
+      return load.peak;
+    },
     stop: async () => {
       clearInterval(timer);
       for (const s of sockets) s.destroy();

@@ -1,7 +1,7 @@
-//! One album's search: asking the sources, keeping what they find, picking the best.
-
+use crate::util::lock;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use tonearm_proto::lidarr::valid_mbid;
 
 use futures_util::StreamExt as _;
 use futures_util::stream::FuturesUnordered;
@@ -10,9 +10,7 @@ use tonearm_proto::covers::{Candidate, CoverSearch, LOW_RES_PX, SearchRequest};
 use super::sources::{self, Found, Query};
 use super::{AlbumInfo, CoverError, CoverFlag, Covers, URL_TIMEOUT, hex16, image};
 
-/// Latest search results kept (one per album).
 const MAX_SEARCHES: usize = 64;
-/// Covers offered for one album when they look different (the best one included).
 const MAX_CHOICES: usize = 4;
 
 impl Covers {
@@ -32,14 +30,11 @@ impl Covers {
             .mbid
             .as_deref()
             .map(|m| m.trim().to_ascii_lowercase())
-            .filter(|m| sources::is_mbid(m));
-        // Typed words are searched as typed; the library's names without "CD1", "[FLAC]"...
+            .filter(|m| valid_mbid(m));
         let (artist, album) = sources::search_names(&a.artist, &a.title);
         Query {
             artist: pick(&req.artist, &artist),
             album: pick(&req.album, &album),
-            // A release id typed in wins; edited words drop the tags' ids (the user is
-            // searching for something else).
             mb_release_id: mbid.clone().or_else(|| {
                 (req.artist.is_none() && req.album.is_none())
                     .then(|| a.mb_release_id.clone())
@@ -53,16 +48,16 @@ impl Covers {
         }
     }
 
-    /// Starts a search for album `id`; the results are pushed as they come. Returns the
-    /// search number.
     pub fn start_search(self: &Arc<Self>, id: &str, req: SearchRequest) -> Result<u32, CoverError> {
         let album = self
             .library
             .album(id)
             .ok_or_else(|| CoverError::NotFound("that album is not in the library".into()))?;
-        if req.mbid.as_deref().is_some_and(|m| {
-            !m.trim().is_empty() && !sources::is_mbid(&m.trim().to_ascii_lowercase())
-        }) {
+        if req
+            .mbid
+            .as_deref()
+            .is_some_and(|m| !m.trim().is_empty() && !valid_mbid(&m.trim().to_ascii_lowercase()))
+        {
             return Err(CoverError::Invalid(
                 "a MusicBrainz release id looks like 0f5a2f3c-1b2a-4c3d-9e8f-0123456789ab".into(),
             ));
@@ -105,10 +100,9 @@ impl Covers {
         Ok(search)
     }
 
-    /// Keeps the latest result of an album and pushes it to the subscribers.
     fn remember(&self, s: CoverSearch) {
         {
-            let mut guard = self.latest.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = lock(&self.latest);
             let (map, order) = &mut *guard;
             let newer = map.get(&s.album).is_none_or(|old| old.search <= s.search);
             if !newer {
@@ -127,16 +121,9 @@ impl Covers {
     }
 
     pub fn latest_search(&self, id: &str) -> Option<CoverSearch> {
-        self.latest
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .0
-            .get(id)
-            .cloned()
+        lock(&self.latest).0.get(id).cloned()
     }
 
-    /// The finder's steps for one album: by id, then by name, then the keyed sources, each
-    /// only when the steps before found nothing usable. `progress` sees the candidates so far.
     pub(super) async fn find(
         &self,
         album: &str,
@@ -218,8 +205,6 @@ impl Covers {
         (cands, notes)
     }
 
-    /// Fetches and re-encodes every found image (in parallel; each host is paced), adding
-    /// the good ones to `cands` best first.
     pub(super) async fn collect(
         &self,
         album: &str,
@@ -249,7 +234,6 @@ impl Covers {
                         sort(cands);
                     }
                 }
-                // A release without a front image is the common case: not worth a note.
                 Err(e) if f.by_id || f.source == sources::CAA => {
                     tracing::debug!(error = %e, "no Cover Art Archive image");
                 }
@@ -321,7 +305,6 @@ impl Covers {
         Ok(cand)
     }
 
-    /// Adds a candidate (from a URL or an upload) to the album's latest search.
     fn add_to_search(&self, album: &str, cand: &Candidate) {
         let mut s = self.latest_search(album).unwrap_or(CoverSearch {
             album: album.to_owned(),
@@ -335,12 +318,11 @@ impl Covers {
         self.remember(s);
     }
 
-    /// Fetches a pasted image address (through the same guard as every other fetch).
     pub async fn add_url(&self, album: &str, url: &str) -> Result<Candidate, CoverError> {
         self.library
             .album(album)
             .ok_or_else(|| CoverError::NotFound("that album is not in the library".into()))?;
-        crate::radio::ssrf::check_url(url).map_err(CoverError::Invalid)?;
+        crate::net::ssrf::check_url(url, true).map_err(CoverError::Invalid)?;
         let url = url.trim();
         let fetched = tokio::time::timeout(URL_TIMEOUT, self.sources.fetch_image(url))
             .await
@@ -355,7 +337,6 @@ impl Covers {
         Ok(cand)
     }
 
-    /// An uploaded picture, cropped to a square.
     pub async fn add_upload(
         &self,
         album: &str,
@@ -377,8 +358,6 @@ impl Covers {
         Ok(cand)
     }
 
-    /// Keeps only `best` of the album's candidates (background jobs), and the thumbnails of
-    /// `others`, and forgets its last search, whose other candidates are gone.
     pub(super) async fn forget_others(
         &self,
         album: &str,
@@ -392,16 +371,13 @@ impl Covers {
             store.keep_only(&album_id, keep.as_deref(), &slim);
         })
         .await;
-        let mut guard = self.latest.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock(&self.latest);
         let (map, order) = &mut *guard;
         if map.remove(album).is_some() {
             order.retain(|a| a != album);
         }
     }
 
-    /// The suggestion of a background search: the best suitable cover, and the suitable ones
-    /// that look different from it and from each other. When the best names the album
-    /// exactly, only exact ones are offered beside it.
     pub(super) fn pick(
         &self,
         cands: Vec<Candidate>,
@@ -427,8 +403,6 @@ impl Covers {
     }
 }
 
-/// Whether a source's label ("Artist – Album (1997)", "Artist - Album", "Album") names
-/// exactly `title`.
 pub(super) fn label_names(label: &str, title: &str) -> bool {
     let mut l = label.trim();
     if let Some(open) = l.rfind(" (")
@@ -445,7 +419,6 @@ pub(super) fn label_names(label: &str, title: &str) -> bool {
     !t.is_empty() && a == t
 }
 
-/// The order sources are preferred in when all else is equal.
 fn source_rank(source: &str) -> u8 {
     match source {
         sources::CAA => 0,
@@ -453,8 +426,6 @@ fn source_rank(source: &str) -> u8 {
     }
 }
 
-/// Best first: matches by MusicBrainz id, then exact titles, then the biggest, then the
-/// preferred source.
 pub(super) fn sort(cands: &mut [Candidate]) {
     cands.sort_by_key(|c| {
         (

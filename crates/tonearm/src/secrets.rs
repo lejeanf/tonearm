@@ -1,19 +1,18 @@
-//! `secrets.json` in the state directory, plus systemd credentials.
-// See docs/ARCHITECTURE.md, "Secrets file and credentials".
-
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize, Serializer};
+
+use crate::fsutil::{read_json_map, write_private};
+use crate::util::lock;
 
 pub const FILE_NAME: &str = "secrets.json";
 const REDACTED: &str = "<redacted>";
 const MAX_CREDENTIAL_BYTES: u64 = 4096;
 
-/// A secret value. Deserialises from a plain string, but serialises (and prints) as
-/// `<redacted>`, so a stray `{:?}`, `tracing` field or JSON export cannot leak it.
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(transparent)]
 pub struct Secret(String);
@@ -23,12 +22,10 @@ impl Secret {
         Self(value.into())
     }
 
-    /// The value itself. Use only where it is needed (authentication, the secrets file).
     pub fn expose(&self) -> &str {
         &self.0
     }
 
-    /// Constant-time comparison with a value a client sent.
     pub fn matches(&self, given: &str) -> bool {
         let (a, b) = (self.0.as_bytes(), given.as_bytes());
         if a.len() != b.len() {
@@ -56,11 +53,8 @@ impl Serialize for Secret {
     }
 }
 
-/// The longest API key the settings accept, in bytes.
 pub const MAX_KEY_LEN: usize = 256;
 
-/// An API key typed in the settings, trimmed: printable ASCII without spaces, at most
-/// [`MAX_KEY_LEN`] bytes. Empty means "clear it".
 pub fn valid_key(key: &str) -> bool {
     key.len() <= MAX_KEY_LEN && key.bytes().all(|b| b.is_ascii_graphic())
 }
@@ -72,6 +66,56 @@ pub fn valid_name(name: &str) -> bool {
             .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_'))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyError {
+    Invalid,
+    Provisioned,
+    NotSaved,
+}
+
+pub struct KeySlot<'a> {
+    pub name: &'static str,
+    pub secrets: Option<&'a Mutex<Secrets>>,
+    pub memory: &'a Mutex<Option<Secret>>,
+}
+
+impl KeySlot<'_> {
+    pub fn get(&self) -> Option<Secret> {
+        match self.secrets {
+            Some(s) => lock(s)
+                .get(self.name)
+                .filter(|k| !k.expose().is_empty())
+                .cloned(),
+            None => lock(self.memory).clone(),
+        }
+    }
+
+    pub fn set(&self, key: &str) -> Result<(), KeyError> {
+        let key = key.trim();
+        if !valid_key(key) {
+            return Err(KeyError::Invalid);
+        }
+        match self.secrets {
+            Some(s) => {
+                let mut s = lock(s);
+                if s.is_provisioned(self.name) {
+                    return Err(KeyError::Provisioned);
+                }
+                let result = if key.is_empty() {
+                    s.remove(self.name)
+                } else {
+                    s.set(self.name, Secret::new(key))
+                };
+                result.map_err(|_| KeyError::NotSaved)
+            }
+            None => {
+                *lock(self.memory) = (!key.is_empty()).then(|| Secret::new(key));
+                Ok(())
+            }
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Secrets {
     path: PathBuf,
@@ -80,7 +124,6 @@ pub struct Secrets {
 }
 
 impl Secrets {
-    /// The returned strings are warnings for the log.
     pub fn load(state_dir: &Path, credentials_dir: Option<&Path>) -> Result<(Self, Vec<String>)> {
         let path = state_dir.join(FILE_NAME);
         let mut warnings = Vec::new();
@@ -102,26 +145,18 @@ impl Secrets {
         ))
     }
 
-    /// The secret `name`; a systemd credential wins over the file.
     pub fn get(&self, name: &str) -> Option<&Secret> {
         self.provisioned.get(name).or_else(|| self.stored.get(name))
     }
 
-    /// Store `value` under `name` in `secrets.json` (provisioned credentials are untouched, and
-    /// still win on the next start).
     pub fn set(&mut self, name: &str, value: Secret) -> Result<()> {
         self.apply(vec![(name, Some(value))])
     }
 
-    /// Remove `name` from `secrets.json` (a provisioned credential of that name stays).
     pub fn remove(&mut self, name: &str) -> Result<()> {
         self.apply(vec![(name, None)])
     }
 
-    /// Sets (`Some`) or removes (`None`) several secrets with one write of `secrets.json`. The
-    /// file is read again under its lock and only these names change, so what another process
-    /// (the setup helper) wrote meanwhile stays. When the lock or the write fails nothing
-    /// changes, in memory either.
     pub fn apply(&mut self, changes: Vec<(&str, Option<Secret>)>) -> Result<()> {
         if let Some((name, _)) = changes.iter().find(|(n, _)| !valid_name(n)) {
             bail!("invalid secret name {name:?}");
@@ -145,23 +180,14 @@ impl Secrets {
         Ok(())
     }
 
-    /// Whether `name` comes from a systemd credential (it cannot be changed from here).
     pub fn is_provisioned(&self, name: &str) -> bool {
         self.provisioned.contains_key(name)
     }
 }
 
-/// What `secrets.json` holds; a missing file holds nothing.
 fn read_stored(path: &Path) -> Result<BTreeMap<String, Secret>> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => {
-            let raw: BTreeMap<String, String> = serde_json::from_str(&text)
-                .with_context(|| format!("{} is not a JSON object of strings", path.display()))?;
-            Ok(raw.into_iter().map(|(k, v)| (k, Secret(v))).collect())
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
-        Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
-    }
+    let raw = read_json_map(path)?;
+    Ok(raw.into_iter().map(|(k, v)| (k, Secret(v))).collect())
 }
 
 fn save(path: &Path, stored: &BTreeMap<String, Secret>) -> Result<()> {
@@ -171,29 +197,6 @@ fn save(path: &Path, stored: &BTreeMap<String, Secret>) -> Result<()> {
         .collect();
     let json = serde_json::to_vec_pretty(&plain)?;
     write_private(path, &json)
-}
-
-/// Reads a JSON state file. A missing file is the default; a damaged one is renamed to
-/// `<name>.damaged` (so the next save does not overwrite it) and the default is used.
-pub(crate) fn load_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -> T {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return T::default();
-    };
-    match serde_json::from_str(&text) {
-        Ok(v) => v,
-        Err(e) => {
-            let aside = path.with_extension("json.damaged");
-            tracing::warn!(error = %e, file = %path.display(), kept = %aside.display(), "state file is damaged");
-            let _ = std::fs::rename(path, aside);
-            T::default()
-        }
-    }
-}
-
-/// Atomically replace `path` with `data`, readable by the owner only.
-pub(crate) fn write_private(path: &Path, data: &[u8]) -> Result<()> {
-    crate::fsutil::write_atomic(path, data, 0o600)
-        .with_context(|| format!("cannot write {}", path.display()))
 }
 
 #[cfg(unix)]
@@ -234,7 +237,6 @@ fn read_credentials(dir: &Path, warnings: &mut Vec<String>) -> Result<BTreeMap<S
         }
         let text = std::fs::read_to_string(&path)
             .with_context(|| format!("cannot read credential {name}"))?;
-        // `echo secret > file` leaves a newline that is not part of the value.
         out.insert(name, Secret(text.trim_end_matches(['\n', '\r']).to_owned()));
     }
     Ok(out)
@@ -243,46 +245,34 @@ fn read_credentials(dir: &Path, warnings: &mut Vec<String>) -> Result<BTreeMap<S
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn temp_dir(tag: &str) -> PathBuf {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "tonearm-secrets-{tag}-{}-{nanos}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
+    use crate::testing::TempDir;
 
     #[test]
-    fn several_secrets_change_in_one_write_or_not_at_all() {
-        let dir = temp_dir("apply");
-        let (mut s, _) = Secrets::load(&dir, None).unwrap();
-        s.set("old", Secret::new("o")).unwrap();
-        s.apply(vec![("a", Some(Secret::new("1"))), ("old", None)])
-            .unwrap();
-        let (again, _) = Secrets::load(&dir, None).unwrap();
-        assert_eq!(again.get("a").map(Secret::expose), Some("1"));
-        assert!(again.get("old").is_none());
-        assert!(
-            s.apply(vec![("b", Some(Secret::new("2"))), ("Bad Name", None)])
-                .is_err()
-        );
-        assert!(s.get("b").is_none());
-        std::fs::remove_dir_all(&dir).unwrap();
-        std::fs::create_dir_all(dir.join("secrets.json")).unwrap();
-        assert!(s.apply(vec![("c", Some(Secret::new("3")))]).is_err());
-        assert!(s.get("c").is_none());
-        assert_eq!(s.get("a").map(Secret::expose), Some("1"));
-        std::fs::remove_dir_all(&dir).unwrap();
+    fn a_key_slot_keeps_its_key_in_the_file_or_in_memory() {
+        let dir = TempDir::new("secrets-slot");
+        let (secrets, _) = Secrets::load(&dir, None).unwrap();
+        let secrets = Mutex::new(secrets);
+        for stored in [Some(&secrets), None] {
+            let memory = Mutex::new(None);
+            let slot = KeySlot {
+                name: "lidarr_api_key",
+                secrets: stored,
+                memory: &memory,
+            };
+            assert_eq!(slot.get(), None);
+            slot.set(" abc ").unwrap();
+            assert_eq!(slot.get(), Some(Secret::new("abc")));
+            assert_eq!(slot.set("a b"), Err(KeyError::Invalid));
+            assert_eq!(slot.get(), Some(Secret::new("abc")));
+            assert_eq!(memory.lock().unwrap().is_some(), stored.is_none());
+            slot.set("").unwrap();
+            assert_eq!(slot.get(), None);
+        }
     }
 
     #[test]
     fn a_name_another_process_set_survives_the_next_save() {
-        let dir = temp_dir("merge");
+        let dir = TempDir::new("secrets-merge");
         let (mut server, _) = Secrets::load(&dir, None).unwrap();
         server.set("lidarr_key", Secret::new("l")).unwrap();
         let (mut helper, _) = Secrets::load(&dir, None).unwrap();
@@ -297,19 +287,17 @@ mod tests {
             Some("c"),
             "and the server sees it"
         );
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
     fn nothing_is_saved_without_the_lock() {
-        let dir = temp_dir("nolock");
+        let dir = TempDir::new("secrets-nolock");
         let (mut s, _) = Secrets::load(&dir, None).unwrap();
         std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("secrets.json.lock")).unwrap();
         assert!(s.set("a", Secret::new("1")).is_err());
         assert!(s.get("a").is_none());
         assert!(!dir.join(FILE_NAME).exists());
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -340,8 +328,8 @@ mod tests {
     }
 
     #[test]
-    fn the_file_is_created_private_replaced_atomically_and_reloaded() {
-        let dir = temp_dir("file");
+    fn the_file_is_private_and_changes_whole_or_not_at_all() {
+        let dir = TempDir::new("secrets-file");
         let (mut secrets, warnings) = Secrets::load(&dir, None).unwrap();
         assert!(warnings.is_empty());
         assert!(secrets.get("lidarr_key").is_none());
@@ -368,27 +356,45 @@ mod tests {
             Secrets::load(&dir, None).is_err(),
             "a bad file is never replaced silently"
         );
-        let _ = std::fs::remove_dir_all(dir);
+
+        std::fs::remove_file(&path).unwrap();
+        secrets.set("old", Secret::new("o")).unwrap();
+        secrets
+            .apply(vec![("a", Some(Secret::new("1"))), ("old", None)])
+            .unwrap();
+        let (again, _) = Secrets::load(&dir, None).unwrap();
+        assert_eq!(again.get("a").map(Secret::expose), Some("1"));
+        assert!(again.get("old").is_none());
+        assert!(
+            secrets
+                .apply(vec![("b", Some(Secret::new("2"))), ("Bad Name", None)])
+                .is_err()
+        );
+        assert!(secrets.get("b").is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&path).unwrap();
+        assert!(secrets.apply(vec![("c", Some(Secret::new("3")))]).is_err());
+        assert!(secrets.get("c").is_none());
+        assert_eq!(secrets.get("a").map(Secret::expose), Some("1"));
     }
 
     #[cfg(unix)]
     #[test]
     fn a_world_readable_file_is_reported() {
         use std::os::unix::fs::PermissionsExt as _;
-        let dir = temp_dir("loose");
+        let dir = TempDir::new("secrets-loose");
         let path = dir.join(FILE_NAME);
         std::fs::write(&path, "{}").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
         let (_, warnings) = Secrets::load(&dir, None).unwrap();
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(warnings[0].contains("chmod 600"));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn systemd_credentials_win_and_are_not_written_back() {
-        let dir = temp_dir("creds-state");
-        let creds = temp_dir("creds");
+        let dir = TempDir::new("secrets-creds-state");
+        let creds = TempDir::new("secrets-creds");
         std::fs::write(creds.join("admin_token"), "from-credential\n").unwrap();
         std::fs::write(creds.join("Not-Valid"), "x").unwrap();
         std::fs::create_dir(creds.join("a_dir")).unwrap();
@@ -409,7 +415,5 @@ mod tests {
         let text = std::fs::read_to_string(dir.join(FILE_NAME)).unwrap();
         assert!(!text.contains("from-credential"), "{text}");
         assert!(Secrets::load(&dir, Some(&dir.join("absent"))).is_ok());
-        let _ = std::fs::remove_dir_all(dir);
-        let _ = std::fs::remove_dir_all(creds);
     }
 }

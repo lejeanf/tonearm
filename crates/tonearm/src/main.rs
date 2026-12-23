@@ -1,5 +1,6 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -13,26 +14,29 @@ use tonearm::web::admin::{self, AdminToken};
 use tonearm::web::server::{self, WebConfig};
 use tracing_subscriber::EnvFilter;
 
-/// The secret that holds MPD's password (`secrets.json` or the systemd credential of that name).
 const MPD_PASSWORD_SECRET: &str = "mpd_password";
 
-struct Args {
+#[derive(Debug, PartialEq)]
+struct Cli {
     config: Option<PathBuf>,
-    pair_link: bool,
-    /// `tonearm import-mympd <file> [--dry-run]`: the file and the dry-run flag.
-    import: Option<(PathBuf, bool)>,
-    /// `tonearm update-apply`: the root installer helper (tonearm-update.service).
-    update_apply: bool,
-    /// `tonearm host-apply`: the root helper of Settings (tonearm-host.service).
-    host_apply: bool,
-    /// `tonearm mixer`: one connection to tonearm-mixer.socket (tonearm-mixer@.service).
-    mixer: bool,
-    /// `tonearm setup …`: the installer's questions; the words after `setup`.
-    setup: Option<Vec<String>>,
+    command: Command,
 }
 
-fn parse_args() -> Result<Args> {
-    let mut args = std::env::args_os().skip(1);
+#[derive(Debug, PartialEq)]
+enum Command {
+    Serve,
+    PairLink,
+    Mixer,
+    Setup(Vec<String>),
+    HostApply,
+    UpdateApply,
+    ImportMympd { file: PathBuf, dry_run: bool },
+    Help,
+    Version,
+}
+
+fn parse(args: Vec<OsString>) -> Result<Cli, String> {
+    let mut args = args.into_iter();
     let mut config = None;
     let mut pair_link = false;
     let mut importing = false;
@@ -46,7 +50,7 @@ fn parse_args() -> Result<Args> {
         match arg.to_str() {
             Some("--config" | "-c") => match args.next() {
                 Some(p) => config = Some(PathBuf::from(p)),
-                None => bail!("--config requires a path"),
+                None => return Err("--config requires a path".to_owned()),
             },
             Some("--pair-link") => pair_link = true,
             Some("import-mympd") if !importing => importing = true,
@@ -54,65 +58,78 @@ fn parse_args() -> Result<Args> {
             Some("host-apply") if !importing => host_apply = true,
             Some("mixer") if !importing => mixer = true,
             Some("setup") if !importing => {
-                // Everything after it belongs to the command, paths with spaces included.
                 let rest: Option<Vec<String>> =
                     args.by_ref().map(|a| a.into_string().ok()).collect();
-                setup = Some(rest.context("setup: an argument is not valid text")?);
+                setup = Some(rest.ok_or("setup: an argument is not valid text")?);
             }
             Some("--dry-run") if importing => dry_run = true,
             Some(path) if importing && import_file.is_none() && !path.starts_with('-') => {
                 import_file = Some(PathBuf::from(path));
             }
             Some("--version" | "-V") => {
-                println!("tonearm {}", env!("CARGO_PKG_VERSION"));
-                std::process::exit(0);
+                let command = Command::Version;
+                return Ok(Cli { config, command });
             }
             Some("--help" | "-h") => {
-                println!(
-                    "Usage: tonearm [--config <path>] [--pair-link]\n\
-                     \x20      tonearm import-mympd <file> [--config <path>] [--dry-run]\n\
-                     \x20      tonearm update-apply [--config <path>]\n\
-                     \x20      tonearm host-apply [--config <path>]\n\
-                     \x20      tonearm mixer\n\
-                     \x20      tonearm [--config <path>] setup <command>\n\
-                     --config: configuration file (default: $TONEARM_CONFIG, else {})\n\
-                     --pair-link: print the admin pairing link ([web] admin_token = true) and exit\n\
-                     import-mympd: add the stations of a myMPD favourites file (webradio_favorites.mpack)\n\
-                     \x20 or of an .m3u/.m3u8/.pls playlist to the radio favourites; --dry-run only lists them\n\
-                     update-apply: the root installer helper, started by tonearm-update.service: runs the\n\
-                     \x20 install or rollback asked for in the interface, then reports in update-status.json\n\
-                     host-apply: the root helper started by tonearm-host.service: changes the music folder\n\
-                     \x20 or the audio output asked for in Settings, then reports in host-status.json\n\
-                     mixer: one connection to tonearm-mixer.socket, which turns a sound card's volume\n\
-                     setup: used by the installer (`tonearm setup help` lists its commands)\n\
-                     Env: TONEARM_CONFIG, TONEARM_BIND, TONEARM_ALLOWED_HOSTS, TONEARM_TRUSTED_PROXIES,\n\
-                     TONEARM_STATE_DIR, TONEARM_MPD_SOCKET, TONEARM_MPD_TCP,\n\
-                     TONEARM_STATE_DIR, TONEARM_CUEMIX_URL, TONEARM_UPDATE_API_URL,\n\
-                     TONEARM_LOG_LEVEL, TONEARM_ADMIN_TOKEN, RUST_LOG",
-                    config::DEFAULT_CONFIG_PATH
-                );
-                std::process::exit(0);
+                let command = Command::Help;
+                return Ok(Cli { config, command });
             }
-            _ => bail!("unknown argument {arg:?} (try --help)"),
+            _ => return Err(format!("unknown argument {arg:?} (try --help)")),
         }
     }
     let import = match (importing, import_file) {
-        (true, Some(file)) => Some((file, dry_run)),
-        (true, None) => bail!("import-mympd needs a file: tonearm import-mympd <file> [--dry-run]"),
+        (true, Some(file)) => Some(Command::ImportMympd { file, dry_run }),
+        (true, None) => {
+            return Err(
+                "import-mympd needs a file: tonearm import-mympd <file> [--dry-run]".to_owned(),
+            );
+        }
         (false, _) => None,
     };
-    Ok(Args {
-        config,
-        pair_link,
-        import,
-        update_apply,
-        host_apply,
-        mixer,
-        setup,
-    })
+    let command = if mixer {
+        Command::Mixer
+    } else if let Some(rest) = setup {
+        Command::Setup(rest)
+    } else if host_apply {
+        Command::HostApply
+    } else if let Some(import) = import {
+        import
+    } else if update_apply {
+        Command::UpdateApply
+    } else if pair_link {
+        Command::PairLink
+    } else {
+        Command::Serve
+    };
+    Ok(Cli { config, command })
 }
 
-/// `RUST_LOG` wins over `[log] level`. No timestamps under systemd: the journal adds its own.
+fn usage() -> String {
+    format!(
+        "Usage: tonearm [--config <path>] [--pair-link]\n\
+         \x20      tonearm import-mympd <file> [--config <path>] [--dry-run]\n\
+         \x20      tonearm update-apply [--config <path>]\n\
+         \x20      tonearm host-apply [--config <path>]\n\
+         \x20      tonearm mixer\n\
+         \x20      tonearm [--config <path>] setup <command>\n\
+         --config: configuration file (default: $TONEARM_CONFIG, else {})\n\
+         --pair-link: print the admin pairing link ([web] admin_token = true) and exit\n\
+         import-mympd: add the stations of a myMPD favourites file (webradio_favorites.mpack)\n\
+         \x20 or of an .m3u/.m3u8/.pls playlist to the radio favourites; --dry-run only lists them\n\
+         update-apply: the root installer helper, started by tonearm-update.service: runs the\n\
+         \x20 install or rollback asked for in the interface, then reports in update-status.json\n\
+         host-apply: the root helper started by tonearm-host.service: changes the music folder\n\
+         \x20 or the audio output asked for in Settings, then reports in host-status.json\n\
+         mixer: one connection to tonearm-mixer.socket, which turns a sound card's volume\n\
+         setup: used by the installer (`tonearm setup help` lists its commands)\n\
+         Env: TONEARM_CONFIG, TONEARM_BIND, TONEARM_ALLOWED_HOSTS, TONEARM_TRUSTED_PROXIES,\n\
+         TONEARM_STATE_DIR, TONEARM_MPD_SOCKET, TONEARM_MPD_TCP,\n\
+         TONEARM_STATE_DIR, TONEARM_CUEMIX_URL, TONEARM_UPDATE_API_URL,\n\
+         TONEARM_LOG_LEVEL, TONEARM_ADMIN_TOKEN, RUST_LOG",
+        config::DEFAULT_CONFIG_PATH
+    )
+}
+
 fn init_logging(level: &str) -> Result<()> {
     let filter = match EnvFilter::try_from_default_env() {
         Ok(f) => f,
@@ -218,7 +235,6 @@ async fn update_apply(config: &Config) -> Result<()> {
     }
 }
 
-/// The password MPD asks of a client: the installer's file (root only), else `secrets.json`.
 fn helper_mpd_password(config: &Config) -> Option<tonearm::secrets::Secret> {
     if let Ok(text) = std::fs::read_to_string("/etc/tonearm/mpd_password") {
         return Some(tonearm::secrets::Secret::new(text.trim()));
@@ -262,7 +278,6 @@ async fn host_apply(config: &Config, path: &Path) -> Result<()> {
     };
     if rescan {
         let client = Client::new(mpd_endpoint(config), helper_mpd_password(config));
-        // `rescan`, not `update`: another folder may hold other files under the same names.
         if let Err(e) = client.run("rescan").await {
             tracing::warn!("MPD did not start a rescan: {e}; use Rescan in Tonearm");
         }
@@ -270,72 +285,44 @@ async fn host_apply(config: &Config, path: &Path) -> Result<()> {
     Ok(())
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    let args = parse_args()?;
-    if args.mixer {
-        tonearm::mixer::run();
-        return Ok(());
+fn load(path: &Path) -> Result<config::Loaded> {
+    Config::load(path, |k| std::env::var(k).ok())
+}
+
+fn setup(command: &[String], path: &Path) -> Result<()> {
+    let config = if tonearm::host::setup::needs_config(command) {
+        load(path)?.config
+    } else {
+        Config::default()
+    };
+    let (text, code) = tonearm::host::setup::run(command, &config)?;
+    if !text.is_empty() {
+        println!("{text}");
     }
-    let path = config::config_path(args.config.as_deref(), std::env::var_os("TONEARM_CONFIG"));
-    if let Some(command) = &args.setup {
-        // The folder is also checked as the `mpd` user, which cannot read the configuration:
-        // only the commands that touch the state directory load it.
-        let config = if tonearm::host::setup::needs_config(command) {
-            Config::load(&path, |k| std::env::var(k).ok())?.config
-        } else {
-            Config::default()
-        };
-        let (text, code) = tonearm::host::setup::run(command, &config)?;
-        if !text.is_empty() {
-            println!("{text}");
-        }
-        std::process::exit(code);
-    }
-    let loaded = Config::load(&path, |k| std::env::var(k).ok())?;
+    std::process::exit(code);
+}
+
+fn pair_link(config: &Config) -> Result<()> {
+    let (secrets, _) = load_secrets(config)?;
+    let Some(token) = admin::read_token(&secrets)? else {
+        bail!("there is no admin token yet: set [web] admin_token = true and start tonearm once");
+    };
+    println!(
+        "{}",
+        token.pair_link(&config.web.hostname, config.web.bind.port())
+    );
+    println!(
+        "Open it on the device to pair (another host name or IP works too: keep the #pair=… part)."
+    );
+    Ok(())
+}
+
+async fn serve(loaded: config::Loaded, path: &Path) -> Result<()> {
     let config = loaded.config;
-
-    if args.host_apply {
-        init_logging(&config.log.level)?;
-        return host_apply(&config, &path).await;
-    }
-
-    if let Some((file, dry_run)) = &args.import {
-        // Safe while the service runs: the list is replaced atomically and re-read on change.
-        print!(
-            "{}",
-            tonearm::radio::cli::run_import(file, &config.storage.state_dir, *dry_run)?
-        );
-        return Ok(());
-    }
-
-    if args.update_apply {
-        init_logging(&config.log.level)?;
-        return update_apply(&config).await;
-    }
-
-    if args.pair_link {
-        let (secrets, _) = load_secrets(&config)?;
-        let Some(token) = admin::read_token(&secrets)? else {
-            bail!(
-                "there is no admin token yet: set [web] admin_token = true and start tonearm once"
-            );
-        };
-        println!(
-            "{}",
-            token.pair_link(&config.web.hostname, config.web.bind.port())
-        );
-        println!(
-            "Open it on the device to pair (another host name or IP works too: keep the #pair=… part)."
-        );
-        return Ok(());
-    }
-
     init_logging(&config.log.level)?;
     for w in &loaded.warnings {
         tracing::warn!("{w}");
     }
-    // A missing file was already warned about by `Config::load`.
     if let Some(p) = &loaded.source {
         tracing::info!(path = %p.display(), "configuration loaded");
     }
@@ -348,11 +335,9 @@ async fn main() -> Result<()> {
         tracing::warn!("{w}");
     }
 
-    // Fail before anything starts: a server meant to be locked never runs open.
     let admin_token: Option<AdminToken> = if config.web.admin_token {
         let (token, created) = admin::load_or_create(&mut secrets)?;
         if created {
-            // The token is a credential: it never goes to the journal.
             tracing::warn!(
                 "admin token created: run `tonearm --pair-link` to print the pairing link, then open it once on each device that may use admin actions"
             );
@@ -364,7 +349,6 @@ async fn main() -> Result<()> {
         None
     };
 
-    // Bind first so configuration errors fail fast.
     let listener = tokio::net::TcpListener::bind(config.web.bind)
         .await
         .with_context(|| format!("cannot bind HTTP on {}", config.web.bind))?;
@@ -395,7 +379,6 @@ async fn main() -> Result<()> {
         p.fanart_key = std::sync::Arc::new(move || tonearm::covers::fanart_key(&key_store));
         p
     });
-    // The library reads MPD on connections of its own (the pool is shared, the reads are not).
     let library = tonearm::library::spawn(tonearm::library::LibraryConfig {
         client: client.clone(),
         state_dir: Some(config.storage.state_dir.clone()),
@@ -426,7 +409,7 @@ async fn main() -> Result<()> {
     web_cfg.secrets = Some(secrets);
     web_cfg.fetcher = Some(fetcher);
     web_cfg.mpd = Some(mpd);
-    web_cfg.custom_cover_sources = custom_cover_sources(&path);
+    web_cfg.custom_cover_sources = custom_cover_sources(path);
     server::serve(listener, web_cfg, assets::embedded(), async {
         termination().await;
         tracing::info!("shutdown requested");
@@ -434,4 +417,176 @@ async fn main() -> Result<()> {
     .await?;
     tracing::info!("bye");
     Ok(())
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let cli = parse(std::env::args_os().skip(1).collect()).map_err(anyhow::Error::msg)?;
+    let path = config::config_path(cli.config.as_deref(), std::env::var_os("TONEARM_CONFIG"));
+    match cli.command {
+        Command::Help => println!("{}", usage()),
+        Command::Version => println!("tonearm {}", env!("CARGO_PKG_VERSION")),
+        Command::Mixer => tonearm::mixer::run(),
+        Command::Setup(command) => setup(&command, &path)?,
+        Command::HostApply => {
+            let config = load(&path)?.config;
+            init_logging(&config.log.level)?;
+            host_apply(&config, &path).await?;
+        }
+        Command::ImportMympd { file, dry_run } => {
+            let config = load(&path)?.config;
+            print!(
+                "{}",
+                tonearm::radio::cli::run_import(&file, &config.storage.state_dir, dry_run)?
+            );
+        }
+        Command::UpdateApply => {
+            let config = load(&path)?.config;
+            init_logging(&config.log.level)?;
+            update_apply(&config).await?;
+        }
+        Command::PairLink => pair_link(&load(&path)?.config)?,
+        Command::Serve => serve(load(&path)?, &path).await?,
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cli(line: &[&str]) -> Result<Cli, String> {
+        parse(line.iter().map(OsString::from).collect())
+    }
+
+    fn command(line: &[&str]) -> Command {
+        cli(line).unwrap().command
+    }
+
+    fn import(file: &str, dry_run: bool) -> Command {
+        Command::ImportMympd {
+            file: file.into(),
+            dry_run,
+        }
+    }
+
+    fn setup_with(rest: &[&str]) -> Command {
+        Command::Setup(rest.iter().map(|a| (*a).to_owned()).collect())
+    }
+
+    #[test]
+    fn every_subcommand_is_read_with_and_without_a_config_file() {
+        let cases: [(&[&str], Command); 8] = [
+            (&[], Command::Serve),
+            (&["--pair-link"], Command::PairLink),
+            (&["mixer"], Command::Mixer),
+            (&["setup"], setup_with(&[])),
+            (&["host-apply"], Command::HostApply),
+            (&["update-apply"], Command::UpdateApply),
+            (&["import-mympd", "a.mpack"], import("a.mpack", false)),
+            (
+                &["import-mympd", "--dry-run", "a.m3u"],
+                import("a.m3u", true),
+            ),
+        ];
+        for (line, want) in cases {
+            let got = cli(line).unwrap();
+            assert_eq!((got.config, &got.command), (None, &want), "{line:?}");
+            for flag in ["--config", "-c"] {
+                let line = [&[flag, "/tmp/t.toml"], line].concat();
+                let got = cli(&line).unwrap();
+                assert_eq!(got.config, Some("/tmp/t.toml".into()), "{line:?}");
+                assert_eq!(got.command, want, "{line:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn setup_takes_every_argument_after_it() {
+        assert_eq!(
+            command(&["setup", "--help", "--config", "x", "mixer"]),
+            setup_with(&["--help", "--config", "x", "mixer"])
+        );
+        assert_eq!(cli(&["setup", "--config", "x"]).unwrap().config, None);
+    }
+
+    #[test]
+    fn help_and_version_stop_the_reading_where_they_are() {
+        for flag in ["--help", "-h"] {
+            assert_eq!(command(&["mixer", flag, "nonsense"]), Command::Help);
+        }
+        for flag in ["--version", "-V"] {
+            assert_eq!(command(&["import-mympd", flag]), Command::Version);
+        }
+        assert!(cli(&["nonsense", "--help"]).is_err());
+        for word in [
+            "--pair-link",
+            "import-mympd",
+            "update-apply",
+            "host-apply",
+            "mixer",
+            "setup",
+            config::DEFAULT_CONFIG_PATH,
+        ] {
+            assert!(usage().contains(word), "{word}");
+        }
+    }
+
+    #[test]
+    fn mistakes_are_errors_that_say_what_is_wrong() {
+        for (line, want) in [
+            (&["--nope"][..], "unknown argument \"--nope\" (try --help)"),
+            (
+                &["--dry-run"],
+                "unknown argument \"--dry-run\" (try --help)",
+            ),
+            (&["--config"], "--config requires a path"),
+            (&["import-mympd"], "import-mympd needs a file"),
+            (&["mixer", "import-mympd"], "import-mympd needs a file"),
+            (&["import-mympd", "a", "b"], "unknown argument \"b\""),
+            (&["import-mympd", "--x"], "unknown argument \"--x\""),
+        ] {
+            let got = cli(line).unwrap_err();
+            assert!(got.starts_with(want), "{line:?}: {got}");
+        }
+        for name in [
+            "import-mympd",
+            "mixer",
+            "update-apply",
+            "host-apply",
+            "setup",
+        ] {
+            assert_eq!(
+                command(&["import-mympd", name]),
+                import(name, false),
+                "after import-mympd a subcommand's name is the file"
+            );
+        }
+    }
+
+    #[test]
+    fn of_several_subcommands_the_first_in_this_order_wins() {
+        let ranked: [(&[&str], Command); 6] = [
+            (&["mixer"], Command::Mixer),
+            (&["host-apply"], Command::HostApply),
+            (&["import-mympd", "f"], import("f", false)),
+            (&["update-apply"], Command::UpdateApply),
+            (&["--pair-link"], Command::PairLink),
+            (&[], Command::Serve),
+        ];
+        for (i, (high, want)) in ranked.iter().enumerate() {
+            for (low, _) in &ranked[i + 1..] {
+                let low_first: Vec<&str> = if low.first() == Some(&"import-mympd") {
+                    [*high, *low].concat()
+                } else {
+                    [*low, *high].concat()
+                };
+                assert_eq!(command(&low_first), *want, "{low_first:?}");
+            }
+        }
+        assert_eq!(command(&["mixer", "setup"]), Command::Mixer);
+        for first in ["host-apply", "update-apply", "--pair-link"] {
+            assert_eq!(command(&[first, "setup", "x"]), setup_with(&["x"]));
+        }
+    }
 }

@@ -1,7 +1,3 @@
-//! Playlists against the fake MPD: the MPD commands themselves, the list pushed to every
-//! client, a round trip (create, add, reorder, play, rename, remove, delete), playlists with
-//! streams and with files the library does not have, and names that must never reach MPD.
-
 mod support;
 
 use std::time::{Duration, Instant};
@@ -10,10 +6,11 @@ use futures_util::SinkExt;
 use support::*;
 use tokio_tungstenite::tungstenite::Message;
 use tonearm::engine::{self, EngineConfig};
-use tonearm::library::{self, LibraryConfig};
+use tonearm::library;
 use tonearm::mpd::fake::{FakeMpd, Server, demo_library};
 use tonearm::mpd::protocol::{parse_files, parse_playlists, parse_songs};
-use tonearm::mpd::{Client, Conn, Endpoint, MpdError};
+use tonearm::mpd::{Conn, Endpoint, MpdError};
+use tonearm::playlists;
 use tonearm_proto::library::LibItem;
 use tonearm_proto::playlist::{AddSource, PlaylistList, PlaylistTracks};
 use tonearm_proto::{ClientMsg, Command, ServerMsg};
@@ -33,21 +30,13 @@ struct Rig {
 impl Rig {
     async fn start() -> Result<Self, Box<dyn std::error::Error>> {
         let dir = TempDir::new("pl")?;
-        std::fs::create_dir_all(dir.join("state"))?;
-        let mpd = FakeMpd::new(demo_library());
-        let socket = dir.join("mpd.sock");
-        let server = mpd.serve_unix(&socket)?;
-        let client = Client::new(Endpoint::Unix(socket), None);
-        let player = engine::spawn(EngineConfig {
-            client: client.clone(),
-            state_dir: None,
-        });
-        let library = library::spawn(LibraryConfig {
-            client: client.clone(),
-            state_dir: Some(dir.join("state")),
-            music_root: None,
-            photos: None,
-        });
+        let MpdRig {
+            mpd,
+            server,
+            player,
+            library,
+            client,
+        } = mpd_rig(FakeMpd::new(demo_library()), &dir, None)?;
         let playlists = tonearm::playlists::spawn(tonearm::playlists::PlaylistsConfig {
             client,
             player: player.clone(),
@@ -67,7 +56,6 @@ impl Rig {
             web,
             dir,
         };
-        // Paths are only accepted when the index knows them.
         let t0 = Instant::now();
         while rig.library.status().hash.is_empty() {
             if t0.elapsed() > Duration::from_secs(20) {
@@ -88,7 +76,6 @@ impl Rig {
             .ok_or_else(|| format!("no album {title}").into())
     }
 
-    /// A WebSocket past the greeting, with the playlist list the server sent.
     async fn client(&self) -> Result<(Ws, PlaylistList), Box<dyn std::error::Error>> {
         let mut ws = connect(&self.web).await?;
         let list = until(&mut ws, |m| match m {
@@ -119,7 +106,6 @@ impl Rig {
     }
 }
 
-/// Sends a command that must succeed; its note ("" without one).
 async fn noted(ws: &mut Ws, id: u32, cmd: Command) -> Result<String, Box<dyn std::error::Error>> {
     let msg = ClientMsg::Command { id, cmd };
     ws.send(Message::text(serde_json::to_string(&msg)?)).await?;
@@ -142,7 +128,6 @@ fn track(uri: &str) -> AddSource {
     }
 }
 
-/// Queue a stream on MPD directly (as another client would); its queue id.
 async fn queue_stream(rig: &Rig, uri: &str) -> Result<u32, Box<dyn std::error::Error>> {
     let mut c = Conn::connect(&Endpoint::Unix(rig.dir.join("mpd.sock")), None).await?;
     let r = c.command(&format!("addid \"{uri}\"")).await?;
@@ -155,7 +140,6 @@ async fn queue_stream(rig: &Rig, uri: &str) -> Result<u32, Box<dyn std::error::E
     Ok(id)
 }
 
-/// The next pushed list in which `ok` holds.
 async fn list_where(
     ws: &mut Ws,
     ok: impl Fn(&PlaylistList) -> bool,
@@ -256,7 +240,6 @@ async fn a_playlist_goes_from_creation_to_deletion_and_every_client_is_told() ->
     let (mut b, _) = rig.client().await?;
     assert!(first.playlists.is_empty());
 
-    // Create: the list reaches both clients, with the playlist empty.
     assert_eq!(
         send(
             &mut a,
@@ -274,7 +257,6 @@ async fn a_playlist_goes_from_creation_to_deletion_and_every_client_is_told() ->
         (seen.playlists[0].name.as_str(), seen.playlists[0].tracks),
         ("Road trip", 0)
     );
-    // The same name again is refused.
     let err = send(
         &mut a,
         2,
@@ -285,7 +267,6 @@ async fn a_playlist_goes_from_creation_to_deletion_and_every_client_is_told() ->
     .await?;
     assert!(err.is_some_and(|e| e.contains("already exists")));
 
-    // Add an album, a track, and a stream from the queue; what is already there is skipped.
     let album = rig.album("First Light")?;
     let night = uri_of(&rig, "Night Trains", 1)?;
     let stream_id = queue_stream(&rig, STREAM).await?;
@@ -321,7 +302,6 @@ async fn a_playlist_goes_from_creation_to_deletion_and_every_client_is_told() ->
     assert!(seen.playlists[0].secs > 0);
     assert!(seen.playlists[0].modified > 0);
 
-    // Reorder: the second track of Night Trains goes to the top (the old view is checked).
     let stale = send(
         &mut a,
         5,
@@ -353,17 +333,14 @@ async fn a_playlist_goes_from_creation_to_deletion_and_every_client_is_told() ->
     assert_eq!(t.tracks.len(), 7);
     assert_eq!(t.tracks[0].uri, night);
     assert_eq!(t.tracks[0].title, "Signal");
-    // The index supplies the title, artist, album and the album for the cover.
     assert_eq!(t.tracks[1].title, "Opening");
     assert_eq!(t.tracks[1].artist, "The Example Band");
     assert_eq!(t.tracks[1].album, "First Light");
     assert_eq!(t.tracks[1].album_id, Some(album));
     assert!(t.tracks[1].ms > 0 && !t.tracks[1].missing);
-    // A stream is listed as it is.
     assert_eq!(t.tracks[6].uri, STREAM);
     assert!(!t.tracks[6].missing && t.tracks[6].album_id.is_none());
 
-    // Play from the third entry: the queue is the playlist, playing there.
     assert_eq!(
         send(
             &mut a,
@@ -383,7 +360,6 @@ async fn a_playlist_goes_from_creation_to_deletion_and_every_client_is_told() ->
     .await?;
     assert_eq!(rig.mpd.queue_uris()[0], night);
     assert!(rig.mpd.is_playing());
-    // Shuffled play keeps every track.
     assert_eq!(
         send(
             &mut a,
@@ -404,7 +380,21 @@ async fn a_playlist_goes_from_creation_to_deletion_and_every_client_is_told() ->
     all.sort();
     assert_eq!(queued, all);
 
-    // Rename, then remove the stream (the entry is named by what the client saw).
+    Conn::connect(&Endpoint::Unix(rig.dir.join("mpd.sock")), None)
+        .await?
+        .command("clear")
+        .await?;
+    let next = Command::PlaylistQueue {
+        name: "Road trip".into(),
+        next: true,
+    };
+    assert_eq!(
+        send(&mut a, 18, next).await?,
+        None,
+        "with nothing playing, next means at the end"
+    );
+    assert_eq!(rig.mpd.queue_uris().len(), 7);
+
     assert_eq!(
         send(
             &mut a,
@@ -438,7 +428,6 @@ async fn a_playlist_goes_from_creation_to_deletion_and_every_client_is_told() ->
         l.playlists.first().is_some_and(|p| p.tracks == 6)
     })
     .await?;
-    // Undo puts it back where it was, once.
     let undo = || Command::PlaylistRestore {
         name: "Drive".into(),
     };
@@ -448,6 +437,22 @@ async fn a_playlist_goes_from_creation_to_deletion_and_every_client_is_told() ->
     assert_eq!(t.tracks[6].uri, STREAM);
     let again = send(&mut a, 14, undo()).await?;
     assert!(again.is_some_and(|e| e.contains("nothing to put back")));
+
+    let first = Command::PlaylistRemove {
+        name: "Drive".into(),
+        pos: 0,
+        uri: night.clone(),
+    };
+    assert_eq!(send(&mut a, 15, first).await?, None);
+    let elsewhere = Command::PlaylistRestore {
+        name: "Elsewhere".into(),
+    };
+    let refused = send(&mut a, 16, elsewhere).await?;
+    assert!(refused.is_some_and(|e| e.contains("nothing to put back")));
+    assert_eq!(noted(&mut a, 17, undo()).await?, "");
+    let (_, t) = rig.tracks("Drive").await?;
+    assert_eq!(t.tracks[0].uri, night, "it goes back where it was");
+    assert_eq!(t.tracks.len(), 7);
 
     assert_eq!(
         send(
@@ -462,7 +467,6 @@ async fn a_playlist_goes_from_creation_to_deletion_and_every_client_is_told() ->
     );
     list_where(&mut b, |l| l.playlists.is_empty()).await?;
     assert!(rig.mpd.saved_playlists().is_empty());
-    // Gone: adding to it is refused instead of making it again.
     let err = send(
         &mut a,
         12,
@@ -483,17 +487,18 @@ async fn the_queue_and_new_playlists_fill_playlists_from_anywhere() -> TestResul
     let rig = Rig::start().await?;
     rig.mpd.preload(3);
     let (mut ws, _) = rig.client().await?;
-    // "Save as playlist" on the queue page, and a playlist made while adding.
     assert_eq!(
-        send(
+        noted(
             &mut ws,
             1,
-            Command::QueueSave {
-                name: "From queue".into()
-            }
+            Command::PlaylistAdd {
+                name: "From queue".into(),
+                create: true,
+                add: AddSource::Queue,
+            },
         )
         .await?,
-        None
+        "Added 3 tracks"
     );
     let uri = uri_of(&rig, "First Light", 3)?;
     assert_eq!(
@@ -510,7 +515,6 @@ async fn the_queue_and_new_playlists_fill_playlists_from_anywhere() -> TestResul
         "Added 1 track"
     );
     let list = list_where(&mut ws, |l| l.playlists.len() == 2).await?;
-    // Sorted by name; ids are stable per name.
     let names: Vec<_> = list.playlists.iter().map(|p| p.name.as_str()).collect();
     assert_eq!(names, ["Fresh", "From queue"]);
     assert_eq!(list.playlists[1].tracks, 3);
@@ -518,7 +522,6 @@ async fn the_queue_and_new_playlists_fill_playlists_from_anywhere() -> TestResul
         list.playlists[0].id,
         tonearm_proto::playlist::playlist_id("Fresh")
     );
-    // "New playlist" with a taken name is refused.
     let err = send(
         &mut ws,
         3,
@@ -530,7 +533,6 @@ async fn the_queue_and_new_playlists_fill_playlists_from_anywhere() -> TestResul
     )
     .await?;
     assert!(err.is_some_and(|e| e.contains("already exists")));
-    // The whole queue into a playlist, twice: the second time adds nothing.
     let to_fresh = || Command::PlaylistAdd {
         name: "Fresh".into(),
         create: false,
@@ -545,7 +547,6 @@ async fn the_queue_and_new_playlists_fill_playlists_from_anywhere() -> TestResul
         l.playlists.first().is_some_and(|p| p.tracks == 4)
     })
     .await?;
-    // Queueing a playlist after the queue, and right after the current track.
     assert_eq!(
         send(
             &mut ws,
@@ -582,7 +583,6 @@ async fn missing_files_are_shown_dimmed_kept_and_skipped_when_playing() -> TestR
         [false, true, false]
     );
     assert_eq!(t.tracks[1].title, "File");
-    // Playing leaves the missing file out; starting at it is refused.
     assert_eq!(
         send(
             &mut ws,
@@ -611,7 +611,6 @@ async fn missing_files_are_shown_dimmed_kept_and_skipped_when_playing() -> TestR
     )
     .await?;
     assert!(err.is_some_and(|e| e.contains("missing")));
-    // It can still be taken out.
     assert_eq!(
         send(
             &mut ws,
@@ -691,12 +690,10 @@ async fn bad_names_and_paths_never_reach_mpd() -> TestResult {
         ),
         (10, Command::PlaylistDelete { name: "a/b".into() }),
         (12, Command::PlaylistRestore { name: "Ok".into() }),
-        (11, Command::QueueSave { name: "a/b".into() }),
     ] {
         let err = send(&mut ws, id, cmd).await?;
         assert!(err.is_some(), "command {id} was accepted");
     }
-    // Not one of them got as far as MPD as an edit (reads of the list may have happened).
     let seen = rig.mpd.commands_seen();
     let edits = [
         "playlistadd",
@@ -714,5 +711,74 @@ async fn bad_names_and_paths_never_reach_mpd() -> TestResult {
         &seen[before..]
     );
     assert!(rig.mpd.saved_playlists().is_empty());
+    Ok(())
+}
+
+async fn bare_playlists(
+    mpd: &FakeMpd,
+    player: &FakeMpd,
+) -> Result<(playlists::Handle, Vec<Server>, Vec<TempDir>), Box<dyn std::error::Error>> {
+    let (dir, player_dir) = (TempDir::new("pl-bare")?, TempDir::new("pl-player")?);
+    let (server, client) = serve_fake(mpd, &dir)?;
+    let (player_server, player_client) = serve_fake(player, &player_dir)?;
+    let engine = engine::spawn(EngineConfig {
+        client: player_client,
+        state_dir: None,
+    });
+    let handle = playlists::spawn(playlists::PlaylistsConfig {
+        client,
+        player: engine.clone(),
+        library: None,
+    });
+    eventually(
+        "playlists read and player up",
+        Duration::from_secs(10),
+        || handle.current().loaded && engine.mpd_connected(),
+    )
+    .await?;
+    Ok((handle, vec![server, player_server], vec![dir, player_dir]))
+}
+
+#[tokio::test]
+async fn a_track_the_player_refuses_is_not_queued_a_second_time() -> TestResult {
+    let songs = demo_library();
+    let (kept, lost) = (songs[0].uri.clone(), songs[1].uri.clone());
+    let mpd = FakeMpd::new(demo_library());
+    mpd.add_stored_playlist("Mix", &[&kept, &lost]);
+    let player = FakeMpd::new(songs.into_iter().filter(|s| s.uri != lost).collect());
+    let (handle, _servers, _dirs) = bare_playlists(&mpd, &player).await?;
+
+    let queue = Command::PlaylistQueue {
+        name: "Mix".into(),
+        next: false,
+    };
+    assert!(handle.run(&queue).await.is_err());
+    assert_eq!(player.queue_uris(), [kept]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_add_is_in_the_list_by_the_time_it_is_answered() -> TestResult {
+    let songs = demo_library();
+    let mpd = FakeMpd::new(demo_library());
+    let (handle, _servers, _dirs) = bare_playlists(&mpd, &FakeMpd::new(Vec::new())).await?;
+
+    for (n, song) in (1..).zip(songs.iter().take(3)) {
+        assert!(mpd.add_from_outside(&song.uri));
+        let add = Command::PlaylistAdd {
+            name: "Fresh".into(),
+            create: n == 1,
+            add: AddSource::Queue,
+        };
+        handle.run(&add).await?;
+        let list = handle.current();
+        assert_eq!(
+            list.playlists
+                .iter()
+                .map(|p| (p.name.as_str(), p.tracks))
+                .collect::<Vec<_>>(),
+            [("Fresh", n)]
+        );
+    }
     Ok(())
 }

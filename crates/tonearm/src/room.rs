@@ -1,41 +1,36 @@
-//! The room (Monitors and Headphones) through the user's cuemix-web server.
-//! See docs/ARCHITECTURE.md, "Room link".
-
+use crate::util::seed;
 use std::collections::VecDeque;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures_util::stream::SplitSink;
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
+use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tonearm_proto::validate::is_forbidden_ip;
 use tonearm_proto::{RoomChannel, RoomFade, RoomLevel, RoomState, setting};
 
 use crate::coalesce::{Coalescer, Outcome};
+use crate::net::http::{Target, Version, request};
 use crate::room_meters::{Hub, Tap, Watch};
 use crate::settings::{Settings, Values};
 
-/// Two writes of the same knob are at least this far apart (about 20 a second).
 pub const MIN_WRITE_INTERVAL: Duration = Duration::from_millis(50);
 const IO_TIMEOUT: Duration = Duration::from_secs(4);
-/// The link is dropped when nothing (not even a pong) arrives for this long.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 const PING_EVERY: Duration = Duration::from_secs(15);
-/// Largest HTTP answer or WebSocket message read from the room controller. A full snapshot of
-/// the mixer is a few hundred KiB.
+const FRESH_GAP: Duration = Duration::from_secs(2);
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 const MAX_HTTP_BYTES: usize = 256 * 1024;
 const MIN_DB: i32 = -100;
-/// How long a return-level write waits for an `error` event before it counts as accepted.
 const ERROR_WAIT: Duration = Duration::from_millis(300);
-/// What clients are told when the link is down. The detail (which step failed, what the
-/// other end answered) goes to the log only: a saved address must not become a probe.
 const UNREACHABLE: &str = "Can't reach it";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +52,7 @@ pub struct Room {
     state: watch::Receiver<RoomState>,
     requests: mpsc::Sender<Request>,
     meters: Arc<Hub>,
+    refresh: Arc<Notify>,
 }
 
 impl Room {
@@ -64,16 +60,20 @@ impl Room {
         let (state_tx, state) = watch::channel(RoomState::default());
         let (requests, rx) = mpsc::channel(1024);
         let meters = Hub::new();
-        tokio::spawn(run(settings, state_tx, rx, meters.clone()));
+        let refresh = Arc::new(Notify::new());
+        tokio::spawn(run(settings, state_tx, rx, meters.clone(), refresh.clone()));
         Self {
             state,
             requests,
             meters,
+            refresh,
         }
     }
 
-    /// Asks for the output meters until the returned guard is dropped. Nothing is read from
-    /// the room controller's meter stream while nobody asked.
+    pub fn refresh(&self) {
+        self.refresh.notify_one();
+    }
+
     pub fn watch_meters(&self) -> Watch {
         self.meters.watch()
     }
@@ -86,9 +86,6 @@ impl Room {
         self.state.clone()
     }
 
-    /// Queues one command, in call order (a knob drag depends on it: the last value must be
-    /// the last one queued), and returns where its real outcome will arrive (the text of an
-    /// error is for the user). Nothing is awaited here, so callers can queue from a loop.
     pub fn submit(&self, cmd: RoomCmd) -> Result<Outcome, String> {
         if let RoomCmd::Set { db, .. } | RoomCmd::ReturnLevel { db, .. } = cmd
             && !(MIN_DB..=0).contains(&db)
@@ -120,12 +117,9 @@ impl Room {
 enum Slotted {
     Level(RoomChannel),
     Return(RoomChannel),
-    /// 1 = on, 0 = off.
     Power(RoomChannel),
 }
 
-/// A power change waits for the level writes of its channel (so On never fades up from a
-/// level that was asked for after it, nor Off from before).
 fn after(key: Slotted) -> Option<Slotted> {
     match key {
         Slotted::Power(ch) => Some(Slotted::Level(ch)),
@@ -133,8 +127,6 @@ fn after(key: Slotted) -> Option<Slotted> {
     }
 }
 
-/// What matters in a room-controller WebSocket event. Everything else (meters, labels,
-/// presets, plug and OSC settings, ...) is ignored.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 enum Event {
@@ -189,14 +181,11 @@ struct ChannelPower {
     return_db: Option<f64>,
 }
 
-/// `GET /api/v1/summary`, the part we use.
 #[derive(Debug, Deserialize)]
 struct Summary {
     version: String,
 }
 
-/// The text of the room controller's `error` event (its answer to a WebSocket command it
-/// refused; it is sent to the requester only).
 fn room_error(text: &str) -> Option<String> {
     #[derive(Deserialize)]
     struct E {
@@ -209,7 +198,6 @@ fn room_error(text: &str) -> Option<String> {
     Some(e.message.chars().take(200).collect())
 }
 
-/// Whole dB inside the room controller's range; `None` for NaN and infinities.
 fn whole_db(v: f64) -> Option<i32> {
     v.is_finite().then(|| v.round().clamp(-100.0, 0.0) as i32)
 }
@@ -219,8 +207,6 @@ struct Mirror {
     state: RoomState,
     have_snapshot: bool,
     have_power: bool,
-    /// The last level each channel had while on and steady (main, phones): what an older room
-    /// controller, which sends no `return_db`, leaves us to show while the channel is off.
     steady: [Option<i32>; 2],
 }
 
@@ -232,8 +218,6 @@ impl Mirror {
         }
     }
 
-    /// Keeps the level to return to: the room controller's `return_db` when it sends one,
-    /// else the last steady level (on, not fading) from before the fade-out.
     fn remember_steady_levels(&mut self) {
         if !self.have_power {
             return;
@@ -253,9 +237,7 @@ impl Mirror {
         }
     }
 
-    /// Applies one text frame; false when it was not interesting or did not change anything.
     fn apply_text(&mut self, text: &str) -> bool {
-        // Meters arrive many times a second and are never needed: skip them unparsed.
         if text.starts_with(r#"{"event":"meter"#) {
             return false;
         }
@@ -310,148 +292,62 @@ impl Mirror {
     }
 }
 
-/// `host:port` of a validated address, plus its `Host` header value.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Target {
-    connect: String,
-    host_header: String,
-    /// May name this machine, link-local or multicast space (the operator's own address).
+#[derive(Debug, Clone)]
+struct Cuemix {
+    url: Target,
     allow_local: bool,
 }
 
-fn target_of(url: &str, allow_local: bool) -> Option<Target> {
-    let authority = url.strip_prefix("http://")?;
-    // A bracketed IPv6 literal contains ':' without a port.
-    let has_port = if authority.starts_with('[') {
-        authority.contains("]:")
-    } else {
-        authority.contains(':')
-    };
-    let connect = if has_port {
-        authority.to_owned()
-    } else {
-        format!("{authority}:80")
-    };
-    Some(Target {
-        connect,
-        host_header: authority.to_owned(),
-        allow_local,
-    })
+impl Cuemix {
+    fn at(url: &str, allow_local: bool) -> Option<Self> {
+        let url = Target::parse(url).ok().filter(|t| !t.https)?;
+        Some(Self { url, allow_local })
+    }
+
+    async fn resolve(&self) -> Result<SocketAddr, String> {
+        tokio::net::lookup_host((self.url.host.as_str(), self.url.port()))
+            .await
+            .map_err(|e| format!("can't resolve: {e}"))?
+            .find(|a| self.allow_local || !is_forbidden_ip(a.ip()))
+            .ok_or_else(|| "the address is not allowed or does not resolve".to_owned())
+    }
+
+    async fn connect(&self) -> Result<TcpStream, String> {
+        TcpStream::connect(self.resolve().await?)
+            .await
+            .map_err(|e| format!("can't connect: {e}"))
+    }
 }
 
-/// Resolves the host and connects to an address that is allowed (see
-/// [`is_forbidden_ip`]): the check is on what the name resolves to, not only on how it was
-/// written, and we connect to exactly the address that was checked.
-async fn connect_tcp(target: &Target) -> Result<TcpStream, String> {
-    let addrs = tokio::net::lookup_host(&target.connect)
-        .await
-        .map_err(|e| format!("can't resolve: {e}"))?;
-    let addr = addrs
-        .into_iter()
-        .find(|a| target.allow_local || !is_forbidden_ip(a.ip()))
-        .ok_or("the address is not allowed or does not resolve")?;
-    TcpStream::connect(addr)
-        .await
-        .map_err(|e| format!("can't connect: {e}"))
-}
-
-/// One HTTP/1.1 exchange (`Connection: close`), whole, with time-outs and a size limit. No
-/// redirects are followed: a 3xx is an error to the caller.
 async fn http(
-    target: &Target,
+    room: &Cuemix,
     method: &str,
     path: &str,
     json_body: Option<&str>,
 ) -> Result<(u16, Vec<u8>), String> {
     let exchange = async {
-        let mut stream = connect_tcp(target).await?;
-        let mut req = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nAccept: application/json\r\nUser-Agent: tonearm\r\n",
-            target.host_header
-        );
-        if let Some(b) = json_body {
-            req.push_str(&format!(
-                "Content-Type: application/json\r\nContent-Length: {}\r\n",
-                b.len()
-            ));
+        let addr = room.resolve().await?;
+        let mut url = room.url.clone();
+        url.path = path.to_owned();
+        let mut headers = vec![("Accept", "application/json")];
+        if json_body.is_some() {
+            headers.push(("Content-Type", "application/json"));
         }
-        req.push_str("\r\n");
-        if let Some(b) = json_body {
-            req.push_str(b);
+        let body = json_body.map(str::as_bytes);
+        let (head, response) = request(addr, &url, method, Version::Http11, &headers, body).await?;
+        if head.status == 0 {
+            return Err("not an HTTP answer".to_owned());
         }
-        stream
-            .write_all(req.as_bytes())
-            .await
-            .map_err(|e| format!("can't send: {e}"))?;
-        let mut raw = Vec::new();
-        stream
-            .take(MAX_HTTP_BYTES as u64 + 1)
-            .read_to_end(&mut raw)
-            .await
-            .map_err(|e| format!("can't read the answer: {e}"))?;
-        if raw.len() > MAX_HTTP_BYTES {
-            return Err("the answer is too large".to_owned());
-        }
-        parse_http_response(&raw)
+        let bytes = response.read(MAX_HTTP_BYTES, |_| {}).await?;
+        Ok((head.status, bytes))
     };
     tokio::time::timeout(IO_TIMEOUT, exchange)
         .await
         .unwrap_or_else(|_| Err("timed out".to_owned()))
 }
 
-/// Status and body of a complete HTTP/1.1 response (`Content-Length` or close-delimited; a
-/// chunked body is decoded).
-fn parse_http_response(raw: &[u8]) -> Result<(u16, Vec<u8>), String> {
-    let split = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or("not an HTTP answer")?;
-    let head = String::from_utf8_lossy(&raw[..split]);
-    let status: u16 = head
-        .lines()
-        .next()
-        .and_then(|l| l.split_whitespace().nth(1))
-        .and_then(|s| s.parse().ok())
-        .ok_or("not an HTTP answer")?;
-    let body = &raw[split + 4..];
-    let chunked = head
-        .lines()
-        .any(|l| l.to_ascii_lowercase().replace(' ', "") == "transfer-encoding:chunked");
-    Ok((
-        status,
-        if chunked {
-            dechunk(body).ok_or("a broken chunked answer")?
-        } else {
-            body.to_vec()
-        },
-    ))
-}
-
-fn dechunk(mut body: &[u8]) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    loop {
-        let eol = body.windows(2).position(|w| w == b"\r\n")?;
-        let size = usize::from_str_radix(
-            std::str::from_utf8(&body[..eol])
-                .ok()?
-                .split(';')
-                .next()?
-                .trim(),
-            16,
-        )
-        .ok()?;
-        body = &body[eol + 2..];
-        if size == 0 {
-            return Some(out);
-        }
-        out.extend_from_slice(body.get(..size)?);
-        body = body.get(size + 2..)?;
-    }
-}
-
-/// The outcome of `POST /api/v1/command`: `{"ok":true}`, or `{"ok":false,"error":"..."}`.
-async fn post_command(target: &Target, body: serde_json::Value) -> Result<(), String> {
-    let (status, bytes) = http(target, "POST", "/api/v1/command", Some(&body.to_string())).await?;
+async fn post_command(room: &Cuemix, body: serde_json::Value) -> Result<(), String> {
+    let (status, bytes) = http(room, "POST", "/api/v1/command", Some(&body.to_string())).await?;
     let answer: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
     if status == 200 && answer["ok"] == true {
         return Ok(());
@@ -486,17 +382,13 @@ fn return_body(ch: RoomChannel, db: i32) -> String {
         .to_string()
 }
 
-/// Reconnect delay: 0.5 s doubling to 15 s, plus up to a quarter of jitter (`jitter` 0..1).
 pub fn backoff(attempt: u32, jitter: f64) -> Duration {
     let base = (500u64 << attempt.min(5)).min(15_000);
     Duration::from_millis(base + (base as f64 * 0.25 * jitter.clamp(0.0, 1.0)) as u64)
 }
 
 fn jitter() -> f64 {
-    let n = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.subsec_nanos());
-    f64::from(n % 1000) / 1000.0
+    f64::from(u32::try_from(seed() % 1000).unwrap_or(0)) / 1000.0
 }
 
 type Completed = (Option<Slotted>, Result<(), String>, Vec<Reply>);
@@ -506,12 +398,30 @@ enum End {
     Lost { was_up: bool, why: String },
 }
 
+impl End {
+    fn lost(why: impl Into<String>) -> Self {
+        Self::Lost {
+            was_up: false,
+            why: why.into(),
+        }
+    }
+}
+
+fn on_settings(changed: Result<(), watch::error::RecvError>) -> End {
+    if changed.is_ok() {
+        End::Settings
+    } else {
+        End::lost("stopped")
+    }
+}
+
 struct Run {
     settings: Arc<Settings>,
     settings_rx: watch::Receiver<Values>,
     state: watch::Sender<RoomState>,
     requests: mpsc::Receiver<Request>,
     meters: Arc<Hub>,
+    refresh: Arc<Notify>,
 }
 
 impl Run {
@@ -527,7 +437,6 @@ impl Run {
         self.settings.get(setting::ROOM_CUEMIX_URL)
     }
 
-    /// Waits for `delay` or a settings change (true), rejecting commands meanwhile.
     async fn idle(&mut self, delay: Option<Duration>) -> bool {
         let sleep = async {
             match delay {
@@ -556,6 +465,7 @@ async fn run(
     state: watch::Sender<RoomState>,
     requests: mpsc::Receiver<Request>,
     meters: Arc<Hub>,
+    refresh: Arc<Notify>,
 ) {
     let settings_rx = settings.subscribe();
     let mut me = Run {
@@ -564,15 +474,14 @@ async fn run(
         state,
         requests,
         meters,
+        refresh,
     };
     let mut attempt = 0u32;
     let mut reported = String::new();
     loop {
         me.settings_rx.borrow_and_update();
         let url = me.url();
-        let Some(target) =
-            target_of(&url, me.settings.local_allowed(&url)).filter(|_| !url.is_empty())
-        else {
+        let Some(room) = Cuemix::at(&url, me.settings.local_allowed(&url)) else {
             me.publish(|s| *s = RoomState::default());
             attempt = 0;
             if !me.idle(None).await {
@@ -580,12 +489,11 @@ async fn run(
             }
             continue;
         };
-        // The last error stays until a connection succeeds (no flicker between retries).
         me.publish(|s| {
             s.configured = true;
             s.connected = false;
         });
-        match link(&mut me, &target).await {
+        match link(&mut me, &room).await {
             End::Settings => {
                 attempt = 0;
                 reported.clear();
@@ -613,50 +521,47 @@ async fn run(
     }
 }
 
-async fn link(me: &mut Run, target: &Target) -> End {
-    let lost = |was_up, why: String| End::Lost { was_up, why };
-
-    // The version (and proof that the address is the room controller's HTTP API).
+async fn probe(me: &mut Run, room: &Cuemix) -> Result<Option<String>, End> {
     let summary = tokio::select! {
-        r = http(target, "GET", "/api/v1/summary", None) => r,
-        changed = me.settings_rx.changed() => return if changed.is_ok() { End::Settings } else { lost(false, "stopped".into()) },
+        r = http(room, "GET", "/api/v1/summary", None) => r,
+        changed = me.settings_rx.changed() => return Err(on_settings(changed)),
     };
-    let version = match summary {
+    match summary {
         Ok((200, body)) => match serde_json::from_slice::<Summary>(&body) {
-            Ok(s) => Some(s.version.chars().take(40).collect::<String>()),
-            Err(_) => return lost(false, "that address doesn't answer like the room".into()),
+            Ok(s) => Ok(Some(s.version.chars().take(40).collect::<String>())),
+            Err(_) => Err(End::lost("that address doesn't answer like the room")),
         },
-        Ok((421, _)) => {
-            return lost(
-                false,
-                "the room refused this host name (421); use its IP address".into(),
-            );
-        }
-        Ok((status, _)) => return lost(false, format!("the room answered {status}")),
-        Err(e) => return lost(false, e),
-    };
+        Ok((421, _)) => Err(End::lost(
+            "the room refused this host name (421); use its IP address",
+        )),
+        Ok((status, _)) => Err(End::lost(format!("the room answered {status}"))),
+        Err(e) => Err(End::lost(e)),
+    }
+}
 
+async fn connect(me: &mut Run, room: &Cuemix) -> Result<WebSocketStream<TcpStream>, End> {
     let config = WebSocketConfig::default()
         .max_message_size(Some(MAX_BYTES))
         .max_frame_size(Some(MAX_BYTES));
-    let ws_url = format!("ws://{}/ws", target.host_header);
+    let ws_url = format!("ws://{}/ws", room.url.host_header());
     let connect = tokio::time::timeout(IO_TIMEOUT, async {
-        let stream = connect_tcp(target).await?;
+        let stream = room.connect().await?;
         tokio_tungstenite::client_async_with_config(ws_url, stream, Some(config))
             .await
             .map(|(ws, _)| ws)
             .map_err(|e| format!("can't connect: {e}"))
     });
-    let ws = tokio::select! {
+    tokio::select! {
         r = connect => match r {
-            Ok(Ok(ws)) => ws,
-            Ok(Err(e)) => return lost(false, e),
-            Err(_) => return lost(false, "can't connect: timed out".into()),
+            Ok(Ok(ws)) => Ok(ws),
+            Ok(Err(e)) => Err(End::lost(e)),
+            Err(_) => Err(End::lost("can't connect: timed out")),
         },
-        changed = me.settings_rx.changed() => return if changed.is_ok() { End::Settings } else { lost(false, "stopped".into()) },
-    };
-    let (mut sink, mut stream) = ws.split();
+        changed = me.settings_rx.changed() => Err(on_settings(changed)),
+    }
+}
 
+fn first_mirror(me: &Run, version: Option<String>) -> Mirror {
     let mut mirror = Mirror {
         state: RoomState {
             configured: true,
@@ -665,18 +570,65 @@ async fn link(me: &mut Run, target: &Target) -> End {
         },
         ..Mirror::default()
     };
-    // Keep the previous link's levels until a fresh state arrives; the card is disabled meanwhile.
     let old = me.state.borrow().clone();
     mirror.state.main = old.main;
     mirror.state.phones = old.phones;
     mirror.state.error = old.error;
     me.publish(|s| *s = mirror.state.clone());
+    mirror
+}
 
-    // One write in flight per key bounds the connections clients can open to the room controller.
+async fn close(
+    me: &Run,
+    mut coalescer: Coalescer<Slotted, Reply>,
+    awaiting: VecDeque<(Instant, Vec<Reply>)>,
+    mut tasks: JoinSet<Completed>,
+    mut sink: SplitSink<WebSocketStream<TcpStream>, Message>,
+) {
+    for w in coalescer.drain() {
+        let _ = w.send(Err("The room link was interrupted".into()));
+    }
+    for (_, waiters) in awaiting {
+        for w in waiters {
+            let _ = w.send(Ok(()));
+        }
+    }
+    tasks.abort_all();
+    me.meters.reset();
+    let _ = tokio::time::timeout(Duration::from_secs(1), sink.close()).await;
+}
+
+async fn keep_fresh(room: Cuemix, asked: Arc<Notify>) {
+    loop {
+        asked.notified().await;
+        if let Err(e) = http(&room, "GET", "/api/v1/summary?fresh=true", None).await {
+            tracing::debug!("the room switch was not read again: {e}");
+        }
+        tokio::time::sleep(FRESH_GAP).await;
+    }
+}
+
+async fn link(me: &mut Run, room: &Cuemix) -> End {
+    let lost = |was_up, why: String| End::Lost { was_up, why };
+
+    let version = match probe(me, room).await {
+        Ok(version) => version,
+        Err(end) => return end,
+    };
+
+    let ws = match connect(me, room).await {
+        Ok(ws) => ws,
+        Err(end) => return end,
+    };
+    let (mut sink, mut stream) = ws.split();
+
+    let mut mirror = first_mirror(me, version);
+    let mut fresh = JoinSet::new();
+    fresh.spawn(keep_fresh(room.clone(), me.refresh.clone()));
+
     let mut coalescer: Coalescer<Slotted, Reply> =
         Coalescer::new(MIN_WRITE_INTERVAL).with_after(after);
     let mut tasks: JoinSet<Completed> = JoinSet::new();
-    // Return-level writes wait briefly for an `error` event before they count as accepted.
     let mut awaiting: VecDeque<(Instant, Vec<Reply>)> = VecDeque::new();
     let mut ping = tokio::time::interval_at(Instant::now() + PING_EVERY, PING_EVERY);
     let mut last_rx = Instant::now();
@@ -703,7 +655,6 @@ async fn link(me: &mut Run, target: &Target) -> End {
                 match frame {
                     Some(Ok(Message::Text(text))) => {
                         if tap.handle(text.as_str(), &me.meters, Instant::now()) {
-                            // A meter or patch frame: nothing for the mirror.
                         } else if let Some(message) = room_error(text.as_str()) {
                             tracing::warn!(%message, "the room refused a command");
                             if let Some((_, waiters)) = awaiting.pop_front() {
@@ -740,8 +691,8 @@ async fn link(me: &mut Run, target: &Target) -> End {
             () = flush => {
                 for (key, value, waiters) in coalescer.due(Instant::now()) {
                     let mut post = |body: serde_json::Value, waiters: Vec<Reply>| {
-                        let target = target.clone();
-                        tasks.spawn(async move { (Some(key), post_command(&target, body).await, waiters) });
+                        let room = room.clone();
+                        tasks.spawn(async move { (Some(key), post_command(&room, body).await, waiters) });
                     };
                     match key {
                         Slotted::Level(ch) => post(level_body(ch, value), waiters),
@@ -781,7 +732,6 @@ async fn link(me: &mut Run, target: &Target) -> End {
                         let _ = w.send(result.clone());
                     }
                 }
-                // A task that died (aborted or panicked) must not keep its key busy for ever.
                 Err(_) => coalescer.release_all(),
             },
             _ = ping.tick() => {
@@ -798,17 +748,7 @@ async fn link(me: &mut Run, target: &Target) -> End {
         }
     };
 
-    for w in coalescer.drain() {
-        let _ = w.send(Err("The room link was interrupted".into()));
-    }
-    for (_, waiters) in awaiting {
-        for w in waiters {
-            let _ = w.send(Ok(()));
-        }
-    }
-    tasks.abort_all();
-    me.meters.reset();
-    let _ = tokio::time::timeout(Duration::from_secs(1), sink.close()).await;
+    close(me, coalescer, awaiting, tasks, sink).await;
     end
 }
 
@@ -816,7 +756,6 @@ async fn link(me: &mut Run, target: &Target) -> End {
 mod tests {
     use super::*;
 
-    // Real frames of the room controller (cuemix-web 0.10.0), shortened where marked.
     const SNAPSHOT: &str = r#"{"event":"snapshot","state":{"schema_version":1,"topology":{"mixes":8},"main":{"db":-12.0},"control_room":{"dim":false,"mono":false,"speaker_b":false,"talkback":false,"phones_db":-30.0},"mixes":[]},"session":{"active_preset":null,"modified":false,"connection":"demo","device":null}}"#;
     const POWER_ON: &str = r#"{"event":"power","main":{"on":true,"fading":null,"plug":null,"return_db":null},"phones":{"on":true,"fading":null,"plug":null,"return_db":null}}"#;
     const POWER_OFF: &str = r#"{"event":"power","main":{"on":false,"fading":"out","plug":"warming","return_db":-18.0},"phones":{"on":true,"fading":"in","plug":null}}"#;
@@ -826,7 +765,6 @@ mod tests {
     fn the_mirror_follows_the_real_events() {
         let mut m = Mirror::default();
         assert!(m.apply_text(SNAPSHOT));
-        // Connected only once the snapshot and the power state are both known.
         assert!(!m.state.connected);
         assert_eq!((m.state.main.db, m.state.phones.db), (-12, -30));
         assert!(m.apply_text(POWER_ON));
@@ -841,7 +779,6 @@ mod tests {
         assert!(!m.state.main.on);
         assert_eq!(m.state.main.fading, Some(RoomFade::Out));
         assert_eq!(m.state.main.return_db, Some(-18));
-        // `return_db` may be missing (an older room controller).
         assert_eq!(m.state.phones.fading, Some(RoomFade::In));
         assert_eq!(m.state.phones.return_db, None);
     }
@@ -853,7 +790,6 @@ mod tests {
         let mut m = Mirror::default();
         m.apply_text(SNAPSHOT);
         m.apply_text(POWER_ON);
-        // The fade-out lowers the live level; the level before it stays the one to return to.
         assert!(m.apply_text(FADING_OUT));
         assert_eq!(m.state.main.return_db, Some(-12));
         assert!(m.apply_text(r#"{"event":"changed","params":[{"param":"main_vol","db":-60.0}]}"#));
@@ -862,11 +798,9 @@ mod tests {
         assert!(m.apply_text(r#"{"event":"changed","params":[{"param":"main_vol","db":-100.0}]}"#));
         assert!(m.apply_text(OFF));
         assert_eq!((m.state.main.db, m.state.main.return_db), (-100, Some(-12)));
-        // The other channel is untouched; On forgets the return level.
         assert_eq!(m.state.phones.return_db, None);
         assert!(m.apply_text(POWER_ON));
         assert_eq!(m.state.main.return_db, None);
-        // A return level the room controller sends wins over the remembered one.
         assert!(m.apply_text(POWER_OFF));
         assert_eq!(m.state.main.return_db, Some(-18));
     }
@@ -891,7 +825,6 @@ mod tests {
             assert!(!m.apply_text(text), "{text}");
         }
         assert_eq!(m.state, RoomState::default());
-        // Out-of-range levels are clamped to the room controller's own range.
         assert!(m.apply_text(r#"{"event":"changed","params":[{"param":"main_vol","db":-250.0},{"param":"phones_vol","db":12.0}]}"#));
         assert_eq!((m.state.main.db, m.state.phones.db), (-100, 0));
     }
@@ -919,40 +852,48 @@ mod tests {
 
     #[test]
     fn addresses_become_connect_targets() {
-        let t = |u: &str| target_of(u, false).map(|t| (t.connect, t.host_header));
-        assert_eq!(
-            t("http://192.0.2.9:8080"),
-            Some(("192.0.2.9:8080".into(), "192.0.2.9:8080".into()))
-        );
-        assert_eq!(
-            t("http://cuemix.example.lan"),
-            Some(("cuemix.example.lan:80".into(), "cuemix.example.lan".into()))
-        );
-        assert_eq!(
-            t("http://[::1]:9"),
-            Some(("[::1]:9".into(), "[::1]:9".into()))
-        );
-        assert_eq!(t("http://[::1]"), Some(("[::1]:80".into(), "[::1]".into())));
+        let t = |u: &str| {
+            Cuemix::at(u, false).map(|r| (r.url.host.clone(), r.url.port(), r.url.host_header()))
+        };
+        for (url, host, port, header) in [
+            ("http://192.0.2.9:8080", "192.0.2.9", 8080, "192.0.2.9:8080"),
+            (
+                "http://cuemix.example.lan",
+                "cuemix.example.lan",
+                80,
+                "cuemix.example.lan",
+            ),
+            ("http://[::1]:9", "::1", 9, "[::1]:9"),
+            ("http://[::1]", "::1", 80, "[::1]"),
+        ] {
+            assert_eq!(t(url), Some((host.into(), port, header.into())), "{url}");
+        }
         assert_eq!(t("https://x"), None);
+        assert_eq!(t(""), None);
     }
 
-    #[test]
-    fn http_answers_are_parsed_with_bodies_and_chunks() {
-        let ok = b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 11\r\n\r\n{\"ok\":true}";
+    #[tokio::test]
+    async fn this_machine_is_reached_only_for_the_operators_own_address() {
+        let saved = Cuemix::at("http://127.0.0.1:9", false).unwrap();
+        assert!(saved.resolve().await.is_err());
+        let own = Cuemix::at("http://127.0.0.1:9", true).unwrap();
+        assert_eq!(own.resolve().await.unwrap().port(), 9);
+    }
+
+    #[tokio::test]
+    async fn an_answer_without_a_status_is_an_error() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut s, _) = listener.accept().await.unwrap();
+            let _ = s.read(&mut [0u8; 1024]).await;
+            let _ = s.write_all(b"HTTP/1.1 abc\r\n\r\n").await;
+        });
+        let room = Cuemix::at(&url, true).unwrap();
         assert_eq!(
-            parse_http_response(ok),
-            Ok((200, b"{\"ok\":true}".to_vec()))
-        );
-        let chunked = b"HTTP/1.1 400 Bad Request\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n";
-        assert_eq!(
-            parse_http_response(chunked),
-            Ok((400, b"hello world".to_vec()))
-        );
-        assert!(parse_http_response(b"garbage").is_err());
-        assert!(parse_http_response(b"HTTP/1.1 abc\r\n\r\n").is_err());
-        assert!(
-            parse_http_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n")
-                .is_err()
+            http(&room, "GET", "/api/v1/summary", None).await,
+            Err("not an HTTP answer".to_owned())
         );
     }
 
@@ -971,8 +912,8 @@ mod tests {
         let mut c: Coalescer<Slotted, u32> = Coalescer::new(MIN_WRITE_INTERVAL).with_after(after);
         c.push(Slotted::Level(ch), -20, 1);
         c.push(Slotted::Power(ch), 0, 2);
-        c.push(Slotted::Power(ch), 1, 3); // last wins
-        c.push(Slotted::Power(RoomChannel::Phones), 0, 4); // another channel is free
+        c.push(Slotted::Power(ch), 1, 3);
+        c.push(Slotted::Power(RoomChannel::Phones), 0, 4);
         let mut first = c.due(t0);
         first.sort_by_key(|(_, _, w)| w[0]);
         assert_eq!(
@@ -982,7 +923,6 @@ mod tests {
                 (Slotted::Power(RoomChannel::Phones), 0, vec![4])
             ]
         );
-        // Still in flight: the power change waits, and nothing spins waiting for it.
         assert!(c.due(t0 + Duration::from_secs(1)).is_empty());
         assert_eq!(c.next_due(), None);
         c.finished(Slotted::Level(ch));

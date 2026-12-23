@@ -1,7 +1,3 @@
-//! The root helper, `tonearm host-apply`, started by `tonearm-host.service`. The request is
-//! untrusted input from the unprivileged service: it is removed first and checked again.
-//! Without a request it only writes the status file, which tells the server it is set up.
-
 use std::path::{Path, PathBuf};
 
 use tonearm_proto::host::{
@@ -19,20 +15,14 @@ const MAX_REQUEST: usize = 8 * 1024;
 
 pub const MPD_CONF: &str = "/etc/mpd.conf";
 pub const UNIT_DROPIN: &str = "/etc/systemd/system/tonearm.service.d/20-library.conf";
-/// Sorts after the installer's `tonearm.conf`, whose `ProtectHome=` it may override.
 pub const MPD_DROPIN: &str = "/etc/systemd/system/mpd.service.d/zz-library.conf";
 
-/// What the helper asks of the machine.
 pub trait System {
-    /// The folder as `user` sees it.
     fn probe(&self, user: &str, path: &str) -> Result<FolderReport, String>;
-    /// The path with its links resolved.
     fn resolve(&self, path: &str) -> Result<String, String>;
     fn systemctl(&self, args: &[&str]) -> Result<(), String>;
-    /// Whether the unit still runs a moment after its restart.
     fn stays_up(&self, unit: &str) -> bool;
     fn devices(&self) -> Vec<Device>;
-    /// The playback control of a card (`hw:1`), as the mixer service names it.
     fn control(&self, device: &str) -> Option<String>;
 }
 
@@ -41,12 +31,10 @@ pub struct Helper<S> {
     pub mpd_conf: PathBuf,
     pub unit_dropin: PathBuf,
     pub mpd_dropin: PathBuf,
-    /// The server's state directory: request and status.
     pub state_dir: PathBuf,
     pub system: S,
 }
 
-/// What a file held before a change; `None`: it did not exist.
 struct Before {
     path: PathBuf,
     text: Option<String>,
@@ -76,7 +64,6 @@ impl Before {
     }
 }
 
-/// Writes in place, so the file keeps its owner and mode (`mpd.conf` is `root:tonearm`).
 fn write(path: &Path, text: &str) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -85,8 +72,6 @@ fn write(path: &Path, text: &str) -> Result<(), String> {
 }
 
 impl<S: System> Helper<S> {
-    /// Runs the pending request, if any, and always leaves a fresh status file. `Ok(true)`:
-    /// the music folder changed and the library is to be rescanned.
     pub fn run(&self) -> Result<bool, String> {
         let Some(raw) = take_request(&self.state_dir.join(REQUEST_FILE), MAX_REQUEST) else {
             let last = super::read_status(&self.state_dir).and_then(|s| s.job);
@@ -159,7 +144,6 @@ impl<S: System> Helper<S> {
         }
     }
 
-    /// The report for the folder: what `tonearm` sees, then whether `mpd` can read it too.
     fn look(&self, raw: &str) -> Result<(String, FolderReport), String> {
         let asked = folder_path(raw)?;
         if asked.starts_with("/tmp/") || asked == "/tmp" {
@@ -169,7 +153,6 @@ impl<S: System> Helper<S> {
         if !report.readable {
             return Ok((asked, report));
         }
-        // A link may lead somewhere the rules refuse.
         let path = folder_path(&self.system.resolve(&asked)?)?;
         if self.bundled().is_some() {
             let mpd = self.system.probe("mpd", &path)?;
@@ -259,7 +242,6 @@ impl<S: System> Helper<S> {
         Ok(("Audio output changed".into(), None, false))
     }
 
-    /// As the server decides it: the setting saved from the interface, else the file.
     fn has_cuemix(&self) -> bool {
         let from_file = std::fs::read_to_string(&self.config)
             .ok()
@@ -272,7 +254,6 @@ impl<S: System> Helper<S> {
         }
     }
 
-    /// Writes the files and restarts the units; puts everything back when one does not stay up.
     fn change(&self, changes: &[(Before, String)], units: &[&str]) -> Result<(), String> {
         let apply = || -> Result<(), String> {
             for (before, text) in changes {
@@ -304,7 +285,6 @@ impl<S: System> Helper<S> {
     }
 }
 
-/// The real machine.
 pub struct Machine {
     pub mixer: Socket,
 }
@@ -366,12 +346,12 @@ mod tests {
     use std::cell::RefCell;
 
     use super::*;
+    use crate::testing::TempDir;
     use tonearm_proto::host::OutputKind;
 
     #[derive(Default)]
     struct Fake {
         calls: RefCell<Vec<String>>,
-        /// The unit that does not stay up.
         broken: Option<&'static str>,
         mpd_denied: bool,
         resolves_to: Option<&'static str>,
@@ -399,7 +379,6 @@ mod tests {
             Ok(())
         }
         fn stays_up(&self, unit: &str) -> bool {
-            // The restored settings start again.
             let restarts = self
                 .calls
                 .borrow()
@@ -419,10 +398,8 @@ mod tests {
     const CONFIG: &str = "[library]\nmusic_root = \"/mnt/music\"\n";
     const MPD: &str = "# Written by Tonearm's installer.\nmusic_directory       \"/mnt/music\"\n\naudio_output {\n  type \"null\"\n}\n";
 
-    fn helper(tag: &str, system: Fake) -> (PathBuf, Helper<Fake>) {
-        let d = std::env::temp_dir().join(format!("tonearm-host-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
+    fn helper(tag: &str, system: Fake) -> (TempDir, Helper<Fake>) {
+        let d = TempDir::new(&format!("host-{tag}"));
         std::fs::write(d.join("config.toml"), CONFIG).unwrap();
         std::fs::write(d.join("mpd.conf"), MPD).unwrap();
         let h = Helper {
@@ -430,7 +407,7 @@ mod tests {
             mpd_conf: d.join("mpd.conf"),
             unit_dropin: d.join("tonearm.d/20-library.conf"),
             mpd_dropin: d.join("mpd.d/zz-library.conf"),
-            state_dir: d.clone(),
+            state_dir: d.to_path_buf(),
             system,
         };
         (d, h)
@@ -476,7 +453,6 @@ mod tests {
                 "restart tonearm.service"
             ]
         );
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -498,7 +474,6 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(d.join("mpd.conf")).unwrap(), MPD);
         assert!(!d.join("tonearm.d/20-library.conf").exists());
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -532,7 +507,6 @@ mod tests {
                 CONFIG
             );
             assert!(h.system.calls.borrow().is_empty(), "{tag}");
-            let _ = std::fs::remove_dir_all(&d);
         }
     }
 
@@ -573,7 +547,6 @@ mod tests {
         let (r, job) = ask(&h, Action::Output { output });
         assert!(r.is_err());
         assert!(job.message.contains("not Tonearm's"));
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -584,7 +557,6 @@ mod tests {
         std::fs::write(d.join(REQUEST_FILE), "rm -rf /").unwrap();
         assert!(h.run().is_err());
         assert!(!d.join(REQUEST_FILE).exists());
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -603,12 +575,11 @@ mod tests {
                 "none",
             ),
         ] {
-            let (d, h) = helper(tag, Fake::default());
+            let (_d, h) = helper(tag, Fake::default());
             std::fs::write(&h.config, config).unwrap();
             h.set_output(1, &output).unwrap();
             let conf = std::fs::read_to_string(&h.mpd_conf).unwrap();
             assert!(conf.contains(&format!("mixer_type \"{mixer}\"")), "{conf}");
-            let _ = std::fs::remove_dir_all(d);
         }
     }
 }

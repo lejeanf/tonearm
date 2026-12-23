@@ -1,12 +1,10 @@
-//! Peak envelopes for the seek bar (docs/ARCHITECTURE.md, "Seek bar and waveform"). Music
-//! files are only ever opened for reading.
-
 pub mod decode;
 
+use crate::util::lock;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
@@ -14,7 +12,6 @@ use tonearm_proto::{Player, Queue, ServerMsg};
 
 pub use decode::{BUCKETS, DecodeError, Limits};
 
-/// Part of the cache key: bump it when the envelope changes.
 pub const VERSION: u8 = 1;
 const MAX_FILE_BYTES: u64 = 4 << 30;
 const MAX_URI_BYTES: usize = 1024;
@@ -22,20 +19,14 @@ pub const MAX_PENDING: usize = 16;
 pub const MAX_CACHE_FILES: usize = 20_000;
 const MAX_MEMORY: usize = 512;
 const DIR: &str = "waveform";
-/// What a decoder is tried on (symphonia sniffs the content as well).
 const EXTENSIONS: &[&str] = &[
     "flac", "mp3", "m4a", "mp4", "aac", "ogg", "oga", "wav", "wave",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Lookup {
-    /// [`BUCKETS`] values; `key` changes when the file does.
-    Ready {
-        key: String,
-        bytes: Arc<[u8]>,
-    },
+    Ready { key: String, bytes: Arc<[u8]> },
     Computing,
-    /// No waveform for this path (not audio, not under the root, or it cannot be decoded).
     Unavailable,
     Busy,
 }
@@ -59,6 +50,8 @@ struct Shared {
     limits: Limits,
     max_files: usize,
     state: Mutex<State>,
+    #[cfg(test)]
+    hold: Arc<Mutex<()>>,
 }
 
 struct Job {
@@ -66,7 +59,6 @@ struct Job {
     path: PathBuf,
 }
 
-/// The worker stops when this is dropped.
 pub struct Waveforms {
     root: PathBuf,
     shared: Arc<Shared>,
@@ -93,11 +85,6 @@ impl Source {
     }
 }
 
-fn lock(m: &Mutex<State>) -> MutexGuard<'_, State> {
-    m.lock().unwrap_or_else(|p| p.into_inner())
-}
-
-/// The only place a requested path becomes a file: strictly under the canonical music root.
 fn resolve(root: &Path, uri: &str) -> Option<Source> {
     if uri.is_empty() || uri.len() > MAX_URI_BYTES || uri.contains("://") || uri.contains('\0') {
         return None;
@@ -129,7 +116,6 @@ fn resolve(root: &Path, uri: &str) -> Option<Source> {
 }
 
 impl Waveforms {
-    /// The service for `root`, caching under `state_dir` (memory only without one).
     pub fn new(root: PathBuf, state_dir: Option<&Path>) -> Arc<Self> {
         Self::with_limits(root, state_dir, Limits::default(), MAX_CACHE_FILES)
     }
@@ -145,6 +131,8 @@ impl Waveforms {
             limits,
             max_files,
             state: Mutex::new(State::default()),
+            #[cfg(test)]
+            hold: Arc::default(),
         });
         let (tx, rx) = channel::<Job>();
         let worker = shared.clone();
@@ -163,8 +151,6 @@ impl Waveforms {
         })
     }
 
-    /// The envelope of `uri`, started in the background when it is not cached. Blocks on
-    /// the file system briefly: call it from a blocking context.
     pub fn lookup(&self, uri: &str) -> Lookup {
         let Some(src) = resolve(&self.root, uri) else {
             return Lookup::Unavailable;
@@ -251,11 +237,9 @@ impl Shared {
         Some(self.dir.as_ref()?.join(format!("{key}.wf")))
     }
 
-    /// A cached envelope; an empty file records "no decoder for this file".
     fn read_disk(&self, key: &str) -> Option<Slot> {
         let path = self.file(key)?;
         let bytes = std::fs::read(&path).ok()?;
-        // Mark it as used (the clean-up drops the least recently used first).
         if let Ok(f) = std::fs::File::open(&path) {
             let _ = f.set_modified(SystemTime::now());
         }
@@ -267,6 +251,8 @@ impl Shared {
     }
 
     fn run(&self, job: Job) {
+        #[cfg(test)]
+        let _held = lock(&self.hold);
         let result = decode::envelope(&job.path, &self.limits);
         let slot = match result {
             Ok(bytes) => {
@@ -277,7 +263,6 @@ impl Shared {
                 self.write_disk(&job.key, &[]);
                 Slot::Missing
             }
-            // A limit or a damaged file: remembered until restart only.
             Err(_) => Slot::Missing,
         };
         let mut st = lock(&self.state);
@@ -292,7 +277,9 @@ impl Shared {
         if std::fs::create_dir_all(dir).is_err() {
             return;
         }
-        if crate::fsutil::write_atomic(&path, bytes, 0o644).is_err() {
+        if !crate::space::cache_room(dir, bytes.len())
+            || crate::fsutil::write_atomic(&path, bytes, 0o644).is_err()
+        {
             return;
         }
         let prune = {
@@ -306,7 +293,6 @@ impl Shared {
     }
 }
 
-/// Keeps the newest 90 % of `max_files` when the folder holds more than `max_files`.
 pub fn prune_dir(dir: &Path, max_files: usize) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -326,8 +312,6 @@ pub fn prune_dir(dir: &Path, max_files: usize) {
     }
 }
 
-/// Decoding must not compete with playback and the interface: the worker thread asks the
-/// kernel for the lowest priority (on Linux a priority belongs to the calling thread).
 fn lower_priority() {
     #[cfg(target_os = "linux")]
     {
@@ -338,7 +322,6 @@ fn lower_priority() {
     }
 }
 
-/// The track after the current one, when it has a path (not a stream).
 fn upcoming(player: &Player, queue: &Queue) -> (Option<String>, Option<String>) {
     let cur = player.current.as_ref().map(|t| t.uri.clone());
     let next = player
@@ -348,7 +331,6 @@ fn upcoming(player: &Player, queue: &Queue) -> (Option<String>, Option<String>) 
     (cur, next)
 }
 
-/// Warms the envelopes of the current and the next track as the player moves.
 pub fn spawn_prefetch(wf: Arc<Waveforms>, player: crate::engine::Handle) {
     let weak = Arc::downgrade(&wf);
     drop(wf);
@@ -398,13 +380,7 @@ pub fn spawn_prefetch(wf: Arc<Waveforms>, player: crate::engine::Handle) {
 mod tests {
     use super::decode::tests::{temp, wav};
     use super::*;
-
-    fn music() -> PathBuf {
-        let p = temp("x.wav", b"");
-        let root = p.parent().unwrap().to_path_buf();
-        std::fs::remove_file(p).unwrap();
-        root
-    }
+    use crate::testing::TempDir;
 
     fn wait(wf: &Arc<Waveforms>, uri: &str) -> Lookup {
         for _ in 0..200 {
@@ -418,7 +394,7 @@ mod tests {
 
     #[test]
     fn paths_that_leave_the_root_are_refused() {
-        let root = music();
+        let root = TempDir::new("wf-music");
         std::fs::write(root.join("a.wav"), wav(8000, 800, |_| 1)).unwrap();
         assert!(resolve(&root, "a.wav").is_some());
         for bad in [
@@ -441,18 +417,18 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_link_out_of_the_root_is_refused() {
-        let root = music();
-        let outside = temp("secret.wav", &wav(8000, 800, |_| 1));
+        let root = TempDir::new("wf-music");
+        let (_outside, outside) = temp("secret.wav", &wav(8000, 800, |_| 1));
         std::os::unix::fs::symlink(&outside, root.join("link.wav")).unwrap();
         assert!(resolve(&root, "link.wav").is_none());
     }
 
     #[test]
     fn computes_then_serves_from_memory_and_disk() {
-        let root = music();
-        let state = temp("state", b"").parent().unwrap().to_path_buf();
+        let root = TempDir::new("wf-music");
+        let state = TempDir::new("wf-state");
         std::fs::write(root.join("t.wav"), wav(8000, 16_000, |i| (i % 1000) as i16)).unwrap();
-        let wf = Waveforms::new(root.clone(), Some(&state));
+        let wf = Waveforms::new(root.to_path_buf(), Some(&state));
         assert_eq!(wf.lookup("t.wav"), Lookup::Computing);
         let Lookup::Ready { key, bytes } = wait(&wf, "t.wav") else {
             panic!("not ready");
@@ -461,7 +437,7 @@ mod tests {
         assert!(matches!(wf.lookup("t.wav"), Lookup::Ready { key: k, .. } if k == key));
         assert!(state.join(DIR).join(format!("{key}.wf")).exists());
 
-        let again = Waveforms::new(root.clone(), Some(&state));
+        let again = Waveforms::new(root.to_path_buf(), Some(&state));
         assert!(matches!(again.lookup("t.wav"), Lookup::Ready { key: k, .. } if k == key));
 
         std::fs::write(root.join("t.wav"), wav(8000, 24_000, |i| (i % 500) as i16)).unwrap();
@@ -474,17 +450,18 @@ mod tests {
 
     #[test]
     fn an_undecodable_file_is_unavailable_and_remembered() {
-        let root = music();
-        let state = temp("state", b"").parent().unwrap().to_path_buf();
+        let root = TempDir::new("wf-music");
+        let state = TempDir::new("wf-state");
         std::fs::write(root.join("c.ogg"), b"OggS but really not audio at all").unwrap();
-        let wf = Waveforms::new(root, Some(&state));
+        let wf = Waveforms::new(root.to_path_buf(), Some(&state));
         assert_eq!(wait(&wf, "c.ogg"), Lookup::Unavailable);
         assert_eq!(wf.lookup("c.ogg"), Lookup::Unavailable);
     }
 
     #[test]
     fn the_cache_folder_is_bounded_and_drops_the_oldest() {
-        let dir = temp("d", b"").parent().unwrap().join("cache");
+        let tmp = TempDir::new("wf-prune");
+        let dir = tmp.join("cache");
         std::fs::create_dir_all(&dir).unwrap();
         for i in 0..30u32 {
             let p = dir.join(format!("{i:02}.wf"));
@@ -511,20 +488,20 @@ mod tests {
 
     #[test]
     fn the_queue_of_work_is_bounded() {
-        let root = music();
-        let tight = Limits {
-            max_time: Duration::from_millis(1),
-            ..Limits::default()
-        };
-        let wf = Waveforms::with_limits(root.clone(), None, tight, 10);
-        let mut busy = false;
-        for i in 0..(MAX_PENDING * 4) {
-            let name = format!("n{i}.wav");
-            std::fs::write(root.join(&name), wav(8000, 400_000 + i, |_| 7)).unwrap();
-            busy |= wf.lookup(&name) == Lookup::Busy;
-        }
-        // The worker is fast on short files; either way nothing queues without bound.
-        assert!(lock(&wf.shared.state).pending <= MAX_PENDING);
-        let _ = busy;
+        let root = TempDir::new("wf-music");
+        let wf = Waveforms::new(root.to_path_buf(), None);
+        let hold = wf.shared.hold.clone();
+        let held = lock(&hold);
+        let asked: Vec<Lookup> = (0..=MAX_PENDING)
+            .map(|i| {
+                let name = format!("n{i}.wav");
+                std::fs::write(root.join(&name), wav(8000, 800, |_| 7)).unwrap();
+                wf.lookup(&name)
+            })
+            .collect();
+        assert_eq!(asked[..MAX_PENDING], vec![Lookup::Computing; MAX_PENDING]);
+        assert_eq!(asked[MAX_PENDING], Lookup::Busy);
+        drop(held);
+        assert!(matches!(wait(&wf, "n0.wav"), Lookup::Ready { .. }));
     }
 }

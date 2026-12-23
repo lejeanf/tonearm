@@ -1,6 +1,3 @@
-//! `automations.json` in the state directory. An unreadable file is never overwritten:
-//! the store comes up empty and refuses changes.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -13,7 +10,7 @@ use tonearm_proto::automation::{
 pub const FILE_NAME: &str = "automations.json";
 const SCHEMA_VERSION: u32 = 1;
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct FileData {
     version: u32,
     next_device: u32,
@@ -21,7 +18,6 @@ struct FileData {
     devices: Vec<Device>,
     rules: Vec<Rule>,
     last_runs: Vec<LastRun>,
-    /// Rule id → time of its last complete run (once-a-day).
     last_ok: BTreeMap<u32, u64>,
 }
 
@@ -30,6 +26,7 @@ pub struct Store {
     path: Option<PathBuf>,
     data: FileData,
     blocked: Option<String>,
+    runs_unsaved: String,
 }
 
 impl Store {
@@ -44,6 +41,7 @@ impl Store {
                 ..FileData::default()
             },
             blocked: None,
+            runs_unsaved: String::new(),
         };
         let Some(path) = path else { return store };
         match std::fs::read_to_string(&path) {
@@ -96,20 +94,28 @@ impl Store {
         }
     }
 
-    fn save(&self) -> Result<(), String> {
+    fn save(&self, data: &FileData) -> Result<(), String> {
         let Some(path) = &self.path else {
             return Ok(());
         };
-        let json = serde_json::to_vec_pretty(&self.data).map_err(|e| e.to_string())?;
+        let json = serde_json::to_vec_pretty(data).map_err(|e| e.to_string())?;
         crate::fsutil::write_atomic(path, &json, 0o600).map_err(|e| {
             tracing::warn!(file = %path.display(), error = %e, "cannot save automations");
-            "The automations can't be saved".to_owned()
+            let why = crate::fileerror::FileError::from(e);
+            format!("The automations can't be saved: {why}")
         })
     }
 
-    /// `id` 0 adds. Model and password flag are the server's to set.
+    fn commit(&mut self, next: FileData) -> Result<(), String> {
+        self.save(&next)?;
+        self.data = next;
+        self.runs_unsaved.clear();
+        Ok(())
+    }
+
     pub fn put_device(&mut self, mut d: Device, has_password: bool) -> Result<u32, String> {
         self.writable()?;
+        let mut next = self.data.clone();
         let name = d.name.trim().to_owned();
         if name.is_empty() || name.chars().count() > MAX_NAME || name.chars().any(char::is_control)
         {
@@ -129,44 +135,45 @@ impl Store {
             .take(48)
             .collect();
         if d.id == 0 {
-            if self.data.devices.len() >= MAX_DEVICES {
+            if next.devices.len() >= MAX_DEVICES {
                 return Err(format!("At most {MAX_DEVICES} devices"));
             }
-            d.id = self.data.next_device;
-            self.data.next_device += 1;
-            self.data.devices.push(d.clone());
+            d.id = next.next_device;
+            next.next_device += 1;
+            next.devices.push(d.clone());
         } else {
-            let slot = self
-                .data
+            let slot = next
                 .devices
                 .iter_mut()
                 .find(|x| x.id == d.id)
                 .ok_or("That device was removed")?;
             *slot = d.clone();
         }
-        self.save()?;
+        self.commit(next)?;
         Ok(d.id)
     }
 
     pub fn remove_device(&mut self, id: u32) -> Result<(), String> {
         self.writable()?;
-        if let Some(r) = self.data.rules.iter().find(|r| uses_device(r, id)) {
+        let mut next = self.data.clone();
+        if let Some(r) = next.rules.iter().find(|r| uses_device(r, id)) {
             return Err(format!(
                 "The automation \u{201c}{}\u{201d} uses this device: change or delete it first",
                 r.name
             ));
         }
-        let before = self.data.devices.len();
-        self.data.devices.retain(|d| d.id != id);
-        if self.data.devices.len() == before {
+        let had = next.devices.len();
+        next.devices.retain(|d| d.id != id);
+        if next.devices.len() == had {
             return Err("That device was removed".into());
         }
-        self.save()
+        self.commit(next)
     }
 
     pub fn put_rule(&mut self, mut r: Rule) -> Result<u32, String> {
         self.writable()?;
-        let ids: Vec<u32> = self.data.devices.iter().map(|d| d.id).collect();
+        let mut next = self.data.clone();
+        let ids: Vec<u32> = next.devices.iter().map(|d| d.id).collect();
         validate_rule(&r, &ids)?;
         r.name = r.name.trim().to_owned();
         for a in &mut r.actions {
@@ -175,47 +182,47 @@ impl Store {
             }
         }
         if r.id == 0 {
-            if self.data.rules.len() >= MAX_RULES {
+            if next.rules.len() >= MAX_RULES {
                 return Err(format!("At most {MAX_RULES} automations"));
             }
-            r.id = self.data.next_rule;
-            self.data.next_rule += 1;
-            self.data.rules.push(r.clone());
+            r.id = next.next_rule;
+            next.next_rule += 1;
+            next.rules.push(r.clone());
         } else {
-            let slot = self
-                .data
+            let slot = next
                 .rules
                 .iter_mut()
                 .find(|x| x.id == r.id)
                 .ok_or("That automation was deleted")?;
             *slot = r.clone();
         }
-        self.save()?;
+        self.commit(next)?;
         Ok(r.id)
     }
 
     pub fn remove_rule(&mut self, id: u32) -> Result<(), String> {
         self.writable()?;
-        let before = self.data.rules.len();
-        self.data.rules.retain(|r| r.id != id);
-        if self.data.rules.len() == before {
+        let mut next = self.data.clone();
+        let had = next.rules.len();
+        next.rules.retain(|r| r.id != id);
+        if next.rules.len() == had {
             return Err("That automation was deleted".into());
         }
-        self.data.last_runs.retain(|l| l.rule != id);
-        self.data.last_ok.remove(&id);
-        self.save()
+        next.last_runs.retain(|l| l.rule != id);
+        next.last_ok.remove(&id);
+        self.commit(next)
     }
 
     pub fn enable_rule(&mut self, id: u32, on: bool) -> Result<(), String> {
         self.writable()?;
-        let r = self
-            .data
+        let mut next = self.data.clone();
+        let r = next
             .rules
             .iter_mut()
             .find(|r| r.id == id)
             .ok_or("That automation was deleted")?;
         r.enabled = on;
-        self.save()
+        self.commit(next)
     }
 
     pub fn record(&mut self, run: LastRun) {
@@ -225,8 +232,12 @@ impl Store {
         self.data.last_runs.retain(|l| l.rule != run.rule);
         self.data.last_runs.push(run);
         if self.blocked.is_none() {
-            let _ = self.save();
+            self.runs_unsaved = self.save(&self.data).err().unwrap_or_default();
         }
+    }
+
+    pub fn runs_unsaved(&self) -> &str {
+        &self.runs_unsaved
     }
 }
 
@@ -244,6 +255,7 @@ pub fn uses_device(r: &Rule, id: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TempDir;
     use tonearm_proto::automation::template;
 
     fn device() -> Device {
@@ -259,7 +271,7 @@ mod tests {
 
     #[test]
     fn rules_and_runs_survive_a_restart() {
-        let dir = tempdir();
+        let dir = TempDir::new("auto");
         let mut s = Store::open(Some(&dir));
         let d = s.put_device(device(), true).unwrap();
         let mut r = template(0, d, "Morning");
@@ -286,6 +298,55 @@ mod tests {
     }
 
     #[test]
+    fn a_change_that_cannot_be_saved_is_taken_back() {
+        let dir = TempDir::new("autounsaved");
+        let mut s = Store::open(Some(&dir));
+        let d = s.put_device(device(), false).unwrap();
+        let spare = s.put_device(device(), false).unwrap();
+        let id = s.put_rule(template(0, d, "Morning")).unwrap();
+        let before = serde_json::to_value(&s.data).unwrap();
+        let file = dir.join(FILE_NAME);
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(file.join("in the way")).unwrap();
+        let on = s.rule(id).unwrap().enabled;
+        let refused = [
+            s.put_device(device(), false).map(drop),
+            s.remove_device(spare),
+            s.put_rule(template(0, d, "Evening")).map(drop),
+            s.enable_rule(id, !on),
+            s.remove_rule(id),
+        ];
+        assert!(refused.iter().all(Result::is_err), "{refused:?}");
+        assert_eq!(serde_json::to_value(&s.data).unwrap(), before);
+    }
+
+    #[test]
+    fn a_run_that_cannot_be_saved_is_kept_and_said_until_a_save_works() {
+        let dir = TempDir::new("autorun");
+        let mut s = Store::open(Some(&dir));
+        let d = s.put_device(device(), false).unwrap();
+        let id = s.put_rule(template(0, d, "Morning")).unwrap();
+        let run = |ts_ms| LastRun {
+            rule: id,
+            ts_ms,
+            outcome: Outcome::Ran,
+            reason: None,
+        };
+        s.record(run(1_000));
+        assert_eq!(s.runs_unsaved(), "");
+        let file = dir.join(FILE_NAME);
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(file.join("in the way")).unwrap();
+        s.record(run(2_000));
+        assert_eq!(s.last_ok(id), Some(2_000), "it must not run twice today");
+        assert!(s.runs_unsaved().contains("can't be saved"));
+        std::fs::remove_dir_all(&file).unwrap();
+        s.enable_rule(id, true).unwrap();
+        assert_eq!(s.runs_unsaved(), "");
+        assert_eq!(Store::open(Some(&dir)).last_ok(id), Some(2_000));
+    }
+
+    #[test]
     fn a_device_in_use_cannot_be_removed() {
         let mut s = Store::open(None);
         let d = s.put_device(device(), false).unwrap();
@@ -297,7 +358,7 @@ mod tests {
 
     #[test]
     fn a_damaged_file_is_kept_and_blocks_changes() {
-        let dir = tempdir();
+        let dir = TempDir::new("auto");
         std::fs::write(dir.join(FILE_NAME), "{ not json").unwrap();
         let mut s = Store::open(Some(&dir));
         assert!(s.put_device(device(), false).is_err());
@@ -316,18 +377,5 @@ mod tests {
         let mut d = device();
         d.channel = 9;
         assert!(s.put_device(d, false).is_err());
-    }
-
-    fn tempdir() -> PathBuf {
-        let n: u64 = rand_u64();
-        let dir = std::env::temp_dir().join(format!("tonearm-auto-{n:x}"));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    fn rand_u64() -> u64 {
-        let mut b = [0u8; 8];
-        getrandom::fill(&mut b).unwrap();
-        u64::from_le_bytes(b)
     }
 }

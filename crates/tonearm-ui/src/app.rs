@@ -13,15 +13,15 @@ use crate::library;
 use crate::live::{self, Live};
 use crate::media;
 use crate::now_playing::{NowPlaying, STORAGE_KEY};
+use crate::place;
 use crate::route::{Route, Section, Tab};
 use crate::station;
 use crate::trail::Trail;
-use crate::ui::{Ic, Logo, Store, go};
-use crate::views::playlists::AddToPlaylist;
+use crate::ui::{Ic, Logo, go, provide_store};
+use crate::views::add_to_playlist::AddToPlaylist;
 use crate::views::seek::{Peaks, Scrub, SeekBar, use_waveform};
 use crate::ws::{Conn, Status};
 
-// Runtime strings: `view!` templates literal-only elements, which breaks SVG `<use_>`.
 const ICON_PLAY: &str = "#i-play";
 const ICON_PREV: &str = "#i-prev";
 const ICON_NEXT: &str = "#i-next";
@@ -35,7 +35,7 @@ fn progress(live: Live) -> String {
     format!("{}%", live::percent(live.elapsed_ms.get(), dur))
 }
 
-fn storage() -> Option<Storage> {
+pub fn storage() -> Option<Storage> {
     web_sys::window()?.local_storage().ok()?
 }
 
@@ -46,7 +46,6 @@ pub fn current_route() -> Route {
     Route::from_hash(&hash)
 }
 
-/// The page under the player: the player itself opens over the music page.
 fn page_of(route: Route) -> Route {
     if route == Route::Player {
         Route::Artists
@@ -146,7 +145,6 @@ fn back_of(r: Route) -> Option<(Route, String)> {
 
 fn banner_text(live: Live, conn: Conn) -> Option<&'static str> {
     if conn.status.get() != Status::Connected {
-        // The first connect is not an outage.
         return conn
             .server_version
             .with(Option::is_some)
@@ -155,7 +153,6 @@ fn banner_text(live: Live, conn: Conn) -> Option<&'static str> {
     (live.ready.get() && !live.mpd_up.get()).then_some("Reconnecting to player")
 }
 
-/// This page's interface build (the `ta-build` meta tag written by `scripts/gen-sw.sh`).
 fn page_build() -> Option<String> {
     document()
         .query_selector(r#"meta[name="ta-build"]"#)
@@ -164,9 +161,6 @@ fn page_build() -> Option<String> {
         .and_then(|m| m.get_attribute("content"))
 }
 
-/// Reloads a page left on an older interface once no update job is running (docs/ARCHITECTURE.md,
-/// "Performance rules"). The signal is true when a reload was already tried and did not bring
-/// that build.
 fn follow_server_version(conn: Conn) -> RwSignal<bool> {
     let stale = RwSignal::new(false);
     let own_build = page_build();
@@ -185,7 +179,6 @@ fn follow_server_version(conn: Conn) -> RwSignal<bool> {
         if version == env!("CARGO_PKG_VERSION") && !other_build {
             stale.set(false);
         } else if connected && !busy {
-            // taRefresh reloads once per value: the build tells two betas of one version apart.
             let target = match server_build {
                 Some(b) => format!("{version}+{b}"),
                 None => version,
@@ -207,8 +200,7 @@ pub fn App() -> impl IntoView {
     let live = conn.live;
     library::install(conn);
 
-    let store = Store::new();
-    provide_context(store);
+    let store = provide_store();
     Effect::new(move |_| {
         if let Some(msg) = conn.refused.get() {
             store.flash(&msg);
@@ -245,12 +237,21 @@ pub fn App() -> impl IntoView {
     note_navigation(start, true);
     let _ = window_event_listener(leptos::ev::hashchange, move |_| {
         let r = current_route();
+        let from = base.get_untracked();
+        place::cancel();
+        if let Some(left) = place::read() {
+            TRAIL.with_borrow_mut(|t| t.leave(left));
+        }
         note_navigation(r, false);
         route.set(r);
-        if r != Route::Player {
+        if r != Route::Player && r != from {
+            if let Some(back) = TRAIL.with_borrow(Trail::place) {
+                place::restore(back);
+            }
             base.set(r);
         }
     });
+    place::stop_on_input();
     Effect::new(move |_| {
         document().set_title(&format!("{} · Tonearm", page_title(base.get())));
     });
@@ -259,10 +260,11 @@ pub fn App() -> impl IntoView {
         Route::RadiosDiscover => Route::Radios,
         r => r,
     });
-    // Read, not `track()`: a memo only follows its sources when its value is read.
     Effect::new(move |_| {
         key.get();
-        if let Some(shell) = document().query_selector(".shell").ok().flatten() {
+        if place::pending().is_none()
+            && let Some(shell) = document().query_selector(".shell").ok().flatten()
+        {
             shell.scroll_to_with_x_and_y(0.0, 0.0);
         }
     });
@@ -323,21 +325,6 @@ pub fn App() -> impl IntoView {
                         })
                 }}
                 <h1 id="page-title">{move || page_title(base.get())}</h1>
-                {move || {
-                    shows_sample(base.get())
-                        .then(|| {
-                            view! {
-                                <span
-                                    class="pill"
-                                    role="note"
-                                    aria-label="Preview: this page shows sample data, not your library or settings"
-                                >
-                                    <i></i>
-                                    "Preview"
-                                </span>
-                            }
-                        })
-                }}
                 {move || {
                     conn.server_beta
                         .get()
@@ -506,46 +493,5 @@ pub fn App() -> impl IntoView {
                     .collect_view()}
             </nav>
         </div>
-    }
-}
-
-fn shows_sample(r: Route) -> bool {
-    match r {
-        Route::Radios
-        | Route::RadiosDiscover
-        | Route::Player
-        | Route::Queue
-        | Route::Settings
-        | Route::Artists
-        | Route::Artist(_)
-        | Route::Album(_)
-        | Route::Requests
-        | Route::RequestArtist(_)
-        | Route::RequestLabel(_)
-        | Route::RequestComplete(_)
-        | Route::Covers
-        | Route::Tidy
-        | Route::TidyAlbum(_)
-        | Route::TidyNames(_)
-        | Route::Duplicates
-        | Route::DuplicatesOf(_)
-        | Route::Rated
-        | Route::Trash
-        | Route::Playlists
-        | Route::Playlist(_)
-        | Route::Device(_)
-        | Route::Automation(_) => false,
-        Route::Section(s) => !matches!(
-            s,
-            Section::Playback
-                | Section::RoomAudio
-                | Section::Radios
-                | Section::Requests
-                | Section::Updates
-                | Section::About
-                | Section::Activity
-                | Section::Devices
-                | Section::Automations
-        ),
     }
 }

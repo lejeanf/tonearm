@@ -1,8 +1,4 @@
-//! The second sound card's volume, turned through the mixer service (`crate::mixer`).
-//!
-//! MPD has one volume, and its own `setvol` reaches every output that has a mixer, so the
-//! headphones output has none (`mixer_type "none"`); this module owns that card's control.
-
+use crate::util::lock;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -14,12 +10,9 @@ use crate::coalesce::{Coalescer, Outcome};
 use crate::host::{self, Host};
 use crate::mixer::{Card, Socket};
 
-/// Where unmuting goes back to when the card has no mute switch and its level was lost.
 const UNMUTE_PERCENT: u8 = 25;
 const POLL: Duration = Duration::from_secs(5);
-/// Two writes to the card are at least this far apart.
 const MIN_WRITE_INTERVAL: Duration = Duration::from_millis(50);
-/// Commands waiting for the worker; more are refused.
 const QUEUE: usize = 32;
 const NO_CARD: &str = "The headphones card is not available";
 
@@ -35,16 +28,13 @@ enum Slot {
     Mute,
 }
 
-/// A mute never overtakes a level write.
 fn after(slot: Slot) -> Option<Slot> {
     (slot == Slot::Mute).then_some(Slot::Volume)
 }
 
-/// What the card is, as far as commands need to know.
 #[derive(Debug, Clone, Copy, Default)]
 struct Model {
     state: HeadphonesState,
-    /// Muting is the card's own switch; else it sets the level to 0.
     switch: bool,
 }
 
@@ -57,11 +47,11 @@ struct Inner {
 
 impl Inner {
     fn model(&self) -> Model {
-        *self.model.lock().unwrap_or_else(|p| p.into_inner())
+        *lock(&self.model)
     }
 
     fn store(&self, model: Model) {
-        *self.model.lock().unwrap_or_else(|p| p.into_inner()) = model;
+        *lock(&self.model) = model;
         self.state.send_if_modified(|s| {
             let changed = *s != model.state;
             *s = model.state;
@@ -69,14 +59,12 @@ impl Inner {
         });
     }
 
-    /// The card chosen in Settings, as the mixer service names it.
     fn card_id(&self) -> Option<String> {
         let output = self.host.info().output?;
         let device = host::control_device(&output.headphones)?;
         device.strip_prefix("hw:").map(str::to_owned)
     }
 
-    /// Reads the card: what the interface shows after a start or a change of card.
     fn refresh(&self) {
         let model = self
             .card_id()
@@ -143,8 +131,6 @@ pub struct Headphones {
 }
 
 impl Headphones {
-    /// Starts the worker that writes to the card (a drag becomes a few writes, the last value
-    /// winning) and the poll that follows the card chosen in Settings. Needs a Tokio runtime.
     pub fn start(host: Arc<Host>, socket: std::path::PathBuf) -> Self {
         Self::with(host, Box::new(Socket::new(socket)))
     }
@@ -217,7 +203,6 @@ fn push(coalescer: &mut Coalescer<Slot, Reply>, (cmd, reply): (Cmd, Reply)) {
     }
 }
 
-/// Reads the card again when the one chosen in Settings changes.
 async fn follow(inner: Arc<Inner>) {
     let mut seen: Option<Option<String>> = None;
     loop {
@@ -243,21 +228,13 @@ mod tests {
 
     use super::*;
     use crate::mixer::Level;
+    use crate::testing::TempDir;
 
-    /// A card kept in memory; `fail` makes every write fail.
     struct Fake {
         level: Lock<(u8, Option<bool>)>,
         writes: Lock<Vec<String>>,
         fail: bool,
-        dir: Lock<Option<std::path::PathBuf>>,
-    }
-
-    impl Drop for Fake {
-        fn drop(&mut self) {
-            if let Some(dir) = self.dir.lock().unwrap().take() {
-                let _ = std::fs::remove_dir_all(dir);
-            }
-        }
+        dir: Lock<Option<TempDir>>,
     }
 
     impl Card for Fake {
@@ -302,19 +279,19 @@ mod tests {
                 self.0.switch(c, on)
             }
         }
-        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("tonearm-hp-{}-{n}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        *fake.dir.lock().unwrap() = Some(dir.clone());
+        let dir = TempDir::new("hp");
         let status = r#"{"job":null,"bundled_mpd":true,"output":{"kind":"alsa","device":"hw:0,0","headphones":"hw:1,0"},"devices":[]}"#;
         std::fs::write(dir.join(host::STATUS_FILE), status).unwrap();
         let inner = Inner {
             card: Box::new(Shared(fake.clone())),
-            host: Arc::new(Host::new(Some(dir), std::path::PathBuf::from("/m"))),
+            host: Arc::new(Host::new(
+                Some(dir.to_path_buf()),
+                std::path::PathBuf::from("/m"),
+            )),
             model: Mutex::default(),
             state: watch::channel(HeadphonesState::default()).0,
         };
+        *fake.dir.lock().unwrap() = Some(dir);
         inner.refresh();
         (inner, fake)
     }

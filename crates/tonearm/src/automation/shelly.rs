@@ -1,16 +1,12 @@
-//! Reads a Shelly Gen2+ device over HTTP RPC, local network only.
-//! See docs/ARCHITECTURE.md, "Shelly outbound rules and login".
-
+use crate::net::http::{Target, Version, request};
+use crate::util::hex;
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use sha2::{Digest as _, Sha256};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
 
 const EXCHANGE_TIMEOUT: Duration = Duration::from_millis(2500);
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(2);
-/// A status answer is a few hundred bytes.
 const MAX_ANSWER: usize = 16 * 1024;
 const USER: &str = "admin";
 pub const UNREACHABLE: &str = "Can't reach the device";
@@ -22,7 +18,6 @@ pub struct Addr {
 }
 
 impl Addr {
-    /// `host`, `host:port`, `[v6]` or `[v6]:port`. No scheme, path or user name.
     pub fn parse(raw: &str) -> Result<Self, String> {
         let bad = || "Enter the device's address, as the Shelly app shows it".to_owned();
         let s = raw.trim();
@@ -57,19 +52,6 @@ impl Addr {
         }
         Ok(Self { host, port })
     }
-
-    fn host_header(&self) -> String {
-        let h = if self.host.contains(':') {
-            format!("[{}]", self.host)
-        } else {
-            self.host.clone()
-        };
-        if self.port == 80 {
-            h
-        } else {
-            format!("{h}:{}", self.port)
-        }
-    }
 }
 
 fn valid_host_name(h: &str) -> bool {
@@ -82,7 +64,6 @@ fn valid_host_name(h: &str) -> bool {
         })
 }
 
-/// Whether a device may live at `ip`: the local network only. `loopback` is for tests.
 pub fn lan_ip(ip: IpAddr, loopback: bool) -> bool {
     match ip {
         IpAddr::V4(v4) => v4.is_private() || (loopback && v4.is_loopback()),
@@ -97,18 +78,15 @@ pub fn lan_ip(ip: IpAddr, loopback: bool) -> bool {
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Policy {
-    /// Accept loopback addresses (tests run a fake device on 127.0.0.1).
     pub allow_loopback: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Status {
     pub watts: f64,
-    /// `None` on a meter without a relay.
     pub output: Option<bool>,
 }
 
-/// A failed read: `user` is safe to show, `detail` is for the log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadError {
     pub user: String,
@@ -135,7 +113,6 @@ pub async fn status(
     let (code, body) = get(&target, addr, &path, password).await?;
     let v = json(code, &body)?;
     if v.get("code").is_some() || code == 404 {
-        // No switch component: a power meter (PM Mini) reports through PM1.
         let path = format!("/rpc/PM1.GetStatus?id={channel}");
         let (code, body) = get(&target, addr, &path, password).await?;
         let v = json(code, &body)?;
@@ -226,14 +203,12 @@ async fn resolve(addr: &Addr, policy: Policy) -> Result<SocketAddr, ReadError> {
     .map_err(|_| ReadError::hidden("name lookup timed out"))?
     .map_err(|e| ReadError::hidden(format!("name lookup failed: {e}")))?
     .collect();
-    // Every answer must be local: one public address among them is how rebinding hides.
     if found.is_empty() || !found.iter().all(|a| lan_ip(a.ip(), policy.allow_loopback)) {
         return Err(refused());
     }
     Ok(found[0])
 }
 
-/// A GET, answering one Digest challenge when a password is set.
 async fn get(
     target: &SocketAddr,
     addr: &Addr,
@@ -273,99 +248,37 @@ async fn exchange(
     path: &str,
     auth: Option<&str>,
 ) -> Result<Answer, ReadError> {
+    let url = Target {
+        https: false,
+        host: addr.host.clone(),
+        explicit_port: (addr.port != 80).then_some(addr.port),
+        path: path.to_owned(),
+    };
+    let mut headers = vec![("Accept", "application/json")];
+    if let Some(a) = auth {
+        headers.push(("Authorization", a));
+    }
     let run = async {
-        let mut stream = TcpStream::connect(target)
-            .await
-            .map_err(|e| format!("connect: {e}"))?;
-        let mut req = format!(
-            "GET {path} HTTP/1.1\r\nHost: {}\r\nUser-Agent: tonearm\r\nAccept: application/json\r\nConnection: close\r\n",
-            addr.host_header()
-        );
-        if let Some(a) = auth {
-            req.push_str("Authorization: ");
-            req.push_str(a);
-            req.push_str("\r\n");
+        let (head, response) =
+            request(*target, &url, "GET", Version::Http11, &headers, None).await?;
+        if head.status == 0 {
+            return Err("not an HTTP answer".to_owned());
         }
-        req.push_str("\r\n");
-        stream
-            .write_all(req.as_bytes())
-            .await
-            .map_err(|e| format!("send: {e}"))?;
-        let mut raw = Vec::new();
-        (&mut stream)
-            .take(MAX_ANSWER as u64 + 1)
-            .read_to_end(&mut raw)
-            .await
-            .map_err(|e| format!("read: {e}"))?;
-        if raw.len() > MAX_ANSWER {
-            return Err("answer too large".to_owned());
-        }
-        parse_answer(&raw)
+        let challenge = head
+            .all("www-authenticate")
+            .filter(|v| v.to_ascii_lowercase().starts_with("digest"))
+            .last()
+            .map(str::to_owned);
+        Ok(Answer {
+            code: head.status,
+            challenge,
+            body: response.read(MAX_ANSWER, |_| {}).await?,
+        })
     };
     tokio::time::timeout(EXCHANGE_TIMEOUT, run)
         .await
         .map_err(|_| ReadError::hidden("timed out"))?
         .map_err(ReadError::hidden)
-}
-
-fn parse_answer(raw: &[u8]) -> Result<Answer, String> {
-    let split = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or("not an HTTP answer")?;
-    let head = String::from_utf8_lossy(&raw[..split]);
-    let mut lines = head.lines();
-    let code: u16 = lines
-        .next()
-        .and_then(|l| l.split_whitespace().nth(1))
-        .and_then(|s| s.parse().ok())
-        .ok_or("not an HTTP answer")?;
-    let mut challenge = None;
-    let mut chunked = false;
-    for line in lines {
-        let Some((k, v)) = line.split_once(':') else {
-            continue;
-        };
-        let k = k.trim().to_ascii_lowercase();
-        if k == "www-authenticate" && v.trim().to_ascii_lowercase().starts_with("digest") {
-            challenge = Some(v.trim().to_owned());
-        } else if k == "transfer-encoding" && v.trim().eq_ignore_ascii_case("chunked") {
-            chunked = true;
-        }
-    }
-    let body = &raw[split + 4..];
-    let body = if chunked {
-        dechunk(body).ok_or("broken chunked answer")?
-    } else {
-        body.to_vec()
-    };
-    Ok(Answer {
-        code,
-        challenge,
-        body,
-    })
-}
-
-fn dechunk(mut body: &[u8]) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    loop {
-        let eol = body.windows(2).position(|w| w == b"\r\n")?;
-        let size = usize::from_str_radix(
-            std::str::from_utf8(&body[..eol])
-                .ok()?
-                .split(';')
-                .next()?
-                .trim(),
-            16,
-        )
-        .ok()?;
-        body = &body[eol + 2..];
-        if size == 0 {
-            return Some(out);
-        }
-        out.extend_from_slice(body.get(..size)?);
-        body = body.get(size + 2..)?;
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -375,8 +288,6 @@ pub struct Challenge {
     opaque: Option<String>,
 }
 
-/// A `Digest` challenge with `algorithm=SHA-256` and `qop` offering `auth`; anything else
-/// (MD5, no qop, Basic) is refused so a fake device cannot downgrade the answer.
 pub fn parse_digest(header: &str) -> Option<Challenge> {
     let rest = header.trim();
     let rest = rest
@@ -437,10 +348,6 @@ pub fn parse_digest(header: &str) -> Option<Challenge> {
         nonce: clean(get("nonce")?)?,
         opaque: get("opaque").and_then(clean),
     })
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn sha(s: &str) -> String {
@@ -520,7 +427,6 @@ mod tests {
     #[test]
     fn only_the_local_network_is_reachable() {
         use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-        // Built, not written out: the repository's leak checks refuse private-range literals.
         let v4 = |a, b, c, d| IpAddr::V4(Ipv4Addr::new(a, b, c, d));
         let v6 = |a, z| IpAddr::V6(Ipv6Addr::new(a, 0, 0, 0, 0, 0, 0, z));
         let mapped = |a, b, c, d| IpAddr::V6(Ipv4Addr::new(a, b, c, d).to_ipv6_mapped());
@@ -573,7 +479,6 @@ mod tests {
 
     #[test]
     fn the_digest_response_matches_rfc_7616() {
-        // RFC 7616 §3.9.1 inputs with this module's fixed user, expected value rebuilt from the definition.
         let c = Challenge {
             realm: "http-auth@example.org".into(),
             nonce: "7ypf/xlj9XXwfDPEoM4URrv/xwf94BcCAzFZH4GiTo0v".into(),
@@ -588,7 +493,6 @@ mod tests {
         ));
         assert!(h.contains(&format!("response=\"{want}\"")), "{h}");
         assert!(h.contains("opaque=\"FQhe"));
-        // The RFC's own SHA-256 answer for user "Mufasa" checks the hashing itself.
         let mufasa = sha(&format!(
             "{}:7ypf/xlj9XXwfDPEoM4URrv/xwf94BcCAzFZH4GiTo0v:00000001:{cn}:auth:{}",
             sha("Mufasa:http-auth@example.org:Circle of Life"),
@@ -600,17 +504,25 @@ mod tests {
         );
     }
 
-    #[test]
-    fn answers_are_parsed_with_and_without_chunks() {
-        let a = parse_answer(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}").unwrap();
-        assert_eq!((a.code, a.body.as_slice()), (200, &b"{}"[..]));
-        let a = parse_answer(
-            b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Digest realm=\"r\"\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n",
-        )
-        .unwrap();
-        assert_eq!(a.code, 401);
-        assert_eq!(a.body, b"ok");
-        assert!(a.challenge.unwrap().starts_with("Digest"));
+    async fn answer(reply: &'static [u8]) -> Result<Answer, ReadError> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let _ = s.read(&mut [0u8; 1024]).await;
+            let _ = s.write_all(reply).await;
+        });
+        let addr = Addr::parse("192.0.2.40").unwrap();
+        exchange(&target, &addr, "/rpc/Shelly.GetDeviceInfo", None).await
+    }
+
+    #[tokio::test]
+    async fn an_answer_without_a_status_is_an_error() {
+        let e = answer(b"HTTP/1.1 abc\r\n\r\n").await.err().unwrap();
+        assert_eq!(e, ReadError::hidden("not an HTTP answer"));
+        let e = answer(b"garbage").await.err().unwrap();
+        assert_eq!(e.user, UNREACHABLE);
     }
 
     #[test]
@@ -626,5 +538,26 @@ mod tests {
         );
         let v: serde_json::Value = serde_json::from_str(r#"{"id":0,"output":true}"#).unwrap();
         assert!(parse_status(&v, true).is_err());
+    }
+
+    #[tokio::test]
+    async fn the_host_header_names_the_port_only_when_it_is_not_80() {
+        let fake = crate::testing::FakeHttp::serve(|_, _| (200, "{}".to_owned())).await;
+        for (port, header) in [
+            (80, "Host: plug.example.lan\r\n"),
+            (8080, "Host: plug.example.lan:8080\r\n"),
+        ] {
+            let addr = Addr {
+                host: "plug.example.lan".into(),
+                port,
+            };
+            exchange(&fake.addr, &addr, "/rpc", None)
+                .await
+                .map(|a| a.code)
+                .map_err(|e| e.detail)
+                .expect("answered");
+            let request = fake.requests().pop().expect("asked");
+            assert!(request.contains(header), "{request}");
+        }
     }
 }

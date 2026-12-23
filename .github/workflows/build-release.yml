@@ -1,10 +1,5 @@
 name: Build release files
 
-# The one place that builds what a release ships: the interface (trunk), then the static
-# x86_64 musl binary with it embedded, then SHA256SUMS. Called by release.yml (real
-# release) and release-dry-run.yml (rehearsal), so the rehearsal builds exactly what a
-# release builds. No caches: a cache written by another run must never end up in a
-# published binary. Runs no secrets; the token can only read.
 on:
   workflow_call:
     inputs:
@@ -28,7 +23,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: stable
           targets: wasm32-unknown-unknown
@@ -66,7 +61,7 @@ jobs:
         with:
           name: release-ui-dist
           path: ui-dist
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: stable
           targets: x86_64-unknown-linux-musl

@@ -1,6 +1,3 @@
-//! What the room link and the second card's volume share: a reply that arrives later, and the
-//! rule that a knob dragged quickly is written at most so often, last value winning.
-
 use std::collections::HashMap;
 use std::fmt::Debug;
 use std::hash::Hash;
@@ -9,11 +6,9 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
-/// The answer to a command that a link or a worker will give later.
 pub struct Outcome(oneshot::Receiver<Result<(), String>>, &'static str);
 
 impl Outcome {
-    /// `lost`: what the asker is told when the answer never comes.
     pub fn new(answer: oneshot::Receiver<Result<(), String>>, lost: &'static str) -> Self {
         Self(answer, lost)
     }
@@ -23,12 +18,6 @@ impl Outcome {
     }
 }
 
-/// Keeps the last value per key and releases it at most once per `interval`, one write in
-/// flight per key. Everyone who asked for a value that was overtaken waits for the write of
-/// the value that replaced it ("last value wins") and gets its outcome.
-///
-/// A key may name another that must be idle first (see [`Self::with_after`]): a power change
-/// never overtakes a level write of the same channel.
 pub struct Coalescer<K, W> {
     interval: Duration,
     after: fn(K) -> Option<K>,
@@ -50,7 +39,6 @@ impl<K: Copy + Eq + Hash + Debug, W> Coalescer<K, W> {
         }
     }
 
-    /// `after(k)` is the key whose pending and in-flight writes go before `k`'s.
     pub fn with_after(mut self, after: fn(K) -> Option<K>) -> Self {
         self.after = after;
         self
@@ -66,7 +54,6 @@ impl<K: Copy + Eq + Hash + Debug, W> Coalescer<K, W> {
         (self.after)(key).is_some_and(|k| self.busy(k))
     }
 
-    /// Forgets that anything is in flight (their tasks are gone).
     pub fn release_all(&mut self) {
         for s in self.slots.values_mut() {
             s.in_flight = false;
@@ -88,7 +75,6 @@ impl<K: Copy + Eq + Hash + Debug, W> Coalescer<K, W> {
         }
     }
 
-    /// The writes to make now; each is marked in flight until [`Self::finished`].
     pub fn due(&mut self, now: Instant) -> Vec<(K, i32, Vec<W>)> {
         let keys: Vec<K> = self.slots.keys().copied().collect();
         let mut out = Vec::new();
@@ -121,8 +107,6 @@ impl<K: Copy + Eq + Hash + Debug, W> Coalescer<K, W> {
         }
     }
 
-    /// When the next waiting write may go (`None`: nothing waits, or only behind a write in
-    /// flight or an earlier key, whose end is an event of its own).
     pub fn next_due(&self) -> Option<Instant> {
         self.slots
             .iter()
@@ -134,7 +118,6 @@ impl<K: Copy + Eq + Hash + Debug, W> Coalescer<K, W> {
             .min()
     }
 
-    /// Everything waiting, for an orderly goodbye when the link ends.
     pub fn drain(&mut self) -> Vec<W> {
         self.slots
             .values_mut()

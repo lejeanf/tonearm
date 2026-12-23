@@ -1,22 +1,15 @@
-# False positives of scripts/check-private-ips.sh: "<path-glob>|<exact match>", one per line.
-# Keep this list short and say why next to each entry.
-# A test that proves the server refuses an IPv6 link-local Host header.
 crates/tonearm/src/web/server.rs|FE80::1
-# Test vectors of the SSRF guard: well-known reserved ranges and made-up local names that the
-# guard must refuse (no real network).
-crates/tonearm/src/radio/ssrf.rs|fc00::
-crates/tonearm/src/radio/ssrf.rs|fc00::1
-crates/tonearm/src/radio/ssrf.rs|fd00::1
-crates/tonearm/src/radio/ssrf.rs|fd12:3456::1
-crates/tonearm/src/radio/ssrf.rs|fe80::
-crates/tonearm/src/radio/ssrf.rs|fe80::1
-crates/tonearm/src/radio/ssrf.rs|100.64.0.1
-crates/tonearm/src/radio/ssrf.rs|100.127.255.255
-crates/tonearm/src/radio/ssrf.rs|nas.lan
-crates/tonearm/src/radio/ssrf.rs|box.home.arpa
-crates/tonearm/src/radio/ssrf.rs|svc.internal
-# Tests and docs of the rule that refuses private-network-adjacent and link-local addresses as
-# a room address (the ranges themselves are the subject, not anyone's network).
+crates/tonearm/src/net/ssrf.rs|fc00::
+crates/tonearm/src/net/ssrf.rs|fc00::1
+crates/tonearm/src/net/ssrf.rs|fd00::1
+crates/tonearm/src/net/ssrf.rs|fd12:3456::1
+crates/tonearm/src/net/ssrf.rs|fe80::
+crates/tonearm/src/net/ssrf.rs|fe80::1
+crates/tonearm/src/net/ssrf.rs|100.64.0.1
+crates/tonearm/src/net/ssrf.rs|100.127.255.255
+crates/tonearm/src/net/ssrf.rs|nas.lan
+crates/tonearm/src/net/ssrf.rs|box.home.arpa
+crates/tonearm/src/net/ssrf.rs|svc.internal
 crates/tonearm-proto/src/validate.rs|10.1.2.3
 crates/tonearm-proto/src/validate.rs|172.16.0.5
 crates/tonearm-proto/src/validate.rs|192.168.1.9
@@ -28,3 +21,5 @@ crates/tonearm-proto/src/validate.rs|febf::1
 crates/tonearm/src/settings.rs|169.254.169.254
 docs/ARCHITECTURE.md|fe80::
 scripts/test-cuemix-url.sh|fd00::1
+crates/tonearm/src/lidarr/api.rs|169.254.169.254
+crates/tonearm/src/lidarr/api.rs|fe80::1

@@ -1,5 +1,3 @@
-//! Bodies are checked before parsing, then parsed into typed structs, never free-form values.
-
 use axum::http::{HeaderMap, StatusCode, header};
 use serde::de::DeserializeOwned;
 
@@ -9,7 +7,6 @@ pub(super) fn refuse(status: StatusCode, message: impl Into<String>) -> Refusal 
     (status, message.into())
 }
 
-/// Call only when a body is present.
 pub(super) fn check_json_content_type(headers: &HeaderMap) -> Result<(), Refusal> {
     let value = headers
         .get(header::CONTENT_TYPE)
@@ -43,13 +40,11 @@ pub(super) fn json_text(body: &[u8], max: usize) -> Result<&str, Refusal> {
     Ok(text)
 }
 
-/// A control character other than the JSON whitespace (`\t`, `\n`, `\r`).
 pub(super) fn has_forbidden_control(text: &str) -> bool {
     text.chars()
         .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
 }
 
-/// [`json_text`], then the typed parse. `hint` is what the error says was expected.
 pub(super) fn parse_json<T: DeserializeOwned>(
     body: &[u8],
     max: usize,

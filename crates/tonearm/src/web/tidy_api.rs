@@ -6,11 +6,14 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use tonearm_proto::tidy::{
-    ApplyConfident, ApplyFix, BulkAction, BulkLookup, EditTags, RenameRequest, Respell, TagsOf,
+    ApplyConfident, ApplyFix, BulkAction, BulkLookup, EditTags, RenameRequest, Respell, RespellAll,
+    TagsOf,
 };
 
 use super::guard::{Gate, no_store};
 use super::server::AppState;
+use crate::fileerror::FileError;
+use crate::fsutil::off;
 use crate::tidy::TidyError;
 
 const MAX_PICKS: usize = 512 * 1024;
@@ -34,6 +37,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/api/tidy/album/{id}/apply", post(apply))
         .route("/api/tidy/apply-confident", post(apply_confident))
         .route("/api/tidy/spelling", post(spelling))
+        .route("/api/tidy/spellings", post(spellings))
         .route("/api/tidy/tags", post(tags))
         .route("/api/tidy/edit", post(edit))
         .route("/api/tidy/rename", post(rename))
@@ -132,7 +136,7 @@ fn done(r: Result<(), TidyError>) -> Response {
 
 async fn work(State(app): State<AppState>) -> Response {
     let tidy = app.tidy.clone();
-    match tokio::task::spawn_blocking(move || tidy.work()).await {
+    match off(move || Ok::<_, FileError>(tidy.work())).await {
         Ok(w) => no_store(Json(w).into_response()),
         Err(e) => error(TidyError::Unavailable(e.to_string())),
     }
@@ -228,6 +232,18 @@ async fn spelling(
         Err(r) => return r,
     };
     done(app.tidy.respell(&body.name).await)
+}
+
+async fn spellings(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+) -> Response {
+    let body: RespellAll = match GATE.json_up_to(&app, peer, req, MAX_PICKS).await {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    done(app.tidy.respell_all(&body.names).await)
 }
 
 async fn rename(

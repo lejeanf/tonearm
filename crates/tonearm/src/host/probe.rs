@@ -1,12 +1,9 @@
-//! A look at a music folder as the current user: can it be read, and how much music is in it.
-
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use tonearm_proto::host::FolderReport;
 
-/// A count stops here: enough to say the folder holds a library.
 const MAX_ENTRIES: u32 = 200_000;
 const MAX_TIME: Duration = Duration::from_secs(20);
 
@@ -25,7 +22,6 @@ fn cannot_read(e: &std::io::Error, path: &Path, user: &str) -> String {
     }
 }
 
-/// `None` when the answer cannot be known.
 #[cfg(unix)]
 fn writable(path: &Path) -> Option<bool> {
     use std::os::unix::ffi::OsStrExt as _;
@@ -39,7 +35,6 @@ fn writable(_: &Path) -> Option<bool> {
     None
 }
 
-/// Directories are followed through links once each.
 #[cfg(unix)]
 fn identity(path: &Path) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt as _;
@@ -51,7 +46,6 @@ fn identity(_: &Path) -> Option<(u64, u64)> {
     None
 }
 
-/// Blocking: run it off the async threads.
 pub fn probe(path: &Path, user: &str) -> FolderReport {
     match std::fs::metadata(path) {
         Ok(m) if !m.is_dir() => return refused("That is a file, not a folder".into()),
@@ -135,17 +129,11 @@ pub fn probe(path: &Path, user: &str) -> FolderReport {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn dir(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("tonearm-probe-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
-    }
+    use crate::testing::TempDir;
 
     #[test]
     fn audio_files_are_counted_in_subfolders_and_hidden_ones_are_skipped() {
-        let d = dir("count");
+        let d = TempDir::new("probe-count");
         for f in [
             "a/b/1.flac",
             "a/2.MP3",
@@ -160,12 +148,11 @@ mod tests {
         assert!(r.readable);
         assert_eq!(r.audio_files, 2);
         assert_eq!(r.message, "2 audio files found");
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
     fn an_empty_a_missing_and_a_file_are_told_apart() {
-        let d = dir("empty");
+        let d = TempDir::new("probe-empty");
         let r = probe(&d, "tonearm");
         assert_eq!(
             (r.readable, r.message.as_str()),
@@ -176,7 +163,6 @@ mod tests {
         assert!(gone.message.starts_with("Not found: "));
         std::fs::write(d.join("f"), "").unwrap();
         assert!(!probe(&d.join("f"), "tonearm").readable);
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[cfg(unix)]
@@ -187,11 +173,10 @@ mod tests {
         if unsafe { libc::geteuid() } == 0 {
             return;
         }
-        let d = dir("closed");
+        let d = TempDir::new("probe-closed");
         std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o000)).unwrap();
         let r = probe(&d, "tonearm");
         assert_eq!(r.message, "Can't read: permission denied for user tonearm");
         std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -1,5 +1,3 @@
-//! `ratings.json`: what was liked and disliked, and how to find it again.
-
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -11,7 +9,6 @@ use crate::library::model::{Album, Track};
 pub const FILE_NAME: &str = "ratings.json";
 pub const MAX_ENTRIES: usize = 100_000;
 
-/// What identifies a track: the path, the MusicBrainz recording id and the tags.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrackKey {
     pub uri: String,
@@ -52,7 +49,6 @@ impl TrackKey {
         }
     }
 
-    /// The tags as one comparable string.
     pub fn print(&self) -> String {
         format!(
             "{}\0{}\0{}\0{}\0{}",
@@ -97,11 +93,11 @@ pub struct Data {
 }
 
 pub fn load(path: &Path) -> Data {
-    crate::secrets::load_json(path)
+    crate::fsutil::load_json(path)
 }
 
 pub fn save(path: Option<&PathBuf>, data: &Data) -> Result<(), String> {
     let Some(path) = path else { return Ok(()) };
     let json = serde_json::to_vec_pretty(data).map_err(|e| e.to_string())?;
-    crate::secrets::write_private(path, &json).map_err(|e| e.to_string())
+    crate::fsutil::write_private(path, &json).map_err(|e| e.to_string())
 }

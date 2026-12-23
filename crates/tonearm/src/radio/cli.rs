@@ -1,6 +1,3 @@
-//! `tonearm import-mympd`: the web interface's import for a headless install. A running server
-//! notices the rewritten file.
-
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -9,8 +6,6 @@ use anyhow::{Context, Result, bail};
 use super::import;
 use super::store::{FILE_NAME, RadioStore};
 
-/// Reads `file`, prints what it holds, and (unless `dry_run`) adds the new stations.
-/// Returns the text to print.
 pub fn run_import(file: &Path, state_dir: &Path, dry_run: bool) -> Result<String> {
     let bytes = std::fs::read(file).with_context(|| format!("cannot read {}", file.display()))?;
     let name = file
@@ -76,21 +71,11 @@ pub fn run_import(file: &Path, state_dir: &Path, dry_run: bool) -> Result<String
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn dir() -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!(
-            "tonearm-cli-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
-    }
+    use crate::testing::TempDir;
 
     #[test]
     fn a_dry_run_writes_nothing_and_a_real_run_is_idempotent() {
-        let d = dir();
+        let d = TempDir::new("cli");
         let file = d.join("webradio_favorites.mpack");
         std::fs::write(&file, super::import::fixtures::mympd_file()).unwrap();
         let state = d.join("state");
@@ -110,12 +95,11 @@ mod tests {
         assert!(out.contains("[already there] Glass Wave"), "{out}");
         assert!(out.contains("nothing new"), "{out}");
         assert_eq!(RadioStore::open(Some(&state)).list().len(), 2);
-        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]
     fn unreadable_files_and_blocked_stores_are_errors() {
-        let d = dir();
+        let d = TempDir::new("cli");
         assert!(run_import(&d.join("missing.mpack"), &d, true).is_err());
         let junk = d.join("junk.txt");
         std::fs::write(&junk, "hello").unwrap();
@@ -129,6 +113,5 @@ mod tests {
             std::fs::read_to_string(d.join(FILE_NAME)).unwrap(),
             "{ broken"
         );
-        std::fs::remove_dir_all(d).unwrap();
     }
 }

@@ -12,5 +12,6 @@ mod radio_api;
 mod ratings_api;
 pub mod server;
 mod tidy_api;
+mod trash_api;
 mod waveform_api;
 mod ws;

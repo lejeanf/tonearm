@@ -1,6 +1,6 @@
-//! Music › Covers: the album table, its inline finder and the finder sheet
-//! (docs/ARCHITECTURE.md, "Cover finder"). The Artists tab is [`super::artist_pictures`].
-
+use crate::live::plural;
+use crate::ui::Seg;
+use crate::ui::{LOADING, failed, fetch_into, loading};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde::Deserialize;
@@ -14,8 +14,9 @@ use wasm_bindgen::{JsCast, closure::Closure};
 use web_sys::{File, FileReader, HtmlInputElement};
 
 use crate::http;
-use crate::preview::CoverState;
+use crate::ui::CoverState;
 use crate::ui::{CoverArt, Ic, Sheet, Toggle, store};
+use crate::views::job_card::StopSearch;
 use crate::ws::Conn;
 
 fn look(s: State) -> CoverState {
@@ -36,13 +37,10 @@ fn album_url(id: &str) -> String {
     format!("/api/covers/album/{}", http::seg(id))
 }
 
-/// A sheet open while `sel` holds something; closing it clears `sel`.
 pub(super) fn sheet_for<T: Clone + Send + Sync + 'static>(
     sel: RwSignal<Option<T>>,
 ) -> RwSignal<bool> {
     let open = RwSignal::new(false);
-    // Both directions only write on a real change: `set` always notifies, and two effects
-    // that keep re-notifying each other would never stop.
     Effect::new(move |_| {
         let want = sel.with(Option::is_some);
         if open.get_untracked() != want {
@@ -67,14 +65,7 @@ fn pressed(on: bool) -> &'static str {
 pub fn Covers() -> impl IntoView {
     let tab = RwSignal::new(0usize);
     view! {
-        <nav class="seg" aria-label="Pictures" style:--n="2" style:--i=move || tab.get().to_string()>
-            <button type="button" aria-pressed=move || pressed(tab.get() == 0) on:click=move |_| tab.set(0)>
-                "Albums"
-            </button>
-            <button type="button" aria-pressed=move || pressed(tab.get() == 1) on:click=move |_| tab.set(1)>
-                "Artists"
-            </button>
-        </nav>
+        <Seg label="Pictures" options=&["Albums", "Artists"] value=tab/>
         {move || {
             if tab.get() == 0 {
                 view! { <AlbumCovers/> }.into_any()
@@ -125,8 +116,6 @@ fn items(albums: Vec<CoverAlbum>, suggestions: &[Suggestion]) -> Vec<Item> {
 
 const NOTHING: &str = "No source knows this album";
 
-/// A row's line on what was found (blank when the open finder says it); for an album named
-/// with contact text, where to fix it.
 fn meta_line(item: Item, bulk: Memo<BulkJob>, is_open: Memo<bool>) -> AnyView {
     if item.album.contact && item.sugg.is_none() {
         return view! {
@@ -198,11 +187,8 @@ fn AlbumCovers() -> impl IntoView {
     let conn = expect_context::<Conn>();
     let overview = RwSignal::new(None::<Result<CoverOverview, String>>);
     let changed = Memo::new(move |_| conn.covers.with(|c| (c.counts, c.revision)));
-    // While the library is read the counts change several times a second: only the answer to
-    // the latest request is shown, never an older one that arrives last.
     let latest = StoredValue::new(0u32);
     Effect::new(move |_| {
-        // Read, not `track()`: a memo that is never read never follows its sources.
         changed.get();
         let id = latest.try_get_value().unwrap_or_default().wrapping_add(1);
         latest.try_set_value(id);
@@ -235,6 +221,7 @@ fn AlbumCovers() -> impl IntoView {
     let selected: Ids = RwSignal::new(Default::default());
     let every = RwSignal::new(false);
     let writing = Signal::derive(move || bulk.with(|b| b.writing > 0));
+    let searching = Memo::new(move |_| bulk.with(|b| b.running));
     let fixable = move || {
         selected.with(|sel| {
             all.with(|l| {
@@ -275,15 +262,24 @@ fn AlbumCovers() -> impl IntoView {
             {chip(State::NoCover, "no cover")}
             <span class="grow"></span>
             {move || {
-                let (running, done, total, hits) = bulk.with(|b| (b.running, b.done, b.total, b.found));
-                if running {
+                if searching.get() {
                     view! {
                         <span class="muted" role="status">
-                            {format!("Searching {} of {total}… · {hits} found", (done + 1).min(total))}
+                            {move || {
+                                bulk.with(|b| {
+                                    if b.stopping {
+                                        "Stopping\u{2026}".to_owned()
+                                    } else {
+                                        let at = (b.done + 1).min(b.total);
+                                        format!("Searching {at} of {}… · {} found", b.total, b.found)
+                                    }
+                                })
+                            }}
                         </span>
-                        <button class="btn ghost" type="button" on:click=move |_| send_bulk(BulkRequest::Cancel)>
-                            "Stop"
-                        </button>
+                        <StopSearch
+                            stopping=Signal::derive(move || bulk.with(|b| b.stopping))
+                            on_stop=move || send_bulk(BulkRequest::Cancel)
+                        />
                     }
                     .into_any()
                 } else {
@@ -332,17 +328,16 @@ fn AlbumCovers() -> impl IntoView {
                 let (n, failed, errors) = bulk.with(|b| (b.writing, b.failed.clone(), b.errors.len()));
                 view! {
                     {(n > 0).then(|| view! { <span class="muted" role="status">{format!("Writing {n}…")}</span> })}
-                    // A failure that is not one album's (the music folder is read-only).
                     {(errors == 0 && !failed.is_empty())
                         .then(|| view! { <span class="err-msg" role="alert">{failed.join(" · ")}</span> })}
                 }
             }}
         </div>
         {move || match overview.get() {
-            None => Some(view! { <p class="muted" role="status">"Loading…"</p> }.into_any()),
-            Some(Err(e)) => Some(view! { <p class="err-msg" role="alert">{e}</p> }.into_any()),
+            None => Some(loading(LOADING)),
+            Some(Err(e)) => Some(failed(e)),
             Some(Ok(o)) if !o.ready => {
-                Some(view! { <p class="muted" role="status">"Reading the music folder…"</p> }.into_any())
+                Some(loading("Reading the music folder\u{2026}"))
             }
             Some(Ok(_)) if all.with(Vec::is_empty) => {
                 Some(view! { <p class="muted" role="status">"Every album has a good cover."</p> }.into_any())
@@ -379,7 +374,7 @@ fn AlbumCovers() -> impl IntoView {
                                     });
                                 }
                             />
-                            <span class="grow">{crate::live::plural(n, "album")}</span>
+                            <span class="grow">{plural(n, "album")}</span>
                             <span>"Cover found"</span>
                         </div>
                         <ul class="ctbl cov" aria-label="Albums to fix">
@@ -662,18 +657,29 @@ fn CovRow(
 #[component]
 fn FindCovers(bulk: Memo<BulkJob>, #[prop(into)] unsearched: Signal<usize>) -> impl IntoView {
     let low_res = RwSignal::new(false);
+    let searching = Memo::new(move |_| bulk.with(|b| b.running));
     move || {
-        let b = bulk.get();
-        if b.running {
-            let pct = (b.done * 100).checked_div(b.total).unwrap_or(0);
+        if searching.get() {
+            let pct = move || bulk.with(|b| (b.done * 100).checked_div(b.total).unwrap_or(0));
             view! {
                 <div class="job" role="status">
-                    <p class="rt">{format!("Looking for covers: {} of {}", (b.done + 1).min(b.total), b.total)}</p>
-                    <div class="bar"><i style:width=format!("{pct}%")></i></div>
-                    <p class="muted">{b.current.clone().unwrap_or_default()}</p>
-                    <button class="btn ghost" type="button" on:click=move |_| send_bulk(BulkRequest::Cancel)>
-                        "Stop"
-                    </button>
+                    <p class="rt">
+                        {move || {
+                            bulk.with(|b| {
+                                if b.stopping {
+                                    "Stopping\u{2026}".to_owned()
+                                } else {
+                                    format!("Looking for covers: {} of {}", (b.done + 1).min(b.total), b.total)
+                                }
+                            })
+                        }}
+                    </p>
+                    <div class="bar"><i style:width=move || format!("{}%", pct())></i></div>
+                    <p class="muted">{move || bulk.with(|b| b.current.clone().unwrap_or_default())}</p>
+                    <StopSearch
+                        stopping=Signal::derive(move || bulk.with(|b| b.stopping))
+                        on_stop=move || send_bulk(BulkRequest::Cancel)
+                    />
                 </div>
             }
             .into_any()
@@ -744,7 +750,6 @@ enum Mode {
     Upload,
 }
 
-/// Saving is **Fix**, or **Replace** when the album has a cover: that tap is the confirmation.
 #[component]
 fn Finder(album: CoverAlbum, seed: Vec<Candidate>, done: Callback<()>) -> impl IntoView {
     let conn = expect_context::<Conn>();
@@ -752,7 +757,6 @@ fn Finder(album: CoverAlbum, seed: Vec<Candidate>, done: Callback<()>) -> impl I
     let id = StoredValue::new(album.id.clone());
     let base = StoredValue::new(album_url(&album.id));
     let search = RwSignal::new(None::<CoverSearch>);
-    // The search this finder started; older pushes are not shown.
     let mine = RwSignal::new(0u32);
     let error = RwSignal::new(None::<String>);
     let picked = RwSignal::new(seed.first().map(|c| c.id.clone()));
@@ -783,7 +787,6 @@ fn Finder(album: CoverAlbum, seed: Vec<Candidate>, done: Callback<()>) -> impl I
             match http::post_for::<_, Started>(&url, &req).await {
                 Ok(s) => {
                     mine.try_set(s.search);
-                    // A push may have come first.
                     if search
                         .try_with_untracked(|cur| cur.as_ref().is_none_or(|c| c.search < s.search))
                         .unwrap_or(false)
@@ -804,7 +807,6 @@ fn Finder(album: CoverAlbum, seed: Vec<Candidate>, done: Callback<()>) -> impl I
         });
     };
 
-    // No new search when the bulk job already found something: it would only repeat it.
     {
         let url = format!("{}/search", base.get_value());
         spawn_local(async move {
@@ -892,7 +894,6 @@ fn Finder(album: CoverAlbum, seed: Vec<Candidate>, done: Callback<()>) -> impl I
                     }
                     done.run(());
                 }
-                // The folder has a cover.jpg the list did not know about: ask once.
                 Err(e) if e.status == 409 => {
                     confirming.try_set(true);
                 }
@@ -1039,7 +1040,7 @@ fn Finder(album: CoverAlbum, seed: Vec<Candidate>, done: Callback<()>) -> impl I
                 .map(|n| view! { <p class="note">{n}</p> })
                 .collect_view()
         }}
-        {move || error.get().map(|e| view! { <p class="err-msg" role="alert">{e}</p> })}
+        {move || error.get().map(failed)}
         {move || {
             confirming
                 .get()
@@ -1184,7 +1185,7 @@ fn Address(base: StoredValue<String>, #[prop(into)] add: Callback<Candidate>) ->
                 />
             </label>
             <p class="muted">"Tonearm downloads it and adds it to the candidates; your device never contacts that site."</p>
-            {move || error.get().map(|e| view! { <p class="err-msg" role="alert">{e}</p> })}
+            {move || error.get().map(failed)}
             <button class="btn" type="button" disabled=move || busy.get() on:click=move |_| fetch()>
                 {move || if busy.get() { "Fetching…" } else { "Fetch" }}
             </button>
@@ -1192,7 +1193,6 @@ fn Address(base: StoredValue<String>, #[prop(into)] add: Callback<Candidate>) ->
     }
 }
 
-/// Pick a photo, frame the square, send it: the server decodes, crops and re-encodes it.
 #[component]
 fn Upload(base: StoredValue<String>, #[prop(into)] add: Callback<Candidate>) -> impl IntoView {
     let file = StoredValue::new_local(None::<File>);
@@ -1218,7 +1218,6 @@ fn Upload(base: StoredValue<String>, #[prop(into)] add: Callback<Candidate>) -> 
         };
         file.set_value(Some(f.clone()));
         let r = reader.clone();
-        // A data: URL, because the CSP only allows `data:` images, not `blob:`.
         let cb = Closure::once_into_js(move || {
             if let Some(s) = r.result().ok().and_then(|v| v.as_string()) {
                 image.try_set(Some(s));
@@ -1315,7 +1314,7 @@ fn Upload(base: StoredValue<String>, #[prop(into)] add: Callback<Candidate>) -> 
                         }
                     })
             }}
-            {move || error.get().map(|e| view! { <p class="err-msg" role="alert">{e}</p> })}
+            {move || error.get().map(failed)}
         </li>
     }
 }
@@ -1340,18 +1339,13 @@ fn key_request(name: &str, value: String) -> KeysRequest {
     r
 }
 
-/// Settings › Cover sources: the optional keys. Write-only: the server says whether one is
-/// set, never what it is.
 #[component]
 pub fn CoverKeys() -> impl IntoView {
     let keys = RwSignal::new(None::<Result<KeysStatus, String>>);
-    spawn_local(async move {
-        let r = http::get::<KeysStatus>("/api/covers/keys").await;
-        keys.try_set(Some(r.map_err(String::from)));
-    });
+    fetch_into(keys, "/api/covers/keys");
     move || match keys.get() {
-        None => view! { <p class="note" role="status">"Loading…"</p> }.into_any(),
-        Some(Err(e)) => view! { <p class="err-msg" role="alert">{e}</p> }.into_any(),
+        None => loading(LOADING),
+        Some(Err(e)) => failed(e),
         Some(Ok(_)) => KEYED_SOURCES
             .iter()
             .map(|&(name, label)| view! { <KeyRow name=name label=label keys=keys/> })

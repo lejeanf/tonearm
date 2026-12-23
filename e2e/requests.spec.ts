@@ -1,40 +1,28 @@
-/**
- * Requests (Lidarr) on a real server against a fake Lidarr (fake-lidarr.mjs): the search results
- * are grouped (Albums, Singles & EPs) and capped with "Show all", an album request moves to
- * In progress in plain words, a slow Lidarr search says it is still searching and then answers,
- * the projects of an artist hit and a label's artists come from MusicBrainz (the fake Lidarr plays
- * it too), and a Lidarr nobody answers for is named in the page.
- * Needs the Tonearm binary (TONEARM_BIN).
- */
 import { expect, test, type Page } from "@playwright/test";
 import net from "node:net";
+import { gotoReady, useServer } from "./helpers";
 import { LABEL, launchFakeLidarr } from "./fake-lidarr.mjs";
-import { startServer } from "./start-server.mjs";
 
-let target: Awaited<ReturnType<typeof startServer>>;
 let lidarr: Awaited<ReturnType<typeof launchFakeLidarr>>;
 test.describe.configure({ mode: "serial" });
-test.beforeAll(async () => {
-  lidarr = await launchFakeLidarr();
-  // Suggestions are on by default and would ask the real MusicBrainz and ListenBrainz.
-  const settings = { "discover.similar": "off", "discover.related": "off" };
-  target = await startServer({
-    library: "demo",
-    env: { TONEARM_MUSICBRAINZ_URL: lidarr.url },
-    files: { "settings.json": JSON.stringify(settings) },
-  });
-});
+const target = useServer(
+  async () => {
+    lidarr = await launchFakeLidarr();
+    const settings = { "discover.similar": "off", "discover.related": "off" };
+    return {
+      library: "demo",
+      env: { TONEARM_MUSICBRAINZ_URL: lidarr.url },
+      files: { "settings.json": JSON.stringify(settings) },
+    };
+  },
+  { needs: "server" },
+);
 test.afterAll(async () => {
-  await target?.stop();
   await lidarr?.stop();
-});
-test.beforeEach(() => {
-  test.skip(!target.hasServer, "needs the Tonearm server (TONEARM_BIN)");
 });
 
 async function connect(page: Page, address: string) {
-  await page.goto(`${target.url}/#/settings/requests`);
-  await page.waitForFunction(() => performance.getEntriesByName("ta:interactive").length > 0);
+  await gotoReady(page, `${target.url}/#/settings/requests`);
   const field = page.getByLabel("Address");
   await field.fill(address);
   await field.press("Enter");
@@ -65,7 +53,6 @@ test("requests: results are grouped, capped at six, and Show all expands them", 
 test("requests: an artist hit lists its projects, and a label lists its artists", async ({ page }) => {
   await connect(page, lidarr.url);
   await page.goto(`${target.url}/#/music/requests`);
-  // Typed as one word: the label is found all the same.
   await page.getByRole("searchbox").first().fill("SundayTapes");
   const projects = page.getByRole("list", { name: "Projects of Example Artist" });
   await expect(projects.getByText("Example Duo")).toBeVisible();
@@ -85,12 +72,11 @@ test("requests: when MusicBrainz cannot search labels, the page says so", async 
   await connect(page, lidarr.url);
   await page.goto(`${target.url}/#/music/requests`);
   await page.getByRole("searchbox").first().fill("outage");
-  await expect(page.getByRole("status").filter({ hasText: "Labels unavailable right now, try again." })).toBeVisible();
+  await expect(page.getByRole("alert").filter({ hasText: "Labels unavailable right now, try again." })).toBeVisible();
   await expect(page.getByRole("region", { name: "Labels" })).toHaveCount(0);
 });
 
 test("requests: a slow Lidarr search says it is still searching, then shows the results", async ({ page }) => {
-  // Outlasting the server's 15 s general limit is covered by tests/lidarr.rs; this checks the words.
   await connect(page, lidarr.url);
   lidarr.slowSearch(6000);
   try {
@@ -104,6 +90,18 @@ test("requests: a slow Lidarr search says it is still searching, then shows the 
   } finally {
     lidarr.slowSearch(0);
   }
+});
+
+test("requests: leaving right after a search does not stop the page", async ({ page }) => {
+  const crashes: string[] = [];
+  page.on("pageerror", (e) => crashes.push(String(e)));
+  await connect(page, lidarr.url);
+  await page.goto(`${target.url}/#/music/requests`);
+  await page.getByRole("searchbox").first().fill("example");
+  await expect(page.getByRole("region", { name: "Albums" })).toBeVisible();
+  await page.goto(`${target.url}/#/music/trash`);
+  await page.waitForTimeout(4500);
+  expect(crashes).toEqual([]);
 });
 
 test("requests: requesting an album moves it to In progress", async ({ page }) => {
@@ -161,7 +159,6 @@ test("requests: a stuck request says why, can be searched again, and a rejected 
   await expect.poll(() => lidarr.blocklisted).toEqual([{ id: 501, blocklist: "true" }]);
   await expect(row.getByRole("button", { name: "Remove and blocklist" })).toHaveCount(0, { timeout: 20_000 });
 
-  // Each action is in the server's activity log, which is pushed to every page.
   for (const entry of [
     "Searching again for Studio Album 2",
     "Grabbed Example Artist - Studio Album 2 [MP3]",
@@ -182,7 +179,6 @@ test("requests: Discover lists new releases and confirms before adding artists",
   await expect(fresh.getByText("Studio Album 1")).toHaveCount(0);
   await expect(fresh.locator("img.rowcv.ok")).toHaveCount(0);
   await expect(page.getByText("1 of your 2 library artists are in Lidarr")).toBeVisible();
-  // A search replaces Discover.
   await page.getByRole("searchbox").first().fill("example");
   await expect(page.getByTestId("discover")).toHaveCount(0);
   await page.getByRole("searchbox").first().fill("");
@@ -214,7 +210,6 @@ test("requests: Settings has both suggestion sources, each saying what it sends"
   const similar = page.getByRole("switch", { name: /Suggest similar artists \(ListenBrainz\)/ });
   await expect(related).toContainText("Sends the MusicBrainz ids of your artists to MusicBrainz and nothing else.");
   await expect(similar).toContainText("Sends the MusicBrainz ids of your artists to ListenBrainz and nothing else.");
-  // Switched off for this server (see beforeAll); on by default.
   await expect(related).toHaveAttribute("aria-checked", "false");
   await expect(similar).toHaveAttribute("aria-checked", "false");
 });
@@ -251,7 +246,6 @@ test("requests: a label's releases are listed newest first, and an album can be 
   await page.goto(`${target.url}/#/music/requests`);
   await page.getByRole("searchbox").first().fill("Sunday Tapes");
   const hit = page.getByRole("region", { name: "Labels" }).getByRole("link", { name: /Sunday Tapes/ });
-  // The counts appear once the label has been read.
   await expect(hit).toContainText("Label · 3 artists · 4 releases");
   await hit.click();
   await page.getByRole("button", { name: "Releases" }).click();

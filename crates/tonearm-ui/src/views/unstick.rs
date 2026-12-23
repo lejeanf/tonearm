@@ -1,22 +1,19 @@
-//! Why a request has not arrived, and what to do about it: the folded panel of the rows in
-//! "In progress" and "Needs attention". Loaded with the Requests screen only.
-
 use std::time::Duration;
 
+use crate::ui::failed;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use tonearm_proto::lidarr::{FollowRequest, RequestItem, Stage};
+use tonearm_proto::lidarr::{FollowRequest, RequestItem, Stage, not_started};
 use tonearm_proto::unstick::{
     Candidate, Candidates, GrabRequest, LINK_FORMATS, LinkRequest, Stuck, WhyState,
 };
 
 use super::lidarr::lidarr_words;
-use super::updates::ago;
+use crate::dates::ago;
 use crate::http;
 use crate::ui::{Ic, store};
 use crate::ws::Conn;
 
-/// How often slskd's progress is read again while the page is open.
 const SLSKD_EVERY: Duration = Duration::from_secs(15);
 
 type Why = RwSignal<WhyState>;
@@ -46,7 +43,6 @@ fn tick(why: Why) {
     );
 }
 
-/// Keeps what the rows say current: read when the requests change.
 pub fn provide() {
     let conn = expect_context::<Conn>();
     let why: Why = RwSignal::new(WhyState::default());
@@ -59,7 +55,6 @@ pub fn provide() {
         })
     });
     Effect::new(move |_| {
-        // Read, not `track()`: a memo that is never read never computes, so never changes.
         seen.with(|_| ());
         load(why);
     });
@@ -81,7 +76,6 @@ fn count(n: u32, one: &str) -> String {
     }
 }
 
-/// The row's one line. `plain` is what the stage alone says.
 pub fn summary(item: &RequestItem, s: &Stuck, plain: String) -> String {
     if s.searching {
         return "Searching\u{2026}".to_owned();
@@ -90,6 +84,7 @@ pub fn summary(item: &RequestItem, s: &Stuck, plain: String) -> String {
         return s.link.clone();
     }
     match item.stage {
+        Stage::Requested if not_started(&item.note) => plain,
         Stage::Downloading if !s.queue.is_empty() => format!("{plain} \u{b7} {}", s.queue),
         Stage::Requested if !s.error.is_empty() => "Lidarr could not ask the indexers".to_owned(),
         Stage::Requested if s.checked_ms.is_some() => match (s.results, s.rejected) {
@@ -104,7 +99,6 @@ pub fn summary(item: &RequestItem, s: &Stuck, plain: String) -> String {
     }
 }
 
-/// Everything known, one line each.
 fn reasons(stage: Stage, s: &Stuck, slskd: bool) -> Vec<String> {
     let mut out = Vec::new();
     if !s.error.is_empty() {
@@ -171,7 +165,6 @@ fn facts(c: &Candidate) -> String {
     .join(" \u{b7} ")
 }
 
-/// Runs one action, showing its error in the panel.
 fn act<B: serde::Serialize + 'static>(
     path: &'static str,
     body: B,
@@ -205,9 +198,7 @@ pub fn Panel(
     artist: String,
     title: String,
     stage: Memo<Stage>,
-    /// The row has its own "Search again".
-    #[prop(optional)]
-    no_search: bool,
+    #[prop(optional)] no_search: bool,
 ) -> impl IntoView {
     let why = expect_context::<Why>();
     let stuck = stuck_of(id.clone());
@@ -232,7 +223,6 @@ pub fn Panel(
             asking.try_set(false);
         });
     };
-    // What is already known is shown at once, and again when the indexers were asked anew.
     let checked = Memo::new(move |_| stuck.with(|s| s.checked_ms));
     Effect::new(move |_| {
         if checked.get().is_some() {
@@ -362,14 +352,14 @@ pub fn Panel(
             }}
             {move || {
                 let e = error.get();
-                (!e.is_empty()).then(|| view! { <p class="err-msg" role="alert">{e}</p> })
+                (!e.is_empty()).then(|| failed(e))
             }}
             {move || linking.get().then(|| view! { <UseLink id=key.get_value() busy=busy error=error open=linking/> })}
             {move || {
                 found
                     .get()
                     .map(|r| match r {
-                        Err(e) => view! { <p class="err-msg" role="alert">{e}</p> }.into_any(),
+                        Err(e) => failed(e),
                         Ok(c) => {
                             let n = c.items.len();
                             view! {

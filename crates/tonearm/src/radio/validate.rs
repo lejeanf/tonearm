@@ -1,9 +1,6 @@
-//! Everything entering the favourites goes through [`clean`], so the file never holds an address
-//! or text the interface could be tricked by.
-
 use tonearm_proto::StationDraft;
 
-use super::ssrf;
+use crate::net::ssrf;
 
 pub const MAX_NAME: usize = 100;
 pub const MAX_STREAMS: usize = 8;
@@ -13,7 +10,6 @@ const MAX_SHORT: usize = 60;
 pub const MAX_DESCRIPTION: usize = 500;
 const MAX_BITRATE: u32 = 10_000;
 
-/// `text` trimmed, or an error naming `what` when it has a control character or is too long.
 fn text(what: &str, raw: &str, max: usize) -> Result<String, String> {
     let t = raw.trim();
     if t.chars().any(char::is_control) {
@@ -25,17 +21,15 @@ fn text(what: &str, raw: &str, max: usize) -> Result<String, String> {
     Ok(t.to_owned())
 }
 
-/// Empty is fine; anything else must pass the address rules (it becomes a link or is fetched).
 fn optional_url(what: &str, raw: &str) -> Result<String, String> {
     let t = raw.trim();
     if t.is_empty() {
         return Ok(String::new());
     }
-    ssrf::check_url(t).map_err(|e| format!("{what}: {e}"))?;
+    ssrf::check_url(t, true).map_err(|e| format!("{what}: {e}"))?;
     Ok(t.to_owned())
 }
 
-/// The draft with every field trimmed and checked, or the reason it is refused.
 pub fn clean(d: StationDraft) -> Result<StationDraft, String> {
     let name = text("the name", &d.name, MAX_NAME)?;
     if name.is_empty() {
@@ -47,7 +41,7 @@ pub fn clean(d: StationDraft) -> Result<StationDraft, String> {
     let mut streams: Vec<String> = Vec::new();
     for s in d.streams.iter().take(MAX_STREAMS + 1) {
         let s = s.trim();
-        ssrf::check_url(s).map_err(|e| format!("stream address: {e}"))?;
+        ssrf::check_url(s, true).map_err(|e| format!("stream address: {e}"))?;
         if !streams.iter().any(|x| same_stream(x, s)) {
             streams.push(s.to_owned());
         }

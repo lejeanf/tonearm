@@ -1,7 +1,4 @@
-//! Album thumbnails: a folder image, else MPD `albumart`, else `readpicture`, re-encoded by
-//! the server and named by a hash of the source, so their URLs are immutable
-//! (docs/ARCHITECTURE.md, "Library").
-
+use crate::util::hex;
 use std::collections::{HashMap, VecDeque};
 use std::io::Cursor;
 use std::path::{Component, Path, PathBuf};
@@ -20,31 +17,24 @@ pub const MAX_PICTURE_BYTES: usize = 24 * 1024 * 1024;
 const MAX_SIDE: u32 = 12_000;
 const MAX_DECODE_ALLOC: u64 = 300 * 1024 * 1024;
 const JPEG_QUALITY: u8 = 82;
-/// The folder pictures an album can have, by name and extension, best first.
 pub(crate) const NAMES: [&str; 3] = ["cover", "folder", "front"];
 pub(crate) const EXTS: [&str; 4] = ["jpg", "jpeg", "png", "webp"];
 pub const SIZES: [u32; 2] = [THUMB_SMALL, THUMB_LARGE];
-/// Thumbnails kept in memory after their first read: about 4,000 list thumbnails.
 const MEMORY_BYTES: usize = 16 * 1024 * 1024;
 
-/// Where an album's picture came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CoverSource {
     #[default]
     None,
-    /// A folder image read by the server.
     Folder,
-    /// MPD's `albumart` (a `cover.*` file in the track's folder).
     Albumart,
-    /// MPD's `readpicture` (embedded in the file).
     Embedded,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct CoverInfo {
     pub flag: CoverFlag,
-    /// Hash of the source picture (the thumbnails' version); empty without one.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub v: String,
     #[serde(default)]
@@ -53,18 +43,15 @@ pub struct CoverInfo {
     pub height: u32,
     #[serde(default)]
     pub source: CoverSource,
-    /// What the album looked like when this was found (redo when it changes).
     #[serde(default)]
     pub key: String,
 }
 
-/// The cache key of an album: its files' latest change and its first track.
 pub fn album_key(al: &Album) -> String {
     let first = al.tracks.first().map_or("", |t| t.uri.as_str());
     format!("{}|{}", al.modified, first)
 }
 
-/// A path under the music root, or `None` when the relative part could escape it.
 pub fn under_root(root: &Path, rel: &str) -> Option<PathBuf> {
     let rel = Path::new(rel);
     if rel
@@ -76,11 +63,8 @@ pub fn under_root(root: &Path, rel: &str) -> Option<PathBuf> {
     Some(root.join(rel))
 }
 
-/// A folder image in `dir`, if any (read whole, capped).
 fn folder_image(dir: &Path) -> Option<Vec<u8>> {
     let entries = std::fs::read_dir(dir).ok()?;
-    // (name, extension, not all lowercase, path): `cover.jpg`, the name the cover finder
-    // writes, wins over an older `Cover.jpg` or `COVER.JPG` in the same folder.
     let mut found: Vec<(usize, usize, bool, PathBuf)> = Vec::new();
     for e in entries.flatten() {
         let name = e.file_name();
@@ -114,8 +98,6 @@ fn folder_image(dir: &Path) -> Option<Vec<u8>> {
     None
 }
 
-/// A whole binary file from MPD (`albumart` or `readpicture`), chunk by chunk.
-/// `Ok(None)`: MPD has no such picture.
 pub async fn read_binary(
     conn: &mut Conn,
     command: &str,
@@ -128,7 +110,6 @@ pub async fn read_binary(
         let chunk = match conn.binary_command(&line).await {
             Ok(Some(c)) => c,
             Ok(None) => return Ok(None),
-            // "No file exists" and friends: no picture, the connection is fine.
             Err(MpdError::Ack(_)) => return Ok(None),
             Err(e) => return Err(e),
         };
@@ -153,11 +134,6 @@ pub fn version_of(bytes: &[u8]) -> String {
     hex(&d[..VERSION_BYTES])
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// A version as [`version_of`] writes it, decoded; anything else is `None`.
 fn parse_version(v: &str) -> Option<[u8; VERSION_BYTES]> {
     let b = v.as_bytes();
     if b.len() != VERSION_BYTES * 2 {
@@ -180,7 +156,6 @@ pub struct Thumbs {
     pub jpegs: Vec<(u32, Vec<u8>)>,
 }
 
-/// Decode (with limits) and make the thumbnails. Blocking: run it off the async workers.
 pub fn make_thumbs(bytes: &[u8]) -> Result<Thumbs, String> {
     let mut reader = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
@@ -194,7 +169,6 @@ pub fn make_thumbs(bytes: &[u8]) -> Result<Thumbs, String> {
     thumbs_of(&img)
 }
 
-/// The square, centre-cropped thumbnails of a decoded picture.
 pub fn thumbs_of(img: &image::DynamicImage) -> Result<Thumbs, String> {
     let (width, height) = (img.width(), img.height());
     let mut jpegs = Vec::new();
@@ -223,14 +197,12 @@ pub fn flag_for(width: u32, height: u32) -> CoverFlag {
     }
 }
 
-/// The thumbnail store: `<state>/thumbs`, with the thumbnails read lately kept in memory.
 #[derive(Debug, Clone)]
 pub struct Store {
     dir: PathBuf,
     memory: Arc<Mutex<Memory>>,
 }
 
-/// Oldest-first: a version names its bytes for good, so nothing kept is ever out of date.
 #[derive(Debug, Default)]
 struct Memory {
     map: HashMap<(String, u32), Bytes>,
@@ -269,13 +241,10 @@ impl Store {
         }
     }
 
-    /// The folder of the thumbnails (and of the lists kept next to them).
     pub fn dir(&self) -> &Path {
         &self.dir
     }
 
-    /// A thumbnail's file. The name is built only from the decoded version bytes and one of
-    /// the known sizes, never from text that came in: nothing else can name a file here.
     fn path(&self, v: &str, size: u32) -> Option<PathBuf> {
         let v = parse_version(v)?;
         let size = SIZES.into_iter().find(|&s| s == size)?;
@@ -290,16 +259,19 @@ impl Store {
 
     pub fn save(&self, v: &str, thumbs: &Thumbs) -> std::io::Result<()> {
         std::fs::create_dir_all(&self.dir)?;
+        let bytes = thumbs.jpegs.iter().map(|t| t.1.len()).sum();
+        if !crate::space::cache_room(&self.dir, bytes) {
+            return Err(std::io::ErrorKind::StorageFull.into());
+        }
         for (size, bytes) in &thumbs.jpegs {
             let path = self.path(v, *size).ok_or_else(|| {
                 std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a picture version")
             })?;
-            super::write_atomic(&path, bytes)?;
+            crate::fsutil::write_atomic(&path, bytes, 0o640)?;
         }
         Ok(())
     }
 
-    /// Deletes both thumbnails of `v` (already gone is fine).
     pub fn remove(&self, v: &str) {
         for size in SIZES {
             if let Some(p) = self.path(v, size) {
@@ -308,8 +280,6 @@ impl Store {
         }
     }
 
-    /// A thumbnail's bytes, and whether they came from memory; `None` unless `v` is a version
-    /// this module made and `size` a thumbnail size.
     pub fn read(&self, v: &str, size: u32) -> Option<(Bytes, bool)> {
         let path = self.path(v, size)?;
         let key = (v.to_owned(), size);
@@ -324,20 +294,16 @@ impl Store {
     }
 
     pub fn load_index(&self) -> HashMap<u32, CoverInfo> {
-        std::fs::read(self.dir.join("covers.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+        crate::fsutil::load_json(&self.dir.join("covers.json"))
     }
 
     pub fn save_index(&self, covers: &HashMap<u32, CoverInfo>) -> std::io::Result<()> {
         std::fs::create_dir_all(&self.dir)?;
         let json = serde_json::to_vec(covers).map_err(std::io::Error::other)?;
-        super::write_atomic(&self.dir.join("covers.json"), &json)
+        crate::fsutil::write_atomic(&self.dir.join("covers.json"), &json, 0o640)
     }
 }
 
-/// Look for an album's picture and make its thumbnails.
 pub async fn check_album(
     conn: &mut Conn,
     store: &Store,
@@ -371,7 +337,6 @@ pub async fn check_album(
             match read_binary(conn, cmd, &first.uri).await {
                 Ok(Some(bytes)) => found = Some((source, bytes)),
                 Ok(None) => {}
-                // An MPD without `readpicture` (before 0.22) says "unknown command".
                 Err(MpdError::Ack(_)) => {}
                 Err(e) => return Err(e),
             }
@@ -418,7 +383,6 @@ pub async fn check_album(
     }
 }
 
-/// A small PNG of one colour, for tests and the fake MPD.
 pub fn test_png(side: u32, rgb: [u8; 3]) -> Vec<u8> {
     let img = image::RgbImage::from_pixel(side, side, image::Rgb(rgb));
     let mut out = Vec::new();
@@ -430,6 +394,7 @@ pub fn test_png(side: u32, rgb: [u8; 3]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TempDir;
 
     #[test]
     fn memory_keeps_the_newest_within_its_size() {
@@ -448,8 +413,18 @@ mod tests {
     }
 
     #[test]
+    fn a_damaged_cover_list_is_kept_aside() {
+        let dir = TempDir::new("art-damaged");
+        let store = Store::new(&dir);
+        std::fs::create_dir_all(store.dir()).unwrap();
+        std::fs::write(store.dir().join("covers.json"), "{broken").unwrap();
+        assert!(store.load_index().is_empty());
+        assert!(store.dir().join("covers.json.damaged").exists());
+    }
+
+    #[test]
     fn a_second_read_comes_from_memory() {
-        let dir = std::env::temp_dir().join(format!("tonearm-art-memory-{}", std::process::id()));
+        let dir = TempDir::new("art-memory");
         let store = Store::new(&dir);
         let v = "a".repeat(VERSION_BYTES * 2);
         let thumbs = Thumbs {
@@ -460,7 +435,6 @@ mod tests {
         store.save(&v, &thumbs).unwrap();
         let first = store.read(&v, THUMB_SMALL).unwrap();
         let second = store.read(&v, THUMB_SMALL).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
         assert!(!first.1 && second.1);
         assert_eq!(&*second.0, &[1, 2, 3]);
     }
@@ -495,9 +469,7 @@ mod tests {
 
     #[test]
     fn folder_images_are_found_by_name_in_order() {
-        let dir = std::env::temp_dir().join(format!("tonearm-art-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("art");
         assert!(folder_image(&dir).is_none());
         std::fs::write(dir.join("Front.PNG"), b"front").unwrap();
         std::fs::write(dir.join("notes.jpg"), b"other").unwrap();
@@ -506,10 +478,8 @@ mod tests {
         assert_eq!(folder_image(&dir).as_deref(), Some(&b"folder"[..]));
         std::fs::write(dir.join("Cover.jpg"), b"old").unwrap();
         assert_eq!(folder_image(&dir).as_deref(), Some(&b"old"[..]));
-        // The finder writes `cover.jpg`: it wins over `Cover.jpg` (uppercase sorts first).
         std::fs::write(dir.join("cover.jpg"), b"cover").unwrap();
         assert_eq!(folder_image(&dir).as_deref(), Some(&b"cover"[..]));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

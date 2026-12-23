@@ -23,6 +23,7 @@ const ARTIST_ID: &str = "0f5a2f3c-1b2a-4c3d-9e8f-0123456789ab";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Way {
     Merge,
+    MergeAll,
     Edit,
     AlbumFix,
     FixAll,
@@ -30,8 +31,9 @@ enum Way {
     Retry,
 }
 
-const WRITES_TAGS: [(&str, Way); 6] = [
+const WRITES_TAGS: [(&str, Way); 7] = [
     ("/api/tidy/spelling", Way::Merge),
+    ("/api/tidy/spellings", Way::MergeAll),
     ("/api/tidy/edit", Way::Edit),
     ("/api/tidy/album/{id}/apply", Way::AlbumFix),
     ("/api/tidy/apply-confident", Way::FixAll),
@@ -50,7 +52,7 @@ const WRITES_NO_TAGS: [&str; 7] = [
 ];
 
 const WRITER_CALLS: [(&str, &str, usize); 4] = [
-    ("tidy/work.rs", "tags::write(", 2),
+    ("tidy/work.rs", "tags::write(", 1),
     ("tidy/tags.rs", ".save_to(", 1),
     ("tidy/id3.rs", ".dump_to(", 1),
     ("tidy/id3.rs", "file.write_all(", 1),
@@ -143,6 +145,7 @@ struct Rig {
     h: Harness,
     music: PathBuf,
     files: Vec<(Kind, String, Vec<u8>)>,
+    mpd: FakeMpd,
     _mpd: tonearm::mpd::fake::Server,
     _dir: TempDir,
 }
@@ -179,6 +182,14 @@ async fn rig(way: Way) -> Result<Rig, Box<dyn std::error::Error>> {
             FakeSong::new(&uri, "A song", "Sigur Rós", "Takk", 200).album_artist("Sigur Rós"),
         );
     }
+    if matches!(way, Way::Merge | Way::MergeAll) {
+        for (n, artist) in ["Mum", "Múm", "Múm"].into_iter().enumerate() {
+            let uri = file_of(&format!("{artist}/Loksins"), n, Kind::Flac);
+            std::fs::create_dir_all(music.join(format!("{artist}/Loksins")))?;
+            std::fs::write(music.join(&uri), tagged(Kind::Flac))?;
+            songs.push(FakeSong::new(&uri, "A song", artist, "Loksins", 200).album_artist(artist));
+        }
+    }
     let mpd = FakeMpd::new(songs);
     let socket = dir.join("mpd.sock");
     let served = mpd.serve_unix(&socket)?;
@@ -203,6 +214,7 @@ async fn rig(way: Way) -> Result<Rig, Box<dyn std::error::Error>> {
         h,
         music,
         files,
+        mpd,
         _mpd: served,
         _dir: dir,
     })
@@ -364,6 +376,20 @@ async fn run(way: Way, rig: &Rig) -> Result<Vec<(Field, Option<&'static str>)>, 
                 (Field::AlbumArtist, Some("Sigur Rós")),
             ]
         }
+        Way::MergeAll => {
+            call(
+                h,
+                "POST",
+                "/api/tidy/spellings",
+                Some(json!({"names": ["Sigur Rós"]})),
+            )
+            .await?;
+            written(h, "merge all").await?;
+            vec![
+                (Field::Artist, Some("Sigur Rós")),
+                (Field::AlbumArtist, Some("Sigur Rós")),
+            ]
+        }
         Way::Edit => {
             genre_edit(rig).await?;
             written(h, "edit").await?;
@@ -471,6 +497,53 @@ async fn sweep(way: Way) -> Vec<String> {
 async fn merging_an_artist_writes_every_file_and_keeps_its_other_tags() -> TestResult {
     let failures = sweep(Way::Merge).await;
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+    Ok(())
+}
+
+fn rescans(rig: &Rig) -> usize {
+    let seen = rig.mpd.commands_seen();
+    seen.iter().filter(|c| c.as_str() == "update").count()
+}
+
+#[tokio::test]
+async fn a_merge_during_the_settle_delay_is_written_at_once_and_the_library_rescans_once()
+-> TestResult {
+    let rig = rig(Way::Merge).await?;
+    let h = &rig.h;
+    let before = rescans(&rig);
+    let merge = |name: &'static str| async move {
+        call(h, "POST", "/api/tidy/spelling", Some(json!({"name": name}))).await
+    };
+    merge("Sigur Rós").await?;
+    written(h, "the first merge").await?;
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    merge("Múm").await?;
+    let work = written(h, "the second merge").await?;
+    assert_eq!(
+        work["status"]["summary"],
+        "Wrote tags in 1 track: Spelling: Múm"
+    );
+    tokio::time::sleep(Duration::from_millis(1400)).await;
+    assert_eq!(
+        rescans(&rig) - before,
+        0,
+        "a merge added during the delay postpones the rescan"
+    );
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(
+        rescans(&rig) - before,
+        1,
+        "one rescan after the merges settled"
+    );
+    let labels: Vec<&str> = work["batches"]
+        .as_array()
+        .map(|b| b.iter().filter_map(|b| b["label"].as_str()).collect())
+        .unwrap_or_default();
+    assert_eq!(
+        labels,
+        ["Spelling: Múm", "Spelling: Sigur Rós"],
+        "one undo per merge"
+    );
     Ok(())
 }
 

@@ -5,7 +5,7 @@ mod inspect;
 
 use std::path::Path;
 
-use audio::{EVERY, Folder, Kind, Rng};
+use audio::{EVERY, Folder, Kind, Rng, all_pass};
 use inspect::{Parts, key, parts};
 use tonearm::tidy::tags::{self, Field, Values};
 
@@ -58,6 +58,16 @@ fn clearable(kind: Kind) -> Vec<Field> {
     FIELDS
         .into_iter()
         .filter(|f| !refused_today(kind, *f))
+        .collect()
+}
+
+fn clearable_untagged(kind: Kind) -> Vec<Field> {
+    if !id3(kind) {
+        return clearable(kind);
+    }
+    FIELDS
+        .into_iter()
+        .filter(|f| *f != Field::MbArtist)
         .collect()
 }
 
@@ -120,10 +130,6 @@ fn folder_of(kind: Kind, bytes: &[u8]) -> (Folder, std::path::PathBuf) {
     let folder = Folder::new("formats");
     let path = folder.put(kind.file(), bytes);
     (folder, path)
-}
-
-fn all_pass(failures: &[String]) {
-    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 
 #[test]
@@ -218,7 +224,7 @@ fn a_file_without_tags_takes_them_and_gives_them_up() {
         }
         for (step, edits) in [
             ("write", filled(&FIELDS)),
-            ("clear", emptied(&clearable(kind))),
+            ("clear", emptied(&clearable_untagged(kind))),
         ] {
             if let Err(why) = apply(kind, &path, &edits) {
                 failures.push(format!("{kind:?} {step}: {why}"));

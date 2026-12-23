@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Tests the planning half of deploy/proxmox-setup.sh: the id maps, the subuid/subgid check and
-# the diff against a container config (what would change, and that a second run changes
-# nothing). Runs against temporary files: no Proxmox host needed.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -11,13 +8,11 @@ trap 'rm -rf -- "${tmp}"' EXIT
 export NO_COLOR=1
 # shellcheck source=deploy/proxmox-setup.sh
 source "${here}/../deploy/proxmox-setup.sh"
-# The script's own cleanup trap is replaced by ours above; the tests never set WORKDIR.
 trap 'rm -rf -- "${tmp}"' EXIT
 
 failures=0
 ok() { echo "ok   $1"; }
 fail() { echo "FAIL $1"; failures=$((failures + 1)); }
-# expect_eq NAME EXPECTED GOT
 expect_eq() {
 	if [[ "$2" == "$3" ]]; then ok "$1"; else
 		fail "$1"
@@ -104,7 +99,6 @@ write_conf "${base}
 hookscript: local:snippets/other.sh"
 if (diff_plan 210 >/dev/null 2>&1); then fail "plan: another hook script must stop"; else ok "plan: another hook script stops"; fi
 
-# A snapshot section repeats settings of its own: they are not the container's.
 write_conf "${base}
 
 [before-update]
@@ -114,7 +108,6 @@ hookscript: local:snippets/other.sh"
 diff_plan 210 >/dev/null
 expect_eq "plan: lines in a snapshot section are ignored" "0" "${TODO_MP}"
 
-# Applying inserts before the snapshot section; a second diff then finds nothing to do.
 conf_add_lines 210 "${TODO_LINES[@]}"
 first_section="$(grep -n '^\[' "${PVE_LXC_DIR}/210.conf" | head -n 1 | cut -d: -f1)"
 last_added="$(grep -n '^lxc.mount.entry' "${PVE_LXC_DIR}/210.conf" | head -n 1 | cut -d: -f1)"
@@ -128,18 +121,34 @@ expect_eq "again: no mount to add" "" "${TODO_MP}"
 expect_eq "again: no hook script to add" "" "${TODO_HOOK}"
 if show_changes 210 >/dev/null; then fail "again: show_changes must report nothing to do"; else ok "again: show_changes reports nothing to do"; fi
 
-# Without a music share or sound there is no id map at all.
 MUSIC_HOST_DIR="" SOUND=0 HOOKSCRIPT=""
 build_plan
 expect_eq "plan: nothing asked for, nothing planned" "0" "${#PLAN_LINES[@]}"
 
-# A read-only share (the beta container) mounts with ro=1; the default stays read-write.
 MUSIC_HOST_DIR=/srv/media/music MUSIC_READONLY=1
 build_plan
 expect_eq "plan: read-only share" ",ro=1" "${PLAN_MP_OPTS}"
 MUSIC_READONLY=0
 build_plan
 expect_eq "plan: read-write share by default" "" "${PLAN_MP_OPTS}"
+
+refused() {
+	local name="$1" out
+	shift
+	if out="$( (export "${@?}"; validate_app_settings) 2>&1)"; then
+		fail "settings: ${name} accepted"
+	elif [[ "${out}" == *"${1%%=*}"* ]]; then
+		ok "settings: ${name} refused"
+	else
+		fail "settings: ${name} refused for another reason: ${out}"
+	fi
+}
+MPD_ALSA_DEVICE=hw:0,0 MPD_RELEASE_CARD=1 MPD_HTTPD_PORT=""
+if (validate_app_settings >/dev/null 2>&1); then ok "settings: the defaults pass"; else fail "settings: defaults refused"; fi
+refused "an ALSA device with a space" "MPD_ALSA_DEVICE=hw 0"
+refused "a release card of 2" MPD_RELEASE_CARD=2
+refused "port 0" MPD_HTTPD_PORT=0
+refused "port 70000" MPD_HTTPD_PORT=70000
 
 if [[ "${failures}" -gt 0 ]]; then
 	echo "${failures} test(s) failed"

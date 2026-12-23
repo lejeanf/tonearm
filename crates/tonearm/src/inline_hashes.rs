@@ -1,10 +1,6 @@
-//! CSP hashes of inline `<script>` / `<style>` elements (the policy has no `'unsafe-inline'`).
-//! Also compiled into `build.rs` via `#[path]`.
-
 use base64::Engine as _;
 use sha2::{Digest, Sha256};
 
-/// CSP source expressions (`sha256-<base64>`, without the quotes) of the inline elements.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct InlineHashes {
     pub scripts: Vec<String>,
@@ -19,7 +15,6 @@ pub fn csp_hash(text: &str) -> String {
     )
 }
 
-/// `<script src=…>` and anything inside an HTML comment is skipped.
 pub fn inline_hashes(html: &str) -> InlineHashes {
     let mut out = InlineHashes::default();
     let lower = html.to_ascii_lowercase();
@@ -67,8 +62,6 @@ pub fn inline_hashes(html: &str) -> InlineHashes {
     out
 }
 
-/// Whether the (lower-case) tag has the attribute `name`: preceded by whitespace and followed
-/// by `=` (so `data-src=…` does not count).
 fn has_attribute(tag: &str, name: &str) -> bool {
     tag.match_indices(name).any(|(i, _)| {
         tag[..i].ends_with(|c: char| c.is_ascii_whitespace())
@@ -76,7 +69,6 @@ fn has_attribute(tag: &str, name: &str) -> bool {
     })
 }
 
-/// `rest` starts with `<name` followed by whitespace, `>` or `/` (so `<scripty>` does not match).
 fn is_open_tag(rest: &str, name: &str) -> bool {
     rest.strip_prefix('<')
         .and_then(|r| r.strip_prefix(name))
@@ -84,7 +76,6 @@ fn is_open_tag(rest: &str, name: &str) -> bool {
         .is_some_and(|c| c.is_ascii_whitespace() || c == '>' || c == '/')
 }
 
-/// Index of the `>` that ends the tag starting at `start`, skipping quoted attribute values.
 fn tag_end(html: &str, start: usize) -> Option<usize> {
     let mut quote = None;
     for (i, c) in html[start..].char_indices() {
@@ -102,7 +93,6 @@ fn tag_end(html: &str, start: usize) -> Option<usize> {
 mod tests {
     use super::*;
 
-    /// What `trunk build --release` produces for this project, plus the skeleton's style.
     const TRUNK_INDEX: &str = r#"<!doctype html>
 <html lang="en">
 <head>
@@ -186,7 +176,6 @@ window.wasmBindings = bindings;
 
     #[test]
     fn non_ascii_text_keeps_offsets_right() {
-        // `to_ascii_lowercase` keeps byte offsets, so multi-byte text must not shift them.
         let h = inline_hashes("<p>é–ü</p><script>const s = 'ü';</script>");
         assert_eq!(h.scripts, vec![csp_hash("const s = 'ü';")]);
     }

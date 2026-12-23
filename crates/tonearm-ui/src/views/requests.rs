@@ -1,28 +1,26 @@
-//! Requests segment. Everything goes through the server (`/api/lidarr…` and the `Lidarr`
-//! WebSocket message); this page never talks to Lidarr itself.
-
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::live::plural;
+use crate::ui::{LOADING, failed, loading};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use tonearm_proto::lidarr::{
     AlbumHit, ArtistDetail, LidarrState, Presence, ReleaseKind, RequestBody, RequestItem,
-    SearchResults, Stage,
+    SearchResults, Stage, not_started,
 };
 use tonearm_proto::setting;
 
 use super::lidarr::lidarr_words;
 use super::unstick::{self, Panel};
-use super::updates::ago;
+use crate::dates::ago;
 use crate::http;
 use crate::route::{Route, Section, intern};
 use crate::ui::{Ic, Store, Toggle, store};
 use crate::ws::Conn;
 
 const CAP: usize = 6;
-/// Artist hits whose bands, duos and aliases are looked up (MusicBrainz, one a second).
 const PROJECTS_FOR: usize = 3;
 
 #[component]
@@ -55,8 +53,20 @@ fn since(ms: u64) -> String {
     ago(ms / 1000).to_lowercase()
 }
 
+fn within(ms: u64) -> String {
+    let hours = (ms as f64 - js_sys::Date::now()).max(0.0) / 3_600_000.0;
+    if hours < 1.0 {
+        "within an hour".to_owned()
+    } else if hours < 48.0 {
+        format!("in {} h", hours.round())
+    } else {
+        format!("in {} days", (hours / 24.0).round())
+    }
+}
+
 fn stage_words(item: &RequestItem) -> String {
     match item.stage {
+        Stage::Requested if not_started(&item.note) => item.note.clone(),
         Stage::Requested => match item.last_search_ms {
             Some(t) => format!(
                 "No source found yet \u{b7} Lidarr keeps looking \u{b7} last search {}",
@@ -92,8 +102,6 @@ fn headline(note: &str) -> &'static str {
     }
 }
 
-/// What an album is, counting what Tonearm is already following (which is newer than the
-/// `listed` answer the page was built from).
 pub(super) fn effective(state: &LidarrState, id: &str, listed: Presence) -> Presence {
     match state
         .requests
@@ -109,12 +117,17 @@ pub(super) fn effective(state: &LidarrState, id: &str, listed: Presence) -> Pres
     }
 }
 
-/// Sends a request and says what came of it. True when Lidarr answered.
 pub(super) async fn send_request(st: Store, body: &RequestBody) -> bool {
     let answer = http::post("/api/lidarr/request", body).await;
     let ok = answer.is_ok();
     match answer {
         Ok(t) if t.contains("\"requested\":0") => st.flash("Already in Lidarr"),
+        Ok(t) if t.contains("\"waiting\":true") => {
+            st.flash("Request saved: it starts once the disk has room");
+        }
+        Ok(t) if t.contains("\"in_line\":true") => {
+            st.flash("Request saved: it starts when its turn comes");
+        }
         r => say_done(st, r, "Request sent to Lidarr"),
     }
     ok
@@ -169,9 +182,7 @@ fn Connected() -> impl IntoView {
     unstick::provide();
     let results = RwSignal::new(None::<Result<SearchResults, String>>);
     let searching = RwSignal::new(false);
-    // A search Lidarr has not made before can take half a minute: say why after a while.
     let slow = RwSignal::new(false);
-    // The search the shown results answer: labels are looked up for it, once.
     let answered = RwSignal::new(String::new());
     let answered_q = Memo::new(move |_| answered.get());
     let ticket = StoredValue::new(0u32);
@@ -189,7 +200,7 @@ fn Connected() -> impl IntoView {
         searching.set(true);
         set_timeout(
             move || {
-                if ticket.get_value() == mine {
+                if ticket.try_get_value() == Some(mine) {
                     slow.try_set(true);
                 }
             },
@@ -197,13 +208,13 @@ fn Connected() -> impl IntoView {
         );
         set_timeout(
             move || {
-                if ticket.get_value() != mine {
+                if ticket.try_get_value() != Some(mine) {
                     return;
                 }
                 spawn_local(async move {
                     let url = format!("/api/lidarr/search?q={}", http::seg(&q));
                     let r = http::get::<SearchResults>(&url).await.map_err(lidarr_words);
-                    if ticket.get_value() == mine {
+                    if ticket.try_get_value() == Some(mine) {
                         results.try_set(Some(r));
                         answered.try_set(q);
                         searching.try_set(false);
@@ -218,7 +229,18 @@ fn Connected() -> impl IntoView {
         {move || {
             state
                 .with(|s| s.problem.clone())
-                .map(|p| view! { <p class="err-msg pad" role="alert">{p.words()}</p> })
+                .map(|p| failed(p.words()))
+        }}
+        {move || {
+            let why = state.with(|s| s.paused.clone());
+            (!why.is_empty())
+                .then(|| {
+                    view! {
+                        <p class="blocked" role="status">
+                            {why} " " <a class="link" href=Route::Trash.href()>"Open the trash"</a>
+                        </p>
+                    }
+                })
         }}
         {move || {
             searching
@@ -236,7 +258,7 @@ fn Connected() -> impl IntoView {
             results
                 .get()
                 .map(|r| match r {
-                    Err(e) => view! { <p class="err-msg pad" role="alert">{e}</p> }.into_any(),
+                    Err(e) => failed(e),
                     Ok(r) => view! { <Found found=r/> }.into_any(),
                 })
         }}
@@ -258,8 +280,6 @@ fn listed(keep: impl Fn(&RequestItem) -> bool) -> Vec<RequestItem> {
         .with(|s| s.requests.iter().filter(|r| keep(r)).cloned().collect())
 }
 
-/// The ids of the requests to list: rows are kept while their request changes, so an opened
-/// panel stays open.
 fn ids(keep: fn(&RequestItem) -> bool) -> Memo<Vec<String>> {
     let conn = expect_context::<Conn>();
     Memo::new(move |_| {
@@ -380,7 +400,6 @@ pub(super) fn say_done(st: Store, r: Result<String, http::Failure>, ok: &str) {
     }
 }
 
-/// The button that folds a row's reasons and choices in and out.
 fn why_button(open: RwSignal<bool>, title: &str) -> impl IntoView + use<> {
     let label = format!("Why and options for {title}");
     view! {
@@ -409,7 +428,6 @@ fn Progress(id: String) -> impl IntoView {
     });
     let head = format!("{title} \u{b7} {artist}");
     let button_title = title.clone();
-    // The panel stays as it is while the stage moves between waiting and downloading.
     let importing = Memo::new(move |_| stage.get() == Stage::Importing);
     let shown = Memo::new(move |_| open.get() && !importing.get());
     view! {
@@ -438,12 +456,21 @@ fn Progress(id: String) -> impl IntoView {
                 {move || (!importing.get()).then(|| why_button(open, &button_title))}
             </div>
             <p class="muted">
-                {move || item.get().map(|r| format!("Requested {}", since(r.at_ms)))}
+                {move || {
+                    item.get()
+                        .map(|r| {
+                            let next = r
+                                .next_search_ms
+                                .map(|t| format!(" \u{b7} searches again {}", within(t)))
+                                .unwrap_or_default();
+                            format!("Requested {}{next}", since(r.at_ms))
+                        })
+                }}
             </p>
             {move || {
                 let note = item.get().map(|r| r.note).unwrap_or_default();
                 let said = stuck.with(|s| !s.queue.is_empty());
-                (!note.is_empty() && !said).then(|| view! { <p class="muted">{note}</p> })
+                (!note.is_empty() && !not_started(&note) && !said).then(|| view! { <p class="muted">{note}</p> })
             }}
             {move || {
                 shown
@@ -668,7 +695,7 @@ fn hit_sub(hit: &AlbumHit, with_artist: bool) -> String {
         with_artist.then(|| hit.artist.clone()),
         hit.year.map(|y| y.to_string()),
         Some(kind_text(hit.kind).to_owned()),
-        (hit.tracks > 0).then(|| crate::live::plural(hit.tracks as usize, "track")),
+        (hit.tracks > 0).then(|| plural(hit.tracks as usize, "track")),
     ]
     .into_iter()
     .flatten()
@@ -677,63 +704,89 @@ fn hit_sub(hit: &AlbumHit, with_artist: bool) -> String {
     .join(" \u{b7} ")
 }
 
-#[component]
-pub(super) fn AlbumRow(hit: AlbumHit) -> impl IntoView {
+pub(super) fn requesting(
+    body: impl Fn() -> RequestBody + 'static,
+    on_sent: impl Fn() + Clone + 'static,
+) -> (RwSignal<bool>, impl Fn(leptos::ev::MouseEvent) + Clone) {
     let st = store();
-    let conn = expect_context::<Conn>();
     let busy = RwSignal::new(false);
-    let h = hit.clone();
-    let presence = Memo::new(move |_| conn.lidarr.with(|s| effective(s, &h.id, h.presence)));
-    let body = RequestBody::Album {
-        completes: None,
-        artist: hit.artist_id.clone(),
-        album: hit.id.clone(),
-    };
-    let title = hit.title.clone();
-    let request = move |_| {
+    let body = StoredValue::new_local(body);
+    let send = move |_| {
         busy.set(true);
-        let body = body.clone();
+        let body = body.with_value(|b| b());
+        let on_sent = on_sent.clone();
         spawn_local(async move {
-            send_request(st, &body).await;
+            if send_request(st, &body).await {
+                on_sent();
+            }
             busy.try_set(false);
         });
     };
+    (busy, send)
+}
+
+#[component]
+pub(super) fn RequestButton(
+    artist: String,
+    album: String,
+    title: String,
+    listed: Presence,
+    #[prop(optional)] on_sent: Option<Callback<()>>,
+) -> impl IntoView {
+    let conn = expect_context::<Conn>();
+    let rg = album.clone();
+    let presence = Memo::new(move |_| conn.lidarr.with(|s| effective(s, &rg, listed)));
+    let body = RequestBody::Album {
+        completes: None,
+        artist,
+        album,
+    };
+    let (busy, request) = requesting(
+        move || body.clone(),
+        move || {
+            if let Some(done) = on_sent {
+                done.run(());
+            }
+        },
+    );
+    move || {
+        if presence.get() == Presence::InLibrary {
+            return view! { <span class="val">"In your library"</span> }.into_any();
+        }
+        let title = title.clone();
+        view! {
+            <button
+                class="btn ghost sm"
+                type="button"
+                disabled=move || busy.get() || presence.get() == Presence::Requested
+                aria-label=move || match presence.get() {
+                    Presence::Requested => format!("Requested: {title}"),
+                    _ => format!("Request {title}"),
+                }
+                on:click=request.clone()
+            >
+                {move || match presence.get() {
+                    Presence::Requested => view! { <Ic n="check"/>"Requested" }.into_any(),
+                    _ => "Request".into_any(),
+                }}
+            </button>
+        }
+        .into_any()
+    }
+}
+
+#[component]
+pub(super) fn AlbumRow(hit: AlbumHit) -> impl IntoView {
     let sub = hit_sub(&hit, true);
     view! {
         <li class="row">
             {hit.cover.then(|| view! { <super::discover::CoverThumb id=hit.id.clone()/> })}
             <span class="rt">{hit.title.clone()} <small>{sub}</small></span>
-            {move || {
-                if presence.get() == Presence::InLibrary {
-                    view! { <span class="val">"In your library"</span> }.into_any()
-                } else {
-                    let title = title.clone();
-                    view! {
-                        <button
-                            class="btn ghost sm"
-                            type="button"
-                            disabled=move || busy.get() || presence.get() == Presence::Requested
-                            aria-label=move || match presence.get() {
-                                Presence::Requested => format!("Requested: {title}"),
-                                _ => format!("Request {title}"),
-                            }
-                            on:click=request.clone()
-                        >
-                            {move || match presence.get() {
-                                Presence::Requested => view! { <Ic n="check"/>"Requested" }.into_any(),
-                                _ => "Request".into_any(),
-                            }}
-                        </button>
-                    }
-                        .into_any()
-                }
-            }}
+            <RequestButton artist=hit.artist_id album=hit.id title=hit.title listed=hit.presence/>
         </li>
     }
 }
 
-/// Loads the artist; with `wait` more tries it looks again every 2 s while Lidarr has not
-/// listed any release yet (it fills them in a moment after the artist is added).
 fn load_artist(
     id: &'static str,
     detail: RwSignal<Option<Result<ArtistDetail, String>>>,
@@ -757,8 +810,6 @@ fn load_artist(
     });
 }
 
-/// Lidarr lists releases only for artists it holds, so an unknown artist is first added with
-/// nothing monitored (docs/ARCHITECTURE.md, "Requests (Lidarr)").
 #[component]
 pub fn RequestArtist(id: &'static str) -> impl IntoView {
     let st = store();
@@ -766,8 +817,8 @@ pub fn RequestArtist(id: &'static str) -> impl IntoView {
     let detail = RwSignal::new(None::<Result<ArtistDetail, String>>);
     load_artist(id, detail, st, 0);
     move || match detail.get() {
-        None => view! { <p class="muted pad" role="status">"Loading\u{2026}"</p> }.into_any(),
-        Some(Err(e)) => view! { <p class="err-msg pad" role="alert">{e}</p> }.into_any(),
+        None => loading(LOADING),
+        Some(Err(e)) => failed(e),
         Some(Ok(d)) if !d.in_lidarr => view! { <AddArtist id=id detail=d all=detail/> }.into_any(),
         Some(Ok(d)) => view! { <Picker id=id detail=d all=detail/> }.into_any(),
     }
@@ -828,7 +879,6 @@ fn Picker(
     let sel = RwSignal::new(HashSet::<String>::new());
     let future = RwSignal::new(detail.future);
     let was_future = detail.future;
-    let busy = RwSignal::new(false);
     let open = [
         RwSignal::new(true),
         RwSignal::new(false),
@@ -863,31 +913,24 @@ fn Picker(
     };
     let count = move || sel.with(HashSet::len);
     let can_request = move || count() > 0 || (future.get() && !was_future);
-    let request = {
-        let artist = id.to_owned();
-        move |_| {
-            let albums: Vec<String> = sel.get_untracked().into_iter().collect();
-            let body = RequestBody::Artist {
-                artist: artist.clone(),
-                albums,
-                future: future.get_untracked(),
-            };
-            busy.set(true);
-            spawn_local(async move {
-                if send_request(st, &body).await {
-                    sel.try_set(HashSet::new());
-                    load_artist(id, all, st, 0);
-                }
-                busy.try_set(false);
-            });
-        }
-    };
+    let artist = id.to_owned();
+    let (busy, request) = requesting(
+        move || RequestBody::Artist {
+            artist: artist.clone(),
+            albums: sel.get_untracked().into_iter().collect(),
+            future: future.get_untracked(),
+        },
+        move || {
+            sel.try_set(HashSet::new());
+            load_artist(id, all, st, 0);
+        },
+    );
     let total = releases.len();
     view! {
         <section class="head plain" aria-labelledby="h-ra">
             <div class="htxt">
                 <h2 id="h-ra">{detail.name.clone()}</h2>
-                <p class="muted">{crate::live::plural(total, "release")}</p>
+                <p class="muted">{plural(total, "release")}</p>
             </div>
         </section>
         {(total == 0)
@@ -1014,5 +1057,42 @@ fn Picker(
             </button>
         </div>
         <div class="reqpad" aria-hidden="true"></div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tonearm_proto::lidarr::{WAITS_FOR_SPACE, WAITS_FOR_TURN};
+    use tonearm_proto::unstick::Stuck;
+
+    #[test]
+    fn a_request_that_has_not_started_does_not_claim_a_search() {
+        let mut item = RequestItem {
+            id: "a".into(),
+            artist: "A".into(),
+            title: "T".into(),
+            year: None,
+            stage: Stage::Requested,
+            pct: 0,
+            note: String::new(),
+            in_library: false,
+            last_search_ms: None,
+            next_search_ms: None,
+            at_ms: 1,
+            finished_ms: None,
+            removed_ms: None,
+        };
+        for waits in [WAITS_FOR_SPACE, WAITS_FOR_TURN] {
+            item.note = waits.into();
+            assert_eq!(stage_words(&item), waits);
+            let asked = Stuck {
+                checked_ms: Some(1),
+                ..Stuck::default()
+            };
+            assert_eq!(unstick::summary(&item, &asked, stage_words(&item)), waits);
+        }
+        item.note.clear();
+        assert_eq!(stage_words(&item), "Looking for a source");
     }
 }
