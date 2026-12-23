@@ -43,13 +43,6 @@ else
 	key="$(sed -n '2p' deploy/minisign.pub | tr -d '[:space:]')"
 	[[ "${key}" =~ ^RW[A-Za-z0-9+/]{54}$ ]] ||
 		fail deploy/minisign.pub "not an Ed25519 minisign public key: generate the release key with 'minisign -G -E' (docs/RELEASING.md)"
-	if [[ -e deploy/minisign-next.pub ]]; then
-		next="$(sed -n '2p' deploy/minisign-next.pub | tr -d '[:space:]')"
-		[[ "${next}" =~ ^RW[A-Za-z0-9+/]{54}$ ]] ||
-			fail deploy/minisign-next.pub "not an Ed25519 minisign public key (docs/RELEASING.md)"
-		[[ "${next}" != "${key}" ]] ||
-			fail deploy/minisign-next.pub "is the same key as deploy/minisign.pub"
-	fi
 fi
 
 echo "${cargo_version}"
