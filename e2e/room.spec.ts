@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { gotoReady, useServer } from "./helpers";
 import { startFakeCuemix } from "./fake-cuemix.mjs";
 import { startFakeMixer } from "./fake-mixer.mjs";
@@ -393,6 +393,57 @@ test.describe("with a fake room", () => {
     await expect(page.getByText("The server did not answer")).toBeVisible();
     await expect(dial).toHaveAttribute("aria-valuenow", "-33");
     expect(errors).toEqual([]);
+  });
+
+  test("a fade sweeps the dial live, and it turns grey only once off", async ({ page }) => {
+    fake.command({ cmd: "set", param: "main_vol", db: -33 });
+    await page.goto(`${server.url}/#/settings`);
+    const dial = page.getByRole("slider", { name: "Monitors" });
+    const box = page.locator(".lvl").first();
+    const power = page.getByRole("button", { name: "Monitors power" });
+    const colour = (of: Locator, property: "stroke" | "color") => of.evaluate((e, p) => getComputedStyle(e)[p], property);
+    const arc = dial.locator(".arc");
+    const number = box.locator(".dbv");
+    const returns = box.locator(".ret");
+    await expect(dial).toHaveAttribute("aria-valuenow", "-33");
+    const lit = await colour(arc, "stroke");
+    const bright = await colour(number, "color");
+    const accent = await colour(power, "color");
+
+    fake.room.main.return_db = -33;
+    fake.fade("main", -60, "out");
+    await expect(dial).toHaveAttribute("aria-valuenow", "-60");
+    await expect(number).toContainText("60");
+    await expect(returns).toHaveText("");
+    await expect(power).toHaveAttribute("aria-pressed", "false");
+    await expect.poll(() => colour(power, "color")).not.toBe(accent);
+    expect(await colour(arc, "stroke")).toBe(lit);
+    expect(await colour(number, "color")).toBe(bright);
+    fake.fade("main", -90, "out");
+    await expect(dial).toHaveAttribute("aria-valuenow", "-90");
+
+    fake.fade("main", -100, null);
+    await expect(dial).toHaveAttribute("aria-valuenow", "-33");
+    await expect.poll(() => colour(arc, "stroke")).not.toBe(lit);
+    await expect.poll(() => colour(number, "color")).not.toBe(bright);
+    await expect(number).toHaveText("Off");
+    await expect(returns).toHaveText("returns to −33 dB");
+    await pressDown(page, "Monitors", 2);
+    await expect(number).toHaveText("Off");
+    await expect(returns).toHaveText("returns to −35 dB");
+    await expect.poll(() => fake.room.main.return_db).toBe(-35);
+
+    fake.room.main.return_db = null;
+    fake.fade("main", -80, "in");
+    await expect(dial).toHaveAttribute("aria-valuenow", "-80");
+    await expect.poll(() => colour(arc, "stroke")).toBe(lit);
+    await expect(power).toHaveAttribute("aria-pressed", "true");
+
+    fake.fade("main", -60, "out");
+    await expect(dial).toHaveAttribute("aria-valuenow", "-60");
+    await pressDown(page, "Monitors", 1);
+    await expect.poll(() => fake.room.main.db).toBe(-61);
+    fake.command({ cmd: "set", param: "main_vol", db: -33 });
   });
 
   test("meters follow the signal, and an off channel turns grey", async ({ page }) => {
