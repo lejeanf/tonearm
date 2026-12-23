@@ -111,6 +111,7 @@ impl KeepPlaying {
             skipped_disliked: None,
             undo: None,
             restore: None,
+            behind: false,
             ready: None,
             few: Weak::new(),
         };
@@ -205,6 +206,7 @@ struct Keeper {
     skipped_disliked: Option<u32>,
     undo: Option<Undo>,
     restore: Option<Vec<Kept>>,
+    behind: bool,
     ready: Option<(Weak<Index>, Arc<Prepared>)>,
     few: Weak<Index>,
 }
@@ -228,6 +230,10 @@ impl<'a> Now<'a> {
 
     fn first_ahead(&self) -> usize {
         self.p.position.map_or(0, |i| i as usize + 1)
+    }
+
+    fn is_still(&self, st: &Status) -> bool {
+        st.playlist == self.q.version && st.song_id == self.p.current.as_ref().map(|t| t.id)
     }
 
     fn is_ahead(&self, k: &Kept) -> bool {
@@ -455,9 +461,17 @@ impl Keeper {
         let now = Now::new(p, q);
         self.follow(&now);
         if self.stuck && self.any_ahead(&now) {
-            return self.drop_ahead(&now).await;
+            self.drop_ahead(&now).await;
+            self.behind = false;
+            return;
         }
+        let known = self.known.clone();
+        let seen = (self.random, self.touches, self.skipped_disliked);
         if self.settle(&now).await {
+            if std::mem::take(&mut self.behind) {
+                self.known = known;
+                (self.random, self.touches, self.skipped_disliked) = seen;
+            }
             return;
         }
         self.st.quiet = self.asked_for_quiet(&now);
@@ -579,7 +593,7 @@ impl Keeper {
             let end = now.q.tracks.len() - 1;
             let behind = self.st.songs.iter().filter(|k| now.is_ahead(k));
             let lines = behind.map(|k| format!("moveid {} {end}", k.id)).collect();
-            self.edit(lines).await;
+            self.edit(lines, now).await;
             return true;
         }
         let tail = now
@@ -605,7 +619,7 @@ impl Keeper {
             .map(|k| k.id)
             .collect();
         if !gone.is_empty() {
-            self.edit(deletes(&gone)).await;
+            self.edit(deletes(&gone), now).await;
             return true;
         }
         let playing = self.current.as_ref().map(|c| c.id);
@@ -618,7 +632,7 @@ impl Keeper {
         {
             self.skipped_disliked = Some(k.id);
             self.touches += 1;
-            self.edit(vec!["next".to_owned()]).await;
+            self.edit(vec!["next".to_owned()], now).await;
             return true;
         }
         let played: Vec<u32> = self
@@ -629,7 +643,7 @@ impl Keeper {
             .map(|k| k.id)
             .collect();
         if played.len() > PLAYED_KEPT {
-            self.edit(deletes(&played[..played.len() - PLAYED_KEPT]))
+            self.edit(deletes(&played[..played.len() - PLAYED_KEPT]), now)
                 .await;
             return true;
         }
@@ -639,11 +653,19 @@ impl Keeper {
     async fn drop_ahead(&mut self, now: &Now<'_>) {
         let ahead = self.st.songs.iter().filter(|k| now.is_ahead(k));
         let ids: Vec<u32> = ahead.map(|k| k.id).collect();
-        self.edit(deletes(&ids)).await;
+        self.edit(deletes(&ids), now).await;
     }
 
-    async fn edit(&mut self, lines: Vec<String>) {
+    async fn edit(&mut self, lines: Vec<String>, now: &Now<'_>) {
         let mut lease = self.player.client().lease().await;
+        let Ok(before) = status(&mut lease).await else {
+            self.behind = true;
+            return;
+        };
+        if !now.is_still(&before) {
+            self.behind = true;
+            return;
+        }
         for line in &lines {
             match lease.command(line).await {
                 Ok(_) | Err(MpdError::Ack(_)) => {}
@@ -723,10 +745,9 @@ impl Keeper {
     }
 
     fn room_is_off(&self) -> bool {
-        let room = self.room.current();
         let own = *self.headphones.borrow();
-        let own_heard = own.available && !own.muted && own.volume > 0;
-        room.configured && room.connected && !room.main.on && !room.phones.on && !own_heard
+        let room = self.room.current();
+        room.configured && room.connected && !room.main.on && !room.phones.on && !can_be_heard(own)
     }
 
     async fn listened_elsewhere(&self) -> bool {
@@ -824,10 +845,7 @@ impl Keeper {
         let Ok(before) = status(&mut lease).await else {
             return false;
         };
-        if before.playlist != now.q.version
-            || before.state != PlayState::Play
-            || before.song_id != now.p.current.as_ref().map(|t| t.id)
-        {
+        if !now.is_still(&before) || before.state != PlayState::Play {
             return false;
         }
         let (mut added, mut refused) = (Vec::new(), 0);
@@ -885,10 +903,32 @@ impl Keeper {
     }
 }
 
+fn can_be_heard(own: HeadphonesState) -> bool {
+    own.available && !own.muted && own.volume > 0
+}
+
 fn deletes(ids: &[u32]) -> Vec<String> {
     ids.iter().map(|id| format!("deleteid {id}")).collect()
 }
 
 async fn status(lease: &mut Lease) -> Result<Status, MpdError> {
     Ok(Status::parse(&lease.command("status").await?)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn own_headphones_are_heard_when_there_unmuted_and_up() {
+        let own = |available, muted, volume| HeadphonesState {
+            available,
+            volume,
+            muted,
+        };
+        assert!(can_be_heard(own(true, false, 1)));
+        assert!(!can_be_heard(own(true, false, 0)));
+        assert!(!can_be_heard(own(true, true, 40)));
+        assert!(!can_be_heard(own(false, false, 40)));
+    }
 }
