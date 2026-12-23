@@ -2421,6 +2421,41 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_saved_suggestion_that_could_not_be_typed_is_forgotten() {
+            let rig = Rig::new(songs(1));
+            let state = rig.tidy.cfg.state_dir.clone().expect("state folder");
+            let found = |new: &str| crate::tidy::Found {
+                tags: 1,
+                state: tonearm_proto::tidy::Lookup::Confident,
+                candidates: vec![tonearm_proto::tidy::FixCandidate {
+                    source: "search".into(),
+                    label: "Record".into(),
+                    release: None,
+                    confident: true,
+                    changes: vec![Change {
+                        file: "Band/Record/001.flac".into(),
+                        field: "Title".into(),
+                        old: String::new(),
+                        new: new.into(),
+                    }],
+                }],
+                note: None,
+            };
+            let saved: std::collections::BTreeMap<&str, crate::tidy::Found> = [
+                ("good", found("Song")),
+                ("line", found("So\nng")),
+                ("hidden", found("So\u{200b}ng")),
+                ("long", found(&"x".repeat(301))),
+            ]
+            .into();
+            let json = serde_json::to_vec(&saved).unwrap();
+            std::fs::write(state.join("tidy-lookups.json"), json).unwrap();
+            let tidy = rig.restarted();
+            let kept: Vec<String> = lock(&tidy.found).keys().cloned().collect();
+            assert_eq!(kept, ["good"]);
+        }
+
+        #[tokio::test]
         async fn what_a_restart_cut_short_is_offered_again() {
             let rig = Rig::new(songs(2));
             let pending = Again {

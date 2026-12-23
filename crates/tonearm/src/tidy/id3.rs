@@ -327,7 +327,7 @@ fn add_boms(raw: &mut Raw) -> bool {
 }
 
 fn one_date(raw: &mut Raw) -> bool {
-    if raw.major == 2 || !raw.complete {
+    if !raw.complete {
         return false;
     }
     let mut changed = false;

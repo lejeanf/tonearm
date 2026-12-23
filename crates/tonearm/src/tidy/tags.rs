@@ -620,7 +620,7 @@ impl Drop for Copy {
 
 fn copy_beside(path: &Path, source: &mut Source) -> Result<(Copy, File), FileError> {
     let size = source.file.metadata()?.len();
-    crate::space::room_for(path.parent().unwrap_or(path), size)?;
+    crate::space::room_for_copy(path.parent().unwrap_or(path), size)?;
     let temp = files::temp_copy(path);
     let mut to = OpenOptions::new()
         .read(true)
@@ -990,6 +990,19 @@ mod tests {
     }
 
     #[test]
+    fn a_tag_that_cannot_be_walked_to_its_end_is_not_repaired() {
+        let twice = b"\x002013\x002013".to_vec();
+        let whole = tag(&[("TYER", twice.clone())]);
+        let cut = tag(&[("TYER", twice), ("TT2\0", latin("keep me"))]);
+        for (name, tag, mended) in [("whole", whole, true), ("cut", cut, false)] {
+            let (_d, path) = put("walk", &[tag, mp3()].concat());
+            let mut file = File::open(&path).expect("open");
+            let head = id3::head(&mut file).expect("head").expect("a tag");
+            assert_eq!(id3::repaired(&head).is_some(), mended, "{name}");
+        }
+    }
+
+    #[test]
     fn a_failed_step_leaves_the_original_as_it_was() {
         for step in ["save", "copy", "check", "rename"] {
             let (d, path) = put(step, &stacked());
@@ -1000,6 +1013,26 @@ mod tests {
             assert_eq!(std::fs::read(&path).expect("read"), stacked(), "{step}");
             assert_eq!(std::fs::read_dir(&d).expect("list").count(), 1, "{step}");
         }
+    }
+
+    #[test]
+    fn a_tag_write_uses_the_reserve_down_to_a_floor() {
+        use crate::space::{Disk, pretend};
+        let (d, path) = put("room", &stacked());
+        let size = stacked().len() as u64;
+        let with = |free| Disk {
+            free,
+            total: 4000 << 30,
+            out_of_files: false,
+        };
+        let edit = vec![one(Field::Album, "Record")];
+        let tight = pretend(with(size + (64 << 20) - 1), || write(&path, &edit));
+        assert_eq!(tight, Err(FileError::NoRoom));
+        assert_eq!(std::fs::read(&path).expect("read"), stacked());
+        assert_eq!(std::fs::read_dir(&d).expect("list").count(), 1);
+        let under_the_reserve = pretend(with(size + (64 << 20)), || write(&path, &edit));
+        assert_eq!(under_the_reserve, Ok(()));
+        assert_eq!(read(&path, &[Field::Album]), Ok(edit));
     }
 
     #[test]
