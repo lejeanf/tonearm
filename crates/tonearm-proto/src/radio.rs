@@ -1,10 +1,8 @@
 use serde::{Deserialize, Serialize};
 
-/// Empty text and `bitrate` 0 mean unknown.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StationDraft {
     pub name: String,
-    /// Preferred first.
     pub streams: Vec<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub logo: String,
@@ -28,7 +26,6 @@ fn is_zero(n: &u32) -> bool {
     *n == 0
 }
 
-/// Ids are never reused.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Station {
     pub id: u32,
@@ -37,7 +34,6 @@ pub struct Station {
 }
 
 impl Station {
-    /// `v` changes with the logo address, so a new logo is not served from the browser cache.
     pub fn logo_src(&self) -> Option<String> {
         (!self.station.logo.is_empty()).then(|| {
             format!(
@@ -54,7 +50,6 @@ impl Station {
     }
 }
 
-/// A cache key, not a security measure.
 pub fn short_hash(text: &str) -> String {
     let mut h: u32 = 0x811c_9dc5;
     for b in text.bytes() {
@@ -64,7 +59,6 @@ pub fn short_hash(text: &str) -> String {
     format!("{h:08x}")
 }
 
-/// Ignores scheme and host case, trailing slash and fragment; the query often picks the stream.
 pub fn stream_key(url: &str) -> String {
     let u = url.trim();
     let u = u.split('#').next().unwrap_or(u);
@@ -88,7 +82,6 @@ pub struct RadioList {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportItem {
     pub station: StationDraft,
-    /// Same stream as a favourite or as an earlier entry of the file.
     pub duplicate: bool,
 }
 
@@ -98,7 +91,6 @@ pub struct ImportProblem {
     pub reason: String,
 }
 
-/// Nothing is saved yet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportPreview {
     pub format: String,
@@ -106,7 +98,6 @@ pub struct ImportPreview {
     pub problems: Vec<ImportProblem>,
 }
 
-/// Validated again on arrival.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ImportCommit {
@@ -124,14 +115,12 @@ pub const MAX_SEARCH_LIMIT: usize = 50;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RadioHit {
-    /// Empty for a pasted stream address.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub stationuuid: String,
     pub name: String,
     pub url: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub homepage: String,
-    /// Fetched by the server's logo proxy, only once the station is added.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub favicon: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -170,14 +159,12 @@ impl RadioHit {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RadioSearch {
     pub hits: Vec<RadioHit>,
-    /// The search text was an address: `hits` holds at most one.
     #[serde(default)]
     pub from_url: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FilterValue {
-    /// A country's ISO code, else the name.
     pub value: String,
     pub label: String,
     pub count: u32,
@@ -190,7 +177,6 @@ pub struct RadioFilters {
     pub languages: Vec<FilterValue>,
 }
 
-/// Address means no spaces and `scheme://host` or `host/path.<stream or playlist ext>`.
 pub fn looks_like_url(q: &str) -> Option<String> {
     const EXTS: [&str; 9] = [
         ".mp3", ".aac", ".pls", ".m3u", ".m3u8", ".ogg", ".opus", ".flac", ".xspf",

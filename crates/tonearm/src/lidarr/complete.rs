@@ -465,7 +465,7 @@ impl Inner {
                                 "Could not set aside every copy: {}",
                                 done.failed.join("; ")
                             ),
-                            Err(err) => format!("Your earlier tracks are kept: {}", err.0),
+                            Err(err) => format!("Your earlier tracks are kept: {err}"),
                         }
                     }
                 }

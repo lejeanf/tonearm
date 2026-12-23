@@ -256,10 +256,36 @@ impl Moving {
     }
 }
 
+struct TagWork {
+    list: Batches,
+    left_out: Vec<String>,
+    skipped: Skipped,
+    seen: Option<Seen>,
+    units: Units,
+}
+
 enum Job {
-    Tags(Batches, Vec<String>, Skipped, Option<Seen>, Units),
+    Tags(TagWork),
     Renames(Vec<Moving>, Held),
     Undo(Vec<Batch>),
+}
+
+impl Job {
+    fn tags(
+        list: Batches,
+        left_out: Vec<String>,
+        skipped: Skipped,
+        seen: Option<Seen>,
+        units: Units,
+    ) -> Self {
+        Self::Tags(TagWork {
+            list,
+            left_out,
+            skipped,
+            seen,
+            units,
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -435,7 +461,7 @@ impl Tidy {
         };
         self.start(
             ready,
-            Job::Tags(
+            Job::tags(
                 vec![(label, chosen.changes)],
                 Vec::new(),
                 Skipped::new(),
@@ -501,7 +527,7 @@ impl Tidy {
             .collect();
         self.start(
             ready,
-            Job::Tags(batches, left_out, Skipped::new(), None, units),
+            Job::tags(batches, left_out, Skipped::new(), None, units),
             "Writing tags",
         )
     }
@@ -518,7 +544,7 @@ impl Tidy {
         let kept = batches.clone();
         self.start(
             ready,
-            Job::Tags(
+            Job::tags(
                 batches,
                 Vec::new(),
                 Skipped::new(),
@@ -553,7 +579,7 @@ impl Tidy {
         }
         self.start(
             ready,
-            Job::Tags(
+            Job::tags(
                 vec![(label, changes)],
                 Vec::new(),
                 left_out,
@@ -611,7 +637,7 @@ impl Tidy {
                         return Ok(());
                     }
                     Place::Start => {
-                        let job = Job::Tags(
+                        let job = Job::tags(
                             batches.clone(),
                             Vec::new(),
                             Skipped::new(),
@@ -851,8 +877,8 @@ impl Tidy {
         tokio::spawn(async move {
             let _guard = guard;
             let mut job = job;
-            if let Job::Tags(batches, _, _, seen, _) = &mut job {
-                let (it, root, planned) = (this.clone(), ready.root.clone(), batches.clone());
+            if let Job::Tags(TagWork { list, seen, .. }) = &mut job {
+                let (it, root, planned) = (this.clone(), ready.root.clone(), list.clone());
                 let known = seen.take();
                 *seen = off_within(WHOLE_FILE, move || {
                     let known = known.unwrap_or_else(|| {
@@ -1092,156 +1118,20 @@ impl Tidy {
         let earlier = ready.journal.unsynced();
         let mut batches = Vec::new();
         let mut undoing: Vec<(Batch, bool)> = Vec::new();
-        let report;
-        match job {
-            Job::Tags(list, left_out, mut skipped, seen, mut units) => {
-                let mut seen = seen.unwrap_or_default();
-                let mut total: usize = list.iter().map(|(_, c)| per_file(c).len()).sum();
-                let albums = units.albums.len();
-                self.work.update(|s| s.albums_total = count(albums));
-                self.progress("Writing tags", total);
-                let name = list.first().map(|(l, _)| l.clone()).unwrap_or_default();
-                let mut labels = 0;
-                let mut unanswered = 0;
-                let gone: usize = skipped.values().map(Vec::len).sum();
-                let mut list = std::collections::VecDeque::from(list);
-                loop {
-                    let Some((label, changes)) = list.pop_front() else {
-                        list.extend(self.work.line().next(&mut seen));
-                        total += list.iter().map(|(_, c)| per_file(c).len()).sum::<usize>();
-                        if list.is_empty() {
-                            break;
-                        }
-                        continue;
-                    };
-                    labels += 1;
-                    if self.stopped() {
-                        again.batches.push((label, changes));
-                        continue;
-                    }
-                    let mut outcome = Outcome::default();
-                    match self
-                        .write_tags(
-                            &ready,
-                            label.clone(),
-                            &changes,
-                            &seen,
-                            &mut units,
-                            &mut outcome,
-                        )
-                        .await
-                    {
-                        Ok(b) => batches.extend(b),
-                        Err(e) => {
-                            failed.push(format!("{label}: {e}"));
-                            outcome.again.clone_from(&changes);
-                        }
-                    }
-                    unanswered += outcome.unanswered;
-                    for (why, uris) in outcome.skipped {
-                        skipped.entry(why).or_default().extend(uris);
-                    }
-                    if !outcome.again.is_empty() {
-                        again.batches.push((label, outcome.again));
-                    }
-                }
-                if !again.batches.is_empty() {
-                    again.seen = seen;
-                }
-                let about = match labels {
-                    0 | 1 => name,
-                    _ => format!("{name} and more"),
-                };
-                let written = batches
-                    .iter()
-                    .map(|b| b.tags.len())
-                    .sum::<usize>()
-                    .saturating_sub(unanswered);
-                let left: usize = skipped.values().map(Vec::len).sum();
-                let unreached = total.saturating_sub(self.work.status().done as usize);
-                let wrote = tonearm_proto::tidy::plural(count(written), "track");
-                let mut summary = if left + unreached + failed.len() == 0 {
-                    match albums {
-                        0 | 1 => format!("Wrote tags in {wrote}: {about}"),
-                        n => format!(
-                            "Fixed {} \u{b7} {wrote}",
-                            tonearm_proto::tidy::plural(count(n), "album")
-                        ),
-                    }
-                } else {
-                    partly(written, total + gone - written - unreached, unreached)
-                };
-                if !left_out.is_empty() {
-                    summary.push_str(&format!(
-                        " \u{b7} {} left alone",
-                        tonearm_proto::tidy::plural(count(left_out.len()), "album")
-                    ));
-                }
-                failed.splice(0..0, skipped_lines(&skipped).into_iter().chain(left_out));
-                report = ("tidy.tags.written", summary);
+        let report = match job {
+            Job::Tags(work) => {
+                self.run_tags(&ready, work, &mut again, &mut batches, &mut failed)
+                    .await
             }
             Job::Renames(albums, held) => {
-                report = self
-                    .rename_all(&ready, &client, albums, held, &mut batches, &mut failed)
-                    .await;
+                self.rename_all(&ready, &client, albums, held, &mut batches, &mut failed)
+                    .await
             }
             Job::Undo(list) => {
-                self.progress(
-                    "Undoing",
-                    list.iter().map(|b| b.tags.len() + b.moves.len()).sum(),
-                );
-                let renames = list.iter().any(|b| !b.moves.is_empty());
-                let (all, mut done) = (list.len(), 0);
-                let edited: usize = list.iter().map(|b| b.tags.len()).sum();
-                let mut restored = 0;
-                let name = list.first().map(|b| b.label.clone()).unwrap_or_default();
-                for mut batch in list {
-                    if self.stopped() {
-                        break;
-                    }
-                    if let Ok(mut conn) = client.connect().await {
-                        for m in batch.moves.iter_mut().filter(|m| m.track) {
-                            let now = sync::stickers(&mut conn, &m.to).await;
-                            if !now.is_empty() {
-                                m.stickers = now;
-                            }
-                        }
-                    }
-                    self.at(&batch.label, "", &batch.label);
-                    let before = failed.len();
-                    restored += self.revert(&ready, &batch, &mut failed).await;
-                    undoing.push((batch, failed.len() == before));
-                    done += 1;
-                }
-                if renames {
-                    let summary = if done < all {
-                        format!("Undo stopped: {done} of {all} groups of albums put back")
-                    } else if all > 1 {
-                        format!("Undone: a rename of {all} groups of albums")
-                    } else {
-                        format!(
-                            "Rename undone: {}",
-                            name.strip_prefix("Rename: ").unwrap_or(&name)
-                        )
-                    };
-                    report = ("tidy.undo.finished", summary);
-                } else {
-                    let of = tonearm_proto::tidy::plural(count(edited), "track");
-                    let put_back = grouped(count(restored));
-                    let summary = if done < all {
-                        format!("Undo stopped: {put_back} of {of} put back")
-                    } else if restored < edited {
-                        format!(
-                            "{put_back} of {of} put back, {} failed",
-                            grouped(count(edited - restored))
-                        )
-                    } else {
-                        format!("Undid the tag changes in {of}")
-                    };
-                    report = ("tidy.undo.finished", summary);
-                }
+                self.run_undo(&ready, &client, list, &mut undoing, &mut failed)
+                    .await
             }
-        }
+        };
 
         if follow {
             self.work.update(|s| {
@@ -1280,6 +1170,171 @@ impl Tidy {
         };
         self.log(severity, code, &summary, &failed).await;
         (summary, failed, again)
+    }
+
+    async fn run_tags(
+        &self,
+        ready: &Ready,
+        work: TagWork,
+        again: &mut Again,
+        batches: &mut Vec<Batch>,
+        failed: &mut Vec<String>,
+    ) -> (&'static str, String) {
+        let TagWork {
+            list,
+            left_out,
+            mut skipped,
+            seen,
+            mut units,
+        } = work;
+        let mut seen = seen.unwrap_or_default();
+        let mut total: usize = list.iter().map(|(_, c)| per_file(c).len()).sum();
+        let albums = units.albums.len();
+        self.work.update(|s| s.albums_total = count(albums));
+        self.progress("Writing tags", total);
+        let name = list.first().map(|(l, _)| l.clone()).unwrap_or_default();
+        let mut labels = 0;
+        let mut unanswered = 0;
+        let gone: usize = skipped.values().map(Vec::len).sum();
+        let mut list = std::collections::VecDeque::from(list);
+        loop {
+            let Some((label, changes)) = list.pop_front() else {
+                list.extend(self.work.line().next(&mut seen));
+                total += list.iter().map(|(_, c)| per_file(c).len()).sum::<usize>();
+                if list.is_empty() {
+                    break;
+                }
+                continue;
+            };
+            labels += 1;
+            if self.stopped() {
+                again.batches.push((label, changes));
+                continue;
+            }
+            let mut outcome = Outcome::default();
+            match self
+                .write_tags(
+                    ready,
+                    label.clone(),
+                    &changes,
+                    &seen,
+                    &mut units,
+                    &mut outcome,
+                )
+                .await
+            {
+                Ok(b) => batches.extend(b),
+                Err(e) => {
+                    failed.push(format!("{label}: {e}"));
+                    outcome.again.clone_from(&changes);
+                }
+            }
+            unanswered += outcome.unanswered;
+            for (why, uris) in outcome.skipped {
+                skipped.entry(why).or_default().extend(uris);
+            }
+            if !outcome.again.is_empty() {
+                again.batches.push((label, outcome.again));
+            }
+        }
+        if !again.batches.is_empty() {
+            again.seen = seen;
+        }
+        let about = match labels {
+            0 | 1 => name,
+            _ => format!("{name} and more"),
+        };
+        let written = batches
+            .iter()
+            .map(|b| b.tags.len())
+            .sum::<usize>()
+            .saturating_sub(unanswered);
+        let left: usize = skipped.values().map(Vec::len).sum();
+        let unreached = total.saturating_sub(self.work.status().done as usize);
+        let wrote = tonearm_proto::tidy::plural(count(written), "track");
+        let mut summary = if left + unreached + failed.len() == 0 {
+            match albums {
+                0 | 1 => format!("Wrote tags in {wrote}: {about}"),
+                n => format!(
+                    "Fixed {} \u{b7} {wrote}",
+                    tonearm_proto::tidy::plural(count(n), "album")
+                ),
+            }
+        } else {
+            partly(written, total + gone - written - unreached, unreached)
+        };
+        if !left_out.is_empty() {
+            summary.push_str(&format!(
+                " \u{b7} {} left alone",
+                tonearm_proto::tidy::plural(count(left_out.len()), "album")
+            ));
+        }
+        failed.splice(0..0, skipped_lines(&skipped).into_iter().chain(left_out));
+        ("tidy.tags.written", summary)
+    }
+
+    async fn run_undo(
+        &self,
+        ready: &Ready,
+        client: &crate::mpd::Client,
+        list: Vec<Batch>,
+        undoing: &mut Vec<(Batch, bool)>,
+        failed: &mut Vec<String>,
+    ) -> (&'static str, String) {
+        self.progress(
+            "Undoing",
+            list.iter().map(|b| b.tags.len() + b.moves.len()).sum(),
+        );
+        let renames = list.iter().any(|b| !b.moves.is_empty());
+        let (all, mut done) = (list.len(), 0);
+        let edited: usize = list.iter().map(|b| b.tags.len()).sum();
+        let mut restored = 0;
+        let name = list.first().map(|b| b.label.clone()).unwrap_or_default();
+        for mut batch in list {
+            if self.stopped() {
+                break;
+            }
+            if let Ok(mut conn) = client.connect().await {
+                for m in batch.moves.iter_mut().filter(|m| m.track) {
+                    let now = sync::stickers(&mut conn, &m.to).await;
+                    if !now.is_empty() {
+                        m.stickers = now;
+                    }
+                }
+            }
+            self.at(&batch.label, "", &batch.label);
+            let before = failed.len();
+            restored += self.revert(ready, &batch, failed).await;
+            undoing.push((batch, failed.len() == before));
+            done += 1;
+        }
+        if renames {
+            let summary = if done < all {
+                format!("Undo stopped: {done} of {all} groups of albums put back")
+            } else if all > 1 {
+                format!("Undone: a rename of {all} groups of albums")
+            } else {
+                format!(
+                    "Rename undone: {}",
+                    name.strip_prefix("Rename: ").unwrap_or(&name)
+                )
+            };
+            ("tidy.undo.finished", summary)
+        } else {
+            let of = tonearm_proto::tidy::plural(count(edited), "track");
+            let put_back = grouped(count(restored));
+            let summary = if done < all {
+                format!("Undo stopped: {put_back} of {of} put back")
+            } else if restored < edited {
+                format!(
+                    "{put_back} of {of} put back, {} failed",
+                    grouped(count(edited - restored))
+                )
+            } else {
+                format!("Undid the tag changes in {of}")
+            };
+            ("tidy.undo.finished", summary)
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1508,37 +1563,7 @@ impl Tidy {
             [one] => format!("Rename: {one}"),
             [first, rest @ ..] => format!("Rename: {first} and {} more albums", rest.len()),
         };
-        let mut kept = Vec::new();
-        for mut album in albums {
-            let (root, moves) = (ready.root.clone(), album.moves.clone());
-            let clash = off(move || {
-                Ok::<_, FileError>(
-                    moves
-                        .into_iter()
-                        .find(|m| m.track && files::taken(&root, &m.from, &m.to))
-                        .map(|m| m.to),
-                )
-            })
-            .await
-            .unwrap_or_default();
-            if let Some(to) = clash {
-                failed.push(format!("{}: left alone, {to} already exists", album.label));
-                let why = format!("{to} already exists");
-                for m in album.moves.iter().filter(|m| m.track) {
-                    self.line(&album.label, &m.from, &m.to, LogResult::Left, &why);
-                }
-                let tracks = count(album.tracks());
-                self.work.update(|s| {
-                    s.skipped = s.skipped.saturating_add(tracks);
-                    s.done = s.done.saturating_add(tracks);
-                });
-                continue;
-            }
-            for m in album.moves.iter_mut().filter(|m| m.track) {
-                m.stickers = sync::stickers(&mut conn, &m.from).await;
-            }
-            kept.push(album);
-        }
+        let kept = self.clash_free(ready, &mut conn, albums, failed).await;
         let labels: Vec<String> = kept.iter().map(|a| a.label.clone()).collect();
         let mut batch = Batch {
             id: ready.journal.next_id(),
@@ -1605,6 +1630,52 @@ impl Tidy {
         batch.label = label(&labels[..albums]);
         batch.albums = count(albums);
         batch.moves = done;
+        self.tell_lidarr(ready, &mut batch, failed).await;
+        ready.keep(batch)
+    }
+
+    async fn clash_free(
+        &self,
+        ready: &Ready,
+        conn: &mut crate::mpd::Conn,
+        albums: Vec<Moving>,
+        failed: &mut Vec<String>,
+    ) -> Vec<Moving> {
+        let mut kept = Vec::new();
+        for mut album in albums {
+            let (root, moves) = (ready.root.clone(), album.moves.clone());
+            let clash = off(move || {
+                Ok::<_, FileError>(
+                    moves
+                        .into_iter()
+                        .find(|m| m.track && files::taken(&root, &m.from, &m.to))
+                        .map(|m| m.to),
+                )
+            })
+            .await
+            .unwrap_or_default();
+            if let Some(to) = clash {
+                failed.push(format!("{}: left alone, {to} already exists", album.label));
+                let why = format!("{to} already exists");
+                for m in album.moves.iter().filter(|m| m.track) {
+                    self.line(&album.label, &m.from, &m.to, LogResult::Left, &why);
+                }
+                let tracks = count(album.tracks());
+                self.work.update(|s| {
+                    s.skipped = s.skipped.saturating_add(tracks);
+                    s.done = s.done.saturating_add(tracks);
+                });
+                continue;
+            }
+            for m in album.moves.iter_mut().filter(|m| m.track) {
+                m.stickers = sync::stickers(conn, &m.from).await;
+            }
+            kept.push(album);
+        }
+        kept
+    }
+
+    async fn tell_lidarr(&self, ready: &Ready, batch: &mut Batch, failed: &mut Vec<String>) {
         if let Some(lidarr) = &self.cfg.lidarr {
             let pairs: Vec<(String, String)> = batch
                 .moves
@@ -1620,7 +1691,6 @@ impl Tidy {
                 )),
             }
         }
-        ready.keep(batch)
     }
 
     async fn revert(&self, ready: &Ready, batch: &Batch, failed: &mut Vec<String>) -> usize {
