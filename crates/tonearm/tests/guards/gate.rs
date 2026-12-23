@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Error as WsError;
@@ -542,7 +542,24 @@ fn secret() -> String {
 async fn serve(dir: &TempDir) -> Result<Harness, Error> {
     std::fs::create_dir_all(dir.join("music"))?;
     std::fs::create_dir_all(dir.join("state"))?;
-    harness_tuned(AdminToken::parse(&secret()), fixture_assets(), config(dir)).await
+    let h = harness_tuned(AdminToken::parse(&secret()), fixture_assets(), config(dir)).await?;
+    startup_check_over(&h).await?;
+    Ok(h)
+}
+
+async fn startup_check_over(h: &Harness) -> Result<(), Error> {
+    let started = Instant::now();
+    loop {
+        let r = http_request_within(PATIENCE, h.addr, "GET", "/api/trash", &[], None).await?;
+        let trash: serde_json::Value = serde_json::from_slice(&r.body)?;
+        if trash["job"]["running"] == false {
+            return Ok(());
+        }
+        if started.elapsed() > PATIENCE {
+            return Err(format!("the startup trash check never ended: {trash}").into());
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 #[derive(Clone, Copy)]
