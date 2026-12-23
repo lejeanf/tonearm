@@ -308,6 +308,7 @@ struct Model {
     pictures: HashMap<(String, bool), std::sync::Arc<Vec<u8>>>,
     refuses: Option<String>,
     takes_first: usize,
+    output: (String, bool),
     cuts_in: Option<(String, Vec<String>)>,
 }
 
@@ -642,6 +643,7 @@ impl FakeMpd {
                 pictures: HashMap::new(),
                 refuses: None,
                 takes_first: 0,
+                output: ("null".to_owned(), true),
                 cuts_in: None,
             })),
             events,
@@ -722,6 +724,10 @@ impl FakeMpd {
         let mut m = self.lock();
         m.holds_updates = hold;
         m.updating &= hold;
+    }
+
+    pub fn output(&self, plugin: &str, enabled: bool) {
+        self.lock().output = (plugin.to_owned(), enabled);
     }
 
     pub fn refuse(&self, part_of_path: Option<&str>) {
@@ -1366,8 +1372,11 @@ impl FakeMpd {
                 events.push("options");
             }
             "outputs" => {
-                out = "outputid: 0\noutputname: Fake output\nplugin: null\noutputenabled: 1\n"
-                    .to_owned()
+                let (plugin, enabled) = &m.output;
+                out = format!(
+                    "outputid: 0\noutputname: Fake output\nplugin: {plugin}\noutputenabled: {}\n",
+                    u8::from(*enabled)
+                );
             }
             "setvol" => {
                 let v = u8::try_from(num(0)?).ok().filter(|v| *v <= 100);

@@ -218,6 +218,13 @@ impl Rig {
         self.moved_from(before).await
     }
 
+    async fn saved(&self, key: &str) -> Result<serde_json::Value, Failed> {
+        tokio::time::sleep(SETTLED).await;
+        let file = self.dir.join("state").join(FILE_NAME);
+        let all: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(file)?)?;
+        Ok(all[key].clone())
+    }
+
     fn tries(&self) -> usize {
         let seen = self.mpd.mpd.commands_seen();
         seen.iter().filter(|c| c.starts_with("addid")).count()
@@ -965,6 +972,236 @@ async fn two_starts_at_once_leave_no_suggestion_of_the_first() -> TestResult {
         assert_eq!(q[0], b, "round {round}");
         assert!(rig.mpd.mpd.is_playing());
         rig.suggested(10).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_network_output_counts_as_a_listener_in_a_silent_room() -> TestResult {
+    let room = FakeRoom::start().await;
+    let values = Values::from([(ROOM_CUEMIX_URL.to_owned(), room.url())]);
+    let mut rig = Rig::with("stream-out", songs(30, 3), values).await?;
+    until(&mut connect(&rig.web).await?, |m| match m {
+        ServerMsg::Room(r) if r.connected => Some(()),
+        _ => None,
+    })
+    .await?;
+    for (plugin, enabled) in [("alsa", true), ("httpd", false)] {
+        rig.mpd.mpd.output(plugin, enabled);
+        rig.play(&path(0, 1)).await?;
+        rig.stays(1).await?;
+        rig.quiet(Some(Quiet::RoomOff)).await?;
+    }
+    rig.mpd.mpd.output("httpd", true);
+    rig.play(&path(1, 1)).await?;
+    rig.queue_of(11).await?;
+    rig.quiet(None).await
+}
+
+#[tokio::test]
+async fn your_songs_guide_the_choice_and_its_own_do_not() -> TestResult {
+    let mut rig = Rig::start("guide").await?;
+    rig.play(&path(0, 1)).await?;
+    rig.queue_of(11).await?;
+    rig.append(&path(20, 1), false).await?;
+    eventually("yours is next", LONG, || {
+        rig.queue().get(1) == Some(&path(20, 1))
+    })
+    .await?;
+    tokio::time::sleep(SETTLED).await;
+    rig.next_song().await?;
+    rig.next_song().await?;
+    let yours = serde_json::json!([path(0, 1), path(20, 1)]);
+    assert_eq!(rig.saved("recent").await?, yours);
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_the_latest_fifty_played_suggestions_stay() -> TestResult {
+    let mut rig = Rig::with("fifty", songs(60, 3), Values::new()).await?;
+    rig.play(&path(0, 1)).await?;
+    let first = rig.queue_of(11).await?;
+    for _ in 0..50 {
+        rig.next_song().await?;
+    }
+    tokio::time::sleep(SETTLED).await;
+    assert!(rig.queue().contains(&first[1]), "forty-nine were played");
+    rig.next_song().await?;
+    tokio::time::sleep(SETTLED).await;
+    assert!(rig.queue().contains(&first[1]), "fifty were played");
+    rig.next_song().await?;
+    eventually("the oldest leaves", LONG, || {
+        !rig.queue().contains(&first[1])
+    })
+    .await?;
+    tokio::time::sleep(SETTLED).await;
+    let q = rig.queue();
+    assert_eq!(q[..2], [first[0].clone(), first[2].clone()], "only one");
+    rig.next_song().await?;
+    eventually("the next leaves", LONG, || !rig.queue().contains(&first[2])).await?;
+    tokio::time::sleep(SETTLED).await;
+    assert_eq!(rig.queue()[..2], [first[0].clone(), first[3].clone()]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_emptied_queue_forgets_not_this_time() -> TestResult {
+    let mut rig = Rig::start("emptied").await?;
+    rig.play(&path(0, 1)).await?;
+    rig.queue_of(11).await?;
+    rig.act(KeepAct::NotThisTime).await?;
+    rig.quiet(Some(Quiet::ThisQueue)).await?;
+    rig.tell(Command::QueueClear).await?;
+    rig.queue_of(0).await?;
+    rig.quiet(None).await?;
+    assert!(rig.mpd.mpd.add_from_outside(&path(1, 1)));
+    rig.mpd.client.run("play").await?;
+    rig.queue_of(11).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_undo_after_some_were_played_brings_back_the_rest() -> TestResult {
+    let mut rig = Rig::start("some").await?;
+    rig.play(&path(0, 1)).await?;
+    let before = rig.queue_of(11).await?;
+    for _ in 0..3 {
+        rig.next_song().await?;
+    }
+    for off in [KeepAct::NotThisTime, KeepAct::Off] {
+        rig.act(off).await?;
+        assert_eq!(rig.queue_of(4).await?, before[..4]);
+        rig.act(KeepAct::Undo).await?;
+        assert_eq!(rig.queue_of(11).await?, before);
+        rig.stays(11).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn songs_that_end_at_once_stop_it_after_a_tap_too() -> TestResult {
+    let mut rig = Rig::start("tapped").await?;
+    rig.play(&path(0, 1)).await?;
+    rig.queue_of(11).await?;
+    rig.tell(Command::SetVolume { percent: 40 }).await?;
+    for _ in 0..4 {
+        rig.end_song().await?;
+    }
+    rig.quiet(Some(Quiet::Unplayable)).await
+}
+
+#[tokio::test]
+async fn with_shuffle_the_played_ones_stay_and_the_others_leave() -> TestResult {
+    let mut rig = Rig::start("mixed").await?;
+    rig.options(Some(true), None).await?;
+    assert!(rig.mpd.mpd.add_from_outside(&path(0, 1)));
+    rig.tell(Command::Play).await?;
+    rig.queue_of(11).await?;
+    for _ in 0..3 {
+        rig.next_song().await?;
+    }
+    tokio::time::sleep(SETTLED).await;
+    let heard = rig.playing().await?.ok_or("nothing plays")?;
+    rig.act(KeepAct::Off).await?;
+    rig.queue_of(4).await?;
+    rig.stays(4).await?;
+    assert!(rig.ids().await?.contains(&heard));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_disliked_last_song_is_not_cut_short() -> TestResult {
+    let mut rig = Rig::start("last").await?;
+    rig.play(&path(0, 1)).await?;
+    rig.queue_of(11).await?;
+    rig.next_song().await?;
+    rig.act(KeepAct::NotThisTime).await?;
+    let q = rig.queue_of(2).await?;
+    tokio::time::sleep(SETTLED).await;
+    let last = q.last().ok_or("empty")?.clone();
+    let before = rig.playing().await?;
+    let item = LibItem::Track { uri: last };
+    let rating = Some(Rating::Dislike);
+    rig.tell(Command::Rate { item, rating }).await?;
+    tokio::time::sleep(SETTLED).await;
+    assert_eq!(rig.playing().await?, before);
+    assert_eq!(rig.queue(), q);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_song_that_has_just_started_is_not_removed() -> TestResult {
+    let mut rig = Rig::start("started").await?;
+    for (round, off) in [KeepAct::NotThisTime, KeepAct::Off]
+        .into_iter()
+        .cycle()
+        .take(10)
+        .enumerate()
+    {
+        rig.act(KeepAct::On).await?;
+        rig.play(&path(round, 1)).await?;
+        let q = rig.queue_of(11).await?;
+        rig.suggested(10).await?;
+        let first = rig.playing().await?;
+        rig.burst(&[Command::Next, Command::KeepPlaying { act: off }])
+            .await?;
+        rig.moved_from(first).await?;
+        tokio::time::sleep(SETTLED).await;
+        assert_eq!(rig.queue(), q[..2], "round {round}");
+        assert_eq!(rig.playing().await?, rig.ids().await?.last().copied());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_song_disliked_as_it_ends_does_not_take_the_next_one_along() -> TestResult {
+    let mut rig = Rig::start("as-it-ends").await?;
+    for round in 0..10 {
+        rig.play(&path(round, 1)).await?;
+        let q = rig.queue_of(11).await?;
+        rig.suggested(10).await?;
+        rig.next_song().await?;
+        tokio::time::sleep(SETTLED).await;
+        let item = LibItem::Track { uri: q[1].clone() };
+        let rating = Some(Rating::Dislike);
+        rig.burst(&[Command::Next, Command::Rate { item, rating }])
+            .await?;
+        tokio::time::sleep(SETTLED).await;
+        let at = rig.playing().await?.ok_or("nothing plays")?;
+        let ids = rig.ids().await?;
+        assert_eq!(
+            ids.iter().position(|id| *id == at),
+            Some(2),
+            "round {round}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn shuffle_and_a_skip_at_once_still_take_the_suggestions_out() -> TestResult {
+    let mut rig = Rig::start("mixing-fast").await?;
+    let random = |on| Command::SetOptions {
+        repeat: None,
+        random: Some(on),
+        single: None,
+        consume: None,
+        crossfade_s: None,
+    };
+    for round in 0..15 {
+        rig.play(&path(round, 1)).await?;
+        rig.queue_of(11).await?;
+        for n in 1..4 {
+            rig.append(&path(round + n, 2), false).await?;
+        }
+        rig.queue_of(14).await?;
+        rig.suggested(10).await?;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        rig.burst(&[random(true), Command::Next]).await?;
+        let what = format!("round {round}: all but the one playing");
+        let left = || (rig.queue().len(), rig.view().songs.len());
+        eventually(&what, LONG, || matches!(left(), (4, 0) | (5, 1))).await?;
+        rig.burst(&[random(false)]).await?;
     }
     Ok(())
 }
