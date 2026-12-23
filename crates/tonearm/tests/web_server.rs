@@ -82,6 +82,9 @@ async fn ws_sends_welcome_then_acknowledges_pings() -> TestResult {
         (&0.into(), &0.into(), &0.into(), &0.into()),
         "the fixing pages have nothing left to do in an empty library"
     );
+    let keep = next_json(&mut ws).await?;
+    assert_eq!(keep["type"], "keep_playing");
+    assert_eq!(keep["on"], true);
     let autos = next_json(&mut ws).await?;
     assert_eq!(autos["type"], "automations");
     assert_eq!(autos["rules"], serde_json::json!([]));
@@ -973,6 +976,7 @@ async fn a_new_client_gets_every_feed_in_order() -> TestResult {
             "cover_status",
             "lidarr",
             "fixes",
+            "keep_playing",
             "library",
             "playlists",
             "automations",

@@ -147,6 +147,24 @@ fn is_player_command(cmd: &Command) -> bool {
     )
 }
 
+fn is_touch(cmd: &Command) -> bool {
+    !matches!(
+        cmd,
+        Command::Ping | Command::RoomRefresh | Command::RoomMeters { .. }
+    )
+}
+
+fn note_for_keep_playing(app: &AppState, cmd: &Command) {
+    if is_touch(cmd) {
+        app.keep_playing.touch();
+    }
+    match cmd {
+        Command::Next => app.keep_playing.skipped(),
+        Command::QueueRemove { id } => app.keep_playing.removed(*id),
+        _ => {}
+    }
+}
+
 fn is_library_command(cmd: &Command) -> bool {
     matches!(
         cmd,
@@ -219,8 +237,8 @@ async fn library_command(
             let taste = app.ratings.taste();
             let lines =
                 lib_play::plan_play(&index, &item, shuffle, from.as_deref(), &taste, seed())?;
-            player
-                .run_list(&lines)
+            app.keep_playing
+                .playing(false, player.run_list(&lines))
                 .await
                 .map_err(|e| crate::engine::user_message(&e))
         }
@@ -249,6 +267,9 @@ async fn playlist_command(app: &AppState, cmd: Command) -> Result<Option<String>
         .playlists
         .as_ref()
         .ok_or("Playlists are not available")?;
+    if let Command::PlaylistPlay { .. } = cmd {
+        return app.keep_playing.playing(false, playlists.run(&cmd)).await;
+    }
     playlists.run(&cmd).await
 }
 
@@ -270,6 +291,13 @@ fn classify(text: &str) -> Action {
             note: None,
         }),
     }
+}
+
+fn noted(app: &AppState, action: Action) -> Action {
+    if let Action::Run { cmd, .. } = &action {
+        note_for_keep_playing(app, cmd);
+    }
+    action
 }
 
 enum Outcome {
@@ -425,14 +453,16 @@ async fn play_station(app: &AppState, player: Option<&Player>, id: u32) -> Resul
         .streams
         .first()
         .ok_or("The station has no stream address")?;
-    player.play_stream(url).await
+    app.keep_playing
+        .playing(false, player.play_stream(url))
+        .await
 }
 
 fn is_awaited(cmd: &Command) -> bool {
     is_player_command(cmd)
         || is_library_command(cmd)
         || is_playlist_command(cmd)
-        || matches!(cmd, Command::RadioPlay { .. })
+        || matches!(cmd, Command::RadioPlay { .. } | Command::KeepPlaying { .. })
 }
 
 async fn run_command(
@@ -443,6 +473,9 @@ async fn run_command(
 ) -> (Option<String>, Option<String>) {
     if let Command::RadioPlay { id } = cmd {
         return (play_station(app, player, id).await.err(), None);
+    }
+    if let Command::KeepPlaying { act } = cmd {
+        return (app.keep_playing.act(act).await.err(), None);
     }
     if is_player_command(&cmd) {
         if let Command::PlayFrom { id } = cmd {
@@ -574,6 +607,9 @@ fn feeds(app: &AppState) -> Vec<Feed> {
         Some(Feed::new(app.fixes.subscribe(), |counts| {
             ServerMsg::Fixes(*counts)
         })),
+        Some(Feed::new(app.keep_playing.subscribe(), |state| {
+            ServerMsg::KeepPlaying(state.clone())
+        })),
         app.cfg
             .library
             .as_ref()
@@ -670,7 +706,7 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
                 match msg {
                     Message::Text(text) => {
                         let mut first_reading = None;
-                        let ack = match classify(text.as_str()) {
+                        let ack = match noted(&app, classify(text.as_str())) {
                             Action::Done(ack) => Some(ack),
                             Action::Hello => {
                                 if resync(&mut socket, player.as_ref(), &mut patches).await.is_err() {

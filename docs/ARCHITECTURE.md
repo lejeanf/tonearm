@@ -8,7 +8,7 @@ reference.
   [Where to change things](#where-to-change-things).
 - Per feature: [Room audio](#room-audio), [Automations](#automations), [Library](#library),
   [Playlists](#playlists), [Cover finder](#cover-finder), [Tags and names](#tags-and-names),
-  [Duplicates](#duplicates), [Ratings](#ratings), [Trash](#trash),
+  [Duplicates](#duplicates), [Ratings](#ratings), [Keep playing](#keep-playing), [Trash](#trash),
   [Station directory](#station-directory),
   [Requests](#requests-lidarr), [Activity log](#activity-log).
 - Running it: [Installer](#installer), [Host helper](#host-helper), [Updater](#updater).
@@ -32,6 +32,7 @@ reference.
    tidy/       Tags & names: finds tag problems, writes tags and renames files on request
    duplicates/ copies of the same song: compare, flag, set aside
    ratings/    likes and dislikes, and what they do to shuffle and suggestions
+   autofill/   Keep playing: songs from the library that follow the queue
    trash/      removed albums: moved aside, restored or deleted for good
    radio/      favourites, radio-browser directory search, pasted-address resolver, logo proxy
    lidarr/     requests: ask Lidarr for music, follow it to the import, rescan
@@ -82,6 +83,7 @@ Planned work is in [ROADMAP.md](ROADMAP.md).
 | `tidy/` | [Tags and names](#tags-and-names): `analyze` and `naming` (pure), `suggest`, `tags` and `files` (writing), `sound` (what a tag write must not change), `work` (fixes, renames, undo, retry), `journal`, `sync` (MPD follows renamed files). |
 | `duplicates/` | [Duplicates](#duplicates): `detect` and `norm` (grouping), `audio` (exact copies), `rank` (the copy to keep), `store`, the work (`mod`). |
 | `ratings/` | [Ratings](#ratings): `store` (`ratings.json`), `resolve` (finds rated music after renames), `taste` (the weights, pure), `skip` (random mode). |
+| `autofill/` | [Keep playing](#keep-playing): the task that edits the queue (`mod`), what it remembers (`state`, `autofill.json`), the choice of songs (`pick`, pure). |
 | `trash/` | [Trash](#trash): `bin` (the folder, the list, the job), `plan` (what an album removal moves), `mover` (the one way a file moves), `migrate` (the start-up check and the move of `.tonearm-removed`), album removal and restore (`mod`). |
 | `fileerror.rs` | `FileError`: why a file could not be read, written or moved, the sentence the page shows for it and whether trying again can help. Tags & names, Duplicates and the trash share it. |
 | `jobs.rs` | One long job (`Job`): a watch channel of `tidy::WorkStatus` with begin, update, stop and end, a count of what moved and failed (`step`, with the keys to try again), a queue of work that joins the running job (`Queue`) and a guard that ends the job if its task panics. [Writing](#writing) and [the trash](#trash) use it. |
@@ -140,8 +142,8 @@ Outside `src/`: `index.html` (critical CSS and skeleton), `style/app.css`,
 4. `web/ws.rs` also forwards the other features' state. `feeds` is the table of watched
    sources: each row subscribes, reads the current value and then follows the changes. A new
    client gets `Welcome` and `Snapshot`, then each row's first value in table order (radios,
-   updates, room, headphones, settings, cover status, Lidarr, fix counts, library,
-   playlists, automations, readings, ratings unless empty), then the tidy and trash jobs.
+   updates, room, headphones, settings, cover status, Lidarr, fix counts, keep playing,
+   library, playlists, automations, readings, ratings unless empty), then the tidy and trash jobs.
    Later changes go out as they come. A closed source ends the connection, except the library
    and playlists, which only stop reporting. Player patches, cover searches, job progress
    and room meters have their own arms.
@@ -219,13 +221,18 @@ What `tonearm-proto` means beyond its names. Each feature section below has the 
 - A queue `Delta` applies only to version `from`, otherwise the client asks for a new
   snapshot; its length cuts the tail, entries are matched by id, and positions of new ones
   cannot be guessed. The queue limit is far below MPD's million.
+- `KeepPlaying` (`keep_playing.rs`) names the queue entries Tonearm added, by queue id, each with
+  its reason in words; played ones stay named while they are queued. `quiet` says why nothing is
+  added although `on` is true. The command needs no pairing, like shuffle. `NotThisTime` lasts
+  until the listener starts something else, `Undo` answers for 60 s after `Off` or
+  `NotThisTime`.
 - An Activity entry has a stable `code`; `items` is what it is about (`items_more` counts what
   was not kept), `failed` what did not work, and identical consecutive entries merge. History
   is oldest first.
 - Setting values (`on`/`off` are strings; the default is named first): the cuemix address is
   `http://host[:port]` or empty; Headphones box on; history hours 24 (6, 12, 168); automatic
   updates off; artist photos on (off: album covers only); crossfade 2 s (`CROSSFADES`);
-  ReplayGain off (`REPLAYGAINS`); no crossfade inside an album on; Lidarr
+  ReplayGain off (`REPLAYGAINS`); no crossfade inside an album on; Keep playing on; Lidarr
   `http://host:8686` with an optional URL base, or empty; slskd's address, empty is off, and
   its download folder as Lidarr sees it (for a Soulseek folder the user gives); Lidarr's
   root folder and profiles by Lidarr's names, empty is the first; similar artists
@@ -1324,6 +1331,67 @@ replaced atomically). A file that cannot be read is renamed to `ratings.json.dam
   is disliked when an album of theirs is, nothing of theirs is liked and the library holds no
   other album (a removed album counts).
 
+## Keep playing
+
+When the queue is about to end, `autofill/` appends songs from the library. One task per server
+owns every edit; it follows the player, the library, the ratings, the settings and the room, and
+the commands reach it over one channel. It never sends `play`.
+
+**When.** Only while MPD plays, and only on an ordinary queue. It adds when one song of the
+listener or none is left after the current one, and then keeps up to 10 suggestions ahead,
+adding again when fewer than 3 are left. With random on it adds only when MPD names no
+`nextsong`, since anything added earlier would be mixed in. It stays quiet, and says why
+(`Quiet`), when:
+
+| `Quiet` | Until |
+|---|---|
+| `ThisQueue` (Not this time), `Automation` (a rule started the queue) | the listener plays an album, a playlist or a station, or empties the queue |
+| `Repeat` (repeat or single), `Stream` (a station is playing or ahead) | that ends |
+| `Away` | someone uses Tonearm after 3 hours without a command, or adds a song from another app |
+| `RoomOff` | the monitors, the headphones or the second sound card can be heard, or MPD has a network output (`httpd`, `shout`, `recorder`, `snapcast`) |
+| `FewSongs` (fewer than 10 usable songs, or none fits) | the library changes or a new queue starts |
+| `Unplayable` (3 refused songs, or 3 that ended within 2 s, in a row) | the next command; also in Activity |
+
+**The listener's songs come first.** The task knows every queue id. A new id it did not add is
+the listener's: when it lands after suggestions that were not played, the suggestions move behind
+it, whichever app added it. A suggestion moved in front of the listener's song becomes the
+listener's. With random on there is no "behind", so the suggestions leave instead; turning
+random or repeat on removes them too. Play commands run inside `playing()`, which keeps the task
+from reading a half-made queue.
+
+**Adding** uses one connection: `status`, one `addid` per song, `status` again. The songs are
+taken out when the player stopped or the queue changed in between. A refused song is
+skipped, one at a time because a failing command list hides the ids that were added before it.
+
+**Commands before the player's answer.** The mirror lags behind an edit, so nothing is judged
+until its queue version reaches the edit's. *Undo* keeps the songs it owes until then and adds
+only those that are not in the queue any more. A short song counts as one that did not play only
+when no command of the listener accounts for the change: each command heard accounts for one,
+and the count starts anew once a song has played. However many *Next* commands arrive before
+the song changes, that song counts as skipped once.
+
+**The choice** (`pick.rs`) is a pure function of the prepared index, the queue, the ratings and a
+seed. Seeds are the last 20 songs the listener chose, liked suggestions and the listener's songs
+ahead. Against its best seed a song gets 3 points for a genre in common (1.5 for a shared word),
+2 for the same artist and up to 1 for the year (all of it within 5 years, none from 20). Songs
+with 1.5 points or more come first, then any points, then liked songs, then the rest; inside a
+step the draw is random with weight points² × the [rating's weight](#ratings). An album without a
+genre takes the artist's most common one, and a track on a compilation counts for its own
+artist.
+
+Never picked: disliked songs, albums and artists, songs shorter than 1 or longer than 15
+minutes, what is ahead in the queue, a suggestion the listener removed, an artist whose
+suggestions were skipped twice. Loosened in this order when a library is too small: one song per
+album in a batch, 4 songs between two of an artist, no song offered or played lately (the latest
+half of the library stays out).
+
+The reason sent with a song is the strongest signal of its best seed: "Krautrock, 1975", "Deep
+House, close to House", "More by Neu!", "From 1975", "You like this", "Random pick".
+
+**After a restart** the saved suggestions are matched with the queue by id and path, or by the
+longest run of the same paths at its end when MPD numbered it anew; what does not match is the
+listener's. The latest 50 played suggestions stay in the queue.
+
 ## Trash
 
 Removed albums and the songs Duplicates sets aside go to one trash: the visible folder
@@ -2393,9 +2461,8 @@ earlier, it shows *Loading…* and appears when the chunk does.
   merges small shared chunks greedily while one more request seems dearer than the bytes it
   saves; its default (16 KiB) made a tab load code only other tabs use whenever a change tipped
   a merge (Radios went from 285.5 to 299.5 KB with a Duplicates change). The script passes
-  `--request-cost 6144`: about 13 chunks instead of 7, 7 KB more in all, and every tab's
-  first load lower (at 0.1.9: Radios 259.4, Music 283.7, Settings 240.0, Player 261.7 KB). Every file of
-  one build carries the same hash in its name. It needs `-Clink-args=--emit-relocs` and
+  `--request-cost 7168`: about 13 chunks instead of 7, and every tab's first load lower
+  (Radios 277.7, Music 302.0, Settings 232.8, Player 279.1 KB). Every file of one build carries the same hash in its name. It needs `-Clink-args=--emit-relocs` and
   `strip = false`; `.cargo/config.toml` also sets Leptos's `erase_components`, which makes the
   whole interface about a quarter smaller. A `RUSTFLAGS` variable replaces that list and breaks
   the build.
@@ -2592,6 +2659,7 @@ State directory (`/var/lib/tonearm/`, mode 0700 under systemd):
 | `tidy-journal/`, `tidy-lookups.json`, `tidy-retry.json` | Tags & names: the undo log, cached lookups, and the tag changes a job has not written (unreached or failed). |
 | `duplicates.json`, `duplicates-followed.json`, `duplicates-audio.json` | Duplicates: flagged and set-aside copies, groups that are not duplicates; the last rename batch the flags followed; the rebuildable audio keys. |
 | `automations.json` | Devices, rules, last runs. |
+| `autofill.json` | [Keep playing](#keep-playing): its songs in the queue, what it offered lately, the hold on this queue. |
 | `ratings.json`, `trash.json` | [Ratings](#ratings) (back this up: it cannot be rebuilt) and what is in the [trash](#trash). |
 | `update-cache.json`, `update-staged/`, `update-request`, `update-status.json` | The updater and its hand-off to the root helper. |
 | `host-request`, `host-status.json` | The hand-off to the [host helper](#host-helper). |
@@ -2645,6 +2713,7 @@ mixing, so both sides of a fade keep their own level.
 | Which CI jobs a change runs | `scripts/ci-changes.sh` | `scripts/test-ci-changes.sh`, [DEVELOPMENT.md](DEVELOPMENT.md#continuous-integration) |
 | How duplicates are grouped or kept | `duplicates/detect.rs`, `duplicates/rank.rs` | `tests/duplicates.rs`, [Duplicates](#duplicates) |
 | What a like or dislike weighs | `ratings/taste.rs`, `lidarr/discover.rs` | `e2e/ratings.spec.ts`, [Ratings](#ratings) |
+| Which songs follow the queue, and when | `autofill/pick.rs`, `autofill/mod.rs` | `tests/keep_playing.rs`, [Keep playing](#keep-playing) |
 | What removing an album moves | `trash/plan.rs`, `trash/mod.rs` | `tests/ratings.rs`, [Trash](#trash) |
 | When Lidarr stops or starts monitoring an album | `lidarr/monitoring.rs` | `tests/monitoring.rs`, [What Lidarr stops monitoring](#what-lidarr-stops-monitoring) |
 | The naming convention of Tags & names | `tidy/naming.rs` | `e2e/tidy.spec.ts`, [The naming convention](#the-naming-convention) |

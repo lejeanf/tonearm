@@ -675,6 +675,20 @@ The **queue** shows what is playing, what comes next and a short history. Reorde
 arrows, remove a track with the cross, switch shuffle and repeat on or off, **Add to
 playlist** to keep it in a new or existing playlist, or **Clear** to empty it.
 
+**Keep playing.** When your queue is about to end, Tonearm adds songs from your own library that
+go with it: the same genre, the same artist or the same years, never something you dislike. They
+are listed in grey under **Keep playing**, each with the reason it was picked, and the full player
+shows the reason too. Songs you add always play before them. Move one up among your own songs to
+keep it, or remove it with the cross and it is not offered again for this queue. **Not this
+time** takes them away and lets the music stop at the end of this queue; the switch turns the
+feature off for good (it is in Settings > Playback as well). Both can be undone for a few
+seconds.
+
+Nothing is added while repeat is on, after a radio station, to a queue an automation started,
+while the monitors and headphones are off, or when nobody has used Tonearm for 3 hours. The
+line under the heading says which one applies. With shuffle on, songs are added once your whole
+queue has been played. The songs come from your library alone and nothing is sent anywhere.
+
 ![The player](images/player.png)
 
 The **full player** has a large cover, the track, the artist and album, a
@@ -781,7 +795,8 @@ cuemix-web, Requests (Lidarr), Cover sources, Radios, Devices, Automations, Acti
 and About. A few worth knowing:
 
 - **Playback**: **Crossfade** (Off, 2, 4 or 8 s; **2 s** unless you choose otherwise),
-  **ReplayGain** (Off, Track or Album; Off by default), **Gapless albums** and
+  **ReplayGain** (Off, Track or Album; Off by default), **Gapless albums**,
+  **Keep playing** (on by default, see [Queue and player](#queue-and-player)) and
   **Show headphones** (with cuemix-web or a second sound card). The server keeps your choices
   and puts them back on MPD after a restart of either one. With **Gapless albums** on (the default) there is no fade between
   two tracks of the same album played in order, so a live record or a continuous mix runs on

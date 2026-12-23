@@ -1,0 +1,79 @@
+import { expect, test, type Page } from "@playwright/test";
+import { expectNoSeriousAxe, gotoReady, useServer } from "./helpers";
+
+const target = useServer({ library: "genres" }, { needs: "player" });
+
+const open = (page: Page, route: string) => gotoReady(page, `${target.url}/${route}`);
+const suggested = (page: Page) => page.getByRole("list", { name: "Added for you" }).getByRole("listitem");
+const yours = (page: Page) => page.locator("ul.list:not(.kp-list) > li.split");
+
+async function lastSongOfYours(page: Page) {
+  await open(page, "#/queue");
+  const n = await yours(page).count();
+  await yours(page).nth(n - 1).locator(".row").click();
+  await expect(suggested(page)).toHaveCount(10);
+}
+
+test.beforeEach(async ({ page }) => {
+  await open(page, "#/settings/playback");
+  const sw = page.getByRole("switch", { name: /^Keep playing/ });
+  if ((await sw.getAttribute("aria-checked")) === "false") await sw.click();
+  await expect(sw).toHaveAttribute("aria-checked", "true");
+});
+
+test.describe.configure({ mode: "serial" });
+
+test("songs follow the queue with their reasons, on the queue and in the player", async ({ page }) => {
+  await lastSongOfYours(page);
+  await expect(page.getByText("Added from your library, to follow your queue.")).toBeVisible();
+  for (const why of await suggested(page).locator(".why").allTextContents()) expect(why).not.toBe("");
+  await expectNoSeriousAxe(page);
+  const reason = await suggested(page).first().locator(".why").textContent();
+  await suggested(page).first().locator(".row").click();
+  await page.goto(`${target.url}/#/music`);
+  await page.locator("a.np-open").click();
+  const dialog = page.getByRole("dialog", { name: "Player" });
+  await expect(dialog.getByText(`Added for you \u00b7 ${reason}`)).toBeVisible();
+});
+
+test("not this time takes them away, undo brings them back, resume starts again", async ({ page }) => {
+  await open(page, "#/queue");
+  const titles = await suggested(page).locator(".rt").allTextContents();
+  await page.getByRole("button", { name: "Not this time" }).click();
+  await expect(suggested(page)).toHaveCount(0);
+  await expect(page.getByText("Not this time: the music stops at the end of this queue.")).toBeVisible();
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(suggested(page).locator(".rt")).toHaveText(titles);
+  await page.getByRole("button", { name: "Not this time" }).click();
+  await expect(suggested(page)).toHaveCount(0);
+  await page.getByRole("button", { name: "Resume" }).click();
+  await expect(suggested(page)).toHaveCount(10);
+});
+
+test("the switch on the queue page and the one in Settings are the same", async ({ page }) => {
+  await open(page, "#/queue");
+  await page.getByRole("switch", { name: "Keep playing" }).click();
+  await expect(suggested(page)).toHaveCount(0);
+  await expect(page.getByText("The music stops at the end of your queue.")).toBeVisible();
+  await page.goto(`${target.url}/#/settings/playback`);
+  const sw = page.getByRole("switch", { name: /^Keep playing/ });
+  await expect(sw).toHaveAttribute("aria-checked", "false");
+  await sw.click();
+  await page.goto(`${target.url}/#/queue`);
+  await expect(page.getByRole("switch", { name: "Keep playing" })).toHaveAttribute("aria-checked", "true");
+  await expect(suggested(page)).toHaveCount(10);
+});
+
+test("a suggestion can be removed and moved", async ({ page }) => {
+  await open(page, "#/queue");
+  const list = suggested(page);
+  await expect(list).toHaveCount(10);
+  const title = (n: number) => list.nth(n).locator(".rt");
+  const [first, second] = [await title(0).textContent(), await title(1).textContent()];
+  await list.nth(0).getByRole("button", { name: /^Move .* down$/ }).click();
+  await expect(title(0)).toHaveText(second!);
+  await expect(title(1)).toHaveText(first!);
+  await list.nth(0).getByRole("button", { name: /^Remove / }).click();
+  await expect(list).toHaveCount(9);
+  await expect(list.getByText(second!, { exact: true })).toHaveCount(0);
+});
