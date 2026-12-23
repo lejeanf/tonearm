@@ -1495,4 +1495,180 @@ mod tests {
         assert_eq!(id.len(), 16);
         assert_ne!(id, id_of(&["a".into(), "c".into()]));
     }
+
+    fn finder(root: &TempDir, activity: Option<crate::engine::Handle>) -> Arc<Duplicates> {
+        let (music, state) = (root.join("music"), root.join("state"));
+        std::fs::create_dir_all(&music).unwrap();
+        std::fs::create_dir_all(&state).unwrap();
+        Duplicates::new(Config {
+            library: None,
+            music_root: music.clone(),
+            state_dir: Some(state),
+            mpd: None,
+            trash: Bin::open(music, None),
+            activity,
+        })
+    }
+
+    async fn overview_of(root: &TempDir, songs: &[(&str, u32, usize)]) -> DupOverview {
+        let d = finder(root, None);
+        let songs = songs
+            .iter()
+            .map(|&(uri, duration_ms, bytes)| {
+                let file = d.root.join(uri);
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, vec![0; bytes]).unwrap();
+                library::model::DbSong {
+                    uri: uri.to_owned(),
+                    title: "Song".to_owned(),
+                    artist: "X".to_owned(),
+                    album: "One".to_owned(),
+                    duration_ms,
+                    mb_track: "one-recording".to_owned(),
+                    ..Default::default()
+                }
+            })
+            .collect();
+        let index = Arc::new(Index::build(songs, 1, 1));
+        let groups = Arc::new(detect::detect(&index));
+        *lock(&d.detected) = Some(Detected { index, groups });
+        d.overview().await
+    }
+
+    #[tokio::test]
+    async fn the_copy_suggested_is_the_better_one_and_the_reason_is_given() {
+        let root = TempDir::new("dup-why");
+        let o = overview_of(
+            &root,
+            &[("a/1.flac", 200_000, 10), ("b/1.mp3", 200_000, 10)],
+        )
+        .await;
+        let g = &o.groups[0];
+        assert_eq!(g.copies[g.keep].path, "a/1.flac");
+        assert_eq!(g.keep_why, "Suggested: lossless, the others are lossy");
+    }
+
+    #[tokio::test]
+    async fn the_bit_rate_shown_is_size_over_length_and_zero_without_a_length() {
+        let root = TempDir::new("dup-kbps");
+        let o = overview_of(
+            &root,
+            &[("a/1.mp3", 200_000, 5_000_000), ("b/1.mp3", 0, 1000)],
+        )
+        .await;
+        assert_eq!(o.groups.len(), 1, "{o:?}");
+        let shown: Vec<(&str, u32)> = o.groups[0]
+            .copies
+            .iter()
+            .map(|c| (c.path.as_str(), c.kbps))
+            .collect();
+        assert_eq!(shown, [("a/1.mp3", 200), ("b/1.mp3", 0)]);
+    }
+
+    #[tokio::test]
+    async fn a_request_takes_from_one_to_a_hundred_thousand_paths() {
+        let root = TempDir::new("dup-limit");
+        let d = finder(&root, None);
+        let many = |n: usize| (0..n).map(|i| format!("a/{i}")).collect::<Vec<_>>();
+        let refused = Err("send between 1 and 100000 paths at a time".to_owned());
+        assert_eq!(d.unflag(Vec::new()).await, refused);
+        assert_eq!(d.unflag(many(100_001)).await, refused);
+        assert_eq!(d.unflag(many(100_000)).await, Ok(DupDone::default()));
+        assert_eq!(d.unflag(many(1)).await, Ok(DupDone::default()));
+    }
+
+    #[tokio::test]
+    async fn only_a_group_id_can_be_dismissed() {
+        let root = TempDir::new("dup-not-group");
+        let d = finder(&root, None);
+        for bad in ["zzzzzzzzzzzzzzzz", "abc", "0123456789abcdef0"] {
+            assert_eq!(d.dismiss(bad).await, Err("not a group".to_owned()), "{bad}");
+        }
+        assert!(d.store.dismissed().is_empty());
+        assert_eq!(d.dismiss("0123456789abcdef").await, Ok(()));
+        assert!(d.store.dismissed().contains("0123456789abcdef"));
+    }
+
+    #[cfg(unix)]
+    fn flag_and_rename(d: &Duplicates, batch_id: u64) {
+        use crate::tidy::journal::{Batch, Move};
+        let entry = Entry {
+            since_ms: 1,
+            bytes: 5,
+            ..Entry::default()
+        };
+        d.store
+            .add(List::Flagged, vec![("old".into(), entry)])
+            .unwrap();
+        std::fs::write(d.root.join("new"), b"audio").unwrap();
+        let batch = Batch {
+            id: batch_id,
+            moves: vec![Move {
+                from: "old".into(),
+                to: "new".into(),
+                track: true,
+                stickers: Vec::new(),
+            }],
+            ..Batch::default()
+        };
+        Journal::new(d.state_dir.as_ref().unwrap(), &Listed::default())
+            .save(&batch)
+            .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_rename_dated_from_the_start_of_the_finder_on_is_not_an_earlier_one() {
+        for (before_start, flagged) in [(1, "new"), (0, "old")] {
+            let root = TempDir::new("dup-boundary");
+            let d = finder(&root, None);
+            let start = lock(&d.earlier).until_ms;
+            flag_and_rename(&d, start - before_start);
+            d.settle_earlier().unwrap();
+            assert_eq!(
+                d.flagged().items[0].path,
+                flagged,
+                "{before_start} ms before the start"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn flags_found_again_at_the_start_are_said_in_the_activity_log() {
+        let root = TempDir::new("dup-said");
+        let engine = crate::engine::spawn(crate::engine::EngineConfig {
+            client: crate::mpd::Client::new(
+                crate::mpd::Endpoint::Unix(root.join("no-mpd.sock")),
+                None,
+            ),
+            state_dir: None,
+        });
+        let d = finder(&root, Some(engine.clone()));
+        let renamed_at = lock(&d.earlier).until_ms - 1000;
+        let me = d.clone();
+        off(move || {
+            flag_and_rename(&me, renamed_at);
+            Ok(())
+        })
+        .await
+        .unwrap();
+        d.follow_earlier_renames().await;
+        let (snapshot, _) = engine.subscribe().await.unwrap();
+        let said: Vec<_> = snapshot
+            .activity
+            .iter()
+            .filter(|e| e.code == "duplicates.flags_followed")
+            .map(|e| (e.severity, e.message.as_str(), e.items.clone()))
+            .collect();
+        assert_eq!(
+            said,
+            [(
+                Severity::Info,
+                "Found 1 flagged copy again under a new name",
+                paths(&["new"])
+            )]
+        );
+        assert_eq!(d.flagged().items[0].path, "new");
+    }
 }
