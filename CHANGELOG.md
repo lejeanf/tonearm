@@ -8,6 +8,8 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+## [0.1.14] - 2026-12-23
+
 ### Added
 
 - **Keep playing.** When your queue is about to end, songs from your own library follow: close in
