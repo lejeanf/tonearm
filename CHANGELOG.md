@@ -8,6 +8,8 @@ means nothing has been released yet.
 
 ## [Unreleased]
 
+## [0.1.13] - 2026-12-23
+
 ### Added
 
 - **Tags & names: Fix all spellings.** The Artists tab takes you through the artists spelled
