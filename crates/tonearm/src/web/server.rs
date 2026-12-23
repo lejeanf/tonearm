@@ -390,17 +390,25 @@ fn routes(state: AppState) -> Router {
         .route("/api/admin/unpair", post(super::admin::unpair))
         .route(
             "/api/radio/import/mympd",
-            post(super::radio_api::preview)
+            super::radio_api::GATE
+                .layer(&state, post(super::radio_api::preview))
                 .layer(DefaultBodyLimit::max(super::radio_api::MAX_BODY_BYTES)),
         )
         .route(
             "/api/radio/import/commit",
-            post(super::radio_api::commit)
+            super::radio_api::GATE
+                .layer(&state, post(super::radio_api::commit))
                 .layer(DefaultBodyLimit::max(super::radio_api::MAX_BODY_BYTES)),
         )
         .route("/api/radio/logo/{id}", get(super::radio_api::logo))
-        .route("/api/radio/search", get(super::radio_api::search))
-        .route("/api/radio/filters", get(super::radio_api::filters))
+        .route(
+            "/api/radio/search",
+            super::guard::origin_layer(&state, get(super::radio_api::search)),
+        )
+        .route(
+            "/api/radio/filters",
+            super::guard::origin_layer(&state, get(super::radio_api::filters)),
+        )
         .route("/api/library/index/{hash}", get(super::library_api::index))
         .route("/api/library/album/{id}", get(super::library_api::album))
         .route(
@@ -423,13 +431,13 @@ fn routes(state: AppState) -> Router {
             "/api/artists/pictures",
             get(super::library_api::artist_pictures),
         )
-        .merge(super::covers_api::routes())
-        .merge(super::lidarr_api::routes())
-        .merge(super::tidy_api::routes())
-        .merge(super::duplicates_api::routes())
+        .merge(super::covers_api::routes(&state))
+        .merge(super::lidarr_api::routes(&state))
+        .merge(super::tidy_api::routes(&state))
+        .merge(super::duplicates_api::routes(&state))
         .merge(super::ratings_api::routes())
-        .merge(super::trash_api::routes())
-        .merge(super::host_api::routes())
+        .merge(super::trash_api::routes(&state))
+        .merge(super::host_api::routes(&state))
         .fallback(get(static_handler))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),

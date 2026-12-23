@@ -20,8 +20,8 @@ MUTATIONS = [
         "routes::every",
         "declare in tests/guards/routes.rs",
         "web/duplicates_api.rs",
-        '.route("/api/duplicates/fix", post(fix))',
-        '.route("/api/duplicates/fix", post(fix))\n'
+        '.route("/api/duplicates/fix", gated(post(fix)))',
+        '.route("/api/duplicates/fix", gated(post(fix)))\n'
         '        .route("/api/duplicates/again", post(flag))',
     ),
     (
@@ -974,6 +974,106 @@ MUTATIONS = [
         "web/ws.rs",
         "let later = changes(rx, later).chain(stream::iter([None])).boxed();",
         "let later = stream::pending().boxed();",
+    ),
+    (
+        "a lidarr route without its gate",
+        "gate::every_route_answers",
+        "the gate answers differently",
+        "web/lidarr_api.rs",
+        '.route("/api/lidarr/why", gated(get(why)))',
+        '.route("/api/lidarr/why", get(why))',
+    ),
+    (
+        "a covers route without its gate",
+        "gate::every_route_answers",
+        "the gate answers differently",
+        "web/covers_api.rs",
+        '.route("/api/covers/bulk", gated(post(bulk)))',
+        '.route("/api/covers/bulk", post(bulk))',
+    ),
+    (
+        "a radio import route without its gate",
+        "gate::every_route_answers",
+        "the gate answers differently",
+        "web/server.rs",
+        "super::radio_api::GATE\n"
+        "                .layer(&state, post(super::radio_api::preview))",
+        "post(super::radio_api::preview)",
+    ),
+    (
+        "a radio search route without its gate",
+        "gate::every_route_answers",
+        "the gate answers differently",
+        "web/server.rs",
+        "super::guard::origin_layer(&state, get(super::radio_api::search))",
+        "get(super::radio_api::search)",
+    ),
+    (
+        "a tidy route without its gate",
+        "gate::every_route_answers",
+        "the gate answers differently",
+        "web/tidy_api.rs",
+        '.route("/api/tidy/stop", gated(post(stop)))',
+        '.route("/api/tidy/stop", post(stop))',
+    ),
+    (
+        "a duplicates route without its gate",
+        "gate::every_route_answers",
+        "the gate answers differently",
+        "web/duplicates_api.rs",
+        '.route("/api/duplicates/dismiss", gated(post(dismiss)))',
+        '.route("/api/duplicates/dismiss", post(dismiss))',
+    ),
+    (
+        "a trash route without its gate",
+        "gate::every_route_answers",
+        "the gate answers differently",
+        "web/trash_api.rs",
+        '.route("/api/trash/stop", gated(post(stop)))',
+        '.route("/api/trash/stop", post(stop))',
+    ),
+    (
+        "a host route without its gate",
+        "gate::every_route_answers",
+        "the gate answers differently",
+        "web/host_api.rs",
+        '.route("/api/host/refresh", gated(post(refresh)))',
+        '.route("/api/host/refresh", post(refresh))',
+    ),
+    (
+        "a gate that lets another site in",
+        "gate::every_route_answers",
+        "the gate answers differently",
+        "web/guard.rs",
+        "        check_origin(app, peer, headers)?;\n"
+        "        if is_admin",
+        "        let _ = peer;\n"
+        "        if is_admin",
+    ),
+    (
+        "a gate put on an open read too",
+        "gate::every_route_answers",
+        "the gate answers differently",
+        "web/covers_api.rs",
+        "get(keys).merge(gated(post(set_keys)))",
+        "gated(get(keys).post(set_keys))",
+    ),
+    (
+        "a gate that answers a wrong method",
+        "gate::every_route_of",
+        "no list of methods",
+        "web/guard.rs",
+        "route.route_layer(from_fn_with_state((app.clone(), self), paired))",
+        "route.layer(from_fn_with_state((app.clone(), self), paired))",
+    ),
+    (
+        "a route with no line in the gate table",
+        "gate::every_route_of",
+        "list in tests/guards/gate.rs",
+        "web/ratings_api.rs",
+        '.route("/api/ratings/export", get(export))',
+        '.route("/api/ratings/export", get(export))\n'
+        '        .route("/api/ratings/extra", get(export))',
     ),
 ]
 

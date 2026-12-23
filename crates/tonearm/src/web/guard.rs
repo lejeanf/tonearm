@@ -2,9 +2,11 @@ use std::fmt::Display;
 use std::net::SocketAddr;
 
 use axum::Json;
-use axum::extract::Request;
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
+use axum::routing::MethodRouter;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -50,12 +52,15 @@ impl Gate {
         Self { needs }
     }
 
-    pub(super) fn check(
-        &self,
+    pub(super) fn layer(
+        &'static self,
         app: &AppState,
-        peer: SocketAddr,
-        headers: &HeaderMap,
-    ) -> Result<(), Response> {
+        route: MethodRouter<AppState>,
+    ) -> MethodRouter<AppState> {
+        route.route_layer(from_fn_with_state((app.clone(), self), paired))
+    }
+
+    fn check(&self, app: &AppState, peer: SocketAddr, headers: &HeaderMap) -> Result<(), Response> {
         check_origin(app, peer, headers)?;
         if is_admin(headers, &app.cfg) {
             return Ok(());
@@ -69,46 +74,67 @@ impl Gate {
         )
             .into_response())
     }
+}
 
-    pub(super) async fn json<T: DeserializeOwned>(
-        &self,
-        app: &AppState,
-        peer: SocketAddr,
-        req: Request,
-        empty: Option<T>,
-    ) -> Result<T, Response> {
-        self.body(app, peer, req, MAX_JSON, empty).await
+async fn paired(
+    State((app, gate)): State<(AppState, &'static Gate)>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+    next: Next,
+) -> Response {
+    match gate.check(&app, peer, req.headers()) {
+        Ok(()) => next.run(req).await,
+        Err(refused) => refused,
     }
+}
 
-    pub(super) async fn json_up_to<T: DeserializeOwned>(
-        &self,
-        app: &AppState,
-        peer: SocketAddr,
-        req: Request,
-        max: usize,
-    ) -> Result<T, Response> {
-        self.body(app, peer, req, max, None).await
-    }
+pub(super) fn origin_layer(
+    app: &AppState,
+    route: MethodRouter<AppState>,
+) -> MethodRouter<AppState> {
+    route.route_layer(from_fn_with_state(app.clone(), same_origin))
+}
 
-    async fn body<T: DeserializeOwned>(
-        &self,
-        app: &AppState,
-        peer: SocketAddr,
-        req: Request,
-        max: usize,
-        empty: Option<T>,
-    ) -> Result<T, Response> {
-        self.check(app, peer, req.headers())?;
-        let (parts, body) = req.into_parts();
-        let bytes = axum::body::to_bytes(body, max).await.map_err(|_| {
-            refuse(StatusCode::PAYLOAD_TOO_LARGE, "the body is too large").into_response()
-        })?;
-        if bytes.is_empty()
-            && let Some(v) = empty
-        {
-            return Ok(v);
-        }
-        check_json_content_type(&parts.headers).map_err(IntoResponse::into_response)?;
-        parse_json(&bytes, max, "unexpected request body").map_err(IntoResponse::into_response)
+async fn same_origin(
+    State(app): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+    next: Next,
+) -> Response {
+    match check_origin(&app, peer, req.headers()) {
+        Ok(()) => next.run(req).await,
+        Err(refused) => refused,
     }
+}
+
+pub(super) async fn json<T: DeserializeOwned>(
+    req: Request,
+    empty: Option<T>,
+) -> Result<T, Response> {
+    body(req, MAX_JSON, empty).await
+}
+
+pub(super) async fn json_up_to<T: DeserializeOwned>(
+    req: Request,
+    max: usize,
+) -> Result<T, Response> {
+    body(req, max, None).await
+}
+
+async fn body<T: DeserializeOwned>(
+    req: Request,
+    max: usize,
+    empty: Option<T>,
+) -> Result<T, Response> {
+    let (parts, body) = req.into_parts();
+    let bytes = axum::body::to_bytes(body, max).await.map_err(|_| {
+        refuse(StatusCode::PAYLOAD_TOO_LARGE, "the body is too large").into_response()
+    })?;
+    if bytes.is_empty()
+        && let Some(v) = empty
+    {
+        return Ok(v);
+    }
+    check_json_content_type(&parts.headers).map_err(IntoResponse::into_response)?;
+    parse_json(&bytes, max, "unexpected request body").map_err(IntoResponse::into_response)
 }

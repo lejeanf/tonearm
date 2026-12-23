@@ -7,6 +7,7 @@ mod app;
 mod batch;
 mod crash;
 mod full;
+mod gate;
 mod off_thread;
 mod routes;
 mod traced;

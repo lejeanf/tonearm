@@ -1,14 +1,13 @@
-use std::net::SocketAddr;
 use std::time::Duration;
 
 use axum::Json;
-use axum::extract::{ConnectInfo, Path, Request, State};
+use axum::extract::{Path, Request, State};
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use tonearm_proto::{ImportCommit, looks_like_url};
 
 use super::body::{check_json_content_type, parse_json, refuse};
-use super::guard::{Gate, check_origin, no_store};
+use super::guard::{Gate, no_store};
 use super::library_api::query_param;
 use super::server::AppState;
 use crate::radio::directory::SearchQuery;
@@ -16,7 +15,7 @@ use crate::radio::store::RadioError;
 use crate::radio::{import, resolve};
 
 pub(super) const MAX_BODY_BYTES: usize = import::MAX_FILE_BYTES;
-const GATE: Gate = Gate::new("importing needs");
+pub(super) const GATE: Gate = Gate::new("importing needs");
 
 fn file_name(query: Option<&str>) -> String {
     let raw = query
@@ -68,14 +67,7 @@ async fn read_body(
     Ok((parts.headers, parts.uri.query().map(str::to_owned), bytes))
 }
 
-pub(super) async fn preview(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: Request,
-) -> Response {
-    if let Err(r) = GATE.check(&app, peer, req.headers()) {
-        return r;
-    }
+pub(super) async fn preview(State(app): State<AppState>, req: Request) -> Response {
     let (_, query, bytes) = match read_body(req).await {
         Ok(x) => x,
         Err(r) => return r,
@@ -93,14 +85,7 @@ pub(super) async fn preview(
     }
 }
 
-pub(super) async fn commit(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: Request,
-) -> Response {
-    if let Err(r) = GATE.check(&app, peer, req.headers()) {
-        return r;
-    }
+pub(super) async fn commit(State(app): State<AppState>, req: Request) -> Response {
     let (headers, _, bytes) = match read_body(req).await {
         Ok(x) => x,
         Err(r) => return r,
@@ -161,15 +146,7 @@ fn bad_gateway(message: &str) -> Response {
     refuse(StatusCode::BAD_GATEWAY, message).into_response()
 }
 
-pub(super) async fn search(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    uri: Uri,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(r) = check_origin(&app, peer, &headers) {
-        return r;
-    }
+pub(super) async fn search(State(app): State<AppState>, uri: Uri, headers: HeaderMap) -> Response {
     let param = |name: &str| query_param(&uri, name).unwrap_or_default();
     let q = param("q");
     if let Some(address) = looks_like_url(&q) {
@@ -208,14 +185,7 @@ pub(super) async fn search(
     }
 }
 
-pub(super) async fn filters(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(r) = check_origin(&app, peer, &headers) {
-        return r;
-    }
+pub(super) async fn filters(State(app): State<AppState>) -> Response {
     match app.directory.filters().await {
         Ok(lists) => no_store(Json(&*lists).into_response()),
         Err(why) => {

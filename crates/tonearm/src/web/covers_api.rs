@@ -1,7 +1,5 @@
-use std::net::SocketAddr;
-
-use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::extract::{DefaultBodyLimit, Path, Request, State};
+use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -10,29 +8,33 @@ use tonearm_proto::covers::{
 };
 
 use super::body::refuse;
-use super::guard::{Gate, MAX_JSON, no_store};
+use super::guard::{self, Gate, MAX_JSON, no_store};
 use super::server::AppState;
 use crate::covers::{CoverError, image, valid_album_id};
 
 const GATE: Gate = Gate::new("covers need");
 pub(super) const MAX_UPLOAD: usize = image::MAX_INPUT_BYTES;
 
-pub(super) fn routes() -> Router<AppState> {
+pub(super) fn routes(app: &AppState) -> Router<AppState> {
+    let gated = |route| GATE.layer(app, route);
     Router::new()
         .route("/api/covers", get(overview))
-        .route("/api/covers/keys", get(keys).post(set_keys))
-        .route("/api/covers/bulk", post(bulk))
+        .route("/api/covers/keys", get(keys).merge(gated(post(set_keys))))
+        .route("/api/covers/bulk", gated(post(bulk)))
         .route("/api/covers/candidate/{id}", get(thumb))
         .route("/api/covers/album/{id}", get(album))
-        .route("/api/covers/album/{id}/search", get(latest).post(search))
-        .route("/api/covers/album/{id}/url", post(url))
+        .route(
+            "/api/covers/album/{id}/search",
+            get(latest).merge(gated(post(search))),
+        )
+        .route("/api/covers/album/{id}/url", gated(post(url)))
         .route(
             "/api/covers/album/{id}/upload",
-            post(upload).layer(DefaultBodyLimit::max(MAX_UPLOAD)),
+            gated(post(upload)).layer(DefaultBodyLimit::max(MAX_UPLOAD)),
         )
-        .route("/api/covers/album/{id}/save", post(save))
-        .route("/api/covers/album/{id}/undo", post(undo))
-        .route("/api/covers/album/{id}/mark", post(mark))
+        .route("/api/covers/album/{id}/save", gated(post(save)))
+        .route("/api/covers/album/{id}/undo", gated(post(undo)))
+        .route("/api/covers/album/{id}/mark", gated(post(mark)))
         .layer(DefaultBodyLimit::max(MAX_JSON))
 }
 
@@ -84,19 +86,11 @@ async fn latest(State(app): State<AppState>, Path(id): Path<String>) -> Response
     }
 }
 
-async fn search(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    Path(id): Path<String>,
-    req: Request,
-) -> Response {
+async fn search(State(app): State<AppState>, Path(id): Path<String>, req: Request) -> Response {
     if let Err(r) = check_id(&id) {
         return r;
     }
-    let body: SearchRequest = match GATE
-        .json(&app, peer, req, Some(SearchRequest::default()))
-        .await
-    {
+    let body: SearchRequest = match guard::json(req, Some(SearchRequest::default())).await {
         Ok(b) => b,
         Err(r) => return r,
     };
@@ -112,16 +106,11 @@ async fn search(
     }
 }
 
-async fn url(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    Path(id): Path<String>,
-    req: Request,
-) -> Response {
+async fn url(State(app): State<AppState>, Path(id): Path<String>, req: Request) -> Response {
     if let Err(r) = check_id(&id) {
         return r;
     }
-    let body: UrlRequest = match GATE.json(&app, peer, req, None).await {
+    let body: UrlRequest = match guard::json(req, None).await {
         Ok(b) => b,
         Err(r) => return r,
     };
@@ -159,16 +148,8 @@ fn crop_of(query: Option<&str>) -> Result<Option<image::Crop>, String> {
         .ok_or_else(|| "the crop is not valid".to_owned())
 }
 
-async fn upload(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    Path(id): Path<String>,
-    req: Request,
-) -> Response {
+async fn upload(State(app): State<AppState>, Path(id): Path<String>, req: Request) -> Response {
     if let Err(r) = check_id(&id) {
-        return r;
-    }
-    if let Err(r) = GATE.check(&app, peer, req.headers()) {
         return r;
     }
     let declared = req
@@ -229,16 +210,11 @@ async fn thumb(State(app): State<AppState>, Path(id): Path<String>) -> Response 
     }
 }
 
-async fn save(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    Path(id): Path<String>,
-    req: Request,
-) -> Response {
+async fn save(State(app): State<AppState>, Path(id): Path<String>, req: Request) -> Response {
     if let Err(r) = check_id(&id) {
         return r;
     }
-    let body: SaveRequest = match GATE.json(&app, peer, req, None).await {
+    let body: SaveRequest = match guard::json(req, None).await {
         Ok(b) => b,
         Err(r) => return r,
     };
@@ -248,13 +224,8 @@ async fn save(
     }
 }
 
-async fn undo(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(r) = check_id(&id).and_then(|()| GATE.check(&app, peer, &headers)) {
+async fn undo(State(app): State<AppState>, Path(id): Path<String>) -> Response {
+    if let Err(r) = check_id(&id) {
         return r;
     }
     match app.covers.undo(&id).await {
@@ -263,16 +234,11 @@ async fn undo(
     }
 }
 
-async fn mark(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    Path(id): Path<String>,
-    req: Request,
-) -> Response {
+async fn mark(State(app): State<AppState>, Path(id): Path<String>, req: Request) -> Response {
     if let Err(r) = check_id(&id) {
         return r;
     }
-    let body: MarkRequest = match GATE.json(&app, peer, req, None).await {
+    let body: MarkRequest = match guard::json(req, None).await {
         Ok(b) => b,
         Err(r) => return r,
     };
@@ -282,12 +248,8 @@ async fn mark(
     }
 }
 
-async fn bulk(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: Request,
-) -> Response {
-    let body: BulkRequest = match GATE.json(&app, peer, req, None).await {
+async fn bulk(State(app): State<AppState>, req: Request) -> Response {
+    let body: BulkRequest = match guard::json(req, None).await {
         Ok(b) => b,
         Err(r) => return r,
     };
@@ -310,12 +272,8 @@ async fn keys(State(app): State<AppState>) -> Response {
     no_store(Json(app.covers.keys_status()).into_response())
 }
 
-async fn set_keys(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: Request,
-) -> Response {
-    let body: KeysRequest = match GATE.json(&app, peer, req, None).await {
+async fn set_keys(State(app): State<AppState>, req: Request) -> Response {
+    let body: KeysRequest = match guard::json(req, None).await {
         Ok(b) => b,
         Err(r) => return r,
     };
