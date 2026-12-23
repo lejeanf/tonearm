@@ -2,7 +2,6 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::live::plural;
 use crate::ui::{LOADING, failed, loading};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -11,6 +10,7 @@ use tonearm_proto::lidarr::{
     SearchResults, Stage, not_started,
 };
 use tonearm_proto::setting;
+use tonearm_proto::tidy::plural;
 
 use super::lidarr::lidarr_words;
 use super::unstick::{self, Panel};

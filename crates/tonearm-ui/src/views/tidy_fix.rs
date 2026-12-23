@@ -109,7 +109,7 @@ fn summary(name: &'static str, field: &str, list: &[&Change], source: &str) -> S
             format!("{low} to {high}")
         }
         (_, Some((low, _))) if matches!(field, "Track" | "Disc") => low.to_string(),
-        _ => plural(u32::try_from(list.len()).unwrap_or(u32::MAX), "file"),
+        _ => plural(list.len(), "file"),
     };
     Summary {
         name,
@@ -412,7 +412,7 @@ fn head(walk: Walk, i: usize, b: &Blocked) -> impl IntoView + use<> {
     let total = walk.cases.with_untracked(Vec::len);
     let certain = walk.certain.get_untracked();
     let note = (certain > 0).then(|| {
-        let first = plural(u32::try_from(certain).unwrap_or(u32::MAX), "certain folder");
+        let first = plural(certain, "certain folder");
         let was = if certain == 1 { "was" } else { "were" };
         let need = if total == 1 { "needs" } else { "need" };
         format!("{first} {was} written first. {total} {need} you.")

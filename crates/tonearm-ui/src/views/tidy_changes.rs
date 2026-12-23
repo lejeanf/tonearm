@@ -306,7 +306,7 @@ fn row(w: Writes, opened: Opened, entry: Entry) -> impl IntoView + use<> {
         state,
     } = entry;
     let summary = summary_line(&batches);
-    let files = plural(batches.iter().map(|b| b.files).sum(), "file");
+    let files = plural(batches.iter().map(|b| b.files).sum::<u32>(), "file");
     let when = format!("{files} \u{b7} {}", day_name(batches[0].id));
     let undo = Ask {
         text: match summary.as_str() {
@@ -356,7 +356,7 @@ fn change(w: Writes, opened: Opened, batches: Vec<BatchInfo>) -> impl IntoView {
             0 => batches[0].label.clone(),
             _ => format!(
                 "Rename of {}",
-                plural(batches.iter().map(|b| b.albums).sum(), "album")
+                plural(batches.iter().map(|b| b.albums).sum::<u32>(), "album")
             ),
         },
         url: match run {

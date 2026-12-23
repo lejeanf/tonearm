@@ -1,4 +1,3 @@
-use crate::live::plural;
 use crate::ui::{failed, loading};
 use leptos::prelude::*;
 use tonearm_proto::Command;
@@ -6,6 +5,7 @@ use tonearm_proto::library::fold;
 use tonearm_proto::playlist::{
     PlaylistInfo, PlaylistTrack, PlaylistTracks, clean_name, is_stream, playlist_id,
 };
+use tonearm_proto::tidy::plural;
 
 use super::music::{album_cover, ib, ib_off};
 use crate::dates::{MONTHS_SHORT, civil};

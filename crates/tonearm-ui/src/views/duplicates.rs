@@ -376,14 +376,14 @@ fn Review(
         ask.set(Some(Ask {
             text: format!(
                 "Fix {}? {}. {} Nothing is deleted: Flagged and the trash let you undo it.",
-                plural(u32::try_from(songs).unwrap_or(u32::MAX), "song"),
+                plural(songs, "song"),
                 does.join("; "),
                 match suggested {
                     0 => "The copy chosen in each row is kept.".to_owned(),
                     n if n == songs => "The suggested copy is kept.".to_owned(),
                     n => format!(
                         "The copy chosen in each row is kept; for {} that is the suggested one.",
-                        plural(u32::try_from(n).unwrap_or(u32::MAX), "song"),
+                        plural(n, "song"),
                     ),
                 },
             ),

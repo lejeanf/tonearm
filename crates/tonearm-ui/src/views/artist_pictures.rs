@@ -1,9 +1,9 @@
-use crate::live::plural;
 use crate::ui::{LOADING, failed, fetch_into, loading};
 use leptos::prelude::*;
 use tonearm_proto::library::{
     ArtistImage, ArtistPicture, ArtistPictures as Pictures, PictureState, THUMB_LARGE, THUMB_SMALL,
 };
+use tonearm_proto::tidy::plural;
 use tonearm_proto::{Command, setting};
 
 use crate::http;

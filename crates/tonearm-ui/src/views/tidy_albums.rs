@@ -662,7 +662,7 @@ pub fn Albums(w: Writes, tab: RwSignal<usize>) -> impl IntoView {
             1 => " 1 of them also replaces values.".into(),
             r => format!(" {r} of them also replace values."),
         };
-        let albums = plural(n as u32, "album");
+        let albums = plural(n, "album");
         let tracks = plural(sure.with(|v| files_to_write(v)), "track");
         let ask = sure.with(|v| {
             apply_ask(
@@ -929,7 +929,7 @@ fn merge_all_words(all: &MergeAll) -> String {
     format!(
         "Change {} across {}? It can be undone.{left}",
         plural(all.tracks, "track"),
-        plural(u32::try_from(all.names.len()).unwrap_or(u32::MAX), "artist"),
+        plural(all.names.len(), "artist"),
     )
 }
 

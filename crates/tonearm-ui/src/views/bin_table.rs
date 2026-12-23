@@ -100,7 +100,7 @@ async fn write(st: Store, url: &'static str, body: &Option<Value>) -> bool {
             {
                 st.flash(&format!(
                     "{} not done: {first}",
-                    plural(u32::try_from(d.failed.len()).unwrap_or(u32::MAX), "file")
+                    plural(d.failed.len(), "file")
                 ));
             }
             true

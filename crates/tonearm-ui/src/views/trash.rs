@@ -48,10 +48,9 @@ fn row(i: &TrashItem) -> Row {
 }
 
 fn what(items: &[TrashItem]) -> String {
-    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     let albums = items.iter().filter(|i| i.kind == TrashKind::Album).count();
     let songs = items.len() - albums;
-    match (count(albums), count(songs)) {
+    match (albums, songs) {
         (0, s) => plural(s, "song"),
         (a, 0) => plural(a, "album"),
         (a, s) => format!("{} and {}", plural(a, "album"), plural(s, "song")),
@@ -61,12 +60,7 @@ fn what(items: &[TrashItem]) -> String {
 fn empty_text(l: &TrashList) -> String {
     let mut what = [
         (!l.items.is_empty()).then(|| what(&l.items)),
-        (!l.ghosts.is_empty()).then(|| {
-            plural(
-                u32::try_from(l.ghosts.len()).unwrap_or(u32::MAX),
-                "unlisted folder",
-            )
-        }),
+        (!l.ghosts.is_empty()).then(|| plural(l.ghosts.len(), "unlisted folder")),
     ]
     .into_iter()
     .flatten()

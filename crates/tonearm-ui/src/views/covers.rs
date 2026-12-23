@@ -1,4 +1,3 @@
-use crate::live::plural;
 use crate::ui::Seg;
 use crate::ui::{LOADING, failed, fetch_into, loading};
 use leptos::prelude::*;
@@ -10,6 +9,7 @@ use tonearm_proto::covers::{
     SearchRequest, Suggestion, UrlRequest,
 };
 use tonearm_proto::library::THUMB_SMALL;
+use tonearm_proto::tidy::plural;
 use wasm_bindgen::{JsCast, closure::Closure};
 use web_sys::{File, FileReader, HtmlInputElement};
 
