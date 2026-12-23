@@ -94,7 +94,7 @@ Planned work is in [ROADMAP.md](ROADMAP.md).
 | `net/` | `fetch` is the guarded client for third-party fetches; `http` the one wire client for the updater, Lidarr, slskd, the room and Shelly devices; `ssrf` the address rules and `check_url`; `cidr` the address ranges of `[web] trusted_proxies`, read by the configuration and the web server. |
 | `update/` | `github`, `verify`, `service` (unprivileged), `apply` (root helper). |
 | `host/` | [Host helper](#host-helper): the server's side (`mod`), `apply` (root), `probe` (a look at a folder), `files` (the text of `mpd.conf` and the drop-ins), `setup` (the installer's commands). |
-| `web/` | `server` (router, host and origin checks, headers, timeouts), `ws` (the socket), `admin` (pairing token), `guard` (the same-origin check, the pairing gate of changing routes with their JSON body, `no-store`: every `*_api` file uses these and writes none of its own), the `body` helper, and one `*_api` file per HTTP area (`library`, `playlist`, `radio`, `covers`, `lidarr`, `tidy`, `duplicates`, `ratings` with the trash, `waveform`, `host`) plus `automation_ws`. |
+| `web/` | `server` (router, host and origin checks, headers, timeouts), `ws` (the socket), `admin` (pairing token), `guard` (the same-origin check and the pairing gate, put on a route as a layer with `origin_layer` and `Gate::layer`; the JSON body with its size limit, read behind the gate; `no-store`: every `*_api` file uses these and writes none of its own), the `body` helper, and one `*_api` file per HTTP area (`library`, `playlist`, `radio`, `covers`, `lidarr`, `tidy`, `duplicates`, `ratings` with the trash, `waveform`, `host`) plus `automation_ws`. |
 
 ### Interface (`crates/tonearm-ui/src/`)
 
@@ -2578,7 +2578,7 @@ mixing, so both sides of a fade keep their own level.
 |---|---|---|
 | A player command | `Command` in `tonearm-proto/src/lib.rs`, `plan` in `engine/mod.rs` | `web/ws.rs` (routing, admin gating), `live.rs` (optimistic effect), `mpd/fake.rs`, `tests/player.rs` |
 | A message pushed to clients | `ServerMsg` in `tonearm-proto` | `web/ws.rs` (initial send and change arm), `ws.rs` in the UI |
-| An HTTP route | `routes` in `web/server.rs` or the feature's `web/*_api.rs` | body limit, admin and origin checks (`web/guard.rs`: one `Gate` per area) |
+| An HTTP route | `routes` in `web/server.rs` or the feature's `web/*_api.rs` | body limit; one `Gate` per area, put on each gated method with `Gate::layer` (`origin_layer` for the origin check alone, both in `web/guard.rs`); a line in `tests/guards/gate.rs` |
 | A setting | key and check in `tonearm-proto`, `settings.rs` | the page in `views/` |
 | A config key | `config.rs` | `config.example.toml`, [DEPLOYMENT.md](DEPLOYMENT.md) |
 | A page or route | `route.rs`, `app.rs`, `views/` | `lazy.rs` for its chunk |

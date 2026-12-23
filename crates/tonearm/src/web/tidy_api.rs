@@ -1,6 +1,4 @@
-use std::net::SocketAddr;
-
-use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State};
+use axum::extract::{DefaultBodyLimit, Path, Request, State};
 use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -10,7 +8,7 @@ use tonearm_proto::tidy::{
     TagsOf,
 };
 
-use super::guard::{Gate, no_store};
+use super::guard::{self, Gate, no_store};
 use super::server::AppState;
 use crate::fileerror::FileError;
 use crate::fsutil::off;
@@ -21,31 +19,32 @@ const MAX_EDIT: usize = 4 * 1024 * 1024;
 
 const GATE: Gate = Gate::new("tag and file name changes need");
 
-pub(super) fn routes() -> Router<AppState> {
+pub(super) fn routes(app: &AppState) -> Router<AppState> {
+    let gated = |route| GATE.layer(app, route);
     Router::new()
         .route("/api/tidy", get(overview))
-        .route("/api/tidy/lookup", post(lookup_all))
+        .route("/api/tidy/lookup", gated(post(lookup_all)))
         .route("/api/tidy/album/{id}", get(album))
-        .route("/api/tidy/album/{id}/search", post(search))
+        .route("/api/tidy/album/{id}/search", gated(post(search)))
         .route("/api/tidy/names", get(names))
         .route("/api/tidy/names/{id}", get(renames))
         .route("/api/tidy/lidarr", get(lidarr))
-        .route("/api/tidy/lidarr/apply", post(apply_lidarr))
+        .route("/api/tidy/lidarr/apply", gated(post(apply_lidarr)))
         .route("/api/tidy/work", get(work))
         .route("/api/tidy/log", get(run_log))
         .route("/api/tidy/batches", get(batches))
-        .route("/api/tidy/album/{id}/apply", post(apply))
-        .route("/api/tidy/apply-confident", post(apply_confident))
-        .route("/api/tidy/spelling", post(spelling))
-        .route("/api/tidy/spellings", post(spellings))
-        .route("/api/tidy/tags", post(tags))
-        .route("/api/tidy/edit", post(edit))
-        .route("/api/tidy/rename", post(rename))
+        .route("/api/tidy/album/{id}/apply", gated(post(apply)))
+        .route("/api/tidy/apply-confident", gated(post(apply_confident)))
+        .route("/api/tidy/spelling", gated(post(spelling)))
+        .route("/api/tidy/spellings", gated(post(spellings)))
+        .route("/api/tidy/tags", gated(post(tags)))
+        .route("/api/tidy/edit", gated(post(edit)))
+        .route("/api/tidy/rename", gated(post(rename)))
         .route("/api/tidy/batch/{id}", get(batch))
-        .route("/api/tidy/batch/{id}/undo", post(undo))
-        .route("/api/tidy/run/{id}/undo", post(undo_run))
-        .route("/api/tidy/stop", post(stop))
-        .route("/api/tidy/retry", post(retry))
+        .route("/api/tidy/batch/{id}/undo", gated(post(undo)))
+        .route("/api/tidy/run/{id}/undo", gated(post(undo_run)))
+        .route("/api/tidy/stop", gated(post(stop)))
+        .route("/api/tidy/retry", gated(post(retry)))
         .layer(DefaultBodyLimit::max(1024))
 }
 
@@ -81,27 +80,15 @@ async fn renames(State(app): State<AppState>, Path(id): Path<String>) -> Respons
     answer(app.tidy.renames_of(&id).await)
 }
 
-async fn search(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    Path(id): Path<String>,
-    req: Request,
-) -> Response {
-    if let Err(r) = GATE.check(&app, peer, req.headers()) {
-        return r;
-    }
+async fn search(State(app): State<AppState>, Path(id): Path<String>) -> Response {
     match app.tidy.search(&id).await {
         Ok(()) => no_store(StatusCode::NO_CONTENT.into_response()),
         Err(e) => error(e),
     }
 }
 
-async fn lookup_all(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: Request,
-) -> Response {
-    let body: BulkLookup = match GATE.json(&app, peer, req, None).await {
+async fn lookup_all(State(app): State<AppState>, req: Request) -> Response {
+    let body: BulkLookup = match guard::json(req, None).await {
         Ok(b) => b,
         Err(r) => return r,
     };
@@ -170,37 +157,24 @@ async fn batch(State(app): State<AppState>, Path(id): Path<u64>) -> Response {
     }
 }
 
-async fn apply(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    Path(id): Path<String>,
-    req: Request,
-) -> Response {
-    let body: ApplyFix = match GATE.json(&app, peer, req, None).await {
+async fn apply(State(app): State<AppState>, Path(id): Path<String>, req: Request) -> Response {
+    let body: ApplyFix = match guard::json(req, None).await {
         Ok(b) => b,
         Err(r) => return r,
     };
     done(app.tidy.fix(&id, &body.version, body.candidate).await)
 }
 
-async fn apply_confident(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: Request,
-) -> Response {
-    let body: ApplyConfident = match GATE.json_up_to(&app, peer, req, MAX_PICKS).await {
+async fn apply_confident(State(app): State<AppState>, req: Request) -> Response {
+    let body: ApplyConfident = match guard::json_up_to(req, MAX_PICKS).await {
         Ok(b) => b,
         Err(r) => return r,
     };
     done(app.tidy.fix_confident(&body.albums).await)
 }
 
-async fn tags(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: Request,
-) -> Response {
-    let body: TagsOf = match GATE.json_up_to(&app, peer, req, MAX_PICKS).await {
+async fn tags(State(app): State<AppState>, req: Request) -> Response {
+    let body: TagsOf = match guard::json_up_to(req, MAX_PICKS).await {
         Ok(b) => b,
         Err(r) => return r,
     };
@@ -210,108 +184,55 @@ async fn tags(
     }
 }
 
-async fn edit(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: Request,
-) -> Response {
-    let body: EditTags = match GATE.json_up_to(&app, peer, req, MAX_EDIT).await {
+async fn edit(State(app): State<AppState>, req: Request) -> Response {
+    let body: EditTags = match guard::json_up_to(req, MAX_EDIT).await {
         Ok(b) => b,
         Err(r) => return r,
     };
     done(app.tidy.edit(body.changes).await)
 }
 
-async fn spelling(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: Request,
-) -> Response {
-    let body: Respell = match GATE.json(&app, peer, req, None).await {
+async fn spelling(State(app): State<AppState>, req: Request) -> Response {
+    let body: Respell = match guard::json(req, None).await {
         Ok(b) => b,
         Err(r) => return r,
     };
     done(app.tidy.respell(&body.name).await)
 }
 
-async fn spellings(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: Request,
-) -> Response {
-    let body: RespellAll = match GATE.json_up_to(&app, peer, req, MAX_PICKS).await {
+async fn spellings(State(app): State<AppState>, req: Request) -> Response {
+    let body: RespellAll = match guard::json_up_to(req, MAX_PICKS).await {
         Ok(b) => b,
         Err(r) => return r,
     };
     done(app.tidy.respell_all(&body.names).await)
 }
 
-async fn rename(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: Request,
-) -> Response {
-    let body: RenameRequest = match GATE.json(&app, peer, req, None).await {
+async fn rename(State(app): State<AppState>, req: Request) -> Response {
+    let body: RenameRequest = match guard::json(req, None).await {
         Ok(b) => b,
         Err(r) => return r,
     };
     done(app.tidy.rename(body.album.as_deref()).await)
 }
 
-async fn undo(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    Path(id): Path<u64>,
-    req: Request,
-) -> Response {
-    if let Err(r) = GATE.check(&app, peer, req.headers()) {
-        return r;
-    }
+async fn undo(State(app): State<AppState>, Path(id): Path<u64>) -> Response {
     done(app.tidy.undo(id).await)
 }
 
-async fn stop(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: Request,
-) -> Response {
-    if let Err(r) = GATE.check(&app, peer, req.headers()) {
-        return r;
-    }
+async fn stop(State(app): State<AppState>) -> Response {
     done(app.tidy.stop())
 }
 
-async fn retry(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: Request,
-) -> Response {
-    if let Err(r) = GATE.check(&app, peer, req.headers()) {
-        return r;
-    }
+async fn retry(State(app): State<AppState>) -> Response {
     done(app.tidy.retry().await)
 }
 
-async fn undo_run(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    Path(id): Path<u64>,
-    req: Request,
-) -> Response {
-    if let Err(r) = GATE.check(&app, peer, req.headers()) {
-        return r;
-    }
+async fn undo_run(State(app): State<AppState>, Path(id): Path<u64>) -> Response {
     done(app.tidy.undo_run(id).await)
 }
 
-async fn apply_lidarr(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: Request,
-) -> Response {
-    if let Err(r) = GATE.check(&app, peer, req.headers()) {
-        return r;
-    }
+async fn apply_lidarr(State(app): State<AppState>) -> Response {
     match app
         .lidarr
         .set_naming(crate::tidy::naming::lidarr_values())

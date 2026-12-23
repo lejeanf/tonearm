@@ -1,14 +1,12 @@
-use std::net::SocketAddr;
-
-use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State};
-use axum::http::{HeaderMap, StatusCode, Uri};
+use axum::extract::{DefaultBodyLimit, Path, Request, State};
+use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use tonearm_proto::lidarr::{FollowRequest, KeyRequest, RequestBody};
 use tonearm_proto::unstick::{GrabRequest, LinkRequest};
 
-use super::guard::{Gate, no_store};
+use super::guard::{self, Gate, no_store};
 use super::library_api::query_param;
 use super::server::AppState;
 use crate::lidarr::LidarrError;
@@ -17,32 +15,36 @@ const GATE: Gate = Gate::new("requests need");
 
 pub(super) const MAX_BODY: usize = 16 * 1024;
 
-pub(super) fn routes() -> Router<AppState> {
+pub(super) fn routes(app: &AppState) -> Router<AppState> {
+    let gated = |route| GATE.layer(app, route);
     Router::new()
         .route("/api/lidarr", get(state))
-        .route("/api/lidarr/key", post(set_key))
-        .route("/api/lidarr/test", post(test))
-        .route("/api/lidarr/options", get(options))
-        .route("/api/lidarr/search", get(search))
-        .route("/api/lidarr/artist/{id}", get(artist))
-        .route("/api/lidarr/artist/{id}/add", post(add_artist))
-        .route("/api/lidarr/projects/{id}", get(projects))
-        .route("/api/lidarr/labels", get(labels))
-        .route("/api/lidarr/label/{id}", get(label))
-        .route("/api/lidarr/label/{id}/releases", get(label_releases))
-        .route("/api/lidarr/discover", get(discover))
-        .route("/api/lidarr/discover/add-artists", post(add_artists))
-        .route("/api/lidarr/cover/{id}", get(cover))
-        .route("/api/lidarr/request", post(request))
-        .route("/api/lidarr/retry", post(retry))
-        .route("/api/lidarr/why", get(why))
-        .route("/api/lidarr/complete/{album}", get(complete))
-        .route("/api/lidarr/releases/{id}", get(releases))
-        .route("/api/lidarr/grab", post(grab))
-        .route("/api/lidarr/blocklist", post(blocklist))
-        .route("/api/lidarr/link", post(link))
-        .route("/api/lidarr/slskd-key", post(slskd_key))
-        .route("/api/lidarr/dismiss", post(dismiss))
+        .route("/api/lidarr/key", gated(post(set_key)))
+        .route("/api/lidarr/test", gated(post(test)))
+        .route("/api/lidarr/options", gated(get(options)))
+        .route("/api/lidarr/search", gated(get(search)))
+        .route("/api/lidarr/artist/{id}", gated(get(artist)))
+        .route("/api/lidarr/artist/{id}/add", gated(post(add_artist)))
+        .route("/api/lidarr/projects/{id}", gated(get(projects)))
+        .route("/api/lidarr/labels", gated(get(labels)))
+        .route("/api/lidarr/label/{id}", gated(get(label)))
+        .route(
+            "/api/lidarr/label/{id}/releases",
+            gated(get(label_releases)),
+        )
+        .route("/api/lidarr/discover", gated(get(discover)))
+        .route("/api/lidarr/discover/add-artists", gated(post(add_artists)))
+        .route("/api/lidarr/cover/{id}", gated(get(cover)))
+        .route("/api/lidarr/request", gated(post(request)))
+        .route("/api/lidarr/retry", gated(post(retry)))
+        .route("/api/lidarr/why", gated(get(why)))
+        .route("/api/lidarr/complete/{album}", gated(get(complete)))
+        .route("/api/lidarr/releases/{id}", gated(get(releases)))
+        .route("/api/lidarr/grab", gated(post(grab)))
+        .route("/api/lidarr/blocklist", gated(post(blocklist)))
+        .route("/api/lidarr/link", gated(post(link)))
+        .route("/api/lidarr/slskd-key", gated(post(slskd_key)))
+        .route("/api/lidarr/dismiss", gated(post(dismiss)))
         .layer(DefaultBodyLimit::max(MAX_BODY))
 }
 
@@ -69,12 +71,8 @@ async fn state(State(app): State<AppState>) -> Response {
     no_store(Json(app.lidarr.subscribe().borrow().clone()).into_response())
 }
 
-async fn set_key(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: Request,
-) -> Response {
-    let body: KeyRequest = match GATE.json(&app, peer, req, None).await {
+async fn set_key(State(app): State<AppState>, req: Request) -> Response {
+    let body: KeyRequest = match guard::json(req, None).await {
         Ok(b) => b,
         Err(r) => return r,
     };
@@ -84,122 +82,49 @@ async fn set_key(
     }
 }
 
-async fn test(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: Request,
-) -> Response {
-    if let Err(r) = GATE.check(&app, peer, req.headers()) {
-        return r;
-    }
+async fn test(State(app): State<AppState>) -> Response {
     no_store(Json(app.lidarr.test().await).into_response())
 }
 
-async fn options(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: Request,
-) -> Response {
-    if let Err(r) = GATE.check(&app, peer, req.headers()) {
-        return r;
-    }
+async fn options(State(app): State<AppState>) -> Response {
     answer(app.lidarr.options().await)
 }
 
-async fn search(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: Request,
-) -> Response {
-    if let Err(r) = GATE.check(&app, peer, req.headers()) {
-        return r;
-    }
-    let uri: &Uri = req.uri();
-    let q = query_param(uri, "q").unwrap_or_default();
+async fn search(State(app): State<AppState>, uri: Uri) -> Response {
+    let q = query_param(&uri, "q").unwrap_or_default();
     answer(app.lidarr.search(&q).await)
 }
 
-async fn artist(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    Path(id): Path<String>,
-    req: Request,
-) -> Response {
-    if let Err(r) = GATE.check(&app, peer, req.headers()) {
-        return r;
-    }
+async fn artist(State(app): State<AppState>, Path(id): Path<String>) -> Response {
     answer(app.lidarr.artist(&id).await)
 }
 
-async fn projects(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    Path(id): Path<String>,
-    req: Request,
-) -> Response {
-    if let Err(r) = GATE.check(&app, peer, req.headers()) {
-        return r;
-    }
+async fn projects(State(app): State<AppState>, Path(id): Path<String>) -> Response {
     answer(app.lidarr.projects(&id).await)
 }
 
-async fn labels(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: Request,
-) -> Response {
-    if let Err(r) = GATE.check(&app, peer, req.headers()) {
-        return r;
-    }
-    let q = query_param(req.uri(), "q").unwrap_or_default();
+async fn labels(State(app): State<AppState>, uri: Uri) -> Response {
+    let q = query_param(&uri, "q").unwrap_or_default();
     answer(app.lidarr.labels(&q).await)
 }
 
-async fn label(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    Path(id): Path<String>,
-    req: Request,
-) -> Response {
-    if let Err(r) = GATE.check(&app, peer, req.headers()) {
-        return r;
-    }
+async fn label(State(app): State<AppState>, Path(id): Path<String>) -> Response {
     answer(app.lidarr.label(&id).await)
 }
 
-async fn label_releases(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    Path(id): Path<String>,
-    req: Request,
-) -> Response {
-    if let Err(r) = GATE.check(&app, peer, req.headers()) {
-        return r;
-    }
-    let page = query_param(req.uri(), "page")
+async fn label_releases(State(app): State<AppState>, Path(id): Path<String>, uri: Uri) -> Response {
+    let page = query_param(&uri, "page")
         .and_then(|p| p.parse().ok())
         .unwrap_or(0);
     answer(app.lidarr.label_releases(&id, page).await)
 }
 
-async fn add_artist(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    Path(id): Path<String>,
-    req: Request,
-) -> Response {
-    if let Err(r) = GATE.check(&app, peer, req.headers()) {
-        return r;
-    }
+async fn add_artist(State(app): State<AppState>, Path(id): Path<String>) -> Response {
     answer(app.lidarr.add_artist(&id).await)
 }
 
-async fn request(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: Request,
-) -> Response {
-    let body: RequestBody = match GATE.json(&app, peer, req, None).await {
+async fn request(State(app): State<AppState>, req: Request) -> Response {
+    let body: RequestBody = match guard::json(req, None).await {
         Ok(b) => b,
         Err(r) => return r,
     };
@@ -213,12 +138,8 @@ async fn request(
     }
 }
 
-async fn retry(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: Request,
-) -> Response {
-    let body: FollowRequest = match GATE.json(&app, peer, req, None).await {
+async fn retry(State(app): State<AppState>, req: Request) -> Response {
+    let body: FollowRequest = match guard::json(req, None).await {
         Ok(b) => b,
         Err(r) => return r,
     };
@@ -232,96 +153,53 @@ fn done(r: Result<(), LidarrError>) -> Response {
     }
 }
 
-async fn why(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: Request,
-) -> Response {
-    if let Err(r) = GATE.check(&app, peer, req.headers()) {
-        return r;
-    }
+async fn why(State(app): State<AppState>) -> Response {
     no_store(Json(app.lidarr.why().await).into_response())
 }
 
-async fn complete(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    Path(album): Path<u32>,
-    req: Request,
-) -> Response {
-    if let Err(r) = GATE.check(&app, peer, req.headers()) {
-        return r;
-    }
+async fn complete(State(app): State<AppState>, Path(album): Path<u32>) -> Response {
     answer(app.lidarr.complete(album).await)
 }
 
-async fn releases(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    Path(id): Path<String>,
-    req: Request,
-) -> Response {
-    if let Err(r) = GATE.check(&app, peer, req.headers()) {
-        return r;
-    }
-    let refresh = query_param(req.uri(), "refresh").is_some_and(|v| v == "1");
+async fn releases(State(app): State<AppState>, Path(id): Path<String>, uri: Uri) -> Response {
+    let refresh = query_param(&uri, "refresh").is_some_and(|v| v == "1");
     answer(app.lidarr.releases(&id, refresh).await)
 }
 
-async fn grab(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: Request,
-) -> Response {
-    let body: GrabRequest = match GATE.json(&app, peer, req, None).await {
+async fn grab(State(app): State<AppState>, req: Request) -> Response {
+    let body: GrabRequest = match guard::json(req, None).await {
         Ok(b) => b,
         Err(r) => return r,
     };
     done(app.lidarr.grab(&body).await)
 }
 
-async fn blocklist(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: Request,
-) -> Response {
-    let body: FollowRequest = match GATE.json(&app, peer, req, None).await {
+async fn blocklist(State(app): State<AppState>, req: Request) -> Response {
+    let body: FollowRequest = match guard::json(req, None).await {
         Ok(b) => b,
         Err(r) => return r,
     };
     done(app.lidarr.blocklist(&body.id).await)
 }
 
-async fn link(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: Request,
-) -> Response {
-    let body: LinkRequest = match GATE.json(&app, peer, req, None).await {
+async fn link(State(app): State<AppState>, req: Request) -> Response {
+    let body: LinkRequest = match guard::json(req, None).await {
         Ok(b) => b,
         Err(r) => return r,
     };
     done(app.lidarr.link(body).await)
 }
 
-async fn slskd_key(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: Request,
-) -> Response {
-    let body: KeyRequest = match GATE.json(&app, peer, req, None).await {
+async fn slskd_key(State(app): State<AppState>, req: Request) -> Response {
+    let body: KeyRequest = match guard::json(req, None).await {
         Ok(b) => b,
         Err(r) => return r,
     };
     done(app.lidarr.set_slskd_key(&body.key))
 }
 
-async fn dismiss(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: Request,
-) -> Response {
-    let body: FollowRequest = match GATE.json(&app, peer, req, None).await {
+async fn dismiss(State(app): State<AppState>, req: Request) -> Response {
+    let body: FollowRequest = match guard::json(req, None).await {
         Ok(b) => b,
         Err(r) => return r,
     };
@@ -331,41 +209,19 @@ async fn dismiss(
     }
 }
 
-async fn discover(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: Request,
-) -> Response {
-    if let Err(r) = GATE.check(&app, peer, req.headers()) {
-        return r;
-    }
-    let refresh = query_param(req.uri(), "refresh").is_some_and(|v| v == "1");
+async fn discover(State(app): State<AppState>, uri: Uri) -> Response {
+    let refresh = query_param(&uri, "refresh").is_some_and(|v| v == "1");
     answer(app.lidarr.discover(refresh).await)
 }
 
-async fn add_artists(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: Request,
-) -> Response {
-    if let Err(r) = GATE.check(&app, peer, req.headers()) {
-        return r;
-    }
+async fn add_artists(State(app): State<AppState>) -> Response {
     match app.lidarr.add_library_artists().await {
         Ok(job) => no_store((StatusCode::ACCEPTED, Json(job)).into_response()),
         Err(e) => error(e),
     }
 }
 
-async fn cover(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(r) = GATE.check(&app, peer, &headers) {
-        return r;
-    }
+async fn cover(State(app): State<AppState>, Path(id): Path<String>) -> Response {
     let Some((kind, bytes)) = app.lidarr.cover(&id).await else {
         return StatusCode::NOT_FOUND.into_response();
     };

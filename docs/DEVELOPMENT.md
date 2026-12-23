@@ -365,7 +365,9 @@ bug, a new feature included. They run with `cargo test`, on Linux only, and two 
 | Guard | Fails when | A new feature has to |
 |---|---|---|
 | `routes::every_changing_route_says_whether_it_takes_a_list` | a `POST` route of `src/web` is not declared | declare in `routes.rs` whether the page sends it a list, and how long one can be |
-| `routes::as_many_as_the_page_can_tick_are_taken_like_one` | a list route answers a full list differently from one item (a body limit or an item cap) | give the route a large enough limit (`Gate::json_up_to`) |
+| `routes::as_many_as_the_page_can_tick_are_taken_like_one` | a list route answers a full list differently from one item (a body limit or an item cap) | give the route a large enough limit (`guard::json_up_to`) |
+| `gate::every_route_answers_each_caller_as_listed` | a route answers an unpaired, another-site, plain-text or paired caller differently from its line | change the line in `gate.rs` only when the gating is meant to change |
+| `gate::every_route_of_the_router_is_listed` | a method of a route is registered without a line, a line has no route, or a wrong method is answered by a gate instead of 405 | add the line to `gate.rs`: open, origin only or paired |
 | `batch::one_bad_item_does_not_stop_the_others` | one unusable item stops the rest, a failure carries system wording (`os error`), or music lands somewhere hidden | add its route and a bad item to the test |
 | `off_thread::no_request_does_file_work_on_the_thread_that_answers_it` | a request, or the job it starts, touches the music folder on an async thread | add a step to the scenario, or the route to `NOT_RUN` |
 | `crash::a_kill_at_any_step_loses_nothing_and_leaves_nothing_unlisted` | after a kill before any rename, link, removal, new folder or write, a file is lost, doubled, hidden, unlisted or cannot be restored | add the operation to the scenario |

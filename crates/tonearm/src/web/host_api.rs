@@ -1,26 +1,25 @@
-use std::net::SocketAddr;
-
-use axum::extract::{ConnectInfo, DefaultBodyLimit, Request, State};
+use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use tonearm_proto::host::{Accepted, FolderRequest, Output};
 
-use super::guard::{Gate, no_store};
+use super::guard::{self, Gate, no_store};
 use super::server::AppState;
 use crate::host::Action;
 
 const MAX_JSON: usize = 4 * 1024;
 const GATE: Gate = Gate::new("folder and audio output changes need");
 
-pub(super) fn routes() -> Router<AppState> {
+pub(super) fn routes(app: &AppState) -> Router<AppState> {
+    let gated = |route| GATE.layer(app, route);
     Router::new()
         .route("/api/host", get(info))
-        .route("/api/host/test", post(test))
-        .route("/api/host/folder", post(folder))
-        .route("/api/host/output", post(output))
-        .route("/api/host/refresh", post(refresh))
+        .route("/api/host/test", gated(post(test)))
+        .route("/api/host/folder", gated(post(folder)))
+        .route("/api/host/output", gated(post(output)))
+        .route("/api/host/refresh", gated(post(refresh)))
         .layer(DefaultBodyLimit::max(MAX_JSON))
 }
 
@@ -35,46 +34,27 @@ fn submit(app: &AppState, action: Action) -> Response {
     })
 }
 
-async fn test(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: Request,
-) -> Response {
-    match GATE.json::<FolderRequest>(&app, peer, req, None).await {
+async fn test(State(app): State<AppState>, req: Request) -> Response {
+    match guard::json::<FolderRequest>(req, None).await {
         Ok(b) => submit(&app, Action::Test { path: b.path }),
         Err(refused) => refused,
     }
 }
 
-async fn folder(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: Request,
-) -> Response {
-    match GATE.json::<FolderRequest>(&app, peer, req, None).await {
+async fn folder(State(app): State<AppState>, req: Request) -> Response {
+    match guard::json::<FolderRequest>(req, None).await {
         Ok(b) => submit(&app, Action::Folder { path: b.path }),
         Err(refused) => refused,
     }
 }
 
-async fn output(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: Request,
-) -> Response {
-    match GATE.json::<Output>(&app, peer, req, None).await {
+async fn output(State(app): State<AppState>, req: Request) -> Response {
+    match guard::json::<Output>(req, None).await {
         Ok(output) => submit(&app, Action::Output { output }),
         Err(refused) => refused,
     }
 }
 
-async fn refresh(
-    State(app): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: Request,
-) -> Response {
-    match GATE.check(&app, peer, req.headers()) {
-        Ok(()) => submit(&app, Action::Refresh),
-        Err(refused) => refused,
-    }
+async fn refresh(State(app): State<AppState>) -> Response {
+    submit(&app, Action::Refresh)
 }
