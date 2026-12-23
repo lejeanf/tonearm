@@ -794,6 +794,42 @@ MUTATIONS = [
         "const MAX_TARGET_LEN: usize = 4096;",
         "const MAX_TARGET_LEN: usize = 2048;",
     ),
+    (
+        "a feed dropped from the websocket table",
+        "web_server|a_new_client_gets_every_feed_in_order",
+        "assertion `left == right` failed",
+        "web/ws.rs",
+        "        Some(Feed::new(app.headphones.subscribe(), |state| {\n"
+        "            ServerMsg::Headphones(*state)\n"
+        "        })),\n",
+        "",
+    ),
+    (
+        "two first messages of a new client swapped",
+        "web_server|a_new_client_gets_every_feed_in_order",
+        "assertion `left == right` failed",
+        "web/ws.rs",
+        "        Some(Feed::new(app.room.subscribe(), |room| {\n"
+        "            ServerMsg::Room(room.clone())\n"
+        "        })),\n"
+        "        Some(Feed::new(app.headphones.subscribe(), |state| {\n"
+        "            ServerMsg::Headphones(*state)\n"
+        "        })),\n",
+        "        Some(Feed::new(app.headphones.subscribe(), |state| {\n"
+        "            ServerMsg::Headphones(*state)\n"
+        "        })),\n"
+        "        Some(Feed::new(app.room.subscribe(), |room| {\n"
+        "            ServerMsg::Room(room.clone())\n"
+        "        })),\n",
+    ),
+    (
+        "a feed that stops after its first message",
+        "web_server|a_feed_change_after_the_start_reaches_the_client",
+        "Elapsed",
+        "web/ws.rs",
+        "let later = changes(rx, later).chain(stream::iter([None])).boxed();",
+        "let later = stream::pending().boxed();",
+    ),
 ]
 
 
