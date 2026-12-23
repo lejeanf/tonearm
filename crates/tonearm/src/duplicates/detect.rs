@@ -77,7 +77,7 @@ fn version_label(v: &BTreeSet<String>) -> String {
         .join(" + ")
 }
 
-pub fn detect(index: &Index) -> Vec<RawGroup> {
+fn build_items(index: &Index) -> Vec<Item<'_>> {
     let mut items: Vec<Item> = Vec::new();
     for album in &index.albums {
         for track in &album.tracks {
@@ -89,6 +89,11 @@ pub fn detect(index: &Index) -> Vec<RawGroup> {
             });
         }
     }
+    items
+}
+
+pub fn detect(index: &Index) -> Vec<RawGroup> {
+    let items = build_items(index);
     let ms = |i: usize| items[i].track.ms;
     let mut clusters: Vec<Cluster> = Vec::new();
 

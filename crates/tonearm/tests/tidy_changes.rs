@@ -385,6 +385,68 @@ async fn a_rename_is_listed_with_its_folders_and_unfolds_to_the_paths() -> TestR
     Ok(())
 }
 
+async fn flagged(h: &Harness) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let list = get(h, "/api/duplicates/flagged").await?;
+    Ok(list["items"]
+        .as_array()
+        .ok_or("no items")?
+        .iter()
+        .filter_map(|i| i["path"].as_str().map(str::to_owned))
+        .collect())
+}
+
+#[tokio::test]
+async fn a_flagged_copy_stays_flagged_when_tonearm_renames_it_and_when_that_is_undone() -> TestResult
+{
+    let songs = [
+        Song {
+            uri: "Nova Harbor/tide stuff/01.flac",
+            title: "One",
+            album: "Low Tide",
+            track: 1,
+        },
+        Song {
+            uri: "Nova Harbor/best stuff/05.flac",
+            title: "One",
+            album: "High Tide",
+            track: 5,
+        },
+    ];
+    let rig = rig(&songs).await?;
+    let started = std::time::Instant::now();
+    while get(&rig.h, "/api/duplicates").await?["groups"] == json!([]) {
+        assert!(started.elapsed() < Duration::from_secs(30), "no group");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let old = songs[1].uri;
+    let (status, said) = send(
+        &rig.h,
+        "POST",
+        "/api/duplicates/flag",
+        Some(json!({ "paths": [old] })),
+    )
+    .await?;
+    assert_eq!((status, &said["done"]), (200, &json!(1)), "{said}");
+    first_album(&rig.h).await?;
+    let batch = done(&rig.h, "/api/tidy/rename", json!({"album": null})).await?;
+    let id = batch["id"].as_u64().ok_or("no id")?;
+    let detail = get(&rig.h, &format!("/api/tidy/batch/{id}")).await?;
+    let new = detail["moves"]
+        .as_array()
+        .and_then(|m| m.iter().find(|m| m["from"] == old))
+        .and_then(|m| m["to"].as_str())
+        .ok_or_else(|| format!("the copy was not renamed: {detail}"))?
+        .to_owned();
+    assert_eq!(
+        flagged(&rig.h).await?,
+        [new],
+        "the flag stayed on the old name"
+    );
+    done(&rig.h, &format!("/api/tidy/batch/{id}/undo"), json!({})).await?;
+    assert_eq!(flagged(&rig.h).await?, [old], "the undo lost the flag");
+    Ok(())
+}
+
 #[tokio::test]
 async fn an_album_to_fix_lists_every_file_of_its_folder() -> TestResult {
     let rig = rig(&garbled()).await?;

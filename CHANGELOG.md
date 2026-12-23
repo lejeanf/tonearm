@@ -19,19 +19,66 @@ means nothing has been released yet.
 
 ### Changed
 
+- **Library search finds more.** Words in any order across artist, album and title, including a
+  track's own artist on a compilation; punctuation, `&`, `þ` and separately typed accents no
+  longer get in the way; the best matches come first, and **Show all** lists every artist and
+  album that matches.
+- **A request still waiting is searched again by itself:** daily for a week, then weekly, one
+  search at a time, until it downloads or you remove it. The row says when.
+- **Updates: ready for the new release key.** This version also trusts the new Tonearm release
+  key, for any version, and keeps the current key for `0.x` releases only. From `1.0.0` on,
+  updates are signed with the new key alone, so install this version before `1.0.0`. The
+  installer applies the same rule to `--version`.
 - **Merging artist spellings no longer waits for the library.** A merge can be started while
   another is written; they run in order and the library is read again once, after the last.
 - A damaged state file is kept as `<name>.damaged` instead of being overwritten.
 - Failure reasons read the same in Tags & names, Duplicates and the trash.
+- Duplicates and Trash show a running job as it happens, on the same progress card as Tags &
+  names; **Retry failed** says how many it will try again.
+- A pasted address that is refused for being too long (over 2,048 characters), for holding
+  spaces or for carrying a user name is reported as not valid.
+- A download over its size limit or cut short is reported in the same words as any other
+  answer that is too big or cut short.
 - Loading and error messages look and read the same on every page, and a screen reader
   announces an error when it appears.
 
 ### Removed
 
+- The unused `QueueSave` socket command.
 - Settings > Security, which showed sample devices, and the **Preview** pill.
 
 ### Fixed
 
+- A volume dial turned quickly sends its last value; before, it could be lost and the dial
+  jumped back. The dial also stays put while a finger rests on it or the room is slow to
+  answer.
+- A dial or power button whose command is never answered says so after ten seconds and shows
+  the real value again.
+- A settings switch the server refuses now says why and goes back.
+- The room controls ask cuemix-web to read the speaker switch again when they are shown or
+  focused, and every 30 seconds, so a change at the wall reaches the button (with the
+  cuemix-web release after 0.10.0).
+- A tag or rename job that crashes ends as **Interrupted** instead of staying running until
+  a restart.
+- **iPhone Home Screen app: the status bar is solid black** instead of see-through, which left
+  an empty strip under the tab bar.
+- **A full disk no longer locks Duplicates and the trash.** Emptying the trash works, and so do
+  flagging and choosing the copy to keep. When exact copies cannot move, the page says why
+  beside the button and how much emptying the trash frees.
+- **Flagged duplicates no longer come back.** A flag follows its file when Tags & names renames
+  it, as does "Not duplicates", and a flag that could not be saved is reported instead of lost at the next restart.
+- **Tonearm stops before the disk is full.** Tag changes and covers are refused with
+  the reason when less than 2 GB would stay free (a twentieth of a small disk).
+- **Requests wait while the disk is nearly full.** With less than 2 GB free (a twentieth of a
+  small disk), new requests are kept and start by themselves once 3 GB are free; searching
+  again, grabbing a release and links are refused. The Requests page says why.
+- Leaving Requests within a few seconds of a search no longer freezes the app.
+- A request, a retry or a removal that cannot be saved is reported instead of lost at the next
+  restart, and unfinished downloads in the import folder are removed.
+- Cover marks and automations that cannot be saved are reported and taken back, and a restored
+  album says when its rating could not be saved.
+- Empty trash says when the disk got no space back, for example because a snapshot holds the files.
+- Unfinished files left by a crash or a full disk are removed at the next start.
 - Tags & names no longer waits for ever on a music folder that stops answering: the job
   stops at that file, and Undo covers a write that lands late. What you ask meanwhile waits
   under **Finishing earlier writes** and runs afterwards.
@@ -39,8 +86,12 @@ means nothing has been released yet.
   through the rest. Undo covers a move that lands late.
 - Renaming onto another name of the same file (a hard link) no longer leaves a hidden
   temporary file beside the song.
+- The search box's focus outline is no longer cut off at the top.
 - **iPhone Home Screen app: the tab labels are no longer cut in half** at the bottom of the
   screen.
+- **Back returns to the place you left**: in the artists list, an artist, playlists, search
+  results and other pages, also with the browser's Back and the iPhone edge swipe. A page opened
+  from a tab or a link still starts at the top.
 
 ## [0.1.12] - 2026-12-14
 

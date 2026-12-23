@@ -119,8 +119,7 @@ impl Sources {
             headers,
             ..Request::json(url, MAX_JSON, TIMEOUT)
         };
-        let fetched = self.http.get_patiently(&req).await?;
-        serde_json::from_slice(&fetched.body).map_err(|_| "the answer is not valid JSON".to_owned())
+        self.http.get_json_patiently(&req).await
     }
 
     pub async fn by_id(&self, q: &Query) -> StepResult {
@@ -817,5 +816,16 @@ mod tests {
             redact("bad key abc123 refused", "abc123"),
             "bad key … refused"
         );
+    }
+
+    #[tokio::test]
+    async fn the_answer_of_a_source_is_handed_on_as_it_came() {
+        let fake =
+            crate::testing::FakeHttp::serve(|_, _| (200, r#"{"id":"kept"}"#.to_owned())).await;
+        let sources = Sources::new(Fetcher::new(Some(fake.addr)), SourceUrls::default());
+        let got = sources
+            .json("http://musicbrainz.org/ws/2/release/x", Duration::ZERO, &[])
+            .await;
+        assert_eq!(got, Ok(json!({"id": "kept"})));
     }
 }

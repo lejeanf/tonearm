@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { expectNoSeriousAxe, gotoReady, useServer } from "./helpers";
+import { expectNoSeriousAxe, gotoReady, pushedTrashJob, useServer } from "./helpers";
 
 const OLD = "Old Band/Old Album/01 Old Song.flac";
 const OTHER = "Old Band/Old Album/02 Other Song.flac";
@@ -73,7 +73,7 @@ test("a running job shows how far it is, with Stop, and locks the buttons", asyn
     return route.fulfill({ status: 204 });
   });
   const job = () => ({ running: true, what: "Restoring", done: 3, total: 40, current: "Band/Album/01 Song.flac", moved: 3, errors: 0, stoppable: true, stopping: stopped });
-  await page.route("**/api/trash/job", (route) => route.fulfill({ json: { job: job(), retry: false } }));
+  await pushedTrashJob(page, job);
   await page.route("**/api/trash", (route) =>
     route.fulfill({
       json: {
@@ -92,6 +92,7 @@ test("a running job shows how far it is, with Stop, and locks the buttons", asyn
   await expect(page.getByText("2 files could not move from the old set-aside folder")).toBeVisible();
   await expect(page.getByRole("link", { name: "Settings › Activity" })).toHaveAttribute("href", "#/settings/activity");
   await expect(page.getByRole("button", { name: "Empty trash" })).toBeDisabled();
+  await expect(page.getByText("Wait for “Restoring” to end, or stop it.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Restore Song" })).toBeDisabled();
   await expectNoSeriousAxe(page);
   await card.getByRole("button", { name: "Stop" }).click();
@@ -99,23 +100,36 @@ test("a running job shows how far it is, with Stop, and locks the buttons", asyn
   expect(stopped).toBe(true);
 });
 
-test("the card follows a running job by itself, and the list is read again only when it ends", async ({ page }) => {
+test("a job the list has not heard of yet greys the buttons and says why", async ({ page }) => {
+  const job = { running: false, what: "", done: 0, total: 0, current: "", errors: 0, stoppable: true, failed: [] as string[] };
+  let now = job;
+  const push = await pushedTrashJob(page, () => now);
+  const song = { id: 1, title: "Song", artist: "Band", files: 1, bytes: 9, since_ms: 0, kind: "song", album: "Album", path: "Band/Album/01 Song.flac" };
+  await page.route("**/api/trash", (route) =>
+    route.fulfill({ json: { items: [song], bytes: 9, ghosts: [], left_behind: 0, writable: true, folder: "/music/_Tonearm_Trash", job } }),
+  );
+  await open(page);
+  const empty = page.getByRole("button", { name: "Empty trash" });
+  await expect(empty).toBeEnabled();
+  now = { ...job, running: true, what: "Restoring", total: 3 };
+  push();
+  await expect(page.getByRole("status").filter({ hasText: "Wait for \u201cRestoring\u201d to end" })).toBeVisible();
+  await expect(empty).toBeDisabled();
+});
+
+test("the card follows what the server pushes, and the list is read again only when the job ends", async ({ page }) => {
   let reads = 0;
-  let asks = 0;
+  let done = 1;
   let running = true;
   const song = (id: number) => ({
     id, title: `Song ${id}`, artist: "Band", files: 1, bytes: 9, since_ms: 0, kind: "song", album: "Album", path: `Band/Album/0${id} Song.flac`,
   });
   const job = () => ({
-    running, what: "Restoring", done: asks, total: 40, current: "", moved: 0, errors: running ? 0 : 2, stoppable: true, stopping: false,
+    running, what: "Restoring", done, total: 40, current: "", moved: 0, errors: running ? 0 : 2, stoppable: true, stopping: false, retry: running ? 0 : 2,
     summary: running ? "" : "38 of 40 restored, 2 failed",
     failed: running ? [] : ["Song 2: something is there again. Move it away first.", "Song 3: the music folder is read-only"],
   });
-  await page.route("**/api/trash/job", (route) => {
-    asks += 1;
-    if (asks === 2) return route.abort();
-    return route.fulfill({ json: { job: job(), retry: !running } });
-  });
+  const push = await pushedTrashJob(page, job);
   let retried = 0;
   await page.route("**/api/trash/retry", (route) => {
     retried += 1;
@@ -124,28 +138,30 @@ test("the card follows a running job by itself, and the list is read again only 
   await page.route("**/api/trash", (route) => {
     reads += 1;
     return route.fulfill({
-      json: { items: [song(1), song(2), song(3)], bytes: 27, ghosts: [], left_behind: 0, writable: true, folder: "/music/_Tonearm_Trash", job: job(), retry: !running },
+      json: { items: [song(1), song(2), song(3)], bytes: 27, ghosts: [], left_behind: 0, writable: true, folder: "/music/_Tonearm_Trash", job: job() },
     });
   });
   await open(page);
   const card = page.getByRole("region", { name: "Progress" });
-  await expect(card, "a page opened while a job runs shows it").toContainText(/Restoring \d+ of 40…/);
+  await expect(card, "a page opened while a job runs shows it").toContainText("Restoring 1 of 40…");
   const second = page.getByRole("checkbox", { name: "Select Band/Album/02 Song.flac" });
   await second.check();
   await second.evaluate((e) => e.setAttribute("data-mark", "same"));
-  await expect.poll(() => asks, { timeout: 10_000 }, "an answer that failed does not end the follow-up").toBeGreaterThanOrEqual(4);
-  await expect(card).toContainText(/Restoring ([4-9]|\d\d) of 40…/);
+  done = 7;
+  push();
+  await expect(card).toContainText("Restoring 7 of 40…");
   expect(reads, "the list is not read again while the job runs").toBe(1);
   await expect(second).toBeChecked();
   await expect(second, "the same element, not one drawn again").toHaveAttribute("data-mark", "same");
 
   running = false;
+  push();
   await expect(page.getByRole("status").filter({ hasText: "38 of 40 restored, 2 failed" })).toBeVisible({ timeout: 10_000 });
   await expect.poll(() => reads).toBe(2);
   const problems = page.getByRole("list", { name: "Problems" });
   await expect(problems.getByRole("listitem")).toHaveCount(2);
   await expect(problems).toContainText("Song 3: the music folder is read-only");
   await expectNoSeriousAxe(page);
-  await page.getByRole("button", { name: "Retry failed" }).click();
+  await page.getByRole("button", { name: "Retry failed (2)" }).click();
   await expect.poll(() => retried).toBe(1);
 });

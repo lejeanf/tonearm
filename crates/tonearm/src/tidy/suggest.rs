@@ -332,8 +332,7 @@ async fn json(http: &Fetcher, url: &str) -> Result<Value, String> {
         pace: Some(PACE),
         ..Request::json(url, MAX_JSON, TIMEOUT)
     };
-    let fetched = http.get_patiently(&req).await?;
-    serde_json::from_slice(&fetched.body).map_err(|_| "the answer is not valid JSON".to_owned())
+    http.get_json_patiently(&req).await
 }
 
 async fn release(http: &Fetcher, base: &str, id: &str) -> Result<Option<MbRelease>, String> {
@@ -771,5 +770,14 @@ mod tests {
                 .iter()
                 .all(|c| c.field == "Album" && c.new == "Night Train")
         );
+    }
+
+    #[tokio::test]
+    async fn the_answer_of_musicbrainz_is_handed_on_as_it_came() {
+        let fake =
+            crate::testing::FakeHttp::serve(|_, _| (200, r#"{"id":"kept"}"#.to_owned())).await;
+        let http = Fetcher::new(Some(fake.addr));
+        let got = super::json(&http, "http://musicbrainz.org/ws/2/release/x").await;
+        assert_eq!(got, Ok(serde_json::json!({"id": "kept"})));
     }
 }

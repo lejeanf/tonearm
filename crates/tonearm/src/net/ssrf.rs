@@ -1,84 +1,18 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
+use super::http::Target;
+
 pub const MAX_URL_LEN: usize = 2048;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParsedUrl {
-    pub https: bool,
-    pub host: String,
-    pub port: Option<u16>,
-}
-
-pub fn check_url(raw: &str) -> Result<ParsedUrl, String> {
-    parse_url(raw, true)
-}
-
-pub fn parse_url(raw: &str, refuse_local: bool) -> Result<ParsedUrl, String> {
-    let url = raw.trim();
-    if url.is_empty() {
-        return Err("the address is empty".into());
+pub fn check_url(url: &str, refuse_local: bool) -> Result<Target, String> {
+    if url.trim().len() > MAX_URL_LEN {
+        return Err("the address is not valid".into());
     }
-    if url.len() > MAX_URL_LEN {
-        return Err(format!(
-            "the address is longer than {MAX_URL_LEN} characters"
-        ));
-    }
-    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return Err("the address contains spaces or control characters".into());
-    }
-    let lower = url.to_ascii_lowercase();
-    let (https, rest) = if let Some(r) = lower.strip_prefix("https://") {
-        (true, r)
-    } else if let Some(r) = lower.strip_prefix("http://") {
-        (false, r)
-    } else {
-        return Err("only http:// and https:// addresses are accepted".into());
-    };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    if authority.contains('@') {
-        return Err("addresses with a user name or password are refused".into());
-    }
-    if authority.contains('\\') || authority.contains('%') {
-        return Err("the host name is not valid".into());
-    }
-    let (host, port) = split_host_port(authority)?;
-    if refuse_local && let Some(why) = host_refusal(&host) {
+    let target = Target::parse(url)?;
+    if refuse_local && let Some(why) = host_refusal(&target.host) {
         return Err(why.into());
     }
-    if host.is_empty() {
-        return Err("the host name is empty".into());
-    }
-    Ok(ParsedUrl { https, host, port })
-}
-
-fn split_host_port(authority: &str) -> Result<(String, Option<u16>), String> {
-    let bad_port = || "the port is not valid".to_owned();
-    if let Some(v6) = authority.strip_prefix('[') {
-        let (addr, tail) = v6.split_once(']').ok_or("the host name is not valid")?;
-        let port = match tail {
-            "" => None,
-            t => Some(
-                t.strip_prefix(':')
-                    .filter(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
-                    .and_then(|p| p.parse::<u16>().ok())
-                    .ok_or_else(bad_port)?,
-            ),
-        };
-        return Ok((addr.to_owned(), port));
-    }
-    let (host, port) = match authority.rsplit_once(':') {
-        Some((h, p)) => (
-            h,
-            Some(
-                Some(p)
-                    .filter(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
-                    .and_then(|p| p.parse::<u16>().ok())
-                    .ok_or_else(bad_port)?,
-            ),
-        ),
-        None => (authority, None),
-    };
-    Ok((host.trim_end_matches('.').to_owned(), port))
+    Ok(target)
 }
 
 pub fn host_refusal(host: &str) -> Option<&'static str> {
@@ -197,15 +131,15 @@ pub fn all_public(addrs: &[IpAddr]) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    fn ok(u: &str) -> ParsedUrl {
-        check_url(u).unwrap_or_else(|e| panic!("{u}: {e}"))
+    fn ok(u: &str) -> Target {
+        check_url(u, true).unwrap_or_else(|e| panic!("{u}: {e}"))
     }
 
     #[test]
     fn plain_public_addresses_pass() {
         let p = ok("https://Stream.Example.com:8443/live.aac?id=1#x");
         assert_eq!(p.host, "stream.example.com");
-        assert_eq!(p.port, Some(8443));
+        assert_eq!(p.explicit_port, Some(8443));
         assert!(p.https);
         assert!(!ok("  http://radio.example.org/s  ").https);
         assert_eq!(ok("http://8.8.8.8/stream").host, "8.8.8.8");
@@ -240,9 +174,54 @@ mod tests {
             "https://.example.com/",
             "https://a..example.com/",
         ] {
-            assert!(check_url(bad).is_err(), "{bad:?}");
+            assert!(check_url(bad, true).is_err(), "{bad:?}");
         }
-        assert!(check_url(&format!("https://example.com/{}", "a".repeat(MAX_URL_LEN))).is_err());
+        assert!(
+            check_url(
+                &format!("https://example.com/{}", "a".repeat(MAX_URL_LEN)),
+                true
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn a_long_address_parses_but_is_refused_when_pasted() {
+        let url = format!("https://example.com/{}", "a".repeat(3000 - 20));
+        assert!(Target::parse(&url).is_ok());
+        for refuse_local in [true, false] {
+            assert_eq!(
+                check_url(&url, refuse_local).unwrap_err(),
+                "the address is not valid"
+            );
+        }
+    }
+
+    #[test]
+    fn a_url_of_2049_characters_is_refused() {
+        let url = format!("http://example.com/{}", "a".repeat(2049 - 19));
+        assert_eq!(url.len(), 2049);
+        for refuse_local in [true, false] {
+            assert!(check_url(&url, refuse_local).is_err());
+            assert!(check_url(&url[..2048], refuse_local).is_ok());
+        }
+    }
+
+    #[test]
+    fn loopback_spellings_are_refused_unless_the_address_is_trusted() {
+        for url in [
+            "http://localhost./",
+            "http://[::1]:80/",
+            "http://[::1]/",
+            "http://127.0.0.1.:80/",
+        ] {
+            assert!(check_url(url, true).is_err(), "{url} must be refused");
+            assert!(
+                check_url(url, false).is_ok(),
+                "{url} is allowed when trusted"
+            );
+        }
+        assert!(check_url("ftp://127.0.0.1/x", false).is_err());
     }
 
     #[test]
@@ -292,7 +271,7 @@ mod tests {
             "http://[2001:db8::1]/s".into(),
         ];
         for u in forms {
-            assert!(check_url(&u).is_err(), "{u} must be refused");
+            assert!(check_url(&u, true).is_err(), "{u} must be refused");
         }
     }
 

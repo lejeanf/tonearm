@@ -657,6 +657,18 @@ pub fn Automations() -> impl IntoView {
                 .into_any()
         }}
         {move || {
+            let why = auto.runs_unsaved.get();
+            (!why.is_empty())
+                .then(|| {
+                    view! {
+                        <p class="warn" role="alert">
+                            {why}
+                            ". The last runs shown are lost at a restart, and an automation can then run a second time the same day."
+                        </p>
+                    }
+                })
+        }}
+        {move || {
             let tz = auto.time_zone.get();
             (!tz.is_empty())
                 .then(|| {

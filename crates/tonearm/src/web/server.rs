@@ -50,7 +50,6 @@ pub struct WebConfig {
     pub cover_sources: bool,
     pub custom_cover_sources: Vec<crate::covers::custom::CustomSource>,
     pub mpd: Option<crate::mpd::Client>,
-    pub albums: Option<crate::covers::Library>,
     pub secrets: Option<Arc<std::sync::Mutex<crate::secrets::Secrets>>>,
     #[doc(hidden)]
     pub cover_urls: crate::covers::sources::SourceUrls,
@@ -60,6 +59,8 @@ pub struct WebConfig {
     pub fetcher: Option<Arc<crate::net::Fetcher>>,
     #[doc(hidden)]
     pub lidarr_poll: Option<Duration>,
+    #[doc(hidden)]
+    pub lidarr_disk: Option<tokio::sync::watch::Receiver<crate::space::Disk>>,
     #[doc(hidden)]
     pub lidarr_arrival_wait: Option<Duration>,
     pub lidarr_import: Option<(std::path::PathBuf, String)>,
@@ -101,13 +102,13 @@ impl Default for WebConfig {
             cover_sources: true,
             custom_cover_sources: Vec::new(),
             mpd: None,
-            albums: None,
             secrets: None,
             cover_urls: crate::covers::sources::SourceUrls::default(),
             musicbrainz_mirror: String::new(),
             covers_connect_to: None,
             fetcher: None,
             lidarr_poll: None,
+            lidarr_disk: None,
             lidarr_arrival_wait: None,
             lidarr_import: None,
             discover_connect_to: None,
@@ -190,12 +191,20 @@ fn directory_config(cfg: &WebConfig) -> crate::radio::directory::DirectoryConfig
     }
 }
 
-fn sweep_copies(root: std::path::PathBuf) {
+const STATE_WRITE_LIMIT: Duration = Duration::from_secs(3600);
+
+fn sweep_unfinished(root: std::path::PathBuf, state: Option<std::path::PathBuf>) {
     let started = std::time::SystemTime::now();
     std::thread::spawn(move || {
+        if let Some(state) = state {
+            let gone = crate::tidy::files::sweep_state(&state, started - STATE_WRITE_LIMIT);
+            if gone > 0 {
+                tracing::info!("removed {gone} unfinished writes from the state folder");
+            }
+        }
         let (gone, kept) = crate::tidy::files::sweep(&root, started);
         if gone > 0 {
-            tracing::info!("removed {gone} unfinished tag copies from the music folder");
+            tracing::info!("removed {gone} unfinished files from the music folder");
         }
         const SHOWN: usize = 20;
         if kept.len() > SHOWN {
@@ -220,10 +229,9 @@ fn services(cfg: WebConfig, assets: &'static AssetSet) -> AppState {
     let logos = crate::radio::logo::Logos::new(cfg.state_dir.as_deref(), cfg.logo_connect_to);
     let directory = crate::radio::directory::Directory::new(directory_config(&cfg));
     let room = Room::start(cfg.settings.clone());
-    let library: Arc<dyn crate::covers::AlbumSource> = match (&cfg.albums, &cfg.library) {
-        (Some(l), _) => l.0.clone(),
-        (None, Some(lib)) => Arc::new(crate::covers::LibrarySource(lib.clone())),
-        (None, None) => Arc::new(crate::covers::ScanSource(crate::covers::FolderScan::start(
+    let library: Arc<dyn crate::covers::AlbumSource> = match &cfg.library {
+        Some(lib) => Arc::new(crate::covers::LibrarySource(lib.clone())),
+        None => Arc::new(crate::covers::ScanSource(crate::covers::FolderScan::start(
             cfg.music_root.clone(),
         ))),
     };
@@ -274,6 +282,7 @@ fn services(cfg: WebConfig, assets: &'static AssetSet) -> AppState {
         library: cfg.library.clone(),
         music_root: cfg.music_root.clone(),
         poll: cfg.lidarr_poll,
+        disk: cfg.lidarr_disk.clone(),
         connect_to: cfg.discover_connect_to,
         listenbrainz_url: cfg.listenbrainz_url.clone(),
         musicbrainz: fetcher.clone(),
@@ -327,8 +336,9 @@ fn services(cfg: WebConfig, assets: &'static AssetSet) -> AppState {
         online: cfg.cover_sources,
         lidarr: Some(lidarr.clone()),
         activity: cfg.player.clone(),
+        duplicates: Some(duplicates.clone()),
     });
-    sweep_copies(cfg.music_root.clone());
+    sweep_unfinished(cfg.music_root.clone(), cfg.state_dir.clone());
     let host = Arc::new(crate::host::Host::new(
         cfg.state_dir.clone(),
         cfg.music_root.clone(),
@@ -414,6 +424,7 @@ fn routes(state: AppState) -> Router {
         .merge(super::tidy_api::routes())
         .merge(super::duplicates_api::routes())
         .merge(super::ratings_api::routes())
+        .merge(super::trash_api::routes())
         .merge(super::host_api::routes())
         .fallback(get(static_handler))
         .layer(axum::middleware::from_fn_with_state(

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use tonearm_proto::lidarr::Stage;
+use tonearm_proto::lidarr::{Stage, valid_mbid};
 use tonearm_proto::setting;
 use tonearm_proto::unstick::{
     Candidate, Candidates, GrabRequest, LINK_FORMATS, LinkRequest, Reason, Stuck, WhyState,
@@ -18,7 +18,7 @@ use super::store::{Entry, SoulseekFetch};
 use super::{Inner, Lidarr, LidarrError, model, slskd, unzip};
 use crate::engine::activity::NewEntry;
 use crate::net::Fetcher;
-use crate::secrets::Secret;
+use crate::secrets::{KeySlot, Secret};
 use crate::util::{lock, now_ms};
 
 pub const SLSKD_KEY_NAME: &str = "slskd_api_key";
@@ -62,7 +62,7 @@ pub(super) struct Unstick {
     memory_key: Mutex<Option<Secret>>,
     activity: Option<crate::engine::Handle>,
     fetcher: Arc<Fetcher>,
-    import: Option<(PathBuf, String)>,
+    pub(super) import: Option<(PathBuf, String)>,
 }
 
 impl Unstick {
@@ -278,6 +278,54 @@ fn new_folder(root: &Path, name: &str) -> Result<(PathBuf, String), String> {
     Err("the import folder already holds many folders of that name".to_owned())
 }
 
+fn place(part: &Path, work: &Path, root: &Path, name: &str, track: &str) -> Result<String, String> {
+    let failed = |e: std::io::Error| format!("cannot write into the import folder: {e}");
+    if work.exists() {
+        std::fs::remove_dir_all(work).map_err(failed)?;
+    }
+    std::fs::create_dir(work).map_err(failed)?;
+    lay_out(part, work, track)?;
+    share(work, true);
+    let (folder, leaf) = new_folder(root, name)?;
+    if let Err(e) = std::fs::rename(work, &folder) {
+        let _ = std::fs::remove_dir(&folder);
+        return Err(failed(e));
+    }
+    Ok(leaf)
+}
+
+fn unfinished(id: &str, kind: &str) -> String {
+    format!(".tonearm-{}-{id}.{kind}", std::process::id())
+}
+
+fn leftover(name: &str) -> Option<bool> {
+    let (pid, rest) = name.strip_prefix(".tonearm-")?.split_once('-')?;
+    let (id, kind) = rest.rsplit_once('.')?;
+    let earlier = pid.parse::<u32>().is_ok_and(|p| p != std::process::id());
+    let folder = match kind {
+        "part" => false,
+        "unpacked" => true,
+        _ => return None,
+    };
+    (earlier && valid_mbid(id)).then_some(folder)
+}
+
+pub(super) fn sweep(root: &Path) -> u32 {
+    let mut gone = 0;
+    for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        let Some(folder) = entry.file_name().to_str().and_then(leftover) else {
+            continue;
+        };
+        let removed = match entry.file_type() {
+            Ok(t) if folder && t.is_dir() => std::fs::remove_dir_all(entry.path()).is_ok(),
+            Ok(t) if !folder && t.is_file() => std::fs::remove_file(entry.path()).is_ok(),
+            _ => false,
+        };
+        gone += u32::from(removed);
+    }
+    gone
+}
+
 fn lay_out(part: &Path, folder: &Path, name: &str) -> Result<(), String> {
     use std::io::Read;
     let mut head = [0u8; 16];
@@ -314,31 +362,7 @@ impl Lidarr {
     }
 
     pub fn set_slskd_key(&self, key: &str) -> Result<(), LidarrError> {
-        let key = key.trim();
-        if !crate::secrets::valid_key(key) {
-            return Err(invalid(
-                "the API key may only contain letters, digits and punctuation",
-            ));
-        }
-        match &self.inner.secrets {
-            Some(s) => {
-                let mut s = lock(s);
-                if s.is_provisioned(SLSKD_KEY_NAME) {
-                    return Err(invalid(
-                        "the API key is set as a systemd credential: change it there",
-                    ));
-                }
-                let result = if key.is_empty() {
-                    s.remove(SLSKD_KEY_NAME)
-                } else {
-                    s.set(SLSKD_KEY_NAME, Secret::new(key))
-                };
-                result.map_err(|_| LidarrError::Failed("the key could not be saved".into()))?;
-            }
-            None => {
-                *lock(&self.inner.unstick.memory_key) = (!key.is_empty()).then(|| Secret::new(key));
-            }
-        }
+        self.inner.slskd_key_slot().set(key)?;
         self.inner.bump();
         Ok(())
     }
@@ -426,8 +450,9 @@ impl Lidarr {
 
     pub async fn search_again(&self, id: &str) -> Result<(), LidarrError> {
         let e = self.entry(id)?;
-        self.inner.unstick.search_wanted(id);
+        self.inner.room.look().await?;
         self.retry(id)?;
+        self.inner.unstick.search_wanted(id);
         self.inner.bump();
         self.inner
             .log(
@@ -441,6 +466,7 @@ impl Lidarr {
 
     pub async fn grab(&self, req: &GrabRequest) -> Result<(), LidarrError> {
         let e = self.entry(&req.id)?;
+        self.inner.room.look().await?;
         let album_id = e
             .album_id
             .ok_or_else(|| invalid("that album is not in Lidarr"))?;
@@ -521,6 +547,7 @@ impl Lidarr {
     }
 
     pub async fn link(&self, req: LinkRequest) -> Result<(), LidarrError> {
+        self.inner.room.look().await?;
         let (e, how) = match req {
             LinkRequest::Torrent { id, url, format } => {
                 let e = self.entry(&id)?;
@@ -534,6 +561,9 @@ impl Lidarr {
             }
             LinkRequest::File { id, url } => {
                 let e = self.entry(&id)?;
+                if let Some((root, _)) = &self.inner.unstick.import {
+                    self.inner.room.look_at(root).await?;
+                }
                 self.start_download(&e, url.trim())?;
                 (e, "Tonearm is downloading the file")
             }
@@ -736,14 +766,16 @@ impl Inner {
         }
     }
 
-    fn slskd_key(&self) -> Option<Secret> {
-        match &self.secrets {
-            Some(s) => lock(s)
-                .get(SLSKD_KEY_NAME)
-                .filter(|k| !k.expose().is_empty())
-                .cloned(),
-            None => lock(&self.unstick.memory_key).clone(),
+    fn slskd_key_slot(&self) -> KeySlot<'_> {
+        KeySlot {
+            name: SLSKD_KEY_NAME,
+            secrets: self.secrets.as_deref(),
+            memory: &self.unstick.memory_key,
         }
+    }
+
+    fn slskd_key(&self) -> Option<Secret> {
+        self.slskd_key_slot().get()
     }
 
     fn slskd(&self) -> Option<slskd::Client> {
@@ -980,7 +1012,7 @@ impl Inner {
         root: &Path,
         remote: &str,
     ) -> Result<String, String> {
-        let part = root.join(format!(".tonearm-{}.part", e.id));
+        let part = root.join(unfinished(&e.id, "part"));
         let result = async {
             let mut file = tokio::fs::File::create(&part)
                 .await
@@ -1001,18 +1033,23 @@ impl Inner {
                     }
                 })
                 .await?;
+            file.sync_all()
+                .await
+                .map_err(|e| format!("cannot write into the import folder: {e}"))?;
             drop(file);
             let name = unzip::safe_name(&format!("{} - {}", e.artist, e.title));
-            let (folder, leaf) = new_folder(root, &name)?;
-            let (from, to, track) = (part.clone(), folder.clone(), leaf_of(url));
-            let laid = tokio::task::spawn_blocking(move || lay_out(&from, &to, &track))
-                .await
-                .map_err(|_| "unpacking stopped unexpectedly".to_owned())
-                .and_then(|r| r);
-            if let Err(why) = laid {
-                let _ = std::fs::remove_dir_all(&folder);
-                return Err(why);
-            }
+            let (from, root, track) = (part.clone(), root.to_owned(), leaf_of(url));
+            let work = root.join(unfinished(&e.id, "unpacked"));
+            let leaf = tokio::task::spawn_blocking(move || {
+                let laid = place(&from, &work, &root, &name, &track);
+                if laid.is_err() {
+                    let _ = std::fs::remove_dir_all(&work);
+                }
+                laid
+            })
+            .await
+            .map_err(|_| "unpacking stopped unexpectedly".to_owned())
+            .and_then(|r| r)?;
             let path = join_remote(remote, &leaf);
             let client = self.client().map_err(|e| e.to_string())?;
             import(&client, &path).await.map_err(|e| e.to_string())?;
@@ -1044,6 +1081,41 @@ mod tests {
             rejections: vec![why.to_owned()],
             ..Candidate::default()
         }
+    }
+
+    #[test]
+    fn only_tonearms_own_unfinished_downloads_are_swept() {
+        let dir = TempDir::new("import-sweep");
+        let id = "22222222-aaaa-4bbb-8ccc-000000000002";
+        let earlier = std::process::id().wrapping_add(1);
+        let unpacked = dir.join(format!(".tonearm-{earlier}-{id}.unpacked"));
+        std::fs::create_dir_all(&unpacked).unwrap();
+        std::fs::write(unpacked.join("01.flac"), b"half").unwrap();
+        let running = unfinished(id, "part");
+        for name in [
+            &format!(".tonearm-{earlier}-{id}.part"),
+            &running,
+            ".tonearm-7-notes.part",
+            "song.part",
+        ] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        std::fs::create_dir(dir.join("Artist - Album")).unwrap();
+        assert_eq!(sweep(&dir), 2);
+        let mut left: Vec<_> = std::fs::read_dir(&*dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        let mut kept = [
+            ".tonearm-7-notes.part",
+            "Artist - Album",
+            "song.part",
+            &running,
+        ];
+        kept.sort_unstable();
+        assert_eq!(left, kept, "a running download or a file of someone else");
     }
 
     #[test]

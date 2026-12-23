@@ -1,5 +1,3 @@
-//! Wire types: JSON over one WebSocket (`/ws`), shared by the server and the web interface.
-
 pub mod album_check;
 pub mod host;
 pub mod library;
@@ -30,8 +28,7 @@ pub mod lidarr;
 pub mod tidy;
 pub use lidarr::LidarrState;
 
-/// Bump on any incompatible message change; the interface warns on a mismatch.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -63,6 +60,7 @@ pub enum ServerMsg {
 #[serde(rename_all = "snake_case")]
 pub enum JobOf {
     Tidy,
+    Trash,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -77,10 +75,8 @@ pub struct Welcome {
     pub version: String,
     pub protocol: u32,
     pub admin: bool,
-    /// What a beta build was made from (`scripts/beta-deploy.sh`); absent on releases.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub beta: Option<String>,
-    /// Build hash of the interface the server embeds: a page built otherwise reloads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ui_build: Option<String>,
 }
@@ -92,7 +88,6 @@ pub enum Command {
     RadioAdd {
         station: Box<StationDraft>,
     },
-    /// `delta` < 0 moves up.
     RadioMove {
         id: u32,
         delta: i32,
@@ -115,7 +110,6 @@ pub enum Command {
     PlayFrom {
         id: u32,
     },
-    /// 0-based target position.
     QueueMove {
         id: u32,
         to: u32,
@@ -124,10 +118,6 @@ pub enum Command {
         id: u32,
     },
     QueueClear,
-    QueueSave {
-        name: String,
-    },
-    /// Only the given options change.
     SetOptions {
         #[serde(default)]
         repeat: Option<bool>,
@@ -140,11 +130,11 @@ pub enum Command {
         #[serde(default)]
         crossfade_s: Option<u32>,
     },
-    /// Whole dB. The server keeps the last value of a burst and acknowledges each.
     RoomSet {
         channel: RoomChannel,
         db: i32,
     },
+    RoomRefresh,
     RoomPower {
         channel: RoomChannel,
         on: bool,
@@ -153,19 +143,15 @@ pub enum Command {
         channel: RoomChannel,
         db: i32,
     },
-    /// Meters for this connection only; they stop when it ends.
     RoomMeters {
         on: bool,
     },
-    /// MPD's volume, 0..=100. While muted it sets the level unmuting returns to.
     SetVolume {
         percent: u8,
     },
     SetMute {
         on: bool,
     },
-    /// The second sound card's own volume, 0..=100. While muted it sets the level unmuting
-    /// returns to.
     HeadphonesSet {
         percent: u8,
     },
@@ -176,13 +162,11 @@ pub enum Command {
         key: String,
         value: String,
     },
-    /// At most one check every 30 s; a click inside that window gets the last answer.
     UpdateCheck,
     UpdateInstall {
         version: String,
     },
     UpdateRollback,
-    /// `from` (a track of the album) starts there.
     LibraryPlay {
         item: library::LibItem,
         #[serde(default)]
@@ -196,14 +180,11 @@ pub enum Command {
         next: bool,
     },
     LibraryRescan,
-    /// A track or an album; `None` clears the rating.
     Rate {
         item: library::LibItem,
         #[serde(default)]
         rating: Option<Rating>,
     },
-    // `DeviceSave` to `RuleDryRun` are admin actions when the admin token is on.
-    /// `id` 0 adds. `password`: `None` keeps the saved one, `Some("")` removes it.
     DeviceSave {
         device: automation::Device,
         #[serde(default)]
@@ -212,7 +193,6 @@ pub enum Command {
     DeviceRemove {
         id: u32,
     },
-    /// `device`: whose saved password to use when `password` is `None`.
     DeviceTest {
         addr: String,
         #[serde(default)]
@@ -222,7 +202,6 @@ pub enum Command {
         #[serde(default)]
         device: Option<u32>,
     },
-    /// `id` 0 adds.
     RuleSave {
         rule: automation::Rule,
     },
@@ -233,15 +212,12 @@ pub enum Command {
         id: u32,
         on: bool,
     },
-    /// The rule need not be saved; nothing is changed.
     RuleDryRun {
         rule: automation::Rule,
     },
-    /// Needs at least one track in the library.
     PlaylistCreate {
         name: String,
     },
-    /// Tracks already present are skipped. `create` refuses a taken name; without it the playlist must exist.
     PlaylistAdd {
         name: String,
         #[serde(default)]
@@ -255,13 +231,11 @@ pub enum Command {
     PlaylistDelete {
         name: String,
     },
-    /// `uri` is what the client saw at `pos`: refused when the playlist changed meanwhile.
     PlaylistRemove {
         name: String,
         pos: u32,
         uri: String,
     },
-    /// Undo of the last `PlaylistRemove`, for a minute.
     PlaylistRestore {
         name: String,
     },
@@ -290,49 +264,28 @@ pub enum Command {
 }
 
 pub mod setting {
-    /// `http://host[:port]`, or empty for none.
     pub const ROOM_CUEMIX_URL: &str = "room.cuemix_url";
-    /// `on` (default) or `off`: whether the room card has its Headphones box.
     pub const ROOM_HEADPHONES: &str = "room.headphones";
-    /// `on` (default) or `off`.
     pub const UPDATE_CHECK: &str = "update.check";
-    /// Hours: `6`, `12`, `24` (default) or `168`.
     pub const UPDATE_INTERVAL_H: &str = "update.interval_h";
-    /// Install new stable releases by itself: `on` or `off` (default).
     pub const UPDATE_AUTO_INSTALL: &str = "update.auto_install";
-    /// Look for artist photos (Lidarr's posters, and fanart.tv with a key): `on` (default) or
-    /// `off` (album covers only).
     pub const ARTIST_PHOTOS: &str = "library.artist_photos";
     pub const UPDATE_INTERVALS: [&str; 4] = ["6", "12", "24", "168"];
-    /// Seconds, one of [`CROSSFADES`]; `2` by default.
     pub const PLAYBACK_CROSSFADE: &str = "playback.crossfade";
     pub const CROSSFADES: [&str; 4] = ["0", "2", "4", "8"];
-    /// One of [`REPLAYGAINS`]; `off` by default.
     pub const PLAYBACK_REPLAYGAIN: &str = "playback.replaygain";
     pub const REPLAYGAINS: [&str; 3] = ["off", "track", "album"];
-    /// `on` (default): no crossfade between the tracks of an album.
     pub const PLAYBACK_GAPLESS: &str = "playback.gapless_albums";
-    /// `http://host:8686`, optionally with a URL base, or empty.
-    /// slskd's address, to show what Soulseek is doing; empty: off.
     pub const SLSKD_URL: &str = "slskd.url";
-    /// slskd's download folder as Lidarr sees it, for a Soulseek folder the user gives.
     pub const SLSKD_DOWNLOADS: &str = "slskd.downloads_folder";
     pub const LIDARR_URL: &str = "lidarr.url";
-    /// As Lidarr names it; empty = the first one.
     pub const LIDARR_ROOT_FOLDER: &str = "lidarr.root_folder";
-    /// Empty = the first one.
     pub const LIDARR_QUALITY_PROFILE: &str = "lidarr.quality_profile";
-    /// Empty = the first one.
     pub const LIDARR_METADATA_PROFILE: &str = "lidarr.metadata_profile";
-    /// Suggest similar artists from ListenBrainz (sends MusicBrainz artist ids): `on`
-    /// (default) or `off`.
     pub const DISCOVER_SIMILAR: &str = "discover.similar";
-    /// Suggest related artists (band members, side projects, collaborations) from
-    /// MusicBrainz (sends MusicBrainz artist ids): `on` (default) or `off`.
     pub const DISCOVER_RELATED: &str = "discover.related";
 }
 
-/// The JSON names are the room controller's own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RoomChannel {
@@ -349,12 +302,9 @@ pub enum RoomFade {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomLevel {
-    /// Whole dB; -100 is silence.
     pub db: i32,
-    /// Above the minimum, or fading in.
     pub on: bool,
     pub fading: Option<RoomFade>,
-    /// While off or fading out: the dB the next On returns to.
     #[serde(default)]
     pub return_db: Option<i32>,
 }
@@ -382,14 +332,10 @@ pub struct RoomState {
     pub phones: RoomLevel,
 }
 
-/// What an output meter reads when nothing passes (see [`RoomMeters`]).
 pub const METER_SILENCE: u8 = 255;
 
-/// The room's output levels: one byte per channel, the room controller's own unit: the level
-/// is `-byte / 2` dBFS, and 255 ([`METER_SILENCE`]) means silence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomMeters {
-    /// Monitors, left and right.
     pub main: [u8; 2],
     pub phones: [u8; 2],
 }
@@ -404,13 +350,11 @@ impl Default for RoomMeters {
 }
 
 impl RoomMeters {
-    /// A byte as dBFS (`None`: silence).
     pub fn db(byte: u8) -> Option<f32> {
         (byte != METER_SILENCE).then(|| -f32::from(byte) / 2.0)
     }
 }
 
-/// Never holds a secret.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Settings {
     pub values: BTreeMap<String, String>,
@@ -430,10 +374,8 @@ pub struct Health {
     pub status: HealthStatus,
     pub version: String,
     pub uptime_s: u64,
-    /// Absent when the player is not running.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mpd_connected: Option<bool>,
-    /// What a beta build was made from; absent on releases.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub beta: Option<String>,
 }
@@ -447,15 +389,11 @@ pub enum HealthStatus {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Track {
-    /// Stable while queued, unlike the position.
     pub id: u32,
-    /// Path relative to the music root, or a stream URL.
     pub uri: String,
-    /// The `Title` tag, else the file name.
     pub title: String,
     pub artist: String,
     pub album: String,
-    /// The `Name` tag (a stream's station name), or empty.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -477,7 +415,6 @@ pub enum Single {
     #[default]
     Off,
     On,
-    /// Stop after this track, once.
     Oneshot,
 }
 
@@ -490,7 +427,6 @@ pub struct Options {
     pub crossfade_s: u32,
 }
 
-/// The elapsed time is as the server read it; the interface extrapolates while playing.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Player {
     pub state: PlayState,
@@ -501,7 +437,6 @@ pub struct Player {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub elapsed_ms: Option<u32>,
     pub options: Options,
-    /// As MPD reports it, e.g. `44100:16:2`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio: Option<String>,
 }
@@ -522,33 +457,25 @@ pub struct Snapshot {
     pub player: Player,
     pub queue: Queue,
     pub mpd: MpdState,
-    /// Oldest first.
     pub activity: Vec<ActivityEntry>,
     #[serde(default)]
     pub audio: Audio,
 }
 
-/// MPD's own volume: what a setup without cuemix-web has to turn.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Audio {
-    /// 0..=100; `None` when no enabled output has a mixer.
     pub volume: Option<u8>,
-    /// Set while Tonearm has muted: the level unmuting returns to.
     #[serde(default)]
     pub muted_from: Option<u8>,
 }
 
-/// The second sound card's volume (Settings, Playback), which Tonearm sets on the card itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct HeadphonesState {
-    /// A second card is set up and its volume control answers.
     pub available: bool,
-    /// 0..=100, the level the card is at, or the one unmuting returns to.
     pub volume: u8,
     pub muted: bool,
 }
 
-/// A `Delta` applies only to version `from`; otherwise the client asks for a new snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum QueuePatch {
@@ -558,7 +485,6 @@ pub enum QueuePatch {
     Delta {
         from: u32,
         to: u32,
-        /// Length after the change; a shorter one cuts the tail.
         len: u32,
         changes: Vec<(u32, Track)>,
     },
@@ -574,7 +500,6 @@ pub struct Patch {
     pub mpd: Option<MpdState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio: Option<Audio>,
-    /// Matched by `id`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub activity: Vec<ActivityEntry>,
 }
@@ -590,7 +515,6 @@ impl Patch {
 }
 
 impl Queue {
-    /// False when the patch does not fit this queue's version.
     pub fn apply(&mut self, patch: &QueuePatch) -> bool {
         match patch {
             QueuePatch::Full { queue } => {
@@ -611,7 +535,6 @@ impl Queue {
                     return false;
                 }
                 self.tracks.truncate(len);
-                // New positions cannot be guessed.
                 for i in self.tracks.len()..len {
                     match changes.iter().find(|(p, _)| *p as usize == i) {
                         Some((_, t)) => self.tracks.push(t.clone()),
@@ -628,7 +551,6 @@ impl Queue {
     }
 }
 
-/// Far below MPD's own limit of a million entries.
 pub const MAX_QUEUE_LEN: usize = 100_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -660,18 +582,14 @@ pub struct ActivityEntry {
     pub ts_ms: u64,
     pub severity: Severity,
     pub source: Source,
-    /// Stable code, e.g. `mpd.disconnected`.
     pub code: String,
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
-    /// What the entry is about, one line each (the files of a job); shown on demand.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<String>,
-    /// How many more there were than `items` keeps.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub items_more: u32,
-    /// What did not work, one line each; shown apart from `items`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failed: Vec<String>,
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -679,7 +597,6 @@ pub struct ActivityEntry {
     pub retriable: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<String>,
-    /// Identical consecutive entries merge.
     pub count: u32,
 }
 
@@ -1030,7 +947,6 @@ mod tests {
             serde_json::to_string(&h).unwrap(),
             r#"{"status":"ok","version":"1.0.0","uptime_s":1}"#
         );
-        // An answer without the newer fields still parses.
         let old: Health =
             serde_json::from_str(r#"{"status":"ok","version":"0.0.0","uptime_s":2}"#).unwrap();
         assert_eq!(old.mpd_connected, None);

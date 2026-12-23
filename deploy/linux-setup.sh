@@ -3,6 +3,7 @@ set -euo pipefail
 
 REPOSITORY="https://github.com/lejeanf/tonearm"
 RELEASE_KEY="RWSR+fqD+64ZmpAjIYJYMONY/5OlxtCdL6uAU9JF4d+96H9R1QERvJIK"
+RELEASE_KEY_NEXT="RWTmSb9uIv7Vg6GoIvj9T44agNzDqOwfG2Z5H35zZgQGRDGb/y+KcTyG"
 ARCH_TARGET="x86_64-unknown-linux-musl"
 
 SCRIPT_PATH="${BASH_SOURCE[0]:-}"
@@ -138,12 +139,48 @@ install_packages() {
   fi
 }
 
+major_zero() {
+  [[ "$1" =~ ^v?0\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]
+}
+
+unprivileged() {
+  local tool
+  if tool="$(command -v setpriv)"; then
+    env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin "${tool}" --reuid=65534 --regid=65534 --clear-groups \
+      --inh-caps=-all --bounding-set=-all --no-new-privs -- "$@"
+  elif tool="$(command -v runuser)"; then
+    env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin "${tool}" -u nobody -- "$@"
+  else
+    return 1
+  fi
+}
+
+installed_version() {
+  unprivileged timeout 10 "${BIN}" --version </dev/null 2>/dev/null | awk 'NR == 1 {print $2}'
+}
+
+installed_major_zero() {
+  [[ -e "${BIN}" ]] || return 0
+  local v
+  v="$(installed_version)" || return 1
+  major_zero "${v}"
+}
+
+release_keys_for() {
+  [[ -n "${RELEASE_KEY_NEXT}" ]] && printf '%s\n' "${RELEASE_KEY_NEXT}"
+  major_zero "$1" && installed_major_zero && printf '%s\n' "${RELEASE_KEY}"
+  return 0
+}
+
 verify_download() {
-  local comment
-  comment="$(minisign -V -P "${RELEASE_KEY}" -m "$1/$2" -x "$1/$2.minisig" -Q)" \
-    || fail "signature check failed for $2: not signed by the release key"
-  [[ "${comment}" == "tonearm $2" ]] || fail "the signature of $2 names another file; refusing it"
-  say "signature ok: $2"
+  local tag="$1" dir="$2" name="$3" key comment=""
+  while IFS= read -r key; do
+    comment="$(minisign -V -P "${key}" -m "${dir}/${name}" -x "${dir}/${name}.minisig" -Q 2>/dev/null)" && break
+    comment=""
+  done < <(release_keys_for "${tag}")
+  [[ -n "${comment}" ]] || fail "signature check failed for ${name}: not signed by a release key trusted for ${tag}"
+  [[ "${comment}" == "tonearm ${name}" ]] || fail "the signature of ${name} names another file; refusing it"
+  say "signature ok: ${name}"
 }
 
 download_release() {
@@ -154,7 +191,7 @@ download_release() {
       || fail "cannot download ${name} of ${tag} (does that release have it?)"
     curl -fsSL -o "${dir}/${name}.minisig" "${REPOSITORY}/releases/download/${tag}/${name}.minisig" \
       || fail "cannot download the signature of ${name}"
-    verify_download "${dir}" "${name}"
+    verify_download "${tag}" "${dir}" "${name}"
   done
 }
 
@@ -690,7 +727,7 @@ install_binary() {
   run mv -f -- "${BIN}.new" "${BIN}"
   did "installed: ${BIN}" "install ${BIN}"
   if [[ "${DRY_RUN}" -eq 0 ]]; then
-    log_info "version: $("${BIN}" --version)"
+    log_info "version: $(installed_version || true)"
   fi
 }
 
@@ -1259,4 +1296,4 @@ main() {
   print_summary
 }
 
-main "$@"
+if [[ -z "${BASH_SOURCE[0]:-}" || "${BASH_SOURCE[0]}" == "${0}" ]]; then main "$@"; fi

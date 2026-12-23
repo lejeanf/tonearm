@@ -4,16 +4,18 @@ use leptos::prelude::*;
 const AGAIN: std::time::Duration = std::time::Duration::from_millis(3000);
 use leptos::task::spawn_local;
 use serde_json::json;
+use tonearm_proto::JobOf;
 use tonearm_proto::duplicates::fmt_bytes;
 use tonearm_proto::ratings::{
     TrashDone, TrashGhost, TrashItem, TrashKind, TrashList, TrashRequest,
 };
 use tonearm_proto::tidy::{WorkStatus, plural};
 
-use super::bin_table::{Ask, Columns, Confirm, Job, Picked, Row, Table, bump, send};
+use super::bin_table::{Ask, Columns, Confirm, Job, Picked, Row, Table, bump, send, wait_for};
 use crate::http;
 use crate::route::{Route, Section};
 use crate::ui::store;
+use crate::ws::Conn;
 
 fn row(i: &TrashItem) -> Row {
     let (artist, under) = match i.kind {
@@ -70,6 +72,14 @@ fn empty_text(l: &TrashList) -> String {
     format!("Delete {what} for good? This cannot be undone.")
 }
 
+fn standing(l: &TrashList, job: &WorkStatus) -> String {
+    if l.writable {
+        wait_for(job)
+    } else {
+        l.why.clone()
+    }
+}
+
 fn of<T: Default>(
     data: RwSignal<Option<Result<TrashList, String>>>,
     f: impl Fn(&TrashList) -> T,
@@ -107,15 +117,8 @@ pub fn Trash() -> impl IntoView {
     let items = Memo::new(move |_| of(data, |l| l.items.clone()));
     let ghosts = Memo::new(move |_| of(data, |l| l.ghosts.clone()));
     let behind = Memo::new(move |_| of(data, |l| l.left_behind));
-    let why = Memo::new(move |_| {
-        of(data, |l| {
-            if l.writable {
-                String::new()
-            } else {
-                l.why.clone()
-            }
-        })
-    });
+    let live = expect_context::<Conn>().job(JobOf::Trash);
+    let why = Memo::new(move |_| live.with(|job| of(data, |l| standing(l, job))));
     let head = Memo::new(move |_| {
         of(data, |l| {
             if l.items.is_empty() {
@@ -128,13 +131,7 @@ pub fn Trash() -> impl IntoView {
     let rows = Memo::new(move |_| items.with(|i| i.iter().map(row).collect::<Vec<_>>()));
     let nothing = Memo::new(move |_| items.with(Vec::is_empty) && ghosts.with(Vec::is_empty));
     let writable = Signal::derive(move || {
-        data.with(|d| matches!(d, Some(Ok(l)) if l.writable && !l.job.running))
-    });
-    let job = Memo::new(move |_| {
-        data.with(|d| match d {
-            Some(Ok(l)) => l.job.clone(),
-            _ => WorkStatus::default(),
-        })
+        !live.with(|j| j.running) && data.with(|d| matches!(d, Some(Ok(l)) if l.writable))
     });
     let restore = Callback::new(move |keys: Vec<String>| {
         let ids: Vec<u64> = keys.iter().filter_map(|k| k.parse().ok()).collect();
@@ -170,7 +167,6 @@ pub fn Trash() -> impl IntoView {
             body: None,
         }));
     };
-    let retry = Signal::derive(move || of(data, |l| l.retry));
     let folder = Memo::new(move |_| of(data, |l| l.folder.clone()));
     let cols = Columns {
         what: "Album or song \u{b7} where it goes back",
@@ -181,10 +177,6 @@ pub fn Trash() -> impl IntoView {
     };
     let page = move || {
         view! {
-            {move || {
-                let w = why.get();
-                (!w.is_empty()).then(|| view! { <p class="muted">{w}</p> })
-            }}
             <Show when=move || { behind.get() > 0 }>
                 <p class="muted" role="status">
                     {move || {
@@ -215,6 +207,10 @@ pub fn Trash() -> impl IntoView {
                 <button class="btn" type="button" disabled=move || !writable.get() on:click=empty>
                     "Empty trash"
                 </button>
+                {move || {
+                    let why = why.get();
+                    (!why.is_empty()).then(|| view! { <p class="blocked" role="status">{why}</p> })
+                }}
                 <Show when=move || rows.with(|r| !r.is_empty())>
                     <Table rows=rows picked=picked cols=cols writable=writable act=restore/>
                 </Show>
@@ -223,7 +219,7 @@ pub fn Trash() -> impl IntoView {
         }
     };
     view! {
-        <Job job=job retry=retry rev=rev/>
+        <Job rev=rev/>
         {move || match state.get() {
             None => loading(LOADING),
             Some(Err(e)) => failed(e),
@@ -322,6 +318,22 @@ mod tests {
         );
         l.items.clear();
         assert!(empty_text(&l).starts_with("Delete 1 unlisted folder ("));
+    }
+
+    #[test]
+    fn a_grey_button_always_has_its_reason() {
+        let mut l = TrashList {
+            writable: true,
+            ..TrashList::default()
+        };
+        assert_eq!(standing(&l, &l.job), "");
+        l.job.what = "Restoring".into();
+        assert_eq!(standing(&l, &l.job), "", "a job that ended blocks nothing");
+        l.job.running = true;
+        assert!(standing(&l, &l.job).contains("Restoring"));
+        l.writable = false;
+        l.why = "read-only".into();
+        assert_eq!(standing(&l, &l.job), "read-only");
     }
 
     #[test]

@@ -26,8 +26,6 @@ pub fn parse<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
 pub struct SystemStatus {
     #[serde(default, deserialize_with = "nz")]
     pub version: String,
-    #[serde(default, deserialize_with = "nz")]
-    pub app_name: String,
 }
 
 #[derive(Debug, Default, Clone, Deserialize)]

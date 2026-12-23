@@ -6,21 +6,23 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 use tonearm_proto::Rating;
 use tonearm_proto::ratings::{TrashGhost, TrashItem, TrashKind, TrashList};
 use tonearm_proto::tidy::{WorkStatus, grouped};
 
 use super::mover;
 use crate::duplicates::audio::Stamp;
-use crate::engine::activity::MAX_ITEMS;
 use crate::fileerror::FileError;
 use crate::fsutil::{
     DEADLINE, Late, must_be_off, off, off_late, real_dir, remove_empty, there, walk,
 };
+use crate::jobs;
 use crate::library::model::parent;
+use crate::space::Disk;
 use crate::tidy::files;
 
 pub const TRASH_DIR: &str = "_Tonearm_Trash";
@@ -33,7 +35,6 @@ const MAX_INFO: usize = 4 * 1024 * 1024;
 const GHOST_FILES: usize = 100_000;
 const GHOST_DEPTH: usize = 32;
 const VERSION: u32 = 2;
-const PROBE_FOR: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -93,20 +94,6 @@ pub(super) struct Album<'a> {
     pub rating: Option<Rating>,
 }
 
-pub type Retry = Arc<
-    dyn Fn(Vec<String>) -> Pin<Box<dyn Future<Output = Result<WorkStatus, String>> + Send>>
-        + Send
-        + Sync,
->;
-
-#[derive(Default)]
-struct Job {
-    status: WorkStatus,
-    moved: Vec<String>,
-    failed_keys: Vec<String>,
-    retry: Option<Retry>,
-}
-
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Startup {
     pub renamed: bool,
@@ -122,16 +109,25 @@ pub struct Bin {
     path: Option<PathBuf>,
     store: Mutex<Store>,
     pub writing: tokio::sync::Mutex<()>,
-    job: Mutex<Job>,
-    stop: AtomicBool,
+    job: Arc<Job>,
     left_behind: AtomicUsize,
     late: Arc<Late>,
     saving: Mutex<()>,
     old_dir: AtomicBool,
-    probe: Mutex<Option<(Instant, Result<(), String>)>>,
 }
 
-pub struct Running(Arc<Bin>);
+pub type Steps = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+pub type Preparing =
+    Pin<Box<dyn Future<Output = Result<(&'static str, usize, Steps), String>> + Send>>;
+
+pub trait Task: Send + Sync {
+    fn prepare(self: Arc<Self>, again: Option<Vec<String>>) -> Preparing;
+}
+
+type Job = jobs::Job<Option<Arc<dyn Task>>>;
+
+pub type Running = jobs::Guard<Option<Arc<dyn Task>>, ()>;
 
 pub struct Ended {
     pub summary: String,
@@ -139,18 +135,6 @@ pub struct Ended {
     pub moved: usize,
     pub items: Vec<String>,
     pub failed: Vec<String>,
-}
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        let mut job = self.0.job_lock();
-        if job.status.running {
-            job.status.running = false;
-            job.status.stopping = false;
-            job.status.current.clear();
-            "Interrupted".clone_into(&mut job.status.summary);
-        }
-    }
 }
 
 #[cfg(unix)]
@@ -209,6 +193,10 @@ fn files_in(dir: &Path, max: usize) -> Vec<(String, u64)> {
         .collect()
 }
 
+const NOT_FREED: &str = "The files are deleted, but the disk has hardly more free space than before. \
+    A snapshot on the storage, or another link to the same files, still holds them: \
+    remove it there to get the space back.";
+
 fn plain_name(name: &str) -> bool {
     !name.is_empty()
         && name != "."
@@ -229,15 +217,41 @@ fn read_info(dir: &Path, id: u64) -> Option<Entry> {
     Some(entry)
 }
 
+fn write_ignore(path: &Path, body: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    std::fs::File::create(path)
+        .and_then(|mut file| {
+            file.write_all(body.as_bytes())?;
+            file.sync_all()
+        })
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(path);
+        })
+}
+
+fn deleted(done: std::io::Result<()>) -> Result<(), FileError> {
+    match done.map_err(FileError::from) {
+        Err(FileError::Full) => Err(FileError::Other(
+            "the disk is too full even to delete: free some space on the storage itself, for example an old snapshot"
+                .to_owned(),
+        )),
+        other => other,
+    }
+}
+
 fn write_info(dir: &Path, entry: &Entry) -> std::io::Result<()> {
     use std::io::Write as _;
     let json = serde_json::to_vec_pretty(entry).map_err(std::io::Error::other)?;
+    let path = dir.join(INFO);
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(dir.join(INFO))?;
-    file.write_all(&json)?;
-    file.sync_all()
+        .open(&path)?;
+    file.write_all(&json)
+        .and_then(|()| file.sync_all())
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&path);
+        })
 }
 
 impl Bin {
@@ -252,18 +266,12 @@ impl Bin {
             path,
             store: Mutex::new(store),
             writing: tokio::sync::Mutex::new(()),
-            job: Mutex::new(Job::default()),
-            stop: AtomicBool::new(false),
+            job: Arc::default(),
             left_behind: AtomicUsize::new(0),
             late: Arc::default(),
             saving: Mutex::new(()),
             old_dir: AtomicBool::new(false),
-            probe: Mutex::new(None),
         })
-    }
-
-    fn job_lock(&self) -> std::sync::MutexGuard<'_, Job> {
-        lock(&self.job)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Store> {
@@ -322,33 +330,40 @@ impl Bin {
 
     pub fn begin(self: &Arc<Self>, what: &str, total: usize) -> Result<Running, String> {
         self.settled()?;
-        let mut job = self.job_lock();
-        if job.status.running {
-            return Err(format!(
-                "\"{}\" is still running: wait for it, or stop it",
-                job.status.what
-            ));
+        if !self.job.begin(what, true) {
+            return Err(self.busy());
         }
-        *job = Job {
-            status: WorkStatus {
-                running: true,
-                what: what.to_owned(),
-                total: count(total),
-                stoppable: true,
-                ..WorkStatus::default()
-            },
-            ..Job::default()
-        };
-        self.stop.store(false, Ordering::SeqCst);
-        Ok(Running(self.clone()))
+        self.job.update(|s| s.total = count(total));
+        self.job.line().slot = None;
+        Ok(self.job.guard(|_| {}))
     }
 
-    pub fn retry_with(&self, retry: Retry) {
-        self.job_lock().retry = Some(retry);
+    fn busy(&self) -> String {
+        format!(
+            "\"{}\" is still running: wait for it, or stop it",
+            self.job.status().what
+        )
+    }
+
+    pub async fn run_job(
+        self: &Arc<Self>,
+        task: Arc<dyn Task>,
+        again: Option<Vec<String>>,
+    ) -> Result<WorkStatus, String> {
+        let (what, total, steps) = task.clone().prepare(again).await?;
+        let running = self.begin(what, total)?;
+        self.job.line().slot = Some(task);
+        self.job.offer_retry();
+        let started = self.job();
+        tokio::spawn(async move {
+            let _running = running;
+            steps.await;
+        });
+        Ok(started)
     }
 
     pub fn unstoppable(&self) {
-        self.job_lock().status.stoppable = false;
+        self.job.update(|s| s.stoppable = false);
     }
 
     pub fn set_left_behind(&self, n: usize) {
@@ -360,118 +375,94 @@ impl Bin {
     }
 
     pub fn stop_asked(&self, label: &str) -> bool {
-        if self.stop.load(Ordering::SeqCst) {
+        if self.job.stop_asked() {
             return true;
         }
-        label.clone_into(&mut self.job_lock().status.current);
+        self.job.update(|s| label.clone_into(&mut s.current));
         false
     }
 
-    pub fn stepped(&self, key: &str, label: &str, r: Result<bool, String>) {
-        let mut job = self.job_lock();
-        job.status.done += 1;
-        match r {
-            Ok(false) => {}
-            Ok(true) => {
-                job.status.moved += 1;
-                if job.moved.len() < MAX_ITEMS {
-                    job.moved.push(label.to_owned());
-                }
-            }
-            Err(why) => {
-                job.status.errors += 1;
-                job.status.failed.push(format!("{label}: {why}"));
-                job.failed_keys.push(key.to_owned());
-            }
-        }
+    pub fn stepped(&self, key: &str, label: &str, done: Result<bool, FileError>) {
+        self.job.step(key, label, done);
     }
 
     pub fn failed(&self, why: String) {
-        self.job_lock().status.failed.push(why);
+        self.job.update(|s| s.failed.push(why));
     }
 
     pub fn wind_down(&self) -> u32 {
-        let mut job = self.job_lock();
-        job.status.current.clear();
-        job.status.stoppable = false;
-        if job.status.moved > 0 {
-            "Updating the library".clone_into(&mut job.status.what);
-        }
-        job.status.moved
-    }
-
-    pub fn summarize(&self, did: &str, rescan: Option<String>) {
-        self.ending(did, rescan);
-        self.end();
+        self.job.update(|s| {
+            s.current.clear();
+            s.stoppable = false;
+            if s.moved > 0 {
+                "Updating the library".clone_into(&mut s.what);
+            }
+        });
+        self.job.status().moved
     }
 
     pub fn ending(&self, did: &str, rescan: Option<String>) -> Ended {
-        let mut job = self.job_lock();
-        if let Some(why) = rescan {
-            job.status.failed.push(why);
-        }
-        let s = &mut job.status;
-        let mut summary = format!(
-            "{} of {} {did}",
-            grouped(s.done - s.errors),
-            grouped(s.total)
-        );
-        if s.done < s.total {
-            summary.push_str(&format!(
-                ", stopped before the other {}",
-                grouped(s.total - s.done)
-            ));
-        }
-        if s.errors > 0 {
-            summary.push_str(&format!(", {} failed", grouped(s.errors)));
-        }
-        s.summary.clone_from(&summary);
-        s.stopping = false;
+        self.job.update(|s| {
+            s.failed.extend(rescan);
+            let mut summary = format!(
+                "{} of {} {did}",
+                grouped(s.done - s.errors),
+                grouped(s.total)
+            );
+            if s.done < s.total {
+                summary.push_str(&format!(
+                    ", stopped before the other {}",
+                    grouped(s.total - s.done)
+                ));
+            }
+            if s.errors > 0 {
+                summary.push_str(&format!(", {} failed", grouped(s.errors)));
+            }
+            s.summary = summary;
+            s.stopping = false;
+        });
+        let s = self.job.status();
         Ended {
-            summary,
+            summary: s.summary,
             total: s.total,
             moved: s.moved as usize,
-            failed: s.failed.clone(),
-            items: job.moved.clone(),
+            failed: s.failed,
+            items: self.job.moved(),
         }
     }
 
     pub fn end(&self) {
-        self.job_lock().status.running = false;
+        self.job.end(|_| {});
     }
 
     pub fn end_as(&self, summary: String) {
-        let mut job = self.job_lock();
-        if summary.is_empty() && job.status.failed.is_empty() {
-            *job = Job::default();
-        } else {
-            job.status.summary = summary;
-            job.status.current.clear();
-            job.status.running = false;
-        }
+        self.job.end(|s| {
+            if summary.is_empty() && s.failed.is_empty() {
+                *s = WorkStatus::default();
+            } else {
+                s.summary = summary;
+            }
+        });
+    }
+
+    pub fn job_status(&self) -> watch::Receiver<WorkStatus> {
+        self.job.subscribe()
     }
 
     pub fn job(&self) -> WorkStatus {
-        self.job_lock().status.clone()
+        self.job.status()
     }
 
-    pub fn can_retry(&self) -> bool {
-        let job = self.job_lock();
-        !job.status.running && job.retry.is_some() && !job.failed_keys.is_empty()
-    }
-
-    pub async fn retry(&self) -> Result<WorkStatus, String> {
-        let (retry, keys) = {
-            let job = self.job_lock();
-            if job.status.running {
-                return Err("it is still running".to_owned());
-            }
-            match &job.retry {
-                Some(r) if !job.failed_keys.is_empty() => (r.clone(), job.failed_keys.clone()),
-                _ => return Err("nothing to try again".to_owned()),
-            }
-        };
-        retry(keys).await
+    pub async fn retry(self: &Arc<Self>) -> Result<WorkStatus, String> {
+        if self.job.status().running {
+            return Err("it is still running".to_owned());
+        }
+        let keys = self.job.failed_keys();
+        let task = self.job.line().slot.clone();
+        match task {
+            Some(task) if !keys.is_empty() => self.run_job(task, Some(keys)).await,
+            _ => Err("nothing to try again".to_owned()),
+        }
     }
 
     pub async fn single(&self) -> Result<tokio::sync::MutexGuard<'_, ()>, String> {
@@ -486,22 +477,14 @@ impl Bin {
 
     pub fn idle(&self) -> Result<(), String> {
         self.settled()?;
-        let job = self.job_lock();
-        if job.status.running {
-            return Err(format!(
-                "\"{}\" is still running: wait for it, or stop it",
-                job.status.what
-            ));
+        if self.job.status().running {
+            return Err(self.busy());
         }
         Ok(())
     }
 
     pub fn stop(&self) {
-        let mut job = self.job_lock();
-        if job.status.running && job.status.stoppable {
-            job.status.stopping = true;
-            self.stop.store(true, Ordering::SeqCst);
-        }
+        self.job.ask_stop();
     }
 
     pub fn room_for(&self, more: usize) -> Result<(), String> {
@@ -512,16 +495,49 @@ impl Bin {
     }
 
     pub fn writable(&self) -> Result<(), String> {
-        let mut probe = lock(&self.probe);
-        if let Some((at, known)) = probe.as_ref()
-            && at.elapsed() < PROBE_FOR
-        {
-            return known.clone();
-        }
+        files::writable(&self.root).map_err(String::from)
+    }
+
+    pub fn no_room(&self) -> String {
         must_be_off();
-        let now = files::writable(&self.root).map_err(String::from);
-        *probe = Some((Instant::now(), now.clone()));
-        now
+        if crate::space::disk(&self.root).is_some_and(Disk::is_full) {
+            "The disk is full: exact copies cannot move to the trash until some space is free."
+                .to_owned()
+        } else {
+            String::new()
+        }
+    }
+
+    pub(super) async fn disk(self: &Arc<Self>) -> Option<Disk> {
+        let bin = self.clone();
+        self.off(move || Ok(crate::space::disk(&bin.root)))
+            .await
+            .ok()
+            .flatten()
+    }
+
+    pub(super) async fn space_not_freed(
+        self: &Arc<Self>,
+        before: Option<Disk>,
+        deleted: u64,
+        patience: Duration,
+    ) -> Option<&'static str> {
+        let before = before.filter(|_| deleted > 0)?.free;
+        let until = tokio::time::Instant::now() + patience;
+        loop {
+            let now = self.disk().await?;
+            if !now.is_low() || now.free >= before.saturating_add(deleted / 2) {
+                return None;
+            }
+            if tokio::time::Instant::now() >= until {
+                return Some(NOT_FREED);
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+
+    pub fn bytes(&self) -> u64 {
+        self.lock().entries.iter().map(|e| e.bytes).sum()
     }
 
     fn prepare(&self) -> Result<bool, FileError> {
@@ -541,11 +557,14 @@ impl Bin {
         let mut repaired = false;
         for (name, body) in IGNORES {
             let file = dir.join(name);
-            if there(&file) {
+            let found = std::fs::symlink_metadata(&file).ok();
+            let cut_short = found.as_ref().is_some_and(|m| m.is_file() && m.len() == 0);
+            if found.is_some() && (body.is_empty() || !cut_short) {
                 repaired |= share(&file);
             } else {
-                std::fs::write(&file, body)?;
+                write_ignore(&file, body)?;
                 share(&file);
+                repaired |= cut_short;
             }
         }
         Ok(repaired)
@@ -597,12 +616,12 @@ impl Bin {
                 }
                 (units, _) => move_all(&self.root, units, &source, |u| self.at(id, u)),
             });
-        if let Err(why) = moved {
+        if moved.is_ok() || holds_more_than_info(&self.entry_dir(id)) {
+            self.lock().entries.push(entry.clone());
+        } else {
             self.unclaim(id);
-            return Err(why);
         }
-        self.lock().entries.push(entry.clone());
-        Ok(entry)
+        moved.map(|()| entry)
     }
 
     pub fn move_song(
@@ -705,7 +724,7 @@ impl Bin {
         match std::fs::remove_dir_all(&dir) {
             Ok(()) => {}
             Err(e) if e.kind() == ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
+            Err(e) => deleted(Err(e))?,
         }
         self.forget(id);
         Ok(entry)
@@ -776,7 +795,6 @@ impl Bin {
             items,
             folder: self.folder(),
             job: self.job(),
-            retry: self.can_retry(),
             left_behind: count(self.left_behind()),
             ..TrashList::default()
         }
@@ -848,7 +866,7 @@ impl Bin {
         } else {
             std::fs::remove_file(&full)
         };
-        r.map_err(|e| FileError::from(e).to_string())
+        deleted(r).map_err(String::from)
     }
 
     fn adopt(&self) -> Result<bool, String> {
@@ -959,6 +977,7 @@ impl Bin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::activity::MAX_ITEMS;
     use crate::testing::TempDir;
 
     fn music(tag: &str) -> TempDir {
@@ -1051,22 +1070,31 @@ mod tests {
         assert!(bin.begin("Restoring", 1).is_ok());
     }
 
+    #[derive(Default)]
+    struct Tried(Mutex<Vec<String>>);
+
+    impl Task for Tried {
+        fn prepare(self: Arc<Self>, again: Option<Vec<String>>) -> Preparing {
+            let keys = again.unwrap_or_default();
+            let total = keys.len();
+            self.0.lock().unwrap().extend(keys);
+            Box::pin(async move { Ok(("Again", total, Box::pin(async {}) as Steps)) })
+        }
+    }
+
     #[tokio::test]
     async fn a_job_says_how_many_of_how_many_and_keeps_what_failed_to_try_again() {
         let root = music("job");
         let bin = open(&root);
         let run = bin.begin("Fixing", 4).expect("starts");
         assert!(bin.begin("Restoring", 1).is_err(), "one job at a time");
-        let tried = Arc::new(Mutex::new(Vec::new()));
-        let seen = tried.clone();
-        bin.retry_with(Arc::new(move |keys| {
-            seen.lock().unwrap().extend(keys);
-            Box::pin(async { Ok(WorkStatus::default()) })
-        }));
+        let tried = Arc::new(Tried::default());
+        bin.job.line().slot = Some(tried.clone());
+        bin.job.offer_retry();
         bin.stepped("A/1.flac", "A/1.flac", Ok(true));
-        bin.stepped("k2", "A/2.flac", Err("busy".to_owned()));
+        bin.stepped("k2", "A/2.flac", Err(FileError::Other("busy".to_owned())));
         bin.stepped("A/3.flac", "A/3.flac", Ok(false));
-        assert!(!bin.can_retry(), "not while it runs");
+        assert_eq!(bin.job().retry, 0, "not while it runs");
         assert!(bin.retry().await.is_err());
         let end = bin.ending("fixed", None);
         assert!(bin.job().running, "still running until it is logged");
@@ -1080,16 +1108,24 @@ mod tests {
         bin.end();
         drop(run);
         assert_eq!(bin.job().summary, end.summary, "not Interrupted");
-        assert!(bin.can_retry() && bin.list().retry);
-        bin.retry().await.unwrap();
-        assert_eq!(*tried.lock().unwrap(), ["k2"]);
+        assert_eq!((bin.job().retry, bin.list().job.retry), (1, 1));
+        let again = bin.retry().await.unwrap();
+        assert!(
+            again.running && again.what == "Again" && again.total == 1,
+            "{again:?}"
+        );
+        assert_eq!(*tried.0.lock().unwrap(), ["k2"]);
+        while bin.job().running {
+            tokio::task::yield_now().await;
+        }
 
         let run = bin.begin("Restoring", 1).expect("starts");
         bin.stepped("1", "One", Ok(true));
-        bin.summarize("restored", None);
+        bin.ending("restored", None);
+        bin.end();
         drop(run);
         assert_eq!(bin.job().summary, "1 of 1 restored");
-        assert!(!bin.can_retry(), "nothing failed");
+        assert_eq!(bin.job().retry, 0, "nothing failed");
         let run = bin.begin("Restoring", 3).expect("starts");
         drop(run);
         assert_eq!(bin.job().summary, "Interrupted");
@@ -1160,7 +1196,7 @@ mod tests {
         drop(run);
 
         let run = bin.begin("Restoring", 2).expect("starts");
-        bin.stepped("1", "One", Err("busy".to_owned()));
+        bin.stepped("1", "One", Err(FileError::Other("busy".to_owned())));
         assert_eq!(bin.wind_down(), 0);
         assert_eq!(bin.job().what, "Restoring", "nothing moved: no rescan");
         bin.end();
@@ -1303,6 +1339,40 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_stays_in_the_trash_after_a_failed_move_is_still_listed() {
+        let root = music("stranded");
+        write(&root, "A/1.flac", b"one");
+        let bin = open(&root);
+        let entry = Entry {
+            id: 0,
+            kind: Kind::Album,
+            from: String::new(),
+            since_ms: 1,
+            title: "T".into(),
+            artist: "A".into(),
+            album: String::new(),
+            files: 2,
+            bytes: 6,
+            units: vec!["A/1.flac".into(), "A/gone.flac".into()],
+            lidarr: None,
+            rating: None,
+        };
+        let meanwhile = |unit: &str| {
+            if unit == "A/gone.flac" {
+                write(&root, "A/1.flac", b"another");
+            }
+            unit.to_owned()
+        };
+        assert!(bin.take_in(entry, meanwhile, None).is_err());
+        let ids = bin.ids();
+        assert_eq!(ids.len(), 1, "a song in the trash is on no list");
+        std::fs::remove_file(root.join("A/1.flac")).unwrap();
+        bin.restore(ids[0]).unwrap();
+        assert_eq!(std::fs::read(root.join("A/1.flac")).unwrap(), b"one");
+        assert!(!bin.entry_dir(ids[0]).exists());
+    }
+
+    #[test]
     fn a_song_that_cannot_move_is_not_listed_and_leaves_no_folder() {
         let root = music("refused");
         let bin = open(&root);
@@ -1384,6 +1454,19 @@ mod tests {
         assert_eq!(titles(&open(&root)), ["One"], "and saved");
         again.restore(1).unwrap();
         assert_eq!(std::fs::read(root.join("S/1.flac")).unwrap(), b"1");
+    }
+
+    #[test]
+    fn an_ignore_file_cut_short_by_a_full_disk_is_written_again() {
+        let root = music("ignore-cut");
+        write(&root, "_Tonearm_Trash/.mpdignore", b"");
+        let bin = open(&root);
+        assert!(bin.startup().shared, "the library has to be read again");
+        let ignore = root.join(TRASH_DIR).join(".mpdignore");
+        assert_eq!(std::fs::read(&ignore).unwrap(), b"*\n");
+        std::fs::write(&ignore, b"# mine\n*\n").unwrap();
+        assert!(!open(&root).startup().shared);
+        assert_eq!(std::fs::read(&ignore).unwrap(), b"# mine\n*\n");
     }
 
     #[test]

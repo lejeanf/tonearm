@@ -25,9 +25,7 @@ use tonearm_proto::covers::{
 };
 use tonearm_proto::{Severity, Source};
 
-pub use album::{
-    AlbumInfo, AlbumSource, CoverFlag, FolderScan, Library, LibrarySource, ScanSource,
-};
+pub use album::{AlbumInfo, AlbumSource, CoverFlag, FolderScan, LibrarySource, ScanSource};
 use bulk::load_job;
 use candidates::Candidates;
 use saved::{load_suggestions, save_suggestions, without_dropped_sources};
@@ -621,11 +619,9 @@ impl Covers {
             .library
             .album(album_id)
             .ok_or_else(|| CoverError::NotFound("that album is not in the library".into()))?;
-        match mark {
-            Mark::Wanted => self.marks.set_wanted(&album.id, now_ms()),
-            Mark::NoCover => self.marks.set_no_cover(&album.id),
-            Mark::Clear => self.marks.clear(&album.id),
-        }
+        self.marks
+            .mark(&album.id, mark, now_ms())
+            .map_err(CoverError::Failed)?;
         self.publish(|_| {});
         Ok(())
     }

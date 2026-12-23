@@ -3,7 +3,6 @@ pub mod directory;
 pub mod import;
 pub mod logo;
 pub mod resolve;
-pub mod ssrf;
 pub mod store;
 pub mod validate;
 

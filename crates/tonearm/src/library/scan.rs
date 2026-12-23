@@ -1,4 +1,4 @@
-use super::model::DbSong;
+use super::model::{DbSong, is_own};
 use crate::mpd::Conn;
 use crate::mpd::MpdError;
 use crate::mpd::protocol::{ProtoError, Response, quote};
@@ -145,7 +145,7 @@ pub async fn read_all(conn: &mut Conn) -> Result<(Vec<DbSong>, DbStats), MpdErro
         let r = conn.command(&window_command(start)).await?;
         let songs = parse_db_songs(&r);
         let n = songs.len();
-        out.extend(songs);
+        out.extend(songs.into_iter().filter(|s| !is_own(&s.uri)));
         if out.len() > MAX_SONGS {
             return Err(MpdError::Proto(ProtoError::Unexpected(format!(
                 "the library has more than {MAX_SONGS} songs"

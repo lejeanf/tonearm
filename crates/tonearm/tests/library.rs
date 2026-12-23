@@ -197,6 +197,21 @@ async fn the_index_is_served_by_hash_and_announced_on_the_websocket() -> TestRes
 }
 
 #[tokio::test]
+async fn what_tonearm_keeps_aside_is_not_offered_for_tag_fixes() -> TestResult {
+    let mut songs = demo_library();
+    let mine = songs.len();
+    let gone = "_Tonearm_Trash/7/Band/Gone/001.flac";
+    songs.push(FakeSong::new(gone, "Old", "Band", "Gone", 60));
+    let dir = TempDir::new("lib-aside")?;
+    let rig = mpd_rig(FakeMpd::new(songs), &dir, None)?;
+    let client = rig.client.clone();
+    let web = harness_tuned(None, fixture_assets(), move |cfg| cfg.mpd = Some(client)).await?;
+    let (status, seen) = http_json(web.addr, "GET", "/api/tidy", None).await?;
+    assert_eq!((status, &seen["tracks"]), (200, &mine.into()), "{seen}");
+    Ok(())
+}
+
+#[tokio::test]
 async fn covers_are_found_flagged_and_served_as_thumbnails() -> TestResult {
     let rig = Rig::start(FakeMpd::new(demo_library()), TempDir::new("lib-covers")?).await?;
     let s = rig

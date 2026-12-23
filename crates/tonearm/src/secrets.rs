@@ -1,11 +1,13 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize, Serializer};
 
 use crate::fsutil::{read_json_map, write_private};
+use crate::util::lock;
 
 pub const FILE_NAME: &str = "secrets.json";
 const REDACTED: &str = "<redacted>";
@@ -62,6 +64,56 @@ pub fn valid_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_'))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyError {
+    Invalid,
+    Provisioned,
+    NotSaved,
+}
+
+pub struct KeySlot<'a> {
+    pub name: &'static str,
+    pub secrets: Option<&'a Mutex<Secrets>>,
+    pub memory: &'a Mutex<Option<Secret>>,
+}
+
+impl KeySlot<'_> {
+    pub fn get(&self) -> Option<Secret> {
+        match self.secrets {
+            Some(s) => lock(s)
+                .get(self.name)
+                .filter(|k| !k.expose().is_empty())
+                .cloned(),
+            None => lock(self.memory).clone(),
+        }
+    }
+
+    pub fn set(&self, key: &str) -> Result<(), KeyError> {
+        let key = key.trim();
+        if !valid_key(key) {
+            return Err(KeyError::Invalid);
+        }
+        match self.secrets {
+            Some(s) => {
+                let mut s = lock(s);
+                if s.is_provisioned(self.name) {
+                    return Err(KeyError::Provisioned);
+                }
+                let result = if key.is_empty() {
+                    s.remove(self.name)
+                } else {
+                    s.set(self.name, Secret::new(key))
+                };
+                result.map_err(|_| KeyError::NotSaved)
+            }
+            None => {
+                *lock(self.memory) = (!key.is_empty()).then(|| Secret::new(key));
+                Ok(())
+            }
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -196,25 +248,26 @@ mod tests {
     use crate::testing::TempDir;
 
     #[test]
-    fn several_secrets_change_in_one_write_or_not_at_all() {
-        let dir = TempDir::new("secrets-apply");
-        let (mut s, _) = Secrets::load(&dir, None).unwrap();
-        s.set("old", Secret::new("o")).unwrap();
-        s.apply(vec![("a", Some(Secret::new("1"))), ("old", None)])
-            .unwrap();
-        let (again, _) = Secrets::load(&dir, None).unwrap();
-        assert_eq!(again.get("a").map(Secret::expose), Some("1"));
-        assert!(again.get("old").is_none());
-        assert!(
-            s.apply(vec![("b", Some(Secret::new("2"))), ("Bad Name", None)])
-                .is_err()
-        );
-        assert!(s.get("b").is_none());
-        std::fs::remove_dir_all(&dir).unwrap();
-        std::fs::create_dir_all(dir.join("secrets.json")).unwrap();
-        assert!(s.apply(vec![("c", Some(Secret::new("3")))]).is_err());
-        assert!(s.get("c").is_none());
-        assert_eq!(s.get("a").map(Secret::expose), Some("1"));
+    fn a_key_slot_keeps_its_key_in_the_file_or_in_memory() {
+        let dir = TempDir::new("secrets-slot");
+        let (secrets, _) = Secrets::load(&dir, None).unwrap();
+        let secrets = Mutex::new(secrets);
+        for stored in [Some(&secrets), None] {
+            let memory = Mutex::new(None);
+            let slot = KeySlot {
+                name: "lidarr_api_key",
+                secrets: stored,
+                memory: &memory,
+            };
+            assert_eq!(slot.get(), None);
+            slot.set(" abc ").unwrap();
+            assert_eq!(slot.get(), Some(Secret::new("abc")));
+            assert_eq!(slot.set("a b"), Err(KeyError::Invalid));
+            assert_eq!(slot.get(), Some(Secret::new("abc")));
+            assert_eq!(memory.lock().unwrap().is_some(), stored.is_none());
+            slot.set("").unwrap();
+            assert_eq!(slot.get(), None);
+        }
     }
 
     #[test]
@@ -275,7 +328,7 @@ mod tests {
     }
 
     #[test]
-    fn the_file_is_created_private_replaced_atomically_and_reloaded() {
+    fn the_file_is_private_and_changes_whole_or_not_at_all() {
         let dir = TempDir::new("secrets-file");
         let (mut secrets, warnings) = Secrets::load(&dir, None).unwrap();
         assert!(warnings.is_empty());
@@ -303,6 +356,26 @@ mod tests {
             Secrets::load(&dir, None).is_err(),
             "a bad file is never replaced silently"
         );
+
+        std::fs::remove_file(&path).unwrap();
+        secrets.set("old", Secret::new("o")).unwrap();
+        secrets
+            .apply(vec![("a", Some(Secret::new("1"))), ("old", None)])
+            .unwrap();
+        let (again, _) = Secrets::load(&dir, None).unwrap();
+        assert_eq!(again.get("a").map(Secret::expose), Some("1"));
+        assert!(again.get("old").is_none());
+        assert!(
+            secrets
+                .apply(vec![("b", Some(Secret::new("2"))), ("Bad Name", None)])
+                .is_err()
+        );
+        assert!(secrets.get("b").is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&path).unwrap();
+        assert!(secrets.apply(vec![("c", Some(Secret::new("3")))]).is_err());
+        assert!(secrets.get("c").is_none());
+        assert_eq!(secrets.get("a").map(Secret::expose), Some("1"));
     }
 
     #[cfg(unix)]

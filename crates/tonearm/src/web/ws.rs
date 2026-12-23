@@ -9,9 +9,10 @@ use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use futures_util::{Sink, SinkExt};
-use tokio::sync::{Semaphore, broadcast, mpsc};
+use tokio::sync::{Semaphore, broadcast, mpsc, watch};
 use tokio::time::Instant;
 use tonearm_proto::library::LibItem;
+use tonearm_proto::tidy::WorkStatus;
 use tonearm_proto::{
     Ack, ClientMsg, Command, JobOf, PROTOCOL_VERSION, RadioList, RoomMeters, ServerMsg,
     Settings as SettingsMsg, Welcome,
@@ -139,7 +140,6 @@ fn is_player_command(cmd: &Command) -> bool {
             | Command::QueueMove { .. }
             | Command::QueueRemove { .. }
             | Command::QueueClear
-            | Command::QueueSave { .. }
             | Command::SetOptions { .. }
             | Command::SetVolume { .. }
             | Command::SetMute { .. }
@@ -291,6 +291,10 @@ fn start_command(app: &AppState, admin: bool, cmd: Command) -> Outcome {
         Command::Ping => Outcome::Now(Ok(())),
         Command::RoomSet { channel, db } => room(RoomCmd::Set { channel, db }),
         Command::RoomPower { channel, on } => room(RoomCmd::Power { channel, on }),
+        Command::RoomRefresh => {
+            app.room.refresh();
+            Outcome::Now(Ok(()))
+        }
         Command::RoomReturnLevel { channel, db } => room(RoomCmd::ReturnLevel { channel, db }),
         Command::HeadphonesSet { .. } | Command::HeadphonesMute { .. }
             if app.cfg.admin_token.is_some() && !admin =>
@@ -362,10 +366,46 @@ async fn send_server(socket: &mut WebSocket, msg: &ServerMsg) -> Result<(), Send
     }
 }
 
-fn tidy_job(status: tonearm_proto::tidy::WorkStatus) -> ServerMsg {
-    ServerMsg::Job {
-        of: JobOf::Tidy,
-        status,
+struct PushedJob {
+    of: JobOf,
+    status: watch::Receiver<WorkStatus>,
+    running: bool,
+    sent: Instant,
+    held: bool,
+}
+
+impl PushedJob {
+    fn new(of: JobOf, status: watch::Receiver<WorkStatus>) -> Self {
+        Self {
+            of,
+            status,
+            running: false,
+            sent: Instant::now(),
+            held: false,
+        }
+    }
+
+    fn take(&mut self) -> ServerMsg {
+        let status = self.status.borrow_and_update().clone();
+        self.running = status.running;
+        self.sent = Instant::now();
+        self.held = false;
+        ServerMsg::Job {
+            of: self.of,
+            status,
+        }
+    }
+
+    async fn next(&mut self) -> Option<ServerMsg> {
+        if !self.held {
+            self.status.changed().await.ok()?;
+            let flipped = self.status.borrow().running != self.running;
+            self.held = !flipped && self.sent.elapsed() < WORK_EVERY;
+        }
+        if self.held {
+            tokio::time::sleep_until(self.sent + WORK_EVERY).await;
+        }
+        Some(self.take())
     }
 }
 
@@ -550,14 +590,13 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
     {
         return;
     }
-    let mut work = app.tidy.work_status();
-    let first = work.borrow_and_update().clone();
-    let mut work_running = first.running;
-    if send_server(&mut socket, &tidy_job(first)).await.is_err() {
-        return;
+    let mut tidying = PushedJob::new(JobOf::Tidy, app.tidy.work_status());
+    let mut trashing = PushedJob::new(JobOf::Trash, app.trash.job_status());
+    for job in [&mut tidying, &mut trashing] {
+        if send_server(&mut socket, &job.take()).await.is_err() {
+            return;
+        }
     }
-    let mut work_sent = Instant::now();
-    let mut work_held = false;
     let (ack_tx, mut acks) = mpsc::channel::<Ack>(MAX_IN_FLIGHT);
     let (reply_tx, mut replies) = mpsc::channel::<Vec<ServerMsg>>(MAX_IN_FLIGHT);
     let in_flight = Arc::new(Semaphore::new(MAX_IN_FLIGHT));
@@ -718,28 +757,15 @@ async fn session(mut socket: WebSocket, app: AppState, admin: bool) {
                     break;
                 }
             }
-            changed = work.changed(), if !work_held => {
-                if changed.is_err() {
-                    break;
-                }
-                let flipped = work.borrow().running != work_running;
-                if !flipped && work_sent.elapsed() < WORK_EVERY {
-                    work_held = true;
-                    continue;
-                }
-                let status = work.borrow_and_update().clone();
-                work_running = status.running;
-                work_sent = Instant::now();
-                if send_server(&mut socket, &tidy_job(status)).await.is_err() {
+            job = tidying.next() => {
+                let Some(job) = job else { break };
+                if send_server(&mut socket, &job).await.is_err() {
                     break;
                 }
             }
-            _ = tokio::time::sleep_until(work_sent + WORK_EVERY), if work_held => {
-                work_held = false;
-                let status = work.borrow_and_update().clone();
-                work_running = status.running;
-                work_sent = Instant::now();
-                if send_server(&mut socket, &tidy_job(status)).await.is_err() {
+            job = trashing.next() => {
+                let Some(job) = job else { break };
+                if send_server(&mut socket, &job).await.is_err() {
                     break;
                 }
             }

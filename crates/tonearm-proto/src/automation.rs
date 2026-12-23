@@ -1,5 +1,3 @@
-//! The plain-English sentences live here so editor, dry run and Activity log say the same.
-
 use serde::{Deserialize, Serialize};
 
 pub const MAX_NAME: usize = 60;
@@ -9,27 +7,21 @@ pub const MAX_STEPS: usize = 16;
 pub const MAX_WAIT_S: u32 = 3600;
 pub const MAX_HOLD_S: u32 = 3600;
 pub const MAX_WATTS: u32 = 10_000;
-/// 5 minutes at one every 2 s.
 pub const HISTORY_LEN: usize = 150;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Device {
-    /// 0 asks the server to pick one.
     pub id: u32,
     pub name: String,
-    /// `host` or `host:port`, without a scheme.
     pub addr: String,
-    /// `Switch.GetStatus?id=`: 0, or 1 on a 2PM's second output.
     #[serde(default)]
     pub channel: u8,
     #[serde(default)]
     pub model: String,
-    /// The password itself never leaves the server.
     #[serde(default)]
     pub has_password: bool,
 }
 
-/// Never printed by `Debug`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Password(pub String);
@@ -50,7 +42,6 @@ pub struct Reading {
     pub output: Option<bool>,
 }
 
-/// `history` (oldest first, in `readings` order) is only filled in a connection's first message.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Readings {
     pub readings: Vec<Reading>,
@@ -85,7 +76,6 @@ impl Days {
         }
     }
 
-    /// 1 = Monday ... 7 = Sunday.
     pub fn includes(self, weekday: u8) -> bool {
         match self {
             Days::Every => true,
@@ -98,27 +88,11 @@ impl Days {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Trigger {
-    PowerAbove {
-        device: u32,
-        watts: u32,
-        secs: u32,
-    },
-    PowerBelow {
-        device: u32,
-        watts: u32,
-        secs: u32,
-    },
-    SwitchOn {
-        device: u32,
-    },
-    SwitchOff {
-        device: u32,
-    },
-    /// `HH:MM`, server local time.
-    At {
-        time: String,
-        days: Days,
-    },
+    PowerAbove { device: u32, watts: u32, secs: u32 },
+    PowerBelow { device: u32, watts: u32, secs: u32 },
+    SwitchOn { device: u32 },
+    SwitchOff { device: u32 },
+    At { time: String, days: Days },
     PlaybackStarts,
     PlaybackStops,
 }
@@ -126,14 +100,8 @@ pub enum Trigger {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Condition {
-    /// `from` included, `to` excluded; wraps past midnight when `to` is earlier.
-    Between {
-        from: String,
-        to: String,
-    },
-    Days {
-        days: Days,
-    },
+    Between { from: String, to: String },
+    Days { days: Days },
     OncePerDay,
     NothingPlaying,
     MonitorsOff,
@@ -146,27 +114,16 @@ pub enum Action {
     MonitorsOff,
     HeadphonesOn,
     HeadphonesOff,
-    /// Whole dB, -100 to 0.
-    MonitorVolume {
-        db: i32,
-    },
-    PlayPlaylist {
-        name: String,
-        shuffle: bool,
-    },
-    PlayRadio {
-        station: u32,
-    },
+    MonitorVolume { db: i32 },
+    PlayPlaylist { name: String, shuffle: bool },
+    PlayRadio { station: u32 },
     Pause,
     Stop,
-    Wait {
-        secs: u32,
-    },
+    Wait { secs: u32 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rule {
-    /// 0 asks the server to pick one.
     pub id: u32,
     pub name: String,
     pub enabled: bool,
@@ -180,7 +137,6 @@ pub struct Rule {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LastRun {
     pub rule: u32,
-    /// Unix milliseconds.
     pub ts_ms: u64,
     pub outcome: Outcome,
     #[serde(default)]
@@ -200,8 +156,9 @@ pub struct AutomationState {
     pub devices: Vec<Device>,
     pub rules: Vec<Rule>,
     pub last_runs: Vec<LastRun>,
-    /// IANA name or `UTC`; every `HH:MM` is read in it.
     pub time_zone: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub runs_unsaved: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -330,7 +287,6 @@ pub fn fmt_w(w: u32) -> String {
     out
 }
 
-/// A bit under the measured peak so the rule fires reliably.
 pub fn suggest_threshold(peak: u32) -> u32 {
     ((peak * 3 / 4) / 50 * 50).max(50)
 }

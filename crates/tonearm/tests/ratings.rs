@@ -108,6 +108,7 @@ impl Rig {
             library: Some(self.library.clone()),
             music_root: self.root(),
             poll: None,
+            disk: None,
             connect_to: None,
             listenbrainz_url: None,
             musicbrainz: tonearm::net::Fetcher::new(None),
@@ -229,6 +230,27 @@ async fn an_album_goes_to_the_trash_with_its_folder_and_comes_back() -> TestResu
 }
 
 #[tokio::test]
+async fn an_album_comes_back_and_says_its_rating_was_not_saved() -> TestResult {
+    let rig = Rig::start("unsaved").await?;
+    let ratings = rig.ratings();
+    let trash = rig.trash(&ratings);
+    let done = trash.remove(rig.album("Own"), false).await?;
+    assert_eq!(done.warnings, [""; 0]);
+
+    let file = rig.dir.join("state/ratings.json");
+    std::fs::remove_file(&file)?;
+    std::fs::create_dir_all(file.join("in the way"))?;
+    let back = trash.restore(done.id).await?;
+    assert!(rig.root().join("A/Own/02.flac").exists());
+    assert!(
+        back.warnings.iter().any(|w| w.contains("rating")),
+        "the lost rating was not said: {:?}",
+        back.warnings
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn only_its_own_files_leave_a_shared_folder_and_emptying_deletes_them() -> TestResult {
     let rig = Rig::start("shared").await?;
     let ratings = rig.ratings();
@@ -312,7 +334,7 @@ async fn albums_and_songs_share_the_list_go_back_together_and_empty_together() -
     let job = finished(&trash).await?;
     assert_eq!(job.summary, "2 of 3 restored, 1 failed");
     assert_eq!(job.failed, ["999: not in the trash any more"]);
-    assert!(trash.list().retry, "what failed can be tried again");
+    assert!(trash.list().job.retry > 0, "what failed can be tried again");
     assert!(root.join("B/mixed/one.flac").exists() && root.join("B/mixed/two.flac").exists());
     assert!(trash.list().items.is_empty());
     assert!(trash.restore_many(Vec::new()).await.is_err());

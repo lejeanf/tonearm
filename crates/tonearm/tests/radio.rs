@@ -30,6 +30,7 @@ async fn client(h: &Harness) -> Result<(Ws, Value), Box<dyn std::error::Error>> 
     assert_eq!(next_json(&mut ws).await?["type"], "automations");
     assert_eq!(next_json(&mut ws).await?["type"], "readings");
     assert_eq!(next_json(&mut ws).await?["type"], "job");
+    assert_eq!(next_json(&mut ws).await?["type"], "job");
     Ok((ws, radios))
 }
 
@@ -47,7 +48,7 @@ fn names(radios: &Value) -> Vec<String> {
 async fn ack_and_radios(ws: &mut Ws) -> Result<(Value, Option<Value>), Box<dyn std::error::Error>> {
     let (mut ack, mut radios) = (None, None);
     for _ in 0..2 {
-        let m = next_json(ws).await?;
+        let m = next_besides_jobs(ws).await?;
         match m["type"].as_str() {
             Some("ack") => ack = Some(m),
             Some("radios") => radios = Some(m),
@@ -79,7 +80,7 @@ async fn commands_change_the_list_and_every_client_hears_about_it() -> TestResul
     assert_eq!(ack["id"], 1);
     assert!(ack.get("error").is_none(), "{ack}");
     assert_eq!(names(&radios.ok_or("no list")?), ["alpha"]);
-    assert_eq!(names(&next_json(&mut b).await?), ["alpha"]);
+    assert_eq!(names(&next_besides_jobs(&mut b).await?), ["alpha"]);
 
     a.send(cmd(
         2,
@@ -87,7 +88,7 @@ async fn commands_change_the_list_and_every_client_hears_about_it() -> TestResul
     ))
     .await?;
     ack_and_radios(&mut a).await?;
-    next_json(&mut b).await?;
+    next_besides_jobs(&mut b).await?;
     a.send(cmd(3, json!({"cmd":"radio_move","id":2,"delta":-1})))
         .await?;
     let (ack, radios) = ack_and_radios(&mut a).await?;
@@ -95,12 +96,12 @@ async fn commands_change_the_list_and_every_client_hears_about_it() -> TestResul
     let radios = radios.ok_or("no list")?;
     assert_eq!(names(&radios), ["bravo", "alpha"]);
     assert_eq!(radios["stations"][0]["id"], 2);
-    assert_eq!(names(&next_json(&mut b).await?), ["bravo", "alpha"]);
+    assert_eq!(names(&next_besides_jobs(&mut b).await?), ["bravo", "alpha"]);
 
     a.send(cmd(4, json!({"cmd":"radio_remove","id":2}))).await?;
     let (_, radios) = ack_and_radios(&mut a).await?;
     assert_eq!(names(&radios.ok_or("no list")?), ["alpha"]);
-    assert_eq!(names(&next_json(&mut b).await?), ["alpha"]);
+    assert_eq!(names(&next_besides_jobs(&mut b).await?), ["alpha"]);
 
     let (_c, now) = client(&h).await?;
     assert_eq!(names(&now), ["alpha"]);
@@ -261,7 +262,7 @@ async fn import_previews_first_and_saves_only_what_is_committed() -> TestResult 
         (res["added"].clone(), res["skipped"].clone()),
         (json!(1), json!(0))
     );
-    assert_eq!(names(&next_json(&mut ws).await?), ["Harbour FM"]);
+    assert_eq!(names(&next_besides_jobs(&mut ws).await?), ["Harbour FM"]);
 
     let r = http_request_bytes(h.addr, "POST", PREVIEW, &[], Some(&mpack())).await?;
     let p2: Value = serde_json::from_slice(&r.body)?;

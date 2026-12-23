@@ -259,6 +259,10 @@ impl Store {
 
     pub fn save(&self, v: &str, thumbs: &Thumbs) -> std::io::Result<()> {
         std::fs::create_dir_all(&self.dir)?;
+        let bytes = thumbs.jpegs.iter().map(|t| t.1.len()).sum();
+        if !crate::space::cache_room(&self.dir, bytes) {
+            return Err(std::io::ErrorKind::StorageFull.into());
+        }
         for (size, bytes) in &thumbs.jpegs {
             let path = self.path(v, *size).ok_or_else(|| {
                 std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a picture version")

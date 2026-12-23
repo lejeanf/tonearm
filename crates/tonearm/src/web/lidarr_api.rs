@@ -47,14 +47,7 @@ pub(super) fn routes() -> Router<AppState> {
 }
 
 fn error(e: LidarrError) -> Response {
-    if matches!(
-        e,
-        LidarrError::Unreachable(_)
-            | LidarrError::Slow
-            | LidarrError::Unauthorized
-            | LidarrError::Refused(_)
-            | LidarrError::NotLidarr
-    ) {
+    if e.is_connection() {
         return no_store((StatusCode::BAD_GATEWAY, Json(e.problem())).into_response());
     }
     let status = match &e {
@@ -211,13 +204,11 @@ async fn request(
         Err(r) => return r,
     };
     match app.lidarr.request(body).await {
-        Ok(n) => no_store(
-            (
-                StatusCode::ACCEPTED,
-                Json(serde_json::json!({ "requested": n })),
-            )
-                .into_response(),
-        ),
+        Ok(n) => {
+            let waiting = n > 0 && app.lidarr.waits_for_space().await;
+            let said = serde_json::json!({ "requested": n, "waiting": waiting });
+            no_store((StatusCode::ACCEPTED, Json(said)).into_response())
+        }
         Err(e) => error(e),
     }
 }

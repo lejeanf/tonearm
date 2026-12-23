@@ -92,6 +92,18 @@ test("requests: a slow Lidarr search says it is still searching, then shows the 
   }
 });
 
+test("requests: leaving right after a search does not stop the page", async ({ page }) => {
+  const crashes: string[] = [];
+  page.on("pageerror", (e) => crashes.push(String(e)));
+  await connect(page, lidarr.url);
+  await page.goto(`${target.url}/#/music/requests`);
+  await page.getByRole("searchbox").first().fill("example");
+  await expect(page.getByRole("region", { name: "Albums" })).toBeVisible();
+  await page.goto(`${target.url}/#/music/trash`);
+  await page.waitForTimeout(4500);
+  expect(crashes).toEqual([]);
+});
+
 test("requests: requesting an album moves it to In progress", async ({ page }) => {
   await connect(page, lidarr.url);
   await page.goto(`${target.url}/#/music/requests`);

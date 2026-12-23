@@ -105,9 +105,17 @@ several artists are filed under **Various Artists**. A line at the top tells you
 albums have no cover; tap it to open the cover overview.
 
 The **search** box finds artists and albums as you type, from the copy of the library your
-browser keeps, so it answers at once; tracks whose title matches follow a moment later.
-Searching ignores case and accents ("bjork" finds Björk). Tap a track to play its album from
-that track.
+browser keeps, so it answers at once; tracks follow a moment later.
+
+- Type the words in any order, whole or in part: an artist's name and an album's find that
+  album, and an artist, album and title find that track. At least one word has to be in the
+  name of what is listed (or, for a track, in its own artist on a compilation).
+- Case, accents and punctuation are ignored ("rock n roll" finds *Rock 'n' Roll*), `&` is
+  "and", and "th" finds þ.
+- Exact names come first, then names that start with what you typed, then the rest. Artists and
+  albums show five each; **Show all** lists every match. Tracks show the best thirty.
+
+Tap a track to play its album from that track.
 
 An **artist** page lists the albums, oldest first. **Play all** plays every album in order,
 **Shuffle** mixes all their tracks.
@@ -355,6 +363,11 @@ removed, and when). Nothing is replaced or deleted from here, except that an alb
 with **Find the rest** on an album page sets aside the lesser copy of each track you had
 before (see [Music](#music)); its row then says *Set aside 1 copy*.
 
+A request still waiting for a source is searched again without you: once a day for the first week
+of searching, then once a week, never more than one every five minutes, until it downloads
+or you remove it. Its row says when the next search is due. Nothing is searched while the disk is
+almost full.
+
 #### When a request is stuck
 
 **Why and options** on a row says what is known: how many releases the indexers offered and why
@@ -540,6 +553,9 @@ whose music is read-only the page says so and only previews.
   set aside and, where the copies differ, the copy chosen in each row is kept (the suggested
   one where you did not change it) and the others are flagged. Nothing is deleted:
   **Flagged** and the trash undo it.
+- **When a button is grey**, the reason is beside it: another job is running, the folder is
+  read-only, Tonearm has no permission, or the disk is full. On a full disk you can still choose
+  and flag copies; only exact copies wait, with a link to the trash and the space it frees.
 - **Set aside N exact copies** moves the extra exact copies, after you confirm, to the
   [trash](#the-trash); they leave the library. The copy that is kept is never moved. It runs on
   the server, so you can leave the page: a card shows how far it is ("Setting aside 412 of
@@ -616,7 +632,12 @@ with where it goes back, its size and when it was trashed.
   **Stop** as Duplicates.
 - **Empty trash** deletes everything in it after a confirmation that says how many albums,
   songs and unlisted folders, and their size. Only then is the space freed, and it cannot be
-  undone.
+  undone. It works on a full disk. If the space does not come back, Tonearm says so: a snapshot
+  on your storage, or another link to the same files, still holds it.
+- **Free space is kept.** Tonearm refuses tag changes and covers that would leave less than 2 GB
+  free on the music disk (a twentieth of a disk under 40 GB), and says so. New requests wait too:
+  they stay in the list and start by themselves once 3 GB are free (7.5 % of a small disk). Lidarr can still download
+  on its own what it already monitors.
 - **Not in the list** shows what the trash folder holds but does not list: put there by
   hand, or left by an older version. Each can be deleted; to get one back, move it out of
   the folder yourself.
@@ -709,6 +730,8 @@ fade, and the monitors go through their speaker-plug sequence. When a channel is
 its dial chooses the level its next **On** fades back to. An off channel is grey and keeps
 showing that level; it does not fall with the fade. Changes apply immediately; there are no
 Save buttons.
+A speaker plug switched at the wall shows on the **On** button within about 30 seconds, or at
+once when you come back to the page (with a cuemix-web newer than 0.10.0).
 
 The two thin bars right of each dial are the **level meter** (left and right), as on CueMix 5:
 green for normal levels, yellow and orange as it gets loud and red at the very top. They follow

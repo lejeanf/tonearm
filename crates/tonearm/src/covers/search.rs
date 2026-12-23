@@ -322,7 +322,7 @@ impl Covers {
         self.library
             .album(album)
             .ok_or_else(|| CoverError::NotFound("that album is not in the library".into()))?;
-        crate::radio::ssrf::check_url(url).map_err(CoverError::Invalid)?;
+        crate::net::ssrf::check_url(url, true).map_err(CoverError::Invalid)?;
         let url = url.trim();
         let fetched = tokio::time::timeout(URL_TIMEOUT, self.sources.fetch_image(url))
             .await

@@ -1,10 +1,14 @@
+mod again;
+mod api;
 pub mod client;
 mod complete;
+mod daily;
 pub mod discover;
 mod explore;
 mod mb;
 pub mod model;
 mod related;
+mod room;
 mod slskd;
 pub mod store;
 mod unstick;
@@ -13,25 +17,26 @@ mod unzip;
 use crate::util::{clip, lock, now_ms};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::sync::{Notify, watch};
 use tonearm_proto::library::fold;
 use tonearm_proto::lidarr::{
     AlbumHit, ArtistDetail, ArtistHit, LidarrState, Options, Presence, Problem, Profile,
     RequestBody, RequestItem, RootFolder as RootFolderMsg, SearchResults, Stage, TestResult,
-    valid_mbid,
+    WAITS_FOR_SPACE, valid_mbid,
 };
 use tonearm_proto::setting;
 
-use self::client::Client;
+use self::client::{Client, object};
 use self::model::{Album, Artist, SearchItem};
 use self::store::{Entry, Store};
 use self::unstick::Unstick;
 use crate::net::fetch::encode;
-use crate::secrets::{Secret, Secrets};
+use crate::secrets::{KeyError, KeySlot, Secret, Secrets};
 use crate::settings::Settings;
 use crate::tidy::journal::ArtistMove;
 
@@ -56,6 +61,17 @@ pub enum LidarrError {
 }
 
 impl LidarrError {
+    pub fn is_connection(&self) -> bool {
+        matches!(
+            self,
+            Self::Unreachable(_)
+                | Self::Slow
+                | Self::Unauthorized
+                | Self::Refused(_)
+                | Self::NotLidarr
+        )
+    }
+
     pub fn problem(&self) -> Problem {
         match self {
             Self::Unreachable(address) => Problem::Unreachable {
@@ -88,6 +104,20 @@ impl fmt::Display for LidarrError {
     }
 }
 
+impl From<KeyError> for LidarrError {
+    fn from(e: KeyError) -> Self {
+        match e {
+            KeyError::Invalid => {
+                Self::Invalid("the API key may only contain letters, digits and punctuation".into())
+            }
+            KeyError::Provisioned => {
+                Self::Invalid("the API key is set as a systemd credential: change it there".into())
+            }
+            KeyError::NotSaved => Self::Failed("the key could not be saved".into()),
+        }
+    }
+}
+
 pub struct LidarrConfig {
     pub settings: Arc<Settings>,
     pub secrets: Option<Arc<Mutex<Secrets>>>,
@@ -96,6 +126,8 @@ pub struct LidarrConfig {
     pub music_root: std::path::PathBuf,
     #[doc(hidden)]
     pub poll: Option<Duration>,
+    #[doc(hidden)]
+    pub disk: Option<watch::Receiver<crate::space::Disk>>,
     #[doc(hidden)]
     pub connect_to: Option<std::net::SocketAddr>,
     #[doc(hidden)]
@@ -143,8 +175,10 @@ struct Inner {
     store: Mutex<Store>,
     seen: Mutex<HashMap<String, Seen>>,
     error: Mutex<Option<Problem>>,
+    room: room::Room,
     state: watch::Sender<LidarrState>,
     kick: Notify,
+    searched_again_ms: AtomicU64,
     discover: discover::Discover,
     ratings: std::sync::OnceLock<Arc<crate::ratings::Ratings>>,
     unstick: Unstick,
@@ -160,6 +194,7 @@ impl Lidarr {
     pub fn start(cfg: LidarrConfig) -> Self {
         let fast = cfg.poll.unwrap_or(FAST);
         let (state, _) = watch::channel(LidarrState::default());
+        let store = Store::open(cfg.state_dir.as_deref());
         let inner = Arc::new(Inner {
             settings: cfg.settings,
             secrets: cfg.secrets,
@@ -172,8 +207,13 @@ impl Lidarr {
                     .as_millis(),
             )
             .unwrap_or(u64::MAX),
+            room: room::Room::new(cfg.music_root.clone(), cfg.disk),
             music_root: cfg.music_root,
-            store: Mutex::new(Store::open(cfg.state_dir.as_deref())),
+            searched_again_ms: AtomicU64::new(again::last_sent_ms(
+                store.entries.iter().map(|e| e.searched_ms),
+                now_ms(),
+            )),
+            store: Mutex::new(store),
             seen: Mutex::new(HashMap::new()),
             error: Mutex::new(None),
             state,
@@ -194,6 +234,14 @@ impl Lidarr {
             add_after: fast * 2,
         });
         inner.publish();
+        if let Some((import, _)) = inner.unstick.import.clone() {
+            std::thread::spawn(move || {
+                let gone = unstick::sweep(&import);
+                if gone > 0 {
+                    tracing::info!("removed {gone} unfinished downloads from the import folder");
+                }
+            });
+        }
         tokio::spawn(run(inner.clone()));
         Self { inner }
     }
@@ -233,31 +281,7 @@ impl Lidarr {
     }
 
     pub fn set_key(&self, key: &str) -> Result<(), LidarrError> {
-        let key = key.trim();
-        if !crate::secrets::valid_key(key) {
-            return Err(LidarrError::Invalid(
-                "the API key may only contain letters, digits and punctuation".into(),
-            ));
-        }
-        match &self.inner.secrets {
-            Some(s) => {
-                let mut s = lock(s);
-                if s.is_provisioned(KEY_NAME) {
-                    return Err(LidarrError::Invalid(
-                        "the API key is set as a systemd credential: change it there".into(),
-                    ));
-                }
-                let result = if key.is_empty() {
-                    s.remove(KEY_NAME)
-                } else {
-                    s.set(KEY_NAME, Secret::new(key))
-                };
-                result.map_err(|_| LidarrError::Failed("the key could not be saved".into()))?;
-            }
-            None => {
-                *lock(&self.inner.memory_key) = (!key.is_empty()).then(|| Secret::new(key));
-            }
-        }
+        self.inner.key_slot().set(key)?;
         self.inner.publish();
         self.inner.kick.notify_one();
         Ok(())
@@ -304,16 +328,15 @@ impl Lidarr {
 
     pub async fn set_naming(&self, values: Vec<(&str, Value)>) -> Result<(), LidarrError> {
         let client = self.inner.client()?;
-        let mut naming: Value = client.get("/config/naming").await?;
-        let id = naming.get("id").and_then(Value::as_i64).unwrap_or(1);
-        let Some(object) = naming.as_object_mut() else {
-            return Err(LidarrError::Failed("unexpected answer from Lidarr".into()));
-        };
-        for (key, value) in values {
-            object.insert(key.to_owned(), value);
-        }
-        client.put(&format!("/config/naming/{id}"), &naming).await?;
-        Ok(())
+        client
+            .edit("/config/naming", |naming| {
+                let id = naming.get("id").and_then(Value::as_i64).unwrap_or(1);
+                for (key, value) in values {
+                    naming.insert(key.to_owned(), value);
+                }
+                format!("/config/naming/{id}")
+            })
+            .await
     }
 
     async fn artists_by_folder(
@@ -340,15 +363,12 @@ impl Lidarr {
     }
 
     async fn move_artist(&self, client: &Client, id: i64, path: &str) -> Result<(), LidarrError> {
-        let mut v: Value = client.get(&format!("/artist/{id}")).await?;
-        let Some(object) = v.as_object_mut() else {
-            return Err(LidarrError::Failed("unexpected answer from Lidarr".into()));
-        };
-        object.insert("path".into(), json!(path));
         client
-            .put(&format!("/artist/{id}?moveFiles=false"), &v)
-            .await?;
-        Ok(())
+            .edit(&format!("/artist/{id}"), |artist| {
+                artist.insert("path".into(), json!(path));
+                format!("/artist/{id}?moveFiles=false")
+            })
+            .await
     }
 
     async fn rescan_folders(client: &Client, folders: Vec<&str>) -> Result<(), LidarrError> {
@@ -414,9 +434,7 @@ impl Lidarr {
 
     pub async fn options(&self) -> Result<Options, LidarrError> {
         let client = self.inner.client()?;
-        let roots: Vec<model::RootFolder> = client.get("/rootfolder").await?;
-        let quality: Vec<model::Profile> = client.get("/qualityprofile").await?;
-        let metadata: Vec<model::Profile> = client.get("/metadataprofile").await?;
+        let (roots, quality, metadata) = lists(&client).await?;
         let profiles = |v: Vec<model::Profile>| {
             v.into_iter()
                 .map(|p| Profile {
@@ -548,7 +566,7 @@ impl Lidarr {
                 self.inner.ensure_artist(&client, &artist, false).await?;
                 let entry = entry_for(&a, &artist, &owner.artist_name, None);
                 let id = entry.id.clone();
-                self.inner.track(entry);
+                self.inner.track(entry)?;
                 if let Some(album) = completes {
                     self.inner.remember_completes(&id, album);
                 }
@@ -586,7 +604,7 @@ impl Lidarr {
                         continue;
                     }
                     self.inner
-                        .track(entry_for(a, &artist, &known.artist_name, Some(a.id)));
+                        .track(entry_for(a, &artist, &known.artist_name, Some(a.id)))?;
                     count += 1;
                 }
                 Ok(count)
@@ -594,16 +612,25 @@ impl Lidarr {
         }
     }
 
+    pub async fn waits_for_space(&self) -> bool {
+        self.inner.room.look().await.is_err()
+    }
+
     pub fn retry(&self, id: &str) -> Result<(), LidarrError> {
         {
             let mut store = lock(&self.inner.store);
-            let e = store
-                .get_mut(id)
-                .ok_or_else(|| LidarrError::Invalid("that request is not followed".into()))?;
-            e.error = None;
-            e.setup = false;
-            e.added = false;
-            store.save();
+            if store.get(id).is_none() {
+                return Err(LidarrError::Invalid("that request is not followed".into()));
+            }
+            store
+                .edit(|s| {
+                    if let Some(e) = s.get_mut(id) {
+                        e.error = None;
+                        e.setup = false;
+                        e.added = false;
+                    }
+                })
+                .map_err(LidarrError::Failed)?;
         }
         self.inner.publish();
         self.inner.kick.notify_one();
@@ -613,18 +640,26 @@ impl Lidarr {
     pub fn dismiss(&self, id: &str) -> Result<(), LidarrError> {
         {
             let mut store = lock(&self.inner.store);
-            let e = store
-                .get_mut(id)
-                .filter(|e| e.removed_ms.is_none())
-                .ok_or_else(|| LidarrError::Invalid("that request is not followed".into()))?;
-            e.removed_ms = Some(now_ms());
-            store.save();
+            if store.get(id).is_none_or(|e| e.removed_ms.is_some()) {
+                return Err(LidarrError::Invalid("that request is not followed".into()));
+            }
+            store
+                .edit(|s| {
+                    if let Some(e) = s.get_mut(id) {
+                        e.removed_ms = Some(now_ms());
+                    }
+                })
+                .map_err(LidarrError::Failed)?;
         }
         lock(&self.inner.seen).remove(id);
         self.inner.unstick.forget(id);
         self.inner.publish();
         Ok(())
     }
+}
+
+fn waits(e: &Entry) -> bool {
+    !e.setup && e.error.is_none() && e.removed_ms.is_none()
 }
 
 fn check_mbid(s: &str) -> Result<(), LidarrError> {
@@ -645,6 +680,7 @@ fn entry_for(a: &Album, artist_id: &str, artist: &str, album_id: Option<i64>) ->
         album_id: album_id.or((a.id > 0).then_some(a.id)),
         added: false,
         setup: false,
+        searched_ms: None,
         at_ms: now_ms(),
         rescanned: false,
         library_dir: None,
@@ -780,14 +816,16 @@ impl Inner {
             .map(|_| ())
     }
 
-    fn key(&self) -> Option<Secret> {
-        match &self.secrets {
-            Some(s) => lock(s)
-                .get(KEY_NAME)
-                .filter(|k| !k.expose().is_empty())
-                .cloned(),
-            None => lock(&self.memory_key).clone(),
+    fn key_slot(&self) -> KeySlot<'_> {
+        KeySlot {
+            name: KEY_NAME,
+            secrets: self.secrets.as_deref(),
+            memory: &self.memory_key,
         }
+    }
+
+    fn key(&self) -> Option<Secret> {
+        self.key_slot().get()
     }
 
     fn client(&self) -> Result<Client, LidarrError> {
@@ -808,7 +846,7 @@ impl Inner {
             .collect()
     }
 
-    fn track(&self, entry: Entry) {
+    fn track(&self, entry: Entry) -> Result<(), LidarrError> {
         {
             let mut store = lock(&self.store);
             store.prune(now_ms());
@@ -816,18 +854,19 @@ impl Inner {
                 .get(&entry.id)
                 .is_some_and(|e| e.error.is_none() && e.removed_ms.is_none())
             {
-                return;
+                return Ok(());
             }
-            store.put(entry);
-            store.save();
+            store.edit(|s| s.put(entry)).map_err(LidarrError::Failed)?;
         }
         self.publish();
         self.kick.notify_one();
+        Ok(())
     }
 
     fn publish(&self) {
         let seen = lock(&self.seen).clone();
         let index = self.library.as_ref().map(crate::library::Handle::index);
+        let paused = self.room.paused();
         let requests: Vec<RequestItem> = lock(&self.store)
             .entries
             .iter()
@@ -841,6 +880,7 @@ impl Inner {
                         if e.setup { "" } else { "Adding to Lidarr" },
                     ),
                 };
+                let next_search_ms = again_due(e, &s).filter(|_| paused.is_empty());
                 let in_library = s.stage == Stage::Imported
                     && match (&index, &e.library_dir) {
                         (Some(i), Some(dir)) => i.albums.iter().any(|a| &a.dir == dir),
@@ -848,9 +888,13 @@ impl Inner {
                     };
                 let note = match e.completes.as_ref().and_then(|c| c.done.as_ref()) {
                     Some(done) if s.stage == Stage::Imported && !done.is_empty() => done.clone(),
+                    _ if waits(e) && s.stage == Stage::Requested && !paused.is_empty() => {
+                        WAITS_FOR_SPACE.to_owned()
+                    }
                     _ => s.note,
                 };
                 RequestItem {
+                    next_search_ms,
                     id: e.id.clone(),
                     artist: e.artist.clone(),
                     title: e.title.clone(),
@@ -871,6 +915,7 @@ impl Inner {
             configured,
             key_set: self.key().is_some(),
             problem: lock(&self.error).clone().filter(|_| configured),
+            paused: if configured { paused } else { String::new() },
             requests: if configured { requests } else { Vec::new() },
             rev: self.unstick.rev(),
         };
@@ -898,13 +943,8 @@ impl Inner {
         }
         let (root, quality, metadata) = self.defaults(client).await?;
         let mut body = lookup_artist(client, mbid).await?;
-        let Some(obj) = body.as_object_mut() else {
-            return Err(LidarrError::Failed("unexpected answer from Lidarr".into()));
-        };
-        obj.insert("qualityProfileId".into(), json!(quality));
-        obj.insert("metadataProfileId".into(), json!(metadata));
-        obj.insert("rootFolderPath".into(), json!(root));
-        obj.insert("monitored".into(), json!(true));
+        let obj = object(&mut body)?;
+        with_defaults(obj, &root, quality, metadata);
         obj.insert(
             "monitorNewItems".into(),
             json!(if future { "all" } else { "none" }),
@@ -928,32 +968,24 @@ impl Inner {
         id: i64,
         future: bool,
     ) -> Result<(), LidarrError> {
-        let mut v: Value = client.get(&format!("/artist/{id}")).await?;
-        let Some(obj) = v.as_object_mut() else {
-            return Err(LidarrError::Failed("unexpected answer from Lidarr".into()));
-        };
-        obj.insert("monitored".into(), json!(true));
-        if future {
-            obj.insert("monitorNewItems".into(), json!("all"));
-        }
         client
-            .put(&format!("/artist/{id}?moveFiles=false"), &v)
-            .await?;
-        Ok(())
+            .edit(&format!("/artist/{id}"), |artist| {
+                artist.insert("monitored".into(), json!(true));
+                if future {
+                    artist.insert("monitorNewItems".into(), json!("all"));
+                }
+                format!("/artist/{id}?moveFiles=false")
+            })
+            .await
     }
 
     async fn defaults(&self, client: &Client) -> Result<(String, i64, i64), LidarrError> {
-        let roots: Vec<model::RootFolder> = client.get("/rootfolder").await?;
-        let quality: Vec<model::Profile> = client.get("/qualityprofile").await?;
-        let metadata: Vec<model::Profile> = client.get("/metadataprofile").await?;
+        let (roots, quality, metadata) = lists(client).await?;
         let root = self.chosen_root(&roots).ok_or_else(|| {
             LidarrError::Invalid("Lidarr has no root folder: add one in Lidarr first".into())
         })?;
         let pick = |list: &[model::Profile], key: &str, what: &str| {
-            let want: Option<i64> = self.settings.get(key).parse().ok();
-            list.iter()
-                .find(|p| Some(p.id) == want)
-                .or_else(|| list.first())
+            self.pick_profile(list, key)
                 .map(|p| p.id)
                 .ok_or_else(|| LidarrError::Invalid(format!("Lidarr has no {what} profile")))
         };
@@ -964,6 +996,17 @@ impl Inner {
         ))
     }
 
+    fn pick_profile<'a>(
+        &self,
+        list: &'a [model::Profile],
+        key: &str,
+    ) -> Option<&'a model::Profile> {
+        let want: Option<i64> = self.settings.get(key).parse().ok();
+        list.iter()
+            .find(|p| Some(p.id) == want)
+            .or_else(|| list.first())
+    }
+
     async fn cycle(self: &Arc<Self>) -> Option<Duration> {
         if !self.configured() {
             lock(&self.seen).clear();
@@ -971,6 +1014,7 @@ impl Inner {
             self.publish();
             return None;
         }
+        let held = self.room.look().await.is_err();
         let result = match self.client() {
             Ok(client) => self.reconcile(&client).await,
             Err(e) => Err(e),
@@ -987,7 +1031,11 @@ impl Inner {
             }
         };
         self.publish();
-        next
+        if held {
+            Some(next.map_or(self.slow, |n| n.min(self.slow)))
+        } else {
+            next
+        }
     }
 
     async fn reconcile(self: &Arc<Self>, client: &Client) -> Result<Option<Duration>, LidarrError> {
@@ -998,10 +1046,13 @@ impl Inner {
         let pending: Vec<Entry> = lock(&self.store)
             .entries
             .iter()
-            .filter(|e| !e.setup && e.error.is_none() && e.removed_ms.is_none())
+            .filter(|e| waits(e))
             .cloned()
             .collect();
         for e in pending {
+            if self.room.look().await.is_err() {
+                break;
+            }
             self.set_up(client, e).await?;
         }
         let entries: Vec<Entry> = lock(&self.store)
@@ -1031,6 +1082,8 @@ impl Inner {
         let stages: HashMap<String, Stage> =
             seen.iter().map(|(k, s)| (k.clone(), s.stage)).collect();
         self.follow_stuck(client, &entries, &queue, &stages).await;
+        self.search_the_most_overdue(client, &entries, &seen)
+            .await?;
         for e in entries
             .iter()
             .filter(|e| !e.rescanned && seen.get(&e.id).is_some_and(|s| s.stage == Stage::Imported))
@@ -1060,6 +1113,15 @@ impl Inner {
                     Stage::Requested => Some(Duration::from_millis(unstick::RECHECK_MS)),
                     _ => None,
                 },
+            };
+            let due = seen.get(&e.id).and_then(|s| again_due(e, s));
+            let again = due.filter(|_| self.room.paused().is_empty()).map(|due| {
+                let at = due.max(self.again_allowed_ms());
+                Duration::from_millis(at.saturating_sub(now)).max(self.fast)
+            });
+            let want = match (want, again) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
             };
             let want = if self.unstick.searching() {
                 Some(self.fast)
@@ -1094,23 +1156,12 @@ impl Inner {
             }
         };
         let album: Album = client.get(&format!("/album/{album_id}")).await?;
-        client
-            .put(
-                "/album/monitor",
-                &json!({"albumIds": [album_id], "monitored": true}),
-            )
-            .await?;
+        self.monitor(client, &[album_id], true).await?;
         let artist: Value = client.get(&format!("/artist/{}", album.artist_id)).await?;
         if artist.get("monitored").and_then(Value::as_bool) == Some(false) {
             self.update_artist(client, album.artist_id, false).await?;
         }
-        let command = client
-            .post(
-                "/command",
-                &json!({"name": "AlbumSearch", "albumIds": [album_id]}),
-            )
-            .await?;
-        self.unstick.search_sent(&e.id, &command);
+        self.search_album(client, &e.id, album_id).await?;
         self.update_entry(&e.id, |x| {
             x.album_id = Some(album_id);
             x.setup = true;
@@ -1119,8 +1170,62 @@ impl Inner {
         Ok(())
     }
 
+    async fn search_album(
+        &self,
+        client: &Client,
+        id: &str,
+        album_id: i64,
+    ) -> Result<(), LidarrError> {
+        let command = client
+            .post(
+                "/command",
+                &json!({"name": "AlbumSearch", "albumIds": [album_id]}),
+            )
+            .await?;
+        self.unstick.search_sent(id, &command);
+        self.update_entry(id, |x| x.searched_ms = Some(now_ms()));
+        Ok(())
+    }
+
+    fn again_allowed_ms(&self) -> u64 {
+        match self.searched_again_ms.load(Ordering::Relaxed) {
+            0 => 0,
+            last => last.saturating_add(again::APART_MS),
+        }
+    }
+
+    async fn search_the_most_overdue(
+        &self,
+        client: &Client,
+        entries: &[Entry],
+        seen: &HashMap<String, Seen>,
+    ) -> Result<(), LidarrError> {
+        let now = now_ms();
+        if now < self.again_allowed_ms() {
+            return Ok(());
+        }
+        let overdue = entries
+            .iter()
+            .filter_map(|e| {
+                let current = lock(&self.store).get(&e.id)?.clone();
+                let due = again_due(&current, seen.get(&e.id)?)?;
+                (due <= now).then_some((due, current.id, current.album_id?))
+            })
+            .min();
+        let Some((_, id, album_id)) = overdue else {
+            return Ok(());
+        };
+        if self.room.look().await.is_err() {
+            return Ok(());
+        }
+        self.search_album(client, &id, album_id).await?;
+        self.searched_again_ms.store(now, Ordering::Relaxed);
+        self.publish();
+        Ok(())
+    }
+
     async fn add_unlisted(&self, client: &Client, e: &Entry) -> Result<Option<i64>, LidarrError> {
-        let age = now_ms().saturating_sub(e.at_ms);
+        let age = now_ms().saturating_sub(e.at_ms.max(self.room.held_ms()));
         if e.added {
             if listing_stalled(age) {
                 self.give_up(client, e, "").await;
@@ -1146,19 +1251,14 @@ impl Inner {
                 .await;
             return Ok(None);
         };
-        let Some(obj) = body.as_object_mut() else {
-            return Err(LidarrError::Failed("unexpected answer from Lidarr".into()));
-        };
+        let obj = object(&mut body)?;
         obj.insert("monitored".into(), json!(true));
         obj.insert("addOptions".into(), json!({"searchForNewAlbum": true}));
         let artist = obj.entry("artist").or_insert_with(|| json!({}));
         if let Some(a) = artist.as_object_mut() {
             a.entry("foreignArtistId")
                 .or_insert_with(|| json!(e.artist_id));
-            a.insert("qualityProfileId".into(), json!(quality));
-            a.insert("metadataProfileId".into(), json!(metadata));
-            a.insert("rootFolderPath".into(), json!(root));
-            a.insert("monitored".into(), json!(true));
+            with_defaults(a, &root, quality, metadata);
         }
         match client.post("/album", &body).await {
             Ok(answer) => {
@@ -1183,15 +1283,8 @@ impl Inner {
     async fn give_up(&self, client: &Client, e: &Entry, said: &str) {
         let profiles: Vec<model::Profile> =
             client.get("/metadataprofile").await.unwrap_or_default();
-        let id: Option<i64> = self
-            .settings
-            .get(setting::LIDARR_METADATA_PROFILE)
-            .parse()
-            .ok();
-        let name = profiles
-            .iter()
-            .find(|p| Some(p.id) == id)
-            .or_else(|| profiles.first())
+        let name = self
+            .pick_profile(&profiles, setting::LIDARR_METADATA_PROFILE)
             .map(|p| clip(&p.name, 80));
         let mut note = match name {
             Some(n) => format!(
@@ -1212,7 +1305,7 @@ impl Inner {
         let mut store = lock(&self.store);
         if let Some(e) = store.get_mut(id) {
             change(e);
-            store.save();
+            let _ = store.save();
         }
     }
 
@@ -1270,6 +1363,29 @@ impl Inner {
             .or_else(|| roots.first())
             .map(|r| r.path.clone())
     }
+}
+
+async fn lists(
+    client: &Client,
+) -> Result<
+    (
+        Vec<model::RootFolder>,
+        Vec<model::Profile>,
+        Vec<model::Profile>,
+    ),
+    LidarrError,
+> {
+    let roots = client.get("/rootfolder").await?;
+    let quality = client.get("/qualityprofile").await?;
+    let metadata = client.get("/metadataprofile").await?;
+    Ok((roots, quality, metadata))
+}
+
+fn with_defaults(obj: &mut Map<String, Value>, root: &str, quality: i64, metadata: i64) {
+    obj.insert("qualityProfileId".into(), json!(quality));
+    obj.insert("metadataProfileId".into(), json!(metadata));
+    obj.insert("rootFolderPath".into(), json!(root));
+    obj.insert("monitored".into(), json!(true));
 }
 
 fn already_there(message: &str) -> bool {
@@ -1330,6 +1446,20 @@ fn observe(e: &Entry, albums: &[Album], queue: &model::Queue, now: u64) -> Seen 
     seen
 }
 
+fn again_due(e: &Entry, s: &Seen) -> Option<u64> {
+    let waiting = e.setup
+        && e.album_id.is_some()
+        && e.error.is_none()
+        && e.removed_ms.is_none()
+        && e.soulseek.is_none()
+        && s.stage == Stage::Requested;
+    waiting.then(|| {
+        let ours = e.searched_ms.or(e.setup_ms).unwrap_or(e.at_ms);
+        let last = ours.max(s.last_search_ms.unwrap_or(0));
+        again::due_ms(&e.id, e.setup_ms, e.at_ms, last)
+    })
+}
+
 async fn next_library(
     rx: &mut Option<watch::Receiver<tonearm_proto::library::LibraryStatus>>,
 ) -> Result<(), watch::error::RecvError> {
@@ -1372,6 +1502,7 @@ async fn run(inner: Arc<Inner>) {
 mod tests {
     use super::*;
     use crate::lidarr::model::{Stats, parse};
+    use crate::testing::FakeHttp;
 
     #[test]
     fn the_posters_are_lidarrs_artist_by_musicbrainz_id_or_its_namesakes() {
@@ -1424,6 +1555,7 @@ mod tests {
             error: None,
             finished_ms: None,
             setup_ms: None,
+            searched_ms: None,
             removed_ms: None,
             soulseek: None,
             completes: None,
@@ -1533,5 +1665,133 @@ mod tests {
         assert_eq!(p(&done, &none), Some(Presence::InLibrary));
         a.foreign_album_id = "not-an-id".into();
         assert_eq!(p(&a, &none), None);
+    }
+
+    pub(super) const KEY: &str = "0123456789abcdef0123456789abcdef";
+
+    pub(super) fn lidarr(
+        settings: Arc<Settings>,
+        connect_to: Option<std::net::SocketAddr>,
+    ) -> Lidarr {
+        let lidarr = Lidarr::start(LidarrConfig {
+            settings,
+            secrets: None,
+            state_dir: None,
+            library: None,
+            music_root: std::path::PathBuf::new(),
+            disk: None,
+            poll: Some(Duration::from_secs(3600)),
+            connect_to,
+            listenbrainz_url: Some("http://labs.api.listenbrainz.org".to_owned()),
+            musicbrainz: crate::net::Fetcher::new(connect_to),
+            musicbrainz_url: "http://musicbrainz.org".to_owned(),
+            musicbrainz_mirror: false,
+            activity: None,
+            import: None,
+            duplicates: None,
+            arrival_wait: None,
+        });
+        lidarr.set_key(KEY).expect("key");
+        lidarr
+    }
+
+    async fn pointed_at(fake: &FakeHttp) -> Lidarr {
+        let settings = Settings::in_memory(Default::default());
+        settings
+            .set(setting::LIDARR_URL, &format!("http://{}", fake.addr))
+            .expect("address");
+        lidarr(settings, None)
+    }
+
+    fn writes(fake: &FakeHttp) -> Vec<(String, Value)> {
+        fake.requests()
+            .iter()
+            .filter(|r| r.starts_with("PUT "))
+            .map(|r| {
+                let line = r.lines().next().unwrap_or_default().to_owned();
+                let body = r.split_once("\r\n\r\n").expect("body").1;
+                (line, serde_json::from_str(body).expect("json"))
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn the_naming_is_sent_to_lidarr_and_its_refusal_is_returned() {
+        for (status, accepted) in [(202, true), (500, false)] {
+            let fake = FakeHttp::serve(move |method, _| match method {
+                "GET" => (200, r#"{"id": 3, "renameTracks": false}"#.to_owned()),
+                _ => (status, "{}".to_owned()),
+            })
+            .await;
+            let done = pointed_at(&fake)
+                .await
+                .set_naming(vec![("renameTracks", json!(true))])
+                .await;
+            assert_eq!(done.is_ok(), accepted, "{done:?}");
+            assert_eq!(
+                writes(&fake),
+                [(
+                    "PUT /api/v1/config/naming/3 HTTP/1.1".to_owned(),
+                    json!({"id": 3, "renameTracks": true})
+                )]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_restored_folder_is_sent_to_lidarr_and_its_refusal_is_returned() {
+        for (status, accepted) in [(202, true), (500, false)] {
+            let fake = FakeHttp::serve(move |method, _| match method {
+                "GET" => (200, r#"{"id": 7, "path": "/music/New"}"#.to_owned()),
+                "PUT" => (status, "{}".to_owned()),
+                _ => (200, "{}".to_owned()),
+            })
+            .await;
+            let moved = ArtistMove {
+                id: 7,
+                from: "/music/Old".into(),
+                to: "/music/New".into(),
+            };
+            let done = pointed_at(&fake).await.restore_folders(&[moved]).await;
+            assert_eq!(done.is_ok(), accepted, "{done:?}");
+            assert_eq!(
+                writes(&fake),
+                [(
+                    "PUT /api/v1/artist/7?moveFiles=false HTTP/1.1".to_owned(),
+                    json!({"id": 7, "path": "/music/Old"})
+                )]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_chosen_profile_is_used_and_the_first_one_without_a_choice() {
+        let settings = Settings::in_memory(Default::default());
+        let lidarr = lidarr(settings.clone(), None);
+        let profiles: Vec<model::Profile> =
+            parse(br#"[{"id": 1, "name": "a"}, {"id": 2, "name": "b"}, {"id": 3, "name": "c"}]"#)
+                .unwrap();
+        let picked = || {
+            lidarr
+                .inner
+                .pick_profile(&profiles, setting::LIDARR_QUALITY_PROFILE)
+                .map(|p| p.id)
+        };
+        assert_eq!(picked(), Some(1));
+        settings.set(setting::LIDARR_QUALITY_PROFILE, "2").unwrap();
+        assert_eq!(picked(), Some(2));
+    }
+
+    #[tokio::test]
+    async fn a_saved_slskd_key_is_what_slskd_is_asked_with() {
+        let settings = Settings::in_memory(Default::default());
+        settings
+            .set(setting::SLSKD_URL, "http://127.0.0.1:9")
+            .unwrap();
+        let lidarr = lidarr(settings, None);
+        assert!(!lidarr.why().await.slskd);
+        lidarr.set_slskd_key(KEY).unwrap();
+        let why = lidarr.why().await;
+        assert!(why.slskd && why.slskd_key_set);
     }
 }

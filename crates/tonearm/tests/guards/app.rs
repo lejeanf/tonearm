@@ -26,8 +26,12 @@ pub const LOSSLESS: &str = "Y/Original/01 Heroes.flac";
 pub const LOSSY: &str = "Y/Best Of/05 Heroes.mp3";
 
 pub fn files() -> Vec<(String, Vec<u8>)> {
+    files_of(SONGS)
+}
+
+pub fn files_of(count: usize) -> Vec<(String, Vec<u8>)> {
     let mut all = Vec::new();
-    for n in 1..=SONGS {
+    for n in 1..=count {
         let sum = u8::try_from(n).unwrap_or(0);
         all.push((original(n), flac_tagged(sum, &format!("TITLE=Song{n}"))));
         all.push((
@@ -35,14 +39,18 @@ pub fn files() -> Vec<(String, Vec<u8>)> {
             flac_tagged(sum, &format!("TITLE=Song{n}, other tags")),
         ));
     }
-    all.push((LOSSLESS.to_owned(), flac_tagged(100, "TITLE=Heroes")));
+    all.push((LOSSLESS.to_owned(), flac_tagged(250, "TITLE=Heroes")));
     all.push((LOSSY.to_owned(), b"ID3 not really, other audio".to_vec()));
     all
 }
 
 pub fn make_tree(dir: &Path) -> Result<(), Error> {
+    make_tree_of(dir, SONGS)
+}
+
+pub fn make_tree_of(dir: &Path, count: usize) -> Result<(), Error> {
     std::fs::create_dir_all(dir.join("state"))?;
-    for (path, bytes) in files() {
+    for (path, bytes) in files_of(count) {
         let file = dir.join("music").join(path);
         std::fs::create_dir_all(file.parent().ok_or("no parent")?)?;
         std::fs::write(file, bytes)?;
@@ -50,9 +58,9 @@ pub fn make_tree(dir: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-fn songs() -> Vec<FakeSong> {
+fn songs(count: usize) -> Vec<FakeSong> {
     let mut all = Vec::new();
-    for n in 1..=SONGS {
+    for n in 1..=count {
         let no = u16::try_from(n).unwrap_or(0);
         for path in [original(n), spare(n)] {
             all.push(FakeSong::new(&path, &format!("Song{n}"), "X", "One", 200).track(no));
@@ -84,9 +92,13 @@ impl Answer {
 
 impl App {
     pub async fn start(dir: &Path) -> Result<Self, Error> {
+        Self::start_of(dir, SONGS).await
+    }
+
+    pub async fn start_of(dir: &Path, count: usize) -> Result<Self, Error> {
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let mpd = FakeMpd::new(songs());
+        let mpd = FakeMpd::new(songs(count));
         let socket = dir.join(format!("mpd-{}-{n}.sock", std::process::id()));
         let _ = std::fs::remove_file(&socket);
         let server = mpd.serve_unix(&socket)?;
@@ -187,7 +199,7 @@ impl App {
     pub async fn job_end(&self) -> Result<Value, Error> {
         let started = Instant::now();
         loop {
-            let j = self.get("/api/trash/job").await?.json()?;
+            let j = self.get("/api/trash").await?.json()?;
             if j["job"]["running"] == false {
                 return Ok(j);
             }

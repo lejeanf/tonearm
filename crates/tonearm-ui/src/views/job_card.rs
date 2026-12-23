@@ -3,6 +3,7 @@ use leptos::task::spawn_local;
 use tonearm_proto::tidy::{Blocked, WorkStatus, grouped};
 
 use crate::http;
+use crate::route::Route;
 use crate::ui::store;
 
 #[component]
@@ -16,6 +17,7 @@ pub fn JobCard(
     #[prop(optional)] body: Option<Callback<(), AnyView>>,
     #[prop(optional)] stopping: Option<fn(&WorkStatus) -> &'static str>,
     #[prop(optional)] held: Option<Callback<Blocked, AnyView>>,
+    #[prop(optional)] trash_link: bool,
 ) -> impl IntoView {
     let line = line.unwrap_or(current_and_failed);
     let stopping_words = stopping.unwrap_or(after_this_file);
@@ -70,7 +72,23 @@ pub fn JobCard(
             fallback=move || {
                 move || {
                     let text = summary.get();
-                    (!text.is_empty()).then(|| view! { <p class="job-end" role="status">{text}</p> })
+                    (!text.is_empty())
+                        .then(|| {
+                            view! {
+                                <p class="job-end" role="status">
+                                    {text}
+                                    {trash_link
+                                        .then(|| {
+                                            view! {
+                                                " "
+                                                <a class="link" href=Route::Trash.href()>
+                                                    "Open the trash"
+                                                </a>
+                                            }
+                                        })}
+                                </p>
+                            }
+                        })
                 }
             }
         >

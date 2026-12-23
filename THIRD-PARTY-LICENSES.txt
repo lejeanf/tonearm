@@ -110,7 +110,7 @@ Rust crates
 - generic-array 0.14.7: MIT (https://github.com/fizyk20/generic-array.git)
 - getrandom 0.2.17: MIT OR Apache-2.0 (https://github.com/rust-random/getrandom)
 - getrandom 0.3.4: MIT OR Apache-2.0 (https://github.com/rust-random/getrandom)
-- getrandom 0.4.3: MIT OR Apache-2.0 (https://github.com/rust-random/getrandom)
+- getrandom 0.4.4: MIT OR Apache-2.0 (https://github.com/rust-random/getrandom)
 - gloo-net 0.6.0: MIT OR Apache-2.0 (https://github.com/rustwasm/gloo)
 - gloo-utils 0.2.0: MIT OR Apache-2.0 (https://github.com/rustwasm/gloo/tree/master/crates/utils)
 - guardian 1.3.0: MIT OR Apache-2.0 (https://github.com/jonhoo/guardian.git)
@@ -123,8 +123,8 @@ Rust crates
 - httpdate 1.0.3: MIT OR Apache-2.0 (https://github.com/pyfisch/httpdate)
 - hybrid-array 0.4.15: MIT OR Apache-2.0 (https://github.com/RustCrypto/hybrid-array)
 - hydration_context 0.3.2: MIT (https://github.com/leptos-rs/leptos)
-- hyper 1.13.0: MIT (https://github.com/hyperium/hyper)
-- hyper-util 0.1.21: MIT (https://github.com/hyperium/hyper-util)
+- hyper 1.13.1: MIT (https://github.com/hyperium/hyper)
+- hyper-util 0.1.22: MIT (https://github.com/hyperium/hyper-util)
 - icu_collections 2.4.0: Unicode-3.0 (https://github.com/unicode-org/icu4x)
 - icu_locale_core 2.4.0: Unicode-3.0 (https://github.com/unicode-org/icu4x)
 - icu_normalizer 2.4.0: Unicode-3.0 (https://github.com/unicode-org/icu4x)
@@ -140,8 +140,8 @@ Rust crates
 - interpolator 0.5.0: MIT OR Apache-2.0 (https://github.com/ModProg/interpolator)
 - itertools 0.14.0: MIT OR Apache-2.0 (https://github.com/rust-itertools/itertools)
 - itoa 1.0.19: MIT OR Apache-2.0 (https://github.com/dtolnay/itoa)
-- jiff 1.1.0: Unlicense OR MIT (https://github.com/BurntSushi/jiff)
-- jiff-core 1.1.0: Unlicense OR MIT (https://github.com/BurntSushi/jiff)
+- jiff 1.1.1: Unlicense OR MIT (https://github.com/BurntSushi/jiff)
+- jiff-core 1.1.1: Unlicense OR MIT (https://github.com/BurntSushi/jiff)
 - js-sys 0.3.107: MIT OR Apache-2.0 (https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys)
 - konst 0.2.20: Zlib (https://github.com/rodrimati1992/konst/)
 - konst_macro_rules 0.2.19: Zlib (https://github.com/rodrimati1992/konst/)
@@ -160,7 +160,7 @@ Rust crates
 - matchit 0.8.4: MIT AND BSD-3-Clause (https://github.com/ibraheemdev/matchit)
 - memchr 2.8.3: Unlicense OR MIT (https://github.com/BurntSushi/memchr)
 - mime 0.3.18: MIT OR Apache-2.0 (https://github.com/hyperium/mime)
-- minisign-verify 0.3.0: MIT (https://github.com/jedisct1/rust-minisign-verify)
+- minisign-verify 0.3.2: MIT (https://github.com/jedisct1/rust-minisign-verify)
 - miniz_oxide 0.8.9: MIT OR Zlib OR Apache-2.0 (https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide)
 - miniz_oxide 0.9.1: MIT OR Zlib OR Apache-2.0 (https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide)
 - mio 1.2.5: MIT (https://github.com/tokio-rs/mio)
@@ -558,7 +558,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-Applies to: aho-corasick 1.1.5, byteorder 1.5.1, byteorder-lite 0.1.0, jiff 1.1.0, jiff-core 1.1.0, memchr 2.8.3, same-file 1.0.6, walkdir 2.5.1
+Applies to: aho-corasick 1.1.5, byteorder 1.5.1, byteorder-lite 0.1.0, jiff 1.1.1, jiff-core 1.1.1, memchr 2.8.3, same-file 1.0.6, walkdir 2.5.1
 ------------------------------------------------------------------------------
 
 This is free and unencumbered software released into the public domain.
@@ -587,7 +587,7 @@ OTHER DEALINGS IN THE SOFTWARE.
 For more information, please refer to <http://unlicense.org/>
 
 ------------------------------------------------------------------------------
-Applies to: aho-corasick 1.1.5, byteorder 1.5.1, byteorder-lite 0.1.0, jiff 1.1.0, jiff-core 1.1.0, memchr 2.8.3, walkdir 2.5.1
+Applies to: aho-corasick 1.1.5, byteorder 1.5.1, byteorder-lite 0.1.0, jiff 1.1.1, jiff-core 1.1.1, memchr 2.8.3, walkdir 2.5.1
 ------------------------------------------------------------------------------
 
 The MIT License (MIT)
@@ -613,7 +613,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-Applies to: aho-corasick 1.1.5, byteorder 1.5.1, jiff 1.1.0, jiff-core 1.1.0, memchr 2.8.3, same-file 1.0.6, walkdir 2.5.1
+Applies to: aho-corasick 1.1.5, byteorder 1.5.1, jiff 1.1.1, jiff-core 1.1.1, memchr 2.8.3, same-file 1.0.6, walkdir 2.5.1
 ------------------------------------------------------------------------------
 
 This project is dual-licensed under the Unlicense and MIT licenses.
@@ -828,7 +828,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 END OF TERMS AND CONDITIONS
 
 ------------------------------------------------------------------------------
-Applies to: async-lock 3.5.0, atomic-waker 1.1.2, base64 0.22.1, base64 0.23.1, bitflags 2.13.2, block-buffer 0.10.4, block-buffer 0.12.1, bumpalo 3.20.4, bytemuck 1.25.2, camino 1.2.6, cfg-if 1.0.5, chacha20 0.10.2, const-oid 0.10.3, cpufeatures 0.2.17, cpufeatures 0.3.1, crypto-common 0.1.7, crypto-common 0.2.2, digest 0.10.7, digest 0.11.3, either 1.19.0, equivalent 1.0.3, errno 0.3.15, event-listener 5.4.2, event-listener-strategy 0.5.4, flate2 1.1.11, form_urlencoded 1.2.3, getrandom 0.2.17, getrandom 0.3.4, getrandom 0.4.3, guardian 1.3.0, hashbrown 0.17.2, httparse 1.10.1, httpdate 1.0.3, hybrid-array 0.4.15, idna 1.1.0, idna_adapter 1.2.2, indexmap 2.14.2, itertools 0.14.0, js-sys 0.3.107, lazy_static 1.5.1, log 0.4.35, mime 0.3.18, num-complex 0.4.6, num-traits 0.2.19, once_cell 1.21.4, percent-encoding 2.3.2, png 0.18.1, regex 1.13.2, regex-automata 0.4.19, regex-lite 0.1.9, regex-syntax 0.8.12, rustls 0.23.48, send_wrapper 0.6.0, sha1 0.10.7, sha1 0.11.0, sha2 0.10.9, sha2 0.11.3, signal-hook-registry 1.4.9, smallvec 1.16.6, socket2 0.6.5, stable_deref_trait 1.2.1, thread_local 1.1.10, tungstenite 0.29.0, tungstenite 0.30.0, typed-builder 0.23.2, unicode-segmentation 1.13.3, unicode-xid 0.2.6, url 2.5.9, utf8_iter 1.1.0, utf_types 1.0.0, uuid 1.26.1, wasm-bindgen 0.2.130, wasm-bindgen-futures 0.4.80, wasm-bindgen-macro-support 0.2.130, wasm-bindgen-shared 0.2.130, web-sys 0.3.107, zeroize 1.9.2, zune-core 0.5.4, zune-jpeg 0.5.15
+Applies to: async-lock 3.5.0, atomic-waker 1.1.2, base64 0.22.1, base64 0.23.1, bitflags 2.13.2, block-buffer 0.10.4, block-buffer 0.12.1, bumpalo 3.20.4, bytemuck 1.25.2, camino 1.2.6, cfg-if 1.0.5, chacha20 0.10.2, const-oid 0.10.3, cpufeatures 0.2.17, cpufeatures 0.3.1, crypto-common 0.1.7, crypto-common 0.2.2, digest 0.10.7, digest 0.11.3, either 1.19.0, equivalent 1.0.3, errno 0.3.15, event-listener 5.4.2, event-listener-strategy 0.5.4, flate2 1.1.11, form_urlencoded 1.2.3, getrandom 0.2.17, getrandom 0.3.4, getrandom 0.4.4, guardian 1.3.0, hashbrown 0.17.2, httparse 1.10.1, httpdate 1.0.3, hybrid-array 0.4.15, idna 1.1.0, idna_adapter 1.2.2, indexmap 2.14.2, itertools 0.14.0, js-sys 0.3.107, lazy_static 1.5.1, log 0.4.35, mime 0.3.18, num-complex 0.4.6, num-traits 0.2.19, once_cell 1.21.4, percent-encoding 2.3.2, png 0.18.1, regex 1.13.2, regex-automata 0.4.19, regex-lite 0.1.9, regex-syntax 0.8.12, rustls 0.23.48, send_wrapper 0.6.0, sha1 0.10.7, sha1 0.11.0, sha2 0.10.9, sha2 0.11.3, signal-hook-registry 1.4.9, smallvec 1.16.6, socket2 0.6.5, stable_deref_trait 1.2.1, thread_local 1.1.10, tungstenite 0.29.0, tungstenite 0.30.0, typed-builder 0.23.2, unicode-segmentation 1.13.3, unicode-xid 0.2.6, url 2.5.9, utf8_iter 1.1.0, utf_types 1.0.0, uuid 1.26.1, wasm-bindgen 0.2.130, wasm-bindgen-futures 0.4.80, wasm-bindgen-macro-support 0.2.130, wasm-bindgen-shared 0.2.130, web-sys 0.3.107, zeroize 1.9.2, zune-core 0.5.4, zune-jpeg 0.5.15
 ------------------------------------------------------------------------------
 
                               Apache License
@@ -3460,7 +3460,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-Applies to: getrandom 0.4.3
+Applies to: getrandom 0.4.4
 ------------------------------------------------------------------------------
 
 Copyright (c) 2018-2026 The rust-random Project Developers
@@ -3969,7 +3969,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-Applies to: hyper 1.13.0
+Applies to: hyper 1.13.1
 ------------------------------------------------------------------------------
 
 Copyright (c) 2014-2026 Sean McArthur
@@ -3993,7 +3993,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-Applies to: hyper-util 0.1.21
+Applies to: hyper-util 0.1.22
 ------------------------------------------------------------------------------
 
 Copyright (c) 2023-2025 Sean McArthur
@@ -4370,10 +4370,10 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-Applies to: minisign-verify 0.3.0
+Applies to: minisign-verify 0.3.2
 ------------------------------------------------------------------------------
 
-Copyright (c) 2019-2025 Frank Denis
+Copyright (c) 2019-2026 Frank Denis
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -4401,7 +4401,11 @@ DEALINGS IN THE SOFTWARE.
 
 --
 
-Code in the src/crypto folder is derived from the rust-crypto project:
+The sha512.rs, sha256.rs and slh_dsa.rs files in the src/crypto folder
+are covered by the license above.
+
+The other files in the src/crypto folder (blake2b.rs, cryptoutil.rs,
+curve25519.rs and ed25519.rs) are derived from the rust-crypto project:
 https://github.com/DaGenix/rust-crypto
 
 Original ISC license follows:
