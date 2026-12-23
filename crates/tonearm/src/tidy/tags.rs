@@ -1,13 +1,13 @@
 use std::fs::{File, OpenOptions};
 use std::hash::{Hash as _, Hasher as _};
-use std::io::{Cursor, Seek as _, SeekFrom};
+use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 
 use lofty::config::{ParseOptions, ParsingMode, WriteOptions};
 use lofty::file::{AudioFile, FileType};
 use lofty::id3::v2::{Id3v2Tag, Id3v2Version};
-use lofty::io::FileLike;
+use lofty::io::{FileLike, Length, Truncate};
 use lofty::ogg::OggPictureStorage as _;
 use lofty::ogg::tag::VorbisComments;
 use lofty::probe::Probe;
@@ -21,6 +21,7 @@ use crate::fsutil::must_be_off;
 const STREAMED: u64 = 4 << 30;
 const BUFFERED: u64 = 64 << 20;
 const READ_AHEAD: usize = 2 << 20;
+const PICTURE: &str = "a picture";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Field {
@@ -157,7 +158,7 @@ impl Format for VorbisComments {
         let pictures = self
             .pictures()
             .iter()
-            .map(|p| (print(&p.0), "a picture".to_owned()));
+            .map(|p| (print(&p.0), PICTURE.to_owned()));
         self.items()
             .filter(|i| !i.1.is_empty())
             .map(|i| (print(&i), i.0.to_owned()))
@@ -221,6 +222,79 @@ trait Kind: AudioFile {
     type Tag: Format;
     fn tag(&self) -> Option<&Self::Tag>;
     fn put(&mut self, tag: Self::Tag);
+
+    fn loose(&self) -> Vec<Print> {
+        Vec::new()
+    }
+}
+
+impl Kind for lofty::flac::FlacFile {
+    type Tag = VorbisComments;
+
+    fn tag(&self) -> Option<&VorbisComments> {
+        self.vorbis_comments()
+    }
+
+    fn put(&mut self, tag: VorbisComments) {
+        self.set_vorbis_comments(tag);
+    }
+
+    fn loose(&self) -> Vec<Print> {
+        self.pictures()
+            .iter()
+            .map(|p| (print(&p.0), PICTURE.to_owned()))
+            .collect()
+    }
+}
+
+struct Behind<'a> {
+    file: &'a mut File,
+    lead: u64,
+}
+
+impl Read for Behind<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.file.read(buf)
+    }
+}
+
+impl Write for Behind<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.file.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
+}
+
+impl Seek for Behind<'_> {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        let to = match to {
+            SeekFrom::Start(at) => SeekFrom::Start(at + self.lead),
+            other => other,
+        };
+        let at = self.file.seek(to)?;
+        match at.checked_sub(self.lead) {
+            Some(at) => Ok(at),
+            None => {
+                self.file.seek(SeekFrom::Start(self.lead))?;
+                Ok(0)
+            }
+        }
+    }
+}
+
+impl Truncate for Behind<'_> {
+    fn truncate(&mut self, len: u64) -> std::io::Result<()> {
+        self.file.set_len(len + self.lead)
+    }
+}
+
+impl Length for Behind<'_> {
+    fn len(&self) -> std::io::Result<u64> {
+        Ok(self.file.metadata()?.len().saturating_sub(self.lead))
+    }
 }
 
 macro_rules! kind {
@@ -252,12 +326,6 @@ macro_rules! kind {
     };
 }
 
-kind!(
-    lofty::flac::FlacFile,
-    VorbisComments,
-    vorbis_comments,
-    set_vorbis_comments
-);
 kind!(lofty::mpeg::MpegFile, Id3v2Tag, id3v2, set_id3v2);
 kind!(lofty::iff::wav::WavFile, Id3v2Tag, id3v2, set_id3v2);
 kind!(lofty::iff::aiff::AiffFile, Id3v2Tag, id3v2, set_id3v2);
@@ -279,6 +347,10 @@ struct Seen {
 }
 
 impl Seen {
+    fn pictures(&self) -> usize {
+        self.others.iter().filter(|o| o.1 == PICTURE).count()
+    }
+
     fn lost(&self, before: &Seen) -> Option<String> {
         let mut left: Vec<u64> = self.others.iter().map(|o| o.0).collect();
         before
@@ -332,6 +404,7 @@ where
     let (rest, mut generic) = original.clone().split_tag();
     let keys: Vec<ItemKey> = fields.iter().map(|f| f.key()).collect();
     let mut others = rest.prints();
+    others.extend(audio.loose());
     others.extend(
         generic
             .items()
@@ -349,7 +422,7 @@ where
         generic
             .pictures()
             .iter()
-            .map(|p| (print(p), "a picture".to_owned())),
+            .map(|p| (print(p), PICTURE.to_owned())),
     );
     let seen = Seen {
         values: fields
@@ -448,6 +521,16 @@ struct Source {
     kind: FileType,
     like: std::fs::Metadata,
     head: Option<id3::Head>,
+    lead: u64,
+}
+
+impl Source {
+    fn sound(&mut self) -> Behind<'_> {
+        Behind {
+            file: &mut self.file,
+            lead: self.lead,
+        }
+    }
 }
 
 fn open(path: &Path) -> Result<Source, FileError> {
@@ -457,11 +540,17 @@ fn open(path: &Path) -> Result<Source, FileError> {
     })?;
     let like = file.metadata()?;
     let named = FileType::from_path(path);
-    let kind = Probe::new(std::io::BufReader::new(&mut file))
-        .guess_file_type()?
-        .file_type()
-        .or(named)
-        .ok_or(FileError::Unsupported)?;
+    let head = id3::head(&mut file).map_err(|_| FileError::TooLarge)?;
+    let lead = sound::flac_after(&mut file, head.as_ref().map_or(0, |h| h.bytes.len() as u64))?;
+    file.rewind()?;
+    let kind = match lead {
+        Some(_) => FileType::Flac,
+        None => Probe::new(std::io::BufReader::new(&mut file))
+            .guess_file_type()?
+            .file_type()
+            .or(named)
+            .ok_or(FileError::Unsupported)?,
+    };
     if kind == FileType::Mpeg && named.is_some_and(|n| n != kind) {
         let mut start = [0; 3];
         let got = sound::read_at(&mut file, 0, &mut start)?;
@@ -474,15 +563,12 @@ fn open(path: &Path) -> Result<Source, FileError> {
     if like.len() > if streamed { STREAMED } else { BUFFERED } {
         return Err(FileError::TooLarge);
     }
-    let head = match kind {
-        FileType::Mpeg => id3::head(&mut file).map_err(|_| FileError::TooLarge)?,
-        _ => None,
-    };
     Ok(Source {
         file,
         kind,
         like,
-        head,
+        head: head.filter(|_| kind == FileType::Mpeg),
+        lead: lead.unwrap_or(0),
     })
 }
 
@@ -496,7 +582,7 @@ pub fn read(path: &Path, fields: &[Field]) -> Result<Values, FileError> {
     let mut source = open(path)?;
     let junk = source.head.is_some();
     let Some(mended) = source.head.as_ref().and_then(id3::repaired) else {
-        return shown(source.kind, &mut source.file, junk, fields);
+        return shown(source.kind, &mut source.sound(), junk, fields);
     };
     let from = source.head.map_or(0, |h| h.bytes.len());
     let mut bytes = mended;
@@ -570,9 +656,13 @@ pub(super) fn same_values(a: &Values, b: &Values) -> bool {
 fn check(source: &mut Source, copy: &Path, before: &Seen, edits: &Values) -> Result<(), FileError> {
     let fields: Vec<Field> = edits.iter().map(|e| e.0).collect();
     let mut again = File::open(copy)?;
+    let mut behind = Behind {
+        file: &mut again,
+        lead: source.lead,
+    };
     let now = pass_any(
         source.kind,
-        &mut again,
+        &mut behind,
         source.head.is_some(),
         &fields,
         None,
@@ -583,6 +673,17 @@ fn check(source: &mut Source, copy: &Path, before: &Seen, edits: &Values) -> Res
     }
     if let Some(what) = now.lost(before) {
         return Err(FileError::OthersLost(what));
+    }
+    if now.pictures() != before.pictures() {
+        return Err(FileError::Unsaved);
+    }
+    if !sound::same_start(&mut source.file, &mut again, source.lead)? {
+        return Err(FileError::OthersLost(
+            "the ID3 tag before the sound".to_owned(),
+        ));
+    }
+    if source.kind == FileType::Mpeg && !sound::same_lyrics3(&mut source.file, &mut again)? {
+        return Err(FileError::OthersLost("its Lyrics3 block".to_owned()));
     }
     if source.kind == FileType::Mpeg {
         let after = id3::head(&mut again).map_err(|_| FileError::NotBack)?;
@@ -615,7 +716,17 @@ fn check_files(old: &Path, new: &Path, edits: &Values) -> Result<(), FileError> 
     let fields: Vec<Field> = edits.iter().map(|e| e.0).collect();
     let mut source = open(old)?;
     let (_guard, mut copy) = copy_beside(old, &mut source)?;
-    let before = pass_any(source.kind, &mut copy, source.head.is_some(), &fields, None)?;
+    let mut behind = Behind {
+        file: &mut copy,
+        lead: source.lead,
+    };
+    let before = pass_any(
+        source.kind,
+        &mut behind,
+        source.head.is_some(),
+        &fields,
+        None,
+    )?;
     check(&mut source, new, &before, edits)
 }
 
@@ -693,14 +804,25 @@ fn rewritten(
     let (guard, mut copy) = copy_beside(path, source)?;
     step("save")?;
     let held = id3::held(&mut copy, source.kind)?;
+    let lyrics = match source.kind {
+        FileType::Mpeg => sound::cut_lyrics3(&mut copy)?,
+        _ => None,
+    };
+    let mut behind = Behind {
+        file: &mut copy,
+        lead: source.lead,
+    };
     let before = pass_any(
         source.kind,
-        &mut copy,
+        &mut behind,
         source.head.is_some(),
         &fields,
         Some(edits),
     )?;
     id3::put_back(&mut copy, source.kind, held.as_ref(), &fields)?;
+    if let Some(block) = &lyrics {
+        sound::paste_lyrics3(&mut copy, block)?;
+    }
     mark_changed(&copy, &source.like);
     copy.sync_all()?;
     let stamp = copy.metadata()?;
@@ -1033,6 +1155,70 @@ mod tests {
         assert!(
             checked("a.flac", &old, &other_sound, &edits).is_err(),
             "sound"
+        );
+    }
+
+    #[test]
+    fn a_copy_that_changed_what_is_carried_around_the_library_is_refused() {
+        let lyrics = |words: &str| {
+            let mut block = format!("LYRICSBEGINLYR{:05}{words}", words.len()).into_bytes();
+            block.extend(format!("{:06}LYRICS200", block.len()).bytes());
+            block
+        };
+        let v1 = [b"TAG".as_slice(), &[0; 125]].concat();
+        let song = |album: &str, words: Option<&str>| {
+            let mut v = tag(&[("TIT2", latin("First")), ("TALB", latin(album))]);
+            v.extend(mp3());
+            v.extend(words.map(lyrics).unwrap_or_default());
+            v.extend(&v1);
+            v
+        };
+        let edits = vec![one(Field::Album, "Record")];
+        let old = song("Old", Some("la la"));
+        assert_eq!(
+            checked("a.mp3", &old, &song("Record", Some("la la")), &edits),
+            Ok(())
+        );
+        for (what, copy) in [("another", Some("lo lo")), ("no", None)] {
+            assert_eq!(
+                checked("a.mp3", &old, &song("Record", copy), &edits),
+                Err(FileError::OthersLost("its Lyrics3 block".to_owned())),
+                "{what} Lyrics3 block"
+            );
+        }
+
+        let edits = vec![one(Field::Title, "New")];
+        let behind = |name: &str, title: &str, with_picture: bool| {
+            let mut v = tag(&[("TIT2", latin(name))]);
+            v.extend(rich_flac(&[title, "MYTAG=keep"], with_picture));
+            v
+        };
+        let old = behind("before", "TITLE=Old", false);
+        assert_eq!(
+            checked(
+                "a.flac",
+                &old,
+                &behind("before", "TITLE=New", false),
+                &edits
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            checked(
+                "a.flac",
+                &old,
+                &behind("change", "TITLE=New", false),
+                &edits
+            ),
+            Err(FileError::OthersLost(
+                "the ID3 tag before the sound".to_owned()
+            )),
+            "another tag before the FLAC"
+        );
+        assert_eq!(
+            checked("a.flac", &old, &behind("before", "TITLE=New", true), &edits),
+            Err(FileError::Unsaved),
+            "one picture more"
         );
     }
 

@@ -1,6 +1,6 @@
 use std::fs::File;
 use std::hash::{Hash as _, Hasher as _};
-use std::io::{Read as _, Result, Seek as _, SeekFrom};
+use std::io::{Read as _, Result, Seek as _, SeekFrom, Write as _};
 use std::ops::Range;
 
 use lofty::file::FileType;
@@ -75,12 +75,106 @@ fn hashed(f: &mut File, range: Range<u64>) -> Result<u64> {
     Ok(h.finish())
 }
 
+fn lyrics3_before(f: &mut File, end: u64) -> Result<Option<Range<u64>>> {
+    let Some(foot_at) = end.checked_sub(15) else {
+        return Ok(None);
+    };
+    let Some(foot) = exactly::<15>(f, foot_at)? else {
+        return Ok(None);
+    };
+    let size = std::str::from_utf8(&foot[..6])
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok());
+    let Some(start) = size.and_then(|s| foot_at.checked_sub(s)) else {
+        return Ok(None);
+    };
+    let whole = &foot[6..] == b"LYRICS200"
+        && exactly::<11>(f, start)?.is_some_and(|h| &h == b"LYRICSBEGIN");
+    Ok(whole.then_some(start..end))
+}
+
+fn id3v1_at(f: &mut File) -> Result<Option<u64>> {
+    let Some(at) = f.metadata()?.len().checked_sub(128) else {
+        return Ok(None);
+    };
+    Ok(exactly::<3>(f, at)?
+        .is_some_and(|t| &t == b"TAG")
+        .then_some(at))
+}
+
+fn lyrics3(f: &mut File) -> Result<Option<Range<u64>>> {
+    let end = match id3v1_at(f)? {
+        Some(at) => at,
+        None => f.metadata()?.len(),
+    };
+    lyrics3_before(f, end)
+}
+
+pub fn same_lyrics3(a: &mut File, b: &mut File) -> Result<bool> {
+    match (lyrics3(a)?, lyrics3(b)?) {
+        (None, None) => Ok(true),
+        (Some(x), Some(y)) => equal(a, x, b, y),
+        _ => Ok(false),
+    }
+}
+
+pub fn cut_lyrics3(f: &mut File) -> Result<Option<Vec<u8>>> {
+    let Some(block) = lyrics3(f)? else {
+        return Ok(None);
+    };
+    let len = f.metadata()?.len();
+    let mut bytes = vec![0; (len - block.start) as usize];
+    if read_at(f, block.start, &mut bytes)? != bytes.len() {
+        return Err(std::io::ErrorKind::UnexpectedEof.into());
+    }
+    let rest = bytes.split_off((block.end - block.start) as usize);
+    f.seek(SeekFrom::Start(block.start))?;
+    f.write_all(&rest)?;
+    f.set_len(block.start + rest.len() as u64)?;
+    Ok(Some(bytes))
+}
+
+pub fn paste_lyrics3(f: &mut File, block: &[u8]) -> Result<()> {
+    let mut rest = Vec::new();
+    let at = match id3v1_at(f)? {
+        Some(at) => {
+            rest.resize(128, 0);
+            read_at(f, at, &mut rest)?;
+            at
+        }
+        None => f.metadata()?.len(),
+    };
+    f.seek(SeekFrom::Start(at))?;
+    f.write_all(block)?;
+    f.write_all(&rest)
+}
+
+pub fn same_start(a: &mut File, b: &mut File, len: u64) -> Result<bool> {
+    equal(a, 0..len, b, 0..len)
+}
+
+pub fn flac_after(f: &mut File, tag: u64) -> Result<Option<u64>> {
+    let at = match tag {
+        0 => 0,
+        tag => tag + zeros_at(f, tag)?,
+    };
+    Ok(exactly::<4>(f, at)?
+        .is_some_and(|m| &m == b"fLaC")
+        .then_some(at))
+}
+
 fn tagless(f: &mut File) -> Result<Range<u64>> {
     let start = id3::head(f)?.map_or(0, |h| h.bytes.len() as u64);
     let mut end = f.metadata()?.len();
     loop {
         if end >= start + 128 && exactly::<3>(f, end - 128)?.is_some_and(|t| &t == b"TAG") {
             end -= 128;
+            continue;
+        }
+        if let Some(block) = lyrics3_before(f, end)?
+            && block.start >= start
+        {
+            end = block.start;
             continue;
         }
         if end >= start + 32
@@ -105,24 +199,40 @@ fn tagless(f: &mut File) -> Result<Range<u64>> {
 
 struct Flac {
     kept: Vec<(u8, u64)>,
+    pictures: Vec<u64>,
     audio: Range<u64>,
 }
 
-fn flac(f: &mut File) -> Result<Option<Flac>> {
-    let mut at = id3::head(f)?.map_or(0, |h| h.bytes.len() as u64);
-    if exactly::<4>(f, at)?.is_none_or(|m| &m != b"fLaC") {
-        return Ok(None);
+impl Flac {
+    fn holds(&self, earlier: &Flac) -> bool {
+        let mut left = self.pictures.clone();
+        self.kept == earlier.kept
+            && earlier.pictures.iter().all(|p| {
+                left.iter()
+                    .position(|l| l == p)
+                    .map(|at| left.swap_remove(at))
+                    .is_some()
+            })
     }
+}
+
+fn flac(f: &mut File) -> Result<Option<Flac>> {
+    let tag = id3::head(f)?.map_or(0, |h| h.bytes.len() as u64);
+    let Some(mut at) = flac_after(f, tag)? else {
+        return Ok(None);
+    };
     at += 4;
-    let mut kept = Vec::new();
+    let (mut kept, mut pictures) = (Vec::new(), Vec::new());
     loop {
         let Some(h) = exactly::<4>(f, at)? else {
             return Ok(None);
         };
         let kind = h[0] & 0x7F;
         let len = u64::from(u32::from_be_bytes([0, h[1], h[2], h[3]]));
-        if kind != 1 && kind != 4 {
-            kept.push((kind, hashed(f, at + 4..at + 4 + len)?));
+        match kind {
+            1 | 4 => {}
+            6 => pictures.push(hashed(f, at + 4..at + 4 + len)?),
+            _ => kept.push((kind, hashed(f, at + 4..at + 4 + len)?)),
         }
         at += 4 + len;
         if h[0] & 0x80 != 0 {
@@ -132,6 +242,7 @@ fn flac(f: &mut File) -> Result<Option<Flac>> {
     kept.sort_unstable();
     Ok(Some(Flac {
         kept,
+        pictures,
         audio: at..f.metadata()?.len(),
     }))
 }
@@ -301,7 +412,7 @@ pub fn same(kind: FileType, a: &mut File, b: &mut File) -> Result<bool> {
             equal(a, x, b, y)
         }
         FileType::Flac => match (flac(a)?, flac(b)?) {
-            (Some(x), Some(y)) => Ok(x.kept == y.kept && equal(a, x.audio, b, y.audio)?),
+            (Some(x), Some(y)) => Ok(y.holds(&x) && equal(a, x.audio, b, y.audio)?),
             _ => Ok(false),
         },
         FileType::Mp4 => match (mp4(a)?, mp4(b)?) {

@@ -1139,7 +1139,18 @@ server"), which leaves every preview working.
   differs (`SoundChanged`): `tidy/sound.rs` compares, per container, the bytes that are not
   tags (MPEG, APE and WavPack streams without ID3 and APE tags; FLAC blocks other than
   comments and padding plus the frames; the MP4 `mdat`; the RIFF `data` or AIFF `SSND` chunk;
-  Ogg packets other than the comment header). What `lofty` would drop without a word is
+  Ogg packets other than the comment header). Three things `lofty` cannot carry through a
+  write are carried around it. A Lyrics3v2 block at the end of an MP3 (`lofty` strips it) is
+  cut from the copy before `lofty` writes and pasted back before the ID3v1 tag after
+  (`sound::cut_lyrics3`, `paste_lyrics3`); the check requires the same block in both files
+  and does not count it as sound. A FLAC that starts with ID3v2 tags (`lofty` will not save
+  it) is read and written through `Behind`, a view of the file that starts at `fLaC`; `open`
+  takes such a file for a FLAC whatever the probe says, and the check requires the bytes in
+  front unchanged. A picture inside the comments of a FLAC (`METADATA_BLOCK_PICTURE`; `lofty`
+  moves it to a `PICTURE` block) is counted with the pictures in blocks, before and after
+  (`Kind::loose`): every picture before must be there after and their number must be the
+  same, and `sound.rs` requires every `PICTURE` block of the original, byte for byte, among
+  those of the copy. What `lofty` would drop without a word is
   refused instead: for a write every type but MP3 is parsed strictly (a comment that is not
   UTF-8, a field name outside the specification, a damaged atom or chunk make the file
   `Unreadable`); an MP3, WAV or AIFF whose ID3 frames cannot be walked to the end of the tag
@@ -1158,7 +1169,9 @@ server"), which leaves every preview working.
   `lofty` reads an MP3, `tidy/id3.rs` mends the tag at its head (never the sound) of what it
   would refuse: UTF-16 text without a byte order mark (the order is judged by where the zero
   bytes fall; with nothing to judge by, the file is skipped), a comment language that is not
-  three letters (written as `XXX`), and ID3v2 tags stacked one after the other (made one, the
+  three letters (written as `XXX`), a date frame (`TYER`, `TDRC`, `TORY`, `TDOR`, `TDAT`,
+  `TIME`) that holds the same value more than once (made one; different values are left, and
+  the file refused), and ID3v2 tags stacked one after the other (made one, the
   first winning where they disagree, as it does for MPD). A long gap between tag and sound is
   allowed for up to 1 MiB. The new file has a new inode: the mode and, where the system allows
   it, owner and group are copied, but **hard links keep the old content and extended

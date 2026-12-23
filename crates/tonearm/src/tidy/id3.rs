@@ -326,6 +326,46 @@ fn add_boms(raw: &mut Raw) -> bool {
     changed
 }
 
+fn one_date(raw: &mut Raw) -> bool {
+    if raw.major == 2 || !raw.complete {
+        return false;
+    }
+    let mut changed = false;
+    for frame in &mut raw.frames {
+        if !matches!(kin(&frame.id), b"date" | b"first date") || frame.flags[1] != 0 {
+            continue;
+        }
+        let Some((&encoding, rest)) = frame.body.split_first() else {
+            continue;
+        };
+        let parts: Vec<&[u8]> = if matches!(encoding, 1 | 2) {
+            strings(rest)
+        } else {
+            rest.split(|&c| c == 0).collect()
+        };
+        let mut said = parts
+            .iter()
+            .map(|p| (*p, decoded(encoding, p)))
+            .filter(|p| !p.1.is_empty());
+        let Some((first, value)) = said.next() else {
+            continue;
+        };
+        let mut repeats = 0;
+        if !said.all(|p| {
+            repeats += 1;
+            p.1 == value
+        }) || repeats == 0
+        {
+            continue;
+        }
+        let mut body = vec![encoding];
+        body.extend_from_slice(first);
+        frame.body = body;
+        changed = true;
+    }
+    changed
+}
+
 fn build(raw: &Raw) -> Vec<u8> {
     let mut frames = Vec::new();
     for f in &raw.frames {
@@ -363,7 +403,7 @@ pub fn repaired(head: &Head) -> Option<Vec<u8>> {
     for &(at, len) in &head.tags {
         let tag = &head.bytes[at..at + len];
         let mut raw = walk(tag);
-        if add_boms(&mut raw) | name_languages(&mut raw) {
+        if add_boms(&mut raw) | name_languages(&mut raw) | one_date(&mut raw) {
             changed = true;
             fixed.push(build(&raw));
         } else {
